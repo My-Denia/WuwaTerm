@@ -6,12 +6,9 @@ export const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(d
 
 export function units(body) {
   const list = Array.from(body.source);
-  const scopes = body.scope ?? [{ start: 0, end: list.length }];
-  return scopes.flatMap(({ start, end }) => {
-    const limit = scopes.length === 1 && end - start <= 2000 ? 2000 : 1800;
-    return segmentText(list.slice(start, end).join(''), limit)
-      .map(part => ({ start: start + part.start, end: start + part.end, core_start: start + part.core_start, core_end: start + part.core_end }));
-  });
+  const limit = list.length <= 2000 ? 2000 : 1800;
+  return (body.scope ?? [{ start: 0, end: list.length }]).flatMap(({ start, end }) => segmentText(list.slice(start, end).join(''), limit)
+    .map(part => ({ start: start + part.start, end: start + part.end, core_start: start + part.core_start, core_end: start + part.core_end })));
 }
 
 const direction = body => body.to ?? (/\p{Script=Han}/u.test(body.source) ? 'en' : 'zh');

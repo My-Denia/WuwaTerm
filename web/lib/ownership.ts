@@ -683,15 +683,23 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
 
 /** The first half of a change that goes on to say whose the text is: `keeping` is for the whole of it. */
 export function spliced(doc: Document, splices: readonly Splice[]): Document {
-  let now = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
+  let targetAt: ReturnType<typeof offsets> | null = null;
+  const needsSettle = !doc.held && _loose(doc.src) && _loose(doc.tgt) && splices.some(splice => {
+    if (splice.side === 'source') return true;
+    targetAt ??= offsets(doc.target);
+    return _moves_lines(doc, splice, targetAt);
+  });
+  let now = needsSettle ? _settled(doc) : doc;
   const before = now;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
     const name = splices[i]!.side;
     const cuts = new _Cuts(now, name);
+    let endIdx = i;
+    while (endIdx < splices.length && splices[endIdx]!.side === name) endIdx += 1;
     let at = offsets(now[name]);
     let good = at.length; // how far `at` still reads the text: a splice leaves what is before it
-    for (; splices[i]?.side === name; i += 1) {
+    for (; i < endIdx; i += 1) {
       const splice = splices[i]!;
       if (splice.end > good) {
         at = offsets(now[name]);
@@ -732,9 +740,10 @@ function _typed(doc: Document, { start, text, hand }: Splice, gained: number): b
 }
 
 /** The line `at` stands on, `[start, end)`. */
-function _line_at(text: string, at: number, end = at): Span {
-  const after = text.slice(end).search(/[\r\n]/);
-  return [Math.max(rfind(text, '\n', at), rfind(text, '\r', at)) + 1, after < 0 ? text.length : end + after];
+export function _line_at(text: string, at: number, end = at): Span {
+  while (at && text[at - 1] !== '\n' && text[at - 1] !== '\r') at -= 1;
+  while (end < text.length && text[end] !== '\n' && text[end] !== '\r') end += 1;
+  return [at, end];
 }
 
 /** How many paragraphs a replacement adds: the lines beside it say whether what it touches stands alone. */
@@ -751,8 +760,7 @@ function _gain(text: string, start: number, end: number, inserted: string): numb
  * lines and typing on below do not count: that is how translation is written, and the paragraphs of an unfinished one can
  * agree by chance.
  */
-function _moves_lines(doc: Document, { start, end, text, hand }: Splice): boolean {
-  const at = offsets(doc.target);
+function _moves_lines(doc: Document, { start, end, text, hand }: Splice, at = offsets(doc.target)): boolean {
   if (end > at.length) return false; // placed in what a splice before it left, which has been asked already
   const [a, b] = [at.unit(start), at.unit(end)];
   const taken = doc.target.slice(a, b);
