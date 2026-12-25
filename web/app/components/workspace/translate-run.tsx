@@ -13,6 +13,7 @@ import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
+import { EMPTY_DRAFT } from '../../../lib/workbench-store';
 import { RunActions, RunProgress } from '../run-status';
 
 /** One line per kind of notice, naming the source lines it is about. */
@@ -111,7 +112,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, lastTranslation, run }), [draft, lastTranslation, run]);
-  const deferred = useDeferredValue(input);
+  // Reading a long manuscript takes a while, so the page is shown first, also when it opens with one.
+  const deferred = useDeferredValue(input, { ...input, draft: EMPTY_DRAFT });
   const blankLong = useMemo(
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
     [deferred.draft],
@@ -158,7 +160,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const inBlock = !!ask || offer;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
+  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>

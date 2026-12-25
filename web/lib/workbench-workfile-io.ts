@@ -229,6 +229,8 @@ export async function importFile(
       ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
       long: longFromWorkfile(value, nextDraft),
     };
+    // Of a long manuscript each half of this takes a while: let the page answer in between.
+    await new Promise(resolve => { setTimeout(resolve); });
     if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
     if (host.rt.docGeneration !== mine) {
       host.setState({ notice: 'importChangedDuringRead' });
