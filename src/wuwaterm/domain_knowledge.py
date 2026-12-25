@@ -20,13 +20,13 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
+    fold_hant,
     has_single_char_name_honorific,
     is_ordinary_cjk_word,
     span_inside_known_word,
 )
 from .knowledge_probes import iter_latin_token_spans
 from .english_plural import plural_forms, surface_forms
-from .name_boundary import fold_hant
 from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 from .text_spans import paragraph_spans
 
