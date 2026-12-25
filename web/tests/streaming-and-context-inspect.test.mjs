@@ -13,7 +13,7 @@ import {
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../lib/content-intent.ts';
-import { translateUnit } from '../lib/document-stream.ts';
+import { translateDocument } from '../lib/document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
   CAPABILITY_KNOWLEDGE_INSPECT,
@@ -302,16 +302,38 @@ test('the stream client reads a reply cut at any byte, with keepalives and CRLF,
     },
   }), { headers: SSE_HEADERS });
   const drafts = [];
-  const result = await translateUnit(async () => stream(), {}, new AbortController().signal, { draft: text => drafts.push(text) });
+  const result = await translateDocument(async () => stream(), {}, new AbortController().signal, { draft: text => drafts.push(text) });
   assert.equal(result.ok, true);
   assert.equal(result.segment.text, 'Echoes and Jinhsi ✨ 今汐');
   assert.deepEqual(drafts, ['Echoes']);
 
   const abort = new AbortController();
   const hanging = async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { headers: SSE_HEADERS });
-  const pending = translateUnit(hanging, {}, abort.signal);
+  const pending = translateDocument(hanging, {}, abort.signal);
   setTimeout(() => abort.abort(), 5);
   await assert.rejects(pending, error => error?.name === 'AbortError');
+});
+
+test('single-unit review and pair translations keep a delivered segment even if the stream cuts or errors before complete', async t => {
+  for (const tail of ['', 'event: error\ndata: {"request_id":"r","code":"internal","message":"x","retryable":true,"usage":{"model_calls":1}}\n\n']) {
+    const streamPost = async (_path, body) => {
+      const all = frames(body, 'Jinhsi arrives.');
+      return new Response(all.slice(0, -1).join('') + tail, { headers: SSE_HEADERS });
+    };
+    const ctrl = createWorkbenchController({ initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION], streamPost });
+    t.after(() => ctrl.dispose());
+    ctrl.editText('source', '今汐来了。');
+    await ctrl.translateInReview();
+    assert.equal(ctrl.getSnapshot().draft.target, 'Jinhsi arrives.');
+    assert.equal(ctrl.getSnapshot().error, null);
+
+    // Pair retranslation uses the same single-unit path and must also keep the delivered segment.
+    ctrl.editText('source', `${'甲'.repeat(1100)}。\n\n${'乙'.repeat(1100)}。`);
+    ctrl.editText('target', 'Old A.\n\nOld B.');
+    await ctrl.translatePair(1);
+    assert.equal(ctrl.getSnapshot().draft.target, 'Old A.\n\nJinhsi arrives.');
+    assert.equal(ctrl.getSnapshot().error, null);
+  }
 });
 
 test('an edit of the translation during a request is never overwritten; an edit of the source drops the request', async t => {

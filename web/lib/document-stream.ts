@@ -1,5 +1,6 @@
-// One request to the document translation route: one unit, read to its end. Only a `segment` may be written into the
-// manuscript; a draft is a preview. A refusal or a failure comes back in the shape a refused plain request has.
+// One request to the document translation route: reads one or more units in order until completion, failure, or caller stop.
+// Only a `segment` may be written into the manuscript; a draft is a preview. A refusal or a failure comes back in the shape
+// a refused plain request has.
 import { decodeDocumentFrame } from './document-wire.js';
 import { FRAME_SEPARATOR } from './sse-frame.js';
 import { NetworkError } from './workbench-transport.ts';
@@ -38,71 +39,115 @@ function refused(code: string, retryAfter: number | undefined, requestId: string
   return { ok: false, response, body: { reason, ...(requestId && requestId !== 'proxy' ? { request_id: requestId } : {}) } };
 }
 
-export async function translateUnit(
+export async function translateDocument(
   streamPost: StreamPost,
   body: object,
   signal: AbortSignal,
-  on: { start?: (event: DocumentStart) => void; unit?: (unit: DocumentUnit) => void; draft?: (text: string) => void } = {},
+  on: {
+    start?: (event: DocumentStart) => void;
+    unit?: (unit: DocumentUnit) => void | boolean | 'pause';
+    draft?: (text: string) => void;
+    segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | 'pause' | Promise<void | boolean | 'pause'>;
+  } = {},
 ): Promise<DocumentOutcome> {
-  const response = await streamPost(DOCUMENT_ROUTE, body, { signal });
-  if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
-    const value = await response.json().catch(() => null) as Record<string, unknown> | null;
-    return { ok: false, response, body: value };
-  }
-  const reader = response.body.getReader();
-  const cancel = () => { void reader.cancel().catch(() => {}); };
-  signal.addEventListener('abort', cancel, { once: true });
-  const decoder = new TextDecoder();
-  let buffer = '';
+  if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+  const streamAbort = new AbortController();
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  const stop = (reason?: unknown) => {
+    streamAbort.abort(reason);
+    void reader?.cancel().catch(() => {});
+  };
+  const onAbort = () => stop(signal.reason);
+  signal.addEventListener('abort', onAbort, { once: true });
   let start: DocumentStart | null = null;
   let segment: DocumentSegment | null = null;
   let outcome: DocumentOutcome | null = null;
+  let draining = false;
 
-  const read = (block: string) => {
+  const read = async (block: string) => {
     const { eventName, value } = decodeDocumentFrame(block) as { eventName: string; value: Record<string, unknown> };
     if (eventName === 'start') {
       start = value as DocumentStart;
       on.start?.(start);
-    } else if (eventName === 'error' && !segment) {
-      // Also before `start`: the proxy reports a stream that failed before Core said anything.
-      outcome = refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
+    } else if (eventName === 'error') {
+      outcome = !on.segment && segment
+        ? { ok: true, start: start!, segment }
+        : refused(value.code as string, value.retry_after as number | undefined, value.request_id as string);
     } else if (!start) {
       if (eventName) throw new Error('document stream began without start');
-    } else if (eventName === 'unit') on.unit?.(value as unknown as DocumentUnit);
-    else if (eventName === 'draft') on.draft?.(value.text as string);
-    else if (eventName === 'segment') segment = value as unknown as DocumentSegment;
-    else if (eventName === 'complete') {
-      if (segment || value.status === 'done') outcome = { ok: true, start, segment };
-      else {
-        outcome = refused(value.reason === 'rate_limited' ? 'rate_limited' : 'internal',
-          value.retry_after as number | undefined, start.request_id);
+    } else if (eventName === 'unit') {
+      if (draining) return;
+      const keep = on.unit?.(value as unknown as DocumentUnit);
+      if (keep === false) {
+        stop();
+        outcome = { ok: true, start, segment };
+      } else if (keep === 'pause') {
+        draining = true;
       }
-    } else if (eventName === 'error') outcome = { ok: true, start: start!, segment };
+    } else if (eventName === 'draft') {
+      if (!draining) on.draft?.(value.text as string);
+    } else if (eventName === 'segment') {
+      segment = value as unknown as DocumentSegment;
+      const keep = await on.segment?.(segment, start);
+      if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+      if (keep === false) {
+        stop();
+        outcome = { ok: true, start, segment };
+      } else if (keep === 'pause') {
+        draining = true;
+      }
+    } else if (eventName === 'complete') {
+      if (value.reason === 'rate_limited') {
+        outcome = refused('rate_limited', value.retry_after as number | undefined, start.request_id);
+      } else if (segment || value.status === 'done') {
+        outcome = { ok: true, start, segment };
+      } else {
+        outcome = refused('internal', value.retry_after as number | undefined, start.request_id);
+      }
+    }
   };
 
   try {
+    const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal });
+    if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
+      const value = await response.json().catch(() => null) as Record<string, unknown> | null;
+      return { ok: false, response, body: value };
+    }
+    reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let pendingRead: ReturnType<NonNullable<typeof reader>['read']> | null = null;
     for (;;) {
-      const { done, value } = await reader.read();
+      pendingRead ??= reader.read();
+      if (draining) {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const ready = await Promise.race([pendingRead, new Promise<null>(r => { timer = setTimeout(() => r(null), 0); })]);
+        clearTimeout(timer);
+        if (ready === null) { stop(); break; }
+      }
+      const { done, value } = await pendingRead;
+      pendingRead = null;
       if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
       buffer += done ? decoder.decode() : decoder.decode(value, { stream: true });
       for (let match = FRAME_SEPARATOR.exec(buffer); match && !outcome; match = FRAME_SEPARATOR.exec(buffer)) {
         const block = buffer.slice(0, match.index);
         buffer = buffer.slice(match.index + match[0].length);
-        if (block.trim()) read(block);
+        if (block.trim()) await read(block);
       }
-      if (done && !outcome && buffer.trim()) read(buffer);
+      if (done && !outcome && buffer.trim()) await read(buffer);
       if (outcome || done) break;
     }
   } catch (cause) {
     if (signal.aborted) throw cause;
-    // A segment that arrived is whole and paid for, whatever happens to the connection after it.
-    if (!segment) throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
+    if (!on.segment && segment) return { ok: true, start: start!, segment };
+    throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
   } finally {
-    signal.removeEventListener('abort', cancel);
-    cancel();
+    signal.removeEventListener('abort', onAbort);
+    void reader?.cancel().catch(() => {});
   }
   if (outcome) return outcome;
-  if (segment) return { ok: true, start: start!, segment };
+  if (draining && start) return { ok: true, start, segment };
+  if (!on.segment && segment) return { ok: true, start: start!, segment };
   throw new Error('document stream ended early');
 }
 

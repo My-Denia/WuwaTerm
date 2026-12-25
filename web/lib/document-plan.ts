@@ -11,6 +11,11 @@ import type { Draft, PromptReferenceItem } from './workbench-model.ts';
 
 export type Range = { start: number; end: number };
 
+const DOCUMENT_REQUEST_LIMIT_BYTES = 4 * 1024 * 1024;
+const MAX_EXAMPLE_WORK = 2_000_000;
+const MIN_EXAMPLE_PARAGRAPHS = 200;
+const ENCODER = new TextEncoder();
+const utf8Bytes = (text: string) => ENCODER.encode(text).byteLength;
 const chars = (text: string) => Array.from(text);
 const cut = (list: readonly string[], range: Range) => list.slice(range.start, range.end).join('');
 
@@ -24,8 +29,6 @@ export function refsFrom(items: readonly PromptReferenceItem[] | null | undefine
 }
 
 export type Choice = { start: number; end: number; choice: 'official_pair' | 'not_a_term' | 'user_rendering'; rendering: string | null };
-
-const UNIT_REACH = 2000;
 
 export type DocumentInput = {
   draft: Draft;
@@ -43,6 +46,7 @@ export type DocumentInput = {
   documentMemory: boolean;
   promptReferences: boolean;
   drafts: boolean;
+  maxUnits?: number;
   choices: readonly Choice[];
   profiles: Parameters<typeof sanitizeEntityProfiles>[0];
   /** Null while sharing personal references is off. */
@@ -50,36 +54,56 @@ export type DocumentInput = {
 };
 
 /**
- * The editor paragraphs the next unit can reach, where personal references are looked up. A request translates one unit of at
- * most 2,000 characters from the first pending one, and searching all of a long manuscript for every unit would stall the page.
+ * Selects personal glossary and similar TM references while staying within `budget` (the 4 MiB route cap).
+ * When TM examples stop early (at `MAX_EXAMPLE_PARAGRAPHS` or the byte cap), `limitEnd` names the scalar end of the last
+ * covered paragraph so the request only translates the slice whose references are complete; the batch runner continues the rest.
  */
-function nextParagraphs(source: string, scope: readonly Range[] | null, from: number) {
-  return segmentParagraphs(source).filter(p => p.coreEnd > from && p.coreStart < from + UNIT_REACH
-    && (!scope || scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)));
-}
-
-function personalReferences(input: DocumentInput, from: number) {
-  const { references, direction, draft, scope } = input;
-  if (!references) return {};
-  const paragraphs = nextParagraphs(draft.source, scope, from);
+function personalReferences(input: DocumentInput, budget: number) {
+  const { references, direction, draft, scope, done } = input;
+  if (!references || budget <= 0) return { refs: {}, limitEnd: null as number | null };
+  const paragraphs = segmentParagraphs(draft.source).filter(p => (scope
+    ? scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)
+    : !done.some(d => d.start <= p.coreStart && p.coreEnd <= d.end)));
   const hits = new Set<string>();
+  let candidates = references.termbase.filter(e => e.direction === direction);
+  for (const p of paragraphs) {
+    if (!candidates.length) break;
+    for (const hit of selectUserGlossaryReferences(candidates, p.text, direction)) hits.add(hit.id);
+    candidates = candidates.filter(e => !hits.has(e.id));
+  }
+  let glossary = references.termbase.filter(e => hits.has(e.id)).map(
+    ({ id, source, target, direction: dir, kind, note }) => ({ id, source, target, direction: dir, kind, note }),
+  );
+  while (glossary.length && utf8Bytes(JSON.stringify({ glossary })) > budget - 64) glossary = glossary.slice(0, glossary.length >> 1);
   const examples: object[] = [];
-  for (const paragraph of paragraphs) {
-    if (references.termbase.length) {
-      for (const hit of selectUserGlossaryReferences(references.termbase, paragraph.text, direction)) hits.add(hit.id);
-    }
-    if (references.memory) {
-      const found = selectTmFewShotReferences(references.memory, paragraph.text, direction, {
+  let left = budget - (glossary.length ? utf8Bytes(JSON.stringify({ glossary })) : 0) - 64;
+  let covered = paragraphs.length;
+  let truncated = false;
+  if (references.memory && paragraphs.length) {
+    const maxParagraphs = Math.max(MIN_EXAMPLE_PARAGRAPHS, Math.floor(MAX_EXAMPLE_WORK / Math.max(1, references.memory.size)));
+    covered = 0;
+    for (let i = 0; i < paragraphs.length; i += 1) {
+      if (i >= maxParagraphs) { truncated = true; break; }
+      const p = paragraphs[i]!;
+      const found = selectTmFewShotReferences(references.memory, p.text, direction, {
         currentTermsDbRevision: references.basis?.currentTermsDbRevision,
         currentGameVersion: references.basis?.currentGameVersion,
-      });
-      examples.push(...found.map(item => ({ start: paragraph.coreStart, end: paragraph.coreEnd, ...item })));
+      }).map(item => ({ start: p.coreStart, end: p.coreEnd, ...item }));
+      if (found.length) {
+        const cost = utf8Bytes(JSON.stringify(found));
+        if (cost > left) {
+          if (i === 0) { covered = 1; truncated = paragraphs.length > 1; }
+          else truncated = true;
+          break;
+        }
+        left -= cost;
+        examples.push(...found);
+      }
+      covered = i + 1;
     }
   }
-  const glossary = references.termbase.filter(entry => hits.has(entry.id)).map(entry => ({
-    id: entry.id, source: entry.source, target: entry.target, direction: entry.direction, kind: entry.kind, note: entry.note,
-  }));
-  return { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) };
+  const limitEnd = truncated && covered > 0 ? paragraphs[covered - 1]!.coreEnd : null;
+  return { refs: { ...(glossary.length ? { glossary } : {}), ...(examples.length ? { examples } : {}) }, limitEnd };
 }
 
 /** Core refuses a whole request for one choice outside these, so such a choice is left out. */
@@ -90,19 +114,20 @@ export function documentRequest(input: DocumentInput) {
   const { draft, scope, documentMemory } = input;
   const source = chars(draft.source);
   const history = [...input.done].sort((a, b) => a.start - b.start);
-  let pendingFrom = scope?.[0]?.start ?? 0;
-  while (pendingFrom < source.length && !source[pendingFrom]!.trim()) pendingFrom += 1;
-  // Without document memory only the previous context needs translations. Core makes it from the parts that lead up to the
-  // first pending one with nothing but whitespace between, so all of those carry theirs.
+  // Without document memory only the previous context needs translations. Core makes it from the parts that lead up to
+  // each pending range with nothing but whitespace between, so all of those carry theirs.
   const context = new Set<DoneRow>();
   if (!documentMemory) {
-    let from = pendingFrom;
-    for (let index = history.length - 1; index >= 0; index -= 1) {
-      const part = history[index]!;
-      if (part.end > pendingFrom) continue;
-      if (cut(source, { start: part.end, end: from }).trim()) break;
-      context.add(part);
-      from = part.start;
+    for (const start of scope?.length ? scope.map(r => r.start) : [0]) {
+      let from = start;
+      while (from < source.length && !source[from]!.trim()) from += 1;
+      for (let index = history.length - 1; index >= 0; index -= 1) {
+        const part = history[index]!;
+        if (part.end > from) continue;
+        if (cut(source, { start: part.end, end: from }).trim()) break;
+        context.add(part);
+        from = part.start;
+      }
     }
   }
   const done = history.map(part => {
@@ -123,16 +148,22 @@ export function documentRequest(input: DocumentInput) {
   const choices = documentMemory ? input.choices.filter(sendableChoice).map(c => (
     { start: c.start, end: c.end, choice: c.choice, ...(c.rendering === null ? {} : { rendering: c.rendering }) })) : [];
   const profiles = documentMemory ? sanitizeEntityProfiles(input.profiles) : [];
-  return {
+  const base = {
     source: draft.source,
     ...(input.to ? { to: input.to } : {}),
     ...(scope && !input.whole ? { scope: scope.map(({ start, end }) => ({ start, end })) } : {}),
     ...(done.length ? { done } : {}),
     ...(choices.length ? { choices } : {}),
     ...(profiles.length ? { profiles } : {}),
-    ...personalReferences(input, pendingFrom),
     document_memory: documentMemory,
     ...(input.promptReferences ? { include_prompt_references: true } : {}),
     ...(input.drafts ? { include_drafts: true } : {}),
+    ...(input.maxUnits ? { max_units: input.maxUnits } : {}),
   };
+  const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
+  const { refs, limitEnd } = personalReferences(input, budget);
+  if (limitEnd === null || !input.maxUnits) return { ...base, ...refs };
+  const clamped = (scope ?? [{ start: 0, end: source.length }])
+    .flatMap(r => (r.start < limitEnd ? [{ start: r.start, end: Math.min(r.end, limitEnd) }] : []));
+  return { ...base, ...(clamped.length ? { scope: clamped } : {}), ...refs };
 }

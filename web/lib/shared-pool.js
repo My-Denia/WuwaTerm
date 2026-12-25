@@ -79,6 +79,17 @@ function validRow(row, environment) {
 
 // Gives back characters reserved at admission and not sent for translation: only on the day that was charged, never below zero.
 const REFUND_SQL = `UPDATE shared_pool SET character_used = MAX(0, character_used - ?1) WHERE id = 1 AND day_key = ?2 RETURNING id`;
+// Charges extra characters for subsequent units in an admitted multi-unit stream, rolling over UTC midnight atomically.
+const CHARGE_SQL = `UPDATE shared_pool SET
+  day_key = unixepoch()/86400,
+  terms_used = CASE WHEN day_key = unixepoch()/86400 THEN terms_used ELSE 0 END,
+  translation_used = CASE WHEN day_key = unixepoch()/86400 THEN translation_used ELSE 0 END,
+  meta_used = CASE WHEN day_key = unixepoch()/86400 THEN meta_used ELSE 0 END,
+  review_used = CASE WHEN day_key = unixepoch()/86400 THEN review_used ELSE 0 END,
+  character_used = (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1
+  WHERE id = 1 AND day_key <= unixepoch()/86400
+    AND (CASE WHEN day_key = unixepoch()/86400 THEN character_used ELSE 0 END) + ?1 <= ?2
+  RETURNING day_key`;
 
 async function bounded(operation) {
   // This deadline bounds dispatch, not D1 cancellation. A late reservation may
@@ -157,6 +168,16 @@ export async function admitRequest(environment, kind, characters = 0) {
     if (current.second_key > current.clock) return deny('shared_pool_unavailable');
     return deny('shared_pool_busy', minuteFull ? s.retry_after_seconds : 1);
   } catch { return deny('shared_pool_busy', 1); }
+}
+
+export async function chargeCharacters(environment, characters) {
+  if (characters <= 0) return { ok: true };
+  if (!configured(environment) || !Number.isSafeInteger(characters)) return { ok: false, reason: 'unavailable' };
+  const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
+  try {
+    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, limits.charactersPerDay).first());
+    return row === null ? { ok: false, reason: 'exhausted' } : { ok: true, day: row.day_key };
+  } catch { return { ok: false, reason: 'unavailable' }; }
 }
 
 export async function refundCharacters(environment, day, characters) {
