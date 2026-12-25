@@ -26,8 +26,9 @@ import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import { translationNumber } from './translation-number.ts';
 import { isLocalCore } from './ui-runtime.ts';
-import type { TmApplySegmentResult } from './tm-segment.ts';
+import { segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import type { UiLanguage } from './ui-language.ts';
+import { protectedParagraphs } from './workbench-protection.ts';
 import {
   clearWaitTimers,
   dispatchRun as runDispatch,
@@ -1140,11 +1141,20 @@ export class WorkbenchController {
   }
   startTranslateRun(missing?: Rule['missing']): Promise<void> { return tmStartTranslateRun(this.host, missing); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
-  /** Translating again would replace a long translation, or one the user worked on, that is not just the last result. */
-  retranslationNeedsConfirm(): boolean {
+  /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
+  retranslationReplaces(view?: PairView): number {
+    const { draft, formatEnvelope } = this.state;
+    return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
+  }
+  /**
+   * Translating again would replace what a person confirmed or changed, or a long translation that is not just the last
+   * result. A segment that is one paragraph is what the person asked for.
+   */
+  retranslationNeedsConfirm(view?: PairView): boolean {
     const { draft, lastTranslation } = this.state;
-    return !!draft.target.trim() && lastTranslation?.text !== draft.target
-      && (chars(draft.source).length > 2000 || editedByHand(draft));
+    if (view) return segmentParagraphs(view.tCore).length > 1 && this.retranslationReplaces(view) > 0;
+    return !!draft.target.trim() && (this.retranslationReplaces() > 0
+      || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {

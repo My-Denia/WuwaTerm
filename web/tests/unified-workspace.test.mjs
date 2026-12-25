@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
-import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence } from '../lib/semantic-state.js';
+import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
 import { directionOf } from '../lib/direction.js';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 const quiet = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
@@ -285,6 +286,39 @@ test('a long source keeps the automatic direction and translates by segment; onl
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, translated);
   doc.dispose();
+});
+
+test('translating again asks first, and says how many, where that replaces confirmed or changed paragraphs', async () => {
+  for (const [words, blocks] of [['', 1], ['，灯火渐渐亮起'.repeat(150), 3]]) {
+    const doc = controller({ initialMode: 'manuscript', streamPost: documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.')).streamPost });
+    const views = () => semanticSegmentViews(doc.getSnapshot().draft, doc.getSnapshot().semantic, null).items;
+    const settled = async () => {
+      for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
+    };
+    doc.editText('source', [1, 2, 3].map(n => `第${n}句${words}。`).join('\n\n'));
+    await doc.translateInReview();
+    await settled();
+    assert.equal(views().length, blocks);
+    assert.equal(doc.retranslationReplaces(), 0);
+    if (blocks === 1) assert.equal(doc.retranslationNeedsConfirm(), false, 'only this page wrote it');
+
+    doc.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft: doc.getSnapshot().draft })[1]]);
+    assert.deepEqual([doc.retranslationNeedsConfirm(), doc.retranslationReplaces()], [true, 1]);
+    const { target } = doc.getSnapshot().draft;
+    doc.editText('target', target.replace('Line 3.', 'Line three.'));
+    assert.deepEqual([doc.retranslationNeedsConfirm(), doc.retranslationReplaces()], [true, 2]);
+    // One part of the review: asked for by itself it is replaced at once, with others in it not.
+    assert.deepEqual(views().map(view => [doc.retranslationNeedsConfirm(view), doc.retranslationReplaces(view)]),
+      blocks === 1 ? [[true, 2]] : [[false, 0], [false, 1], [false, 1]]);
+
+    await doc.retranslate();
+    await settled();
+    assert.equal(doc.getSnapshot().draft.target.trim(), target.trim());
+    assert.equal(doc.retranslationReplaces(), 0);
+    doc.undo();
+    assert.equal(doc.retranslationReplaces(), 2);
+    doc.dispose();
+  }
 });
 
 test('a request that never got a response is a network failure, for one translation and for a run', async () => {

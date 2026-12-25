@@ -11,6 +11,7 @@ import type {
   Draft,
   ErrorState,
   Finding,
+  PairView,
   PendingStructuredImport,
   PendingWorkfile,
   Snapshot,
@@ -39,7 +40,8 @@ export type PendingReplacement =
   | { kind: 'workfile'; workfile: PendingWorkfile; localDraftSummary?: LocalDraftSummary }
   | { kind: 'structured'; structured: PendingStructuredImport }
   | { kind: 'structured_columns'; structured: PendingStructuredImport }
-  | { kind: 'retranslate' };
+  /** `own`: how many paragraphs a person confirmed or changed go with it. `view`: only this segment. */
+  | { kind: 'retranslate'; own: number; view?: PairView };
 
 type Props = {
   lang: UiLanguage;
@@ -165,7 +167,7 @@ export function WorkspaceDialogs({
     </dialog>
     <dialog className="handoff-dialog" ref={importDialog} aria-labelledby="import-replace-title" aria-describedby="import-replace-description" onCancel={onCancelImport}>
       <h3 id="import-replace-title">{pendingImport?.kind === 'retranslate' ? m.review.retranslateTitle : pendingImport?.kind === 'workfile' ? m.review.workfileReplaceTitle : pendingImport?.kind === 'query' ? w.queryReplaceTitle : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceTitle : m.review.importReplaceTitle}</h3>
-      <p id="import-replace-description">{pendingImport?.kind === 'retranslate' ? m.review.retranslateBody : pendingImport?.kind === 'workfile' ? m.review.workfileReplaceBody : pendingImport?.kind === 'query' ? w.queryReplaceBody : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceBody : pendingImport?.kind === 'structured' ? m.structured.replaceBody : m.review.importReplaceBody}</p>
+      <p id="import-replace-description">{pendingImport?.kind === 'retranslate' ? (pendingImport.own ? fill(m.review.retranslateOwnBody, { n: pendingImport.own }) : m.review.retranslateBody) : pendingImport?.kind === 'workfile' ? m.review.workfileReplaceBody : pendingImport?.kind === 'query' ? w.queryReplaceBody : pendingImport?.kind === 'structured_columns' ? m.structured.columnsReplaceBody : pendingImport?.kind === 'structured' ? m.structured.replaceBody : m.review.importReplaceBody}</p>
       <div className="actions">
         <button ref={keepImportButton} type="button" className="secondary-button" onClick={onCancelImport}>{m.review.dialogKeep}</button>
         <button type="button" className="secondary-button" onClick={() => {
