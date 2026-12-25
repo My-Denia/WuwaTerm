@@ -22,7 +22,7 @@ send optional context when the service supports it.
 translation context and `user-memory-context-v1`, opting in allows each
 translation request to send up to 16 matching personal terms with their notes
 and up to three similar confirmed translation pairs to the connected backend
-and model. The browser stores only the opt-in flag for this feature in
+and model. For this feature, the browser stores only the opt-in flag in
 `localStorage`. Turning it off removes that flag and stops sharing on the next
 request, including during a long translation. Document anchors and text already
 inserted into the manuscript remain subject to the usual document controls.

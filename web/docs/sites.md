@@ -554,9 +554,15 @@ Translation characters are charged with the result, so nothing is ever refunded:
   (`resends_used`), which send only units already charged for.
 - Receipts end with the UTC day. The row holds about 300; beyond that the oldest gives
   way, and that unit would be charged again.
-- Two pages that translate at the same time each keep their own number in memory;
-  `localStorage` has the latest one still in use. If both are closed before everything
-  arrived, the next page can fetch only the latest translation's units for free.
+- Asking for the whole text anew takes a new number and is charged, once a unit has
+  arrived under the old number, or when it replaces an existing translation and an
+  earlier page made the number. Going on with a translation keeps the number, and so
+  does pasting the source into a new page without its translation.
+- `localStorage` has one number, the latest in use. A page that starts while another
+  has not finished goes on with the number of that one; the same units are then charged
+  once for both, other text as usual. The page that finishes first removes the number,
+  and the other writes it back with its next unit or request. If that page is closed
+  before then, what it was charged for and did not get is charged again.
 - A caller that leaves before a unit is finished has seen at most the draft of that
   one unit. Closing the stream stops the model call in progress, which reads at most
   11,000 characters of source. On the public Site the 12,000 characters charged in
@@ -564,8 +570,8 @@ Translation characters are charged with the result, so nothing is ever refunded:
   60,000 more are shown as unfinished drafts (30 requests; the 30 extra ones can
   only show text already charged for).
 - A charge that fails or times out withholds the translation and ends the stream
-  with a retryable error. The unit counts as charged, because the write may have
-  landed.
+  with a retryable error. If the write landed late, its receipt is in the row and the
+  next try is free; otherwise the next try charges it once.
 
 An admission that answers "no" has already proved the database is live, so the
 read that only classifies that refusal cannot turn it into unavailability: when

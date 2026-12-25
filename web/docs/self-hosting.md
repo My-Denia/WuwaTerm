@@ -353,9 +353,9 @@ memory entries in `tm.sqlite3` in the same directory as `WUWATERM_LOCAL_DB_PATH`
 (alongside the admission database), following the same `data/` persistence,
 mode-0600 permissions, and stop-before-copy backup/restore rules.
 
-Public Sites mode keeps translation memory in page memory. Only when you enable
-“Send personal references” does the browser save an opt-in flag in `localStorage`.
-The flag contains no manuscript text, terms or translations.
+Public Sites mode keeps translation memory in page memory. For personal references,
+only when you enable “Send personal references” does the browser save an opt-in flag
+in `localStorage`. The flag contains no manuscript text, terms or translations.
 
 Versions after `0.26.0` add the columns `receipts` and `resends_used` to the
 admission database the first time they start. They remember which parts of a
