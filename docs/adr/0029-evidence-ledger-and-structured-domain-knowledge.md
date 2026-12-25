@@ -7,7 +7,7 @@
 - Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
   decision 4 to the compatibility path.
 - Revised 2026-12-25: corrective calls only restore missing content. The
-  term-driven repair that read this ledger's obligations and the
+  term-driven repair, the evidence ledger whose obligations it read, and the
   `check_tag_binding` part of decision 5 were retired; see
   [Revision 2026-12-25](#revision-2026-12-25).
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
@@ -247,10 +247,9 @@ days of production logs showed what the post-translation repairs actually did.
 
 - **Term-driven repair.** Production logged no term-driven retry. Every
   reference a request can carry is graded `preferred` or `optional`. Locked
-  names, which only `zh->en` requests carry by default, are graded `required`
-  but do not need the repair: the placeholder restore puts them back, a retry
-  for missing paragraphs repeats the locks, and a tag-only `zh->en` retry must
-  keep the draft's words. None of the recorded retries was term-driven. The
+  names, which only `zh->en` requests carry, are graded `required`
+  but do not need the repair: the placeholder restore puts them back and every
+  retry repeats the locks. None of the recorded retries was term-driven. The
   repair, its position analysis and the guards that protected
   drafts from its retries were removed. One of those guards had also rejected a
   retry that restored two lost paragraphs.
@@ -263,17 +262,24 @@ days of production logs showed what the post-translation repairs actually did.
   knowledge-card answers. The misplaced tag it found was real, and no retry
   fixed it. The paired-tag delivery check is unchanged and still rejects lost,
   mismatched or re-parented pairs.
-- **What stays.** One corrective call for an empty answer, missing paragraphs,
-  a lost ordinary placeholder or broken tags; the lock placeholder retry; and
-  rejection of an answer whose paired tags are still broken.
+- **Evidence ledger.** With the term-driven repair gone, nothing read
+  `EvidenceLedger`, its mentions or their grades, so `evidence.py` and the code
+  that filled the ledger were removed. The requests built from 469 recorded
+  source texts are byte for byte the same without it.
+- **What stays.** One corrective call for missing paragraphs, a lost ordinary
+  placeholder, broken tags or markup without words; the lock placeholder retry;
+  and rejection of an answer whose paired tags are still broken. Both retries
+  repeat the whole first request, so a restored passage keeps its official
+  names and personal terms.
 
-Decision 1 keeps the single evidence assembly. Its statements that post-verify
-reads `required` and that review wording reads `preferred` no longer apply.
+Of decision 1, the single admission pass and the single
+`CompactDomainKnowledgeRender` stay, now built by
+`translation_plan.assemble_domain_knowledge`. Everything it says about the
+ledger, obligations and post-verify is history.
 
 ## Evidence
 
-- `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades.
-- `src/wuwaterm/translation_plan.py` - `assemble_request_evidence`,
+- `src/wuwaterm/translation_plan.py` - `assemble_domain_knowledge`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
   ratio, 400/800 character cap *(historical: replaced by 200/800 character cap

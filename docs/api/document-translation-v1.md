@@ -119,7 +119,7 @@ from wuwaterm.application import (
 
 async def translate(db_path, source):
     service = build_term_service(db_path)
-    translator = build_translator(db_path, service=service, en_zh_protocol=True)
+    translator = build_translator(db_path, service=service)
 
     @asynccontextmanager
     async def acquire():

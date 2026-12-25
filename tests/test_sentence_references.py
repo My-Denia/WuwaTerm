@@ -1050,9 +1050,8 @@ def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
 
 def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
     # A quoted spelling and a one-word name continued by an unknown capitalized
-    # word are only formal evidence. They keep their exact spans, are graded
-    # ambiguous/optional instead of preferred, and render as POSSIBLY at, never
-    # as a hard NOT at. The #635 retry check still sees them.
+    # word are only formal evidence. They keep their exact spans and render as
+    # POSSIBLY at, never as a hard NOT at.
     translator = _service(
         tmp_path,
         (_record("阿尔法", "Alpha"), _record("贝塔", "Beta")),
@@ -1073,22 +1072,6 @@ def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
     assert by_surface == {
         "Alpha": ["admitted", "uncertain", "uncertain", "admitted"],
     }
-
-    ledger = plan.evidence_ledger
-    assert ledger is not None
-    graded = [
-        (mention.decision, mention.obligation)
-        for mention in ledger.mentions
-        if mention.surface == "Alpha"
-    ]
-    assert sorted(graded) == sorted(
-        [
-            ("linked", "preferred"),
-            ("linked", "preferred"),
-            ("ambiguous", "optional"),
-            ("ambiguous", "optional"),
-        ]
-    )
 
     prompt = _prompt(plan, to_chinese=True)
     assert "Scoped term references:\n" in prompt

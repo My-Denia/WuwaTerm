@@ -68,7 +68,6 @@ from .lookup import (
     build_lockable_snapshot,
     preferred_exact_entry,
 )
-from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import (
@@ -133,7 +132,6 @@ from .translation_plan import (
     ZH_EN_ARTICLE_HINT,
     ZH_EN_FIDELITY_INSTRUCTION,
     AttemptKind,
-    ConcreteThinkingMode,
     EffortResolution as EffortResolution,
     MemoryReference,
     OperationExecutionBudget as OperationExecutionBudget,
@@ -145,12 +143,10 @@ from .translation_plan import (
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
     CompactDomainKnowledgeRender,
-    RequestEvidence,
-    assemble_request_evidence,
+    assemble_domain_knowledge,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
-    normalize_soft_reference_categories,
     official_source_surfaces,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
@@ -204,12 +200,12 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared translation unit (locks, references, KB, and evidence)."""
+    """One prepared translation unit (locks, references and knowledge)."""
 
     source: str
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
-    evidence: RequestEvidence
+    knowledge: CompactDomainKnowledgeRender
 
 
 @dataclass(frozen=True, slots=True)
@@ -217,14 +213,13 @@ class _SegmentRequest:
     """One segment's complete model request, so that a retry can repeat it.
 
     ``send`` carries everything the first attempt sends: the locked source, the
-    references, the context and the knowledge base. A retry that has to
-    translate text again needs all of them, or the new text loses the official
+    references, the context and the knowledge base. A retry writes the
+    translation again and needs all of them, or the new text loses the official
     names and personal terms the first attempt was given.
     """
 
     locked: LockedSentence
     to_chinese: bool
-    thinking_mode: ConcreteThinkingMode
     send: Callable[..., Awaitable[str]]
 
     async def retry(
@@ -232,7 +227,6 @@ class _SegmentRequest:
     ) -> str:
         """Ask again with ``instruction`` added and restore the locked names."""
         answer = await self.send(
-            thinking_mode=self.thinking_mode,
             prompt_suffix=instruction,
             timeout_seconds=timeout_seconds,
             attempt_kind=attempt_kind,
@@ -361,10 +355,8 @@ def _protected_visible_query_text(protected: ProtectedText) -> str:
     return "".join(parts)
 
 
-# Post-verify repair: one corrective call, only for high-confidence defects. A
-# draft with all its paragraphs is the whole context the model gets back; the
-# large prompt, the locks and the knowledge base are deliberately not resent.
-# A draft short of paragraphs is repaired with the segment's full request.
+# Post-verify repair: one corrective call, only for high-confidence defects. It
+# repeats the segment's full request with the draft and its defects added.
 POST_VERIFY_REPAIR_INSTRUCTION = (
     "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
     "Draft: {draft}\n"
@@ -593,8 +585,6 @@ class SentenceTranslator:
         llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
-        en_zh_protocol: bool = False,
-        en_zh_soft_reference_categories: Sequence[str] = (),
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -612,10 +602,6 @@ class SentenceTranslator:
         self.llm_max_concurrency = max(1, int(llm_max_concurrency))
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
-        self._en_zh_protocol = en_zh_protocol
-        self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
-            en_zh_soft_reference_categories
-        )
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -775,9 +761,7 @@ class SentenceTranslator:
         )
         return resolve_request_policy_from_env(
             timeout_seconds=self.effective_timeout_seconds(llm_config),
-            en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
-            en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
             logger=LOGGER,
             **cfg_kwargs,
         )
@@ -836,11 +820,10 @@ class SentenceTranslator:
             names = cached[1]
         return names
 
-    def _assemble_request_evidence(
+    def _assemble_domain_knowledge(
         self,
         *,
         source_text: str,
-        prepared_text: str,
         locked: LockedSentence,
         to_chinese: bool,
         context: TranslationContextProtocol | None,
@@ -851,17 +834,16 @@ class SentenceTranslator:
         max_chars: int | None = None,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-    ) -> RequestEvidence:
-        """Build this request's single evidence ledger and final KB render."""
+    ) -> CompactDomainKnowledgeRender:
+        """Admit and render this request's knowledge candidates once."""
         context_kb = (
             tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
             if context is not None
             else ()
         )
         snapshot = self.service.snapshot()
-        return assemble_request_evidence(
+        return assemble_domain_knowledge(
             source_text=source_text,
-            prepared_text=prepared_text,
             locked_text=locked.locked_text,
             locks=locked.locks,
             references=locked.references,
@@ -890,7 +872,7 @@ class SentenceTranslator:
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
     ) -> _PreparedUnit:
-        """Prepare one unit's locks, references, KB candidates, and evidence."""
+        """Prepare one unit's locks, references and rendered knowledge."""
         single_nl = (
             (context is None)
             if single_newline_paragraphs is None
@@ -912,9 +894,8 @@ class SentenceTranslator:
             context=context,
             retrieval_mode=retrieval_mode,
         )
-        evidence = self._assemble_request_evidence(
+        knowledge = self._assemble_domain_knowledge(
             source_text=text,
-            prepared_text=text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -922,7 +903,7 @@ class SentenceTranslator:
             structured_facts=kb_result.structured_facts,
             single_newline_paragraphs=single_nl,
         )
-        return _PreparedUnit(text, locked, kb_result, evidence)
+        return _PreparedUnit(text, locked, kb_result, knowledge)
 
     def plan_translation(
         self,
@@ -955,8 +936,7 @@ class SentenceTranslator:
             context=context,
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=unit.kb_result.candidates,
-            evidence_ledger=unit.evidence.ledger,
-            domain_knowledge_render=unit.evidence.domain_knowledge,
+            domain_knowledge_render=unit.knowledge,
             knowledge_revision=unit.kb_result.knowledge_revision,
         )
         return None, plan
@@ -967,7 +947,6 @@ class SentenceTranslator:
         *,
         policy: RequestPolicy | None = None,
         model: str | None = None,
-        thinking_mode_override: ConcreteThinkingMode | None = None,
         prompt_suffix: str = "",
         timeout_override: float | None = None,
         attempt_kind: AttemptKind = "initial",
@@ -991,7 +970,6 @@ class SentenceTranslator:
             policy=active_policy,
             provider_profile=self._provider_profile,
             model=model,
-            thinking_mode_override=thinking_mode_override,
             prompt_suffix=prompt_suffix,
             timeout_override=timeout_override,
             attempt_kind=attempt_kind,
@@ -1195,7 +1173,6 @@ class SentenceTranslator:
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
-            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1260,7 +1237,6 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
-            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1450,11 +1426,9 @@ class SentenceTranslator:
                 request,
                 text,
                 translated,
-                before_llm_call=before_llm_call,
                 policy=policy,
                 budget=budget,
                 execution_budget=op_budget,
-                llm_config=llm_config,
             )
         except LLMTranslationError as exc:
             if propagate_errors:
@@ -1480,7 +1454,6 @@ class SentenceTranslator:
         return _SegmentRequest(
             locked=unit.locked,
             to_chinese=to_chinese,
-            thinking_mode=policy.configured_mode(to_chinese=to_chinese),
             send=partial(
                 self._call_llm_async_limited,
                 unit.locked.locked_text,
@@ -1495,8 +1468,7 @@ class SentenceTranslator:
                 domain_knowledge_candidates=unit.kb_result.candidates,
                 kb_source_text=unit.source,
                 knowledge_revision=unit.kb_result.knowledge_revision,
-                evidence_ledger=unit.evidence.ledger,
-                domain_knowledge_render=unit.evidence.domain_knowledge,
+                domain_knowledge_render=unit.knowledge,
                 llm_config=llm_config,
             ),
         )
@@ -1507,11 +1479,9 @@ class SentenceTranslator:
         source_text: str,
         translated: str,
         *,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
-        llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """Shared post-processing for both single-unit and streamed batch groups."""
         translated = _require_nonblank_llm_output(translated)
@@ -1524,11 +1494,9 @@ class SentenceTranslator:
             regrouped,
             request=request,
             answer=translated,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=execution_budget,
-            llm_config=llm_config,
         )
         final = regrouped if verified is None else verified
         # The delivery decision, after every repair and independent of it:
@@ -1675,7 +1643,7 @@ class SentenceTranslator:
         """What keeps an answer from being a complete delivery, by direction.
 
         Both directions report broken paired inline tags. ``en->zh`` also
-        reports an empty answer, missing paragraphs, lost ordinary placeholders
+        reports markup without words, missing paragraphs, lost ordinary placeholders
         and other lost or unbalanced markup. Wording is never a defect here.
 
         Each finding stays its own entry, carrying the span text and counts the
@@ -1734,46 +1702,36 @@ class SentenceTranslator:
 
     async def _post_verified_translation(
         self,
-        prepared: str,
-        regrouped: str,
+        source: str,
+        draft: str,
         *,
         request: _SegmentRequest,
         answer: str,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
-        llm_config: LlmRuntimeConfig | None = None,
-        defect_source: str | None = None,
-        defect_target: str | None = None,
-        html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
         """One corrective call for an answer that is not complete.
 
         ``en->zh`` repairs missing paragraphs, lost ordinary placeholders and
-        broken tags; ``zh->en`` repairs broken paired tags only. A draft that
-        has all its paragraphs is corrected from the source, the draft and the
-        defect list alone. A draft short of paragraphs needs text translated
-        again, so its retry repeats ``request`` in full -- locks, references,
-        context and knowledge base -- and shows the model its own ``answer``,
-        lock placeholders included. The retry replaces the draft only when
-        :meth:`_repair_is_better` says so. With a deadline, a draft that only
-        lacks paragraphs is still delivered when the repair runs out of time or
-        calls; every other defect fails the segment.
+        broken tags; ``zh->en`` repairs broken paired tags only. The retry
+        repeats ``request`` in full -- locks, references, context and knowledge
+        base -- and shows the model its own ``answer``, lock placeholders
+        included. It replaces the draft only when it keeps every lock
+        placeholder and :meth:`_repair_is_better` says so. With a deadline, a
+        draft that only lacks paragraphs is still delivered when the repair
+        runs out of time or calls; every other defect fails the segment.
 
-        The protected path passes its own visible text for the defect check
-        (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
-        the answer reader that turns the model retry, locked names already
-        restored, back into validated visible text, or ``None`` when the retry
-        broke the structure. The returned string is that retry before
-        ``render``; the caller renders the accepted answer again.
+        ``source`` and ``draft`` are the visible texts the check compares. The
+        protected path also passes ``render``: the answer reader that turns the
+        model retry, locked names already restored, back into validated visible
+        text, or ``None`` when the retry broke the structure. The returned
+        string is that retry before ``render``.
         """
         to_chinese = request.to_chinese
-        review_source = prepared if defect_source is None else defect_source
-        review_target = regrouped if defect_target is None else defect_target
         baseline = self._deterministic_translation_defects(
-            review_source, review_target, to_chinese=to_chinese
+            source, draft, to_chinese=to_chinese
         )
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None and op_budget.is_cancelled:
@@ -1781,7 +1739,7 @@ class SentenceTranslator:
             op_budget.check_can_continue()
         if not baseline:
             return None
-        # Fewer paragraphs are still a readable delivery; an empty answer, a
+        # Fewer paragraphs are still a readable delivery; markup without words, a
         # lost placeholder or broken markup is not.
         structural = any(
             item.rule_id != "paragraph_count_mismatch" for item in baseline
@@ -1801,7 +1759,6 @@ class SentenceTranslator:
             if structural and remaining is not None:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget")
             return None
-        short = missing_paragraph_count(review_source, review_target) > 0
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
@@ -1810,34 +1767,16 @@ class SentenceTranslator:
         )
         suffix = repair_template.format(
             defects="\n".join(f"- {message}" for message in unique_messages),
-            draft=answer if short else regrouped,
+            draft=answer,
         )
-        if short:
-            suffix += self._layout_repair_note(review_source, review_target)
+        if missing_paragraph_count(source, draft) > 0:
+            suffix += self._layout_repair_note(source, draft)
         if budget is not None:
             budget.consume_corrective_call()
         try:
-            if short:
-                retried = await request.retry(
-                    suffix, attempt_kind="paragraph_repair", timeout_seconds=timeout_seconds
-                )
-            else:
-                retried = _require_nonblank_llm_output(
-                    await self._call_llm_async_limited(
-                        prepared,
-                        (),
-                        html_mode=html_mode,
-                        to_chinese=to_chinese,
-                        before_llm_call=before_llm_call,
-                        thinking_mode="disabled",
-                        prompt_suffix=suffix,
-                        timeout_seconds=timeout_seconds,
-                        attempt_kind="paragraph_repair",
-                        execution_budget=execution_budget,
-                        policy=policy,
-                        llm_config=llm_config,
-                    )
-                )
+            retried = await request.retry(
+                suffix, attempt_kind="paragraph_repair", timeout_seconds=timeout_seconds
+            )
         except LLMTranslationError as exc:
             if exc.reason == "cancelled":
                 raise
@@ -1858,11 +1797,11 @@ class SentenceTranslator:
             # lines back into the source's paragraphs before judging it, exactly
             # as the first answer was regrouped. The protected path keeps its
             # own restore order: render already regrouped and validated it.
-            retried = self._regroup_answer(prepared, rendered)
+            retried = self._regroup_answer(source, rendered)
             rendered = retried
         if not self._repair_is_better(
-            review_source,
-            review_target,
+            source,
+            draft,
             rendered,
             baseline=baseline,
             to_chinese=to_chinese,
@@ -1879,13 +1818,10 @@ class SentenceTranslator:
         request: _SegmentRequest,
         answer: str,
         draft: ProtectedText,
-        draft_model_text: str,
         source_visible: str,
-        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
-        llm_config: LlmRuntimeConfig | None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
@@ -1914,18 +1850,13 @@ class SentenceTranslator:
             return _protected_visible_query_text(restored)
 
         raw = await self._post_verified_translation(
-            protected.for_model(),
-            draft_model_text,
+            source_visible,
+            _protected_visible_query_text(draft),
             request=request,
             answer=answer,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=execution_budget,
-            llm_config=llm_config,
-            defect_source=source_visible,
-            defect_target=_protected_visible_query_text(draft),
-            html_mode=True,
             render=render,
         )
         return accepted[-1] if raw is not None and accepted else None
@@ -2030,9 +1961,8 @@ class SentenceTranslator:
             if is_configured
             else DomainKnowledgeCandidatesResult()
         )
-        evidence = self._assemble_request_evidence(
+        knowledge = self._assemble_domain_knowledge(
             source_text=visible_text,
-            prepared_text=visible_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
@@ -2051,7 +1981,7 @@ class SentenceTranslator:
             )
         )
         request = self._segment_request(
-            _PreparedUnit(visible_text, locked, kb_result, evidence),
+            _PreparedUnit(visible_text, locked, kb_result, knowledge),
             to_chinese=to_chinese,
             context=context,
             before_llm_call=before_llm_call,
@@ -2080,18 +2010,18 @@ class SentenceTranslator:
             request=request,
             answer=translated,
             draft=final,
-            draft_model_text=regrouped,
             source_visible=visible_text,
-            before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=op_budget,
-            llm_config=llm_config,
         )
         if verified is not None:
             final = verified
-        # Delivery decision, after any repair: visible body tags must survive
-        # even though the opaque structures were restored and validated already.
+        # Delivery decision, after any repair: the structures were restored and
+        # validated already, but an answer can still keep them and no text, or
+        # lose a visible body tag.
+        if "".join(protected.visible_segments).strip():
+            _require_nonblank_llm_output("".join(final.visible_segments))
         self._require_paired_tag_integrity(
             visible_text, _protected_visible_query_text(final)
         )
@@ -2106,7 +2036,6 @@ class SentenceTranslator:
         references: Sequence[TermReference] = (),
         before_llm_call: LlmCallGuard | None = None,
         context: TranslationContextProtocol | None = None,
-        thinking_mode: ConcreteThinkingMode | None = None,
         prompt_suffix: str = "",
         timeout_seconds: float | None = None,
         attempt_kind: AttemptKind = "initial",
@@ -2115,17 +2044,15 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         llm_config: LlmRuntimeConfig | None = None,
         on_content: Callable[[str], None] | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
-        ``thinking_mode`` and ``timeout_seconds`` are the two knobs a corrective
-        call needs: the post-verify repair that turns thinking off, and the retry that
-        has to fit inside what is left of the request's budget. Corrective calls with a
-        document deadline include the queue and admission guard in that window.
+        ``timeout_seconds`` lets a corrective call fit inside what is left of the
+        request's budget. Corrective calls with a document deadline include the
+        queue and admission guard in that window.
         """
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None:
@@ -2179,15 +2106,10 @@ class SentenceTranslator:
                 own_rem = op_budget.own_remaining_seconds()
                 if own_rem is not None:
                     attempt_timeout = min(attempt_timeout, max(0.05, own_rem))
-            resolved_thinking_mode = thinking_mode
-            if resolved_thinking_mode is None and policy is not None:
-                resolved_thinking_mode = policy.configured_mode(to_chinese=to_chinese)
-                effort_resolution = self._provider_profile.resolve_effort(
-                    resolved_thinking_mode
-                )
-                request_trace.note_thinking(
-                    resolved_thinking_mode, resolved_thinking_mode
-                )
+            if policy is not None:
+                thinking_mode = policy.configured_mode(to_chinese=to_chinese)
+                effort_resolution = self._provider_profile.resolve_effort(thinking_mode)
+                request_trace.note_thinking(thinking_mode, thinking_mode)
                 request_trace.note_effort_resolution(
                     requested_effort=effort_resolution.requested_effort,
                     effective_effort=redact_effective_effort(
@@ -2206,8 +2128,6 @@ class SentenceTranslator:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
-            if evidence_ledger is not None:
-                extra_kb_kwargs["evidence_ledger"] = evidence_ledger
             if domain_knowledge_render is not None:
                 extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
             if on_content is not None:
@@ -2225,10 +2145,9 @@ class SentenceTranslator:
                     to_chinese=to_chinese,
                     timeout_seconds=attempt_timeout,
                     client=client,
-                    en_zh_protocol=self._en_zh_protocol,
                     references=references,
                     context=context,
-                    thinking_mode=resolved_thinking_mode,
+                    policy=policy,
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
@@ -2242,10 +2161,9 @@ class SentenceTranslator:
                     to_chinese=to_chinese,
                     timeout_seconds=attempt_timeout,
                     client=client,
-                    en_zh_protocol=self._en_zh_protocol,
                     references=references,
                     context=context,
-                    thinking_mode=resolved_thinking_mode,
+                    policy=policy,
                     prompt_suffix=prompt_suffix,
                     provider_profile=self._provider_profile,
                     attempt_kind=attempt_kind,
@@ -2456,8 +2374,8 @@ class SentenceTranslator:
         revs = {u.kb_result.knowledge_revision for u in units if u.kb_result.knowledge_revision is not None}
         kb_revision = next(iter(revs)) if len(revs) == 1 else None
         m = max(1, len(units))
-        evidence = self._assemble_request_evidence(
-            source_text=source_text, prepared_text=source_text, locked=merged_locked,
+        knowledge = self._assemble_domain_knowledge(
+            source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
             max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
@@ -2469,8 +2387,8 @@ class SentenceTranslator:
             source_text=source_text, prepared_text=source_text, locked_text=merged_locked.locked_text,
             locks=merged_locked.locks, references=merged_locked.references, to_chinese=to_chinese,
             html_mode=False, context=context, prompt_templates=current_prompt_templates(),
-            domain_knowledge_candidates=merged_kb, evidence_ledger=evidence.ledger,
-            domain_knowledge_render=evidence.domain_knowledge, knowledge_revision=kb_revision,
+            domain_knowledge_candidates=merged_kb, domain_knowledge_render=knowledge,
+            knowledge_revision=kb_revision,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
@@ -2486,7 +2404,7 @@ class SentenceTranslator:
             kb_keys = {
                 *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
-                *((r.entity_id, normalize_text(r.source)) for r in unit.evidence.domain_knowledge.references),
+                *((r.entity_id, normalize_text(r.source)) for r in unit.knowledge.references),
             }
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
@@ -2548,11 +2466,9 @@ class SentenceTranslator:
             ),
             unit.source,
             raw_target,
-            before_llm_call=before_llm_call,
             policy=prepared.policy,
             budget=seg_budget,
             execution_budget=op_budget,
-            llm_config=llm_config,
         )
 
     async def run_batch_stream(
@@ -2878,17 +2794,15 @@ async def _call_llm_async(
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     transport: httpx.AsyncBaseTransport | None = None,
     client: httpx.AsyncClient | None = None,
-    en_zh_protocol: bool = False,
     references: Sequence[TermReference] = (),
     context: TranslationContextProtocol | None = None,
-    thinking_mode: ConcreteThinkingMode | None = None,
+    policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -2920,17 +2834,15 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            en_zh_protocol=en_zh_protocol,
             context=context,
             timeout_seconds=attempt_timeout,
-            thinking_mode=thinking_mode,
+            policy=policy,
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_content=on_content,
@@ -2953,17 +2865,15 @@ async def _call_llm_async(
             html_mode=html_mode,
             to_chinese=to_chinese,
             references=references,
-            en_zh_protocol=en_zh_protocol,
             context=context,
             timeout_seconds=scoped_attempt_timeout,
-            thinking_mode=thinking_mode,
+            policy=policy,
             prompt_suffix=prompt_suffix,
             provider_profile=provider_profile,
             attempt_kind=attempt_kind,
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_content=on_content,
@@ -2977,18 +2887,16 @@ async def _call_llm_async_with_client(
     locks: tuple[tuple[str, str, str], ...],
     html_mode: bool = False,
     to_chinese: bool = False,
-    en_zh_protocol: bool = False,
     references: Sequence[TermReference | tuple[str, str, str, str]] = (),
     context: TranslationContextProtocol | None = None,
     timeout_seconds: float | None = None,
-    thinking_mode: ConcreteThinkingMode | None = None,
+    policy: RequestPolicy | None = None,
     prompt_suffix: str = "",
     provider_profile: ProviderProfile = DEFAULT_PROVIDER_PROFILE,
     attempt_kind: AttemptKind = "initial",
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -2996,11 +2904,9 @@ async def _call_llm_async_with_client(
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
-    The three optional arguments belong to a corrective call and are all
-    ``None``/empty on the ordinary path, which is what keeps an ordinary request
-    byte-for-byte what it was: ``timeout_seconds`` bounds this attempt alone,
-    ``thinking_mode`` replaces the mode the environment would resolve, and
-    ``prompt_suffix`` is one instruction appended after the prompt.
+    ``timeout_seconds`` bounds this attempt alone, ``policy`` carries the
+    thinking mode the caller already resolved (without it the environment
+    decides), and ``prompt_suffix`` is one instruction appended after the prompt.
     """
     coerced_refs = tuple(_coerce_term_reference(item) for item in references)
     kb_tuple = tuple(domain_knowledge_candidates)
@@ -3029,7 +2935,6 @@ async def _call_llm_async_with_client(
         context=context,
         prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
-        evidence_ledger=evidence_ledger,
         domain_knowledge_render=domain_knowledge_render,
         knowledge_revision=knowledge_revision,
     )
@@ -3047,25 +2952,14 @@ async def _call_llm_async_with_client(
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
     )
-    policy = (
-        resolve_request_policy_from_env(
-            timeout_seconds=effective_timeout,
-            en_zh_protocol=en_zh_protocol,
-            to_chinese=to_chinese,
-            logger=LOGGER,
-            **cfg_kwargs,
+    if policy is None:
+        policy = resolve_request_policy_from_env(
+            to_chinese=to_chinese, logger=LOGGER, **cfg_kwargs
         )
-        if thinking_mode is None
-        else RequestPolicy(
-            timeout_seconds=effective_timeout,
-            en_zh_protocol=en_zh_protocol,
-        )
-    )
     spec = build_translation_request_spec(
         plan,
         policy=policy,
         provider_profile=provider_profile,
-        thinking_mode_override=thinking_mode,
         prompt_suffix=prompt_suffix,
         timeout_override=timeout_seconds,
         attempt_kind=attempt_kind,

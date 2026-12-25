@@ -36,7 +36,7 @@ from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import (
     TranslationPlan,
-    assemble_request_evidence,
+    assemble_domain_knowledge,
     build_translation_prompt,
     render_compact_domain_knowledge,
 )
@@ -336,7 +336,7 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
     try:
         source = "Qingfeng uses Gale Edge."
         _exact, plan = translator.plan_translation(source, to_chinese=True)
-        assert plan is not None and plan.evidence_ledger is not None
+        assert plan is not None and plan.domain_knowledge_render is not None
         built = build_translation_prompt(plan)
         assert built.rendered_references.knowledge_revision == plan.knowledge_revision
         system = built.messages[0]["content"]
@@ -348,27 +348,19 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         # Background never repeats the official source=target line.
         assert len(re.findall(r"Qingfeng\s*=\s*清风", system)) == 1
 
-        background = [
-            mention
-            for mention in plan.evidence_ledger.mentions
-            if mention.mention_id.startswith("structured_background:")
-        ]
-        assert background
-        assert all(
-            mention.obligation == "optional" for mention in background
-        )
+        assert plan.domain_knowledge_render.background_facts
 
         # An uncertain name position cannot authorize the dossier by itself;
         # the admitted occurrence in the text still can.
         _exact, uncertain_plan = translator.plan_translation(
             "Qingfeng Voss uses Gale Edge.", to_chinese=True
         )
-        assert uncertain_plan is not None and uncertain_plan.evidence_ledger is not None
+        assert uncertain_plan is not None
+        assert uncertain_plan.domain_knowledge_render is not None
         assert not [
-            mention
-            for mention in uncertain_plan.evidence_ledger.mentions
-            if mention.mention_id.startswith("structured_background:")
-            and mention.surface == "Qingfeng"
+            fact
+            for fact in uncertain_plan.domain_knowledge_render.background_facts
+            if fact.surface == "Qingfeng"
         ]
         uncertain_built = build_translation_prompt(uncertain_plan)
         assert "Qingfeng — 性别" not in uncertain_built.messages[0]["content"]
@@ -410,10 +402,10 @@ def test_completely_evicted_background_leaves_no_kb_revision() -> None:
         hint="ability: " + "长" * 200,
         anchored=True,
     )
-    evidence = assemble_request_evidence(
+    render = assemble_domain_knowledge(
         source_text=source, to_chinese=True, structured_facts=(anchored,)
     )
-    assert evidence.domain_knowledge.background_facts == ()
+    assert render.background_facts == ()
     plan = TranslationPlan(
         source_text=source,
         prepared_text=source,
@@ -421,8 +413,7 @@ def test_completely_evicted_background_leaves_no_kb_revision() -> None:
         locks=(),
         references=(),
         to_chinese=True,
-        evidence_ledger=evidence.ledger,
-        domain_knowledge_render=evidence.domain_knowledge,
+        domain_knowledge_render=render,
         knowledge_revision="a" * 64,
     )
     built = build_translation_prompt(plan)
@@ -495,19 +486,6 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
     assert len(render.references) == 1
     # The trimmed hint is absent from the reference gloss too.
     assert render.references[0].gloss is None
-
-    evidence = assemble_request_evidence(
-        source_text=source,
-        to_chinese=True,
-        domain_knowledge_candidates=(candidate,),
-        structured_facts=(oversized_hint,),
-    )
-    kb_mentions = [
-        mention
-        for mention in evidence.ledger.mentions
-        if mention.mention_id.startswith("domain_knowledge:")
-    ]
-    assert kb_mentions and kb_mentions[0].semantic_note is None
 
     kept_hint = StructuredEntityFact(
         entity_id="term:a", surface="TermA", hint="ability: X"
@@ -583,13 +561,13 @@ def test_runtime_runs_no_second_prompt_admission(
         tp, "prepare_prompt_domain_knowledge_candidates", counted_prepare
     )
     try:
-        # Include an unlocked KB entity ("星辉") so ``assemble_request_evidence``
+        # Include an unlocked KB entity ("星辉") so ``assemble_domain_knowledge``
         # exercises the single prompt-admission call rather than short-circuiting
         # on an empty candidate list once dictionary-covered phrases are skipped.
         _exact, plan = translator.plan_translation(
             "清风在星辉下挥出风刃。", to_chinese=False
         )
-        assert plan is not None and plan.evidence_ledger is not None
+        assert plan is not None
         assert calls == 1
     finally:
         translator.close_knowledge_reader()

@@ -898,7 +898,7 @@ def test_declared_truncation_is_refused_not_returned_as_a_translation(
     store = DeviceStore(settings.device_db_path)
     store.initialize()
     translator = SentenceTranslator(
-        sample_db, llm_transport=httpx.MockTransport(model), en_zh_protocol=True
+        sample_db, llm_transport=httpx.MockTransport(model)
     )
     app = create_app(settings, device_store=store, translator=translator)
     _, token = issue_device(store, "owner desktop")
@@ -3702,7 +3702,6 @@ def _transport_app(tmp_path, sample_db, monkeypatch, handler, **overrides):
     store.initialize()
     translator = SentenceTranslator(
         sample_db,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     app = create_app(settings, device_store=store, translator=translator)
@@ -3995,7 +3994,6 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
     store.initialize()
     translator = SentenceTranslator(
         sample_db,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     app = create_app(settings, device_store=store, translator=translator)

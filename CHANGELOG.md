@@ -24,8 +24,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - A guide titled in Traditional Chinese (`鳴潮攻略`) now keeps official terms in
   its later paragraphs, as one titled `鸣潮攻略` already did.
 - After a translation comes back, Core now asks the model again only when the
-  answer is incomplete: empty, missing paragraphs, or missing a placeholder or
-  tag. The following changes come with it:
+  answer is incomplete: it lacks paragraphs, a placeholder or a tag, or it is
+  markup without words. The following changes come with it:
   - English gender switches such as `{Male=his;Female=her}` are no longer
     written back into a Chinese translation. A changed switch, or a placeholder
     the source does not have, no longer costs a second model call.
@@ -33,15 +33,22 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     official names can no longer reject it. The repair for missing official
     names and the check for a tag moved to another word were retired: neither
     had fixed a recorded translation.
-  - The second request for missing paragraphs always repeats the official names,
-    personal terms and context of the first. Before, an `en->zh` request could
-    go out without them, so a restored paragraph could miss a personal term.
+  - The second request always repeats the official names, personal terms and
+    context of the first. Before, an `en->zh` request could go out without them,
+    so a restored paragraph or tag could miss a personal term.
   - A translation that is still short of paragraphs is delivered but no longer
     cached, so translating the same text again asks the model again.
   - Operators: the per-request log no longer writes `paragraph_repair=` and
     `post_verify_retained=`, and the metrics snapshot no longer has
     `strategy.paragraph_repair` and `strategy.post_verify_repair.retained`. The
     `post_verify_repair` fields that remain cover both cases.
+- A translation of formatted text that came back with its markup but no words is
+  now an error, like an empty plain answer. It used to be delivered and cached
+  as finished.
+- Python callers: `SentenceTranslator` no longer accepts
+  `en_zh_soft_reference_categories`, neither it nor `build_translator` accepts
+  `en_zh_protocol`, and the `wuwaterm.evidence` module is gone. The
+  `en_zh_protocol` option had stopped changing any request.
 
 ## 0.41.0 - 2026-12-25
 

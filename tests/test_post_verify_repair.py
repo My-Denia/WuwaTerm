@@ -273,7 +273,7 @@ def test_post_verify_never_delivers_placeholder_loss_on_budget_stop(
                     to_chinese=True, context=None, before_llm_call=None,
                     policy=policy, execution_budget=budget, llm_config=None,
                 ),
-                answer=draft, before_llm_call=None, policy=policy,
+                answer=draft, policy=policy,
                 budget=budget.segment_budget(), execution_budget=budget,
             )
         assert error.value.reason == reason

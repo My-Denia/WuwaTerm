@@ -56,18 +56,10 @@ TEST_SECRET = "unguessable-material-for-tests-0123456789abcdef"
 
 
 def build_app(tmp_path: Path, db_path: Path, **overrides):
-    # These tests drive the hard-lock placeholder diagnostics. G4 makes every
-    # official en->zh lock a soft reference, so the narrowing experiment keeps
-    # the fixture's core terms hard-locked here.
     from wuwaterm.sentence import SentenceTranslator
 
     return build_client_app(
-        tmp_path,
-        db_path,
-        translator=SentenceTranslator(
-            db_path, en_zh_soft_reference_categories=("item",)
-        ),
-        **overrides,
+        tmp_path, db_path, translator=SentenceTranslator(db_path), **overrides
     )
 
 
@@ -159,7 +151,8 @@ def test_llm_diagnostic_correlates_without_exposing_content(
 ):
     app, store = build_app(tmp_path, sample_db)
     device, token = issue_device(store)
-    source = "Echo replies in this diagnostic example."
+    # A one-character name beside the same character in another word is locked.
+    source = "椿的红椿蕊诊断示例。"
     output_marker = "synthetic-output-must-not-be-logged"
     calls = []
 
@@ -219,7 +212,7 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
         if arrived == 2:
             ready.set()
         await asyncio.wait_for(ready.wait(), 5)
-        return " " if "first" in locked_text else locked_text + locks[0][0]
+        return " " if "第一" in locked_text else locked_text + locks[0][0]
 
     enable_diagnostic_llm(monkeypatch, answer)
 
@@ -234,8 +227,7 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
                 json={"text": text},
                 headers=bearer(token),
             )
-            for text in ("Echo says the first diagnostic sentence.",
-                         "Echo says the second diagnostic sentence.")
+            for text in ("椿的红椿蕊，第一句诊断。", "椿的红椿蕊，第二句诊断。")
         ])
 
     with captured_records() as captured:

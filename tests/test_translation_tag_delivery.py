@@ -81,7 +81,6 @@ def _repair(translator, source: str, draft: str):
                     llm_config=None,
                 ),
                 answer=draft,
-                before_llm_call=None,
                 policy=policy,
             )
         finally:
@@ -375,9 +374,8 @@ def test_zh_en_tag_repair_may_also_restore_a_missing_paragraph(tmp_path):
 
 
 @pytest.mark.parametrize("html", [False, True], ids=["plain", "html"])
-def test_a_retry_for_missing_paragraphs_repeats_the_request_and_keeps_names(
-    tmp_path, html
-):
+@pytest.mark.parametrize("short", [False, True], ids=["tag", "paragraph"])
+def test_a_retry_repeats_the_whole_request_and_keeps_names(tmp_path, short, html):
     source = "暮色里，<te href=1>旧灯塔</te>亮着。\n\n心说：“拿好潮心石。”"
     context = TranslationContext(
         user_glossary_references=(
@@ -393,11 +391,13 @@ def test_a_retry_for_missing_paragraphs_repeats_the_request_and_keeps_names(
         (name,) = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", user)
         edges = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", user) or ["", ""]
         text = (
-            f"At dusk, the old lighthouse is lit, says {name}."
-            if index == 0
-            else "At dusk, <te href=1>the old lighthouse</te> is lit.\n\n"
+            "At dusk, <te href=1>the old lighthouse</te> is lit.\n\n"
             f'{name} said, "Keep the Tideheart."'
         )
+        if index == 0:
+            text = re.sub(r"</?te[^>]*>", "", text)
+            if short:
+                text = f"At dusk, the old lighthouse is lit, says {name}."
         return edges[0] + text + edges[1]
 
     translator, llm = _translator(
@@ -424,7 +424,9 @@ def test_a_retry_for_missing_paragraphs_repeats_the_request_and_keeps_names(
     assert second["messages"][1:] == first["messages"][1:]
     # The draft is shown as the model wrote it, token included, or the model
     # copies the restored name and the token goes missing.
-    assert "says __WUWA_TERM_" in second["messages"][0]["content"]
+    draft = second["messages"][0]["content"].rpartition("\nDraft: ")[2]
+    assert "__WUWA_TERM_" in draft
+    assert ("exactly 2 paragraphs" in draft) is short
 
 
 # --------------------------------------------------------------------------

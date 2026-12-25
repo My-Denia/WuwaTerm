@@ -90,7 +90,7 @@ def semantic_app(tmp_path, sample_db, model: ScriptedLlm | None = None, **overri
         settings = build_settings(tmp_path, sample_db, **overrides)
         store = DeviceStore(settings.device_db_path)
         store.initialize()
-        app = create_app(settings, device_store=store, translator=SentenceTranslator(sample_db, llm_transport=model.transport, en_zh_protocol=True))
+        app = create_app(settings, device_store=store, translator=SentenceTranslator(sample_db, llm_transport=model.transport))
     _, token = issue_device(store, "reviewer", [SCOPE_META, SCOPE_TRANSLATE])
     return app, store, token
 

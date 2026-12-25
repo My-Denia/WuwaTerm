@@ -77,7 +77,6 @@ def _build_api_app(tmp_path: Path, db_path: Path, handler: Any):
     store.initialize()
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     app = create_app(settings, device_store=store, translator=translator)
@@ -288,7 +287,7 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
 ):
     db_path = make_terms_db(tmp_path / "terms.db", TERMS_RECORDS)
     _configure_llm(monkeypatch)
-    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    translator = SentenceTranslator(db_path)
     source = "今汐在速切队里是主C。"
     prepared = translator.prepare_text(source)
 

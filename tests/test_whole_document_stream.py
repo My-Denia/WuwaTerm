@@ -895,9 +895,8 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
         def fake_prepare_unit(text, **kwargs):
             refs = (r0,) if text == g0 else ((r1,) if text == g1 else ())
             locked = LockedSentence(text, (), refs)
-            ev = tr._assemble_request_evidence(
+            knowledge = tr._assemble_domain_knowledge(
                 source_text=text,
-                prepared_text=text,
                 locked=locked,
                 to_chinese=True,
                 context=None,
@@ -905,7 +904,7 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
                 structured_facts=(),
                 single_newline_paragraphs=False,
             )
-            return _PreparedUnit(text, locked, empty_kb, ev)
+            return _PreparedUnit(text, locked, empty_kb, knowledge)
 
         monkeypatch.setattr(tr, "_prepare_unit", fake_prepare_unit)
         prep = tr.prepare_batch_request((g0, g1, g2), full, to_chinese=True)

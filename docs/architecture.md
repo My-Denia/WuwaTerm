@@ -309,7 +309,7 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `evidence`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
 | Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application`, `document_translation`, `document_selection` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -537,18 +537,17 @@ translation layer only: the public `structure-check-v1` output is unchanged.
 
 **Corrective call for incomplete answers.** After the lock placeholders are
 restored, an answer gets at most one corrective call, and only when it is not a
-complete delivery. In `en->zh` that means an empty answer, fewer paragraphs
-than the source, a lost ordinary placeholder, or a lost or broken tag; `zh->en`
-repairs broken paired tags. A lock placeholder that did not survive has its own
+complete delivery. In `en->zh` that means fewer paragraphs than the source, a
+lost ordinary placeholder, a lost or broken tag, or HTML structure that came
+back without words; `zh->en` repairs broken paired tags. A completely blank
+answer fails at once in both directions. A lock placeholder that did not survive has its own
 bounded retry, which draws on the same corrective slot. Wording never starts a
 call: official names, numbers and extra paragraphs are left as the model wrote
 them, and so is a gender switch such as `{Male=his;Female=her}`, whose values
-are text to translate. A draft that has all its paragraphs is corrected from the
-source, the draft and the defect list, without thinking. A draft short of
-paragraphs needs text translated again, so its retry repeats the segment's whole
-first request (locks, references, context, knowledge base, thinking mode), adds
-the defects and the paragraph count, and restores the locks before the answer is
-judged. The corrective answer replaces the draft only when no
+are text to translate. The retry repeats the segment's whole first request
+(locks, references, context, knowledge base, thinking mode), adds the draft and
+its defects, and restores the locks before the answer is judged; an answer that
+lost a lock placeholder is rejected. The corrective answer replaces the draft only when no
 paired tag is broken, no structure damage was added and fewer defects remain
 (or the layout defect became a smaller one). A draft that is still short of
 paragraphs is delivered, because it is readable, but `application` does not
@@ -569,11 +568,8 @@ exposes both plain and protected units. Released Web, Windows and Telegram
 clients use the document endpoint; the `legacy_long` compatibility path
 remains until retired separately.
 
-**One evidence assembly per request.** `evidence.EvidenceLedger` is the
-single immutable record of one request's mentions, each graded `required`,
-`preferred`, `optional` or `none`. The grades describe the evidence a prompt was
-built from; no corrective call reads them. `translation_plan.assemble_request_evidence` builds that
-ledger and the final compact knowledge block together exactly once: prompt
+**One knowledge assembly per request.** `translation_plan.assemble_domain_knowledge`
+builds the compact knowledge block exactly once: prompt
 admission runs once, then `render_compact_domain_knowledge` returns the
 immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
 `body`, `block` and `references` describe the exact same entries. Rendered lines use a pure character ceiling (200 characters for short sources
@@ -592,15 +588,13 @@ bytes, `prompt_references.items` and the call's `kb_revision` all consume that
 one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
 dossier slot (`pronoun_from_sex`) as read-only background lines (`surface — 性别: …` /
-`pronoun: …`): never non-pronoun lore/ability/outfit/ref fields, never a second
-`source=target`, never a required obligation, and always `optional` in the ledger. A
-hint trimmed by the budget is absent from the reference gloss and from the ledger note
-at the same time.
+`pronoun: …`): never non-pronoun lore/ability/outfit/ref fields and never a second
+`source=target`. A hint trimmed by the budget is absent from the reference gloss too.
 
 **Reference tiers and prompt subtractions.** Dictionary references whose only
 dictionary categories are `speaker`/`skill`, or whose English source is all-lowercase
 against a capitalized official entry (`en->zh`), are demoted to the shared untrusted
-`Extra game terms (reference only):` section with `optional` obligation (never deleted
+`Extra game terms (reference only):` section (never deleted
 and never consuming the KB 8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
 check applies to multi-word English entity soft candidates (requiring segment-level
 game context so non-game prose stays clean). Strict-fragment alias candidates (former

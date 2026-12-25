@@ -220,7 +220,6 @@ def _build_api_app(
     kb_runtime = KnowledgeRuntime(kb_path)
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
         knowledge_runtime=kb_runtime,
     )
