@@ -492,17 +492,7 @@ const makePair = (
   tStart: ScalarOffset,
   tEnd: ScalarOffset,
   reason?: ManualReason,
-  cutGroup?: number,
-): RawPair => ({
-  status,
-  hard,
-  sStart,
-  sEnd,
-  tStart,
-  tEnd,
-  ...(reason ? { reason } : {}),
-  ...(cutGroup !== undefined ? { cutGroup } : {}),
-});
+): RawPair => (reason ? { status, hard, sStart, sEnd, tStart, tEnd, reason } : { status, hard, sStart, sEnd, tStart, tEnd });
 
 function fallbackPairs(
   s: readonly string[],
@@ -792,112 +782,6 @@ function lineRanges(t: readonly string[], from: ScalarOffset, to: ScalarOffset):
   return pairsOf([from, ...cuts, to]);
 }
 
-/**
- * Split an oversized region pair whose correspondence is known from ownership:
- * prefer matching paragraph counts, then matching sentence counts (keeping exact segmentation-v1 ranges),
- * then proportional cuts at paragraph boundaries -> sentence boundaries -> natural boundaries.
- */
-function splitProportional(s: readonly string[], t: readonly string[], r: Bounds4, limit: number): RawPair[] {
-  const [sStart, sEnd, tStart, tEnd] = r;
-  const sLen = coreLen(s, sStart, sEnd);
-  const tLen = coreLen(t, tStart, tEnd);
-  if (sLen <= limit && tLen <= limit) return [makePair(STATUS_READY, true, sStart, sEnd, tStart, tEnd)];
-  const k = Math.max(ceilDiv(sLen, limit), ceilDiv(tLen, limit));
-  const leftSlots = Math.floor(k / 2);
-  const rightSlots = k - leftSlots;
-  const targetRatio = leftSlots / k;
-
-  const paraCuts = (arr: readonly string[], a: ScalarOffset, b: ScalarOffset): ScalarOffset[] =>
-    subParagraphRanges(arr, a, b).slice(1).map(([start]) => start);
-  const sentCuts = (arr: readonly string[], a: ScalarOffset, b: ScalarOffset): ScalarOffset[] =>
-    sentencePieces(arr, a, b).slice(1).map(([start]) => start);
-  const naturalCutNear = (arr: readonly string[], a: ScalarOffset, b: ScalarOffset, ratio: number): ScalarOffset | null => {
-    const [cs, ce] = core(arr, a, b);
-    const span = ce - cs;
-    if (span < 2) return null;
-    const ideal = cs + Math.max(1, Math.min(span - 1, Math.round(span * ratio)));
-    for (let d = 0; d <= Math.min(HARD_CUT_WINDOW, span); d++) {
-      for (const p of [ideal - d, ideal + d]) {
-        if (p > cs && p < ce && NATURAL.has(arr[p - 1]!) && coreLen(arr, a, p) > 0 && coreLen(arr, p, b) > 0) {
-          return scalarOffset(p);
-        }
-      }
-    }
-    return null;
-  };
-
-  type CutInfo = { p: ScalarOffset; left: number; right: number; ratio: number };
-  const buildInfo = (arr: readonly string[], a: ScalarOffset, b: ScalarOffset, total: number, cands: readonly ScalarOffset[]): CutInfo[] =>
-    cands.map(p => ({ p, left: coreLen(arr, a, p), right: coreLen(arr, p, b), ratio: 0 }))
-      .filter(x => x.left > 0 && x.right > 0)
-      .map(x => ({ ...x, ratio: x.left / total }));
-
-  const pickBest = (sCands: readonly ScalarOffset[], tCands: readonly ScalarOffset[], maxDiff: number, requireBudget: boolean): { sCut: ScalarOffset; tCut: ScalarOffset } | null => {
-    const sInfo = buildInfo(s, sStart, sEnd, sLen, sCands);
-    const tInfo = buildInfo(t, tStart, tEnd, tLen, tCands);
-    if (!sInfo.length || !tInfo.length) return null;
-    const fitsBudget = (x: CutInfo, total: number) => total <= limit || (x.left <= leftSlots * limit && x.right <= rightSlots * limit);
-    const sBudget = sInfo.filter(x => fitsBudget(x, sLen));
-    const tBudget = tInfo.filter(x => fitsBudget(x, tLen));
-    const sUse = sBudget.length ? sBudget : (requireBudget ? [] : sInfo.filter(x => x.left < sLen && x.right < sLen));
-    const tUse = tBudget.length ? tBudget : (requireBudget ? [] : tInfo.filter(x => x.left < tLen && x.right < tLen));
-    if (!sUse.length || !tUse.length) return null;
-    let best: { sCut: ScalarOffset; tCut: ScalarOffset } | null = null;
-    let bestScore = Infinity;
-    let j = 0;
-    for (const sx of sUse) {
-      while (j + 1 < tUse.length && tUse[j + 1]!.ratio < sx.ratio) j++;
-      for (let idx = Math.max(0, j - 2); idx <= Math.min(tUse.length - 1, j + 2); idx++) {
-        const tx = tUse[idx]!;
-        const diff = Math.abs(sx.ratio - tx.ratio);
-        if (diff > maxDiff) continue;
-        const score = Math.abs(sx.ratio - targetRatio) + Math.abs(tx.ratio - targetRatio) + 2 * diff;
-        if (score < bestScore) {
-          bestScore = score;
-          best = { sCut: sx.p, tCut: tx.p };
-        }
-      }
-    }
-    return best;
-  };
-
-  let chosen = pickBest(paraCuts(s, sStart, sEnd), paraCuts(t, tStart, tEnd), 0.25, true);
-  const sSent = chosen ? [] : sentCuts(s, sStart, sEnd);
-  const tSent = chosen ? [] : sentCuts(t, tStart, tEnd);
-  if (!chosen) chosen = pickBest(sSent, tSent, Infinity, false);
-
-  if (!chosen && (sSent.length > 0 || tSent.length > 0)) {
-    const oneSided = (
-      mainArr: readonly string[], mainA: ScalarOffset, mainB: ScalarOffset, mainLen: number, mainCuts: readonly ScalarOffset[],
-      otherArr: readonly string[], otherA: ScalarOffset, otherB: ScalarOffset, otherLen: number,
-    ): [ScalarOffset, ScalarOffset] | null => {
-      const info = buildInfo(mainArr, mainA, mainB, mainLen, mainCuts);
-      const budget = info.filter(x => mainLen <= limit || (x.left <= leftSlots * limit && x.right <= rightSlots * limit));
-      const pool = (budget.length ? budget : info).sort((a, b) => Math.abs(a.ratio - targetRatio) - Math.abs(b.ratio - targetRatio));
-      for (const mx of pool) {
-        const otherCut = naturalCutNear(otherArr, otherA, otherB, mx.ratio);
-        if (otherCut !== null && (otherLen <= limit || (coreLen(otherArr, otherA, otherCut) < otherLen && coreLen(otherArr, otherCut, otherB) < otherLen))) {
-          return [mx.p, otherCut];
-        }
-      }
-      return null;
-    };
-    if (sSent.length === 0 && tSent.length > 0) {
-      const pair = oneSided(t, tStart, tEnd, tLen, tSent, s, sStart, sEnd, sLen);
-      if (pair) chosen = { sCut: pair[1], tCut: pair[0] };
-    } else if (tSent.length === 0 && sSent.length > 0) {
-      const pair = oneSided(s, sStart, sEnd, sLen, sSent, t, tStart, tEnd, tLen);
-      if (pair) chosen = { sCut: pair[0], tCut: pair[1] };
-    }
-  }
-
-  if (!chosen) return fallbackPairs(s, t, [sStart, sEnd], [tStart, tEnd], limit);
-  return [
-    ...splitProportional(s, t, [sStart, chosen.sCut, tStart, chosen.tCut], limit),
-    ...splitProportional(s, t, [chosen.sCut, sEnd, chosen.tCut, tEnd], limit),
-  ];
-}
-
 function classifyKnownRegionPair(
   s: readonly string[],
   t: readonly string[],
@@ -930,7 +814,6 @@ function classifyKnownRegionPair(
   if (sSents.length > 1 && sSents.length === tSents.length) {
     return classifyRegionPair(s, t, r, limit, true);
   }
-  // Prefer matching non-empty line boundaries before falling back to proportional hard cuts.
   const sLines = lineRanges(s, sStart, sEnd);
   const tLines = lineRanges(t, tStart, tEnd);
   if (sLines.length > 1 && sLines.length === tLines.length) {
@@ -940,15 +823,17 @@ function classifyKnownRegionPair(
     }
     return out;
   }
-  const pieces = splitProportional(s, t, r, limit);
-  if (pieces.length < 2) return pieces;
-  const group = nextCutGroup();
-  return pieces.map(p => (p.hard ? { ...p, cutGroup: group } : p));
+  const split = fallbackPairs(s, t, [sStart, sEnd], [tStart, tEnd], limit);
+  if (split.length > 1 && split.every(p => p.hard)) {
+    const group = nextCutGroup();
+    return split.map(p => ({ ...p, cutGroup: group }));
+  }
+  return split;
 }
 
 /**
  * Pair a draft from its known ownership rows (sorted, non-overlapping scalar spans): fills uncovered gaps,
- * splits oversized known regions (paragraph -> sentence -> matching lines -> proportional), marks crossed blocks
+ * splits oversized known regions (paragraph -> sentence -> fallback hard cuts), marks crossed blocks
  * with `order_crossed`, and optionally merges adjacent small ready pairs.
  */
 export function pairKnownRegions(
@@ -968,9 +853,9 @@ export function pairKnownRegions(
   const items = gapItems(s, t, src, tgt);
   const hasGaps = items.some(item => item.kind === 'gap');
   const regions = partitionGapItems(s, t, items);
-  let cutGroupSeq = 0;
-  const nextCutGroup = () => ++cutGroupSeq;
   const pairs: RawPair[] = [];
+  let cutGroupSeq = 0;
+  const nextCutGroup = () => cutGroupSeq++;
   for (const { kind, rowIndex, r } of regions) {
     if (kind === 'aligned') {
       const row = rowIndex !== undefined ? rows[rowIndex] : undefined;

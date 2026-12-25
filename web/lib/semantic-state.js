@@ -136,15 +136,12 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
  * @param {any} before
  * @param {any} after
  * @param {import('./workbench-model.ts').DraftEditSplices} [splices]
- * @param {{ skipLong?: boolean }} [options]
  */
-export function mapSemanticEdit(state, before, after, splices, options) {
+export function mapSemanticEdit(state, before, after, splices) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
-  const long = !options?.skipLong && state.long && full(before) && full(after)
-    ? reconcileLong(state.long, before, after, splices)
-    : state.long;
+  const long = state.long && full(before) && full(after) ? reconcileLong(state.long, before, after, splices) : state.long;
   const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
   if ((!s && !t) || (state.results.length === 0 && state.placed.length === 0)) {

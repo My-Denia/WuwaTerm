@@ -315,7 +315,7 @@ const shiftRegion = (r: Pair['source'], off: number) => ({
  */
 export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
-  options: { limit?: number; merge?: boolean } = {},
+  options: { limit?: number; merge?: boolean; alignments?: Draft['alignments'] } = {},
 ): { pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
   if (!draft.source.trim() && !draft.target.trim()) {
     return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] };
@@ -323,11 +323,12 @@ export function labelledPairs(
   try {
     const limit = options.limit ?? SEGMENT_LIMIT;
     const merge = options.merge !== false;
+    const alignments = options.alignments !== undefined ? options.alignments : draft.alignments;
     let basePairs: Pair[];
     let version: string;
-    if (!merge && draft.alignments && draft.alignments.length > 1 && !alignmentsLeaveGaps(draft.source, draft.target, draft.alignments)) {
-      validateExplicitAlignments(draft.source, draft.target, draft.alignments);
-      const explicitRows: KnownRow[] = draft.alignments.map(a => ({
+    if (!merge && alignments && alignments.length > 1 && !alignmentsLeaveGaps(draft.source, draft.target, alignments)) {
+      validateExplicitAlignments(draft.source, draft.target, alignments);
+      const explicitRows: KnownRow[] = alignments.map(a => ({
         source: [a.source.start, a.source.end],
         target: a.target ? [a.target.start, a.target.end] : null,
         trusted: false,
@@ -336,7 +337,7 @@ export function labelledPairs(
       basePairs = out.pairs;
       version = out.version;
     } else {
-      const out = pairSegmentsWithGaps(draft.source, draft.target, limit, draft.alignments);
+      const out = pairSegmentsWithGaps(draft.source, draft.target, limit, alignments);
       basePairs = out.pairs;
       version = out.version;
     }
@@ -355,16 +356,14 @@ export function labelledPairs(
       return { pairs: guarded, version, reasons: guarded.map(() => undefined), cutGroups: guarded.map(() => undefined) };
     }
 
-    const sBmp = scalarLength(draft.source) === draft.source.length;
-    const tBmp = scalarLength(draft.target) === draft.target.length;
-    const sChars = sBmp ? null : scalars(draft.source);
-    const tChars = tBmp ? null : scalars(draft.target);
+    const sChars = scalarLength(draft.source) === draft.source.length ? null : scalars(draft.source);
+    const tChars = scalarLength(draft.target) === draft.target.length ? null : scalars(draft.target);
     const sliceSide = (text: string, arr: readonly string[] | null, a: number, b: number) => (arr ? sliceOf(arr, a, b) : text.slice(a, b));
 
     const outPairs: Pair[] = [];
     const outReasons: (ManualReason | undefined)[] = [];
     const outCutGroups: (number | undefined)[] = [];
-    let cutGroupOffset = 0;
+    let cutGroupBase = 0;
 
     for (const p of basePairs) {
       if (p.status !== 'needs_manual_split') {
@@ -396,20 +395,20 @@ export function labelledPairs(
         ...(r.crossed ? { crossed: true } : {}),
       }));
       const refined = pairKnownRegions(subSource, subTarget, rebased, limit, { merge });
-      let maxLocalGroup = 0;
+      let maxGroup = -1;
       refined.pairs.forEach((sub, idx) => {
         const shifted: Pair = { ...sub, index: segmentIndex(outPairs.length), source: shiftRegion(sub.source, p.source.start), target: shiftRegion(sub.target, p.target.start) };
         outPairs.push(guardPairForRequest(shifted, limit));
         outReasons.push(refined.reasons[idx]);
-        const g = refined.cutGroups[idx];
-        if (g !== undefined) {
-          if (g > maxLocalGroup) maxLocalGroup = g;
-          outCutGroups.push(cutGroupOffset + g);
+        const cg = refined.cutGroups[idx];
+        if (cg !== undefined) {
+          outCutGroups.push(cutGroupBase + cg);
+          if (cg > maxGroup) maxGroup = cg;
         } else {
           outCutGroups.push(undefined);
         }
       });
-      cutGroupOffset += maxLocalGroup;
+      if (maxGroup >= 0) cutGroupBase += maxGroup + 1;
     }
     return { pairs: outPairs, version, reasons: outReasons, cutGroups: outCutGroups };
   } catch { return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] }; }
@@ -1679,7 +1678,7 @@ function countTermOccurrences(text: string, term: string, isEn: boolean): number
   return (text.match(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi')) ?? []).length;
 }
 
-/** Suppress cross-boundary official-term misses inside adjacent segments cut proportionally from one oversized block. */
+/** Suppress official-term missing alerts caused by proportional cuts when surplus occurrences exist in sibling segments of the same cutGroup. */
 function cancelAdjacentCutTermFindings(segments: TermSegment[], items: readonly SegmentInput[], direction: Direction): TermSegment[] {
   const isEn = direction === 'en';
   const groups = new Map<number, number[]>();
@@ -1729,7 +1728,7 @@ function cancelAdjacentCutTermFindings(segments: TermSegment[], items: readonly 
 
 export function termSegments(long: LongState, ctx: Context): TermSegment[] {
   const { items } = segmentInputs(ctx.draft);
-  const segments = long.records.flatMap((record, index): TermSegment[] => {
+  const raw = long.records.flatMap((record, index): TermSegment[] => {
     const item = items[index];
     if (!record.result || !item) return [];
     const state = stateOf(record, item, ctx);
@@ -1742,7 +1741,9 @@ export function termSegments(long: LongState, ctx: Context): TermSegment[] {
       choices: view ? view.choices : record.choices,
     }];
   });
-  return cancelAdjacentCutTermFindings(segments, items, directionOf(ctx.draft));
+  return items.some(it => it.cutGroup !== undefined)
+    ? cancelAdjacentCutTermFindings(raw, items, directionOf(ctx.draft))
+    : raw;
 }
 
 /**

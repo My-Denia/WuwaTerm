@@ -9,7 +9,7 @@ import {
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
-import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
+import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
 import { Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
@@ -372,6 +372,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   let hand = planned.notices.filter(notice => notice.kind === 'manual' || notice.kind === 'kept');
   if (isUnsaid(sentDraft) && planned.pending.length) {
     markSaid(sentDraft);
+    // Keep long-mode records aligned with the now-said ownership on the live draft even if the run is cancelled before landing.
+    if (!plan.staged && host.getState().draft === sentDraft) {
+      host.applySemantic(s => ({ ...s, long: reconcileLong(s.long, { ...sentDraft }, sentDraft) }));
+    }
     hand = [...hand.filter(notice => notice.kind !== 'kept'), ...kept_notices(sentDraft.source, planned)];
   }
   if (hand.length) host.setState({ handNotices: { source: sentDraft.source, notices: hand } });

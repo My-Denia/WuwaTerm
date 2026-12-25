@@ -4,12 +4,12 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { isUnsaid, markSaid, noteWritten, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
-import { segmentInputs, termSegments } from '../lib/long-review.ts';
+import { segmentInputs } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
 import { pairSegments } from '../lib/segmentation.ts';
-import { emptyStructure, structurePlan, structureViews } from '../lib/structure-layer.ts';
+import { structurePlan, structureViews } from '../lib/structure-layer.ts';
 import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
 import { documentResponse } from './helpers/document-fake.mjs';
 
@@ -230,7 +230,6 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   workerDoc.editText('source', paras.join('\n\n'));
   await workerDoc.startTranslateRun();
   await waitDone(workerDoc);
-  workerDoc.flushPendingLong();
   const ws = workerDoc.getSnapshot();
   const mainC = canonicalOf(ws.draft, ws.choices, ws.reports, ws.semantic, ws.basis);
   const workerC = canonicalOf(structuredClone(ws.draft), structuredClone(ws.choices), structuredClone(ws.reports), structuredClone(ws.semantic), ws.basis, {
@@ -256,8 +255,8 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   v1Doc.dispose();
 });
 
-test('oversized known blocks prefer matching line boundaries and cancel cross-boundary number and term false positives', async () => {
-  // Matching 15-vs-15 lines with unequal sentence counts -> 0 hard_cut!
+test('oversized known blocks prefer matching line boundaries and cancel cross-cut false positives', async () => {
+  // Matching 15-vs-15 lines with unequal sentence counts -> 0 hard_cut.
   const sLines = Array.from({ length: 15 }, (_, i) => `第${i + 1}条记录编号${100 + i}，内容保持完整。`).join('\n');
   const tLines = Array.from({ length: 15 }, (_, i) => `Entry #${100 + i} describes the patrol route in Jinzhou. Additional detail for line ${i + 1} adds a second sentence to keep sentence counts unequal across the paragraph.`).join('\n');
   const lineDoc = createWorkbenchController({
@@ -271,61 +270,48 @@ test('oversized known blocks prefer matching line boundaries and cancel cross-bo
   assert.ok(lineItems.length >= 2 && lineItems.every(it => it.pair.status === 'ready' && !it.pair.hard_cut));
   lineDoc.dispose();
 
-  // Proportional hard_cut block (60 vs 45 sentences, >1800 chars): paired number_missing + number_unexpected and shifted official terms cancel across adjacent segments.
-  const srcBlock = `${'漂泊者在今州城查看编号1.3的共鸣记录。'.repeat(60)}`;
-  const tgtBlock = `${'Rover inspects Resonance record in Jinzhou carefully with extra notes. '.repeat(25)}1.3 Echo ${'Rover inspects Resonance record in Jinzhou carefully with extra notes. '.repeat(20)}`;
-  const cutDoc = createWorkbenchController({
+  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs into one cutGroup.
+  const src = `${'漂泊者在今州城查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案。'.repeat(20)}`;
+  const tgt = `${'Rover inspects log 1.2 in Jinzhou and continues patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive. '.repeat(25)}\n\nExtra trailing paragraph.`;
+  const doc = createWorkbenchController({
     initialMode: 'manuscript',
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
-    streamPost: async (_p, body) => documentResponse(body, () => tgtBlock),
+    streamPost: async (_p, body) => documentResponse(body, () => tgt),
   });
-  cutDoc.editText('source', srcBlock);
-  await cutDoc.translateInReview();
-  const d = cutDoc.getSnapshot().draft;
-  const segs = segmentInputs(d).items;
-  assert.ok(segs.length >= 2 && segs.every(it => it.pair.hard_cut && it.cutGroup === segs[0].cutGroup));
+  doc.editText('source', src);
+  await doc.translateInReview();
+  const draft = doc.getSnapshot().draft;
+  const items = segmentInputs(draft).items;
+  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.cutGroup === 0));
 
-  const plan = structurePlan(d);
-  const structResults = {};
-  structResults[plan.items[0].key] = {
-    findings: [
-      { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.3' }, target_span: null },
-      { rule_id: 'number_missing', source_span: { start: 4, end: 7, text: '9.9' }, target_span: null },
-    ],
-    omitted: 0,
-    layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
-  };
-  structResults[plan.items[1].key] = {
-    findings: [{ rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '1.3' } }],
-    omitted: 0,
-    layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
-  };
-  const views = structureViews(d, { ...emptyStructure(), phase: 'done', results: structResults });
-  const remainingNums = views.flatMap(v => (v.result?.findings ?? []).map(f => f.source_span?.text ?? f.target_span?.text));
-  assert.deepEqual(remainingNums, ['9.9'], 'paired 1.3 cancels across cutGroup while genuine 9.9 remains');
-
-  const sha = 'a'.repeat(64);
-  const basis = { rule_version: 'review-v2', matcher_revision: sha, dictionary: { schema_version: '1', source_commit: 'c', term_count: 1, revision: sha } };
-  const mkRec = (idx, findings) => ({
-    index: idx, segmentation_version: 'segmentation-v1', ...segs[idx].range,
-    source_hash: segs[idx].sourceHash, target_hash: segs[idx].targetHash,
-    status: 'done', direction: 'en', alignment_input: 'automatic', basis, sent: '[]', prior: null, features: [], choices: [], report: null,
-    result: { truncated: false, evaluated: findings.length, not_evaluated: 0, findings },
+  // Simulated cross-cut number_missing in seg 0 + number_unexpected in seg 1 cancel; unmatched real missing '999' stays.
+  const plan = structurePlan(draft);
+  const views = structureViews(draft, {
+    phase: 'done',
+    results: {
+      [plan.items[0].key]: {
+        findings: [
+          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.2' }, target_span: null },
+          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '999' }, target_span: null },
+        ],
+        omitted: 0,
+        layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
+      },
+      [plan.items[1].key]: {
+        findings: [
+          { rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '1.2' } },
+        ],
+        omitted: 0,
+        layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
+      },
+    },
+    skipped: 0,
+    checks: ['numbers'],
+    error: null,
   });
-  const termOut = termSegments({
-    records: [
-      mkRec(0, [
-        { verdict: 'needs_review', source: [0, 2], target: null, candidates: [{ candidate_id: sha, zh: '声骸', en: 'Echo', category: 'term' }], candidates_truncated: false },
-        { verdict: 'needs_review', source: [2, 4], target: null, candidates: [{ candidate_id: sha, zh: '雾钟', en: 'Mist Bell', category: 'term' }], candidates_truncated: false },
-      ]),
-      mkRec(1, []),
-      ...segs.slice(2).map((_, k) => mkRec(k + 2, [])),
-    ],
-    history: [],
-    progress: { current: null, completed: [] },
-  }, { draft: d, basis });
-  assert.deepEqual(termOut[0].report.findings.map(f => f.candidates[0].en), ['Mist Bell'], 'Echo present in adjacent cutGroup cancels while absent Mist Bell stays');
-  cutDoc.dispose();
+  assert.deepEqual(views[0].result.findings.map(f => f.source_span?.text), ['999']);
+  assert.deepEqual(views[1].result.findings, []);
+  doc.dispose();
 });
 
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {

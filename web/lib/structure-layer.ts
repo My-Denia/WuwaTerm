@@ -55,13 +55,13 @@ const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUni
  * per-side structure limit so short TM-reused segments keep per-segment keys and findings.
  */
 function computeStructureUnits(draft: Draft): StructureUnit[] {
-  if (draft.alignments && draft.alignments.length > 1) {
-    const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false });
+  const alignments = draft.alignments;
+  if (alignments && alignments.length > 1) {
+    const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false, alignments });
     if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
       const { cores } = extractPairCores(draft, labelled.pairs);
       return labelled.pairs.map((pair, index) => {
         const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
-        const cutGroup = labelled.cutGroups[index];
         return {
           index,
           key: keyOf(sourceHash, targetHash),
@@ -72,7 +72,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
           targetStart: range.target_start,
           targetEnd: range.target_end,
           checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
-          ...(cutGroup !== undefined ? { cutGroup } : {}),
+          ...(labelled.cutGroups[index] !== undefined ? { cutGroup: labelled.cutGroups[index] } : {}),
         };
       });
     }
@@ -131,7 +131,7 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
-/** Cancel paired number_missing / number_unexpected findings across segments cut proportionally from one oversized block. */
+/** Cancel matched number_missing / number_unexpected pairs across sibling segments of the same proportional cutGroup. */
 function cancelAdjacentCutNumberFindings(views: StructureView[], units: readonly StructureUnit[]): StructureView[] {
   const push = <K, V>(map: Map<K, V[]>, key: K, val: V) => { const l = map.get(key); if (l) l.push(val); else map.set(key, [val]); };
   const groups = new Map<number, number[]>();
@@ -198,7 +198,7 @@ export function structureViews(draft: Draft, structure: StructureState): Structu
       } : null,
     };
   });
-  return cancelAdjacentCutNumberFindings(views, units);
+  return units.some(u => u.cutGroup !== undefined) ? cancelAdjacentCutNumberFindings(views, units) : views;
 }
 
 /** Counts for the Layer 1 summary: checked segments, segments with a finding, findings shown, findings Core left out, and unchecked ones. */

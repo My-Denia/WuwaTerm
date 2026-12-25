@@ -19,7 +19,7 @@ import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import {
-  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, ownershipRevision, type TextChange, unalignDraft,
+  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
@@ -78,7 +78,6 @@ function keptPick(state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'draft'>): Dr
 }
 
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
-  host.flushPendingLong();
   const state = host.getState();
   const before = state.draft;
   const { history } = host.pushUndo();
@@ -88,7 +87,6 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docGeneration += 1;
   followDraft(before, next);
   const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
-  host.rt.longSynced = { draft: next, rev: ownershipRevision(next) };
   const nextUntouchedMachine = next.target !== before.target
     ? remapUntouchedMachineTargetParagraphs(before.target, next.target, state.untouchedMachineTargetSegments)
     : state.untouchedMachineTargetSegments;
@@ -210,24 +208,7 @@ export function editText(
     source: side === 'source' ? semanticSplice : null,
     target: side === 'target' ? semanticSplice : null,
   };
-  const baseSemantic = fromBase ? open.semantic : state.semantic;
-  const hasTrackedLong = longHoldsWork(baseSemantic.long)
-    || baseSemantic.long.progress.current !== null
-    || baseSemantic.long.progress.completed.length > 0;
-  const deferLong = !host.rt.reviewOpen || !hasTrackedLong;
-  if (deferLong && !host.rt.pendingLong) {
-    host.rt.pendingLong = { baseDraft: semanticBefore, baseLong: baseSemantic.long };
-  }
-  const nextSemantic = mapSemanticEdit(
-    baseSemantic,
-    semanticBefore,
-    next,
-    splices,
-    deferLong ? { skipLong: true } : undefined,
-  ) as SemanticState;
-  if (!deferLong) {
-    host.rt.longSynced = { draft: next, rev: ownershipRevision(next) };
-  }
+  const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, invalidations: baseInvalidations, semantic: state.semantic, mapped: nextSemantic })
     : null;
@@ -581,10 +562,6 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
-  host.rt.pendingLong = step.pendingLong ?? null;
-  if (!host.rt.pendingLong && patch.draft) {
-    host.rt.longSynced = { draft: patch.draft, rev: ownershipRevision(patch.draft) };
-  }
   host.setState({
     ...patch,
     phase: 'idle',
@@ -597,7 +574,6 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
     contextTrimmed: false,
     tmReceipt: null,
   });
-  if (host.rt.reviewOpen) host.flushPendingLong();
 }
 
 export function undoStep(host: WorkbenchHost): void {
@@ -637,7 +613,6 @@ export function undoStep(host: WorkbenchHost): void {
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
     sourceDirtyForTranslation,
-    pendingLong: host.rt.pendingLong,
     ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
     ...(clearCheckpoint && cp ? { checkpoint: cp } : {}),
   };
@@ -682,7 +657,6 @@ export function redoStep(host: WorkbenchHost): boolean {
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
     sourceDirtyForTranslation,
-    pendingLong: host.rt.pendingLong,
     ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
   const restoredSourceDirty = step.sourceDirtyForTranslation
@@ -993,7 +967,6 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
 }
 
 function commitCompletedTranslation(host: WorkbenchHost, pending: PendingCompletedTranslation): void {
-  host.flushPendingLong();
   const { source, alignments, promptRefsOn, reply } = pending;
   const translated = reply.text;
   // What the translation was made into: the direction the service detected, else the one sent. Never stored as a pick.
@@ -1012,7 +985,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
-  host.rt.longSynced = { draft: translatedDraft, rev: ownershipRevision(translatedDraft) };
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
     scope: 'document',
     segmentIndex: null,
