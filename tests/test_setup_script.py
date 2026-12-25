@@ -34,7 +34,49 @@ case "$*" in
     printf 'device_name: %s\\n' "$dev_name"
     printf 'scopes: translate,meta\\n'
     printf 'created_at: 2026-01-01T00:00:00Z\\n' ;;
-  *"build-db"*) : > "$STUB_ROOT/data/terms.candidate.db" ;;
+  *"build-db"*)
+    if [ "${STUB_TERMS_BUILD_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated build-db failure\\n' >&2
+      exit 1
+    fi
+    if [ "${STUB_TERMS_BUILD_SYMLINK:-0}" = 1 ]; then
+      ln -sf /etc/passwd "$STUB_ROOT/data/terms.candidate.db"
+    elif [ "${STUB_TERMS_BUILD_DIR:-0}" = 1 ]; then
+      mkdir -p "$STUB_ROOT/data/terms.candidate.db"
+    else
+      printf '%s\\n' "${STUB_TERMS_BUILD_CONTENT:-built-terms}" > "$STUB_ROOT/data/terms.candidate.db"
+    fi
+    if [ "${STUB_TERMS_BUILD_WRITE_CANDIDATE_SIDECARS:-0}" = 1 ]; then
+      printf 'cand-wal\\n' > "$STUB_ROOT/data/terms.candidate.db-wal"
+      printf 'cand-shm\\n' > "$STUB_ROOT/data/terms.candidate.db-shm"
+      printf 'cand-journal\\n' > "$STUB_ROOT/data/terms.candidate.db-journal"
+    fi
+    if [ -n "${STUB_TERMS_DROP_DEST_SIDECAR:-}" ]; then
+      if [ "${STUB_TERMS_DROP_DEST_SIDECAR_DANGLING:-0}" = 1 ]; then
+        ln -sf "$STUB_ROOT/data/nonexistent-sidecar-target" "$STUB_ROOT/$STUB_TERMS_DROP_DEST_SIDECAR"
+      else
+        printf 'leftover-sidecar\\n' > "$STUB_ROOT/$STUB_TERMS_DROP_DEST_SIDECAR"
+      fi
+    fi ;;
+  *"scripts/verify_db.py"*)
+    case "$*" in
+      *"wuwaterm-api"*)
+        api_terms_fail="${STUB_API_TERMS_VERIFY_FAIL:-${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}}"
+        if [ "$api_terms_fail" = 1 ]; then
+          printf 'Error: simulated api verify_db failure\\n' >&2
+          exit 1
+        fi ;;
+      *"wuwaterm-builder"*)
+        if [ "${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
+          printf 'Error: simulated builder verify_db failure\\n' >&2
+          exit 1
+        fi ;;
+    esac ;;
+  *"verify-db"*)
+    if [ "${STUB_TERMS_CANDIDATE_VERIFY_FAIL:-0}" = 1 ]; then
+      printf 'Error: simulated candidate verify-db failure\\n' >&2
+      exit 1
+    fi ;;
   *"build-kb"*)
     if [ "${STUB_KB_BUILD_FAIL:-0}" = 1 ]; then
       printf 'Error: simulated build-kb failure\\n' >&2
@@ -2332,23 +2374,34 @@ def test_symlinked_env_fails_closed_for_default_and_configured_kb(install_root):
     assert "wuwaterm-builder" not in docker_log(install_root) and "up -d" not in docker_log(install_root)
 
 
+@pytest.mark.parametrize("db_name", ["knowledge.db", "terms.db"])
 @pytest.mark.parametrize(("sidecar_suffix", "dangling_symlink"), [
     ("-wal", False), ("-shm", False), ("-journal", False), ("-wal", True),
 ])
 @pytest.mark.parametrize("before_promote", [False, True])
 def test_configured_knowledge_destination_sidecars_fail_closed(
-    install_root, sidecar_suffix, dangling_symlink, before_promote
+    install_root, db_name, sidecar_suffix, dangling_symlink, before_promote
 ):
-    data = _seed_kb(install_root, kb_bytes=b"previous-kb", upstream=before_promote)
-    kb_path, sidecar_path = data / "knowledge.db", data / f"knowledge.db{sidecar_suffix}"
+    data = _seed_kb(install_root, terms_text="previous-terms", kb_bytes=b"previous-kb", upstream=before_promote)
+    target_path, sidecar_path = data / db_name, data / f"{db_name}{sidecar_suffix}"
+    expected_before = "previous-terms" if db_name == "terms.db" else "previous-kb"
+    cand_name = "terms.candidate.db" if db_name == "terms.db" else "knowledge.candidate.db"
     env = None
     if before_promote:
-        env = {
-            "STUB_KB_EXISTING_VERIFY_FAIL": "1", "STUB_KB_BUILD_CONTENT": "rebuilt-kb",
-            "STUB_KB_BUILD_WRITE_CANDIDATE_SIDECARS": "1",
-            "STUB_KB_DROP_DEST_SIDECAR": f"data/knowledge.db{sidecar_suffix}",
-            "STUB_KB_DROP_DEST_SIDECAR_DANGLING": "1" if dangling_symlink else "0",
-        }
+        if db_name == "terms.db":
+            env = {
+                "STUB_TERMS_EXISTING_VERIFY_FAIL": "1", "STUB_TERMS_BUILD_CONTENT": "rebuilt-terms",
+                "STUB_TERMS_BUILD_WRITE_CANDIDATE_SIDECARS": "1",
+                "STUB_TERMS_DROP_DEST_SIDECAR": f"data/terms.db{sidecar_suffix}",
+                "STUB_TERMS_DROP_DEST_SIDECAR_DANGLING": "1" if dangling_symlink else "0",
+            }
+        else:
+            env = {
+                "STUB_KB_EXISTING_VERIFY_FAIL": "1", "STUB_KB_BUILD_CONTENT": "rebuilt-kb",
+                "STUB_KB_BUILD_WRITE_CANDIDATE_SIDECARS": "1",
+                "STUB_KB_DROP_DEST_SIDECAR": f"data/knowledge.db{sidecar_suffix}",
+                "STUB_KB_DROP_DEST_SIDECAR_DANGLING": "1" if dangling_symlink else "0",
+            }
     elif dangling_symlink:
         sidecar_path.symlink_to(data / "missing-sidecar-target")
     else:
@@ -2357,15 +2410,16 @@ def test_configured_knowledge_destination_sidecars_fail_closed(
     result = run_setup(install_root, env=env)
     assert result.returncode == 1
     sl = result.stderr.lower()
-    assert all(w in sl for w in ("sidecar", "checkpoint", "recover")) and f"data/knowledge.db{sidecar_suffix}" in result.stderr
-    assert kb_path.read_text(encoding="utf-8") == "previous-kb"
+    assert all(w in sl for w in ("sidecar", "checkpoint", "recover")) and f"data/{db_name}{sidecar_suffix}" in result.stderr
+    assert target_path.read_text(encoding="utf-8") == expected_before
     assert sidecar_path.is_symlink() if dangling_symlink else sidecar_path.exists()
     log = docker_log(install_root)
     assert "up -d" not in log
     if before_promote:
-        assert "wuwaterm-builder build-kb --atomic" in log
+        expected_build = "wuwaterm-builder build-db --atomic" if db_name == "terms.db" else "wuwaterm-builder build-kb --atomic"
+        assert expected_build in log
         for suffix in ("", "-wal", "-shm", "-journal"):
-            assert not (data / f"knowledge.candidate.db{suffix}").exists() and not (data / f"knowledge.candidate.db{suffix}").is_symlink()
+            assert not (data / f"{cand_name}{suffix}").exists() and not (data / f"{cand_name}{suffix}").is_symlink()
     else:
         assert "wuwaterm-builder" not in log
 
@@ -2380,3 +2434,92 @@ def test_configured_knowledge_orphan_destination_sidecar_blocks_initial_build(in
     assert "data/knowledge.db-wal" in result.stderr and "orphaned" in sl and "sqlite" in sl and "checkpoint" not in sl
     assert wal_path.exists() and not (data / "knowledge.db").exists()
     assert "wuwaterm-builder" not in docker_log(install_root) and "up -d" not in docker_log(install_root)
+
+
+# ------------------------------------------------------------ terms.db rebuild checks
+
+def test_existing_terms_db_with_matching_builder_is_not_rebuilt(install_root):
+    data = _seed_kb(install_root, terms_text="current-terms", kb_bytes=b"verified-kb")
+    terms_path = data / "terms.db"
+    orig_ino = terms_path.stat().st_ino
+
+    result = run_setup(install_root)
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_db.py /app/data/terms.db --profile arikatsu --require-current-builder"
+    ) in log
+    assert "wuwaterm-builder" not in log
+    assert "refresh-data" not in log and "build-db" not in log
+    assert terms_path.read_text(encoding="utf-8") == "current-terms"
+    assert terms_path.stat().st_ino == orig_ino
+
+
+def test_outdated_terms_db_rebuilds_atomically_via_candidate(install_root):
+    data = _seed_kb(install_root, terms_text="old-builder-terms", kb_bytes=b"stale-kb")
+    terms_path = data / "terms.db"
+    kb_path = data / "knowledge.db"
+
+    result = run_setup(
+        install_root,
+        env={
+            "STUB_TERMS_EXISTING_VERIFY_FAIL": "1",
+            "STUB_TERMS_BUILD_CONTENT": "rebuilt-terms-v3",
+            "STUB_KB_EXISTING_VERIFY_FAIL": "1",
+            "STUB_KB_BUILD_CONTENT": "rebuilt-kb-v2",
+        },
+    )
+
+    assert result.returncode == 0, result.stderr
+    log = docker_log(install_root)
+    verify_cmd = "scripts/verify_db.py /app/data/terms.db --profile arikatsu --require-current-builder"
+    assert f"run --rm -T --no-deps --entrypoint python wuwaterm-api {verify_cmd}" in log
+    assert f"wuwaterm-builder {verify_cmd}" not in log
+    assert log.count("wuwaterm-builder refresh-data") == 1
+    assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder build-db --atomic" in log
+    assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder verify-db --require-current-builder" in log
+    assert terms_path.read_text(encoding="utf-8").strip() == "rebuilt-terms-v3"
+    assert kb_path.read_text(encoding="utf-8").strip() == "rebuilt-kb-v2"
+    assert not (data / "terms.candidate.db").exists()
+
+
+@pytest.mark.parametrize(("failure_env", "preexisting_dir", "expected_msg"), [
+    ({"STUB_TERMS_BUILD_FAIL": "1"}, False, "failed to build data/terms.db"),
+    ({"STUB_TERMS_CANDIDATE_VERIFY_FAIL": "1"}, False, "failed verify-db"),
+    ({"STUB_TERMS_BUILD_SYMLINK": "1"}, False, "regular file"),
+    ({"STUB_TERMS_BUILD_DIR": "1"}, False, "regular file"),
+    ({}, True, "could not clear leftover candidate at data/terms.candidate.db"),
+])
+def test_terms_db_rebuild_failure_keeps_existing_database_untouched(
+    install_root, failure_env, preexisting_dir, expected_msg
+):
+    data = _seed_kb(install_root, terms_text="previous-terms", kb_bytes=b"previous-kb")
+    terms_path = data / "terms.db"
+    orig_ino = terms_path.stat().st_ino
+    if preexisting_dir:
+        (data / "terms.candidate.db").mkdir()
+
+    result = run_setup(
+        install_root,
+        env={
+            "STUB_TERMS_EXISTING_VERIFY_FAIL": "1",
+            "STUB_TERMS_BUILD_WRITE_CANDIDATE_SIDECARS": "1",
+            **failure_env,
+        },
+    )
+
+    assert result.returncode == 1
+    assert expected_msg in result.stderr
+    assert "the previous data/terms.db was kept untouched" in result.stderr
+    assert terms_path.read_text(encoding="utf-8") == "previous-terms"
+    assert terms_path.stat().st_ino == orig_ino
+    assert (data / "knowledge.db").read_text(encoding="utf-8") == "previous-kb"
+    if preexisting_dir:
+        assert "refresh-data" not in docker_log(install_root)
+    elif failure_env.get("STUB_TERMS_BUILD_DIR") != "1":
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            cand = data / f"terms.candidate.db{suffix}"
+            assert not cand.exists() and not cand.is_symlink()
+    assert "up -d" not in docker_log(install_root)
