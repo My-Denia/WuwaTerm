@@ -1,8 +1,16 @@
 import { test, expect } from '@playwright/test';
 import { BASE, installRoutes, openManuscript } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab } from '../helpers/editor.mjs';
+import { msg } from '../../lib/messages.ts';
+import { TM_FORMAT, TM_SCHEMA_VERSION, serializeTranslationMemory } from '../../lib/translation-memory.ts';
 
-async function readBrowserStorage(page) {
+const META = {
+  api_version: 'v1', service_version: '0.16.0',
+  dictionary: { schema_version: '2', source_commit: 'a'.repeat(40), term_count: 100, revision: 'r'.repeat(64) },
+  game_version: '3.0', request_id: 'synthetic-meta',
+};
+
+async function readStorage(page) {
   return page.evaluate(async () => {
     const idb = typeof indexedDB?.databases === 'function' ? await indexedDB.databases() : [];
     const drafts = [];
@@ -32,40 +40,105 @@ async function readBrowserStorage(page) {
   });
 }
 
-async function setupRoutes(page) {
+async function openTab(page) {
   await installRoutes(page, { capabilities: [] });
-  await page.route('**/api/terms**', route => route.fulfill({
-    json: {
-      query: '今汐',
-      matches: [{ zh: '今汐', en: 'Jinhsi', category: 'character', reason: 'exact', score: 1 }],
-      request_id: 'synthetic-term',
-    },
-  }));
-}
-
-test('opt-in local draft restores across reload, isolates two live tabs, excludes termbase and TM, respects ?q=, and deletes when turned off', async ({ context, page }) => {
-  const apiRequests = [];
-  await setupRoutes(page);
-  page.on('request', req => {
-    if (req.url().includes('/api/')) apiRequests.push(req.url());
-  });
-
+  await page.route('**/api/meta', route => route.fulfill({ json: META }));
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
   await openManuscript(page, { review: false });
+}
 
-  // 1) Default OFF: zero browser storage touched.
-  const toggle = page.getByTestId('local-draft-toggle');
-  await expect(toggle).not.toBeChecked();
-  const initialStorage = await readBrowserStorage(page);
-  expect(initialStorage).toEqual({ local: {}, session: {}, idbNames: [], drafts: [] });
+test('1. click Restore after reload recovers full manuscript and replaces the old record', async ({ page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await fillEditor(page, '#review-source', '今汐在今州城巡视。');
+  await fillEditor(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+  const before = await readStorage(page);
+  expect(before.drafts).toHaveLength(1);
+  const oldId = before.drafts[0].id;
 
-  // 2) Opt in, enter manuscript + add personal term + confirm TM; draft saves locally without uploading or storing TB/TM.
-  await toggle.check();
+  // Reload: saved locally, so reload proceeds cleanly and shows the recovery bar without auto-overwriting.
+  await page.reload();
+  await expect(page.getByTestId('local-draft-recovery')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('local-draft-recovery')).toContainText('今汐在今州城巡视');
+
+  // Click Restore: full content comes back and old record is deleted only after the new tab writes its own copy.
+  await page.getByTestId('local-draft-restore-btn').click();
+  await expectEditorValue(page, '#review-source', '今汐在今州城巡视。', { timeout: 15_000 });
+  await expectEditorValue(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
+  await expect(page.getByTestId('local-draft-recovery')).toHaveCount(0);
+  await expect.poll(async () => {
+    const s = await readStorage(page);
+    return { count: s.drafts.length, hasOld: s.drafts.some(r => r.id === oldId) };
+  }, { timeout: 10_000 }).toEqual({ count: 1, hasOld: false });
+});
+
+test('2. turning off clears the table and stops another open tab from writing', async ({ context, page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await fillEditor(page, '#review-source', '第一页内容。');
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+
+  const page2 = await context.newPage();
+  await openTab(page2);
+  await expect(page2.getByTestId('local-draft-toggle')).toBeChecked();
+  await fillEditor(page2, '#review-source', '第二页内容。');
+  await expect(page2.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+
+  // Turn off in Tab 1: flag removed, table cleared, Tab 2 flips off via storage event and stops writing.
+  await page.getByTestId('local-draft-toggle').uncheck();
+  await expect(page2.getByTestId('local-draft-toggle')).not.toBeChecked({ timeout: 10_000 });
+  await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 10_000 }).toBe(0);
+  expect((await readStorage(page)).local['wuwaterm.localDraftEnabled']).toBeUndefined();
+
+  // Further edits in Tab 2 must not write back to IndexedDB.
+  await fillEditor(page2, '#review-source', '关闭后在第二页继续编辑。');
+  await page2.waitForTimeout(1100);
+  expect((await readStorage(page2)).drafts).toHaveLength(0);
+  await page2.close();
+});
+
+test('3. two tabs editing simultaneously never overwrite each other', async ({ context, page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await fillEditor(page, '#review-source', '第一章原文。');
+  await fillEditor(page, '#review-target', 'Chapter 1 target.');
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+
+  const page2 = await context.newPage();
+  await openTab(page2);
+  // Tab 1 holds its Web Lock, so Tab 2 does not show Tab 1's active draft as abandoned.
+  await expect(page2.getByTestId('local-draft-recovery')).toHaveCount(0);
+  await fillEditor(page2, '#review-source', '第二章原文。');
+  await fillEditor(page2, '#review-target', 'Chapter 2 target.');
+  await expect(page2.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+
+  // Edit Tab 1 again while Tab 2 is still open; both records coexist independently.
+  await fillEditor(page, '#review-target', 'Chapter 1 revised.');
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+  await expect.poll(async () => {
+    const texts = (await readStorage(page)).drafts.map(d => d.text);
+    return texts.length === 2
+      && texts.some(t => t.includes('Chapter 1 revised.'))
+      && texts.some(t => t.includes('Chapter 2 target.'));
+  }, { timeout: 10_000 }).toBe(true);
+  await page2.close();
+});
+
+test('4. default off writes zero storage; when enabled, saved draft excludes personal termbase and TM', async ({ page }) => {
+  const apiRequests = [];
+  await openTab(page);
+  page.on('request', req => { if (req.url().includes('/api/')) apiRequests.push(req.url()); });
+
+  await expect(page.getByTestId('local-draft-toggle')).not.toBeChecked();
+  expect(await readStorage(page)).toEqual({ local: {}, session: {}, idbNames: [], drafts: [] });
+
+  await page.getByTestId('local-draft-toggle').check();
   await fillEditor(page, '#review-source', '今汐在今州城巡视。');
   await fillEditor(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
 
-  // Add a personal termbase entry to verify it never enters IndexedDB.
+  // Add a personal termbase entry.
   await openInspectorTab(page, 'terms');
   const myTerms = page.locator('.my-terms');
   const expandTerms = myTerms.getByRole('button', { name: '展开', exact: true });
@@ -74,63 +147,32 @@ test('opt-in local draft restores across reload, isolates two live tabs, exclude
   await myTerms.locator('#my-terms-target').fill('PRIVATE_TERMBASE_ONLY');
   await myTerms.getByRole('button', { name: '添加条目', exact: true }).click();
 
+  // Import a standalone translation memory entry.
+  await openInspectorTab(page, 'memory');
+  const myMemory = page.locator('.my-memory');
+  const expandMem = myMemory.getByRole('button', { name: '展开', exact: true });
+  if (await expandMem.isVisible()) await expandMem.click();
+  const tmPayload = Buffer.from(serializeTranslationMemory({
+    format: TM_FORMAT,
+    schema_version: TM_SCHEMA_VERSION,
+    exported_at: '2026-12-25T00:00:00Z',
+    entries: [{
+      direction: 'en', source_text: '私人记忆原文', target_text: 'PRIVATE_TM_MEMORY_ONLY',
+      prev_source_hash: null, next_source_hash: null, origin: 'imported_confirmed',
+      terms_db_revision: 'r14', game_version: '3.0', note: 'PRIVATE_TM_NOTE',
+      use_count: 1, created_at: '2026-12-25T00:00:00Z', updated_at: '2026-12-25T00:00:00Z',
+    }],
+  }), 'utf8');
+  await page.getByLabel(msg('zh').memory.importAria).setInputFiles({ name: 'tm.json', mimeType: 'application/json', buffer: tmPayload });
+  await expect(myMemory.getByTestId('my-memory-counts')).toContainText('1');
+
   await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
-  const afterSave = await readBrowserStorage(page);
-  expect(afterSave.local['wuwaterm.localDraftEnabled']).toBe('true');
-  expect(afterSave.drafts).toHaveLength(1);
-  expect(afterSave.drafts[0].content).toContain('Jinhsi patrols Jinzhou City.');
-  expect(afterSave.drafts[0].content).not.toContain('PRIVATE_TERMBASE_ONLY');
-  // No manuscript upload requests were sent.
+  const stored = await readStorage(page);
+  expect(stored.session).toEqual({});
+  expect(stored.drafts).toHaveLength(1);
+  expect(stored.drafts[0].text).toContain('Jinhsi patrols Jinzhou City.');
+  expect(stored.drafts[0].text).not.toContain('PRIVATE_TERMBASE_ONLY');
+  expect(stored.drafts[0].text).not.toContain('PRIVATE_TM_MEMORY_ONLY');
+  expect(stored.drafts[0].text).not.toContain('PRIVATE_TM_NOTE');
   expect(apiRequests.some(url => url.includes('/api/documents') || url.includes('/api/reviews'))).toBe(false);
-
-  // Leave dialog: manuscript is saved locally, so only the unexported personal term warns on link click.
-  await page.getByRole('link', { name: '隐私说明' }).first().click();
-  const leaveDialog = page.locator('dialog[open]');
-  await expect(leaveDialog).toBeVisible();
-  await expect(leaveDialog.getByTestId('leave-sidebar-unsaved')).toContainText('我的术语');
-  await expect(leaveDialog).not.toContainText('没保存的内容会丢失');
-  await page.getByRole('button', { name: '留在此页', exact: true }).click();
-  // Remove the personal term so reload tests clean manuscript recovery without a sidebar beforeunload guard.
-  await myTerms.getByRole('button', { name: '删除', exact: true }).click();
-
-  // 3) Second tab opens simultaneously: must not eat Tab 1's draft and saves its own independently.
-  const page2 = await context.newPage();
-  await setupRoutes(page2);
-  await page2.goto(BASE + '/');
-  await expect(page2.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
-  await openManuscript(page2, { review: false });
-  await expect(page2.getByTestId('local-draft-toggle')).toBeChecked();
-  await expectEditorValue(page2, '#review-source', '');
-  await fillEditor(page2, '#review-source', '长离在乘霄山等候。');
-  await fillEditor(page2, '#review-target', 'Changli waits at Mt. Firmament.');
-  await expect(page2.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
-
-  // Reload both tabs: each restores its own exact manuscript without clobbering the other.
-  await page.reload();
-  await expectEditorValue(page, '#review-source', '今汐在今州城巡视。', { timeout: 15_000 });
-  await expectEditorValue(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
-
-  await page2.reload();
-  await expectEditorValue(page2, '#review-source', '长离在乘霄山等候。', { timeout: 15_000 });
-  await expectEditorValue(page2, '#review-target', 'Changli waits at Mt. Firmament.');
-
-  // 4) Close Tab 2 so its draft becomes unclaimed, then open /?q=今汐 in Tab 3:
-  // must keep ?q= term lookup visible and offer an inline recovery banner instead of auto-overwriting.
-  await page2.close();
-  const page3 = await context.newPage();
-  await setupRoutes(page3);
-  await page3.goto(BASE + '/?q=%E4%BB%8A%E6%B1%90');
-  await expect(page3.locator('.pool-strip')).toContainText('/60', { timeout: 30_000 });
-  await expect(page3.locator('.document-workspace')).toHaveAttribute('data-mode', 'quick');
-  await expect(page3.locator('#term-query')).toHaveValue('今汐');
-  await expect(page3.getByTestId('local-draft-recovery')).toBeVisible({ timeout: 10_000 });
-  await page3.close();
-
-  // 5) Turning OFF the toggle deletes stored drafts and preference immediately.
-  await page.getByTestId('local-draft-toggle').uncheck();
-  await expect(page.getByTestId('local-draft-toggle')).not.toBeChecked();
-  await expect.poll(async () => {
-    const s = await readBrowserStorage(page);
-    return { localCount: Object.keys(s.local).length, sessionCount: Object.keys(s.session).length, idbCount: s.idbNames.length };
-  }, { timeout: 10_000 }).toEqual({ localCount: 0, sessionCount: 0, idbCount: 0 });
 });

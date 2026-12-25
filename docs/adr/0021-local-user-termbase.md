@@ -201,9 +201,9 @@ the `user-memory-context-v1` capability (advertised when an LLM is configured):
 
 WuwaTerm Web now provides opt-in browser-local manuscript drafts (off by
 default): while disabled, `localStorage`, `sessionStorage`, and `IndexedDB`
-remain untouched; when enabled by the user, the browser stores the opt-in flag,
-a per-tab identifier, and the canonical `.wuwaterm` manuscript payload in
-`IndexedDB` on that device only, and turning the switch off deletes the stored
-data immediately. The §4 storage boundary for `wuwaterm-termbase-v1` (My terms)
-and standalone `wuwaterm-tm-v1` (Translation memory) is unchanged: neither is
-written to browser storage or included in `.wuwaterm` manuscripts.
+remain untouched; when enabled by the user, the browser stores the opt-in flag
+and the canonical `.wuwaterm` manuscript payload in `IndexedDB` on that device
+only (restored with one click on reload), and turning the switch off clears the
+stored drafts immediately. The §4 storage boundary for `wuwaterm-termbase-v1`
+(My terms) and standalone `wuwaterm-tm-v1` (Translation memory) is unchanged:
+neither is written to browser storage or included in `.wuwaterm` manuscripts.

@@ -65,7 +65,7 @@ import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './
 import { RuntimeStatus } from './runtime-status';
 import { useUiLanguage } from './ui-language-context';
 import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
-import { useLocalDraft } from './workspace/use-local-draft';
+import { useLocalDraft } from './workspace/local-draft-bar';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
@@ -602,7 +602,7 @@ export function DocumentWorkspace() {
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, holdsWork, canonical, computeCanonicalSync, saveView, draft,
+    doc, holdsWork, canonical, computeCanonicalSync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localDraftRecord) => setPendingImport({ kind: 'workfile', workfile, localDraftRecord }),
   });

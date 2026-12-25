@@ -36,11 +36,12 @@ charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
 parts and how often each may still be sent without a charge, in process memory
 only: never the text, never in the database, cleared on restart. Results remain in the current page by default, and refreshing or closing clears
 them. **Auto-save draft in this browser** is off by default; only after you turn
-it on does the browser store the opt-in flag (and a per-tab identifier) and keep
-the same `.wuwaterm` manuscript payload as “Save manuscript” (including character
-profiles and adopted translations in the manuscript, never standalone My terms or
+it on does the browser store the opt-in flag and keep the same `.wuwaterm`
+manuscript payload as “Save manuscript” (including character profiles and
+adopted translations in the manuscript, never standalone My terms or
 Translation memory) in IndexedDB on this device only — never uploaded and never
-sent in requests. Turning the switch off immediately deletes the stored draft and
+sent in requests — so you can restore it with one click after reloading or
+reopening. Turning the switch off immediately clears the stored drafts and
 preference; clicking “Clear local draft”, clearing the manuscript, or clearing
 site data also deletes it. The review workbench asks before link navigation when
 work cannot be restored from the imported manuscript (or has not yet been written

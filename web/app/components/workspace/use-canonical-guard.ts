@@ -234,16 +234,8 @@ export function useCanonicalAndLeaveGuard(options: {
     window.location.assign(url);
   }
 
-  const computeCanonicalSync = () => liveComputeCanonicalSyncRef.current();
-
   return {
-    canonical,
-    computeCanonicalSync,
-    saveView,
-    pendingLeaveUrl,
-    setPendingLeaveUrl,
-    leaveDialog,
-    stayLeaveButton,
-    leaveAnyway,
+    canonical, computeCanonicalSync: () => liveComputeCanonicalSyncRef.current(), saveView,
+    pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };
 }
