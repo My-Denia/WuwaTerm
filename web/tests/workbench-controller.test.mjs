@@ -23,6 +23,14 @@ function load(doc, draft) {
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
 }
 
+/** Types at the end of the translation, as the editors report the keyboard. */
+function typeInto(doc, text) {
+  for (const insert of text) {
+    const base = doc.getSnapshot().draft.target;
+    doc.editText('target', base + insert, { typed: { base, ranges: [{ from: base.length, to: base.length, insert }], hand: true } });
+  }
+}
+
 function makeClock(start = 1_700_000_000_000) {
   let current = start;
   let nextId = 1;
@@ -1690,6 +1698,39 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
   }
 });
 
+test('a paragraph pasted while a manuscript is translated stays, the run stops, and which it is is asked', async () => {
+  const requests = [];
+  const streamPost = async (path, body) => new Response(new ReadableStream({
+    start(controller) {
+      const events = frames(body, (text, unit, n) => `New ${n + 1}.`);
+      requests.push({ body, send: count => controller.enqueue(new TextEncoder().encode(events.splice(0, count).join(''))), left: () => events.length });
+    },
+    cancel() { requests.at(-1).stopped = true; },
+  }), { headers: SSE_HEADERS });
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost });
+  const settled = () => waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+  doc.startTranslateRun();
+  await waitUntil(() => requests.length, 500);
+  requests[0].send(2); // start, and the first unit
+  await waitUntil(() => doc.getSnapshot().run.progress?.total === 3, 500);
+  doc.editText('target', 'Pasted.');
+  requests[0].send(2); // its translation, and the second unit
+  await settled();
+  assert.equal(requests[0].stopped, true);
+  assert.equal(doc.getSnapshot().draft.target, 'Pasted.');
+  assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
+  assert.equal(doc.resumableTranslate(), 'ask');
+
+  doc.startTranslateRun({ start: 0, count: 1 });
+  await waitUntil(() => requests.length === 2, 500);
+  requests[1].send(requests[1].left());
+  await settled();
+  assert.equal(doc.getSnapshot().draft.target, 'New 1.\n\nPasted.\n\nNew 2.');
+  assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
+  doc.dispose();
+});
+
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
   const { stream, next } = scriptedStreams();
   const { doc, DB, clock } = await manuscript({ stream });
@@ -2149,10 +2190,7 @@ test('a translation typed from the top is gone on with unasked, and the text is 
     return route.calls.map(call => plan(call.body).text).join('|');
   };
   typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
-  for (const insert of 'A.') {
-    const base = typing.getSnapshot().draft.target;
-    typing.editText('target', base + insert, { typed: { base, ranges: [{ from: base.length, to: base.length, insert }], hand: true } });
-  }
+  typeInto(typing, 'A.');
   assert.equal(typing.resumableTranslate(), 'known');
   // The file holds which paragraph that is, not how it was written.
   await doc.importFile(fileFromText('typed.json', typing.save().content));
@@ -2238,7 +2276,7 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   await liveDoc.startTranslateRun();
   await waitUntil(() => route.calls.length === 1, 500);
   // User types a translation for the first paragraph while the whole 3-paragraph unit is in flight.
-  liveDoc.editText('target', 'My first.');
+  typeInto(liveDoc, 'My first.');
   release();
   await waitUntil(() => !isRunActive(liveDoc.getSnapshot().run), 500);
   assert.equal(liveDoc.getSnapshot().run.phase, 'done');
