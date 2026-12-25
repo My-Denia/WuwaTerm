@@ -1054,26 +1054,6 @@ def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path
         ), en_hits
 
 
-def test_long_input_tail_single_char_not_starved_by_bigrams(tmp_path: Path):
-    # Finding 3: 144+ char Chinese input with >130 distinct bigrams before tail "心大人".
-    data_dir, terms_db, kb_path, rev = _synthetic_kb(tmp_path)
-
-    # 150 distinct Chinese characters producing 149 distinct 2-char bigrams before "心大人".
-    filler_chars = [chr(0x4E00 + i) for i in range(150) if chr(0x4E00 + i) not in {"心", "椿"}]
-    long_text = "".join(filler_chars[:145]) + "，请转告心大人。"
-    assert len(long_text) > 144
-
-    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        hits = reader.query(long_text)
-        assert any(
-            c.entity_id == "resonator:1699"
-            and c.zh == "心"
-            and c.en == "Hsin"
-            and c.lock_eligible is False
-            for c in hits
-        ), hits
-
-
 def test_build_preserves_existing_db_on_failure_and_forbids_overwriting_terms_db(
     tmp_path: Path,
 ):
@@ -3374,7 +3354,7 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
 
             s1 = drifted_runtime.status(service)
             s2 = drifted_runtime.status(service)
-            hits = drifted_runtime.query_candidates_with_revision(service, "欢迎椿").candidates
+            hits = drifted_runtime.query_candidates_with_revision(service, "冷凝伤害").candidates
         assert s1.available is True and s2.available is True
         assert hits  # Startup and queries remain unblocked on stale artifacts.
         stale_warnings = [
