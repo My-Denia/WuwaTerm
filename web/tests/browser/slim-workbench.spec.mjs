@@ -112,7 +112,12 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
-  // Fewer paragraphs than the source: which are missing is asked, and nothing is sent meanwhile.
+  // Typed, the first paragraph is the first one's translation: the rest can be translated at once.
+  await page.locator('#review-target').click();
+  await page.keyboard.type('One.');
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toBeVisible();
+  await expect(page.getByTestId('ask-missing')).toHaveCount(0);
+  // Put there at once, it may be any of the paragraphs, or all: which are missing is asked, and nothing is sent meanwhile.
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
   await expect(page.getByTestId('ask-missing')).toContainText(
     fill(S.translateShort, { from: 1, to: 3, unit: S.translateUnits.paragraph, target: 1 }));
