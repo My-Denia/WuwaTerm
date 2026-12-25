@@ -205,11 +205,11 @@ test('mid-unit complete(partial) preserves retry_after and refunds; mid-unit com
   const reader = slowRes.body.getReader();
   const dec = new TextDecoder();
   slowUp.stream().push(START, sse('unit', smallUnit), sse('draft', { start: 0, text: 'x' }));
-  // Read start, unit, and the liveness keepalive probe; the next read enters slow refundCharacters.
+  // Read start, unit, and both liveness keepalive probes; the next read enters slow refundCharacters.
   let seen = '';
-  while (!seen.includes(': keepalive')) seen += dec.decode((await reader.read()).value, { stream: true });
+  while ((seen.match(/: keepalive/gu)?.length ?? 0) < 2) seen += dec.decode((await reader.read()).value, { stream: true });
   const pendingRead = reader.read().catch(() => {});
-  await new Promise(r => setTimeout(r, 20));
+  await new Promise(r => setTimeout(r, 70));
   await reader.cancel();
   await pendingRead;
   await new Promise(r => setTimeout(r, 120));
@@ -320,13 +320,13 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   const { db, environment, used } = pool();
   const active = core();
   const activeRes = await proxyDocumentTranslationRequest({
-    environment, input: INPUT, fetchImpl: active.fetchImpl, timeoutMs: 500, idleTimeoutMs: 40,
+    environment, input: INPUT, fetchImpl: active.fetchImpl, timeoutMs: 2_000, idleTimeoutMs: 400,
   });
   const activeReading = activeRes.text();
   active.stream().push(START, sse('unit', UNIT));
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 200));
   active.stream().push(': keepalive\n\n');
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await new Promise(resolve => setTimeout(resolve, 200));
   active.stream().push(SEGMENT, COMPLETE);
   const activeText = await activeReading;
   assert.match(activeText, /event: complete/u);
@@ -335,7 +335,7 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   db.advance(61);
   const silent = core();
   const silentRes = await proxyDocumentTranslationRequest({
-    environment, input: INPUT, fetchImpl: silent.fetchImpl, timeoutMs: 500, idleTimeoutMs: 30,
+    environment, input: INPUT, fetchImpl: silent.fetchImpl, timeoutMs: 2_000, idleTimeoutMs: 300,
   });
   silent.stream().push(START, sse('unit', UNIT));
   const silentText = await silentRes.text();
@@ -346,7 +346,7 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   db.advance(61);
   const drafted = core();
   const draftedRes = await proxyDocumentTranslationRequest({
-    environment, input: { ...INPUT, include_drafts: true }, fetchImpl: drafted.fetchImpl, timeoutMs: 500, idleTimeoutMs: 30,
+    environment, input: { ...INPUT, include_drafts: true }, fetchImpl: drafted.fetchImpl, timeoutMs: 2_000, idleTimeoutMs: 300,
   });
   drafted.stream().push(START, sse('unit', UNIT), sse('draft', { start: 0, text: 'FULL' }));
   const draftedText = await draftedRes.text();

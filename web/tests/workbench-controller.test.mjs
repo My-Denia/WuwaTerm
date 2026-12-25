@@ -1453,7 +1453,7 @@ test('a manuscript run is charged, paced and refused through the Site proxy', as
     doc.startTranslateRun();
     const log = [];
     for (let step = 0; step < 3; step += 1) {
-      await waitUntil(() => !['idle', 'running'].includes(doc.getSnapshot().run.phase), 500);
+      await waitUntil(() => !['idle', 'running'].includes(doc.getSnapshot().run.phase), 2000);
       const { phase, stopCode, stopRequestId, stopRetryAfter, waitUntil: until } = doc.getSnapshot().run;
       log.push({ phase, stopCode, stopRequestId, stopRetryAfter, waitFor: until && until - clock.now(), pool: DB.row(), target: doc.getSnapshot().draft.target });
       if (phase === 'done') break;

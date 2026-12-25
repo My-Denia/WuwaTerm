@@ -112,6 +112,10 @@ const MAX_SSE_FRAME_BYTES = 131_072;
 const MAX_SSE_TOTAL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_STREAM_TIMEOUT_MS = 600_000;
 const DOCUMENT_STREAM_IDLE_TIMEOUT_MS = 90_000;
+// The next unit is billed only after this long since the last segment, so that a client that pauses or leaves on seeing
+// that segment is gone first. The runtime reports a closed client only after further writes, hence a keepalive per beat.
+const DOCUMENT_UNIT_HOLD_MS = 500;
+const DOCUMENT_PROBE_BEAT_MS = 50;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -1018,7 +1022,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     await finish();
     streamController.close();
   };
-  let probedBlock = null;
+  let held = null;
   let upstreamDone = false;
 
   const emitBlock = async (streamController, rawBlock, probed) => {
@@ -1029,9 +1033,11 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       return 'stop';
     }
     if (projected.probe) {
-      probedBlock = rawBlock;
-      streamController.enqueue(encoder.encode(': keepalive\n\n'));
-      return 'pause';
+      held = {
+        block: rawBlock,
+        beats: Math.max(2, Math.ceil((projected.holdUntil - performance.now()) / DOCUMENT_PROBE_BEAT_MS)),
+      };
+      return 'held';
     }
     // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
     if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
@@ -1067,7 +1073,8 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       }
       if (!rawBlock.trim()) continue;
       const step = await emitBlock(streamController, rawBlock, false);
-      if (step === 'stop' || step === 'pause') return step;
+      if (step === 'held') return emitted ? 'emitted' : 'held';
+      if (step === 'stop') return step;
       if (step === 'emitted') emitted = true;
     }
   };
@@ -1075,18 +1082,24 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   const stream = new ReadableStream({
     async pull(streamController) {
       try {
-        if (probedBlock !== null) {
-          const block = probedBlock;
-          probedBlock = null;
-          // Yield one timer turn so Cloudflare Workers flushes the keepalive probe to the client socket
-          // and delivers cancel()/signal.abort before we charge for the held unit.
-          await new Promise(resolve => setTimeout(resolve, 0));
-          if (closed) return;
-          if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
-          if (await emitBlock(streamController, block, true) !== 'continue') return;
-        }
         while (!closed) {
-          if (await drainBuffer(streamController) !== 'continue') return;
+          if (held !== null) {
+            const live = held.beats > 0;
+            if (live) {
+              held.beats -= 1;
+              streamController.enqueue(encoder.encode(': keepalive\n\n'));
+            }
+            await new Promise(resolve => setTimeout(resolve, live ? DOCUMENT_PROBE_BEAT_MS : 0));
+            if (closed) return;
+            if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
+            if (live) return;
+            const { block } = held;
+            held = null;
+            if (await emitBlock(streamController, block, true) !== 'continue') return;
+          }
+          const drained = await drainBuffer(streamController);
+          if (drained === 'held') continue;
+          if (drained !== 'continue') return;
           if (upstreamDone) { await finishStream(streamController); return; }
           const { done, value } = await upstreamReader.read();
           if (done) {
@@ -1101,7 +1114,8 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             buffer = '';
             if (trailing) {
               const step = await emitBlock(streamController, trailing, false);
-              if (step === 'stop' || step === 'pause') return;
+              if (step === 'held') continue;
+              if (step === 'stop') return;
             }
             await finishStream(streamController);
             return;
@@ -1229,6 +1243,7 @@ export async function proxyDocumentTranslationRequest({
   let requestId = 'proxy';
   const seenUnits = [];
   let modelCalls = 0;
+  let holdUntil = 0;
   const chargeActiveUnit = async () => {
     const unitChars = activeUnit.core_end - activeUnit.core_start;
     const delta = credit > 0 ? unitChars - credit : unitChars;
@@ -1304,7 +1319,7 @@ export async function proxyDocumentTranslationRequest({
         ));
         if (!valid) return { ok: false };
         if (metered && !activeCharged) {
-          if (!probed) return { ok: true, probe: true };
+          if (!probed) return { ok: true, probe: true, holdUntil };
           const billed = await chargeActiveUnit();
           if (!billed.ok || billed.terminal) return billed;
         }
@@ -1317,6 +1332,7 @@ export async function proxyDocumentTranslationRequest({
           activeUnit = null;
           activeCharged = false;
           activeUnitLines = null;
+          holdUntil = performance.now() + DOCUMENT_UNIT_HOLD_MS;
         }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };
