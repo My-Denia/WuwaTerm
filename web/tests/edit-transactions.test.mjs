@@ -78,7 +78,8 @@ test('the fixture names its schema and undo limits as Web implements them', () =
 
 test('every case: a transaction gives the expected draft', () => {
   for (const c of fixture.cases) {
-    const { alignment_notice: _, ...want } = c.expect;
+    const want = { ...c.expect };
+    delete want.alignment_notice;
     assert.deepEqual(applied(c.draft, c.transaction), want, c.id);
     if (c.splice) {
       const { side } = c.splice;

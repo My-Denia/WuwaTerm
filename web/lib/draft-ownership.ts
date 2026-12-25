@@ -1,6 +1,5 @@
 // Which text of each state of the manuscript is translated (lib/ownership.ts). It is kept beside the draft objects, so
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
-import { directionOf } from './direction.js';
 import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, stand, strip, untranslatedSpans,

@@ -16,7 +16,7 @@ import {
   cleanControlText,
   scalarCount,
 } from './text-surface-helpers.ts';
-import { segmentParagraphs, type TmSegment } from './tm-segment.ts';
+import { segmentParagraphs } from './tm-segment.ts';
 import type {
   AnchorHarvest,
   LqaSkipReason,
@@ -26,7 +26,6 @@ import type {
 import {
   scalarOffset,
   type Draft,
-  type ParagraphProtectionEntry,
   type PromptReferenceRecord,
   type ScalarOffset,
   type Snapshot,
