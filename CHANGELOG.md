@@ -22,6 +22,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   server, `--runtime-only` refuses the old database and says to run a full
   update. A local install shows its data as out of date and offers the update;
   running it once is enough.
+- Whole-document streaming drafts (`POST /v1/documents/translations` with
+  `include_drafts: true`) now continue past uncommitted group boundaries
+  instead of pausing until the next alignment anchor confirms the current
+  group, preventing multi-second preview stalls on untitled long documents.
+  Drafts still stop before any internal placeholder or tag markup and remain
+  temporary until replaced by verified `segment` events. Long-stream slot
+  wait time is now included in request trace `slot_wait_ms`.
 
 ## 0.40.0 - 2026-12-25
 
