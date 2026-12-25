@@ -40,6 +40,11 @@ const align = (i, j) => doc => {
   const { source: a, target: b } = draftOf(doc);
   assert.ok(doc.recordAlignment(span(segmentParagraphs(a)[i]), span(segmentParagraphs(b)[j])));
 };
+/** Pairs a part of the source with a part of the translation. */
+const pair = (...texts) => doc => {
+  const [a, b] = ['source', 'target'].map((side, i) => ({ start: draftOf(doc)[side].indexOf(texts[i]), text: texts[i] }));
+  assert.ok(doc.recordAlignment({ ...a, end: a.start + a.text.length }, { ...b, end: b.start + b.text.length }));
+};
 const pasted = doc => { for (const [side, text] of [['target', ''], ['source', ''], ['source', SOURCE], ['target', TARGET]]) doc.editText(side, text); };
 const reset = doc => doc.resetAlignments();
 const firstToEnd = [target('A1.\nA2.\nA3.\n\n', ''), target('Dee.', 'Dee.\n\nA1.\nA2.\nA3.')];
@@ -79,6 +84,9 @@ const cases = [
     [APART, APART, APART]],
   ['a line moved out of a pair made by hand, then another pair made', [align(0, 0), target('A1.\n', ''), target('B.', 'B.\nA1.'), align(2, 2)],
     [APART, APART, 'C.', APART]],
+  ['two pairs made by hand in one paragraph, the second also over a paragraph that translates nothing', [
+    target('C.\n\nD. Dee.', 'C.\nD. Dee.'), pair('丙。', 'C.'), pair('丁。', 'D. Dee.'), target('Dee.', '\n\nA note.\n\nDee.'), target('\n\nDee.', ''),
+  ], [APART, APART, 'C.', APART]],
 ];
 
 for (const [name, edits, offered] of cases) {

@@ -757,14 +757,19 @@ function brokenPairs(doc: Document, pairs: readonly PairRanges[], whole: boolean
   }
   if (!whole) return broken;
   const paragraphs = textParagraphs(doc.target).map(p => ({ start: p.coreStart, end: p.coreEnd }));
-  const translating = new Set([...homes(doc, 'target', paragraphs)].flatMap(([owner, { kept, typed }]) => (from.has(owner) ? [...kept, ...typed] : [])));
+  let translating: ReadonlySet<number> | undefined;
   let i = 0;
-  pairs.forEach(({ target }, index) => {
+  for (const [index, { target }] of pairs.entries()) {
     while (i < paragraphs.length && paragraphs[i]!.end <= target.start) i += 1;
-    const inside = [];
-    for (; i < paragraphs.length && paragraphs[i]!.start < target.end; i += 1) inside.push(translating.has(i));
-    if (inside.includes(true) && inside.includes(false)) broken.add(index);
-  });
+    let k = i;
+    while (k < paragraphs.length && paragraphs[k]!.start < target.end) k += 1;
+    // Numbered pairs hold one paragraph each: the text is read again only for a pair with several.
+    if (k - i < 2) continue;
+    translating ??= new Set([...homes(doc, 'target', paragraphs)].flatMap(([owner, { kept, typed }]) => (from.has(owner) ? [...kept, ...typed] : [])));
+    let own = 0;
+    for (let at = i; at < k; at += 1) if (translating.has(at)) own += 1;
+    if (own && own < k - i) broken.add(index);
+  }
   return broken;
 }
 
