@@ -412,8 +412,8 @@ The evidence authority, strongest first:
 Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
 name is marked `uncertain` instead of being upgraded to the known character;
 the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
-admitted ones. An uncertain position also cannot authorize a background
-archive fact on its own; the same surface elsewhere in the text still can.
+admitted ones. An uncertain position also cannot supply the name's pronoun
+fact on its own; the same surface elsewhere in the text still can.
 
 When any uncertain position renders, the scoped instruction is replaced by one
 consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
@@ -560,13 +560,9 @@ can reach `POST /v1/reviews`.
 
 ## Character evidence and bounded corrections
 
-An admitted name still supplies its dictionary rendering and generic facts
-such as pronouns. Ability and outfit facts require a distinctive name, an
-independent Wuthering Waves anchor in the document, or a confirmed glossary
-entry. A chapter that switches to another work withholds these facts until
-the document switches back. The planner checks source offsets, including
-earlier sections and read-only source context. A background line applies to
-the whole request, so every confirmed occurrence must qualify.
+An admitted name still supplies its dictionary rendering. The only background
+fact a request carries is a character's pronoun; a locked or referenced
+official name supplies it only from a confirmed position.
 
 Missing paragraphs, a lost ordinary placeholder and broken tags share one
 corrective call. Broken paired tags also face the delivery check. No
