@@ -28,16 +28,9 @@ from wuwaterm.constants import LOWERCASE_ENGLISH_PAIRS_KEY
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
-    DOMAIN_KNOWLEDGE_HEADER,
-    DOMAIN_KNOWLEDGE_INSTRUCTION,
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE,
     LLMTranslationError,
-    _CONTEXTUAL_REFERENCE_INSTRUCTION,
-    _SCOPED_REFERENCE_HEADER,
-    _SCOPED_REFERENCE_INSTRUCTION,
-    _UNTRUSTED_SOURCE_INSTRUCTION,
-    _ZH_EN_ARTICLE_HINT,
     _call_llm_async_with_client,
 )
 from wuwaterm.term_classification import (
@@ -50,6 +43,15 @@ from wuwaterm.term_preparation import (
     format_scoped_reference_lines,
     references_need_scope_instruction,
     validated_reference_ranges,
+)
+from wuwaterm.translation_plan import (
+    CONTEXTUAL_REFERENCE_INSTRUCTION,
+    DOMAIN_KNOWLEDGE_HEADER,
+    DOMAIN_KNOWLEDGE_INSTRUCTION,
+    SCOPED_REFERENCE_HEADER,
+    SCOPED_REFERENCE_INSTRUCTION,
+    UNTRUSTED_SOURCE_INSTRUCTION,
+    ZH_EN_ARTICLE_HINT,
 )
 
 
@@ -175,11 +177,11 @@ def _system_prompt(**kwargs) -> str:
 # already carried, with no scope explanation and no occurrence ranges.
 _PLAIN_PROMPT_ZH_EN = (
     "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
-    + _UNTRUSTED_SOURCE_INSTRUCTION
+    + UNTRUSTED_SOURCE_INSTRUCTION
     + "Return English only.\n"
     + "\n"
-    + _CONTEXTUAL_REFERENCE_INSTRUCTION
-    + _ZH_EN_ARTICLE_HINT
+    + CONTEXTUAL_REFERENCE_INSTRUCTION
+    + ZH_EN_ARTICLE_HINT
     + "Dictionary term references:\n今汐 = Jinhsi"
 )
 
@@ -230,8 +232,8 @@ def test_one_character_name_scopes_its_occurrences(tmp_path):
     )
     assert references_need_scope_instruction(locked.references) is True
     prompt = _prompt(locked)
-    assert _SCOPED_REFERENCE_INSTRUCTION in prompt
-    assert _SCOPED_REFERENCE_HEADER in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert SCOPED_REFERENCE_HEADER in prompt
     assert "Dictionary term references:\n" not in prompt
     assert "椿 = Camellya (resonator) — ONLY at: 欢迎「椿」来到。" in prompt
     assert "Reference occurrence ranges" not in prompt
@@ -623,7 +625,7 @@ def test_competing_official_pairs_are_alternatives_not_a_lock(tmp_path):
     assert all(ref.reason == "ambiguous_alternative" for ref in locked.references)
     assert references_need_scope_instruction(locked.references) is True
     prompt = _prompt(locked, to_chinese=True)
-    assert _SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION in prompt
     # The speaker-label exception is part of the scoped instruction now.
     assert "use (speaker) only for a dialogue speaker label" in prompt
     assert "Reference occurrence ranges" not in prompt
@@ -648,7 +650,7 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
     assert "Tuner = 调音师 (speaker) / 调谐器 (item)" in prompt
     # The label exception rides inside the competing-pairs instruction, so a
     # reader of the prompt sees it in the same block.
-    assert _SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION in prompt
     assert "use (speaker) only for a dialogue speaker label" in prompt
 
 
@@ -666,14 +668,14 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
     locked = _lock(translator, "今汐登场，调音师到场。", to_chinese=False)
     prompt = _prompt(locked)
 
-    assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert prompt == (
         "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
-        + _UNTRUSTED_SOURCE_INSTRUCTION
+        + UNTRUSTED_SOURCE_INSTRUCTION
         + "Return English only.\n"
         + "\n"
-        + _CONTEXTUAL_REFERENCE_INSTRUCTION
-        + _ZH_EN_ARTICLE_HINT
+        + CONTEXTUAL_REFERENCE_INSTRUCTION
+        + ZH_EN_ARTICLE_HINT
         + "Dictionary term references:\n"
         "今汐 = Jinhsi\n"
         + DOMAIN_KNOWLEDGE_INSTRUCTION
@@ -699,7 +701,7 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
     prompt = _prompt(locked)
 
     assert references_need_scope_instruction(locked.references) is True
-    assert _SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION in prompt
     assert "守岸人 = Shorekeeper (resonator) / The Shorekeeper (resonator)" in prompt
     assert "speaker)" not in prompt.split("Dictionary term references:")[-1]
 
@@ -798,7 +800,7 @@ def test_context_request_without_reference_scope_omits_the_scope_block(tmp_path)
     locked = _lock(translator, "今汐登场。", to_chinese=False)
     prompt = _prompt(locked, context=_context())
 
-    assert _SCOPED_REFERENCE_INSTRUCTION not in prompt
+    assert SCOPED_REFERENCE_INSTRUCTION not in prompt
     assert "Reference occurrence ranges" not in prompt
     assert "Context rules" in prompt
     assert "3+1, S0R1" in prompt
@@ -847,7 +849,7 @@ def test_zh_en_locked_spans_carry_the_placeholder_protocol(tmp_path):
     assert _PLAIN_PLACEHOLDER_SENTENCE not in prompt
     assert prompt.startswith(
         "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
-        + _UNTRUSTED_SOURCE_INSTRUCTION
+        + UNTRUSTED_SOURCE_INSTRUCTION
         + _ZH_EN_PLACEHOLDER_PROTOCOL
         + "Return English only.\n"
         "Locked terms:\n"
