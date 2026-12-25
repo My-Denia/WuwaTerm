@@ -5,12 +5,15 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { ownershipRevision, ownershipRows, sameOwnershipForPairing } from './draft-ownership.ts';
+import { ownershipRevision, ownershipRows, sameOwnershipForPairing, usesOwnershipForPairing } from './draft-ownership.ts';
 import { scalarLength } from './editor-coords.ts';
 import { REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
 import { diffSplice, mapRegion, shiftSpan } from './semantic-run.js';
-import { GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, guardPairForRequest, pairKnownRegions, pairSegments } from './segmentation.ts';
+import {
+  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, alignmentsLeaveGaps, guardPairForRequest,
+  pairKnownRegions, pairSegmentsWithGaps, validateExplicitAlignments, type KnownRow,
+} from './segmentation.ts';
 import { sha256Hex } from './sha256.js';
 import {
   CAPABILITY_TARGETED_REPAIR,
@@ -299,27 +302,148 @@ export function isLong(draft: Pick<Draft, 'source' | 'target'>): boolean {
   return longText(draft.source) || longText(draft.target);
 }
 
+const shiftRegion = (r: Pair['source'], off: number) => ({
+  start: scalarOffset(r.start + off), end: scalarOffset(r.end + off),
+  core_start: scalarOffset(r.core_start + off), core_end: scalarOffset(r.core_end + off),
+});
+
 /**
  * The one pairing of records, requests and the writer (the workbench's safePairs) with its label: blank texts and a pairing that throws
- * give []; guardPairForRequest only downgrades a ready pair that could not be sent. Drafts with explicit alignments or a known
- * ownership record (translated on this page or read from a non-inferred v8 state) pair from ownership; all others use pairSegments.
+ * give []; guardPairForRequest only downgrades a ready pair that could not be sent.
+ * `pairSegments` / `pairSegmentsWithGaps` is the primary path so clean manuscripts keep byte-identical ranges; only blocks it flags
+ * `needs_manual_split` are refined from a trustworthy ownership record when present.
  */
 export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
-  options: { limit?: number; merge?: boolean; alignments?: Draft['alignments'] } = {},
-): { pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[] } {
-  if (!draft.source.trim() && !draft.target.trim()) return { pairs: [], version: SEGMENTATION_VERSION, reasons: [] };
+  options: { limit?: number; merge?: boolean } = {},
+): { pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
+  if (!draft.source.trim() && !draft.target.trim()) {
+    return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] };
+  }
   try {
     const limit = options.limit ?? SEGMENT_LIMIT;
     const merge = options.merge !== false;
-    const rows = ownershipRows(draft, { limit, groupParagraphs: merge, alignments: options.alignments });
-    if (rows !== null) {
-      const out = pairKnownRegions(draft.source, draft.target, rows, limit, { merge });
-      return { pairs: out.pairs.map(p => guardPairForRequest(p, limit)), version: out.version, reasons: out.reasons };
+    let basePairs: Pair[];
+    let version: string;
+    if (!merge && draft.alignments && draft.alignments.length > 1 && !alignmentsLeaveGaps(draft.source, draft.target, draft.alignments)) {
+      validateExplicitAlignments(draft.source, draft.target, draft.alignments);
+      const explicitRows: KnownRow[] = draft.alignments.map(a => ({
+        source: [a.source.start, a.source.end],
+        target: a.target ? [a.target.start, a.target.end] : null,
+        trusted: false,
+      }));
+      const out = pairKnownRegions(draft.source, draft.target, explicitRows, limit, { merge: false });
+      basePairs = out.pairs;
+      version = out.version;
+    } else {
+      const out = pairSegmentsWithGaps(draft.source, draft.target, limit, draft.alignments);
+      basePairs = out.pairs;
+      version = out.version;
     }
-    const pairs = pairSegments(draft.source, draft.target, limit, null).map(p => guardPairForRequest(p, limit));
-    return { pairs, version: SEGMENTATION_VERSION, reasons: pairs.map(() => undefined) };
-  } catch { return { pairs: [], version: SEGMENTATION_VERSION, reasons: [] }; }
+
+    const needsRefine = version === SEGMENTATION_VERSION
+      && basePairs.some(p => p.status === 'needs_manual_split')
+      && usesOwnershipForPairing(draft);
+    if (!needsRefine) {
+      const guarded = basePairs.map(p => guardPairForRequest(p, limit));
+      return { pairs: guarded, version, reasons: guarded.map(() => undefined), cutGroups: guarded.map(() => undefined) };
+    }
+
+    const rows = ownershipRows(draft, { groupParagraphs: merge });
+    if (!rows || !rows.length) {
+      const guarded = basePairs.map(p => guardPairForRequest(p, limit));
+      return { pairs: guarded, version, reasons: guarded.map(() => undefined), cutGroups: guarded.map(() => undefined) };
+    }
+
+    const sBmp = scalarLength(draft.source) === draft.source.length;
+    const tBmp = scalarLength(draft.target) === draft.target.length;
+    const sChars = sBmp ? null : scalars(draft.source);
+    const tChars = tBmp ? null : scalars(draft.target);
+    const sliceSide = (text: string, arr: readonly string[] | null, a: number, b: number) => (arr ? sliceOf(arr, a, b) : text.slice(a, b));
+
+    const outPairs: Pair[] = [];
+    const outReasons: (ManualReason | undefined)[] = [];
+    const outCutGroups: (number | undefined)[] = [];
+    let cutGroupOffset = 0;
+
+    for (const p of basePairs) {
+      if (p.status !== 'needs_manual_split') {
+        outPairs.push(guardPairForRequest({ ...p, index: segmentIndex(outPairs.length) }, limit));
+        outReasons.push(undefined);
+        outCutGroups.push(undefined);
+        continue;
+      }
+      const overlapping = rows.filter(r =>
+        (r.source[0] < p.source.end && r.source[1] > p.source.start)
+        || (r.target !== null && r.target[0] < p.target.end && r.target[1] > p.target.start),
+      );
+      const contained = overlapping.length > 0 && overlapping.every(r =>
+        r.source[0] >= p.source.start && r.source[1] <= p.source.end
+        && (r.target === null || (r.target[0] >= p.target.start && r.target[1] <= p.target.end)),
+      );
+      if (!contained) {
+        outPairs.push(guardPairForRequest({ ...p, index: segmentIndex(outPairs.length) }, limit));
+        outReasons.push(undefined);
+        outCutGroups.push(undefined);
+        continue;
+      }
+      const subSource = sliceSide(draft.source, sChars, p.source.start, p.source.end);
+      const subTarget = sliceSide(draft.target, tChars, p.target.start, p.target.end);
+      const rebased: KnownRow[] = overlapping.map(r => ({
+        source: [scalarOffset(r.source[0] - p.source.start), scalarOffset(r.source[1] - p.source.start)],
+        target: r.target === null ? null : [scalarOffset(r.target[0] - p.target.start), scalarOffset(r.target[1] - p.target.start)],
+        trusted: r.trusted,
+        ...(r.crossed ? { crossed: true } : {}),
+      }));
+      const refined = pairKnownRegions(subSource, subTarget, rebased, limit, { merge });
+      let maxLocalGroup = 0;
+      refined.pairs.forEach((sub, idx) => {
+        const shifted: Pair = { ...sub, index: segmentIndex(outPairs.length), source: shiftRegion(sub.source, p.source.start), target: shiftRegion(sub.target, p.target.start) };
+        outPairs.push(guardPairForRequest(shifted, limit));
+        outReasons.push(refined.reasons[idx]);
+        const g = refined.cutGroups[idx];
+        if (g !== undefined) {
+          if (g > maxLocalGroup) maxLocalGroup = g;
+          outCutGroups.push(cutGroupOffset + g);
+        } else {
+          outCutGroups.push(undefined);
+        }
+      });
+      cutGroupOffset += maxLocalGroup;
+    }
+    return { pairs: outPairs, version, reasons: outReasons, cutGroups: outCutGroups };
+  } catch { return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] }; }
+}
+
+/** Extract core slices and content hashes for each pair of a draft without duplicating BMP/scalar logic. */
+export function extractPairCores(
+  draft: Pick<Draft, 'source' | 'target'>,
+  pairs: readonly Pair[],
+): {
+  sArr: readonly string[] | null;
+  tArr: readonly string[] | null;
+  cores: { range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string }[];
+} {
+  const sArr = scalarLength(draft.source) === draft.source.length ? null : scalars(draft.source);
+  const tArr = scalarLength(draft.target) === draft.target.length ? null : scalars(draft.target);
+  const cores = pairs.map(pair => {
+    const range: SegmentRange = {
+      source_start: pair.source.core_start,
+      source_end: pair.source.core_end,
+      target_start: pair.target.core_start,
+      target_end: pair.target.core_end,
+    };
+    const sourceCore = sArr ? sliceOf(sArr, range.source_start, range.source_end) : draft.source.slice(range.source_start, range.source_end);
+    const targetCore = tArr ? sliceOf(tArr, range.target_start, range.target_end) : draft.target.slice(range.target_start, range.target_end);
+    return {
+      range,
+      sourceCore,
+      targetCore,
+      sourceHash: contentHash(sourceCore),
+      targetHash: contentHash(targetCore),
+    };
+  });
+  return { sArr, tArr, cores };
 }
 
 /** The pairs of labelledPairs. */
@@ -431,32 +555,24 @@ export function segmentInputs(
   const rev = ownershipRevision(draft);
   const cached = infoCache.get(draft);
   if (cached && cached.rev === rev) return cached.value;
-  const sBmp = scalarLength(draft.source) === draft.source.length;
-  const tBmp = scalarLength(draft.target) === draft.target.length;
-  const s = sBmp ? null : scalars(draft.source);
-  const t = tBmp ? null : scalars(draft.target);
   const labelled = labelledPairs(draft);
+  const { sArr, tArr, cores } = extractPairCores(draft, labelled.pairs);
   const items: SegmentInput[] = labelled.pairs.map((pair, idx) => {
-    const range: SegmentRange = {
-      source_start: pair.source.core_start,
-      source_end: pair.source.core_end,
-      target_start: pair.target.core_start,
-      target_end: pair.target.core_end,
-    };
-    const sourceCore = s ? sliceOf(s, range.source_start, range.source_end) : draft.source.slice(range.source_start, range.source_end);
-    const targetCore = t ? sliceOf(t, range.target_start, range.target_end) : draft.target.slice(range.target_start, range.target_end);
-    const alignments = draft.alignments === null ? null : alignmentList(draft.alignments, s ?? draft.source, t ?? draft.target, range);
+    const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[idx]!;
+    const alignments = draft.alignments === null ? null : alignmentList(draft.alignments, sArr ?? draft.source, tArr ?? draft.target, range);
     const manualReason = labelled.reasons[idx];
+    const cutGroup = labelled.cutGroups[idx];
     return {
       pair,
       range,
       sourceCore,
       targetCore,
-      sourceHash: contentHash(sourceCore),
-      targetHash: contentHash(targetCore),
+      sourceHash,
+      targetHash,
       alignments,
       alignmentInput: alignments === null ? 'automatic' : contentHash(JSON.stringify(alignments)),
       ...(manualReason ? { manualReason } : {}),
+      ...(cutGroup !== undefined ? { cutGroup } : {}),
     };
   });
   const value = { long: isLong(draft), items, version: labelled.version };
@@ -1551,9 +1667,69 @@ const URGENCY: TermGroup['status'][] = ['inconsistent', 'pending', 'not_evaluate
  * with its derived freshness (`saved` while the session basis is unknown, `current`, or `stale`), its core ranges, the report (the live
  * one, else the one rebuilt from the record) and its choices with their `view`.
  */
+function countTermOccurrences(text: string, term: string, isEn: boolean): number {
+  if (!term) return 0;
+  if (!isEn) {
+    let n = 0;
+    let at = 0;
+    while ((at = text.indexOf(term, at)) >= 0) { n += 1; at += term.length; }
+    return n;
+  }
+  const escaped = term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return (text.match(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'gi')) ?? []).length;
+}
+
+/** Suppress cross-boundary official-term misses inside adjacent segments cut proportionally from one oversized block. */
+function cancelAdjacentCutTermFindings(segments: TermSegment[], items: readonly SegmentInput[], direction: Direction): TermSegment[] {
+  const isEn = direction === 'en';
+  const groups = new Map<number, number[]>();
+  segments.forEach((seg, pos) => {
+    const g = items[seg.index]?.cutGroup;
+    if (g !== undefined) { const l = groups.get(g); if (l) l.push(pos); else groups.set(g, [pos]); }
+  });
+  let out: TermSegment[] | null = null;
+  for (const positions of groups.values()) {
+    if (positions.length < 2) continue;
+    const drop = new Map<number, Set<number>>();
+    const needed = new Map<string, { raw: string; misses: { pos: number; fIdx: number }[] }>();
+    const matched = new Map<string, number>();
+    for (const pos of positions) {
+      segments[pos]!.report.findings.forEach((f, fIdx) => {
+        for (const c of f.candidates) {
+          const raw = (isEn ? c.en : c.zh).trim();
+          if (!raw) continue;
+          const k = isEn ? raw.toLowerCase() : raw;
+          if (f.verdict === 'needs_review' && f.target_span === null) {
+            let e = needed.get(k);
+            if (!e) needed.set(k, e = { raw, misses: [] });
+            e.misses.push({ pos, fIdx });
+          } else if (f.target_span !== null) matched.set(k, (matched.get(k) ?? 0) + 1);
+        }
+      });
+    }
+    for (const [k, { raw, misses }] of needed) {
+      let surplus = positions.reduce((n, pos) => n + countTermOccurrences(items[segments[pos]!.index]!.targetCore, raw, isEn), 0) - (matched.get(k) ?? 0);
+      for (const { pos, fIdx } of misses) {
+        if (surplus <= 0) break;
+        let set = drop.get(pos);
+        if (!set) drop.set(pos, set = new Set());
+        if (!set.has(fIdx)) { set.add(fIdx); surplus -= 1; }
+      }
+    }
+    if (drop.size) {
+      out ??= [...segments];
+      for (const [pos, set] of drop) {
+        const seg = out[pos]!;
+        out[pos] = { ...seg, report: { ...seg.report, findings: seg.report.findings.filter((_, i) => !set.has(i)) } };
+      }
+    }
+  }
+  return out ?? segments;
+}
+
 export function termSegments(long: LongState, ctx: Context): TermSegment[] {
   const { items } = segmentInputs(ctx.draft);
-  return long.records.flatMap((record, index): TermSegment[] => {
+  const segments = long.records.flatMap((record, index): TermSegment[] => {
     const item = items[index];
     if (!record.result || !item) return [];
     const state = stateOf(record, item, ctx);
@@ -1566,6 +1742,7 @@ export function termSegments(long: LongState, ctx: Context): TermSegment[] {
       choices: view ? view.choices : record.choices,
     }];
   });
+  return cancelAdjacentCutTermFindings(segments, items, directionOf(ctx.draft));
 }
 
 /**

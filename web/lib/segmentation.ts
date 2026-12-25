@@ -20,6 +20,7 @@ type RawPair = {
   tStart: ScalarOffset;
   tEnd: ScalarOffset;
   reason?: ManualReason;
+  cutGroup?: number;
 };
 
 export const SEGMENTATION_VERSION = 'segmentation-v1';
@@ -491,7 +492,17 @@ const makePair = (
   tStart: ScalarOffset,
   tEnd: ScalarOffset,
   reason?: ManualReason,
-): RawPair => (reason ? { status, hard, sStart, sEnd, tStart, tEnd, reason } : { status, hard, sStart, sEnd, tStart, tEnd });
+  cutGroup?: number,
+): RawPair => ({
+  status,
+  hard,
+  sStart,
+  sEnd,
+  tStart,
+  tEnd,
+  ...(reason ? { reason } : {}),
+  ...(cutGroup !== undefined ? { cutGroup } : {}),
+});
 
 function fallbackPairs(
   s: readonly string[],
@@ -614,7 +625,7 @@ function finishPairsWithReasons(
   pairs: readonly RawPair[],
   limit: number,
   merge = true,
-): { pairs: Pair[]; reasons: (ManualReason | undefined)[] } {
+): { pairs: Pair[]; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
   const merged: RawPair[] = [];
   for (const pair of pairs) {
     const prev: RawPair | null = merged.length ? merged[merged.length - 1] : null;
@@ -639,7 +650,7 @@ function finishPairsWithReasons(
     target: region(p.tStart, p.tEnd, core(t, p.tStart, p.tEnd)),
   }));
   validatePairs(s, t, result, limit);
-  return { pairs: result, reasons: merged.map(p => p.reason) };
+  return { pairs: result, reasons: merged.map(p => p.reason), cutGroups: merged.map(p => p.cutGroup) };
 }
 
 function finishPairs(s: readonly string[], t: readonly string[], pairs: readonly RawPair[], limit: number): Pair[] {
@@ -765,6 +776,22 @@ function subParagraphRanges(t: readonly string[], start: ScalarOffset, end: Scal
   return paragraphRanges(t, start, end);
 }
 
+/** Contiguous non-empty line ranges inside `t[from..to)` (splitting on single line breaks). */
+function lineRanges(t: readonly string[], from: ScalarOffset, to: ScalarOffset): [ScalarOffset, ScalarOffset][] {
+  const [cs, ce] = core(t, from, to);
+  if (cs === ce) return [];
+  const cuts: number[] = [];
+  let i = cs;
+  while (i < ce) {
+    if (t[i] !== '\n' && t[i] !== '\r') { i += 1; continue; }
+    let j = i;
+    while (j < ce && WS.has(t[j]!)) j += 1;
+    if (j > i && j < ce) cuts.push(j);
+    i = j;
+  }
+  return pairsOf([from, ...cuts, to]);
+}
+
 /**
  * Split an oversized region pair whose correspondence is known from ownership:
  * prefer matching paragraph counts, then matching sentence counts (keeping exact segmentation-v1 ranges),
@@ -871,7 +898,14 @@ function splitProportional(s: readonly string[], t: readonly string[], r: Bounds
   ];
 }
 
-function classifyKnownRegionPair(s: readonly string[], t: readonly string[], r: Bounds4, limit: number, splitParagraphs: boolean): RawPair[] {
+function classifyKnownRegionPair(
+  s: readonly string[],
+  t: readonly string[],
+  r: Bounds4,
+  limit: number,
+  splitParagraphs: boolean,
+  nextCutGroup: () => number,
+): RawPair[] {
   const [sStart, sEnd, tStart, tEnd] = r;
   const sLen = coreLen(s, sStart, sEnd);
   const tLen = coreLen(t, tStart, tEnd);
@@ -884,7 +918,7 @@ function classifyKnownRegionPair(s: readonly string[], t: readonly string[], r: 
     if (sParas.length > 1 && sParas.length === tParas.length) {
       const out: RawPair[] = [];
       for (let i = 0; i < sParas.length; i++) {
-        out.push(...classifyKnownRegionPair(s, t, [sParas[i]![0], sParas[i]![1], tParas[i]![0], tParas[i]![1]], limit, splitParagraphs));
+        out.push(...classifyKnownRegionPair(s, t, [sParas[i]![0], sParas[i]![1], tParas[i]![0], tParas[i]![1]], limit, splitParagraphs, nextCutGroup));
       }
       return out;
     }
@@ -896,13 +930,26 @@ function classifyKnownRegionPair(s: readonly string[], t: readonly string[], r: 
   if (sSents.length > 1 && sSents.length === tSents.length) {
     return classifyRegionPair(s, t, r, limit, true);
   }
-  return splitProportional(s, t, r, limit);
+  // Prefer matching non-empty line boundaries before falling back to proportional hard cuts.
+  const sLines = lineRanges(s, sStart, sEnd);
+  const tLines = lineRanges(t, tStart, tEnd);
+  if (sLines.length > 1 && sLines.length === tLines.length) {
+    const out: RawPair[] = [];
+    for (let i = 0; i < sLines.length; i++) {
+      out.push(...classifyKnownRegionPair(s, t, [sLines[i]![0], sLines[i]![1], tLines[i]![0], tLines[i]![1]], limit, splitParagraphs, nextCutGroup));
+    }
+    return out;
+  }
+  const pieces = splitProportional(s, t, r, limit);
+  if (pieces.length < 2) return pieces;
+  const group = nextCutGroup();
+  return pieces.map(p => (p.hard ? { ...p, cutGroup: group } : p));
 }
 
 /**
  * Pair a draft from its known ownership rows (sorted, non-overlapping scalar spans): fills uncovered gaps,
- * splits oversized known regions (paragraph -> sentence -> proportional), marks crossed blocks with `order_crossed`,
- * and optionally merges adjacent small ready pairs.
+ * splits oversized known regions (paragraph -> sentence -> matching lines -> proportional), marks crossed blocks
+ * with `order_crossed`, and optionally merges adjacent small ready pairs.
  */
 export function pairKnownRegions(
   source: string,
@@ -910,17 +957,19 @@ export function pairKnownRegions(
   rows: readonly KnownRow[],
   limit: number = SEGMENT_LIMIT,
   options: { merge?: boolean } = {},
-): { pairs: Pair[]; version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION; reasons: (ManualReason | undefined)[] } {
+): { pairs: Pair[]; version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION; reasons: (ManualReason | undefined)[]; cutGroups: (number | undefined)[] } {
   const s = Array.from(source);
   const t = Array.from(target);
   if (!hasNonWs(s, 0, s.length) && !hasNonWs(t, 0, t.length)) {
-    return { pairs: [], version: SEGMENTATION_VERSION, reasons: [] };
+    return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], cutGroups: [] };
   }
   const src = rows.map(r => r.source);
   const tgt: Extent[] = rows.map(r => r.target);
   const items = gapItems(s, t, src, tgt);
   const hasGaps = items.some(item => item.kind === 'gap');
   const regions = partitionGapItems(s, t, items);
+  let cutGroupSeq = 0;
+  const nextCutGroup = () => ++cutGroupSeq;
   const pairs: RawPair[] = [];
   for (const { kind, rowIndex, r } of regions) {
     if (kind === 'aligned') {
@@ -930,7 +979,7 @@ export function pairKnownRegions(
       } else if (row?.trusted === false) {
         pairs.push(...classifyRegionPair(s, t, r, limit, true));
       } else {
-        pairs.push(...classifyKnownRegionPair(s, t, r, limit, options.merge !== false));
+        pairs.push(...classifyKnownRegionPair(s, t, r, limit, options.merge !== false, nextCutGroup));
       }
       continue;
     }
@@ -960,18 +1009,9 @@ export function pairSegmentsWithGaps(
   const s = Array.from(source);
   const t = Array.from(target);
   const { src, tgt } = alignmentSpans(s, t, alignments as readonly Alignment[]);
-  const regions = partitionGapItems(s, t, gapItems(s, t, src, tgt));
-  const pairs: RawPair[] = [];
-  for (const { kind, r } of regions) {
-    if (kind === 'aligned') {
-      pairs.push(...classifyRegionPair(s, t, r, limit, true));
-      continue;
-    }
-    const sLen = coreLen(s, r[0], r[1]);
-    const tLen = coreLen(t, r[2], r[3]);
-    pairs.push(makePair(sLen && tLen ? STATUS_MANUAL : sLen ? STATUS_UNTRANSLATED : STATUS_UNPAIRED_TARGET, false, r[0], r[1], r[2], r[3]));
-  }
-  return { pairs: finishPairs(s, t, pairs, limit), version: GAP_SEGMENTATION_VERSION };
+  const rows: KnownRow[] = src.map((sourceSpan, i) => ({ source: sourceSpan, target: tgt[i]!, trusted: false }));
+  const { pairs } = pairKnownRegions(source, target, rows, limit, { merge: true });
+  return { pairs, version: GAP_SEGMENTATION_VERSION };
 }
 
 // Never let an oversized or empty-core request go out: a ready pair that

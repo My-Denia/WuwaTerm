@@ -7,7 +7,7 @@ import {
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
-import { SEGMENT_LIMIT, textParagraphs, validateExplicitAlignments, WHITESPACE, type KnownRow } from './segmentation.ts';
+import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
 import { scalarOffset, type Draft } from './workbench-model.ts';
 
@@ -36,14 +36,17 @@ const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSe
 /** Monotonic per-draft ownership revision; bumped whenever a draft's ownership document or unsaid flag changes. */
 export const ownershipRevision = (draft: DraftLike): number => revisions.get(draft) ?? 0;
 
-export function documentOf(draft: DraftLike, alignments: Draft['alignments'] = draft.alignments): Document {
+export function documentOf(draft: DraftLike): Document {
   let doc = documents.get(draft);
   if (!doc) {
-    doc = Document.reopen(draft.source, draft.target, alignments);
+    doc = Document.reopen(draft.source, draft.target, draft.alignments);
     documents.set(draft, doc);
   }
   return doc;
 }
+
+/** Whether `draft` already has an ownership Document attached in this realm (false for a structuredClone in a worker). */
+export const hasDocument = (draft: DraftLike): boolean => !!documents.get(draft);
 
 export function setDocument(draft: DraftLike, doc: Document): void {
   documents.set(draft, doc);
@@ -574,6 +577,7 @@ export function noteReplaced(draft: Draft, units: readonly SeedUnit[]): void {
   const doc = Document.seed(draft.source, draft.target, units);
   noteWritten(Document.seed(draft.source), doc);
   setDocument(draft, doc);
+  markSaid(draft);
 }
 
 /** The user took `text` from memory for the source range `range`; `splice` is where it went into the translation. */
@@ -615,8 +619,8 @@ function notTyped(doc: Document): Set<Unit> {
   return out;
 }
 
-export function isUnsaid(draft: DraftLike, alignments: Draft['alignments'] = draft.alignments): boolean {
-  return unsaid.get(draft) ?? (alignments === null && !!draft.target.trim() && !wroteHere(draft));
+export function isUnsaid(draft: DraftLike): boolean {
+  return unsaid.get(draft) ?? (draft.alignments === null && !!draft.target.trim() && !wroteHere(draft));
 }
 
 /**
@@ -639,10 +643,8 @@ function sameParagraphGap(text: string, a: number, b: number): boolean {
   return true;
 }
 
-function usesOwnershipForPairing(draft: DraftLike, alignments: Draft['alignments'] = draft.alignments): boolean {
-  if (!draft.source.trim() && !draft.target.trim()) return false;
-  if (alignments && alignments.length > 0) return true;
-  return wroteHere(draft) && !isUnsaid(draft, alignments);
+export function usesOwnershipForPairing(draft: DraftLike): boolean {
+  return (!!draft.source.trim() || !!draft.target.trim()) && wroteHere(draft) && !isUnsaid(draft);
 }
 
 /** Whether two drafts share the same ownership basis for review pairing (used by reconcileLong's fast no-op check). */
@@ -656,83 +658,71 @@ export function sameOwnershipForPairing(before: Draft, after: Draft): boolean {
 
 /**
  * Known correspondence rows read from the draft's ownership Document, or null when the draft has no trustworthy ownership
- * record and review pairing must use `pairSegments`.
- * - Excludes `mixed` (multi-line paste/rewrite) owners so they become gaps instead of silent mispairs.
- * - Merges target-order-crossing spans into `crossed: true` rows so the UI states the crossing reason.
- * - Drops non-original multi-paragraph rewrites to gaps, and falls back to `pairSegments` when zero target pieces remain original.
- * - Groups adjacent same-paragraph rows up to `limit` when `groupParagraphs` is true, and preserves explicit `target: null` rows.
+ * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments`:
+ * - Excludes `mixed` (multi-line paste/rewrite) owners and any owner whose span sandwiches unowned visible text or
+ *   another owner on either side (preventing silent overwrite of user-inserted paragraphs).
+ * - Merges target-order-crossing spans into `crossed: true` rows.
+ * - Drops non-original multi-paragraph rewrites to gaps, and returns null when no trustworthy rows survive.
+ * - Groups adjacent same-paragraph rows when `groupParagraphs` is true (or within one unit when false).
  */
 export function ownershipRows(
   draft: DraftLike,
-  options: { limit?: number; groupParagraphs?: boolean; alignments?: Draft['alignments'] } = {},
+  options: { groupParagraphs?: boolean } = {},
 ): KnownRow[] | null {
-  const alignments = options.alignments !== undefined ? options.alignments : draft.alignments;
-  const explicit = !!(alignments && alignments.length > 0);
-  if (!usesOwnershipForPairing(draft, alignments)) return null;
-  if (explicit) validateExplicitAlignments(draft.source, draft.target, alignments!);
-  const doc = documentOf(draft, alignments);
-  if (!explicit && doc.uncertain) return null;
+  if (!usesOwnershipForPairing(draft)) return null;
+  const doc = documentOf(draft);
+  if (doc.uncertain) return null;
 
-  const limit = options.limit ?? SEGMENT_LIMIT;
   const groupParagraphs = options.groupParagraphs !== false;
   const tainted = new Set<Owner>();
   const seenTainted = new Set<readonly Owner[]>();
-  const tgtSpans = new Map<Owner, [number, number, boolean]>();
-  let pos = 0;
-  let hasAnyOriginal = false;
-  let hasTargetInk = false;
-  for (const p of doc.tgt) {
-    const end = pos + p.text.length;
-    if (p.text.length && !SPACE.test(p.text[0]!)) {
-      hasTargetInk = true;
-      if (p.mixed) {
-        if (!seenTainted.has(p.owners)) {
-          seenTainted.add(p.owners);
-          for (const o of p.owners) tainted.add(o);
-        }
-      } else if (p.owners.length) {
-        if (p.original) hasAnyOriginal = true;
-        for (const o of p.owners) {
-          const cur = tgtSpans.get(o);
-          if (cur) {
-            cur[1] = end;
-            cur[2] ||= p.original;
-          } else {
-            tgtSpans.set(o, [pos, end, p.original]);
+  // [start, end, hasOriginal, firstInk, lastInk, inkCount]
+  type SideSpan = [number, number, boolean, number, number, number];
+  const scanSide = (parts: Parts, keep?: ReadonlyMap<Owner, SideSpan>) => {
+    const spans = new Map<Owner, SideSpan>();
+    let pos = 0;
+    let ink = 0;
+    let hasOriginal = false;
+    for (const p of parts) {
+      const end = pos + p.text.length;
+      if (p.text.length && !SPACE.test(p.text[0]!)) {
+        if (p.mixed) {
+          if (!seenTainted.has(p.owners)) {
+            seenTainted.add(p.owners);
+            for (const o of p.owners) tainted.add(o);
+          }
+        } else if (p.owners.length) {
+          if (p.original) hasOriginal = true;
+          for (const o of p.owners) {
+            if (keep && (tainted.has(o) || !keep.has(o))) continue;
+            const cur = spans.get(o);
+            if (cur) { cur[1] = end; cur[2] ||= p.original; cur[4] = ink; cur[5] += 1; }
+            else spans.set(o, [pos, end, p.original, ink, ink, 1]);
           }
         }
+        ink += 1;
       }
+      pos = end;
     }
-    pos = end;
-  }
-  const srcSpans = new Map<Owner, [number, number]>();
-  pos = 0;
-  for (const p of doc.src) {
-    const end = pos + p.text.length;
-    if (p.text.length && !SPACE.test(p.text[0]!)) {
-      if (p.mixed) {
-        if (!seenTainted.has(p.owners)) {
-          seenTainted.add(p.owners);
-          for (const o of p.owners) tainted.add(o);
-        }
-      } else if (p.owners.length) {
-        for (const o of p.owners) {
-          if (tainted.has(o) || !tgtSpans.has(o)) continue;
-          const cur = srcSpans.get(o);
-          if (cur) cur[1] = end;
-          else srcSpans.set(o, [pos, end]);
-        }
-      }
-    }
-    pos = end;
-  }
-  if (!explicit && hasTargetInk && !hasAnyOriginal && !tainted.size) return null;
+    for (const [o, s] of spans) if (s[4] - s[3] + 1 !== s[5]) tainted.add(o);
+    return { spans, hasInk: ink > 0, hasOriginal };
+  };
+  const tgt = scanSide(doc.tgt);
+  const src = scanSide(doc.src, tgt.spans);
+  if (tgt.hasInk && !tgt.hasOriginal) return null;
+  const tgtSpans = tgt.spans;
+  const srcSpans = src.spans;
+  const hasTargetInk = tgt.hasInk;
+  const hasSourceInk = src.hasInk;
 
   const from = offsets(doc.source);
   const to = offsets(doc.target);
-  type Row = { sStart: number; sEnd: number; tStart: number; tEnd: number; hasOriginal: boolean; crossed: boolean; unit: Unit | null };
+  type Row = {
+    sStart: number; sEnd: number; tStart: number; tEnd: number;
+    hasSrcOriginal: boolean; hasTgtOriginal: boolean; crossed: boolean; unit: Unit | null;
+  };
   const raw: Row[] = [];
-  for (const [o, [a, b]] of srcSpans) {
+  for (const [o, [a, b, sOrig]] of srcSpans) {
     if (tainted.has(o)) continue;
     const t = tgtSpans.get(o);
     if (!t) continue;
@@ -741,7 +731,8 @@ export function ownershipRows(
       sEnd: from.point(b),
       tStart: to.point(t[0]),
       tEnd: to.point(t[1]),
-      hasOriginal: t[2],
+      hasSrcOriginal: sOrig,
+      hasTgtOriginal: t[2],
       crossed: false,
       unit: o.unit,
     });
@@ -757,7 +748,8 @@ export function ownershipRows(
       prev.sEnd = Math.max(prev.sEnd, r.sEnd);
       prev.tStart = Math.min(prev.tStart, r.tStart);
       prev.tEnd = Math.max(prev.tEnd, r.tEnd);
-      prev.hasOriginal ||= r.hasOriginal;
+      prev.hasSrcOriginal ||= r.hasSrcOriginal;
+      prev.hasTgtOriginal ||= r.hasTgtOriginal;
       if (prev.unit !== r.unit) prev.unit = null;
     } else {
       bySource.push({ ...r });
@@ -776,7 +768,8 @@ export function ownershipRows(
         sEnd: Math.max(top.sEnd, cur.sEnd),
         tStart: Math.min(top.tStart, cur.tStart),
         tEnd: Math.max(top.tEnd, cur.tEnd),
-        hasOriginal: top.hasOriginal || cur.hasOriginal,
+        hasSrcOriginal: top.hasSrcOriginal || cur.hasSrcOriginal,
+        hasTgtOriginal: top.hasTgtOriginal || cur.hasTgtOriginal,
         crossed: top.crossed || cur.crossed || !sameTarget,
         unit: top.unit === cur.unit ? top.unit : null,
       };
@@ -784,26 +777,30 @@ export function ownershipRows(
     ordered.push(cur);
   }
 
-  // Drop non-original multi-paragraph rewrites (e.g. pasting 1 line over several paragraphs) so they become gaps.
-  const kept = explicit ? ordered : ordered.filter(row => {
-    if (row.crossed || row.hasOriginal) return true;
+  // Drop non-original multi-paragraph rewrites (e.g. pasting 1 line over several paragraphs or inserting a new
+  // source paragraph inside a single-line paragraph) so they stay gaps.
+  const kept = ordered.filter(row => {
+    if (row.crossed || (row.hasSrcOriginal && row.hasTgtOriginal)) return true;
     const sp = textParagraphs(doc.source.slice(from.unit(row.sStart), from.unit(row.sEnd))).length;
     const tp = textParagraphs(doc.target.slice(to.unit(row.tStart), to.unit(row.tEnd))).length;
-    return sp === tp && sp <= 1;
+    if (!row.hasTgtOriginal && (sp !== 1 || tp !== 1)) return false;
+    if (!row.hasSrcOriginal && sp !== 1) return false;
+    return true;
   });
+  if (hasSourceInk && hasTargetInk && !kept.length) return null;
 
-  // Group adjacent lines inside the same blank-line paragraph up to `limit` (or within one unit when unmerged).
+  // Group adjacent lines inside the same blank-line paragraph (or within one unit when unmerged).
   const grouped: Row[] = [];
   for (const row of kept) {
     const prev = grouped.at(-1);
     const allow = groupParagraphs || (prev !== undefined && prev.unit !== null && prev.unit === row.unit);
     if (prev && allow
       && sameParagraphGap(doc.source, from.unit(prev.sEnd), from.unit(row.sStart))
-      && sameParagraphGap(doc.target, to.unit(prev.tEnd), to.unit(row.tStart))
-      && (prev.crossed || row.crossed || (row.sEnd - prev.sStart <= limit && row.tEnd - prev.tStart <= limit))) {
+      && sameParagraphGap(doc.target, to.unit(prev.tEnd), to.unit(row.tStart))) {
       prev.sEnd = row.sEnd;
       prev.tEnd = row.tEnd;
-      prev.hasOriginal ||= row.hasOriginal;
+      prev.hasSrcOriginal ||= row.hasSrcOriginal;
+      prev.hasTgtOriginal ||= row.hasTgtOriginal;
       prev.crossed ||= row.crossed;
       if (prev.unit !== row.unit) prev.unit = null;
     } else {
@@ -811,29 +808,12 @@ export function ownershipRows(
     }
   }
 
-  const rows: KnownRow[] = grouped.map(r => ({
+  return grouped.map(r => ({
     source: [scalarOffset(r.sStart), scalarOffset(r.sEnd)],
     target: [scalarOffset(r.tStart), scalarOffset(r.tEnd)],
-    trusted: explicit || r.hasOriginal,
+    trusted: r.hasTgtOriginal,
     ...(r.crossed ? { crossed: true } : {}),
   }));
-
-  if (explicit) {
-    for (const entry of alignments!) {
-      if (rows.some(r => r.source[0] < entry.source.end && entry.source.start < r.source[1])) continue;
-      if (entry.target === null) {
-        rows.push({ source: [entry.source.start, entry.source.end], target: null, trusted: true });
-      } else if (!rows.some(r => r.target !== null && r.target[0] < entry.target!.end && entry.target!.start < r.target[1])) {
-        rows.push({
-          source: [entry.source.start, entry.source.end],
-          target: [entry.target.start, entry.target.end],
-          trusted: true,
-        });
-      }
-    }
-    rows.sort((a, b) => a.source[0] - b.source[0]);
-  }
-  return rows;
 }
 
 // What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left

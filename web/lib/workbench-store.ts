@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
+import { alignmentsForCopy, hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -153,7 +153,13 @@ export const appendInvalidations = (list: readonly InvalidatedAlignment[], added
  * alignments that edits invalidated, so stepping back restores every entry a transaction took out. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { invalidations?: InvalidatedAlignment[]; checkpoint?: DocumentCheckpoint };
+export type PendingLongReconcile = { baseDraft: Draft; baseLong: LongState };
+
+export type UndoEntry = Undo & {
+  invalidations?: InvalidatedAlignment[];
+  checkpoint?: DocumentCheckpoint;
+  pendingLong?: PendingLongReconcile | null;
+};
 export const invalidationsOf = (entry: Undo): InvalidatedAlignment[] => (entry as UndoEntry).invalidations ?? [];
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
@@ -459,6 +465,11 @@ export type WorkbenchRuntimeState = {
   waitInterval: unknown;
   waitTarget: number | null;
   pumping: boolean;
+  /** Whether the review inspector panel is open; when closed, editText defers reconcileLong until needed. */
+  reviewOpen: boolean;
+  pendingLong: PendingLongReconcile | null;
+  /** The draft and ownership revision that `state.semantic.long` was last reconciled against. */
+  longSynced: { draft: Draft; rev: number };
 };
 
 /** Internal narrow host interface shared by controller submodules. */
@@ -474,6 +485,7 @@ export type WorkbenchHost = {
   readonly rt: WorkbenchRuntimeState;
   getState(): WorkbenchSnapshot;
   setState(update: Partial<WorkbenchSnapshot>): void;
+  flushPendingLong(): void;
   currentTmEntries(): readonly TmEntry[];
   currentTermbaseEntries(): readonly TermbaseEntry[];
   currentTmServiceBasis(): TmServiceBasis;
@@ -637,6 +649,9 @@ export function manuscriptBody(
   extras: WorkfileExtras = {},
 ) {
   const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
+  // Off-thread callers (canonical.worker.ts) pass a structuredClone Draft without the main thread's WeakMap entry;
+  // restore the encoded translationState so workfileParts computes the exact same pairing.
+  if (state && !hasDocument(nextDraft)) readTranslationState(nextDraft, state);
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);

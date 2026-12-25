@@ -389,7 +389,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
     onSelectTab(nextTab);
     tabRefs.current[nextTab]?.focus();
   }
-  const reviewActive = inspectorTab === 'review';
+  const reviewActive = open && inspectorTab === 'review';
   const reasonText = (item: { reason: string; code?: string }) =>
     ((m.choiceReasons as Record<string, string>)[item.code ?? ''] ?? item.reason);
 

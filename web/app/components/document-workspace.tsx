@@ -19,7 +19,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { isLong, sessionReviewFeatures } from '../../lib/long-review';
+import { isLong, labelledPairs, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -257,6 +257,7 @@ export function DocumentWorkspace() {
     return () => doc.dispose();
   }, [doc]);
   useEffect(() => { doc.setLang(lang); }, [doc, lang]);
+  useEffect(() => { doc.setReviewOpen(reviewOpen); }, [doc, reviewOpen]);
   useEffect(() => { if (runtimeCapabilities !== null) doc.setCapabilities(runtimeCapabilities); }, [doc, runtimeCapabilities]);
   useEffect(() => () => { if (syncSuspendRaf.current !== null) cancelAnimationFrame(syncSuspendRaf.current); }, []);
 
@@ -389,7 +390,7 @@ export function DocumentWorkspace() {
     targetRevision,
   }), [draft, structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, segmentPromptReferences, documentEpoch, sourceRevision, targetRevision]);
   const deferred = useDeferredValue(deferredInput);
-  const reviewTabActive = !quick && activeTab === 'review';
+  const reviewTabActive = !quick && reviewOpen && activeTab === 'review';
   const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
   const [settledReviewDraft, setSettledReviewDraft] = useState<{
     documentEpoch: number;
@@ -401,6 +402,9 @@ export function DocumentWorkspace() {
     if (!reviewTabActive) return;
     const delayMs = isLargeDraft ? 150 : 0;
     const timer = setTimeout(() => {
+      if (doc.hasPendingLong()) {
+        doc.flushPendingLong();
+      }
       setSettledReviewDraft(prev => (
         prev.documentEpoch === deferred.documentEpoch
         && prev.sourceRevision === deferred.sourceRevision
@@ -416,7 +420,7 @@ export function DocumentWorkspace() {
       ));
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [reviewTabActive, isLargeDraft, deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
+  }, [doc, reviewTabActive, isLargeDraft, deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
   const deferredReviewDraft = useMemo(() => ({
     documentEpoch: deferred.documentEpoch,
     sourceRevision: deferred.sourceRevision,
@@ -424,9 +428,12 @@ export function DocumentWorkspace() {
     draft: deferred.draft,
   }), [deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
   const effectiveReviewDraft = isLargeDraft || !reviewTabActive ? settledReviewDraft : deferredReviewDraft;
+  const hasStructureResults = Object.keys(deferred.structure.results).length > 0;
   const layer1 = useMemo(
-    () => (quick ? EMPTY_LAYER1 : structureViews(deferred.draft, deferred.structure)),
-    [quick, deferred.draft, deferred.structure],
+    () => (quick || (!reviewOpen && !hasStructureResults)
+      ? EMPTY_LAYER1
+      : structureViews(effectiveReviewDraft.draft, deferred.structure)),
+    [quick, reviewOpen, hasStructureResults, effectiveReviewDraft.draft, deferred.structure],
   );
   const layer1Summary = useMemo(() => structureSummary(layer1), [layer1]);
   const [consistencyState, setConsistencyState] = useState<
@@ -538,8 +545,9 @@ export function DocumentWorkspace() {
     : EMPTY_CONSISTENCY;
   const consistencyScanError = consistencyMatchesLive && consistencyState.status === 'error';
   const consistencyScanReady = consistencyMatchesLive && consistencyState.status === 'ready';
+  const needSegmentRows = !quick && (reviewOpen || structuredFormat?.kind === 'srt');
   const deferredPairViews = useMemo(() => {
-    if (quick) return EMPTY_PAIR_VIEWS;
+    if (quick || (!needSegmentRows && deferred.semantic.placed.length === 0)) return EMPTY_PAIR_VIEWS;
     if (
       deferred.semantic.placed.length === 0
       && deferred.semantic.results.length === 0
@@ -549,18 +557,18 @@ export function DocumentWorkspace() {
       return EMPTY_PAIR_VIEWS;
     }
     return (semanticSegmentViews(
-      deferred.draft,
+      effectiveReviewDraft.draft,
       { results: deferred.semantic.results, long: deferred.semantic.long },
       deferred.basis,
       deferred.reviewFeatures,
     ) as { items: PairView[] }).items;
-  }, [quick, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures, deferred.longDocument]);
+  }, [quick, needSegmentRows, effectiveReviewDraft.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures, deferred.longDocument]);
   const layer2 = useMemo(() => {
     if (quick || deferred.semantic.placed.length === 0) return EMPTY_LAYER2;
     return layerTwoCounts(layerTwoRows(deferred.semantic, deferredPairViews, layer1));
   }, [quick, deferred.semantic, deferredPairViews, layer1]);
   const segmentStatusRows = useMemo(
-    () => (!reviewTabActive
+    () => (!needSegmentRows || activeTab !== 'review'
       ? EMPTY_SEGMENT_STATUS_ROWS
       : buildSegmentStatusRows({
           draft: effectiveReviewDraft.draft,
@@ -572,7 +580,7 @@ export function DocumentWorkspace() {
           tmEntries: tm.tmEntries,
           pendingSource: doc.pendingTranslateSources(run),
         })),
-    [reviewTabActive, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
+    [needSegmentRows, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
     () => ({
@@ -928,13 +936,24 @@ export function DocumentWorkspace() {
         subtitleQa,
         subtitleQaPresetChoice,
       });
+  // When the review panel is closed, skip full segmentation on large manuscripts while typing;
+  // small drafts still compute the mismatch count for the closed "检查译文" button badge.
+  const closedManualSplits = useMemo(() => {
+    if (quick || reviewOpen || isLargeDraft || !deferred.draft.source.trim() || !deferred.draft.target.trim()) return 0;
+    if (doc.resumableTranslate(deferred.draft) !== null) return 0;
+    return labelledPairs(deferred.draft).pairs.filter(pair => pair.status === 'needs_manual_split').length;
+  }, [quick, reviewOpen, isLargeDraft, deferred.draft, doc]);
+  const askedCurrent = askedToCheck?.source === source && askedToCheck.target === target;
+  const effectiveManualSplits = reviewOpen
+    ? panelAttention.manualSplits
+    : (askedCurrent ? panelAttention.manualSplits : closedManualSplits);
   const reviewBadgeCount = (subtitleQaView.status === 'ready' ? subtitleQaView.data.findings.length : 0)
     + (layer1Summary.findings + layer1Summary.omitted)
     + consistencyScan.issues.length
     + (longDocument ? 0 : findingCounts.actionable)
     + layer2.pending
     + reconciled.filter(item => item.status === 'pending').length
-    + panelAttention.manualSplits + panelAttention.openPlaces;
+    + effectiveManualSplits + (reviewOpen ? panelAttention.openPlaces : 0);
   const { setTermbaseOpen } = termbase;
   const { setTmOpen } = tm;
   const selectInspectorTab = useCallback((tab: 'review' | 'terms' | 'memory') => {
@@ -1158,8 +1177,8 @@ export function DocumentWorkspace() {
           }}
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
           // Just pasted or being typed, two texts that do not pair yet are no news: say why only once translated or asked.
-          manualSplits={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualSplits : 0}
-          manualDetail={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualDetail : null}
+          manualSplits={doc.holdsFinishedTranslation() || askedCurrent ? effectiveManualSplits : 0}
+          manualDetail={doc.holdsFinishedTranslation() || askedCurrent ? panelAttention.manualDetail : null}
           onToggleReview={() => {
             if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
             setAskedToCheck({ source, target });

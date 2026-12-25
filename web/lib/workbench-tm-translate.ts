@@ -3,7 +3,8 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planOf, segmentRows, setDocument, writePair, writtenAt,
+  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
+  sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -448,10 +449,11 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     markSaid(nextDraft);
     // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
     // reply landed, or else after it. While the whole manuscript counts as one segment, the view cannot say which.
-    const cut = [workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1);
-    const segmentIndex = cut
-      ?.find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
-      ?? plan.received;
+    const segmentIndex = references
+      ? ([workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1)
+          ?.find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
+          ?? plan.received)
+      : plan.received;
     host.recordTranslationBaseline(plan.direction, sourceCore, {
       // Without the space Core puts before a continuation: it is no part of the translation.
       targetText: segText.replace(/^ /, ''),
@@ -1304,7 +1306,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   const changed = () => {
     const latest = host.getState().draft;
     if (latest.source === d.source && latest.target === d.target && directionOf(latest) === directionOf(d)
-      && sameAlignments(latest.alignments, d.alignments)) return false;
+      && sameAlignments(latest.alignments, d.alignments) && sameOwnershipForPairing(latest, d)) return false;
     host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
     return true;
   };

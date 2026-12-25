@@ -11,10 +11,10 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
+import { changeOf, documentOf, editedByHand, followDraft, isUnsaid, ownershipRevision, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
-import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
+import { emptyTargetedReview, isLong, reconcileLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
 import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
 import { emptyStructure } from './structure-layer.ts';
@@ -291,6 +291,9 @@ export class WorkbenchController {
       waitInterval: null,
       waitTarget: null,
       pumping: false,
+      reviewOpen: false,
+      pendingLong: null,
+      longSynced: { draft: EMPTY_DRAFT, rev: 0 },
     };
     this.state = {
       draft: EMPTY_DRAFT,
@@ -360,6 +363,7 @@ export class WorkbenchController {
       rt: this.rt,
       getState: () => this.state,
       setState: update => this.setState(update),
+      flushPendingLong: () => this.flushPendingLong(),
       currentTmEntries: () => (this.getTmEntriesOption ? this.getTmEntriesOption() : this.tmEntries),
       currentTermbaseEntries: () => (this.getTermbaseEntriesOption ? this.getTermbaseEntriesOption() : this.termbaseEntries),
       currentTmServiceBasis: () => (this.getTmServiceBasisOption
@@ -590,6 +594,11 @@ export class WorkbenchController {
     const previousStructured = this.state.structuredFormat;
     this.rt.activeTypingTx = null;
     this.rt.composition = null;
+    this.rt.pendingLong = null;
+    const nextReports = nextPatch.reports ?? [];
+    const nextChoices = nextPatch.choices ?? [];
+    this.rt.reviewOpen = nextReports.length > 0 || nextChoices.length > 0
+      || nextSemantic.results.length > 0 || nextSemantic.long.records.some(record => record?.result);
     this.rt.activeStream?.abort.abort();
     this.rt.activeStream = null;
     this.rt.docAbort?.abort();
@@ -604,6 +613,8 @@ export class WorkbenchController {
       settleUnsaid(nextPatch.draft);
     }
     const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
+    const syncedDraft = nextPatch.draft ?? this.state.draft;
+    this.rt.longSynced = { draft: syncedDraft, rev: ownershipRevision(syncedDraft) };
     this.setState({
       alignmentInvalidations: [],
       structuredFormat: null,
@@ -684,11 +695,13 @@ export class WorkbenchController {
         entityProfiles: entityProfiles.map(profile => ({ ...profile })),
         untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
         sourceDirtyForTranslation,
+        pendingLong: this.rt.pendingLong,
       }],
     };
   }
 
   private pushDocumentUndo(kind?: DocumentCheckpoint['kind']): { history: UndoEntry[]; checkpoint: DocumentCheckpoint | null } {
+    this.flushPendingLong();
     this.rt.activeTypingTx = null;
     this.rt.composition = null;
     this.rt.future = [];
@@ -720,6 +733,7 @@ export class WorkbenchController {
   }
 
   private applySemantic(update: (state: SemanticState) => SemanticState): void {
+    this.flushPendingLong();
     this.setState({ semantic: update(this.state.semantic) });
   }
 
@@ -732,6 +746,7 @@ export class WorkbenchController {
     invalidated,
     extraPatch,
   }: CommitInput): number | null {
+    this.flushPendingLong();
     const before = this.state;
     let serial: number | null = null;
     let history = before.history;
@@ -769,6 +784,7 @@ export class WorkbenchController {
         target: splices?.target ? [changeOf(splices.target, next.target)] : undefined,
       }));
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
+      this.rt.longSynced = { draft: next, rev: ownershipRevision(next) };
       nextDraft = next;
       sourceDirtyForTranslation = false;
       contextTrimmed = false;
@@ -828,6 +844,7 @@ export class WorkbenchController {
     update: (state: LongState) => { long: LongState; error?: string | null } | LongState,
     notice: string | null = null,
   ): boolean {
+    this.flushPendingLong();
     const unwrap = (out: { long: LongState; error?: string | null } | LongState) =>
       ('records' in out ? { long: out, error: null } : { long: out.long, error: out.error ?? null });
     const probe = unwrap(update(this.state.semantic.long));
@@ -847,6 +864,7 @@ export class WorkbenchController {
   }
 
   private viewsFor() {
+    this.flushPendingLong();
     const { draft, semantic, basis } = this.state;
     return {
       draft,
@@ -877,6 +895,29 @@ export class WorkbenchController {
   // ---- Environment & configuration ----
 
   setLang(lang: UiLanguage): void { this.setState({ lang }); }
+  setReviewOpen(open: boolean): void {
+    this.rt.reviewOpen = open;
+    if (open) this.flushPendingLong();
+  }
+  hasPendingLong(): boolean {
+    const cur = this.state;
+    return this.rt.pendingLong !== null
+      || this.rt.longSynced.draft !== cur.draft
+      || this.rt.longSynced.rev !== ownershipRevision(cur.draft);
+  }
+  flushPendingLong(): void {
+    const cur = this.state;
+    const curRev = ownershipRevision(cur.draft);
+    if (!this.rt.pendingLong && this.rt.longSynced.draft === cur.draft && this.rt.longSynced.rev === curRev) return;
+    const baseDraft = this.rt.pendingLong?.baseDraft ?? this.rt.longSynced.draft;
+    const baseLong = this.rt.pendingLong?.baseLong ?? cur.semantic.long;
+    this.rt.pendingLong = null;
+    const reconciled = reconcileLong(baseLong, baseDraft, cur.draft);
+    this.rt.longSynced = { draft: cur.draft, rev: curRev };
+    if (reconciled !== cur.semantic.long) {
+      this.setState({ semantic: { ...cur.semantic, long: reconciled } });
+    }
+  }
   setUsePrecedents(usePrecedents: boolean): void { this.setState({ usePrecedents }); }
   toggleUsePrecedents(): void { this.setState({ usePrecedents: !this.state.usePrecedents }); }
   setAutoPropagateOnConfirm(enabled: boolean): void { this.setState({ autoPropagateOnConfirm: enabled }); }
@@ -1135,19 +1176,19 @@ export class WorkbenchController {
 
   replacementNeedsConfirm(): boolean { return ioShouldConfirmImport(this.host); }
   importFile(file?: ImportFileLike): Promise<ImportOutcome> { return ioImportFile(this.host, file); }
-  save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
-  saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
+  save(): ExportArtifact | null { this.flushPendingLong(); return ioSaveWorkfile(this.host); }
+  saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { this.flushPendingLong(); return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(segmentIndex: number, sourceText: string): boolean {
     return longRecordConfirmedTargetProtection(this.host, segmentIndex, sourceText);
   }
-  resolveConflictingChoicesAndSave(): ExportArtifact | null { return ioResolveConflictsAndSave(this.host); }
+  resolveConflictingChoicesAndSave(): ExportArtifact | null { this.flushPendingLong(); return ioResolveConflictsAndSave(this.host); }
   exportProseTxt(): ExportArtifact { return ioExportProseTxt(this.host); }
   exportTxt(): ExportArtifact { return ioExportTxt(this.host); }
   exportStructured(options?: { bilingual?: boolean }): Promise<ExportArtifact | null> { return ioExportStructured(this.host, options); }
   runSubtitleQa(options?: RunSubtitleQaOptions): Promise<SrtQaData | null> { return ioRunSubtitleQa(this.host, options); }
-  exportProofsheet(options?: ExportProofsheetControllerOptions): Promise<ExportArtifact | null> { return ioExportProofsheet(this.host, options); }
-  exportResult(): ExportArtifact { return ioExportResult(this.host); }
-  exportMarkdown(lang: UiLanguage = this.state.lang): ExportArtifact { return ioExportMarkdown(this.host, lang); }
+  exportProofsheet(options?: ExportProofsheetControllerOptions): Promise<ExportArtifact | null> { this.flushPendingLong(); return ioExportProofsheet(this.host, options); }
+  exportResult(): ExportArtifact { this.flushPendingLong(); return ioExportResult(this.host); }
+  exportMarkdown(lang: UiLanguage = this.state.lang): ExportArtifact { this.flushPendingLong(); return ioExportMarkdown(this.host, lang); }
 
   // ---- Document & serial run orchestration ----
 
@@ -1173,6 +1214,7 @@ export class WorkbenchController {
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
   startSemanticRun(only?: PairView[], lang?: UiLanguage): void { runStartSemantic(this.host, only, lang); }
   startTermRun(onlyIndices?: readonly number[]): void {
+    this.flushPendingLong();
     // Short manuscripts have one review unit and no long-run records.
     if (onlyIndices?.includes(0) && !isLong(this.state.draft)) {
       void this.check();
