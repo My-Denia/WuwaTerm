@@ -356,6 +356,7 @@ class EntityCard:
             "metadata": self.metadata,
         }
 
+
 @dataclass(slots=True)
 class ZhHantStats:
     """Exact 1:1 MultiText alignment and zh-Hans/zh-Hant divergence stats."""
