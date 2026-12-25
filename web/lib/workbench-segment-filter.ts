@@ -4,7 +4,7 @@
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { scalarLength } from './editor-coords.ts';
 import { isAmbiguousMention, sameAlignments, segmentInputs } from './long-review.ts';
-import { validAlignments, type InvalidatedAlignment } from './manuscript.js';
+import { validAlignments } from './manuscript.js';
 import { target_lines } from './ownership.ts';
 import { holding } from './workbench-protection.ts';
 import { core } from './segmentation.ts';
@@ -112,7 +112,6 @@ export type AutoPropagateSkippedSegment = {
 
 export type AutoPropagateDraftResult = {
   draft: Draft;
-  invalidated: InvalidatedAlignment[];
   singleSplice: Splice | null;
   applied: number;
   appliedSegments: number[];
@@ -1037,7 +1036,6 @@ export function applyAutoPropagateToDraft(options: {
   const { draft, sourceSegmentIndex, sourceText, targetText } = options;
   const emptyResult: AutoPropagateDraftResult = {
     draft,
-    invalidated: [],
     singleSplice: null,
     applied: 0,
     appliedSegments: [],
@@ -1153,13 +1151,11 @@ export function applyAutoPropagateToDraft(options: {
   const finishApplied = (
     nextDraft: Draft,
     appliedSegments: number[],
-    invalidated: InvalidatedAlignment[],
     singleSplice: Splice | null,
   ): AutoPropagateDraftResult => {
     followDraft(draft, nextDraft, () => ({ target: changes }));
     return {
       draft: nextDraft,
-      invalidated,
       singleSplice,
       applied: appliedSegments.length,
       appliedSegments,
@@ -1205,7 +1201,7 @@ export function applyAutoPropagateToDraft(options: {
     parts.push(tChars.slice(cursor).join(''));
     if (appliedSegments.length === 0) return noopResult();
 
-    return finishApplied({ ...draft, target: parts.join('') }, appliedSegments, [], singleSplice);
+    return finishApplied({ ...draft, target: parts.join('') }, appliedSegments, singleSplice);
   }
 
   // Explicit-alignments path (including structured SRT/CSV/JSON with partial or empty target slots):
@@ -1213,7 +1209,6 @@ export function applyAutoPropagateToDraft(options: {
   const sourceSegments = segmentParagraphs(draft.source);
   let currentTarget = draft.target;
   let currentAlignments: Alignment[] | null = draft.alignments;
-  const allInvalidated: InvalidatedAlignment[] = [];
   const appliedSegments: number[] = [];
   let singleSplice: Splice | null = null;
 
@@ -1238,7 +1233,6 @@ export function applyAutoPropagateToDraft(options: {
     if (outcome.splice) changes.push(changeOf(outcome.splice, outcome.target));
     currentTarget = outcome.target;
     currentAlignments = outcome.alignments;
-    if (outcome.invalidated.length > 0) allInvalidated.push(...outcome.invalidated);
     appliedSegments.push(slot.index);
     singleSplice = appliedSegments.length === 1 ? outcome.splice : null;
   }
@@ -1254,7 +1248,6 @@ export function applyAutoPropagateToDraft(options: {
   return finishApplied(
     { ...draft, target: currentTarget, alignments: currentAlignments },
     appliedSegments,
-    allInvalidated,
     singleSplice,
   );
 }

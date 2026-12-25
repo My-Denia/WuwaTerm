@@ -40,13 +40,12 @@ test('an edit across one alignment boundary keeps the untouched alignment, and o
   await expect(rows(page).first()).toContainText('Three.');
   await expect(page.locator('.alignment-recovery')).toHaveCount(0);
 
-  // The saved manuscript holds the one kept alignment, shifted to the new text, and nothing about the invalidated ones.
+  // The saved manuscript holds the one kept alignment, shifted to the new text.
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
   expect(saved.source).toBe('甲一二。\n\n甲三。');
   expect(saved.alignments).toEqual([
     { source: { start: 6, end: 9, text: '甲三。' }, target: { start: 12, end: 18, text: 'Three.' } },
   ]);
-  expect(JSON.stringify(saved)).not.toMatch(/invalidat|original_?index|emptied/iu);
 
   await undo(page).click();
   await expectEditorValue(page, '#review-source', SOURCE);

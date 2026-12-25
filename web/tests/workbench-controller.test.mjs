@@ -7,7 +7,7 @@ import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '.
 import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
 import { recordView } from '../lib/long-review.ts';
 import {
-  makeChoice, remapAlignmentsForTargetFill, remapAlignmentsForTargetSplice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
+  makeChoice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
@@ -877,7 +877,7 @@ test('manual paragraph repair commands and document-level target revision / choi
   doc.dispose();
 });
 
-test('remapAlignmentsForTargetSplice and remapAlignmentsForTargetFill preserve valid spans and invalidate only crossed or ambiguous entries', () => {
+test('remapForSplice and remapForTargetFill preserve valid spans and invalidate only crossed or ambiguous entries', () => {
   const source = '甲一。\n\n甲二。\n\n甲三。';
   const target = 'Alpha one.\n\nBeta two.\n\nGamma three.';
   const alignments = [
@@ -885,35 +885,26 @@ test('remapAlignmentsForTargetSplice and remapAlignmentsForTargetFill preserve v
     { source: { start: 5, end: 8, text: '甲二。' }, target: { start: 12, end: 21, text: 'Beta two.' } },
     { source: { start: 10, end: 13, text: '甲三。' }, target: { start: 23, end: 35, text: 'Gamma three.' } },
   ];
-  assert.equal(remapAlignmentsForTargetSplice(null, source, target, 0, 5, 2), null);
+  assert.equal(remapForSplice(null, 'target', source, target, 0, 5, 2), null);
 
   // Localized splice inside span 0 resizes span 0 and shifts spans 1 & 2.
   const next1 = 'Alpha ONE.\n\nBeta two.\n\nGamma three.';
-  assert.deepEqual(remapAlignmentsForTargetSplice(alignments, source, next1, 6, 9, 3), alignments.map((a, i) => (
+  assert.deepEqual(remapForSplice(alignments, 'target', source, next1, 6, 9, 3), alignments.map((a, i) => (
     i === 0 ? { ...a, target: { start: 0, end: 10, text: 'Alpha ONE.' } } : a
   )));
   const next2 = 'A1.\n\nBeta two.\n\nGamma three.';
-  const remapped = remapAlignmentsForTargetSplice(alignments, source, next2, 0, 10, 3);
+  const remapped = remapForSplice(alignments, 'target', source, next2, 0, 10, 3);
   assert.equal(remapped?.[0].target?.text, 'A1.');
   assert.equal(remapped?.[1].target?.text, 'Beta two.');
   assert.equal(remapped?.[1].target?.start, 5);
   assert.equal(remapped?.[2].target?.text, 'Gamma three.');
   assert.equal(remapped?.[2].target?.start, 16);
 
-  // R3: a splice crossing the end of span 0 and the start of span 1 invalidates those two only; span 2 stays (delta 0).
+  // R3: a splice crossing the end of span 0 and the start of span 1 removes those two only; span 2 stays (delta 0).
   const crossedTarget = 'Alpha oncrosseda two.\n\nGamma three.';
-  assert.deepEqual(remapForSplice(alignments, 'target', source, crossedTarget, 8, 15, 7), {
-    alignments: [alignments[2]],
-    invalidated: [
-      { originalIndex: 0, reason: 'crossed_boundary', entry: alignments[0] },
-      { originalIndex: 1, reason: 'crossed_boundary', entry: alignments[1] },
-    ],
-    emptiedTargets: [],
-    fallbackAll: false,
-  });
+  assert.deepEqual(remapForSplice(alignments, 'target', source, crossedTarget, 8, 15, 7), [alignments[2]]);
   // R6 safety net: coordinates that do not fit the next text (malformed input, never an edit) still clear every alignment.
-  assert.deepEqual(remapAlignmentsForTargetSplice(alignments, source, 'crossed', 8, 15, 7), []);
-  assert.equal(remapForSplice(alignments, 'target', source, 'crossed', 8, 15, 7).fallbackAll, true);
+  assert.deepEqual(remapForSplice(alignments, 'target', source, 'crossed', 8, 15, 7), []);
 
   // Filling an untranslated span populates target:null and preserves surrounding spans.
   const partialAlign = [
@@ -922,29 +913,25 @@ test('remapAlignmentsForTargetSplice and remapAlignmentsForTargetFill preserve v
     { source: { start: 10, end: 13, text: '甲三。' }, target: { start: 12, end: 24, text: 'Gamma three.' } },
   ];
   const filledTarget = 'Alpha one.\n\nInserted two.\n\nGamma three.';
-  const filled = remapAlignmentsForTargetFill(partialAlign, source, filledTarget, 5, 8, 12, 12, 25, 15);
+  const filled = remapForTargetFill(partialAlign, source, filledTarget, 5, 8, 12, 12, 25, 15);
   assert.equal(filled?.[0].target?.text, 'Alpha one.');
   assert.equal(filled?.[1].target?.text, 'Inserted two.');
   assert.equal(filled?.[2].target?.text, 'Gamma three.');
   assert.equal(filled?.[2].target?.start, 27);
 
-  // remapAlignmentsForTargetFill preserves null. With no untranslated entry in the pair region the fill is a plain insertion:
+  // remapForTargetFill preserves null. With no untranslated entry in the pair region the fill is a plain insertion:
   // span 0 ends before the insertion point and stays.
-  assert.equal(remapAlignmentsForTargetFill(null, source, filledTarget, 5, 8, 12, 12, 25, 15), null);
+  assert.equal(remapForTargetFill(null, source, filledTarget, 5, 8, 12, 12, 25, 15), null);
   assert.deepEqual(
-    remapAlignmentsForTargetFill([alignments[0]], source, filledTarget, 5, 8, 12, 12, 25, 15),
+    remapForTargetFill([alignments[0]], source, filledTarget, 5, 8, 12, 12, 25, 15),
     [alignments[0]],
   );
-  // R3 fill_ambiguous: two untranslated entries in the pair region; only they are invalidated (here that is every entry).
+  // R3: two untranslated entries in the pair region make the fill ambiguous; only they leave the list (here that is every entry).
   const twoNull = [
     { source: { start: 0, end: 3, text: '甲一。' }, target: null },
     { source: { start: 5, end: 8, text: '甲二。' }, target: null },
   ];
-  assert.deepEqual(remapAlignmentsForTargetFill(twoNull, '甲一。\n\n甲二。', 'One.\n\nTwo.', 0, 8, 0, 0, 4, 4), []);
-  assert.deepEqual(
-    remapForTargetFill(twoNull, '甲一。\n\n甲二。', 'One.\n\nTwo.', 0, 8, 0, 0, 4, 4).invalidated.map(x => [x.originalIndex, x.reason]),
-    [[0, 'fill_ambiguous'], [1, 'fill_ambiguous']],
-  );
+  assert.deepEqual(remapForTargetFill(twoNull, '甲一。\n\n甲二。', 'One.\n\nTwo.', 0, 8, 0, 0, 4, 4), []);
 });
 
 test('localized target edits, reopened batch resume, ready retranslate and undo preserve explicit alignments', async () => {
@@ -1326,7 +1313,6 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
     { source: { start: 9, end: 13, text: 'Beta' }, target: null },
   ]);
   assert.equal(doc.getSnapshot().notice, '', 'no alignment was lost and there is no report to mark stale');
-  assert.deepEqual(doc.getSnapshot().alignmentInvalidations, []);
 
   // R4: clearing a single-span confirmed translation keeps the source anchor.
   doc.editText('source', '今汐。');
@@ -1342,7 +1328,6 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
   doc.editText('source', '');
   assert.deepEqual(doc.getSnapshot().draft.alignments, []);
   assert.equal(doc.getSnapshot().notice, 'editedAlignments');
-  assert.deepEqual(doc.getSnapshot().alignmentInvalidations.map(x => x.reason), ['source_emptied']);
 
   doc.editText('source', 'Alpha Beta');
   doc.editText('target', '甲 乙');
@@ -1354,7 +1339,6 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
     { start: 6, end: 10, text: 'Beta' },
     { start: 2, end: 3, text: '乙' },
   ), true);
-  assert.deepEqual(doc.getSnapshot().alignmentInvalidations, [], 'recording an alignment starts the session list over');
   // R4: deleting the first target span in full keeps it as untranslated and shifts the second.
   doc.editText('target', ' 乙');
   assert.deepEqual(doc.getSnapshot().draft.alignments, [

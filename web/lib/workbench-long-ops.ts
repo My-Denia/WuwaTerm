@@ -331,12 +331,13 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   }
 
   const appliedLen = applied === null ? 0 : chars(applied).length;
-  const remap = nextTarget === null
-    ? null
-    : remapForSplice(startDraft.alignments, 'target', startDraft.source, nextTarget, spliceStart, spliceEnd, appliedLen);
-  const nextDraft = nextTarget === null || remap === null
+  const nextDraft = nextTarget === null
     ? undefined
-    : { ...startDraft, target: nextTarget, alignments: remap.alignments };
+    : {
+        ...startDraft,
+        target: nextTarget,
+        alignments: remapForSplice(startDraft.alignments, 'target', startDraft.source, nextTarget, spliceStart, spliceEnd, appliedLen),
+      };
   const targetSplice = nextTarget === null
     ? null
     : {
@@ -347,7 +348,6 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   let allHandled = false;
   const serial = host.commit({
     draft: nextDraft,
-    invalidated: remap?.invalidated,
     ...(targetSplice === null ? {} : { splices: { target: targetSplice } }),
     semantic: cur => (upsertDecision(cur, decision, placed.id) as SemanticState) ?? cur,
     extraPatch: (nextSemantic, committedSerial) => {
@@ -421,17 +421,16 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
         return false;
       }
       if (out.target === undefined) return false;
-      const remap = remapForSplice(d.alignments, 'target', d.source, out.target, action.docTarget.start, action.docTarget.end,
+      const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, action.docTarget.start, action.docTarget.end,
         chars(replacement).length);
       const targetSplice = {
         start: action.docTarget.start,
         oldEnd: action.docTarget.end,
         newEnd: out.span.end,
       };
-      const nextDraft = { ...d, target: out.target, alignments: remap.alignments };
+      const nextDraft = { ...d, target: out.target, alignments };
       host.commit({
         draft: nextDraft,
-        invalidated: remap.invalidated,
         splices: { target: targetSplice },
         notice: 'sem:longTargetReplaced',
       });
@@ -472,17 +471,16 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
     if (out.error !== 'noop') host.commit({ semantic: x => x, notice: 'sem:longReviseInvalid', remember: false });
     return { applied: false, error: out.error };
   }
-  const remap = remapForSplice(d.alignments, 'target', d.source, out.target, item.range.target_start, item.range.target_end,
+  const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, item.range.target_start, item.range.target_end,
     chars(nextText).length);
   const targetSplice = {
     start: item.range.target_start,
     oldEnd: item.range.target_end,
     newEnd: scalarOffset(item.range.target_start + chars(nextText).length),
   };
-  const nextDraft = { ...d, target: out.target, alignments: remap.alignments };
+  const nextDraft = { ...d, target: out.target, alignments };
   host.commit({
     draft: nextDraft,
-    invalidated: remap.invalidated,
     splices: { target: targetSplice },
     notice: 'sem:longSegmentRevised',
   });
@@ -617,7 +615,7 @@ export async function previewConsistencyFix(
     if (!patches.length || patches.some(p => /[\r\n]/.test(p.oldSurface + p.replacement))) return null;
     const applied = applyConsistencyPatchesToDraft(draft, patches);
     // Reject the whole selection on a failed slice check or overlapping patches.
-    if (applied.appliedCount !== patches.length || (structuredFormat && applied.invalidated.length)) return null;
+    if (applied.appliedCount !== patches.length || (structuredFormat && applied.draft.alignments?.length !== draft.alignments?.length)) return null;
     followDraft(draft, applied.draft, () => ({
       target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
     }));
@@ -642,7 +640,6 @@ export async function previewConsistencyFix(
     }
     host.commit({
       draft: applied.draft,
-      invalidated: applied.invalidated,
       ...(applied.singleSplice ? { splices: { target: applied.singleSplice } } : {}),
       notice: 'consistencyPropagated',
     });
@@ -735,7 +732,6 @@ export function autoPropagateConfirmedSegment(
 
   const serial = host.commit({
     draft: outcome.draft,
-    invalidated: outcome.invalidated,
     ...(outcome.singleSplice ? { splices: { target: outcome.singleSplice } } : {}),
     notice: 'autoPropagated',
     remember: true,

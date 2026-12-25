@@ -4,7 +4,7 @@
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
 import { segmentInputs, spliceTargetSpan, type RuntimeRecord } from './long-review.ts';
-import { remapForSplice, validAlignments, type InvalidatedAlignment } from './manuscript.js';
+import { remapForSplice, validAlignments } from './manuscript.js';
 import { alignmentsLeaveGaps } from './segmentation.ts';
 import {
   wasmLqaPlan,
@@ -926,19 +926,17 @@ export function applyConsistencyPatchesToDraft(
   patches: readonly ConsistencySegmentPatch[],
 ): {
   draft: Draft;
-  invalidated: InvalidatedAlignment[];
   singleSplice: Splice | null;
   appliedCount: number;
   appliedSegments: number[];
 } {
   if (patches.length === 0) {
-    return { draft, invalidated: [], singleSplice: null, appliedCount: 0, appliedSegments: [] };
+    return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
   }
 
   const ordered = [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start);
   let currentTarget = draft.target;
   let currentAlignments = draft.alignments;
-  const allInvalidated: InvalidatedAlignment[] = [];
   const appliedSegments: number[] = [];
   let singleSplice: Splice | null = null;
   let prevStart = Number.MAX_SAFE_INTEGER;
@@ -948,7 +946,7 @@ export function applyConsistencyPatchesToDraft(
     const out = spliceTargetSpan(currentTarget, patch.docSpan, patch.replacement);
     if (out.target === undefined) continue;
     prevStart = patch.docSpan.start;
-    const remap = remapForSplice(
+    currentAlignments = remapForSplice(
       currentAlignments,
       'target',
       draft.source,
@@ -958,8 +956,6 @@ export function applyConsistencyPatchesToDraft(
       scalarCount(patch.replacement),
     );
     currentTarget = out.target;
-    currentAlignments = remap.alignments;
-    if (remap.invalidated.length > 0) allInvalidated.push(...remap.invalidated);
     appliedSegments.push(patch.segmentIndex);
     if (appliedSegments.length === 1) {
       singleSplice = {
@@ -973,13 +969,12 @@ export function applyConsistencyPatchesToDraft(
   }
 
   if (appliedSegments.length === 0) {
-    return { draft, invalidated: [], singleSplice: null, appliedCount: 0, appliedSegments: [] };
+    return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
   }
 
   appliedSegments.sort((a, b) => a - b);
   return {
     draft: { ...draft, target: currentTarget, alignments: currentAlignments },
-    invalidated: allInvalidated,
     singleSplice,
     appliedCount: appliedSegments.length,
     appliedSegments,

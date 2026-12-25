@@ -43,13 +43,11 @@ import {
   MAX_UNDO,
   TYPING_COALESCE_MS,
   alignmentNotice,
-  appendInvalidations,
   chars,
   detailOf,
   emptyPromptReferencesData,
   errorFrom,
   failureFields,
-  invalidationsOf,
   isRunActive,
   nextDraftRevisions,
   promptReferencesOn,
@@ -97,7 +95,6 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    alignmentInvalidations: [],
     notice: message,
     contextTrimmed: false,
     tmReceipt: null,
@@ -130,7 +127,6 @@ export function editText(
   const sourceDirtyForTranslation = side === 'source' ? Boolean(value.trim() && draft.target.trim()) : false;
   const before = state.draft;
   const base = open ? open.base : before;
-  const baseInvalidations = open ? open.invalidations : state.alignmentInvalidations;
   const nextSource = side === 'source' ? value : draft.source;
   const nextTarget = side === 'target' ? value : draft.target;
   // Never pass an incremental range hint during IME composition (or its closing commit against `open.base`),
@@ -139,14 +135,14 @@ export function editText(
   const rangeHint = !composing && !open && options.range && options.range.beforeRevision === currentRevision
     ? options.range
     : undefined;
-  const remap = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
+  const alignments = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
   const splice = diffSplice(before[side], value, rangeHint);
   // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
   const replacedAll = side === 'source' && !!before.source && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === chars(before.source).length);
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
-  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: remap.alignments };
+  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments };
   const { typed } = options;
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';
@@ -158,8 +154,10 @@ export function editText(
       ? changesFromEditor(typed) : undefined),
   }));
   if (options.changes) sameProtection(before, next, state.formatEnvelope);
-  const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
-  const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
+  // An alignment left the list or lost its translation.
+  const touched = !!alignments && (alignments.length < base.alignments!.length
+    || alignments.some((row, i) => !row.target && base.alignments![i]!.target));
+  const message = alignmentNotice(base.alignments, alignments) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
@@ -202,7 +200,7 @@ export function editText(
   };
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
-    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, invalidations: baseInvalidations, semantic: state.semantic, mapped: nextSemantic })
+    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
     : null;
   const nextStreamState: TranslationStreamState | null = side === 'source'
     ? null
@@ -219,7 +217,6 @@ export function editText(
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
     semantic: nextSemantic,
-    alignmentInvalidations: appendInvalidations(baseInvalidations, remap.invalidated),
     sourceDirtyForTranslation,
     notice: message,
     contextTrimmed: false,
@@ -287,12 +284,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const alignmentsChanged = JSON.stringify(outcome.alignments) !== JSON.stringify(draft.alignments);
   if (outcome.target === draft.target && !alignmentsChanged) return outcome;
   const latest = reports.at(-1) ?? null;
-  const message = alignmentNotice(draft.alignments, {
-    alignments: outcome.alignments,
-    invalidated: outcome.invalidated,
-    emptiedTargets: [],
-    fallbackAll: false,
-  }) ?? (latest ? 'editedText' : '');
+  const message = alignmentNotice(draft.alignments, outcome.alignments) ?? (latest ? 'editedText' : '');
   const nextDraft: Draft = { ...draft, target: outcome.target, alignments: outcome.alignments };
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
@@ -312,7 +304,6 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   host.commit({
     draft: nextDraft,
     ...(outcome.splice ? { splices: { target: outcome.splice } } : {}),
-    ...(outcome.invalidated.length ? { invalidated: outcome.invalidated } : {}),
     notice: message,
     remember: true,
     extraPatch: () => {
@@ -457,9 +448,9 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   const state = host.getState();
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const remap = remapForSplice(draft.alignments, 'target', draft.source, nextTarget, spliceStart, spliceEnd, replacementLength);
-  const next: Draft = { ...draft, target: nextTarget, alignments: remap.alignments };
-  const message = alignmentNotice(draft.alignments, remap) ?? (latest ? 'editedText' : '');
+  const alignments = remapForSplice(draft.alignments, 'target', draft.source, nextTarget, spliceStart, spliceEnd, replacementLength);
+  const next: Draft = { ...draft, target: nextTarget, alignments };
+  const message = alignmentNotice(draft.alignments, alignments) ?? (latest ? 'editedText' : '');
   const { history } = host.pushUndo();
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
@@ -482,7 +473,6 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    alignmentInvalidations: appendInvalidations(state.alignmentInvalidations, remap.invalidated),
     sourceDirtyForTranslation: false,
     notice: message,
     contextTrimmed: false,
@@ -582,9 +572,9 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft, choices, imported, reports, semantic, alignmentInvalidations, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
+  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
   const redoEntry: UndoEntry = {
-    draft, choices, imported, semantic, serial: last.serial, invalidations: alignmentInvalidations,
+    draft, choices, imported, semantic, serial: last.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     sourceDirtyForTranslation,
@@ -599,7 +589,6 @@ export function undoStep(host: WorkbenchHost): void {
     choices: last.choices,
     imported: last.imported,
     history: nextHistory,
-    alignmentInvalidations: invalidationsOf(last),
     formatEnvelope: last.formatEnvelope ?? null,
     entityProfiles: last.entityProfiles ? last.entityProfiles.map(profile => ({ ...profile })) : [],
     sourceDirtyForTranslation: restoredSourceDirty,
@@ -623,9 +612,9 @@ export function redoStep(host: WorkbenchHost): boolean {
   const step = host.rt.future.at(-1);
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
-  const { draft, choices, imported, reports, semantic, history, alignmentInvalidations, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
+  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
   const back: UndoEntry = {
-    draft, choices, imported, semantic, serial: step.serial, invalidations: alignmentInvalidations,
+    draft, choices, imported, semantic, serial: step.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     sourceDirtyForTranslation,
@@ -638,7 +627,6 @@ export function redoStep(host: WorkbenchHost): boolean {
     choices: step.choices,
     imported: step.imported,
     history: [...history.slice(-(MAX_UNDO - 1)), back],
-    alignmentInvalidations: invalidationsOf(step),
     formatEnvelope: step.formatEnvelope ?? null,
     entityProfiles: step.entityProfiles ? step.entityProfiles.map(profile => ({ ...profile })) : [],
     sourceDirtyForTranslation: restoredSourceDirty,
@@ -667,7 +655,6 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
     structuredFormat: restored.structuredFormat ?? null,
     formatEnvelope: restored.formatEnvelope ?? null,
     entityProfiles: restored.entityProfiles ? restored.entityProfiles.map(profile => ({ ...profile })) : [],
-    alignmentInvalidations: invalidationsOf(restored),
     history,
     documentCheckpoint: null,
     importedCanonical: restored.importedCanonical ?? null,

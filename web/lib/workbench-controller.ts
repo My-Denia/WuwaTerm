@@ -109,7 +109,6 @@ import {
   MAX_UNDO,
   PRECEDENTS_DEFAULT_ON,
   TYPING_COALESCE_MS,
-  appendInvalidations,
   canonicalOf,
   cleanSnapshot,
   currentSubtitleQaView,
@@ -296,7 +295,6 @@ export class WorkbenchController {
       reports: [],
       history: [],
       documentCheckpoint: null,
-      alignmentInvalidations: [],
       semantic: emptySemantic() as SemanticState,
       basis: null,
       capabilities: options.initialCapabilities ?? null,
@@ -601,7 +599,6 @@ export class WorkbenchController {
     }
     const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
-      alignmentInvalidations: [],
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
@@ -663,7 +660,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, semantic, history, alignmentInvalidations: invalidations, formatEnvelope, entityProfiles, sourceDirtyForTranslation } = this.state;
+    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles, sourceDirtyForTranslation } = this.state;
     return {
       serial,
       history: [...history.slice(-(MAX_UNDO - 1)), {
@@ -672,7 +669,6 @@ export class WorkbenchController {
         imported,
         semantic,
         serial,
-        invalidations,
         formatEnvelope: formatEnvelope ?? null,
         entityProfiles: entityProfiles.map(profile => ({ ...profile })),
         sourceDirtyForTranslation,
@@ -685,7 +681,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, alignmentInvalidations: invalidations, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
+    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
     const saved: UndoEntry = {
       draft,
       choices,
@@ -694,7 +690,6 @@ export class WorkbenchController {
       semantic,
       serial,
       replacedDocument: true,
-      invalidations,
       structuredFormat,
       formatEnvelope: formatEnvelope ?? null,
       entityProfiles: entityProfiles.map(profile => ({ ...profile })),
@@ -719,7 +714,6 @@ export class WorkbenchController {
     semantic: update,
     notice: code,
     remember: push = true,
-    invalidated,
     extraPatch,
   }: CommitInput): number | null {
     const before = this.state;
@@ -771,7 +765,6 @@ export class WorkbenchController {
       history,
       draft: nextDraft,
       semantic: nextSemantic,
-      ...(invalidated && invalidated.length ? { alignmentInvalidations: appendInvalidations(before.alignmentInvalidations, invalidated) } : {}),
       sourceDirtyForTranslation,
       contextTrimmed,
       phase,

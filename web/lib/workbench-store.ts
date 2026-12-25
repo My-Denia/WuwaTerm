@@ -16,8 +16,6 @@ import {
   MAX_V4_CHOICES,
   canonicalManuscript,
   recoverableWorkPresent,
-  type AlignmentRemap,
-  type InvalidatedAlignment,
 } from './manuscript.js';
 import { msg } from './messages.ts';
 import { listedProtection, paragraphProtectionOf } from './workbench-protection.ts';
@@ -136,25 +134,16 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
 
 /**
  * The notice of an edit transaction that touched explicit alignments: `editedAlignments` when it left none of them,
- * `editedAlignmentsPartial` when it invalidated only some, else null (kept, shifted, resized or emptied-target entries only).
+ * `editedAlignmentsPartial` when it took only some out, else null (kept, shifted, resized or emptied-target entries only).
  */
-export const alignmentNotice = (prev: Draft['alignments'], remap: AlignmentRemap): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
-  prev === null || prev.length === 0 ? null
-    : remap.alignments !== null && remap.alignments.length === 0 ? 'editedAlignments'
-      : remap.invalidated.length > 0 ? 'editedAlignmentsPartial' : null;
-
-/** The session list of invalidated alignments keeps the latest entries, at most the 64 an alignment list can hold. */
-export const MAX_SESSION_INVALIDATIONS = 64;
-export const appendInvalidations = (list: readonly InvalidatedAlignment[], added: readonly InvalidatedAlignment[]): InvalidatedAlignment[] =>
-  (added.length ? [...list, ...added].slice(-MAX_SESSION_INVALIDATIONS) : [...list]);
+export const alignmentNotice = (prev: Draft['alignments'], next: Draft['alignments']): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
+  !prev?.length || !next || next.length >= prev.length ? null : next.length ? 'editedAlignmentsPartial' : 'editedAlignments';
 
 /**
- * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction, with the session list of
- * alignments that edits invalidated, so stepping back restores every entry a transaction took out. `checkpoint` is the protected
+ * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { invalidations?: InvalidatedAlignment[]; checkpoint?: DocumentCheckpoint };
-export const invalidationsOf = (entry: Undo): InvalidatedAlignment[] => (entry as UndoEntry).invalidations ?? [];
+export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export type WorkbenchPost = (
@@ -275,7 +264,6 @@ export type WorkbenchSnapshot = {
    * Alignments that edit transactions took out of the list this session (reason and the entry before the edit). Session state
    * only: undo entries and the document checkpoint carry it, a saved manuscript never does, and nothing writes it to browser storage.
    */
-  alignmentInvalidations: InvalidatedAlignment[];
   semantic: SemanticState;
   basis: SessionBasis;
   capabilities: string[] | null;
@@ -406,7 +394,6 @@ export type TranslateRunPlan = {
 export type CompositionState = {
   side: 'source' | 'target';
   base: Draft;
-  invalidations: InvalidatedAlignment[];
   semantic: SemanticState;
   mapped: SemanticState | null;
 };
@@ -417,7 +404,6 @@ export type CommitInput = {
   semantic?: (state: SemanticState) => SemanticState;
   notice?: string | null;
   remember?: boolean;
-  invalidated?: readonly InvalidatedAlignment[];
   extraPatch?: (nextSemantic: SemanticState, serial: number | null) => Partial<WorkbenchSnapshot>;
 };
 

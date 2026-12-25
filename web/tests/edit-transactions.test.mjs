@@ -1,11 +1,11 @@
-// The shared edit-transaction contract (contracts/workbench-state/edit-transactions.json) on Web: the pure transaction in
-// lib/manuscript.js, the controller's free edits, notices and undo/redo steps, and the saved manuscript (R9).
+// The shared edit-transaction contract (contracts/workbench-state/edit-transactions.json) on Web: the alignments lib/manuscript.js
+// keeps, the controller's free edits, notices and undo/redo steps, and the saved manuscript (R9).
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
-  INVALIDATION_REASONS, applyEditTransaction, computeMinimalScalarSplice, parseWorkfile, remapForFreeEdit, serializeWorkfile,
+  computeMinimalScalarSplice, parseWorkfile, remapForFreeEdit, remapForSplice, remapForTargetFill, serializeWorkfile,
 } from '../lib/manuscript.js';
 import * as L from '../lib/long-review.ts';
 import { diffSplice } from '../lib/semantic-run.js';
@@ -16,18 +16,22 @@ import { MAX_UNDO, TYPING_COALESCE_MS, canonicalOf, createWorkbenchController } 
 const fixture = JSON.parse(readFileSync(new URL('../contracts/workbench-state/edit-transactions.json', import.meta.url), 'utf8'));
 
 const NOTICE = { all: 'editedAlignments', partial: 'editedAlignmentsPartial' };
-const toTx = tx => (tx.kind === 'fill'
-  ? { kind: 'fill', pairSource: tx.pair_source, at: tx.at, insert: tx.insert, core: tx.core }
-  : tx);
-const snake = out => ({
-  source: out.draft.source,
-  target: out.draft.target,
-  direction: out.draft.direction,
-  alignments: out.draft.alignments,
-  invalidated: out.invalidated.map(x => ({ original_index: x.originalIndex, reason: x.reason, entry: x.entry })),
-  emptied_targets: out.emptiedTargets.map(x => ({ original_index: x.originalIndex, entry: x.entry })),
-  fallback_all: out.fallbackAll,
-});
+/** The draft a contract transaction leaves. */
+function applied(draft, tx) {
+  if (tx.kind === 'direction') return { ...draft, direction: tx.direction, alignments: draft.alignments && [] };
+  const side = tx.kind === 'fill' ? 'target' : tx.side;
+  const chars = Array.from(draft[side]);
+  const [start, end, put] = tx.kind === 'fill' ? [tx.at, tx.at, tx.insert] : [tx.start, tx.end, tx.replacement];
+  const next = { ...draft, [side]: tx.kind === 'edit' ? tx.text : chars.slice(0, start).join('') + put + chars.slice(end).join('') };
+  const length = Array.from(put ?? '').length;
+  next.alignments = tx.kind === 'edit'
+    ? remapForFreeEdit(draft.alignments, side, draft.source, draft.target, next.source, next.target)
+    : tx.kind === 'fill'
+      ? remapForTargetFill(draft.alignments, draft.source, next.target, tx.pair_source.start, tx.pair_source.end, start,
+        tx.core.start, tx.core.end, length)
+      : remapForSplice(draft.alignments, side, next.source, next.target, start, end, length);
+  return next;
+}
 const utf16 = (text, scalar) => Array.from(text).slice(0, scalar).join('').length;
 
 function stepClock(start = 1_700_000_000_000) {
@@ -63,25 +67,19 @@ function loaded(draft) {
   return { doc, at, undoDepth };
 }
 
-test('the fixture names its schema, reasons and undo limits as Web implements them', () => {
+test('the fixture names its schema and undo limits as Web implements them', () => {
   assert.equal(fixture.schema, 'wuwaterm-edit-transaction-cases-v1');
-  assert.deepEqual(fixture.reasons, [...INVALIDATION_REASONS]);
   assert.deepEqual(fixture.undo, { limit: MAX_UNDO, coalesce_ms: TYPING_COALESCE_MS });
   assert.ok(fixture.cases.length >= 19);
   // Every rule the contract states has at least one case or trace.
   const covered = new Set([...fixture.cases, ...fixture.traces].flatMap(c => c.rules));
   for (const rule of ['R1', 'R2', 'R3', 'R4', 'R5', 'R6', 'R7', 'R8']) assert.ok(covered.has(rule), `${rule} has no case`);
-  for (const reason of INVALIDATION_REASONS) {
-    assert.ok(fixture.cases.some(c => c.expect.invalidated.some(x => x.reason === reason)), `${reason} has no case`);
-  }
 });
 
-test('every case: applyEditTransaction gives the expected draft, invalidated and emptied entries, and never falls back', () => {
+test('every case: a transaction gives the expected draft', () => {
   for (const c of fixture.cases) {
-    const out = applyEditTransaction(c.draft, toTx(c.transaction));
-    const want = Object.fromEntries(Object.entries(c.expect).filter(([key]) => key !== 'alignment_notice'));
-    assert.deepEqual(snake(out), want, c.id);
-    assert.equal(out.fallbackAll, false, `${c.id}: fallback_all must not trigger`);
+    const { alignment_notice: _, ...want } = c.expect;
+    assert.deepEqual(applied(c.draft, c.transaction), want, c.id);
     if (c.splice) {
       const { side } = c.splice;
       const got = computeMinimalScalarSplice(c.draft[side], c.expect[side]);
@@ -102,14 +100,13 @@ test('every case: applyEditTransaction gives the expected draft, invalidated and
 test('the 64-alignment case touches one entry: 31 before it stay identical, 32 after it shift with the same texts', () => {
   const c = fixture.cases.find(x => x.id === 'sixty-four-alignments-one-affected');
   assert.equal(c.draft.alignments.length, 64);
-  const out = applyEditTransaction(c.draft, toTx(c.transaction));
-  assert.equal(out.draft.alignments.length, 63);
-  assert.deepEqual(out.invalidated.map(x => x.originalIndex), [31]);
-  assert.deepEqual(out.draft.alignments.slice(0, 31), c.draft.alignments.slice(0, 31));
-  assert.deepEqual(out.draft.alignments.slice(31).map(a => a.target.text), c.draft.alignments.slice(32).map(a => a.target.text));
+  const { alignments } = applied(c.draft, c.transaction);
+  assert.equal(alignments.length, 63);
+  assert.deepEqual(alignments.slice(0, 31), c.draft.alignments.slice(0, 31));
+  assert.deepEqual(alignments.slice(31).map(a => a.target.text), c.draft.alignments.slice(32).map(a => a.target.text));
 });
 
-test('free-edit and direction cases through the controller: the same alignments, notice and session list', () => {
+test('free-edit and direction cases through the controller: the same alignments and notice', () => {
   for (const c of fixture.cases.filter(x => x.transaction.kind === 'edit' || x.transaction.kind === 'direction')) {
     const { doc } = loaded(c.draft);
     if (c.transaction.kind === 'edit') doc.editText(c.transaction.side, c.transaction.text);
@@ -122,29 +119,21 @@ test('free-edit and direction cases through the controller: the same alignments,
     );
     if (c.expect.alignment_notice) assert.equal(snap.notice, NOTICE[c.expect.alignment_notice], `${c.id}: notice`);
     else assert.ok(!['editedAlignments', 'editedAlignmentsPartial'].includes(snap.notice), `${c.id}: notice ${snap.notice}`);
-    assert.deepEqual(
-      snap.alignmentInvalidations.map(x => ({ original_index: x.originalIndex, reason: x.reason, entry: x.entry })),
-      c.expect.invalidated,
-      `${c.id}: session list`,
-    );
-    // R8: one undo restores the draft before the transaction, with every invalidated entry.
+    // R8: one undo restores the draft before the transaction, with every removed entry.
     doc.undo();
     assert.deepEqual(doc.getSnapshot().draft, c.draft, `${c.id}: undo`);
-    assert.deepEqual(doc.getSnapshot().alignmentInvalidations, [], `${c.id}: undo session list`);
     doc.dispose();
   }
 });
 
-test('R9: a saved manuscript holds only the kept alignments and nothing of the session list', () => {
-  for (const c of fixture.cases.filter(x => x.transaction.kind === 'edit' && x.expect.invalidated.length > 0)) {
+test('R9: a saved manuscript holds only the kept alignments', () => {
+  for (const c of fixture.cases.filter(x => x.transaction.kind === 'edit' && x.expect.alignment_notice)) {
     const { doc } = loaded(c.draft);
     doc.editText(c.transaction.side, c.transaction.text);
     const snap = doc.getSnapshot();
-    assert.ok(snap.alignmentInvalidations.length > 0, c.id);
     const canonical = canonicalOf(snap.draft, snap.choices, snap.reports, snap.semantic, snap.basis);
     assert.ok(canonical, c.id);
     assert.deepEqual(parseWorkfile(canonical).alignments, c.expect.alignments, c.id);
-    assert.doesNotMatch(canonical, /invalidat|originalIndex|original_index|fallback|emptied/u, c.id);
     const written = serializeWorkfile({ ...snap.draft, choices: [], history: [] });
     assert.deepEqual(Object.keys(JSON.parse(written)).sort(), ['alignments', 'choices', 'direction', 'format', 'history', 'source', 'target']);
     doc.dispose();
@@ -169,7 +158,6 @@ test('every trace: undo, redo, coalescing and IME composition steps match throug
       if ('redo_depth' in e) assert.equal(doc.redoDepth(), e.redo_depth, `${label}: redo depth`);
       if ('alignments_count' in e) assert.equal(snap.draft.alignments?.length, e.alignments_count, `${label}: alignments`);
       if ('alignments' in e) assert.deepEqual(snap.draft.alignments, e.alignments, `${label}: alignments`);
-      if ('session_invalidated' in e) assert.deepEqual(snap.alignmentInvalidations.map(x => x.reason), e.session_invalidated, `${label}: session`);
       if ('source' in e) assert.equal(snap.draft.source, e.source, `${label}: source`);
       if ('target' in e) assert.equal(snap.draft.target, e.target, `${label}: target`);
       if ('alignment_notice' in e) assert.equal(snap.notice, NOTICE[e.alignment_notice], `${label}: notice`);
@@ -210,14 +198,13 @@ test('an IME composition judges alignments against the text before it: a crossin
   // An intermediate composition state that replaces the gap and Beta's start would cross a boundary on its own…
   doc.editText('source', 'AlphaXeta', { composing: true });
   assert.equal(doc.getSnapshot().draft.alignments.length, 1);
-  // …but the committed text only inserts inside Alpha, so judged against the base nothing is invalidated.
+  // …but the committed text only inserts inside Alpha, so judged against the base every entry stays.
   doc.editText('source', 'AlpXha Beta', { composing: true });
   doc.editText('source', 'AlpXha Beta');
   assert.deepEqual(doc.getSnapshot().draft.alignments, [
     { source: { start: 0, end: 6, text: 'AlpXha' }, target: { start: 0, end: 1, text: '甲' } },
     { source: { start: 7, end: 11, text: 'Beta' }, target: { start: 2, end: 3, text: '乙' } },
   ]);
-  assert.deepEqual(doc.getSnapshot().alignmentInvalidations, []);
   assert.equal(undoDepth(), 1);
   doc.undo();
   assert.deepEqual(doc.getSnapshot().draft, draft);
@@ -272,31 +259,28 @@ test('long mode: the aligned draft pairs into four ready segments, all current a
 
 test('long mode R2: an edit inside one aligned paragraph leaves the other three segments current and finished', () => {
   const before = checkedLong(LONG_DRAFT);
-  const out = applyEditTransaction(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 10, end: 1303 + 10, replacement: '戊' });
-  assert.deepEqual(out.invalidated, []);
-  const after = L.reconcileLong(before, LONG_DRAFT, out.draft);
-  assert.deepEqual(states(after, out.draft), ['current+finished', 'pending', 'current+finished', 'current+finished']);
+  const out = applied(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 10, end: 1303 + 10, replacement: '戊' });
+  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished', 'current+finished']);
 });
 
 test('long mode R1/R5: whitespace typed between aligned paragraphs keeps every segment current and finished', () => {
   const before = checkedLong(LONG_DRAFT);
-  const out = applyEditTransaction(LONG_DRAFT, { kind: 'splice', side: 'target', start: 1302, end: 1302, replacement: ' ' });
-  assert.deepEqual(out.invalidated, []);
-  assert.equal(out.draft.alignments.length, 4);
-  const after = L.reconcileLong(before, LONG_DRAFT, out.draft);
-  assert.deepEqual(states(after, out.draft), Array(4).fill('current+finished'));
+  const out = applied(LONG_DRAFT, { kind: 'splice', side: 'target', start: 1302, end: 1302, replacement: ' ' });
+  assert.equal(out.alignments.length, 4);
+  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  assert.deepEqual(states(after, out), Array(4).fill('current+finished'));
 });
 
 test('long mode R4: deleting one paragraph\'s translation keeps its source anchor; only that segment needs work again', () => {
   const before = checkedLong(LONG_DRAFT);
   const t = LONG_ALIGNMENTS[2].target;
-  const out = applyEditTransaction(LONG_DRAFT, { kind: 'splice', side: 'target', start: t.start, end: t.end, replacement: '' });
-  assert.deepEqual(out.emptiedTargets.map(x => x.originalIndex), [2]);
-  assert.equal(out.draft.alignments[2].target, null);
-  const { items } = L.segmentInputs(out.draft);
+  const out = applied(LONG_DRAFT, { kind: 'splice', side: 'target', start: t.start, end: t.end, replacement: '' });
+  assert.equal(out.alignments[2].target, null);
+  const { items } = L.segmentInputs(out);
   assert.deepEqual(items.map(x => x.pair.status), ['ready', 'ready', 'untranslated', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out.draft);
-  assert.deepEqual(states(after, out.draft), ['current+finished', 'current+finished', 'pending', 'current+finished']);
+  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  assert.deepEqual(states(after, out), ['current+finished', 'current+finished', 'pending', 'current+finished']);
 });
 
 // segmentation-v1 (Core contracts/segmentation-v1.json) pairs explicit alignments only when they cover every non-whitespace
@@ -306,14 +290,13 @@ test('long mode R4: deleting one paragraph\'s translation keeps its source ancho
 // Undo restores the records exactly (next test).
 test('long mode R3 with covering alignments: the kept list leaves a gap, and only the gap becomes a manual segment', () => {
   const before = checkedLong(LONG_DRAFT);
-  const out = applyEditTransaction(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 1290, end: 2 * 1303 + 10, replacement: '' });
-  assert.deepEqual(out.invalidated.map(x => [x.originalIndex, x.reason]), [[1, 'crossed_boundary'], [2, 'crossed_boundary']]);
-  assert.equal(out.draft.alignments.length, 2);
-  const inputs = L.segmentInputs(out.draft);
+  const out = applied(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 1290, end: 2 * 1303 + 10, replacement: '' });
+  assert.equal(out.alignments.length, 2);
+  const inputs = L.segmentInputs(out);
   assert.equal(inputs.version, 'segmentation-v1-gaps');
   assert.deepEqual(inputs.items.map(x => x.pair.status), ['ready', 'needs_manual_split', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out.draft);
-  assert.deepEqual(states(after, out.draft), ['current+finished', 'pending', 'current+finished']);
+  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished']);
 });
 
 test('long mode: undo after an invalidating edit restores the segment records, results and finished marks exactly', async () => {
@@ -336,7 +319,6 @@ test('long mode: undo after an invalidating edit restores the segment records, r
   const undone = doc.getSnapshot();
   assert.deepEqual(undone.draft, opened.draft);
   assert.equal(undone.semantic.long, opened.semantic.long);
-  assert.deepEqual(undone.alignmentInvalidations, []);
   doc.dispose();
 });
 
@@ -530,7 +512,7 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
   assert.equal(snap1.sourceRevision, rev0 + 1);
   assert.deepEqual(
     snap1.draft.alignments,
-    remapForFreeEdit(draft.alignments, 'source', draft.source, draft.target, next1, draft.target).alignments,
+    remapForFreeEdit(draft.alignments, 'source', draft.source, draft.target, next1, draft.target),
   );
 
   // 2) Stale revision (rev0 instead of rev0 + 1) or wrong range coordinates still fall back cleanly to exact remap.
@@ -540,7 +522,7 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
   assert.equal(snap2.sourceRevision, rev0 + 2);
   assert.deepEqual(
     snap2.draft.alignments,
-    remapForFreeEdit(snap1.draft.alignments, 'source', next1, draft.target, next2, draft.target).alignments,
+    remapForFreeEdit(snap1.draft.alignments, 'source', next1, draft.target, next2, draft.target),
   );
 
   // 3) Matching revision with deliberately wrong range coordinates falls back cleanly.
@@ -549,7 +531,7 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
   const snap3 = doc.getSnapshot();
   assert.deepEqual(
     snap3.draft.alignments,
-    remapForFreeEdit(snap2.draft.alignments, 'source', next2, draft.target, next3, draft.target).alignments,
+    remapForFreeEdit(snap2.draft.alignments, 'source', next2, draft.target, next3, draft.target),
   );
 
   // 4) IME composition must ignore any range hint and compute against open.base.
@@ -565,7 +547,7 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
   });
   assert.deepEqual(
     doc.getSnapshot().draft.alignments,
-    remapForFreeEdit(beforeIme.alignments, 'source', beforeIme.source, beforeIme.target, 'AlpXha! Beta?\r\nGamma!', beforeIme.target).alignments,
+    remapForFreeEdit(beforeIme.alignments, 'source', beforeIme.source, beforeIme.target, 'AlpXha! Beta?\r\nGamma!', beforeIme.target),
   );
   doc.undo();
   assert.deepEqual(doc.getSnapshot().draft, beforeIme);
