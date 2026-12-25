@@ -41,13 +41,14 @@ for (const [name, open] of Object.entries(stores)) {
     const { environment } = store;
     const one = async sql => environment.DB.prepare(sql).first();
     const used = async () => (await one('SELECT character_used FROM shared_pool')).character_used;
-    /** One request; `answer` makes Core's frames. The minute gate is opened first: pacing is not what is tested here. */
+    const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
+    /** One request; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
     const ask = async (source, { done = [], answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
       await one('UPDATE shared_pool SET second_key = 0, minute_key = 0 RETURNING id');
       const input = { source, to: 'en', max_units: 100, include_drafts: true, ...(done.length ? { done } : {}) };
       return proxyDocumentTranslationRequest({ environment, input, fetchImpl: async url => (url.pathname.endsWith('/v1/capabilities')
         ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'cap' })
-        : new Response(answer(input).join(''), { headers: SSE_HEADERS })) });
+        : new Response(ReadableStream.from(answer(input)).pipeThrough(new TextEncoderStream()), { headers: SSE_HEADERS })) });
     };
     const read = async (source, options) => (await ask(source, options)).text();
     const sent = reply => [...reply.matchAll(/^event: segment/gmu)].length;
@@ -104,7 +105,6 @@ for (const [name, open] of Object.entries(stores)) {
     });
 
     await t.test('the daily limit holds: a unit that does not fit is stopped before its first draft', async () => {
-      const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
       await fill(2000);
       const reply = await read(text(['上', 1500], ['下', 1500]), { answer: body => frames(body, translated, { drafts: ['EN draft\n\nof the next unit'] }) });
       assert.equal(sent(reply), 1);
@@ -122,6 +122,42 @@ for (const [name, open] of Object.entries(stores)) {
       const replies = await Promise.all(both.map(response => response.text()));
       assert.deepEqual(replies.map(sent).sort(), [0, 1]);
       assert.equal(await used(), LIMIT - 500);
+    });
+
+    await t.test('two streams with one unit are both refused when the day has no room left for it', async () => {
+      await fill(2000);
+      const both = [await ask(text(['内', 1500])), await ask(text(['内', 1500]))];
+      await fill(500);
+      assert.deepEqual((await Promise.all(both.map(response => response.text()))).map(sent), [0, 0]);
+      assert.equal(await used(), LIMIT - 500);
+    });
+
+    await t.test('a unit that is only announced costs nothing, also on a new day', async () => {
+      await fill(2000);
+      await read(text(['春', 1500], ['秋', 1500]), { answer: async function* (body) {
+        const [start, first, draft, segment, second, ...rest] = failing(body);
+        yield* [start, first, draft, segment];
+        await one('UPDATE shared_pool SET day_key = day_key - 1 RETURNING id');
+        yield* [second, ...rest];
+      } });
+      assert.equal((await one('SELECT character_used * (day_key = unixepoch() / 86400) AS today FROM shared_pool')).today, 0);
+      await one('UPDATE shared_pool SET day_key = unixepoch() / 86400 RETURNING id');
+    });
+
+    await t.test('a segment that was still arriving when the caller left is not charged', async () => {
+      await fill(LIMIT);
+      const reader = (await ask(text(['夏', 1500]), { answer: async function* (body) {
+        const [start, unit, , segment] = frames(body, translated, { drafts: ['EN draft'] });
+        yield start + unit + segment.trimEnd();
+        await new Promise(() => {});
+      } })).body.getReader();
+      for (const event of ['start', 'unit']) assert.match(new TextDecoder().decode((await reader.read()).value), new RegExp(`event: ${event}`, 'u'));
+      const next = reader.read();
+      await new Promise(resolve => { setTimeout(resolve, 20); });
+      await reader.cancel();
+      assert.equal((await next).done, true);
+      await new Promise(resolve => { setTimeout(resolve, 50); });
+      assert.equal(await used(), 0);
     });
   });
 }

@@ -1,5 +1,5 @@
 import { FRAME_SEPARATOR } from './sse-frame.js';
-import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAuth, sensitiveToUpstream } from './hosted-core.js';
+import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAuth, sensitiveToUpstream, unitFits } from './hosted-core.js';
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
@@ -1013,6 +1013,7 @@ function relayEventStream({ opened, signal, project, errorFrame }) {
   const rejectOversizeFrame = streamController => fail(streamController, 'Upstream stream frame exceeded size limit.');
 
   const emitBlock = async (streamController, rawBlock) => {
+    if (closed) return 'stop';
     const projected = await project(rawBlock);
     if (closed) return 'stop';
     if (!projected.ok) {
@@ -1065,6 +1066,8 @@ function relayEventStream({ opened, signal, project, errorFrame }) {
         while (!closed) {
           if (await drainBuffer(streamController) !== 'continue') return;
           const { done, value } = await upstreamReader.read();
+          // Cancelling ends a waiting read as if Core had finished.
+          if (closed) return;
           if (done) {
             buffer += decoder.decode();
             // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
@@ -1126,7 +1129,7 @@ const clampDraftLines = (text, maxLines) => {
  * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
  * Admission counts the request and checks that the day has room for a first unit (at most 2,000 scalars). A unit is charged once,
  * when its translation is finished and about to be forwarded: announcements and drafts are free, so whatever ends a request early
- * leaves nothing to give back. A unit that no longer fits is stopped before Core translates it. The request count stays spent.
+ * leaves nothing to give back. A unit that no longer fits is stopped when Core announces it. The request count stays spent.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
@@ -1161,7 +1164,6 @@ export async function proxyDocumentTranslationRequest({
   // The room the day had when the pool last answered. Other requests spend it too, so it only says when to ask early.
   let left = admission.left;
   let activeUnit = null;
-  let activeCharged = false;
   let activeUnitLines = null;
   let sourceChars = null;
   const unitText = unit => (sourceChars ??= Array.from(input.source)).slice(unit.core_start, unit.core_end).join('');
@@ -1182,27 +1184,18 @@ export async function proxyDocumentTranslationRequest({
   let direction = null;
   const seenUnits = [];
   let modelCalls = 0;
-  // Charges the active unit once. Answers the frame that ends the stream when the unit may not be sent.
-  const refuseUnpaid = async () => {
-    if (!metered || activeCharged) return null;
-    const charged = await chargeUnit(environment, direction, unitText(activeUnit));
-    if (charged.ok) {
-      activeCharged = true;
-      left = charged.left ?? left;
-      return null;
-    }
-    return {
-      ok: true,
-      frame: formatProjectedSseFrame('error', {
-        request_id: requestId,
-        code: charged.exhausted ? 'translation_pool_exhausted' : 'internal',
-        message: charged.exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
-        retryable: !charged.exhausted,
-        usage: { model_calls: modelCalls },
-      }),
-      terminal: true,
-    };
-  };
+  // Ends the stream because the active unit may not be sent.
+  const refuse = exhausted => ({
+    ok: true,
+    frame: formatProjectedSseFrame('error', {
+      request_id: requestId,
+      code: exhausted ? 'translation_pool_exhausted' : 'internal',
+      message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
+      retryable: !exhausted,
+      usage: { model_calls: modelCalls },
+    }),
+    terminal: true,
+  });
 
   return relayEventStream({
     opened,
@@ -1231,12 +1224,8 @@ export async function proxyDocumentTranslationRequest({
           || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
         ) return { ok: false };
         activeUnit = value;
-        activeCharged = false;
         activeUnitLines = null;
-        if (metered && value.core_end - value.core_start > left) {
-          const refused = await refuseUnpaid();
-          if (refused) return refused;
-        }
+        if (metered && value.core_end - value.core_start > left && !await unitFits(environment, direction, unitText(value))) return refuse(true);
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
           value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
@@ -1247,8 +1236,11 @@ export async function proxyDocumentTranslationRequest({
           value.text = clampDraftLines(value.text, activeUnitLines);
         }
         if (eventName === 'segment') {
-          const refused = await refuseUnpaid();
-          if (refused) return refused;
+          if (metered) {
+            const charged = await chargeUnit(environment, direction, unitText(activeUnit));
+            if (!charged.ok) return refuse(charged.exhausted);
+            left = charged.left ?? left;
+          }
           seenUnits.push(activeUnit);
           activeUnit = null;
         }

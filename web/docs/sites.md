@@ -312,7 +312,7 @@ translation that lost its blank lines looks the same, and individual `untranslat
 `ready` segments can also be translated/retranslated from the segment list with alignments
 preserved and localized target edits remapped cleanly. Every run keeps
 the direction it started with: a reply for another direction is not used.
-Edits during a run never abort a request that is already charged; a result whose segment
+Edits during a run never abort a request that is already counted; a result whose segment
 text changed meanwhile is not used.
 
 When the two sides cannot be paired (`needs_manual_split`), the segment list shows
@@ -538,8 +538,9 @@ Translation characters are charged with the result, so nothing is ever refunded:
   finished and before it is forwarded. Announcements and drafts are free, so a
   pause, a closed page, a lost connection, an upstream error or a reclaimed Worker
   before that point costs no characters.
-- A unit that no longer fits the day is stopped when Core announces it. Several
-  streams can run into the limit together; none is sent beyond it.
+- A unit that no longer fits the day is stopped when Core announces it; this only
+  reads the counters. Several streams can run into the limit together; none is sent
+  beyond it. A second stream with the same unit waits for the first one's charge.
 - A unit charged for lately goes out again without a new charge, up to three times
   per charge: the client asks for the same text again when it lost the reply, or
   when the user changed a term choice. The Worker keeps the SHA-256 of the
@@ -549,9 +550,9 @@ Translation characters are charged with the result, so nothing is ever refunded:
   repeat when the day has no room for it.
 - A caller that leaves before a unit is finished has seen at most the draft of that
   one unit. Closing the stream stops the model call in progress, which reads at most
-  11,000 characters of source. On the public Site one UTC day therefore sends at
-  most 48,000 characters of source translated (12,000 charged, each sent up to four
-  times) and shows at most 60,000 more as unfinished drafts (30 requests).
+  11,000 characters of source. On the public Site the 12,000 characters charged in
+  one UTC day are therefore sent at most four times, 48,000 in all, and at most
+  60,000 more are shown as unfinished drafts (30 requests).
 - A charge that fails or times out withholds the translation and ends the stream
   with a retryable error. The unit counts as charged, because the write may have
   landed.

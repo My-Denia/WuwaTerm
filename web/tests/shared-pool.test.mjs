@@ -35,8 +35,11 @@ test('independent UTC rollover and character boundary do not leave counter histo
   const db = createPool(); const env = fixtureEnvironment(db);
   for (let i = 0; i < POOL_LIMITS.charactersPerDay / 2000; i++) { db.advance(61); assert.equal((await admitRequest(env, 'translations', 2000)).ok, true); assert.equal((await chargeCharacters(env, 2000)).ok, true); }
   db.advance(61);
-  const denied = await admitRequest(env, 'translations', 1);
-  assert.equal((await denied.response.json()).reason, 'translation_pool_exhausted');
+  for (const denied of [await admitRequest(env, 'translations', 1), await chargeCharacters(env, 1)]) {
+    const body = await denied.response.json();
+    assert.equal(body.reason, 'translation_pool_exhausted');
+    assert.ok(body.retry_after_seconds > 0 && body.retry_after_seconds <= 86400);
+  }
   assert.equal((await admitRequest(env, 'terms')).ok, true);
   db.advance(86400);
   assert.equal((await admitRequest(env, 'translations', 2000)).ok, true);

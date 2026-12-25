@@ -178,7 +178,7 @@ export async function chargeCharacters(environment, characters) {
   const { charactersPerDay } = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
   try {
     const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, charactersPerDay).first());
-    if (row === null) return { ...deny('translation_pool_exhausted'), exhausted: true };
+    if (row === null) return { ...deny('translation_pool_exhausted', 86400 - Math.floor(Date.now() / 1000) % 86400), exhausted: true };
     return { ok: true, left: charactersPerDay - row.character_used };
   } catch { return { ...deny('shared_pool_unavailable'), exhausted: false }; }
 }
@@ -189,23 +189,38 @@ export async function chargeCharacters(environment, characters) {
 const paidUnits = new WeakMap();
 const PAID_UNITS_LIMIT = 512;
 const RESENDS_PER_CHARGE = 3;
+function paidUnit(environment, direction, text) {
+  if (!paidUnits.has(environment)) paidUnits.set(environment, new Map());
+  return { paid: paidUnits.get(environment), unit: sha256Hex(`${direction}\n${text}`) };
+}
+
+/** Whether a unit Core has only announced can be charged once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
+export async function unitFits(environment, direction, text) {
+  const { paid, unit } = paidUnit(environment, direction, text);
+  if (paid.has(unit)) return true;
+  try {
+    const row = await bounded(() => environment.DB.prepare(SNAPSHOT_SQL).first());
+    return snapshot(row, environment).characters.remaining >= Array.from(text).length;
+  } catch { return true; }
+}
 
 /** Charges one document unit that is ready to be sent, unless the same text was charged for lately. */
 export async function chargeUnit(environment, direction, text) {
-  if (!paidUnits.has(environment)) paidUnits.set(environment, new Map());
-  const paid = paidUnits.get(environment);
-  const unit = sha256Hex(`${direction}\n${text}`);
+  const { paid, unit } = paidUnit(environment, direction, text);
+  // While a charge is being written its promise stands in for the count, and a second stream with the same unit waits for the answer.
+  // None in time means that the runtime ended that request when its caller left. A write without an answer may have landed.
+  const charging = paid.get(unit);
+  if (charging instanceof Promise) await bounded(() => charging).catch(() => paid.set(unit, RESENDS_PER_CHARGE));
   const resends = paid.get(unit);
-  if (resends) {
-    paid.set(unit, resends - 1);
+  if (resends > 0) {
+    if (resends > 1) paid.set(unit, resends - 1); else paid.delete(unit);
     return { ok: true };
   }
-  // Noted before the write: the caller can be gone when it answers, and a write that timed out may still have landed.
-  paid.delete(unit);
-  paid.set(unit, RESENDS_PER_CHARGE);
+  const charge = chargeCharacters(environment, Array.from(text).length);
+  paid.set(unit, charge);
+  const charged = await charge;
+  if (charged.exhausted) paid.delete(unit); else paid.set(unit, RESENDS_PER_CHARGE);
   if (paid.size > PAID_UNITS_LIMIT) paid.delete(paid.keys().next().value);
-  const charged = await chargeCharacters(environment, Array.from(text).length);
-  if (charged.exhausted) paid.delete(unit);
   return charged;
 }
 
