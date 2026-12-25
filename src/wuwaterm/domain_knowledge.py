@@ -26,6 +26,7 @@ from .cjk_span import (
 )
 from .knowledge_probes import iter_latin_token_spans
 from .english_plural import plural_forms, surface_forms
+from .name_boundary import fold_hant
 from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
 from .text_spans import paragraph_spans
 
@@ -770,11 +771,13 @@ def is_homograph_risk_surface(surface: str) -> bool:
     if is_single_cjk_char(stripped):
         return True
     if _CJK_ONLY_RE.fullmatch(stripped) and 2 <= len(stripped) <= 3:
-        if stripped in _WUWA_ELEMENT_CJK_EXEMPT:
+        folded = fold_hant(stripped)
+        forms = (stripped,) if folded == stripped else (stripped, folded)
+        if any(form in _WUWA_ELEMENT_CJK_EXEMPT for form in forms):
             return False
-        return (
-            is_ordinary_cjk_word(stripped)
-            or stripped in _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT
+        return any(
+            is_ordinary_cjk_word(form) or form in _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT
+            for form in forms
         )
     if is_single_latin_word(stripped):
         return stripped.casefold() in HOMOGRAPH_ENGLISH_WORDS
@@ -842,6 +845,12 @@ def _text_has_wuwa_domain_marker(
     for marker in _WUWA_DOMAIN_CJK_TERMS:
         if marker in text:
             return True
+    if not text.isascii():
+        folded_text = fold_hant(text)
+        if folded_text != text:
+            for marker in _WUWA_DOMAIN_CJK_TERMS:
+                if marker in folded_text:
+                    return True
     phrase_re = (
         _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE
         if prompt_only
@@ -1441,10 +1450,16 @@ def is_canonical_official_surface(candidate: DomainKnowledgeCandidate) -> bool:
     if _TRUST_TIER_PRIORITY[candidate.trust_tier] > _TRUST_TIER_PRIORITY["official_derived"]:
         return False
     surface_norm = normalize_text(candidate.source_surface)
-    return bool(surface_norm) and surface_norm in {
-        normalize_text(candidate.zh),
-        normalize_text(candidate.en),
-    }
+    if not surface_norm:
+        return False
+    if surface_norm in {normalize_text(candidate.zh), normalize_text(candidate.en)}:
+        return True
+    return (
+        not candidate.source_surface.isascii()
+        and not candidate.zh.isascii()
+        and normalize_text(fold_hant(candidate.source_surface))
+        == normalize_text(fold_hant(candidate.zh))
+    )
 
 
 def _latin_whole_words(value: str) -> frozenset[str]:

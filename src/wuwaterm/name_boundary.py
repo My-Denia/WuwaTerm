@@ -115,6 +115,11 @@ def load_name_boundary_table() -> NameBoundaryTable:
     )
 
 
+def fold_hant(text: str) -> str:
+    """Fold Traditional Chinese characters 1-to-1 to Simplified without shifting offsets."""
+    return text if text.isascii() else text.translate(load_name_boundary_table().fold)
+
+
 class NameBoundary:
     """The one place that decides whether a selected name cuts a longer one."""
 

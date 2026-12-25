@@ -57,6 +57,7 @@ from .knowledge_probes import (
     find_case_insensitive_spans,
     quote_fts5_phrase,
 )
+from .name_boundary import fold_hant
 from .normalize import has_cjk, normalize_text
 
 
@@ -1042,6 +1043,7 @@ class KnowledgeBaseReader:
         self._phrase_index: (
             tuple[
                 tuple[KnowledgePhrase, ...],
+                tuple[str, ...],
                 dict[str, tuple[int, ...]],
                 dict[str, tuple[int, ...]],
                 int,
@@ -1498,6 +1500,7 @@ class KnowledgeBaseReader:
         self,
     ) -> tuple[
         tuple[KnowledgePhrase, ...],
+        tuple[str, ...],
         dict[str, tuple[int, ...]],
         dict[str, tuple[int, ...]],
         int,
@@ -1536,12 +1539,14 @@ class KnowledgeBaseReader:
             ):
                 best_by_key[dedup_key] = phrase
         rows = tuple(best_by_key.values())
+        folded_zh_rows = tuple(fold_hant(phrase.phrase_zh) for phrase in rows)
         zh_buckets: dict[str, list[int]] = {}
         en_index: dict[str, list[int]] = {}
         max_en_words = 1
         for idx, phrase in enumerate(rows):
-            if len(phrase.phrase_zh) >= 2:
-                zh_buckets.setdefault(phrase.phrase_zh[:2], []).append(idx)
+            folded_zh = folded_zh_rows[idx]
+            if len(folded_zh) >= 2:
+                zh_buckets.setdefault(folded_zh[:2], []).append(idx)
             en_tokens = tuple(_tok.casefold() for _tok in _EN_TOKEN_RE.findall(phrase.phrase_en))
             en_norm = " ".join(en_tokens)
             if en_norm:
@@ -1549,6 +1554,7 @@ class KnowledgeBaseReader:
                 max_en_words = max(max_en_words, len(en_tokens))
         index = (
             rows,
+            folded_zh_rows,
             {key: tuple(value) for key, value in zh_buckets.items()},
             {key: tuple(value) for key, value in en_index.items()},
             max_en_words,
@@ -1556,22 +1562,26 @@ class KnowledgeBaseReader:
         self._phrase_index = index
         return index
 
-    def query_phrases(self, text: str) -> tuple[KnowledgePhrase, ...]:
+    def query_phrases(
+        self, text: str, *, folded_text: str | None = None
+    ) -> tuple[KnowledgePhrase, ...]:
         """Return verified official compound phrases that occur in ``text``.
 
-        Matches the Chinese phrase as a substring and the English phrase on
-        word boundaries, then orders the hits longest first so a maximal
-        compound wins over its fragments.
+        Folds Traditional Chinese characters 1-to-1 to Simplified via the
+        shared ``name_boundary`` table so Traditional input finds simplified
+        ``kb_phrases`` rows without shifting offsets, then orders hits longest
+        first so a maximal compound wins over its fragments.
         """
         if not self._has_structured_tables or not text:
             return ()
-        rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
+        rows, folded_zh_rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
         if not rows:
             return ()
         matched: set[int] = set()
-        for start in range(len(text) - 1):
-            for idx in zh_buckets.get(text[start : start + 2], ()):
-                if text.startswith(rows[idx].phrase_zh, start):
+        folded = fold_hant(text) if folded_text is None else folded_text
+        for start in range(len(folded) - 1):
+            for idx in zh_buckets.get(folded[start : start + 2], ()):
+                if folded.startswith(folded_zh_rows[idx], start):
                     matched.add(idx)
         tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
         if tokens:
