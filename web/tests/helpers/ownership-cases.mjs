@@ -1,6 +1,6 @@
 // One scenario of fixtures/document-ownership.json, played as tests/test_document_ownership.py plays it.
 import assert from 'node:assert/strict';
-import { documentOf, edited, followDraft, setDocument } from '../../lib/draft-ownership.ts';
+import { documentOf, edited, followDraft, setDocument, writePair } from '../../lib/draft-ownership.ts';
 import { decodeState, encodeState } from '../../lib/ownership-state.ts';
 import { Document, edit, land, mark, plan, realign, replace_pair, target_lines } from '../../lib/ownership.ts';
 import {
@@ -71,7 +71,10 @@ export function playedLines(item) {
     if (op === 'undo') draft = undo.pop();
     else if (op === 'machine') next(mark(plan(standing(doc, null)), (sent = doc.source)));
     else if (op === 'land') next(land(doc, sent, sent, step.start, step.end, step.text));
-    else if (op === 'retranslate') next(replace_pair(standing(doc, null), step.a, step.b, step.x, step.y, step.text));
+    else if (op === 'retranslate') {
+      const at = { start: step.x, end: step.x + Array.from(step.text).length };
+      next(writePair(standing(doc, null), { start: step.x, oldEnd: step.y, inserted: step.text }, { start: step.a, end: step.b }, at, [], step.human));
+    }
     else if (op === 'realign') next(realign(doc, step.alignments));
     else if (op === 'confirm') {
       next(doc);

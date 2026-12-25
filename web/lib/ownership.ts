@@ -669,10 +669,11 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
-  return keeping(doc, _edit(doc, splices));
+  return keeping(doc, spliced(doc, splices));
 }
 
-function _edit(doc: Document, splices: readonly Splice[]): Document {
+/** The first half of a change that goes on to say whose the text is: `keeping` is for the whole of it. */
+export function spliced(doc: Document, splices: readonly Splice[]): Document {
   let now = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
@@ -1560,6 +1561,19 @@ function _alone(s: string, a: number, b: number): boolean {
   return (!a || /[\r\n]/.test(s[a - 1]!)) && (b === s.length || /[\r\n]/.test(s[b]!));
 }
 
+/** What a machine wrote for the lines of `block`. */
+function _drafts(block: _Block, s: string): string {
+  let base = '';
+  let stop: number | null = null;
+  for (const [key, [start, end]] of block.keys) {
+    if (key.baseline === null) continue;
+    const gap: string | null = stop !== null && start >= stop ? s.slice(stop, start) : null;
+    base += (stop === null ? '' : gap !== null && !hasInk(gap) ? gap : '\n') + key.baseline;
+    stop = end;
+  }
+  return base;
+}
+
 function _done(
   block: _Block, targets: Map<Owner, Target>, s: string, t: string, warn: Warn, floor: number,
 ): DoneRow {
@@ -1602,17 +1616,7 @@ function _done(
   const edited = keys.some(key => !targets.get(key)![2]) || (whole && text !== strip(unit.target));
   if (edited || units.length > 1 || units.some(u => u.human)) {
     row.origin = 'human';
-    let base = units.length === 1 && whole ? unit.baseline : null;
-    if (!base) {
-      base = '';
-      let stop: number | null = null;
-      for (const [key, [start, end]] of block.keys) {
-        if (key.baseline === null) continue;
-        const gap: string | null = stop !== null && start >= stop ? s.slice(stop, start) : null;
-        base += (stop === null ? '' : gap !== null && !hasInk(gap) ? gap : '\n') + key.baseline;
-        stop = end;
-      }
-    }
+    const base = (units.length === 1 && whole && unit.baseline) || _drafts(block, s);
     if (base) row.baseline = base;
   }
   const refs = new Map<string, Ref>();
@@ -2098,14 +2102,16 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
     const [x, y] = trim(doc.target, to.unit(row[2]), to.unit(row[3]));
     const opened = begins.get(`${a},${x}`);
     if (held.has(`${[a, b]};${[x, y]}`) || (opened !== undefined && opened === ends.get(`${b},${y}`))) continue;
-    const rows = old.filter(([block]) => block.left < y && x < block.right).map(([, done]) => done);
+    const rows = old.filter(([block]) => block.left < y && x < block.right);
     const typed = hand.some(([l, r]) => l < y && x < r);
-    const human = typed || rows.some(done => done.origin === 'human');
+    const human = typed || rows.some(([, done]) => done.origin === 'human');
     // What the machine had, so that only what the user changed stays claimed.
-    const had = old.filter(([block]) => block.left < y && x < block.right).flatMap(([block]) => [...block.keys.keys()]);
+    const had = rows.flatMap(([block]) => [...block.keys.keys()]);
     const drafted = had.length > 0 && had.every(k => k.baseline !== null);
-    const before = rows.map(done => (done.origin === 'human' ? done.baseline : done.target)).filter(Boolean).join('\n');
-    const refs = new Map(rows.flatMap(done => done.refs ?? []).map(ref => [JSON.stringify([ref.kind, ref.source, ref.target]), ref]));
+    // Not what stands there: a translation whose source was deleted, and that a person changed, may be in it.
+    const before = rows.map(([block, done]) => (done.origin === 'human' ? done.baseline : _drafts(block, doc.source) || done.target))
+      .filter(Boolean).join('\n');
+    const refs = new Map(rows.flatMap(([, done]) => done.refs ?? []).map(ref => [JSON.stringify([ref.kind, ref.source, ref.target]), ref]));
     const [first, second] = _pair(doc.source.slice(a, b), doc.target.slice(x, y), before || null, [...refs.values()], human, typed, drafted);
     now = now.with({ src: _bind(now.src, [[a, b, first]]), tgt: _bind(now.tgt, [[x, y, second]]) });
   }

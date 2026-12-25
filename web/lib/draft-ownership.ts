@@ -2,8 +2,8 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, stand, strip, untranslatedSpans,
-  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
+  Document, Parts, _ranges, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
+  untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
@@ -307,14 +307,14 @@ function readChanges(side: Side, before: string, after: string): TextChange[] {
  * text moved in one step, as a line moved up or down is, is gone before it arrives and is recognised where it lands.
  * Lines of the translation written over go in as the Windows client puts them in: from the last one, as they come.
  */
-function apply(doc: Document, side: Side, changes: readonly TextChange[]): Document {
+function apply(doc: Document, side: Side, changes: readonly TextChange[], write: typeof spliced = edit): Document {
   const asTheyCome = changes.some(change => change.compared);
   const removals = asTheyCome ? [] : changes.filter(change => !change.inserted);
   const rest = asTheyCome ? changes : changes.filter(change => change.inserted);
   const shift = (position: number) => removals.reduce(
     (sum, removed) => (removed.oldEnd <= position ? sum + removed.oldEnd - removed.start : sum), 0);
   // From the last one, so that the earlier positions stay.
-  return edit(doc, [
+  return write(doc, [
     ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite })),
     ...[...rest].reverse().map(c => (
       { side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite, hand: c.hand })),
@@ -525,10 +525,10 @@ const wroteHere = (draft: DraftLike): boolean => {
 export function writePair(
   doc: Document, change: TextChange, source: Range, at: Range, refs: readonly Ref[] = [], human = false,
 ): Document {
-  const next = apply(doc, 'target', [change]);
+  const next = apply(doc, 'target', [change], spliced);
   const points = offsets(next.target);
   const text = next.target.slice(points.unit(at.start), points.unit(at.end));
-  const paired = replace_pair(next, source.start, source.end, at.start, at.end, text, refs, human);
+  const paired = keeping(doc, replace_pair(next, source.start, source.end, at.start, at.end, text, refs, human));
   noteWritten(next, paired);
   return paired;
 }
