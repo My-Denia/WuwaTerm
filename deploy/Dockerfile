@@ -31,14 +31,12 @@ RUN pip install --no-cache-dir "maturin==1.16.0" \
         --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
         --interpreter python --out /kernel/dist
 
-# Only the wheel leaves this stage: the delivery chain builds it as a
-# temporary image, copies the wheel out with `docker cp`, and seals it beside
-# the runtime image. The release workflow may override this stage with a
-# prebuilt wheel build context (`--build-context kernel-wheel=...`, the wheel
-# built once from this same stage by the native-wheels job and sha256
-# verified) so image builds do not compile Rust again; without the override
-# this stage always builds the wheel from source above, which is the default
-# for every plain source, compose and delivery build.
+# Only the wheel leaves this stage. The release workflow may override this
+# stage with a prebuilt wheel build context (`--build-context kernel-wheel=...`,
+# the wheel built once from this same stage by the native-wheels job and sha256
+# verified) so image builds do not compile Rust again; without the override this
+# stage always builds the wheel from source above, which is the default for
+# every plain source and compose build.
 FROM scratch AS kernel-wheel
 COPY --from=kernel-build /kernel/dist/*.whl /wheels/
 
