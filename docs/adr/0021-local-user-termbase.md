@@ -107,7 +107,7 @@ A minimal, portable UTF-8 JSON format shared across `WuwaTerm-Windows`,
   - Excluded from `.wuwaterm` manuscript exports by default unless explicitly bundled or referenced by user action.
   - Strictly isolated from device credentials/tokens.
 - **Public Web (`WuwaTerm-Web`)**:
-  - Maintains **zero automatic browser storage**: `localStorage` and `IndexedDB` remain empty by default, preserving [Privacy and LLM](../privacy-and-llm.md).
+  - Maintains **zero automatic browser storage**: `localStorage` and `IndexedDB` remain empty by default, preserving [Privacy and LLM](../privacy-and-llm.md). The one automatic entry holds no user content: the random number of a translation that has not fully arrived.
   - Supports explicit user **import and export** of `wuwaterm-termbase-v1` JSON held in current page memory only (any opt-in browser persistence would require separate authorization).
 - **No shared global dictionary mixing**:
   - Public site user inputs or imported termbases are **never** written to, aggregated into, or promoted into any shared server dictionary or `terms.db`.

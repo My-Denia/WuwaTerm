@@ -30,6 +30,7 @@ import {
   type TmEntry,
   type TmSimilarIndex,
 } from './translation-memory.ts';
+import { newTranslationNumber } from './translation-number.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
   Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Span, Splice,
@@ -108,6 +109,7 @@ export function buildTranslatePlan(
 }
 
 function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPlan; total: number }): void {
+  if (built.plan.kind === 'blank' || built.plan.staged) host.rt.translationNumber.startOver(!!built.plan.staged);
   host.startBatch('translate', TRANSLATE_RUN_ITEMS);
   host.dispatchRun({ type: 'progress', done: built.plan.received, total: built.total });
 }
@@ -356,6 +358,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     return;
   }
   const finishDone = () => {
+    host.rt.translationNumber.finish();
     host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
     host.dispatchRun({ type: 'done', key: item.key });
   };
@@ -658,6 +661,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       },
       draft: text => { if (live()) liveDraft?.write(text); },
       segment: async (segment, start) => {
+        host.rt.translationNumber.arrived();
         liveDraft?.clear();
         liveDraft = null;
         if (!live()) return false;
@@ -685,7 +689,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (!live()) return false;
         return host.getState().run.phase === 'paused' ? 'pause' : true;
       },
-    });
+    }, host.rt.translationNumber.take());
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (stoppedToAsk()) return;
@@ -1302,6 +1306,8 @@ export async function startIncrementalTmTranslateRun(
       });
     }
     if (serial !== null) built.plan.serials.push(serial);
+    // With paragraphs from the memory it is no longer blank, and still a start.
+    if (isBlankMode) host.rt.translationNumber.startOver();
     beginTranslateBatch(host, built);
     return true;
   } finally {
@@ -1359,7 +1365,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       drafts: false,
     });
     if (changed()) return;
-    const result = await translateDocument(host.streamPost, body, abort.signal);
+    const number = host.rt.pairNumbers.get(view.sCore) ?? newTranslationNumber();
+    host.rt.pairNumbers.set(view.sCore, number);
+    const result = await translateDocument(host.streamPost, body, abort.signal, {}, number);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;
     const segment = result.ok ? result.segment : null;
@@ -1370,6 +1378,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       return;
     }
     if (changed()) return;
+    host.rt.pairNumbers.delete(view.sCore);
     const curState = host.getState();
     const latest = curState.draft;
     const tc = chars(latest.target);

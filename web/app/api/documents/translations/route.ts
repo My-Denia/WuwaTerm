@@ -12,6 +12,7 @@ export async function POST(request: Request): Promise<Response> {
   return proxyDocumentTranslationRequest({
     environment: await runtimeEnvironment(),
     input: parsed.input,
+    run: parsed.run,
     signal: request.signal,
   });
 }

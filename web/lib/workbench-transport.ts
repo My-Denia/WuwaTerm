@@ -1,3 +1,4 @@
+import { TRANSLATION_RUN_HEADER } from './document-wire.js';
 import { classifyFailure } from './semantic-run.js';
 import { retryAfterSeconds } from './wire-text.js';
 import { workbenchFetch } from './ui-runtime.ts';
@@ -51,13 +52,14 @@ export async function postWorkbench(path: string, body: object, options: { signa
 export async function postWorkbenchStream(
   path: string,
   body: object,
-  options: { signal?: AbortSignal } = {},
+  options: { signal?: AbortSignal; run?: string } = {},
 ): Promise<Response> {
   return send(path, {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
       accept: 'text/event-stream',
+      ...(options.run ? { [TRANSLATION_RUN_HEADER]: options.run } : {}),
     },
     cache: 'no-store',
     body: JSON.stringify(body),
