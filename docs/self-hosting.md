@@ -409,7 +409,10 @@ The bot's settings and channel reply index are plain JSON at
 Copy those two files into the product's `state/` (`state-telegram/state/` for
 `--with-telegram`) while both processes are stopped, to keep group permissions
 and channel replies. An inline bot run without `WUWATERM_STATE_DIR` kept them
-in `data/`.
+in `data/`. `--with-telegram` stops before it builds anything while `data/`
+holds a `chat_settings.json`, `channel_replies.json` or `channel_queue.json`
+that `state-telegram/state/` lacks: copy each one there with mode `0600`, or
+move the old files out of `data/` to start empty.
 
 ## Configure
 

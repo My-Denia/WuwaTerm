@@ -917,6 +917,27 @@ def test_with_telegram_refuses_bad_checksum_before_data_build(install_root):
     assert not (install_root / "data" / "terms.db").exists() and "wuwaterm-builder" not in docker_log(install_root)
 
 
+def test_with_telegram_refuses_unmoved_bot_state_before_data_build(install_root):
+    write_env(install_root, telegram_token="123456:stub-tg-secret")
+    tg_pkg = write_telegram_package(install_root / "tg-pkg")
+    args = ("--with-telegram", "--telegram-package", str(tg_pkg))
+    old = install_root / "data" / "chat_settings.json"
+    old.parent.mkdir(exist_ok=True)
+    old.write_text("{}", encoding="utf-8")
+
+    refused = run_setup(install_root, *args)
+    assert refused.returncode == 1
+    assert "data/chat_settings.json" in refused.stderr and "state-telegram/state/" in refused.stderr
+    assert not (install_root / "data" / "terms.db").exists() and "wuwaterm-builder" not in docker_log(install_root)
+
+    state = install_root / "state-telegram" / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(old, state / old.name)
+    moved = run_setup(install_root, *args)
+    assert moved.returncode == 0, moved.stderr
+    assert "run -d --name wuwaterm-telegram" in docker_log(install_root)
+
+
 def test_with_windows_issues_dedicated_token_and_prints_release_guidance(install_root):
     (install_root / "contracts").mkdir()
     shutil.copy2(ROOT / "contracts" / "products.json", install_root / "contracts" / "products.json")

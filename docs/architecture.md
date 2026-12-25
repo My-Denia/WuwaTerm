@@ -221,10 +221,10 @@ budget; or any topology with more than one instance of the API. Until one of
 those is real, the honest description is per-process budgets.
 
 Sites, standalone Web workbench and Telegram bot traffic lands in the API
-process as device principals. Each shares its device's sliding window and the
-API process's model budget with every other caller of the same token. A
-dedicated device per product keeps one from starving another; sharing one token
-does the opposite. A product's own admission limits, such as the Telegram bot's
+process as device principals. Callers of one token share its device's sliding
+window; every caller of the process shares its model budget. A dedicated device
+per product keeps one from using up another's rate window, and reserves none of
+the model budget. A product's own admission limits, such as the Telegram bot's
 per-chat and channel limits, only narrow what it sends.
 
 The API's other limits are its own too, and none of them are model budgets:

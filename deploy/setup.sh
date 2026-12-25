@@ -1262,6 +1262,17 @@ preflight_telegram_containers() {
             fail "existing wuwaterm-telegram container (state: $tg_named_state) is not managed by deploy/setup.sh; stop and remove or migrate it manually before running --with-telegram (refusing to delete unmanaged containers)"
         fi
     fi
+    # An old inline bot could keep its state beside terms.db. The container no
+    # longer sees data/, so starting over it would silently lose that state.
+    tg_unmoved=
+    for tg_file in chat_settings.json channel_replies.json channel_queue.json; do
+        if { [ -e "$code_root/data/$tg_file" ] || [ -L "$code_root/data/$tg_file" ]; } \
+            && [ ! -e "$code_root/state-telegram/state/$tg_file" ]; then
+            tg_unmoved="${tg_unmoved:+$tg_unmoved, }data/$tg_file"
+        fi
+    done
+    [ -z "$tg_unmoved" ] \
+        || fail "old bot state is still under $code_root: $tg_unmoved. The bot no longer reads data/. Copy each file to $code_root/state-telegram/state/ with mode 0600 and run setup again, or move the old files out of data/ to start empty"
 }
 
 resolve_telegram_package() {
