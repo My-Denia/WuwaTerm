@@ -1067,7 +1067,7 @@ export function applyConsistencyPatchesToDraft(
 
   const ordered = [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start);
   let currentTarget = draft.target;
-  let currentAlignments = draft.alignments;
+  let currentAlignments: Draft['alignments'] = draft.alignments;
   const appliedSegments: number[] = [];
   let singleSplice: Splice | null = null;
   let prevStart = Number.MAX_SAFE_INTEGER;
