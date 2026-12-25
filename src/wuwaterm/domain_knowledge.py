@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Literal
 
 from .cjk_span import (
@@ -156,7 +157,7 @@ _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
 
 WUWA_GAME_TITLE_PATTERNS: tuple[str, ...] = (
     r"wuthering\s+waves",
-    r"鸣潮",
+    r"[鸣鳴]潮",
     r"\bwuwa\b",
 )
 _WUWA_GAME_TITLE_RE = re.compile(
@@ -568,6 +569,11 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'_-]*")
 _CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]+")
 
 
+@lru_cache(maxsize=8192)
+def _normalized_cluster(cluster: str) -> str:
+    return SPACE_RE.sub("", unicodedata.normalize("NFKC", cluster).casefold())
+
+
 def build_normalized_index(text: str) -> NormalizedTextIndex:
     """Normalize ``text`` by combining-character clusters using NFKC + casefold.
 
@@ -583,9 +589,7 @@ def build_normalized_index(text: str) -> NormalizedTextIndex:
         end = idx + 1
         while end < length and unicodedata.combining(text[end]) != 0:
             end += 1
-        cluster = text[idx:end]
-        piece = SPACE_RE.sub("", unicodedata.normalize("NFKC", cluster).casefold())
-        for norm_ch in piece:
+        for norm_ch in _normalized_cluster(text[idx:end]):
             norm_chars.append(norm_ch)
             orig_spans.append((idx, end))
         idx = end
@@ -926,7 +930,20 @@ def _covered_by_longer_span(
     )
 
 
-_TERM_WORD_RE = re.compile(r"[A-Za-z]+")
+_TERM_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
+
+
+def _all_content_words_capitalized(phrase: str) -> bool:
+    """Return True when ``phrase`` has content words and every one is capitalized."""
+    words = _TERM_WORD_RE.findall(phrase)
+    saw_content = False
+    for word in words:
+        if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
+            continue
+        saw_content = True
+        if not word[0].isupper():
+            return False
+    return saw_content
 
 
 def _is_term_styled_compound_official_phrase(
@@ -939,9 +956,9 @@ def _is_term_styled_compound_official_phrase(
     English source: every non-function word in each occurrence lacking local
     paragraph evidence must be capitalized (``Tune Concord``, ``Off-Tune``;
     not lowercase prose like ``new solar``).
-    Chinese source: the phrase table's official English rendering must contain
-    an uppercase letter (so lowercase ordinary phrases like ``certain
-    resonators`` never relax across paragraphs).
+    Chinese source: every non-function word in the phrase table's official
+    English rendering must be capitalized (so mixed-case ordinary phrases
+    like ``certain Resonators`` never relax across paragraphs).
     """
     if candidate.entity_type != "official_phrase":
         return False
@@ -951,21 +968,13 @@ def _is_term_styled_compound_official_phrase(
     if is_single_latin_word(surface) and "-" not in surface:
         return False
     if has_cjk(surface):
-        return any(ch.isupper() for ch in candidate.en)
+        return _all_content_words_capitalized(candidate.en)
     if not ungrounded_spans:
         return False
-    for start, end in ungrounded_spans:
-        words = _TERM_WORD_RE.findall(text[start:end])
-        saw_content = False
-        for word in words:
-            if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
-                continue
-            saw_content = True
-            if not word[0].isupper():
-                return False
-        if not saw_content:
-            return False
-    return True
+    return all(
+        _all_content_words_capitalized(text[start:end])
+        for start, end in ungrounded_spans
+    )
 
 
 def _prompt_candidate_has_domain_context(
@@ -973,6 +982,8 @@ def _prompt_candidate_has_domain_context(
     candidate: DomainKnowledgeCandidate,
     *,
     paragraphs: Sequence[tuple[int, int]],
+    marked_paragraphs: Sequence[bool],
+    names_game: bool,
     norm_index: NormalizedTextIndex,
     confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
@@ -991,7 +1002,9 @@ def _prompt_candidate_has_domain_context(
     ``official_phrase`` candidates may relax across paragraphs when the segment
     explicitly names the game (``WUWA_GAME_TITLE_PATTERNS``). The candidate's
     own surface is blanked before marker scanning; own and weak candidate
-    surfaces never vouch for it.
+    surfaces never vouch for it. ``marked_paragraphs`` and ``names_game`` say
+    what the unblanked text holds, so text without a marker is scanned once
+    for all candidates.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -1020,47 +1033,45 @@ def _prompt_candidate_has_domain_context(
                 spans_by_paragraph.setdefault(index, []).append(span)
     if not spans_by_paragraph:
         return False
-    allow_self_marker = (
-        is_canonical_official_surface(candidate)
-        and _text_has_wuwa_domain_marker(
-            candidate.source_surface, prompt_only=True
-        )
-    )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
-        masked = _mask_paragraph_spans(text, paragraph, valid_spans)
-        if (
-            _text_has_wuwa_domain_marker(masked, prompt_only=True)
-            or (
-                allow_self_marker
-                and _text_has_wuwa_domain_marker(
-                    text[paragraph_start:paragraph_end], prompt_only=True
-                )
+        if any(
+            paragraph_start <= span_start and span_end <= paragraph_end
+            for span_start, span_end in known_evidence_spans
+        ) or any(
+            entity_id != candidate.entity_id
+            and other_norm != own_norm
+            and any(
+                paragraph_start <= span_start and span_end <= paragraph_end
+                for span_start, span_end in other_spans
             )
-            or (
-                allow_gloss_grounded
-                and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
-            )
-            or any(
-                paragraph_start <= span_start
-                and span_end <= paragraph_end
-                for span_start, span_end in known_evidence_spans
-            )
-            or any(
-                entity_id != candidate.entity_id
-                and other_norm != own_norm
-                and any(
-                    paragraph_start <= span_start
-                    and span_end <= paragraph_end
-                    for span_start, span_end in other_spans
-                )
-                for entity_id, other_norm, other_spans in reliable_evidence
-            )
+            for entity_id, other_norm, other_spans in reliable_evidence
         ):
             continue
+        marked = marked_paragraphs[index]
+        if marked or allow_gloss_grounded:
+            masked = _mask_paragraph_spans(text, paragraph, valid_spans)
+            if (
+                marked
+                and (
+                    _text_has_wuwa_domain_marker(masked, prompt_only=True)
+                    or (
+                        is_canonical_official_surface(candidate)
+                        and _text_has_wuwa_domain_marker(
+                            candidate.source_surface, prompt_only=True
+                        )
+                    )
+                )
+            ) or (
+                allow_gloss_grounded
+                and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
+            ):
+                continue
+        if not names_game:
+            return False
         ungrounded_spans.extend(spans_by_paragraph[index])
     if not ungrounded_spans:
         return True
@@ -2194,6 +2205,11 @@ def evaluate_knowledge_admission(
             or reliable_evidence
             or _text_has_wuwa_domain_marker(text, prompt_only=True)
         )
+        marked_paragraphs = [
+            _text_has_wuwa_domain_marker(text[start:end], prompt_only=True)
+            for start, end in paragraph_spans_local
+        ]
+        names_game = _WUWA_GAME_TITLE_RE.search(text) is not None
         for candidate, is_exact_tier, candidate_spans, pair_key in validated:
             is_lowercase_official = (
                 _candidate_spans_lowercase_for_capitalized_official(
@@ -2216,6 +2232,8 @@ def evaluate_knowledge_admission(
                     text,
                     candidate,
                     paragraphs=paragraph_spans_local,
+                    marked_paragraphs=marked_paragraphs,
+                    names_game=names_game,
                     norm_index=norm_index,
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=known_evidence_spans,
@@ -2412,27 +2430,18 @@ def _span_has_word_boundaries(text: str, start: int, end: int) -> bool:
         normalized = unicodedata.normalize("NFKC", ch)
         return normalized.isascii() and normalized.isalnum()
 
+    joins_cjk = False
     if start > 0:
         prev = text[start - 1]
         if first.isascii() and first.isalnum() and _nfkc_is_ascii_alnum(prev):
             return False
-        if (
-            is_single_cjk_char(first)
-            and is_single_cjk_char(prev)
-            and span_inside_known_word(text, start, end)
-        ):
-            return False
+        joins_cjk = is_single_cjk_char(first) and is_single_cjk_char(prev)
     if end < len(text):
         nxt = text[end]
         if last.isascii() and last.isalnum() and _nfkc_is_ascii_alnum(nxt):
             return False
-        if (
-            is_single_cjk_char(last)
-            and is_single_cjk_char(nxt)
-            and span_inside_known_word(text, start, end)
-        ):
-            return False
-    return True
+        joins_cjk = joins_cjk or (is_single_cjk_char(last) and is_single_cjk_char(nxt))
+    return not (joins_cjk and span_inside_known_word(text, start, end))
 
 
 def _span_has_full_boundaries(text: str, span: tuple[int, int]) -> bool:
