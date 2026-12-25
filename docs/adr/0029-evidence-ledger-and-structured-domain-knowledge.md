@@ -205,9 +205,9 @@ verified, not because a newer one exists. These stay:
 
 ## Revision 2026-12-25
 
-An offline replay of 2,370 recorded first drafts and 13 recorded corrective
-answers, plus 14 days of production logs, showed what the post-translation
-repairs actually did.
+An offline replay of 2,370 recorded first drafts and their 13 corrective
+answers, 6 more corrective answers from a separate knowledge-card run, and 14
+days of production logs showed what the post-translation repairs actually did.
 
 - **Term-driven repair.** Production logged no term-driven retry. Every
   reference a request can carry is graded `preferred` or `optional`, and a
@@ -218,12 +218,13 @@ repairs actually did.
   retry that restored two lost paragraphs.
 - **Gender switches.** `{Male=his;Female=her}` holds translatable text. Asking
   for the source token back wrote the English values into the Chinese
-  translation in 6 of the 13 recorded retries, 5 of them over a correct Chinese
+  translation in 6 of those 13 answers, 5 of them over a correct Chinese
   switch. A changed switch, like a placeholder the source does not have, no
   longer starts a repair.
-- **`check_tag_binding`.** It fired on one segment in three runs. The misplaced
-  tag it found was real, and no retry fixed it. The paired-tag delivery check is
-  unchanged and still rejects lost, mismatched or re-parented pairs.
+- **`check_tag_binding`.** It fired on one segment, in three of the
+  knowledge-card answers. The misplaced tag it found was real, and no retry
+  fixed it. The paired-tag delivery check is unchanged and still rejects lost,
+  mismatched or re-parented pairs.
 - **What stays.** One corrective call for an empty answer, missing paragraphs,
   a lost ordinary placeholder or broken tags; the lock placeholder retry; and
   rejection of an answer whose paired tags are still broken.
