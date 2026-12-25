@@ -3,6 +3,7 @@
 // Reuses core's `paragraphRanges` and `core` from `lib/segmentation.ts` and alignment remap helpers from
 // `lib/manuscript.js` so TM paragraph boundaries and explicit alignments stay consistent across the workbench.
 // All offsets are Unicode scalar indices (`Array.from`).
+import type { PairDoubts } from './draft-ownership.ts';
 import { remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
 import { core, textParagraphs } from './segmentation.ts';
 import { scalarOffset, type Alignment, type ScalarOffset, type Span, type Splice } from './workbench-model.ts';
@@ -26,6 +27,8 @@ export type TmActiveSegment = {
   targetRange: { start: number; end: number } | null;
   hasAlignedTarget: boolean;
   targetOffsetUnaligned?: boolean;
+  /** Why these two are no pair: the translation is another one's or stands elsewhere, or lines of the source wait for theirs. */
+  doubt?: 'apart' | 'partial';
 };
 
 export type TmSegmentCursor =
@@ -59,6 +62,7 @@ export type TmSegmentAlignmentStatus = {
     | 'target_extra_paragraphs'
     | 'target_fewer_paragraphs'
     | 'alignment_ambiguous'
+    | 'partly_translated'
     | 'target_gap_occupied'
     | 'target_cursor_unaligned'
     | 'whitespace_target_alignment'
@@ -273,13 +277,14 @@ function findAlignmentGapBounds(
 
 /**
  * Resolves the active source segment and its corresponding target slice from `source`, `target`, the most recent
- * cursor/selection state, and any explicit `alignments`. Defaults to segment 0.
+ * cursor/selection state, and any explicit `alignments`. Defaults to segment 0. `doubts`: `pairDoubts` of the draft.
  */
 export function resolveActiveSegment(
   source: string,
   target: string,
   cursor: TmSegmentCursor | null = null,
   alignments: readonly Alignment[] | null = null,
+  doubts: PairDoubts | null = null,
 ): TmActiveSegment {
   const sourceSegments = segmentParagraphs(source);
   const total = sourceSegments.length;
@@ -328,6 +333,20 @@ export function resolveActiveSegment(
   const activeSource = sourceSegments[index]!;
   const prevSource = index > 0 ? sourceSegments[index - 1]!.text : null;
   const nextSource = index + 1 < total ? sourceSegments[index + 1]!.text : null;
+  const partial = doubts?.partial.has(index) ? { doubt: 'partial' as const } : {};
+  if (doubts?.apart.has(index) && !targetOffsetUnaligned) {
+    return {
+      index,
+      total,
+      sourceText: activeSource.text,
+      targetText: '',
+      prevSource,
+      nextSource,
+      targetRange: null,
+      hasAlignedTarget: false,
+      doubt: 'apart',
+    };
+  }
 
   if (effectiveAlignments !== null) {
     if (targetOffsetUnaligned) {
@@ -359,6 +378,7 @@ export function resolveActiveSegment(
         };
       }
       return {
+        ...partial,
         index,
         total,
         sourceText: activeSource.text,
@@ -383,6 +403,7 @@ export function resolveActiveSegment(
 
   if (total === 1) {
     return {
+      ...partial,
       index: 0,
       total: 1,
       sourceText: activeSource.text,
@@ -412,6 +433,7 @@ export function resolveActiveSegment(
   if (index < targetSegments.length) {
     const aligned = targetSegments[index]!;
     return {
+      ...partial,
       index,
       total,
       sourceText: activeSource.text,
@@ -805,6 +827,9 @@ export function describeTmSegmentAlignment(
   const targetTotal = targetSegments.length;
   if (activeSegment.targetOffsetUnaligned) {
     return { status: 'target_cursor_unaligned', sourceTotal, targetTotal };
+  }
+  if (activeSegment.doubt) {
+    return { status: activeSegment.doubt === 'apart' ? 'alignment_ambiguous' : 'partly_translated', sourceTotal, targetTotal };
   }
   const effectiveAlignments = alignments && alignments.length > 0 ? alignments : null;
 

@@ -238,6 +238,7 @@ export function MyMemory({
   const targetHasMoreSegments = alignmentStatus.status === 'target_extra_paragraphs';
   const targetHasFewerSegments = alignmentStatus.status === 'target_fewer_paragraphs';
   const isTargetCursorUnaligned = alignmentStatus.status === 'target_cursor_unaligned';
+  const isPartlyTranslated = alignmentStatus.status === 'partly_translated';
   const alignmentBannerText = alignmentStatus.status === 'target_cursor_unaligned'
     ? t.segmentTargetCursorUnalignedHint
     : alignmentStatus.status === 'whitespace_target_alignment'
@@ -256,9 +257,11 @@ export function MyMemory({
             })
             : alignmentStatus.status === 'alignment_ambiguous'
               ? t.segmentAmbiguousHint
-              : alignmentStatus.status === 'target_gap_occupied'
-                ? t.segmentGapOccupiedHint
-                : null;
+              : isPartlyTranslated
+                ? t.segmentPartlyTranslatedHint
+                : alignmentStatus.status === 'target_gap_occupied'
+                  ? t.segmentGapOccupiedHint
+                  : null;
 
   const dictionaryStatusText = (() => {
     if (!dictionaryStatus) return null;
@@ -288,7 +291,7 @@ export function MyMemory({
 
   const storageNotReady = storageMode === 'selfhost_sqlite' && storageState !== 'ready';
   const mutationsDisabled = busy || storageNotReady;
-  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && !isTargetCursorUnaligned;
+  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && !isTargetCursorUnaligned && !isPartlyTranslated;
 
   function storageNotReadyMessage() {
     return storageState === 'loading' ? t.storageLoading : t.storageError;

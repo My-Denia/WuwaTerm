@@ -236,7 +236,7 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
             <ol className="segment-filter-list" role="list" data-testid="segment-filter-list">
               {shownRows.map(row => {
                 const isCurrent = row.index === activeSegmentIndex;
-                const canConfirmOne = row.aligned && row.targetText.trim().length > 0 && !row.tmConfirmed;
+                const canConfirmOne = row.confirmable && !row.tmConfirmed;
                 return (
                   <li
                     key={row.index}

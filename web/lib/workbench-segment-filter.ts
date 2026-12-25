@@ -41,7 +41,7 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { changeOf, documentOf, followDraft, type TextChange } from './draft-ownership.ts';
+import { changeOf, documentOf, followDraft, pairDoubts, type TextChange } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -65,6 +65,8 @@ export type SegmentStatusRow = {
   sourceSpan: Span;
   targetSpan: Span | null;
   aligned: boolean;
+  /** Whether both texts are whole, so that they can go into the memory as a pair. */
+  confirmable: boolean;
   untranslated: boolean;
   hasL1Issue: boolean;
   hasTermIssue: boolean;
@@ -228,6 +230,7 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
     draft.alignments && draft.alignments.length > 0 && validAlignments(draft.alignments, draft.source, draft.target)
       ? draft.alignments
       : null;
+  const { apart } = pairDoubts(draft);
 
   if (effectiveAlignments !== null) {
     const sourceChars = Array.from(draft.source);
@@ -235,7 +238,7 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
     return sourceSegments.map((seg, index): AlignedParagraphSlot => {
       const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
       const align = locateExactAlignment(sourceChars, seg, effectiveAlignments);
-      if (!align) {
+      if (!align || apart.has(index)) {
         return {
           index,
           source: seg,
@@ -290,7 +293,7 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
     });
   }
 
-  if (total === 1) {
+  if (total === 1 && !apart.size) {
     const seg = sourceSegments[0]!;
     const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
     const tChars = Array.from(draft.target);
@@ -327,7 +330,7 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
   const allBlankTarget = targetSegments.length === 0;
   return sourceSegments.map((seg, index): AlignedParagraphSlot => {
     const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
-    if (exactPositional) {
+    if (exactPositional && !apart.has(index)) {
       const tSeg = targetSegments[index]!;
       return {
         index,
@@ -471,6 +474,8 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
   for (const range of input.pendingSource ?? []) {
     for (const idx of overlappingSourceSlots(slots, range.start, range.end)) untranslatedFlags[idx] = true;
   }
+  const { partial } = pairDoubts(draft);
+  for (const idx of partial) untranslatedFlags[idx] = true;
 
   // 1. Layer 1 structure findings.
   if (input.layer1 && input.layer1.length > 0) {
@@ -662,9 +667,9 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const withinTmLimits =
       scalarLength(slot.sourceText) <= TM_LIMITS.source.max
       && scalarLength(slot.targetText) <= TM_LIMITS.target.max;
+    const confirmable = slot.aligned && hasTargetText && !partial.has(i);
     const eligibleForBatchConfirm =
-      slot.aligned
-      && hasTargetText
+      confirmable
       && !untranslated
       && !hasIssue
       && !dirty
@@ -680,6 +685,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
       sourceSpan: slot.sourceSpan,
       targetSpan: slot.targetSpan,
       aligned: slot.aligned,
+      confirmable,
       untranslated,
       hasL1Issue,
       hasTermIssue,

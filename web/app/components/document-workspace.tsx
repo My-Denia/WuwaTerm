@@ -289,7 +289,7 @@ export function DocumentWorkspace() {
     targetEditor.current?.reveal(span);
   }, [suspendScrollSync]);
   const tm = useTmWorkspace({
-    doc, source, target, alignments, resetSignal, latest, selfHosted,
+    doc, draft, resetSignal, latest, selfHosted,
     onFocusTarget: focusTargetEditor,
   });
   const termbase = useTermbaseWorkspace({
