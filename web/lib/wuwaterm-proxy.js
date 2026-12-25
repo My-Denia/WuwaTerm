@@ -3,6 +3,7 @@ import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAut
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
+  merged,
   pendingScalars,
   TRANSLATION_RUN_HEADER,
   unitIsPending,
@@ -1163,7 +1164,10 @@ export async function proxyDocumentTranslationRequest({
     return errorResponse('document_translation_unavailable');
   }
   const sourceChars = Array.from(input.source);
-  const received = (input.done ?? []).map(({ start, end }) => sourceChars.slice(start, end).join('').trim());
+  // Before admission, so bounded whatever the request lists: ranges that do not overlap, none longer than a unit, and more of
+  // them than the row has receipts.
+  const received = run ? merged(input.done ?? []).filter(({ start, end }) => end - start <= 2_000).slice(-512)
+    .map(({ start, end }) => sourceChars.slice(start, end).join('').trim()) : [];
   const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000), { run, direction: input.to, received });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;

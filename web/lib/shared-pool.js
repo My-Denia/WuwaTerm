@@ -33,7 +33,8 @@ function configured(environment) {
 const COUNTERS = ['second_key', 'minute_key', 'day_key', 'upstream_used', 'translation_minute_used', 'terms_used', 'translation_used', 'character_used', 'meta_used', 'review_used', 'resends_used'];
 // Something under the key `run` (a translation's, or one unit's) was charged for today, has a free send left, and is not among the
 // unit keys in `received`.
-const OWED = (run, received) => `EXISTS (SELECT 1 FROM json_each(shared_pool.receipts) WHERE instr(key, ${run}) = 1 AND instr(${received}, key) = 0)`;
+const OWED = (run, received) => `CASE WHEN ${run} IS NULL THEN 0 ELSE
+  EXISTS (SELECT 1 FROM json_each(shared_pool.receipts) WHERE instr(key, ${run}) = 1 AND instr(${received}, key) = 0) END`;
 
 // A single SQLite statement owns all checks and increments. No read-before-write
 // or multi-counter partial admission. unixepoch is evaluated by the database.
@@ -83,7 +84,8 @@ function validRow(row, environment) {
     && row.translation_used <= POOL_LIMITS.translationsPerDay
     && row.character_used <= POOL_LIMITS.charactersPerDay
     && row.meta_used <= POOL_LIMITS.metaPerDay
-    && row.review_used <= POOL_LIMITS.reviewsPerDay));
+    && row.review_used <= POOL_LIMITS.reviewsPerDay
+    && row.resends_used <= POOL_LIMITS.translationsPerDay));
 }
 
 // Adds the characters (?1) of one finished translation, or nothing when they do not fit under ?2. Rolls over UTC midnight by
@@ -153,8 +155,8 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
   if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > 2000 || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
   if (kind === 'translations' && environment.WUWATERM_TRANSLATION_ENABLED !== 'true') return deny('translation_disabled');
   const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
-  const key = run && runKey(run);
-  const receivedKeys = key && direction ? received.map(text => unitKey(run, direction, text)).join(' ') : '';
+  const key = runKey(run);
+  const receivedKeys = direction ? received.map(text => unitKey(run, direction, text, key)).join(' ') : '';
   let row;
   try {
     row = await bounded(() => environment.DB.prepare(SQL).bind(
@@ -213,8 +215,8 @@ export async function chargeCharacters(environment, characters, key = null, paid
 
 // The page's number is hashed into every key and never stored, so a key cannot be matched against a guessed text. The text is in
 // the key because the number alone would let one charge pay for other text.
-const runKey = run => sha256Hex(run).slice(0, 16);
-const unitKey = (run, direction, text) => (run ? runKey(run) + sha256Hex(`${run}\n${direction}\n${text}`).slice(0, 32) : null);
+const runKey = run => (run ? sha256Hex(run).slice(0, 16) : null);
+const unitKey = (run, direction, text, key = runKey(run)) => key && key + sha256Hex(`${run}\n${direction}\n${text}`).slice(0, 32);
 
 /** Whether a unit Core has only announced can be sent once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
 export async function unitFits(environment, { run, direction, text, paidOnly }) {

@@ -111,13 +111,13 @@ export function validDocumentRequest(value) {
     && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));
 }
 
-/** Sorted, non-overlapping copy. @param {readonly {start: number, end: number}[]} list */
-function merged(list) {
+/** Sorted, non-overlapping copy; ranges that only touch stay apart. @param {readonly {start: number, end: number}[]} list */
+export function merged(list) {
   /** @type {{start: number, end: number}[]} */
   const out = [];
   for (const { start, end } of [...list].sort((a, b) => a.start - b.start)) {
     const last = out.at(-1);
-    if (last && start <= last.end) last.end = Math.max(last.end, end);
+    if (last && start < last.end) last.end = Math.max(last.end, end);
     else out.push({ start, end });
   }
   return out;

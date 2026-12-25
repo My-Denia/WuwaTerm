@@ -117,9 +117,20 @@ for (const [name, open] of Object.entries(stores)) {
       const done = [{ start: first.start, end: first.end, origin: 'machine', target: 'EN' }];
       assert.equal((await ask(source, { run, done })).status, 429, 'the page has all that was charged');
       assert.equal((await ask(source, { run: OTHER_RUN })).status, 429);
+      assert.equal((await ask(source, { run: '' })).status, 429, 'an empty number is not everybody\'s');
       await one(`UPDATE shared_pool SET resends_used = ${requests} RETURNING id`);
       assert.equal((await ask(source, { run })).status, 429);
       await one('UPDATE shared_pool SET translation_used = 1, resends_used = 0 RETURNING id');
+    });
+
+    await t.test('a request is refused for no more work than its source takes to read', async () => {
+      await fill(0);
+      const started = process.cpuUsage();
+      const done = Array.from({ length: 8000 }, (_, start) => ({ start, end: 16_000 }));
+      assert.equal((await ask(text(['长', 16_001]), { run: 'test-translation-4', done })).status, 429);
+      const { user } = process.cpuUsage(started);
+      assert.ok(user < 1_000_000, `${user / 1000} ms for ranges that cover the source 6,000 times over`);
+      await fill(5000);
     });
 
     await t.test('two connections with one request are charged once', async () => {
