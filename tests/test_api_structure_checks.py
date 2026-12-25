@@ -240,7 +240,7 @@ def test_structure_check_logs_counts_and_never_text(tmp_path, sample_db, caplog)
 # section) is byte-identical. `review-v2-basis-features` moved once more with
 # matcher v18 (no English number inflection on proper-name categories), changing
 # only its `matcher_revision` field, and likewise with matcher v19 (a one-character
-# name in Traditional prose is judged by its Simplified folding). A
+# name in Traditional prose is judged by its Simplified folding too). A
 # legitimate change to /v1/reviews updates these together with its own tests.
 REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4aaa625886f"
 REVIEW_RESPONSE_SHA256 = {
