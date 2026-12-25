@@ -606,7 +606,7 @@ const en: SemanticMessages = {
   translateShort: 'Source, {unit}s {from} to {to}: the translation has only {target}.',
   translateFrom: 'Continue from {unit} {n}',
   translateNotLast: 'The missing {unit}s are not the last ones',
-  translateMissing: 'Missing from {unit} {start} on: {count}.',
+  translateMissing: '{count} missing, starting at {unit} {start}',
   translateMissingStart: 'First missing {unit}',
   translateMissingCount: 'How many {unit}s are missing',
   translateMissingWhole: 'If nothing is missing, split the translation into {source} {unit}s too.',
