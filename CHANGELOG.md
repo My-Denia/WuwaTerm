@@ -5,23 +5,6 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
-
-### Game data upgrades
-
-- `python scripts/bump_game_data.py` moves the pinned game data with one command:
-  it rebuilds and verifies both databases, re-measures the name-boundary table
-  and writes the pin files only when everything passes.
-- The `Upstream data watch` workflow opens a `game-data` issue when upstream
-  moves past the pin.
-- [Data Refresh](docs/data-refresh.md#move-the-pinned-game-data) is the one-page
-  procedure.
-- `name_boundary.json` is re-measured, and the measurement now keeps curated
-  two-character shorthand beside names: a character name after 朔雷, or before
-  玄枢 or 雷套, is matched, and 深塔 keeps doing the same. `MATCHER_REVISION`
-  moves with it, so saved review results are reviewed again and cached
-  translations are made anew. No database rebuild is needed.
-
 ## 0.43.0 - 2026-12-26
 
 ### Contract changes
