@@ -340,7 +340,7 @@ test('long mode: undo after an invalidating edit restores the segment records, r
   doc.dispose();
 });
 
-// ---- EditRangeHint equivalence: diffSplice (scalar) vs computeMinimalScalarSplice (UTF-16) --------------------------------
+// ---- EditRangeHint: diffSplice (scalar) reads as without it, computeMinimalScalarSplice (UTF-16) stays inside it --------------------------------
 
 function refDiffSpliceScalar(oldText, newText) {
   if (oldText === newText) return null;
@@ -354,11 +354,12 @@ function refDiffSpliceScalar(oldText, newText) {
   return { start: prefix, oldEnd: a.length - suffix, newEnd: b.length - suffix };
 }
 
-function refComputeMinimalScalarSpliceUtf16(before, after) {
+// `tail`: how much text after the reported range stays as it was; the common prefix never reaches into it.
+function refComputeMinimalScalarSpliceUtf16(before, after, tail = 0) {
   if (before === after) return null;
   let prefixU = 0;
   const minU = Math.min(before.length, after.length);
-  while (prefixU < minU && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU += 1;
+  while (prefixU < minU - tail && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU += 1;
   if (prefixU > 0) {
     const prev = before.charCodeAt(prefixU - 1);
     if (prev >= 0xD800 && prev <= 0xDBFF) prefixU -= 1;
@@ -381,20 +382,20 @@ function refComputeMinimalScalarSpliceUtf16(before, after) {
   return { start, oldEnd: start + oldMid, newEnd: start + newMid, replacementLength: newMid };
 }
 
-test('EditRangeHint preserves exact splice rules on repeated chars (aa -> aaa), lone surrogates, and keeps diffSplice vs computeMinimalScalarSplice semantics separate', () => {
-  // Inserting 'a' at every position (0, 1, 2) of 'aa' must match full scan ({ start: 2, oldEnd: 2, newEnd: 3 }).
+test('EditRangeHint keeps an edit where it was made on repeated chars (aa -> aaa) and lone surrogates, and keeps diffSplice vs computeMinimalScalarSplice semantics separate', () => {
+  // Inserting 'a' at position 0, 1 or 2 of 'aa': a full scan reads it at the end, the alignments follow where it was typed.
   for (const pos of [0, 1, 2]) {
     const hint = { fromUtf16: pos, oldToUtf16: pos, newToUtf16: pos + 1 };
     assert.deepEqual(diffSplice('aa', 'aaa', hint), { start: 2, oldEnd: 2, newEnd: 3 }, `diffSplice aa pos=${pos}`);
     assert.deepEqual(
       computeMinimalScalarSplice('aa', 'aaa', hint),
-      { start: 2, oldEnd: 2, newEnd: 3, replacementLength: 1 },
+      { start: pos, oldEnd: pos, newEnd: pos + 1, replacementLength: 1 },
       `computeMinimalScalarSplice aa pos=${pos}`,
     );
   }
 
   // Lone surrogate cases where scalar comparison (diffSplice) and UTF-16 comparison (computeMinimalScalarSplice) legitimately differ:
-  // each must stay strictly identical to its own unhinted reference.
+  // each must stay strictly identical to its own reference.
   const loneCases = [
     { before: '\uD800a', after: '\uD800b', hint: { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 } },
     { before: 'a\uDC00', after: 'b\uDC00', hint: { fromUtf16: 0, oldToUtf16: 1, newToUtf16: 1 } },
@@ -407,7 +408,8 @@ test('EditRangeHint preserves exact splice rules on repeated chars (aa -> aaa), 
     assert.deepEqual(diffSplice(c.before, c.after), refDiffSpliceScalar(c.before, c.after));
     assert.deepEqual(diffSplice(c.before, c.after, c.hint), refDiffSpliceScalar(c.before, c.after));
     assert.deepEqual(computeMinimalScalarSplice(c.before, c.after), refComputeMinimalScalarSpliceUtf16(c.before, c.after));
-    assert.deepEqual(computeMinimalScalarSplice(c.before, c.after, c.hint), refComputeMinimalScalarSpliceUtf16(c.before, c.after));
+    assert.deepEqual(computeMinimalScalarSplice(c.before, c.after, c.hint),
+      refComputeMinimalScalarSpliceUtf16(c.before, c.after, c.before.length - c.hint.oldToUtf16));
   }
   assert.deepEqual(diffSplice('\uD800a', '\uD800b', { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 }), { start: 1, oldEnd: 2, newEnd: 2 });
   assert.deepEqual(
@@ -472,9 +474,14 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
 
     // Valid range hint
     assert.deepEqual(diffSplice(before, after, validRange), expectedDiff, `trial=${trial} valid hint diffSplice`);
-    assert.deepEqual(computeMinimalScalarSplice(before, after, validRange), expectedMinimal, `trial=${trial} valid hint computeMinimal`);
+    assert.deepEqual(computeMinimalScalarSplice(before, after, validRange),
+      refComputeMinimalScalarSpliceUtf16(before, after, before.length - validRange.oldToUtf16), `trial=${trial} valid hint computeMinimal`);
 
-    // Deliberately malformed / mismatched range hints must fall back to exact equivalence.
+    // Deliberately malformed / mismatched range hints must fall back to the full scan, unless on repeated characters the
+    // shifted one describes the same change.
+    const tailOf = r => (r.fromUtf16 >= 0 && r.fromUtf16 <= r.oldToUtf16 && r.oldToUtf16 <= before.length && r.fromUtf16 <= r.newToUtf16
+      && before.length - r.oldToUtf16 === after.length - r.newToUtf16 && before.slice(0, r.fromUtf16) === after.slice(0, r.fromUtf16)
+      && before.slice(r.oldToUtf16) === after.slice(r.newToUtf16) ? before.length - r.oldToUtf16 : 0);
     const badRanges = [
       { fromUtf16: -1, oldToUtf16: validRange.oldToUtf16, newToUtf16: validRange.newToUtf16 },
       { fromUtf16: validRange.oldToUtf16 + 1, oldToUtf16: validRange.oldToUtf16, newToUtf16: validRange.newToUtf16 },
@@ -485,9 +492,21 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
     ];
     for (const bad of badRanges) {
       assert.deepEqual(diffSplice(before, after, bad), expectedDiff, `trial=${trial} bad hint diffSplice`);
-      assert.deepEqual(computeMinimalScalarSplice(before, after, bad), expectedMinimal, `trial=${trial} bad hint computeMinimal`);
+      assert.deepEqual(computeMinimalScalarSplice(before, after, bad), refComputeMinimalScalarSpliceUtf16(before, after, tailOf(bad)), `trial=${trial} bad hint computeMinimal`);
     }
   }
+});
+
+test('a paragraph pasted before an aligned one that begins alike belongs to neither row', () => {
+  const { doc } = loaded({ source: '第一段。\n\n第三段。', target: 'One.\n\nThree.', direction: 'en', alignments: [
+    { source: { start: 0, end: 4, text: '第一段。' }, target: { start: 0, end: 4, text: 'One.' } },
+    { source: { start: 6, end: 10, text: '第三段。' }, target: { start: 6, end: 12, text: 'Three.' } },
+  ] });
+  doc.editText('source', '第一段。\n\n第二段。\n\n第三段。', {
+    range: { beforeRevision: doc.getSnapshot().sourceRevision, fromUtf16: 6, oldToUtf16: 6, newToUtf16: 12 },
+  });
+  assert.deepEqual(doc.getSnapshot().draft.alignments.map(row => row.source.text), ['第一段。', '第三段。']);
+  doc.dispose();
 });
 
 test('controller editText honors valid EditRangeHint, falls back on stale revision or wrong range, and ignores range during IME composition', () => {
