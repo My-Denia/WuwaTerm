@@ -236,13 +236,12 @@ CI own the full manuscript file interoperability checks.
 
 ## Telegram consumer contract
 
-The standalone Telegram adapter imports Core in-process rather than over HTTP,
-so its contract is an import surface: `src/wuwaterm_telegram/core_compat.py`
-probes the `wuwaterm` modules, attributes and keyword parameters it needs and
-fails at start-up when one is missing. Telegram source, tests and releases live
-in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram). Core CI
-runs that pinned revision's own probe against this source tree and imports every
-one of its modules, so the check is the adapter's list, not a second copy of it.
+The standalone Telegram adapter talks to Core over `/v1` only. Its source, tests
+and releases live in
+[WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram), and its own
+tests run against a released Core. Core CI drives the pinned revision's HTTP
+client against the routes in this source tree, with the model faked, so a request
+field Core stops reading or a response field it renames fails before release.
 With that revision checked out at `WUWATERM_TELEGRAM_ROOT` (the WuwaTerm-Telegram
 checkout directory), reproduce CI in a separate disposable venv, not the
 development venv: a `uv venv` without `--seed` has no pip, so the installs
@@ -250,7 +249,7 @@ below go through `uv pip install`, and the pinned `python-telegram-bot`
 downgrades `httpx` below the version `uv.lock` pins. Delete the venv
 when done. With a plain `python3 -m venv` venv, its
 interpreter's `python -m pip` takes the place of the three `uv pip install`
-lines:
+lines. The venv also needs the native text kernel described above:
 
 ```sh
 uv venv --python 3.11 ../wuwaterm-telegram-contract-venv
