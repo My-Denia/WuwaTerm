@@ -54,6 +54,7 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
+from .name_boundary import fold_hant
 from .term_preparation import without_cut_names
 
 
@@ -461,9 +462,12 @@ def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
     return tuple(match.span() for match in pattern.finditer(text))
 
 
-def _phrase_source_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
+def _phrase_source_spans(
+    text: str, surface: str, *, folded_text: str | None = None
+) -> tuple[tuple[int, int], ...]:
     if any(_is_cjk_char(char) for char in surface):
-        return _literal_spans(text, surface)
+        folded = fold_hant(text) if folded_text is None else folded_text
+        return _literal_spans(folded, fold_hant(surface))
     return _latin_phrase_spans(text, surface)
 
 
@@ -498,7 +502,8 @@ def _official_phrase_candidates(
     """
     if to_chinese is None:
         return ()
-    phrases = reader.query_phrases(text)
+    folded_text = None if to_chinese else fold_hant(text)
+    phrases = reader.query_phrases(text, folded_text=folded_text)
     if not phrases:
         return ()
 
@@ -518,7 +523,7 @@ def _official_phrase_candidates(
                 or find_normalized_spans(norm_index, candidate.source_surface)
             )
 
-    added: list[tuple[tuple[float, int, str, str], DomainKnowledgeCandidate]] = []
+    added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
     # Longest valid source phrase claims its spans first so fragments do not
     # duplicate it, and among rows sharing one span the highest-Dice pair
     # claims the span first (even if subsequently rejected as an ordinary word)
@@ -544,7 +549,7 @@ def _official_phrase_candidates(
         )
         if not source or not target or source == target:
             continue
-        spans = _phrase_source_spans(text, source)
+        spans = _phrase_source_spans(text, source, folded_text=folded_text)
         uncovered = tuple(
             span for span in spans if not _span_covered(span, covered_spans)
         )
@@ -564,7 +569,6 @@ def _official_phrase_candidates(
             if not uncovered:
                 continue
         covered_spans.extend(uncovered)
-        source_as_written = text[uncovered[0][0] : uncovered[0][1]]
         # A lowercase English target beside a single-character or ordinary
         # Chinese source is the accidental-title shape; require real compound
         # evidence on the Chinese side (domain context is still required by
@@ -575,38 +579,45 @@ def _official_phrase_candidates(
             and is_homograph_risk_surface(phrase.phrase_zh)
         ):
             continue
-        # CV names and other hard shields never become prompt evidence, even
-        # when a phrase row happens to contain them.
-        if reader.is_negative_shield(
-            source_as_written,
-            script=_kb_script_for_surface(source_as_written),
-        ) == "hard":
-            continue
-        added.append(
-            (
-                (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en),
-                DomainKnowledgeCandidate(
-                    entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
-                    source_surface=source_as_written,
-                    zh=phrase.phrase_zh,
-                    en=phrase.phrase_en,
-                    entity_type="official_phrase",
-                    trust_tier="official_authoritative",
-                    retrieval_channel="lexical_alias",
-                    # Above RRF entity scores (< 0.2) and strictly ordered by
-                    # Dice descending, breaking ties by corpus support.
-                    score=1.0
-                    + phrase.dice
-                    + 1e-7 * phrase.support / (phrase.support + 1.0),
-                    matched_source_spans=uncovered,
-                    evidence_tier="exact_surface",
-                    surface_coverage=1.0,
-                    matched_char_len=len(source),
-                    matched_probe_count=1,
-                    requires_domain_context=True,
-                ),
+        span_groups: dict[str, list[tuple[int, int]]] = {}
+        if to_chinese:
+            span_groups[text[uncovered[0][0] : uncovered[0][1]]] = list(uncovered)
+        else:
+            for span in uncovered:
+                span_groups.setdefault(text[span[0] : span[1]], []).append(span)
+        for source_as_written, group_spans in span_groups.items():
+            # CV names and other hard shields never become prompt evidence, even
+            # when a phrase row happens to contain them.
+            if reader.is_negative_shield(
+                source_as_written,
+                script=_kb_script_for_surface(source_as_written),
+            ) == "hard":
+                continue
+            added.append(
+                (
+                    (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en, group_spans[0][0]),
+                    DomainKnowledgeCandidate(
+                        entity_id=f"official_phrase:{phrase.phrase_zh}:{phrase.phrase_en}",
+                        source_surface=source_as_written,
+                        zh=phrase.phrase_zh,
+                        en=phrase.phrase_en,
+                        entity_type="official_phrase",
+                        trust_tier="official_authoritative",
+                        retrieval_channel="lexical_alias",
+                        # Above RRF entity scores (< 0.2) and strictly ordered by
+                        # Dice descending, breaking ties by corpus support.
+                        score=1.0
+                        + phrase.dice
+                        + 1e-7 * phrase.support / (phrase.support + 1.0),
+                        matched_source_spans=tuple(group_spans),
+                        evidence_tier="exact_surface",
+                        surface_coverage=1.0,
+                        matched_char_len=len(source),
+                        matched_probe_count=1,
+                        requires_domain_context=True,
+                    ),
+                )
             )
-        )
     added.sort(key=lambda item: item[0])
     return tuple(candidate for _key, candidate in added)
 
