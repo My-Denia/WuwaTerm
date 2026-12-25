@@ -201,7 +201,7 @@ test('5. two tabs never overwrite or delete each other’s live draft even from 
   await page.locator('.local-draft-recovery-item', { hasText: '第一章原文' }).getByTestId('local-draft-restore-btn').click();
   await expectEditorValue(page, '#review-source', '第一章原文。', { timeout: 15_000 });
   await fillEditor(page, '#review-target', 'Chapter 1 edited live.');
-  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+  await expect.poll(async () => (await readStorage(page)).drafts.some(d => d.text.includes('Chapter 1 edited live.')), { timeout: 10_000 }).toBe(true);
 
   // Stale item Delete on tabB must skip the locked live draft and refresh tabB’s list.
   await tabB.locator('.local-draft-recovery-item', { hasText: '第一章原文' }).getByTestId('local-draft-delete-item-btn').click();
