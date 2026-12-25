@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import subprocess
+from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
 
@@ -24,6 +25,7 @@ from wuwaterm.builder import (
 )
 from wuwaterm.db import SCHEMA_VERSION, category_counts, connect, create_database
 from wuwaterm.english_plural import number_variants, plural_forms, plural_suffix_candidates
+from wuwaterm.lookup import TermService, lowercase_english_pairs
 from wuwaterm.models import TermRecord
 
 
@@ -439,6 +441,49 @@ def test_measure_free_text_zh_exclusions_aligns_singular_and_plural_variants(tmp
 
     excluded = json.loads(measure_free_text_zh_exclusions(db_path, zh, en))["surfaces"]
     assert excluded == [["索拉里斯", 12, 0]]
+
+
+def test_build_lists_pairs_official_sentences_write_in_lowercase(tmp_path, monkeypatch):
+    def lines(count: int, zh: str, en: str) -> list[tuple[str, str]]:
+        return [(zh.format(n), en.format(n)) for n in range(count)]
+
+    names = {
+        1: ("士兵", "Soldier"),
+        2: ("黑海岸", "Black Shores"),
+        3: ("画外音", "Narrator"),
+        4: ("人群", "Crowd"),
+        5: ("雕像", "Statue"),
+    }
+    prose = [
+        # One capitalized use in eleven is noise.
+        *lines(10, "他看见士兵，第{}次。", "Then he saw a soldier, time {}."),
+        ("那个士兵走了。", "Then the Soldier left."),
+        *lines(12, "他回到黑海岸，第{}次。", "He went back to the Black Shores, time {}."),
+        # Nine uses are too few to tell a word from a rarely quoted name.
+        *lines(9, "画外音响起，第{}次。", "Then a narrator spoke, time {}."),
+        # The start of a sentence capitalizes every word, so those do not count.
+        *lines(10, "他看着人群，第{}次。", "He watched the crowd, time {}."),
+        *lines(12, "他停下。人群散了，第{}次。", "He stopped. Crowd gone, time {}."),
+        # One objective repeated under many keys is one piece of evidence.
+        *[("调查雕像吧", "Investigate the statue")] * 12,
+    ]
+    texts = {f"Speaker_{n}_Name": pair for n, pair in names.items()}
+    texts |= {f"Line_{n}": pair for n, pair in enumerate(prose)}
+    root = _write_speaker_json(_write_arikatsu(tmp_path / "arikatsu", texts, {}), list(names))
+    (root / "README.md").write_bytes(pin_readme())
+    _init_git_checkout(root, "arikatsu", monkeypatch)
+    db_path = tmp_path / "terms.db"
+    build_database(root, db_path, profile_name="arikatsu")
+
+    with connect(db_path) as conn:
+        assert {row["zh"] for row in conn.execute("SELECT zh FROM terms")} >= {
+            zh for zh, _en in names.values()
+        }
+    with closing(TermService(db_path)) as service:
+        assert lowercase_english_pairs(service.metadata()) == {
+            ("士兵", "Soldier"),
+            ("人群", "Crowd"),
+        }
 
 
 def _write_speaker_json(root: Path, ids: list[int]) -> Path:
@@ -1371,7 +1416,7 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
     with connect(db_path) as conn:
         meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
         pairs = {(row["zh"], row["en"]) for row in conn.execute("SELECT zh, en FROM terms")}
-    assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "2"
+    assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "3"
     assert {
         ("原点科考站", "Tower of Adversity"),
         ("逆境深塔", "Tower of Adversity"),

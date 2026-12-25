@@ -92,7 +92,7 @@ def test_lexicon_is_the_pinned_jieba_slice():
         assert is_ordinary_cjk_word(word) is True
     payload = json.dumps(
         [
-            "wuwaterm-cjk-matcher-v19",
+            "wuwaterm-cjk-matcher-v20",
             JIEBA_COMMIT,
             LEXICON_FILTER,
             sorted(words),
@@ -340,7 +340,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert cjk_span._NATIVE_GATE is None
-assert cjk_span.MATCHER_REVISION == "0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d"
+assert cjk_span.MATCHER_REVISION == "e615614b0269d93d9fcf6a19081720b05dc8f8f0b653f213f737119f2289df83"
 assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert cjk_span._NATIVE_GATE is not None

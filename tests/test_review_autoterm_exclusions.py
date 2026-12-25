@@ -22,9 +22,11 @@ from pathlib import Path
 
 import pytest
 
+from tests._product_test_helpers import lowercase_pairs_json, set_metadata_value
 from wuwaterm.constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
+    LOWERCASE_ENGLISH_PAIRS_KEY,
 )
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.lookup import TermService
@@ -636,6 +638,19 @@ def test_generic_speaker_label_is_ordinary_without_census_metadata(plain_service
         assert finding.verdict == VERDICT_NOT_EVALUATED
         assert finding.reason == REASON_ORDINARY_WORD
         assert finding.target_span is None
+
+
+def test_word_official_sentences_write_in_lowercase_is_not_reported(tmp_path):
+    # The prompt offers "scar", so review must not ask for "Scar" back.
+    path = tmp_path / "lowercase.db"
+    source, target = "今汐看着伤痕。", "Jinhsi looked at the scar."
+    plain = _v2(_build_service(path), source, target, "en").findings[-1]
+    assert plain.verdict == VERDICT_NEEDS_REVIEW
+
+    value = lowercase_pairs_json([("伤痕", "Scar", 12, 2)])
+    set_metadata_value(path, LOWERCASE_ENGLISH_PAIRS_KEY, value)
+    finding = _v2(TermService(path), source, target, "en").findings[-1]
+    assert (finding.verdict, finding.reason) == (VERDICT_NOT_EVALUATED, REASON_ORDINARY_WORD)
 
 
 def test_named_speaker_label_still_asserts_its_constraint(plain_service):
