@@ -6,7 +6,10 @@ import { noticesToSay, planOf } from '../lib/draft-ownership.ts';
 import { Document } from '../lib/ownership.ts';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
-import { documentRoute } from './helpers/document-fake.mjs';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
+import { semanticSegmentViews } from '../lib/semantic-state.js';
+import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
+import { documentRoute, refusal } from './helpers/document-fake.mjs';
 import { buildFixtures } from '../scripts/build-manuscript-v8-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
@@ -106,6 +109,85 @@ function translatedFile(source, target) {
     translation_state: encodeState(Document.seed(source, target, units), false, false),
   });
 }
+
+/** A manuscript of two paragraphs with the first translated, one that is not, and a page to open them in. */
+const TWO = '第一段。\n\n第二段。';
+const partly = {
+  source: TWO, target: 'One.', direction: 'en', choices: [], history: [],
+  alignments: [
+    { source: { start: 0, end: 4, text: '第一段。' }, target: { start: 0, end: 4, text: 'One.' } },
+    { source: { start: 6, end: 10, text: '第二段。' }, target: null },
+  ],
+};
+const untranslated = { ...partly, target: '', alignments: null };
+const another = { ...untranslated, source: '另一份稿子。', target: 'Another.' };
+async function opened(held, options) {
+  const controller = createWorkbenchController({
+    initialMode: 'manuscript', initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION], ...options,
+  });
+  assert.equal((await controller.importFile(fileOf(serializeWorkfile(held)))).status, 'imported');
+  return controller;
+}
+
+test('what is typed or translated while a file is being worked through goes on, and the file is not opened over it', async () => {
+  const views = c => semanticSegmentViews(c.getSnapshot().draft, c.getSnapshot().semantic, null).items;
+  const { entries } = confirmTranslationMemoryEntry([], {
+    sourceText: '第一段。', targetText: 'One.', direction: 'en', prevSource: null, nextSource: '第二段。', termsDbRevision: null, gameVersion: null,
+  });
+  for (const [what, held, act, memory = []] of [
+    ['typing', partly, c => c.editText('source', '我刚写的。')],
+    ['the rest', partly, c => c.startTranslateRun()],
+    ['one part', partly, c => c.translatePair(views(c)[1])],
+    ['all of a short text', untranslated, c => c.translateInReview()],
+    ['all, with the memory looked up first', untranslated, c => c.translateInReview(), entries],
+    ['a paused run', untranslated, c => c.resumeRun()],
+  ]) {
+    // Opening a file lets the page answer twice before it takes the place of what is there.
+    for (const pauses of [1, 2]) {
+      const at = `${what}, pause ${pauses}`;
+      const paused = what === 'a paused run';
+      let answer;
+      const waits = value => new Promise(resolve => { answer = () => resolve(value); });
+      const route = documentRoute((text, body, n) => (paused && n === 1 ? refusal(429, 'translation_pool_exhausted') : waits('Two.')));
+      const controller = await opened(held, { streamPost: route.streamPost, getTmEntries: () => memory, resolveTmAutoReuseBasis: () => waits({}) });
+      if (paused) {
+        await controller.startTranslateRun();
+        while (isRunActive(controller.getSnapshot().run)) await new Promise(setImmediate);
+        assert.ok(controller.canResumeTranslateRun());
+        controller.save();
+      }
+
+      const file = fileOf(serializeWorkfile(another));
+      const read = file.arrayBuffer.bind(file);
+      const actAfter = left => setTimeout(() => (left > 1 ? actAfter(left - 1) : void act(controller)));
+      file.arrayBuffer = async () => {
+        const bytes = await read();
+        actAfter(pauses);
+        return bytes;
+      };
+      assert.deepEqual(await controller.importFile(file), { status: 'ignored' }, at);
+      const { notice, draft, tmPreparing } = controller.getSnapshot();
+      assert.deepEqual([notice, tmPreparing], ['importChangedDuringRead', !!memory.length], at);
+      assert.equal(draft.source, what === 'typing' ? '我刚写的。' : TWO, at);
+      for (let i = 0; what !== 'typing' && !/Two\./u.test(controller.getSnapshot().draft.target); i += 1) {
+        assert.ok(i < 100, at);
+        answer();
+        await new Promise(setImmediate);
+      }
+      controller.dispose();
+    }
+  }
+});
+
+test('a file opened while a translation is already running takes its place', async () => {
+  const route = documentRoute(() => new Promise(() => {}));
+  const controller = await opened(partly, { streamPost: route.streamPost });
+  void controller.startTranslateRun();
+  assert.deepEqual(await controller.importFile(fileOf(serializeWorkfile(another))), { status: 'imported' });
+  assert.equal(controller.getSnapshot().draft.source, another.source);
+  assert.equal(route.calls[0].signal.aborted, true);
+  controller.dispose();
+});
 
 test('a source paragraph deleted on one side and a translation on the other leaves what waited waiting in a new page', async () => {
   const controller = createWorkbenchController({ initialMode: 'manuscript' });
