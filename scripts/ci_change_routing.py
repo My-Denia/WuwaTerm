@@ -164,8 +164,8 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
         return "jobs", CORE | ALL_CONTRACTS
     if path.startswith("src/wuwaterm_api/"):
         return "jobs", CORE | ALL_CONTRACTS
-    if path in ("tests/conftest.py", "tests/test_api.py"):
-        # Fixtures and the HTTP app surface both contracts import and drive.
+    if path in ("tests/conftest.py", "tests/test_api.py", "tests/_product_test_helpers.py"):
+        # Fixtures and the HTTP app surface the contracts import and drive.
         return "jobs", CORE | ALL_CONTRACTS
     if path.startswith("src/wuwaterm/"):
         module = path[len("src/wuwaterm/"):]
@@ -177,8 +177,7 @@ def _classify(path: str) -> tuple[str, frozenset[str]]:
     if path in PACKAGING_FILES:
         return "jobs", CORE | {"package", "deploy"}
     if path == "pyproject.toml":
-        # The version range is what the Telegram adapter's compatibility probe
-        # checks, and every contract installs the project from this metadata.
+        # Every contract installs the project from this metadata.
         return "jobs", CORE | ALL_CONTRACTS | {"package", "deploy"}
     if path in PACKAGE_ONLY_FILES:
         return "jobs", frozenset(("package",))
