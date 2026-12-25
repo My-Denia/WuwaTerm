@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { formatWorkspaceStatus } from '../app/components/workspace/workspace-status.ts';
 import * as L from '../lib/long-review.ts';
 import { parseWorkfile } from '../lib/manuscript.js';
+import { msg } from '../lib/messages.ts';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { alignmentInput as generatorInput, alignmentList as generatorList, canonicalV3 } from '../scripts/build-manuscript-v3-fixtures.mjs';
 
 // Each test names the SPEC step (contracts/manuscript-v3/SPEC.md) its expectation comes from.
@@ -766,4 +769,89 @@ test('reconcileLong and semanticSegmentViews handle a 500-segment single-charact
   assert.equal(semViews.items[1].result !== null, true);
   assert.equal(semViews.items[segCount - 1].result !== null, true);
   assert.equal(elapsedMs < 250, true, `expected <250ms, got ${elapsedMs.toFixed(1)}ms`);
+});
+
+// ---- More segments than a file holds ----
+
+const MANY = (() => {
+  const side = (first, filler) => Array.from({ length: 520 }, (_, i) => `${first}${i}${filler.repeat(1000)}`).join('\n\n');
+  return { source: side('示例地', '甲'), target: side('Sample Place', 'a'), direction: 'en', alignments: null };
+})();
+/** A record of a segment with the check of `one`. */
+const checkedLike = one => r => ({ ...one, ...Object.fromEntries(Object.entries(r).filter(([key]) => /index|start|end|hash/.test(key))) });
+const manyFile = parts => canonicalV3({ ...ALL, ...MANY, choices: [], history: [], semantic_decisions: [], semantic_texts: [], semantic_history: [], ...parts });
+
+test('Writing: of more than 512 segments a file holds the records that say something, each found at its segment again', () => {
+  const at = 517;
+  let long = L.longFromWorkfile({ ...MANY });
+  assert.equal(long.records.length, 520);
+  assert.deepEqual(L.workfileParts(long, MANY, { basis: B }).segments, []);
+  long = check(long, at, ctx(MANY, B), RESULTS[0]).long;
+  long = L.chooseTerm(long, { index: at, finding: RESULTS[0].findings[0], candidate: PLACE }, ctx(MANY, B)).long;
+  long = L.setCurrent(L.setFinished(long, at, true), 3);
+  const parts = L.workfileParts(long, MANY, { basis: B });
+  assert.deepEqual(parts.segments.map(r => [r.index, r.status, r.choices.length]), [[0, 'pending', 0], [1, 'stale', 1]]);
+  assert.deepEqual(parts.progress, { current: 0, completed: [1] });
+  const parsed = parseWorkfile(manyFile(parts));
+  const reopened = L.longFromWorkfile(parsed);
+  assert.deepEqual(reopened.records.flatMap((r, i) => (r.result || r.choices.length ? [[i, r.choices[0].candidate.en]] : [])), [[at, 'Sample Place']]);
+  assert.deepEqual(reopened.progress, { current: 3, completed: [at] });
+  assert.equal(manyFile(L.workfileParts(reopened, MANY, { basis: B })), manyFile(parts));
+});
+
+test('Writing: of more than 512 results a file holds first those with a choice and those marked finished', () => {
+  let long = L.longFromWorkfile({ ...MANY });
+  long = { ...long, records: long.records.map(checkedLike(check(long, 0, ctx(MANY, B), RESULTS[0]).long.records[0])) };
+  long = L.chooseTerm(long, { index: 519, finding: RESULTS[0].findings[0], candidate: PLACE }, ctx(MANY, B)).long;
+  long = L.setFinished(long, 518, true);
+  const reopened = L.longFromWorkfile(parseWorkfile(manyFile(L.workfileParts(long, MANY, { basis: B }))));
+  assert.deepEqual(reopened.records.flatMap((r, i) => (r.result ? [] : [i])), [510, 511, 512, 513, 514, 515, 516, 517]);
+  assert.equal(reopened.records[519].choices.length, 1);
+  assert.deepEqual(reopened.progress.completed, [518]);
+  const { choices } = long.records[519];
+  const chosen = L.workfileParts({ ...long, records: long.records.map(r => ({ ...r, choices })) }, MANY, { basis: B });
+  assert.equal(chosen.segments.length, 512);
+  assert.deepEqual(chosen.segment_choice_history.map(c => c.source_hash), long.records.slice(512).map(r => r.source_hash));
+  const last = L.workfileParts({ ...long, progress: { current: 519, completed: [] }, records: long.records.map(r => ({ ...r, choices })) }, MANY, { basis: B });
+  assert.deepEqual([last.progress.current, last.segments[511].source_hash], [511, long.records[519].source_hash]);
+});
+
+test('a long manuscript pasted with its translation is saved and opened again, however many segments it has', async () => {
+  for (const size of [600, 2_100, 10_000]) {
+    const side = line => Array.from({ length: size }, (_, i) => line(i + 1)).join('\n\n');
+    const doc = createWorkbenchController({ onPoolRefresh() {} });
+    doc.editText('source', side(n => `第${n}句。${'她接着说了很长的一段话。'.repeat(5)}`));
+    doc.editText('target', side(n => `Line ${n}. ${'She went on for a long while. '.repeat(4).trim()}`));
+    const { draft, semantic } = doc.getSnapshot();
+    assert.equal(semantic.long.records.length > 512, size === 10_000);
+    const file = doc.save();
+    assert.ok(file, `${size}: ${JSON.stringify(doc.getSnapshot().error)}`);
+    assert.equal(doc.getSnapshot().notice, 'saved');
+    const bytes = new TextEncoder().encode(file.content);
+    const reopened = createWorkbenchController({ onPoolRefresh() {} });
+    const { status } = await reopened.importFile({ name: 'long.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
+    assert.equal(status, 'imported');
+    const again = reopened.getSnapshot();
+    assert.deepEqual([again.draft.source, again.draft.target], [draft.source, draft.target]);
+    assert.equal(again.semantic.long.records.length, semantic.long.records.length);
+  }
+});
+
+test('every save says so when it leaves check results out', () => {
+  const doc = createWorkbenchController({ onPoolRefresh() {} });
+  doc.editText('source', MANY.source);
+  doc.editText('target', MANY.target);
+  const { semantic } = doc.getSnapshot();
+  const like = checkedLike(check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long.records[0]);
+  for (const [checked, more] of [[512, ''], [513, '+someChecks']]) {
+    const records = semantic.long.records.map((record, i) => (i < checked ? like(record) : record));
+    doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
+    assert.ok(doc.save());
+    assert.equal(doc.getSnapshot().notice, `saved${more}`);
+    assert.ok(doc.saveCompatibleCopy());
+    assert.equal(doc.getSnapshot().notice, `savedCompatibleCopy${more}`);
+  }
+  const { savedCompatibleCopy, someChecks } = msg('zh').notices;
+  const { noticeText } = formatWorkspaceStatus({ lang: 'zh', saveView: 'page-only', notice: doc.getSnapshot().notice, error: null, sourceLength: 0 });
+  assert.equal(noticeText, `${savedCompatibleCopy} ${someChecks}`);
 });
