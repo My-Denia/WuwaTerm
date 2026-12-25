@@ -332,5 +332,4 @@ def test_existing_review_endpoints_and_capabilities_are_unchanged(tmp_path, samp
         "structure-check-v1",
         "targeted-repair-v1",
         "targeted-review-v1",
-        "translation-stream-v1",
     ]

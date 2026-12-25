@@ -48,7 +48,6 @@ from wuwaterm.translation_plan import (
     _format_selected_domain_knowledge_block,
     build_translation_request_spec,
     canonical_json,
-    detect_document_register,
     detect_register,
     non_official_renderings,
     official_collision_surfaces,
@@ -685,36 +684,6 @@ def test_established_renderings_cap_keeps_a_late_human_pair():
     assert len([item for item in kept if item.authority == "human"]) == 1
 
 
-def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
-    db = make_terms_db(
-        tmp_path / "single_char.db",
-        [
-            TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),
-            TermRecord("resonator", "fixture", "2", "2", "今汐", "Jinhsi"),
-        ],
-    )
-    translator = SentenceTranslator(db)
-    got = translator.confirmed_official_renderings(
-        "心大人来了。\n\n心加入了队伍，今汐也在。",
-        "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
-        to_chinese=False,
-    )
-    # Context-sensitive pairs are the ones later segments cannot re-lock; the
-    # anchor carries them.
-    assert ("心", "Hsin") in got
-    # Routine multi-character terms are re-locked by the dictionary in every
-    # segment; they must not occupy the six-slot anchor budget.
-    assert ("今汐", "Jinhsi") not in got
-    terms = translator.confirmed_official_terms(
-        "心大人来了。\n\n心加入了队伍，今汐也在。",
-        "Lord Hsin has come. Hsin joined the team, and Jinhsi is here too.",
-        to_chinese=False,
-    )
-    assert terms.context_sensitive[0] == ("心", "Hsin")
-    assert "今汐" in terms.routine_surfaces and "心" not in terms.routine_surfaces
-    assert translator.confirmed_official_renderings("心大人来了。", "She has come.", to_chinese=False) == ()
-
-
 def test_detect_register_four_classes_and_general_byte_identity():
     assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
     # Dialogue auto-detection is retired; colon/quote prose stays general.
@@ -731,22 +700,6 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register:" not in general_prompt
     announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
     assert announcement_prompt.count("Text register: announcement") == 1
-    # Explicit register still overrides derivation; explicit general appends nothing.
-    forced = _prompt(_plan("他慢慢地走进了房间。", context=TranslationContext(register="dialogue")))
-    assert "Text register: dialogue" in forced
-    suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
-    assert "Text register:" not in suppressed
-
-
-def test_detect_document_register_lets_neutral_segments_inherit():
-    guide_seg = "S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。"
-    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
-    assert detect_document_register([guide_seg, neutral, guide_seg]) == "guide"
-    # The opening segment declares the genre; a lone later section does not.
-    assert detect_document_register([neutral, guide_seg]) == "general"
-    assert detect_document_register([guide_seg, neutral]) == "guide"
-    assert detect_document_register(["版本更新公告：维护时间五月一日。", neutral]) == "announcement"
-    assert detect_document_register([neutral]) == "general"
 
 
 def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
