@@ -5,6 +5,36 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+### Contract changes
+
+- Long text now has one implementation, `POST /v1/documents/translations`. The
+  earlier path is removed. Web `0.23.0`, Windows `0.27.0`, Telegram `0.19.1` and
+  later versions do not use it.
+  - `POST /v1/translations/stream` is gone and answers HTTP `404`.
+  - `POST /v1/translations` accepts at most 2,000 characters. `allow_long_text`
+    and `include_drafts` are no longer part of the request; a client that still
+    sends them has them ignored, and longer text gets HTTP `422 input_too_long`.
+  - `GET /v1/capabilities` no longer lists `translation-stream-v1` or
+    `long-text-translation-v1`, and the opt-in `limits` of `GET /v1/meta` no
+    longer carry `long_text_max_chars`.
+  - `WUWATERM_API_LONG_TEXT_INPUT_LIMIT` and
+    `WUWATERM_TRANSLATION_SEGMENT_LIMIT` have no effect and can be deleted from
+    `.env`.
+  - In the Python package, `translate_request_async` loses `input_limit`,
+    `on_segment`, `should_cancel`, `on_draft` and `dictionary_preparation`;
+    `DocumentRequest` loses `preset`, `segment_limit`, `stream_first_window` and
+    `context`; `DocLedger` and the `TranslationStream*` models are removed.
+- What older clients see:
+  - Windows `0.24.0` to `0.26.0`: manuscripts still translate, because the
+    client cuts them into segments of at most 1,800 characters, but without the
+    live preview. Quick translation of more than 2,000 characters reports that
+    the text is longer than the service allows. This also applies when the app
+    installs this Core for local use. Updating to `0.27.0` restores both.
+  - Web `0.22.0` and earlier: translation falls back from the stream to
+    `POST /v1/translations`, without the live preview.
+
 ## 0.40.0 - 2026-12-25
 
 - `POST /v1/documents/translations` (`document` preset) now translates

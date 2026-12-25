@@ -6,8 +6,7 @@ except where a difference is intended. The document preset differences are liste
 
 | Group | Path under test | Replayed by |
 | --- | --- | --- |
-| `web/` | workbench controller → same-origin proxy → Core → fake model | `web/tests/contracts/document-translation-baseline.test.mjs` |
-| `legacy/` | Core `allow_long_text`, JSON and SSE → fake model | `tests/test_document_translation_baseline.py` |
+| `web/` | workbench controller → same-origin proxy → Core → fake model | `web/tests/contracts/document-translation-baseline.test.mjs`, and through the document endpoint by `tests/test_document_translation_baseline.py` |
 
 Recorded with Web 0.22.0 and Core 0.38.0. Everything is synthetic:
 `lexicon.json` builds the term and knowledge databases, `texts/` holds the
@@ -30,7 +29,7 @@ as in the same-commit step of Core CI's "API to Web contract" job. Against a
 pinned Core, or from a released copy of the web workspace, it reports one skipped
 test.
 
-Core pytest replays both groups, including when only Python tests change.
+Core pytest replays the same recordings, including when only Python tests change.
 The Python replay sends editor actions through the document HTTP endpoint and serves frozen model answers. This comparison needs no Web checkout, Node or browser. The two
 aligned-gap cases also resume after filling the first gap. Each delivered
 unit is checked against already completed and previously requested spans.
@@ -58,13 +57,9 @@ where the old web counted the whole box as one paragraph. The workbench says
 which lines it kept: at the first press of Translate, or on opening when
 nothing is left to translate.
 
-The legacy SSE cache test in `test_translation_stream_api.py` requires one
-preview per cached unit and no new model calls. The former whole-result
-cache emitted only a final answer on a hit.
-
 ## Re-record
 
-Run the same commands with `UPDATE_DOCUMENT_BASELINE=1`, only for an intended
+Run the Web command with `UPDATE_DOCUMENT_BASELINE=1`, only for an intended
 change of requests, and review the diff of `expected/`.
 
 ## Reading `expected/`
@@ -87,10 +82,6 @@ Web scenarios list the user's `steps`, plus switches (`precedents`,
 `profiles`) and `sameCallsAs` when two flows must send identical requests.
 `upstream.overrides` changes how the fake renders a name in matching requests;
 `upstream.defects` damages one answer so that Core makes a repair call.
-
-Legacy scenarios give `path` (`json` or `sse`), `to` and an optional request
-`context`. Their Core runs with `long_text_input_limit=16384`: the default 4096
-is below one 4,500 segment, so it would never split.
 
 ## Not covered
 

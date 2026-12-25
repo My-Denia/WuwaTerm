@@ -3,18 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-import logging
-import os
 from bisect import bisect_left, bisect_right
 from collections.abc import AsyncGenerator, Callable, Sequence
 from contextlib import aclosing
 from copy import deepcopy
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from operator import attrgetter
 from typing import TYPE_CHECKING, Any, Coroutine, Literal
 
 from .doc_ledger import (
-    DocLedger,
     Done as Done,
     Reference,
     DocumentLedger,
@@ -37,101 +34,16 @@ from .domain_knowledge import DomainKnowledgeCandidate
 from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment, segment_text
 from .semantic_review import ContextBefore, Precedent
 from .semantic_review_contract import MAX_CONTEXT_SCALARS
-from .sentence import ConfirmedOfficialTerms
-from .text_spans import paragraph_spans, segment_core, sentence_ranges_v2
+from .text_spans import segment_core, sentence_ranges_v2
 from .termbase import UserGlossaryReference
 from .translation_plan import (
     MemoryReference,
     OperationExecutionBudget,
-    detect_document_register,
-    detect_register,
 )
 from .translation_policy import LLM_INPUT_CHAR_LIMIT
 
 if TYPE_CHECKING:
     from .application import Offload, TranslationOutcome
-
-LOGGER = logging.getLogger(__name__)
-
-# Long-text translation execution window. ``segmentation-v1`` keeps its
-# cross-end wire contract at ``SEGMENT_LIMIT = 1800``; this is the
-# application's own per-call window for translating a long manuscript, where
-# 4,500 scalars lands ordinary long documents in a single call (the Dev-16
-# measurement: 16/16 single-shot, -52.9% calls, -53.1% repeated system tokens,
-# zero hard cuts). An operator may override it inside the safe range.
-DEFAULT_TRANSLATION_SEGMENT_LIMIT = 4500
-MIN_TRANSLATION_SEGMENT_LIMIT = 400
-MAX_TRANSLATION_SEGMENT_LIMIT = 12_000
-TRANSLATION_SEGMENT_LIMIT_ENV = "WUWATERM_TRANSLATION_SEGMENT_LIMIT"
-
-
-def resolve_translation_segment_limit(explicit: int | None = None) -> int:
-    """Resolve the long-text execution window with a bounded env override.
-
-    ``segmentation-v1`` itself stays at ``SEGMENT_LIMIT = 1800``; this is the
-    application's per-call slicing limit for long manuscript translation.
-    """
-    if explicit is not None:
-        if (
-            isinstance(explicit, bool)
-            or not isinstance(explicit, int)
-            or not MIN_TRANSLATION_SEGMENT_LIMIT
-            <= explicit
-            <= MAX_TRANSLATION_SEGMENT_LIMIT
-        ):
-            raise ValueError(
-                "segment_limit must be an integer between "
-                f"{MIN_TRANSLATION_SEGMENT_LIMIT} and "
-                f"{MAX_TRANSLATION_SEGMENT_LIMIT}"
-            )
-        return explicit
-    raw = os.getenv(TRANSLATION_SEGMENT_LIMIT_ENV, "").strip()
-    if not raw:
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    try:
-        value = int(raw, 10)
-    except ValueError:
-        LOGGER.warning(
-            "invalid %s; using %s",
-            TRANSLATION_SEGMENT_LIMIT_ENV,
-            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
-        )
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    if not MIN_TRANSLATION_SEGMENT_LIMIT <= value <= MAX_TRANSLATION_SEGMENT_LIMIT:
-        LOGGER.warning(
-            "%s=%s is outside [%s, %s]; using %s",
-            TRANSLATION_SEGMENT_LIMIT_ENV,
-            raw,
-            MIN_TRANSLATION_SEGMENT_LIMIT,
-            MAX_TRANSLATION_SEGMENT_LIMIT,
-            DEFAULT_TRANSLATION_SEGMENT_LIMIT,
-        )
-        return DEFAULT_TRANSLATION_SEGMENT_LIMIT
-    return value
-
-
-def plan_translation_stream_segments(
-    text: str, *, segment_limit: int | None = None
-) -> tuple[Segment, ...]:
-    """Share exact offsets between SSE preflight and delivery."""
-    limit = resolve_translation_segment_limit(segment_limit)
-    regular = tuple(segment_text(text, limit=limit))
-    if len(text) <= limit or not regular or regular[0].end <= 1800:
-        return regular
-    # Keep the first complete paragraph group. Repack the tail with the
-    # usual window, retaining native whitespace ownership and hard cuts.
-    spans = paragraph_spans(text, single_newline_paragraphs=True)
-    for (_, end), (cut, _) in zip(spans, spans[1:]):
-        if cut > 1800:
-            break
-        if end - regular[0].core_start < 600:
-            continue
-        tail = _split(text, cut, len(text), limit)
-        if len(tail) > len(regular):
-            return regular
-        return (*_split(text, 0, cut, limit), *tail)
-    return regular
-
 
 KnowledgeRetrievalMode = Literal["auto", "off", "lexical"]
 KNOWLEDGE_RETRIEVAL_MODES: tuple[KnowledgeRetrievalMode, ...] = (
@@ -190,28 +102,6 @@ class TranslationContext:
     # prompt-build time; an explicit value overrides that derivation and is
     # part of the translation-cache context identity when present.
     register: str | None = None
-    # Internal source coordinates only. Never serialized into the prompt.
-    archive_document: tuple[str, int] | None = field(default=None, repr=False)
-
-
-def segment_register(
-    core: str,
-    *,
-    explicit: str | None,
-    document: str,
-) -> str | None:
-    """The register to pass for one segment, or None to let the plan derive it.
-
-    An explicit caller register wins everywhere. Otherwise a segment with no
-    strong local signal inherits the document's dominant register; a segment
-    with its own signal keeps it, and None keeps the plan's own derivation (and
-    the request cache key, which records an explicit register) byte-identical.
-    """
-    if explicit is not None:
-        return explicit
-    if document != "general" and detect_register(core) == "general":
-        return document
-    return None
 
 
 PROTECTED_MAX_STRUCTURES = 256
@@ -254,10 +144,6 @@ class DocumentRequest:
     fallback_to_plain: bool = False
     retrieval_mode: KnowledgeRetrievalMode = "auto"
     max_units: int | None = None
-    preset: Literal["document", "legacy_long"] = "document"
-    segment_limit: int | None = None
-    stream_first_window: bool = False
-    context: TranslationContext | None = None
 
 
 @dataclass(frozen=True)
@@ -274,7 +160,6 @@ class UnitCall:
     context: TranslationContext
     budget: OperationExecutionBudget
     on_draft: Callable[[str], None] | None
-    collect_official: bool
 
 
 @dataclass(frozen=True)
@@ -309,7 +194,6 @@ class BatchEnd:
 @dataclass(frozen=True)
 class UnitResult:
     outcome: TranslationOutcome
-    official: ConfirmedOfficialTerms = ConfirmedOfficialTerms()
     prompt_references: dict[str, Any] | None = None
     parts: tuple[DocumentPart, ...] | None = None
 
@@ -422,22 +306,6 @@ def document_parts(
 def plan_document(request: DocumentRequest) -> DocumentPlan:
     """Validate all ranges before yielding even the first pending unit."""
     source = request.source
-    if request.preset == "legacy_long":
-        if request.scope is not None or request.done or request.structures:
-            raise ValueError("legacy_long requires a whole document")
-        segments = (
-            plan_translation_stream_segments(
-                source, segment_limit=request.segment_limit
-            )
-            if request.stream_first_window
-            else tuple(
-                segment_text(
-                    source,
-                    limit=resolve_translation_segment_limit(request.segment_limit),
-                )
-            )
-        )
-        return segments, {s.start for s in segments}
     if len(source) > 200_000:
         raise ValueError("input_too_long")
     if request.structures:
@@ -541,28 +409,10 @@ class _History:
         self.cores: list[str] = []
         self.open_block: Done | None = None
         self.entries: list[Done] = []
-        self.seed = (
-            request.context
-            if request.context and request.preset == "legacy_long"
-            else TranslationContext()
-        )
-        self.before = self.seed.before
+        self.before: ContextBefore | None = None
         self.previous = ""
         self.sections = SectionPathTracker()
         self.ledger = DocumentLedger(replay_choices=bool(request.choices))
-        self.confirmed = DocLedger()
-        self.legacy = request.preset == "legacy_long"
-        self.derive = request.document_memory and self.seed.document_anchor is None
-        self.register = "general"
-        if self.legacy:
-            cores = [
-                request.source[s.core_start : s.core_end]
-                for s in segments
-                if s.core_start < s.core_end
-            ]
-            self.derive &= len(cores) > 1
-            if len(cores) > 1 and self.seed.register is None:
-                self.register = detect_document_register(cores)
         self.sentences = (
             sentence_ranges_v2(request.source)
             if request.document_memory and request.choices
@@ -570,16 +420,9 @@ class _History:
         )
 
     def _anchor(self, index: int) -> DocumentAnchor | None:
-        if not self.derive or (self.legacy and not index):
-            return self.seed.document_anchor
+        if not self.request.document_memory:
+            return None
         core = self.cores[index]
-        if self.legacy:
-            return extract_document_anchor(
-                self.cores,
-                index,
-                section_path=self.sections.path,
-                established_renderings=self.confirmed.project(core, self.previous),
-            )
         if self.request.choices:
             self.ledger.set_explicit(
                 select_explicit_renderings(
@@ -630,8 +473,7 @@ class _History:
 
     def _context(self, index: int, s: Segment, core: str) -> TranslationContext:
         r = self.request
-        return replace(
-            self.seed,
+        return TranslationContext(
             before=self.before,
             document_anchor=self._anchor(index),
             retrieval_mode=r.retrieval_mode,
@@ -639,17 +481,11 @@ class _History:
                 r.source, self.segments, index, r.choices, self.sentences
             )
             if r.document_memory and r.choices
-            else self.seed.precedents,
+            else (),
             user_glossary_references=select_glossary(core, r.to_chinese, r.glossary)
             if r.glossary
-            else self.seed.user_glossary_references,
-            memory_references=select_examples(s, r.examples)
-            if r.examples
-            else self.seed.memory_references,
-            register=segment_register(
-                core, explicit=self.seed.register, document=self.register
-            ),
-            archive_document=(r.source, s.core_start) if self.legacy else None,
+            else (),
+            memory_references=select_examples(s, r.examples) if r.examples else (),
         )
 
     def _commit(
@@ -666,54 +502,41 @@ class _History:
                 ),
             )
 
-    def feed(
-        self, index: int, done: Done | None, official: ConfirmedOfficialTerms
-    ) -> None:
+    def feed(self, index: int, done: Done | None) -> None:
         s = self.units[index]
         core = self.request.source[s.core_start : s.core_end]
         target = done.target.strip(_WS) if done else ""
-        if self.legacy:
-            self.cores.append(core)
-            self.segments.append(s)
-            if not core:
-                return
-            if self.derive:
-                self.sections.feed(core)
-                self.confirmed.feed(
-                    core, official.routine_surfaces, official.context_sensitive
-                )
-        else:
-            block = self.open_block
-            current = (
-                replace(done, start=s.core_start, end=s.core_end, target=target)
-                if done
-                else None
-            )
-            if block and current:
-                gap = self.request.source[block.end : current.start]
-                if (
-                    current.end - block.start <= SEGMENT_LIMIT
-                    and not gap.strip(_WS)
-                    and len(block.target) + len(gap) + len(target) <= SEGMENT_LIMIT
-                ):
-                    self.cores.pop()
-                    self.segments.pop()
-                    target = block.target + gap + target
-                    core = self.request.source[block.start : current.end]
-                    s = replace(s, start=block.start, core_start=block.start)
-                    current = Done(block.start, current.end, target)
-                    block = None
-            if block:
-                if self.derive:
-                    self._commit(block, self.ledger, self.sections)
-                self.entries.clear()
-            if done is not None:
-                self.entries.append(done)
-            self.open_block = current
-            self.cores.append(core)
-            self.segments.append(s)
-            if current is None and self.derive:
-                self.sections.feed(core)
+        block = self.open_block
+        current = (
+            replace(done, start=s.core_start, end=s.core_end, target=target)
+            if done
+            else None
+        )
+        if block and current:
+            gap = self.request.source[block.end : current.start]
+            if (
+                current.end - block.start <= SEGMENT_LIMIT
+                and not gap.strip(_WS)
+                and len(block.target) + len(gap) + len(target) <= SEGMENT_LIMIT
+            ):
+                self.cores.pop()
+                self.segments.pop()
+                target = block.target + gap + target
+                core = self.request.source[block.start : current.end]
+                s = replace(s, start=block.start, core_start=block.start)
+                current = Done(block.start, current.end, target)
+                block = None
+        if block:
+            if self.request.document_memory:
+                self._commit(block, self.ledger, self.sections)
+            self.entries.clear()
+        if done is not None:
+            self.entries.append(done)
+        self.open_block = current
+        self.cores.append(core)
+        self.segments.append(s)
+        if current is None and self.request.document_memory:
+            self.sections.feed(core)
         self.previous = core
         self.before = (
             ContextBefore(core[-MAX_CONTEXT_SCALARS:], target[-MAX_CONTEXT_SCALARS:])
@@ -774,8 +597,7 @@ def _select_batch(
     first = segments[start_index]
     struct_total = _group_structure_count(request, first)
     if (
-        request.preset != "document"
-        or first.core_start >= first.core_end
+        first.core_start >= first.core_end
         or first.hard_cut
         or struct_total > WHOLE_DOC_BATCH_MAX_STRUCTURES
         or (remaining_unit_limit is not None and remaining_unit_limit <= 1)
@@ -812,7 +634,6 @@ async def translate_document(
     *,
     translate_batch: TranslateBatch | None = None,
     execution_budget: OperationExecutionBudget | None = None,
-    should_cancel: Callable[[], bool] | None = None,
     plan: DocumentPlan | None = None,
     offload: Offload | None = None,
 ) -> AsyncGenerator[Unit | Draft | CompletedSegment | Complete]:
@@ -833,7 +654,7 @@ async def translate_document(
 
     def replay(start: int, stop: int) -> None:
         for i in range(start, stop):
-            history.feed(i, done.get(segments[i].start), ConfirmedOfficialTerms())
+            history.feed(i, done.get(segments[i].start))
 
     def _finish_unit(
         unit_index: int, unit: Unit, core: str, result: UnitResult
@@ -858,7 +679,7 @@ async def translate_document(
             )
         finished = Done(s.start, s.end, text, refs=refs)
         done[s.start] = finished
-        history.feed(unit_index, finished, result.official)
+        history.feed(unit_index, finished)
         return CompletedSegment(unit, finished, result)
 
     count = 0
@@ -866,8 +687,6 @@ async def translate_document(
     force_single_at: int | None = None
     announced_index: int | None = None
     while index < len(segments):
-        if should_cancel is not None and should_cancel():
-            raise asyncio.CancelledError()
         if segments[index].start not in pending:
             stop = index + 1
             while stop < len(segments) and segments[stop].start not in pending:
@@ -911,8 +730,6 @@ async def translate_document(
             hit_limit = False
             async with aclosing(translate_batch(batch_call)) as batch_events:
                 async for b_event in batch_events:
-                    if should_cancel is not None and should_cancel():
-                        raise asyncio.CancelledError()
                     if isinstance(b_event, BatchDraft):
                         u_idx, u = batch_indices[b_event.group_index], batch_units[b_event.group_index]
                         if announced_index != u_idx:
@@ -972,7 +789,6 @@ async def translate_document(
             history.context(index),
             budget,
             None,
-            history.legacy and history.derive and index + 1 < len(segments),
         )
         async with aclosing(
             _execute(call, translate, request.include_drafts)

@@ -204,8 +204,8 @@ class TranslationRequestBody(BaseModel):
         default=None,
         description=(
             "Source text to translate. Plain text only. Required unless "
-            "`protected` is provided. Clients should send at most 2,000 "
-            "characters unless `allow_long_text` is true. The server applies its "
+            "`protected` is provided. At most 2,000 characters; send longer "
+            "documents to POST /v1/documents/translations. The server applies its "
             "authoritative limit after text preparation, so a normalized superset "
             "may be accepted; callers must not depend on that permissiveness."
         ),
@@ -240,13 +240,6 @@ class TranslationRequestBody(BaseModel):
             "`visible_segments` and `protected_used`."
         ),
     )
-    allow_long_text: bool = Field(
-        default=False,
-        description=(
-            "long-text-translation-v1, opt-in. Raises the plain-text input "
-            "limit to the server's configured long-text ceiling."
-        ),
-    )
     fallback: Literal["error", "dictionary"] | None = Field(
         default=None,
         description=(
@@ -269,15 +262,6 @@ class TranslationRequestBody(BaseModel):
             "so older servers ignore it safely."
         ),
     )
-    include_drafts: bool = Field(
-        default=False,
-        description=(
-            "Opt-in for POST /v1/translations/stream only. When true, the "
-            "stream adds `draft` events while the model is still writing a "
-            "segment. The other events and the checks stay the same. "
-            "Kept at top level so older servers ignore it safely."
-        ),
-    )
 
     @model_validator(mode="after")
     def validate_request_combinations(self) -> "TranslationRequestBody":
@@ -290,8 +274,6 @@ class TranslationRequestBody(BaseModel):
         )
         if protected_payload is None and self.text is None:
             raise ValueError("text is required for plain-text translation")
-        if protected_payload is not None and self.allow_long_text:
-            raise ValueError("allow_long_text cannot be combined with protected translation")
         if self.fallback is not None and self.dictionary_fallback is not None:
             if (self.fallback == "dictionary") != self.dictionary_fallback:
                 raise ValueError("fallback and dictionary_fallback conflict")
@@ -816,7 +798,6 @@ CapabilityName = Literal[
     "localized-terms-candidates-v1",
     "localized-terms-v1",
     "long-doc-ledger-v1",
-    "long-text-translation-v1",
     "prompt-references-v1",
     "protected-translation-v1",
     "semantic-review-v1",
@@ -824,7 +805,6 @@ CapabilityName = Literal[
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
-    "translation-stream-v1",
     "unified-snapshot-v1",
     "user-memory-context-v1",
 ]
@@ -1667,86 +1647,6 @@ def _build_bounded_knowledge_query_response(
         hit.entity_type = _cap(hit.entity_type, 48, 96)
 
     return response
-
-
-# --------------------------------------------------------------------------
-# Streaming translation SSE event contracts (translation-stream-v1)
-# --------------------------------------------------------------------------
-
-
-class TranslationStreamSegmentSpanBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0)
-    start: int = Field(
-        ge=0,
-        description="Half-open start offset in Unicode scalars into the source text.",
-    )
-    end: int = Field(
-        ge=0,
-        description="Half-open end offset in Unicode scalars into the source text.",
-    )
-
-
-class TranslationStreamStartEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: str
-    protocol_version: Literal[1] = 1
-    direction: Literal["en", "zh"]
-    total_segments: int = Field(ge=1)
-    segments: list[TranslationStreamSegmentSpanBody]
-
-
-class TranslationStreamSegmentEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0)
-    start: int = Field(
-        ge=0,
-        description="Half-open start offset in Unicode scalars into the source text.",
-    )
-    end: int = Field(
-        ge=0,
-        description="Half-open end offset in Unicode scalars into the source text.",
-    )
-    text: str
-    kind: Literal["noop", "exact", "fuzzy", "llm", "dictionary_fallback"]
-    dictionary_miss: bool
-    preview: Literal[True] = Field(
-        default=True,
-        description=(
-            "Preview segment only. Clients must not auto-commit preview segments "
-            "to translation memory until `event: complete` arrives."
-        ),
-    )
-
-
-class TranslationStreamDraftEventBody(TranslationStreamSegmentSpanBody):
-    text: str = Field(
-        min_length=1,
-        description=(
-            "All finished sentences of this segment so far, unchecked. Replaces "
-            "the previous draft of the segment; `segment` replaces it in turn."
-        ),
-    )
-
-
-class TranslationStreamProgressEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    completed_segments: int = Field(ge=0)
-    total_segments: int = Field(ge=1)
-    stage: str
-
-
-class TranslationStreamCompleteEventBody(TranslationResponseBody):
-    """Terminal SSE event mirroring POST /v1/translations after full validation."""
-
-
-class TranslationStreamErrorEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: str
-    code: ErrorCode
-    message: str
-    completed_segments: int = Field(ge=0)
-    retryable: bool
 
 
 # --------------------------------------------------------------------------

@@ -1,6 +1,7 @@
 # ADR 0030: One Core engine for document translation
 
-- Status: Accepted (amended 2026-12-25 for whole-document streaming batches)
+- Status: Accepted (amended 2026-12-25 for whole-document streaming batches and
+  the retirement of the `legacy_long` compatibility path)
 - Date: 2026-12-24
 
 ## Problem
@@ -19,7 +20,7 @@ chooses the source ranges to translate. Core divides those ranges into
 and previous paragraph, and selects and ranks earlier renderings for each
 request.
 
-For the `document` preset, contiguous pending newline-separated plain units
+Contiguous pending newline-separated plain units
 (no `hard_cut`, no protected `structures` inside the unit) are grouped into
 a single streaming batch up to 11,000 scalars in both directions, bounded by
 `max_units`. Dictionary and scoped references are scanned once over the
@@ -63,22 +64,22 @@ client requests one unit at a time, Core chooses the next unit.
   translation Core now computes that projection from manuscript evidence.
   The existing anchor wire format, authority labels, budgets, profile
   safeguards and cache isolation still apply.
-- The two presets below replace a single harvesting policy (decision 5)
-  and restrict the 2026-12-20 revision's items 2 and 3, also recorded in
+- The policy below replaces a single harvesting policy (decision 5) and
+  supersedes the 2026-12-20 revision's items 2 and 3, also recorded in
   [ADR 0029](0029-evidence-ledger-and-structured-domain-knowledge.md)
-  decision 4, to the compatibility path. DocumentBrief remains retired.
+  decision 4. DocumentBrief remains retired.
 
-| Core preset | Segmentation and batching | Earlier renderings | Genre |
-|---|---|---|---|
-| `document` | 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A single scope of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
-| `legacy_long` | Configurable, default 4,500 scalars | Confirmed official and user pairs only | Inherited from the document |
+| Segmentation and batching | Earlier renderings | Genre |
+|---|---|---|
+| 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A single scope of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
 
 ## Rollout
 
-The first change shares the iterator in
-[`document_translation.py`](../../src/wuwaterm/document_translation.py)
-between the presets. Existing `allow_long_text` JSON and SSE requests use
-`legacy_long`, including their whole-document archive context. The initial engine change shipped without an HTTP route.
+The iterator in
+[`document_translation.py`](../../src/wuwaterm/document_translation.py) first
+shipped without an HTTP route and also served `allow_long_text` JSON and SSE
+requests through a `legacy_long` preset: 4,500-scalar segments, confirmed
+renderings only, and a genre inherited from the whole document.
 
 The [document API](../api/document-translation-v1.md) exposes plain and
 protected translation together. Each pending call (batch or single unit)
@@ -97,6 +98,12 @@ Consecutive completed spans form a history block while both sides fit
 1,800 scalars. Replay and live translation apply this same rule.
 
 The document API and protected structures must ship together before clients
-migrate. Remove each client's translation loop as it migrates. Once released
-Web, Windows and Telegram versions all stop sending `allow_long_text`,
-remove `legacy_long` and route that flag through `document`.
+migrate. Remove each client's translation loop as it migrates.
+
+Released Web, Windows and Telegram versions no longer send `allow_long_text`,
+so on 2026-12-25 `legacy_long`, its confirmed-only `DocLedger` and
+`POST /v1/translations/stream` were removed. The earlier plan was to route the
+flag through `document`. That would keep a second long-text entry for no
+released caller, one that cannot resume and has to finish the whole text within
+the short endpoint's deadline. The flag is ignored instead, and text over 2,000
+characters gets `422 input_too_long`.

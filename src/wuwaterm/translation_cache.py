@@ -261,10 +261,6 @@ def _serialize_context(context: Any) -> Any:
         # the hashed source text in the input payload.
         "register": getattr(context, "register", None),
     }
-    # Legacy units can use archive evidence outside the current span.
-    archive = getattr(context, "archive_document", None)
-    if archive is not None:
-        payload["archive_document"] = archive
     return payload
 
 

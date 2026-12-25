@@ -8,7 +8,6 @@ import pytest
 
 from wuwaterm import llm_transport
 from wuwaterm.application import (
-    KIND_ERROR,
     OperationExecutionBudget,
     SemanticReviewJob,
     TranslationContext,
@@ -172,97 +171,10 @@ def test_my483_shared_budget_stops_paragraph_repair_after_html_fallback(
     assert result == MERGED_PARAGRAPH_ANSWER
 
 
-def test_long_plain_text_respects_call_cap_cancel_deadline_and_task_cancel(
-    monkeypatch, sample_db
-):
+def test_task_cancel_propagates_out_of_an_in_flight_call(monkeypatch, sample_db):
     _set_llm_env(monkeypatch, thinking_en_zh="disabled")
-    # This test exercises the multi-segment loop; pin the previous execution
-    # window explicitly while the default is 4,500 scalars.
-    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     service = build_term_service(sample_db)
-    long_text = ("A" * 1100) + "\n\n" + ("B" * 1100)
 
-    # 1. Explicit max_total_calls=1 stops segment 2 with operation_budget.
-    cap_posts: list[dict] = []
-    cap_translator = SentenceTranslator(
-        sample_db, llm_transport=_mock_transport(["seg1", "seg2"], cap_posts)
-    )
-    try:
-        cap_outcome = asyncio.run(
-            translate_request_async(
-                service,
-                cap_translator,
-                TranslationJob(text=long_text, forced_to_chinese=True),
-                input_limit=5000,
-                execution_budget=OperationExecutionBudget(
-                    max_total_calls=1, max_corrective_calls=0
-                ),
-            )
-        )
-    finally:
-        asyncio.run(cap_translator.aclose())
-    assert len(cap_posts) == 1
-    assert cap_outcome.kind == KIND_ERROR
-    assert cap_outcome.llm_failure is not None
-    assert cap_outcome.llm_failure.reason == "operation_budget"
-
-    # 2. Cooperative cancellation inside long-text loop stops segment 2.
-    from wuwaterm import application as app_mod
-
-    cancel_posts: list[dict] = []
-    cancel_translator = SentenceTranslator(
-        sample_db, llm_transport=_mock_transport(["seg1", "seg2"], cancel_posts)
-    )
-    cancel_budget = OperationExecutionBudget.for_segments(2)
-
-    try:
-        cancel_outcome = asyncio.run(
-            app_mod._collect_legacy_translation(
-                cancel_translator,
-                long_text,
-                to_chinese=True,
-                on_segment=lambda _seg, _tr: cancel_budget.cancel("stop_now"),
-                execution_budget=cancel_budget,
-            )
-        )
-    finally:
-        asyncio.run(cancel_translator.aclose())
-    assert len(cancel_posts) == 1
-    assert cancel_outcome.kind == KIND_ERROR
-    assert cancel_outcome.llm_failure is not None
-    assert cancel_outcome.llm_failure.reason == "cancelled"
-
-    # 3. Deadline expiry via monotonic clock stops before segment 2.
-    now = [10.0]
-    deadline_posts: list[dict] = []
-    deadline_translator = SentenceTranslator(
-        sample_db, llm_transport=_mock_transport(["seg1", "seg2"], deadline_posts)
-    )
-    deadline_budget = OperationExecutionBudget.for_segments(
-        2, timeout_seconds=5.0, clock=lambda: now[0]
-    )
-
-    def advance(_seg, _tr) -> None:
-        now[0] = 20.0
-
-    try:
-        deadline_outcome = asyncio.run(
-            app_mod._collect_legacy_translation(
-                deadline_translator,
-                long_text,
-                to_chinese=True,
-                on_segment=advance,
-                execution_budget=deadline_budget,
-            )
-        )
-    finally:
-        asyncio.run(deadline_translator.aclose())
-    assert len(deadline_posts) == 1
-    assert deadline_outcome.kind == KIND_ERROR
-    assert deadline_outcome.llm_failure is not None
-    assert deadline_outcome.llm_failure.reason == "timeout"
-
-    # 4. Real asyncio.Task.cancel() must propagate CancelledError un-swallowed.
     async def run_task_cancel() -> None:
         entered = asyncio.Event()
 

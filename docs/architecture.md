@@ -265,7 +265,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/translations/stream`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
+| Routes | `/v1/translations`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
 | Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
 | Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
@@ -432,8 +432,8 @@ paragraph are what make it one.
 The shared execution-budget boundary lives in `translation_plan.OperationExecutionBudget`:
 single-segment `translate_request_async` defaults to at most 2 upstream calls
 and 1 shared corrective slot across protected-text/HTML->plain fallback and
-paragraph repair (closing MY-483); multi-segment long-text
-operations size calls to non-empty segments plus at most one corrective call per
+paragraph repair (closing MY-483); document
+translations size calls to non-empty segments plus at most one corrective call per
 segment; external chat adapters (such as standalone `WuwaTerm-Telegram`) can
 align `OperationExecutionBudget` with their own admission guards; and
 `llm_transport.post_chat_completion` enforces active cancellation, deadline, and
@@ -574,17 +574,16 @@ review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
 **Document translation.** One Core iterator handles unit selection,
-streaming batching and context across a document. Existing `allow_long_text`
-JSON and SSE calls use the `legacy_long` preset with a confirmed-only ledger.
-The internal `document` preset plans 1,800-scalar `segmentation-v1` units,
+streaming batching and context across a document.
+It plans 1,800-scalar `segmentation-v1` units,
 batches contiguous pending newline-separated plain units into one streaming
 call up to 11,000 scalars (bounded by `max_units`), validates alignment
 incrementally before committing each group, and reserves at least one LLM
 concurrency slot for short requests when `llm_max_concurrency >= 2`.
-[ADR 0030](adr/0030-document-translation-engine.md) describes the two presets
+[ADR 0030](adr/0030-document-translation-engine.md) describes the policy
 and the migration boundary. The [document endpoint](api/document-translation-v1.md)
-exposes both plain and protected units. Released clients retain their
-existing routes until migration.
+exposes both plain and protected units and is the only long-text entry:
+`POST /v1/translations` refuses text over 2,000 scalars.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,

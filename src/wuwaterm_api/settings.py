@@ -158,9 +158,6 @@ DEFAULT_RATE_LIMIT_PER_MINUTE = 30
 DEFAULT_AUTH_STATUS_RATE_LIMIT_PER_MINUTE = 120
 DEFAULT_MAX_BODY_BYTES = 64 * 1024
 DEFAULT_REQUEST_TIMEOUT_SECONDS = 90.0
-DEFAULT_LONG_TEXT_INPUT_LIMIT = 4096
-MIN_LONG_TEXT_INPUT_LIMIT = 2000
-MAX_LONG_TEXT_INPUT_LIMIT = 16384
 DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES = 256
 MIN_TRANSLATION_CACHE_MAX_ENTRIES = 0
 MAX_TRANSLATION_CACHE_MAX_ENTRIES = 2048
@@ -303,7 +300,6 @@ class _ServeNumericRaw:
     max_body_bytes: str = ""
     request_timeout_seconds: str = ""
     auth_max_concurrency: str = ""
-    long_text_input_limit: str = ""
     translation_cache_max_entries: str = ""
     translation_cache_ttl_seconds: str = ""
 
@@ -327,7 +323,6 @@ class ApiSettings:
     max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
     request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
     auth_max_concurrency: int = DEFAULT_AUTH_MAX_CONCURRENCY
-    long_text_input_limit: int = DEFAULT_LONG_TEXT_INPUT_LIMIT
     translation_cache_max_entries: int = DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES
     translation_cache_ttl_seconds: int = DEFAULT_TRANSLATION_CACHE_TTL_SECONDS
     # Every operator command constructs ApiSettings, so these serve-only raw
@@ -398,9 +393,6 @@ class ApiSettings:
             ).strip(),
             auth_max_concurrency=(
                 os.getenv("WUWATERM_API_AUTH_MAX_CONCURRENCY") or ""
-            ).strip(),
-            long_text_input_limit=(
-                os.getenv("WUWATERM_API_LONG_TEXT_INPUT_LIMIT") or ""
             ).strip(),
             translation_cache_max_entries=(
                 os.getenv("WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES") or ""
@@ -477,12 +469,6 @@ class ApiSettings:
                 minimum=1,
                 maximum=64,
             ),
-            long_text_input_limit=parse_int(
-                numeric_raw.long_text_input_limit,
-                DEFAULT_LONG_TEXT_INPUT_LIMIT,
-                minimum=MIN_LONG_TEXT_INPUT_LIMIT,
-                maximum=MAX_LONG_TEXT_INPUT_LIMIT,
-            ),
             translation_cache_max_entries=parse_int(
                 numeric_raw.translation_cache_max_entries,
                 DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
@@ -533,12 +519,6 @@ def validate_serve_numeric_settings(settings: ApiSettings) -> None:
         ("WUWATERM_API_RATE_LIMIT_PER_MINUTE", raw.rate_limit_per_minute, 1, 10000),
         ("WUWATERM_API_MAX_BODY_BYTES", raw.max_body_bytes, 64, 1024 * 1024),
         ("WUWATERM_API_AUTH_MAX_CONCURRENCY", raw.auth_max_concurrency, 1, 64),
-        (
-            "WUWATERM_API_LONG_TEXT_INPUT_LIMIT",
-            raw.long_text_input_limit,
-            MIN_LONG_TEXT_INPUT_LIMIT,
-            MAX_LONG_TEXT_INPUT_LIMIT,
-        ),
         (
             "WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES",
             raw.translation_cache_max_entries,

@@ -1,12 +1,12 @@
 """Record and replay every model request Core sends for a long document.
 
-Two groups share this module:
+Two tests share this module:
 
 * ``web/tests/contracts/document-translation-baseline.test.mjs`` drives the
   real workbench controller and same-origin proxy against a Core served here
   (``python tests/_document_baseline.py <backend-root>``, handshake on fd 3);
-* ``tests/test_document_translation_baseline.py`` drives Core's own long-text
-  path (``allow_long_text``, JSON and SSE) by importing it.
+* ``tests/test_document_translation_baseline.py`` sends the same recordings
+  through the document endpoint by importing it.
 
 Each scenario gets a fresh Core application with a cold cache. The upstream
 model is a loopback fake that answers by call index: from the frozen responses
@@ -41,9 +41,6 @@ from typing import Any
 FIXTURES = (
     Path(__file__).resolve().parent / "fixtures" / "document-translation-baseline"
 )
-# The Core default (4096) is below one legacy segment (4500), so a default
-# deployment never splits a long JSON request; the legacy group needs splits.
-LONG_TEXT_INPUT_LIMIT = 16_384
 MAX_BODY_BYTES = 262_144
 RATE_CEILING = 100_000
 # Lines longer than this that repeat between calls are stored once.
@@ -481,7 +478,6 @@ class CoreServer:
             llm_calls_per_minute=RATE_CEILING,
             rate_limit_per_minute=RATE_CEILING,
             max_body_bytes=MAX_BODY_BYTES,
-            long_text_input_limit=LONG_TEXT_INPUT_LIMIT,
         )
         store = DeviceStore(settings.device_db_path)
         store.initialize()

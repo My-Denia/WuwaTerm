@@ -599,36 +599,6 @@ def detect_register(text: str) -> TranslationRegister:
     return "general"
 
 
-def detect_document_register(segments: Sequence[str]) -> TranslationRegister:
-    """The register a whole document is written in, one vote per segment.
-
-    A long document's segments are not independent texts: a neutral transition
-    paragraph between two dialogue scenes still belongs to the same story, and
-    a per-segment :func:`detect_register` flips it to ``general`` and back.
-    Each segment votes with its own detected register and ``general`` abstains
-    -- it is exactly the segment with no strong signal of its own, the one that
-    must inherit instead of switching. Two agreeing segments make a winner; a
-    lone vote only counts when it is the document's opening segment, which is
-    where a document declares its genre (a patch-note header, a guide title).
-    Ties go to the class seen first. Pure and deterministic over ``segments``.
-    """
-    votes: dict[TranslationRegister, int] = {}
-    first_seen: dict[TranslationRegister, int] = {}
-    opener: TranslationRegister = "general"
-    for index, segment in enumerate(segments):
-        register = detect_register(segment)
-        if register == "general":
-            continue
-        if index == 0:
-            opener = register
-        votes[register] = votes.get(register, 0) + 1
-        first_seen.setdefault(register, len(first_seen))
-    if not votes:
-        return "general"
-    winner = max(votes, key=lambda name: (votes[name], -first_seen[name]))
-    return winner if votes[winner] >= 2 else opener
-
-
 def canonical_json(obj: Any) -> bytes:
     """Serialize ``obj`` deterministically with sorted keys and compact UTF-8 JSON."""
     return json.dumps(
@@ -2091,14 +2061,12 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
 @dataclass(frozen=True)
 class _DocumentScope:
     text: str
-    offset: int
     confirmed: tuple[str, ...]
 
 
 def _document_scope(source: str, context: TranslationContextProtocol | None) -> _DocumentScope:
-    document, offset = getattr(context, "archive_document", None) or (source, 0)
     anchor = getattr(context, "document_anchor", None)
-    before = context.before if context and not offset else None
+    before = context.before if context else None
     prefix = "".join(
         part + "\n\n" for part in (
             getattr(anchor, "topic", ""), *getattr(anchor, "section_path", ()),
@@ -2108,7 +2076,7 @@ def _document_scope(source: str, context: TranslationContextProtocol | None) -> 
     confirmed = tuple(
         item.source for item in getattr(context, "user_glossary_references", ())
     )
-    return _DocumentScope(prefix + document, len(prefix) + offset, confirmed)
+    return _DocumentScope(prefix + source, confirmed)
 
 
 _MULTI_SENTENCE_PROSE_MIN_CHARS = 120

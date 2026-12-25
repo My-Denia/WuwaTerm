@@ -118,6 +118,9 @@ that were coupled, not independent:
    `segmentation-v1` wire contract. Automatic renderings no longer propagate
    across segments: only `official` and `user` entries cross, through the
    confirmed-only `DocLedger`.
+   (2026-12-25: this window and `DocLedger` were removed with the old long-text
+   path; [ADR 0030](0030-document-translation-engine.md) holds the current
+   policy.)
 
 5. **Layer-1 structure checks feed the repair decision.** `check_tag_binding`
    verifies that an objective anchor (a number, percentage, Latin/code token

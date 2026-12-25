@@ -4,8 +4,8 @@ import asyncio
 from dataclasses import replace
 
 from tests.conftest import make_terms_db, post
+from tests.test_document_stream import _parse_sse
 from tests.test_local_control import AUTH, RECORDS, _managed_app
-from tests.test_translation_stream_api import _parse_sse
 from wuwaterm.sentence import SentenceTranslator
 
 
