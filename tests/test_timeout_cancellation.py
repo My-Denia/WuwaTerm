@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import asyncio
 
-import anyio
 import httpx
 import pytest
 
@@ -341,52 +340,48 @@ def test_a_failing_post_across_the_deadline_starts_no_retry_or_fallback(
     assert len(attempts) == 1, attempts
 
 
-def test_a_long_text_timed_out_mid_way_does_not_translate_its_next_segment(
+def test_a_document_timed_out_mid_way_does_not_translate_its_next_unit(
     tmp_path, sample_db, monkeypatch
 ):
-    """Long text is a LOOP of paid calls, and that loop is the fallback that hurts.
+    """A document is a LOOP of paid calls, and that loop is the fallback that hurts.
 
-    Text over the per-call limit is cut into segments and each is translated in
-    turn, so a request that dies after segment one is one cancellation away
-    from spending segment two's call. This cannot be reached over HTTP — the
-    route refuses input past the per-call limit, which is why the loop serves
-    trusted in-process callers — so it is driven at the layer that has it, under
-    the same deadline and the same trace.
+    Each unit is translated in turn, so a request that dies during unit one is
+    one cancellation away from spending unit two's call. The first POST moves
+    the event loop's clock past the time this document has left, so the deadline
+    always falls inside unit one, however slow the machine is.
     """
     llm_env(monkeypatch)
-    from wuwaterm.application import TranslationJob, translate_request_async
-    from wuwaterm.lookup import TermService
-    from wuwaterm.sentence import SentenceTranslator
-
-    counting = Counter()
-    translator = SentenceTranslator(
-        sample_db, llm_max_concurrency=1, llm_transport=counting.transport()
+    monkeypatch.setattr(
+        "wuwaterm_api.routes.documents.remaining_budget_seconds", lambda: 60.0
     )
-    service = TermService(sample_db)
+    app, store = build_app(tmp_path, sample_db)
+    counting = Counter()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        monkeypatch.setattr(loop, "time", lambda: now() + 60.0)
+        return await counting.handler(request)
+
+    app.state.translator._llm_transport = httpx.MockTransport(handler)
     source = "。".join(["这是一个需要分段翻译的很长的中文句子"] * 120) + "。"
 
     async def scenario():
-        request_trace.start()
-        try:
-            request_trace.set_deadline(REQUEST_BUDGET_SECONDS)
-            with pytest.raises(TimeoutError):
-                with anyio.fail_after(REQUEST_BUDGET_SECONDS):
-                    await translate_request_async(
-                        service,
-                        translator,
-                        TranslationJob(text=source),
-                        # Only a trusted in-process caller may exceed the
-                        # published per-call limit; that is what reaches the
-                        # segment loop.
-                        input_limit=100_000,
-                        offload=asyncio.to_thread,
-                    )
-            await asyncio.sleep(SETTLE_SECONDS)
-        finally:
-            request_trace.reset()
+        response = await call(
+            app,
+            "POST",
+            "/v1/documents/translations",
+            json={"source": source, "to": "en"},
+            headers=bearer(issue_token(store)),
+        )
+        await asyncio.sleep(SETTLE_SECONDS)
+        return response
 
-    run(scenario())
+    response = run(scenario())
 
+    assert response.status_code == 200, response.text
+    assert response.text.count("event: unit") == 1
+    assert '"reason":"time_limit"' in response.text
     assert len(counting.starts) == 1, counting.starts
     assert counting.finished == 0, "the cancelled POST ran to completion"
 

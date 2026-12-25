@@ -525,15 +525,11 @@ class PromptTemplates:
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
 
-TranslationRegister = Literal["announcement", "guide", "dialogue", "general"]
+TranslationRegister = Literal["announcement", "guide", "general"]
 _REGISTER_INSTRUCTIONS: dict[str, str] = {
     "announcement": (
         "\nText register: announcement. Keep OS, hardware and tech names, "
         "numbers and version formats unchanged; use official announcement wording."
-    ),
-    "dialogue": (
-        "\nText register: dialogue. Keep speaker voice and forms of address "
-        "consistent; translate naturally and colloquially."
     ),
     "guide": (
         "\nText register: guide. Use natural gaming-guide wording and common "
@@ -568,8 +564,7 @@ def detect_register(text: str) -> TranslationRegister:
     ``general`` unless announcement or guide evidence thresholds are met;
     ``general`` appends nothing to a prompt. Auto-detection of ``dialogue``
     was retired after offline audits showed a 92.5% false-positive rate
-    (100% on non-game and dev prose); callers may still pass explicit
-    ``register="dialogue"`` via ``TranslationContext``.
+    (100% on non-game and dev prose).
     """
     if not isinstance(text, str) or not text.strip():
         return "general"
@@ -588,36 +583,6 @@ def detect_register(text: str) -> TranslationRegister:
     if guide_score >= 2:
         return "guide"
     return "general"
-
-
-def detect_document_register(segments: Sequence[str]) -> TranslationRegister:
-    """The register a whole document is written in, one vote per segment.
-
-    A long document's segments are not independent texts: a neutral transition
-    paragraph between two dialogue scenes still belongs to the same story, and
-    a per-segment :func:`detect_register` flips it to ``general`` and back.
-    Each segment votes with its own detected register and ``general`` abstains
-    -- it is exactly the segment with no strong signal of its own, the one that
-    must inherit instead of switching. Two agreeing segments make a winner; a
-    lone vote only counts when it is the document's opening segment, which is
-    where a document declares its genre (a patch-note header, a guide title).
-    Ties go to the class seen first. Pure and deterministic over ``segments``.
-    """
-    votes: dict[TranslationRegister, int] = {}
-    first_seen: dict[TranslationRegister, int] = {}
-    opener: TranslationRegister = "general"
-    for index, segment in enumerate(segments):
-        register = detect_register(segment)
-        if register == "general":
-            continue
-        if index == 0:
-            opener = register
-        votes[register] = votes.get(register, 0) + 1
-        first_seen.setdefault(register, len(first_seen))
-    if not votes:
-        return "general"
-    winner = max(votes, key=lambda name: (votes[name], -first_seen[name]))
-    return winner if votes[winner] >= 2 else opener
 
 
 def canonical_json(obj: Any) -> bytes:
@@ -1786,14 +1751,12 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
 @dataclass(frozen=True)
 class _DocumentScope:
     text: str
-    offset: int
     confirmed: tuple[str, ...]
 
 
 def _document_scope(source: str, context: TranslationContextProtocol | None) -> _DocumentScope:
-    document, offset = getattr(context, "archive_document", None) or (source, 0)
     anchor = getattr(context, "document_anchor", None)
-    before = context.before if context and not offset else None
+    before = context.before if context else None
     prefix = "".join(
         part + "\n\n" for part in (
             getattr(anchor, "topic", ""), *getattr(anchor, "section_path", ()),
@@ -1803,7 +1766,7 @@ def _document_scope(source: str, context: TranslationContextProtocol | None) -> 
     confirmed = tuple(
         item.source for item in getattr(context, "user_glossary_references", ())
     )
-    return _DocumentScope(prefix + document, len(prefix) + offset, confirmed)
+    return _DocumentScope(prefix + source, confirmed)
 
 
 _MULTI_SENTENCE_PROSE_MIN_CHARS = 120
@@ -2527,18 +2490,8 @@ def build_translation_prompt(
             system_content += (
                 prefix + templates.scoped_reference_header + "\n".join(scoped_lines)
             )
-    # ``general`` registers (and no explicit override) append nothing.
-    explicit_register = (
-        getattr(plan.context, "register", None) if plan.context is not None else None
-    )
-    register: TranslationRegister = (
-        explicit_register
-        if explicit_register in _REGISTER_INSTRUCTIONS or explicit_register == "general"
-        else detect_register(plan.source_text)
-    )
-    register_instruction = _REGISTER_INSTRUCTIONS.get(register, "")
-    if register_instruction:
-        system_content += register_instruction
+    # The ``general`` register appends nothing.
+    system_content += _REGISTER_INSTRUCTIONS.get(detect_register(plan.source_text), "")
     lock_source_index = 2 if plan.to_chinese else 1
     locked_source_surfaces = tuple(
         lock[lock_source_index]

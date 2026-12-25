@@ -40,7 +40,7 @@ from wuwaterm_api.auth import (
     parse_token,
 )
 from wuwaterm_api.errors import MESSAGE_BY_CODE, STATUS_BY_CODE
-from wuwaterm_api.settings import ApiConfigError, ApiSettings, DEFAULT_LONG_TEXT_INPUT_LIMIT
+from wuwaterm_api.settings import ApiConfigError, ApiSettings
 
 from tests.conftest import (
     PRODUCTION_SCRYPT_N,
@@ -1434,22 +1434,11 @@ def test_committed_openapi_snapshot_matches_the_application():
     assert result.returncode == 0, result.stdout + result.stderr
 
 
-def _assert_openapi_limits(
-    document: dict,
-    *,
-    long_text_limit: int = DEFAULT_LONG_TEXT_INPUT_LIMIT,
-    check_if_else: bool = True,
-    check_terms: bool = True,
-) -> None:
+def _assert_openapi_limits(document: dict) -> None:
     tr = document["components"]["schemas"]["TranslationRequestBody"]
-    assert tr["properties"]["text"]["maxLength"] == long_text_limit
-    if check_if_else:
-        assert tr["if"] == {"properties": {"allow_long_text": {"const": True}}, "required": ["allow_long_text"]}
-        assert tr["then"] == {"properties": {"text": {"maxLength": long_text_limit}}}
-        assert tr["else"] == {"properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}}
-    if check_terms:
-        q = next(p["schema"] for p in document["paths"]["/v1/terms"]["get"]["parameters"] if p["name"] == "q")
-        assert q["maxLength"] == TERM_QUERY_MAX_LENGTH
+    assert tr["properties"]["text"]["maxLength"] == LLM_INPUT_CHAR_LIMIT
+    q = next(p["schema"] for p in document["paths"]["/v1/terms"]["get"]["parameters"] if p["name"] == "q")
+    assert q["maxLength"] == TERM_QUERY_MAX_LENGTH
     rev = document["components"]["schemas"]["ReviewRequestBody"]["properties"]
     assert rev["source"]["maxLength"] == MAX_SIDE_SCALARS
     assert rev["target"]["maxLength"] == MAX_SIDE_SCALARS
@@ -1463,7 +1452,7 @@ def test_openapi_snapshot_documents_the_versioned_surface():
         "/v1/documents/translations", "/v1/knowledge/inspect", "/v1/knowledge/query", "/v1/meta", "/v1/reviews",
         "/v1/reviews/repair-preview", "/v1/reviews/targets", "/v1/semantic-reviews",
         "/v1/structure-checks", "/v1/terms", "/v1/terms/localized",
-        "/v1/terms/official-collisions", "/v1/translations", "/v1/translations/stream",
+        "/v1/terms/official-collisions", "/v1/translations",
     ]
     status = document["paths"]["/v1/auth/status"]["get"]
     assert status["security"] and "content" not in status["responses"]["204"]
@@ -1525,7 +1514,7 @@ def test_openapi_limit_postprocessor_is_idempotent_and_overrides_conflicts():
     first = _apply_openapi_client_limits(document)
     second = _apply_openapi_client_limits(first)
     assert first is document and second is document
-    _assert_openapi_limits(document, check_if_else=False)
+    _assert_openapi_limits(document)
 
 
 @pytest.mark.parametrize(
@@ -1549,7 +1538,7 @@ def test_openapi_schema_cache_uses_postprocessed_document(tmp_path, sample_db):
     app, _ = build_client_app(tmp_path, sample_db)
     first = app.openapi()
     assert first is app.openapi() and first is app.openapi_schema
-    _assert_openapi_limits(first, check_if_else=False)
+    _assert_openapi_limits(first)
 
 
 API_NUMERIC_SETTING_CASES = (
@@ -1618,14 +1607,6 @@ API_NUMERIC_SETTING_CASES = (
         ("1", 1),
         ("64", 64),
         ("SENSITIVE_RAW_DO_NOT_ECHO", "0", "65"),
-    ),
-    (
-        "WUWATERM_API_LONG_TEXT_INPUT_LIMIT",
-        "long_text_input_limit",
-        4096,
-        ("2000", 2000),
-        ("16384", 16384),
-        ("SENSITIVE_RAW_DO_NOT_ECHO", "1999", "16385"),
     ),
 )
 
@@ -3712,7 +3693,7 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     monkeypatch, tmp_path, sample_db
 ):
     disable_llm(monkeypatch)
-    app, store = build_client_app(tmp_path, sample_db, long_text_input_limit=6000)
+    app, store = build_client_app(tmp_path, sample_db)
     _, meta_token = issue_device(store, "meta client", [SCOPE_META])
 
     # Default /v1/meta keeps exact 11 keys + protocol header.
@@ -3735,7 +3716,6 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     )
     assert "dictionary-fallback-v1" in caps_body["capabilities"]
     assert "protected-translation-v1" not in caps_body["capabilities"]
-    assert "long-text-translation-v1" not in caps_body["capabilities"]
     assert "knowledge-retrieval-v1" not in caps_body["capabilities"]
 
     # Opt-in X-WuwaTerm-Meta-Features: capabilities-v1 appends protocol_version, capabilities, limits.
@@ -3753,7 +3733,6 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     assert optin_body["capabilities"] == caps_body["capabilities"]
     assert optin_body["limits"] == {
         "translation_max_chars": LLM_INPUT_CHAR_LIMIT,
-        "long_text_max_chars": 6000,
         "protected_max_structures": 256,
     }
 
@@ -3795,14 +3774,13 @@ def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
     assert default_refused.status_code == 503
     assert default_refused.json()["error"]["code"] == "llm_unavailable"
 
-    # Opt-in fallback="dictionary" and Telegram's dictionary_fallback=true both return exact 5 keys.
-    for extra in ({"fallback": "dictionary"}, {"dictionary_fallback": True}):
-        resp = post(app, "/v1/translations", {"text": "今天使用声骸", **extra}, token=token)
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert set(body) == _TRANSLATION_EXACT_5_KEYS
-        assert body["kind"] == "dictionary_fallback"
-        assert "Echo" in body["text"]
+    # Opt-in fallback="dictionary" returns exact 5 keys.
+    resp = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "dictionary"}, token=token)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) == _TRANSLATION_EXACT_5_KEYS
+    assert body["kind"] == "dictionary_fallback"
+    assert "Echo" in body["text"]
 
     # Explicit fallback="error" still fails with 503.
     explicit_err = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "error"}, token=token)
@@ -3810,16 +3788,14 @@ def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
     assert explicit_err.json()["error"]["code"] == "llm_unavailable"
 
 
-def test_translations_protected_and_compat_modes_preserve_default_5_keys(
+def test_translations_protected_mode_preserves_default_5_keys(
     monkeypatch, tmp_path, sample_db
 ):
-    seen_user_prompts: list[str] = []
     forced_responses: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         user_msg = payload["messages"][1]["content"]
-        seen_user_prompts.append(user_msg)
         content = forced_responses.pop(0) if forced_responses else user_msg
         return httpx.Response(
             200, json={"choices": [{"message": {"content": content}}]}
@@ -3852,31 +3828,7 @@ def test_translations_protected_and_compat_modes_preserve_default_5_keys(
     assert prot_body["protected_used"] is True
     assert prot_body["translated_segments"] == ["", "椿", " joins."]
 
-    # 3. Telegram `protected_text` compat mode accepts and strips `original`, returns `visible_segments`.
-    compat_resp = post(
-        app,
-        "/v1/translations",
-        {
-            "text": "今汐来了。",
-            "to": "en",
-            "protected_text": {
-                "visible_segments": ["", "今汐", "来了。"],
-                "structures": [
-                    {"original": "<b>SECRET_HTML_TAG</b>", "visible_context": ""},
-                    {"original": "</b>", "visible_context": ""},
-                ],
-            },
-        },
-        token=token,
-    )
-    assert compat_resp.status_code == 200, compat_resp.text
-    compat_body = compat_resp.json()
-    assert set(compat_body) == _TRANSLATION_EXACT_5_KEYS | {"visible_segments", "protected_used"}
-    assert compat_body["protected_used"] is True
-    assert len(compat_body["visible_segments"]) == 3
-    assert all("SECRET_HTML_TAG" not in p for p in seen_user_prompts)
-
-    # 4. Integrity failure: fallback_to_plain=False -> 503; fallback_to_plain=True -> plain retry.
+    # 3. Integrity failure: fallback_to_plain=False -> 503; fallback_to_plain=True -> plain retry.
     prot_payload = {
         "text": "测试句子。",
         "protected": {
@@ -3900,64 +3852,32 @@ def test_translations_protected_and_compat_modes_preserve_default_5_keys(
     assert recover_body["text"] == "Recovered plain text."
 
 
-def test_translations_long_text_opt_in_and_fail_closed_validation(
+def test_translations_reject_long_text_and_invalid_combinations(
     monkeypatch, tmp_path, sample_db
 ):
-    # The opt-in long-text route is asserted to split into two model calls;
-    # pin the previous execution window explicitly while the default is 4,500.
-    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     model_calls: list[dict] = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        model_calls.append(payload)
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": f"seg-{len(model_calls)}"}}]},
-        )
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - must not run
+        model_calls.append(json.loads(request.content))
+        return httpx.Response(500)
 
-    app, store = _transport_app(
-        tmp_path,
-        sample_db,
-        monkeypatch,
-        handler,
-        long_text_input_limit=3000,
-    )
+    app, store = _transport_app(tmp_path, sample_db, monkeypatch, handler)
     _, token = issue_device(store, "telegram client")
 
-    long_2500 = ("第一段测试文本。" * 160) + "\n\n" + ("第二段测试文本。" * 160)
-    assert 2000 < len(long_2500) <= 3000
-
-    # Without allow_long_text, > 2000 still fails with 422 input_too_long.
-    rejected_default = post(app, "/v1/translations", {"text": long_2500}, token=token)
-    assert rejected_default.status_code == 422
-    assert rejected_default.json()["error"]["code"] == "input_too_long"
-    assert model_calls == []
-
-    # With allow_long_text=True, segments cleanly and keeps exact 5 keys.
-    accepted_long = post(app, "/v1/translations", {"text": long_2500, "allow_long_text": True}, token=token)
-    assert accepted_long.status_code == 200, accepted_long.text
-    assert set(accepted_long.json()) == _TRANSLATION_EXACT_5_KEYS
-    assert len(model_calls) == 2
-    assert "Context rules" in model_calls[1]["messages"][0]["content"]
-
-    # Exceeding configured long_text_input_limit (3000) still fails with 422.
-    over_long_cap = post(app, "/v1/translations", {"text": "中" * 3001, "allow_long_text": True}, token=token)
-    assert over_long_cap.status_code == 422
-    assert over_long_cap.json()["error"]["code"] == "input_too_long"
+    # The retired opt-in of older clients is ignored: over the limit they get
+    # the same clear error as everyone else, never a truncated translation.
+    long_text = "第一段测试文本。" * 300
+    assert len(long_text) > LLM_INPUT_CHAR_LIMIT
+    for extra in ({}, {"allow_long_text": True}):
+        rejected = post(app, "/v1/translations", {"text": long_text, **extra}, token=token)
+        assert rejected.status_code == 422
+        assert rejected.json()["error"]["code"] == "input_too_long"
 
     # Fail-closed 400 invalid_request cases.
     bad_requests = [
-        {"text": "测试", "allow_long_text": True, "protected": {"visible_segments": ["a"], "structures": []}},
-        {"text": "测试", "fallback": "error", "dictionary_fallback": True},
         {"text": "测试", "fallback": "dictionary", "protected": {"visible_segments": ["a"], "structures": []}},
         {"protected": {"visible_segments": ["a", "b"], "structures": []}},
         {"protected": {"visible_segments": ["a"], "structures": [], "fallback_to_plain": True}},
-        {
-            "text": "测试",
-            "protected": {"visible_segments": ["a"], "structures": []},
-            "protected_text": {"visible_segments": ["a"], "structures": []},
-        },
         {"text": "测试", "context": {"retrieval_mode": "lexical"}},
         {"text": "测试", "context": {"retrieval_mode": "hybrid"}},
     ]
@@ -3965,6 +3885,7 @@ def test_translations_long_text_opt_in_and_fail_closed_validation(
         resp = post(app, "/v1/translations", bad_body, token=token)
         assert resp.status_code == 400, (bad_body, resp.text)
         assert resp.json()["error"]["code"] == "invalid_request"
+    assert model_calls == []
 
 
 @pytest.mark.parametrize("half_configured", [False, True])
@@ -4015,17 +3936,6 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
     assert response.json()["error"]["code"] == "llm_unavailable"
     assert transport_calls == 0
     assert app.state.llm_budget.in_window() == 0
-
-
-@pytest.mark.parametrize(
-    ("subdir", "overrides", "expected_limit"),
-    [("default", {}, DEFAULT_LONG_TEXT_INPUT_LIMIT), ("custom", {"long_text_input_limit": 6000}, 6000)],
-)
-def test_openapi_translation_request_schema_expresses_default_and_long_text_limits(
-    tmp_path, sample_db, subdir, overrides, expected_limit
-):
-    app, _ = build_client_app(tmp_path / subdir, sample_db, **overrides)
-    _assert_openapi_limits(app.openapi(), long_text_limit=expected_limit, check_terms=False)
 
 
 @pytest.mark.parametrize(

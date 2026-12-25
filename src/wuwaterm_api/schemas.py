@@ -115,21 +115,6 @@ from wuwaterm.application import (
 # --------------------------------------------------------------------------
 
 
-def _validate_protected_shape(model: Any) -> Any:
-    """One more visible segment than structures, and no isolated surrogates.
-
-    Shared by ``ProtectedTextRequestBody`` and its deprecated compat alias so
-    the two cannot drift apart in what they accept.
-    """
-    if len(model.visible_segments) != len(model.structures) + 1:
-        raise ValueError("one more visible segment than structures is required")
-    if any(_has_isolated_surrogate(seg) for seg in model.visible_segments) or any(
-        _has_isolated_surrogate(item.visible_context) for item in model.structures
-    ):
-        raise ValueError("protected payload contains an isolated surrogate")
-    return model
-
-
 class ProtectedStructureRequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     visible_context: str = Field(
@@ -167,36 +152,14 @@ class ProtectedTextRequestBody(BaseModel):
 
     @model_validator(mode="after")
     def validate_protected_shape(self) -> "ProtectedTextRequestBody":
-        return _validate_protected_shape(self)
-
-
-class ProtectedStructureCompatBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    original: str = Field(
-        default="",
-        description="Ignored opaque client token; never logged or forwarded to models.",
-    )
-    visible_context: str = Field(
-        default="",
-        max_length=PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
-    )
-
-
-class ProtectedTextCompatRequestBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    visible_segments: list[str] = Field(
-        min_length=1,
-        max_length=PROTECTED_MAX_STRUCTURES + 1,
-    )
-    structures: list[ProtectedStructureCompatBody] = Field(
-        default_factory=list,
-        max_length=PROTECTED_MAX_STRUCTURES,
-    )
-    fallback_to_plain: bool = Field(default=False)
-
-    @model_validator(mode="after")
-    def validate_protected_shape(self) -> "ProtectedTextCompatRequestBody":
-        return _validate_protected_shape(self)
+        """One more visible segment than structures, and no isolated surrogates."""
+        if len(self.visible_segments) != len(self.structures) + 1:
+            raise ValueError("one more visible segment than structures is required")
+        if any(_has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
+            _has_isolated_surrogate(item.visible_context) for item in self.structures
+        ):
+            raise ValueError("protected payload contains an isolated surrogate")
+        return self
 
 
 class TranslationRequestBody(BaseModel):
@@ -204,8 +167,8 @@ class TranslationRequestBody(BaseModel):
         default=None,
         description=(
             "Source text to translate. Plain text only. Required unless "
-            "`protected` is provided. Clients should send at most 2,000 "
-            "characters unless `allow_long_text` is true. The server applies its "
+            "`protected` is provided. At most 2,000 characters; send longer "
+            "documents to POST /v1/documents/translations. The server applies its "
             "authoritative limit after text preparation, so a normalized superset "
             "may be accepted; callers must not depend on that permissiveness."
         ),
@@ -233,20 +196,6 @@ class TranslationRequestBody(BaseModel):
             "`translated_segments` and `protected_used`."
         ),
     )
-    protected_text: ProtectedTextCompatRequestBody | None = Field(
-        default=None,
-        description=(
-            "Compatibility alias for protected-translation-v1 returning "
-            "`visible_segments` and `protected_used`."
-        ),
-    )
-    allow_long_text: bool = Field(
-        default=False,
-        description=(
-            "long-text-translation-v1, opt-in. Raises the plain-text input "
-            "limit to the server's configured long-text ceiling."
-        ),
-    )
     fallback: Literal["error", "dictionary"] | None = Field(
         default=None,
         description=(
@@ -254,10 +203,6 @@ class TranslationRequestBody(BaseModel):
             "`dictionary` to receive term-locked substitution (`kind: "
             "dictionary_fallback`) when no LLM is configured."
         ),
-    )
-    dictionary_fallback: bool | None = Field(
-        default=None,
-        description="Boolean compatibility alias for `fallback='dictionary'`.",
     )
     include_prompt_references: bool = Field(
         default=False,
@@ -269,41 +214,19 @@ class TranslationRequestBody(BaseModel):
             "so older servers ignore it safely."
         ),
     )
-    include_drafts: bool = Field(
-        default=False,
-        description=(
-            "Opt-in for POST /v1/translations/stream only. When true, the "
-            "stream adds `draft` events while the model is still writing a "
-            "segment. The other events and the checks stay the same. "
-            "Kept at top level so older servers ignore it safely."
-        ),
-    )
 
     @model_validator(mode="after")
     def validate_request_combinations(self) -> "TranslationRequestBody":
         if self.text is not None and _has_isolated_surrogate(self.text):
             raise ValueError("text contains an isolated surrogate")
-        if self.protected is not None and self.protected_text is not None:
-            raise ValueError("protected and protected_text are mutually exclusive")
-        protected_payload = (
-            self.protected if self.protected is not None else self.protected_text
-        )
-        if protected_payload is None and self.text is None:
-            raise ValueError("text is required for plain-text translation")
-        if protected_payload is not None and self.allow_long_text:
-            raise ValueError("allow_long_text cannot be combined with protected translation")
-        if self.fallback is not None and self.dictionary_fallback is not None:
-            if (self.fallback == "dictionary") != self.dictionary_fallback:
-                raise ValueError("fallback and dictionary_fallback conflict")
-        use_dictionary_fallback = (
-            self.fallback == "dictionary" or self.dictionary_fallback is True
-        )
-        if protected_payload is not None and use_dictionary_fallback:
+        if self.protected is None:
+            if self.text is None:
+                raise ValueError("text is required for plain-text translation")
+            return self
+        if self.fallback == "dictionary":
             raise ValueError("dictionary fallback is not supported for protected translation")
-        if (
-            protected_payload is not None
-            and protected_payload.fallback_to_plain
-            and (self.text is None or not self.text.strip())
+        if self.protected.fallback_to_plain and (
+            self.text is None or not self.text.strip()
         ):
             raise ValueError("fallback_to_plain requires non-blank text")
         return self
@@ -413,10 +336,6 @@ class TranslationResponseBody(BaseModel):
     translated_segments: list[str] | None = Field(
         default=None,
         description="Present only when the request opted into `protected`.",
-    )
-    visible_segments: list[str] | None = Field(
-        default=None,
-        description="Present only when the request opted into `protected_text`.",
     )
     protected_used: bool | None = Field(
         default=None,
@@ -816,7 +735,6 @@ CapabilityName = Literal[
     "localized-terms-candidates-v1",
     "localized-terms-v1",
     "long-doc-ledger-v1",
-    "long-text-translation-v1",
     "prompt-references-v1",
     "protected-translation-v1",
     "semantic-review-v1",
@@ -824,7 +742,6 @@ CapabilityName = Literal[
     "targeted-repair-v1",
     "targeted-review-v1",
     "translation-context-v1",
-    "translation-stream-v1",
     "unified-snapshot-v1",
     "user-memory-context-v1",
 ]
@@ -1667,86 +1584,6 @@ def _build_bounded_knowledge_query_response(
         hit.entity_type = _cap(hit.entity_type, 48, 96)
 
     return response
-
-
-# --------------------------------------------------------------------------
-# Streaming translation SSE event contracts (translation-stream-v1)
-# --------------------------------------------------------------------------
-
-
-class TranslationStreamSegmentSpanBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0)
-    start: int = Field(
-        ge=0,
-        description="Half-open start offset in Unicode scalars into the source text.",
-    )
-    end: int = Field(
-        ge=0,
-        description="Half-open end offset in Unicode scalars into the source text.",
-    )
-
-
-class TranslationStreamStartEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: str
-    protocol_version: Literal[1] = 1
-    direction: Literal["en", "zh"]
-    total_segments: int = Field(ge=1)
-    segments: list[TranslationStreamSegmentSpanBody]
-
-
-class TranslationStreamSegmentEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    index: int = Field(ge=0)
-    start: int = Field(
-        ge=0,
-        description="Half-open start offset in Unicode scalars into the source text.",
-    )
-    end: int = Field(
-        ge=0,
-        description="Half-open end offset in Unicode scalars into the source text.",
-    )
-    text: str
-    kind: Literal["noop", "exact", "fuzzy", "llm", "dictionary_fallback"]
-    dictionary_miss: bool
-    preview: Literal[True] = Field(
-        default=True,
-        description=(
-            "Preview segment only. Clients must not auto-commit preview segments "
-            "to translation memory until `event: complete` arrives."
-        ),
-    )
-
-
-class TranslationStreamDraftEventBody(TranslationStreamSegmentSpanBody):
-    text: str = Field(
-        min_length=1,
-        description=(
-            "All finished sentences of this segment so far, unchecked. Replaces "
-            "the previous draft of the segment; `segment` replaces it in turn."
-        ),
-    )
-
-
-class TranslationStreamProgressEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    completed_segments: int = Field(ge=0)
-    total_segments: int = Field(ge=1)
-    stage: str
-
-
-class TranslationStreamCompleteEventBody(TranslationResponseBody):
-    """Terminal SSE event mirroring POST /v1/translations after full validation."""
-
-
-class TranslationStreamErrorEventBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    request_id: str
-    code: ErrorCode
-    message: str
-    completed_segments: int = Field(ge=0)
-    retryable: bool
 
 
 # --------------------------------------------------------------------------

@@ -256,15 +256,7 @@ def _serialize_context(context: Any) -> Any:
             tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
         ),
         "retrieval_mode": getattr(context, "retrieval_mode", "auto"),
-        # An explicit register overrides the source-derived one, so it must
-        # enter the key; a merely derived register is already determined by
-        # the hashed source text in the input payload.
-        "register": getattr(context, "register", None),
     }
-    # Legacy units can use archive evidence outside the current span.
-    archive = getattr(context, "archive_document", None)
-    if archive is not None:
-        payload["archive_document"] = archive
     return payload
 
 

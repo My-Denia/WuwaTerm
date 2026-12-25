@@ -8,7 +8,10 @@ that wrote it:
   the credential probe and the operator-gated scrape endpoint;
 * :mod:`wuwaterm_api.routes.dictionary` — meta-scoped reads over the dictionary
   and the companion knowledge base;
-* :mod:`wuwaterm_api.routes.translate` — the model-backed translation endpoint;
+* :mod:`wuwaterm_api.routes.translate` — the model-backed translation endpoint
+  for short text;
+* :mod:`wuwaterm_api.routes.documents` — the streamed, resumable endpoint for
+  whole documents;
 * :mod:`wuwaterm_api.routes.review` — every endpoint that judges a
   source/target pair.
 

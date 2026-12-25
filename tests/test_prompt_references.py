@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import re
 from pathlib import Path
 from typing import Any
@@ -206,13 +205,11 @@ def _build_api_app(
     handler: Any,
     *,
     kb_path: Path | None = None,
-    long_text_input_limit: int = 8000,
     max_body_bytes: int = 128 * 1024,
 ):
     settings = build_settings(
         tmp_path,
         db_path,
-        long_text_input_limit=long_text_input_limit,
         max_body_bytes=max_body_bytes,
     )
     store = DeviceStore(settings.device_db_path)
@@ -603,68 +600,14 @@ def test_paragraph_repair_and_pre_transport_failure(
     assert current_prompt_reference_collector() is None
 
 
-def test_long_text_kb_swap_between_calls_and_protected_fallback(
+def test_protected_fallback_records_both_calls(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
-    # Two segments are required to observe the KB swap between calls; pin the
-    # previous execution window explicitly while the default is 4,500 scalars.
-    monkeypatch.setenv("WUWATERM_TRANSLATION_SEGMENT_LIMIT", "1800")
     db_path = tmp_path / "terms.db"
     kb_path = tmp_path / "knowledge.db"
     terms_rev = _create_terms_db(db_path)
     _create_kb_db(kb_path, terms_db_revision=terms_rev, gloss_suffix=" v1", commit="commit-v1")
     _configure_llm(monkeypatch)
-
-    kb_runtime = KnowledgeRuntime(kb_path)
-    service = TermService(db_path)
-    rev1 = kb_runtime.status(service).knowledge_revision
-    assert rev1 is not None
-
-    # Swap KB after first segment call completes
-    seg_call = 0
-    rev2_holder: list[str] = []
-
-    def long_text_handler(request: httpx.Request) -> httpx.Response:
-        nonlocal seg_call
-        seg_call += 1
-        if seg_call == 1:
-            tmp_kb = tmp_path / "knowledge_v2.db"
-            _create_kb_db(
-                tmp_kb,
-                terms_db_revision=terms_rev,
-                gloss_suffix=" v2",
-                commit="commit-v2",
-            )
-            os.replace(tmp_kb, kb_path)
-            rev2 = kb_runtime.status(service).knowledge_revision
-            assert rev2 is not None and rev2 != rev1
-            rev2_holder.append(rev2)
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": f"Translated seg {seg_call}."}}]}
-        )
-
-    app, store, _ = _build_api_app(
-        tmp_path, db_path, long_text_handler, kb_path=kb_path, long_text_input_limit=6000
-    )
-    _, token = issue_device(store, "long-client")
-
-    long_text = ("冷凝属性说明。" + "这是一段用于触发长文分段翻译的测试句子。" * 55) + "\n\n" + (
-        "夜归军团驻防说明。" + "这是第二段用于验证知识库切换后修订分别记录的文本。" * 55
-    )
-    assert len(long_text) > 2000
-
-    resp = post(
-        app,
-        "/v1/translations",
-        {"text": long_text, "to": "en", "allow_long_text": True, "include_prompt_references": True},
-        token=token,
-    )
-    assert resp.status_code == 200, resp.text
-    pr = resp.json()["prompt_references"]
-    assert len(pr["calls"]) >= 2
-    assert pr["calls"][0]["knowledge_revision"] == rev1
-    assert pr["calls"][1]["knowledge_revision"] == rev2_holder[0]
-    assert pr["knowledge_revisions"] == [rev1, rev2_holder[0]]
 
     prot_calls = 0
 
@@ -936,18 +879,18 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
     assert set(r_off.json()) == _TRANSLATION_EXACT_5_KEYS
     assert "prompt_references" in r_on.json()
 
-    # 2. Protected compat alias `protected_text` + noop protected
-    compat_payload = {
+    # 2. Noop protected
+    noop_payload = {
         "to": "en",
-        "protected_text": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]},
+        "protected": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]},
     }
-    r_compat_off = post(app, "/v1/translations", compat_payload, token=token)
-    assert r_compat_off.status_code == 200
-    assert "prompt_references" not in r_compat_off.json() and "visible_segments" in r_compat_off.json()
+    r_noop_off = post(app, "/v1/translations", noop_payload, token=token)
+    assert r_noop_off.status_code == 200
+    assert "prompt_references" not in r_noop_off.json() and "translated_segments" in r_noop_off.json()
 
-    r_compat_on = post(app, "/v1/translations", {**compat_payload, "include_prompt_references": True}, token=token)
-    assert r_compat_on.status_code == 200
-    assert r_compat_on.json()["prompt_references"] == _EMPTY_PR
+    r_noop_on = post(app, "/v1/translations", {**noop_payload, "include_prompt_references": True}, token=token)
+    assert r_noop_on.status_code == 200
+    assert r_noop_on.json()["prompt_references"] == _EMPTY_PR
 
     # 3. Ordinary translation whose translated text alone exceeds 60 KiB:
     return_huge = True

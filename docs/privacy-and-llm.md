@@ -103,8 +103,8 @@ model or sending any text anywhere.
 Translation context (`translation-context-v1`, [ADR 0019](adr/0019-document-context-and-human-precedents.md))
 is opt-in per request. With `context`, the previous segment's source and
 translation (at most 400 scalars each) and the listed precedents go into the
-same model request. Long texts that Core cuts itself (Telegram channel posts
-over the per-call limit) carry the previous segment the same way.
+same model request. Documents that Core cuts itself
+(`POST /v1/documents/translations`) carry the previous segment the same way.
 
 Three further members ride the same opt-in `context` as
 `user-memory-context-v1` ([ADR 0021](adr/0021-local-user-termbase.md),

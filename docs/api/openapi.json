@@ -21,7 +21,6 @@
                 "localized-terms-candidates-v1",
                 "localized-terms-v1",
                 "long-doc-ledger-v1",
-                "long-text-translation-v1",
                 "prompt-references-v1",
                 "protected-translation-v1",
                 "semantic-review-v1",
@@ -29,7 +28,6 @@
                 "targeted-repair-v1",
                 "targeted-review-v1",
                 "translation-context-v1",
-                "translation-stream-v1",
                 "unified-snapshot-v1",
                 "user-memory-context-v1"
               ],
@@ -2940,25 +2938,6 @@
         "title": "PromptReferencesBody",
         "type": "object"
       },
-      "ProtectedStructureCompatBody": {
-        "additionalProperties": false,
-        "properties": {
-          "original": {
-            "default": "",
-            "description": "Ignored opaque client token; never logged or forwarded to models.",
-            "title": "Original",
-            "type": "string"
-          },
-          "visible_context": {
-            "default": "",
-            "maxLength": 32,
-            "title": "Visible Context",
-            "type": "string"
-          }
-        },
-        "title": "ProtectedStructureCompatBody",
-        "type": "object"
-      },
       "ProtectedStructureRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2971,38 +2950,6 @@
           }
         },
         "title": "ProtectedStructureRequestBody",
-        "type": "object"
-      },
-      "ProtectedTextCompatRequestBody": {
-        "additionalProperties": false,
-        "properties": {
-          "fallback_to_plain": {
-            "default": false,
-            "title": "Fallback To Plain",
-            "type": "boolean"
-          },
-          "structures": {
-            "items": {
-              "$ref": "#/components/schemas/ProtectedStructureCompatBody"
-            },
-            "maxItems": 256,
-            "title": "Structures",
-            "type": "array"
-          },
-          "visible_segments": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 257,
-            "minItems": 1,
-            "title": "Visible Segments",
-            "type": "array"
-          }
-        },
-        "required": [
-          "visible_segments"
-        ],
-        "title": "ProtectedTextCompatRequestBody",
         "type": "object"
       },
       "ProtectedTextRequestBody": {
@@ -4906,30 +4853,7 @@
         "type": "object"
       },
       "TranslationRequestBody": {
-        "else": {
-          "properties": {
-            "text": {
-              "maxLength": 2000
-            }
-          }
-        },
-        "if": {
-          "properties": {
-            "allow_long_text": {
-              "const": true
-            }
-          },
-          "required": [
-            "allow_long_text"
-          ]
-        },
         "properties": {
-          "allow_long_text": {
-            "default": false,
-            "description": "long-text-translation-v1, opt-in. Raises the plain-text input limit to the server's configured long-text ceiling.",
-            "title": "Allow Long Text",
-            "type": "boolean"
-          },
           "context": {
             "anyOf": [
               {
@@ -4940,18 +4864,6 @@
               }
             ],
             "description": "translation-context-v1, opt-in. Send it only when GET /v1/capabilities lists translation-context-v1: older servers ignore it silently. A present context, even {}, applies the context rules to this request; the response shape is unchanged."
-          },
-          "dictionary_fallback": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Boolean compatibility alias for `fallback='dictionary'`.",
-            "title": "Dictionary Fallback"
           },
           "fallback": {
             "anyOf": [
@@ -4968,12 +4880,6 @@
             ],
             "description": "dictionary-fallback-v1, opt-in. Defaults to `error`; set to `dictionary` to receive term-locked substitution (`kind: dictionary_fallback`) when no LLM is configured.",
             "title": "Fallback"
-          },
-          "include_drafts": {
-            "default": false,
-            "description": "Opt-in for POST /v1/translations/stream only. When true, the stream adds `draft` events while the model is still writing a segment. The other events and the checks stay the same. Kept at top level so older servers ignore it safely.",
-            "title": "Include Drafts",
-            "type": "boolean"
           },
           "include_prompt_references": {
             "default": false,
@@ -4992,20 +4898,9 @@
             ],
             "description": "protected-translation-v1, opt-in. When set, the response adds `translated_segments` and `protected_used`."
           },
-          "protected_text": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProtectedTextCompatRequestBody"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Compatibility alias for protected-translation-v1 returning `visible_segments` and `protected_used`."
-          },
           "text": {
-            "description": "Source text to translate. Plain text only. Required unless `protected` is provided. Clients should send at most 2,000 characters unless `allow_long_text` is true. The server applies its authoritative limit after text preparation, so a normalized superset may be accepted; callers must not depend on that permissiveness.",
-            "maxLength": 4096,
+            "description": "Source text to translate. Plain text only. Required unless `protected` is provided. At most 2,000 characters; send longer documents to POST /v1/documents/translations. The server applies its authoritative limit after text preparation, so a normalized superset may be accepted; callers must not depend on that permissiveness.",
+            "maxLength": 2000,
             "title": "Text",
             "type": "string"
           },
@@ -5024,13 +4919,6 @@
             ],
             "description": "Force the target language. Omit or send null to auto-detect from the source text.",
             "title": "To"
-          }
-        },
-        "then": {
-          "properties": {
-            "text": {
-              "maxLength": 4096
-            }
           }
         },
         "title": "TranslationRequestBody",
@@ -5110,21 +4998,6 @@
             ],
             "description": "Present only when the request opted into `protected`.",
             "title": "Translated Segments"
-          },
-          "visible_segments": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present only when the request opted into `protected_text`.",
-            "title": "Visible Segments"
           }
         },
         "required": [
@@ -7474,136 +7347,6 @@
           }
         ],
         "summary": "Create Translation",
-        "tags": [
-          "translation"
-        ]
-      }
-    },
-    "/v1/translations/stream": {
-      "post": {
-        "description": "Stream segment-level translation previews followed by validated completion.",
-        "operationId": "create_translation_stream_v1_translations_stream_post",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TranslationRequestBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              },
-              "text/event-stream": {
-                "schema": {
-                  "type": "string"
-                }
-              }
-            },
-            "description": "Server-Sent Events stream (`translation-stream-v1`). Emits `start`, `segment` (`preview: true`), `progress`, and terminal `complete` or `error` events with Unicode scalar half-open `[start, end)` offsets. With `include_drafts`, a segment may be preceded by `draft` events (`index`, `start`, `end`, `text`): unchecked text that replaces the segment's previous draft, is never counted as progress and must not be stored. After `error`, discard every draft that no `segment` replaced. Protected requests, dictionary hits and cached translations send none."
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Invalid request"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Missing or invalid credential"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Scope not granted"
-          },
-          "413": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Body too large"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Input rejected"
-          },
-          "429": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Rate limited"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Internal error"
-          },
-          "503": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "A dependency this request needs is temporarily unavailable: the translation model, the credential store, or the post-admission device re-check. Classified as `llm_unavailable` or `internal`; the 503 status is what distinguishes it from a genuine 500. Retryable."
-          },
-          "504": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorResponseBody"
-                }
-              }
-            },
-            "description": "Request exceeded the server time budget. Classified as `internal`: the enumerated code set is closed, so the HTTP status is what distinguishes a timeout from a genuine 500."
-          }
-        },
-        "security": [
-          {
-            "HTTPBearer": []
-          }
-        ],
-        "summary": "Create Translation Stream",
         "tags": [
           "translation"
         ]

@@ -325,7 +325,6 @@ async def read_meta(
         payload["capabilities"] = list(caps)
         payload["limits"] = {
             "translation_max_chars": LLM_INPUT_CHAR_LIMIT,
-            "long_text_max_chars": request.app.state.settings.long_text_input_limit,
             "protected_max_structures": PROTECTED_MAX_STRUCTURES,
         }
         headers[META_FEATURES_HEADER] = ",".join(sorted(features))

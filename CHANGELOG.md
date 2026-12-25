@@ -5,6 +5,54 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+### Contract changes
+
+- Long text now has one implementation, `POST /v1/documents/translations`. The
+  earlier path is removed. The current releases, Web `0.26.0`, Windows `0.28.0`
+  and Telegram `0.19.1`, do not use it and need no change.
+  - `POST /v1/translations/stream` is gone and answers HTTP `404`.
+  - `POST /v1/translations` accepts at most 2,000 characters. `allow_long_text`
+    and `include_drafts` are no longer part of the request; a client that still
+    sends them has them ignored, and longer text gets HTTP `422 input_too_long`.
+  - `GET /v1/capabilities` no longer lists `translation-stream-v1` or
+    `long-text-translation-v1`, and the opt-in `limits` of `GET /v1/meta` no
+    longer carry `long_text_max_chars`.
+  - `WUWATERM_API_LONG_TEXT_INPUT_LIMIT` and
+    `WUWATERM_TRANSLATION_SEGMENT_LIMIT` have no effect and can be deleted from
+    `.env`.
+  - The aliases `protected_text` and `dictionary_fallback` are removed from the
+    request, and `visible_segments` from the response. Send `protected` and
+    `fallback: "dictionary"`, and read `translated_segments`. Requests that
+    still carry the aliases have them ignored.
+  - In the Python package, `translate_request_async` loses `input_limit`,
+    `on_segment`, `should_cancel`, `on_draft` and `dictionary_preparation`;
+    `DocumentRequest` loses `preset`, `segment_limit`, `stream_first_window` and
+    `context`; `TranslationContext` loses `register`; `DocLedger` and the
+    `TranslationStream*` models are removed.
+
+### Upgrade
+
+Update these older clients before or together with Core:
+
+- **Windows `0.26.0` and earlier:** quick translation of more than 2,000
+  characters fails with a message that the text is longer than the service
+  allows. `0.24.0` to `0.26.0` could translate such text until now; earlier
+  versions already had this limit. Manuscripts still translate, but `0.24.0` to
+  `0.26.0` lose the live preview. This also applies when the app installs this
+  Core for local use. `0.27.0` and later are unaffected.
+- **Web `0.19.0` to `0.22.0`:** translation falls back from the stream to
+  `POST /v1/translations`, without the live preview. For up to five minutes
+  after the Core upgrade, these versions still try the stream first. `0.19.0`
+  to `0.21.0` then fall back on their own, but the text counts twice against
+  the site quota. `0.22.0` shows an error instead, and each attempt counts
+  against the quota. Other versions are unaffected.
+- **Telegram `0.17.0` and earlier:** posts still translate, but as plain text
+  without their formatting. With no model configured they report that
+  translation is unavailable instead of returning a dictionary substitution.
+  `0.18.0` and later are unaffected.
+
 ## 0.42.0 - 2026-12-25
 
 - More official game terms reach translations cleanly in both directions, and

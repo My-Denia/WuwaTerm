@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from bisect import bisect_right
 from collections.abc import AsyncGenerator
@@ -50,11 +51,48 @@ from ..schemas import (
     DocumentErrorResponseBody,
     DocumentTranslationRequest,
 )
-from .translate import encode_sse, with_keepalives
 
 LOGGER = logging.getLogger("wuwaterm_api")
 
 router = APIRouter(prefix=f"/{API_VERSION}")
+
+STREAM_KEEPALIVE_SECONDS = 15.0
+
+# JSON leaves these scalars raw inside strings (``ensure_ascii=False``), but
+# an SSE client that splits lines with Python's ``str.splitlines`` treats them
+# as line breaks and cuts one ``data:`` line in half. Escaping them keeps one
+# data line per event; a JSON parser restores the original scalar.
+_SSE_LINE_BREAK_ESCAPES = str.maketrans(
+    {"\u0085": r"\u0085", "\u2028": r"\u2028", "\u2029": r"\u2029"}
+)
+
+
+def encode_sse(event: str, payload: dict[str, Any]) -> str:
+    data = json.dumps(
+        payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
+    ).translate(_SSE_LINE_BREAK_ESCAPES)
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+async def with_keepalives(frames: AsyncGenerator[str, None]) -> AsyncGenerator[str, None]:
+    """Send comments during a slow frame without restarting the pending work."""
+    async with aclosing(frames):
+        while True:
+            pending = asyncio.ensure_future(anext(frames))
+            try:
+                while not pending.done():
+                    ready, _ = await asyncio.wait((pending,), timeout=STREAM_KEEPALIVE_SECONDS)
+                    if not ready:
+                        yield ": keepalive\n\n"
+                frame = pending.result()
+            except StopAsyncIteration:
+                return
+            finally:
+                if not pending.done():
+                    pending.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(pending, return_exceptions=True)
+            yield frame
 
 
 class _DocumentStream(StreamingResponse):
