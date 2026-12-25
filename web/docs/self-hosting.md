@@ -376,6 +376,10 @@ Without the `sqlite3` tool, move that file away instead, with `pool.sqlite3-wal`
 `pool.sqlite3-shm` if they are there: a new one is created, and the day's counts
 start again from zero.
 
+For versions after `0.27.0`, upgrade the Core API to `0.43.0` or later first. With
+an older Core nothing fails or goes missing, but if a translation is cut off with
+1,801 to 2,000 characters left, continuing it can count one part twice.
+
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;
 retain their owner-only permissions. Keep the Core API's dictionary, device store
