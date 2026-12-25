@@ -119,13 +119,18 @@ def test_misaligned_history_rejected_before_first_lease():
     asyncio.run(check())
 
 
-def test_single_retranslation_scope_uses_the_full_short_window():
-    source = "前文" + "风" * 1999 + "后文"
-    segments, pending = plan_document(
-        DocumentRequest(source, False, scope=((2, 2001),))
-    )
-    assert pending == {2}
-    assert [(s.start, s.end) for s in segments] == [(0, 2), (2, 2001), (2001, 2003)]
+def test_what_is_left_is_cut_as_the_whole_text_was():
+    paragraphs = [char * size + "。" for char, size in (("风", 1500), ("雨", 1000), ("雪", 900))]
+    source = "\n".join(paragraphs)
+    whole, _ = plan_document(DocumentRequest(source, False))
+    left = (whole[1].start, len(source))
+    assert left[1] - left[0] <= 2000
+    segments, pending = plan_document(DocumentRequest(source, False, scope=(left,)))
+    assert segments == whole
+    assert pending == {s.start for s in whole[1:]}
+
+    short = "\n".join(paragraphs[1:])
+    assert len(plan_document(DocumentRequest(short, False))[0]) == 1
 
 
 @pytest.mark.parametrize(

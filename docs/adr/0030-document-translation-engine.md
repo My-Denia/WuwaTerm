@@ -1,7 +1,8 @@
 # ADR 0030: One Core engine for document translation
 
 - Status: Accepted (amended 2026-12-25 for whole-document streaming batches and
-  the retirement of the `legacy_long` compatibility path)
+  the retirement of the `legacy_long` compatibility path, and 2026-12-26 for
+  units that no longer depend on how much text is left)
 - Date: 2026-12-24
 
 ## Problem
@@ -45,11 +46,17 @@ On resume, the client resubmits the current manuscript with the same
 direction and scope, completed spans and the context permitted by the
 user's memory settings. Core reconstructs context in source order without
 rerunning retrieval or the model for completed units. Completion changes
-which units to skip, never where to cut. Core keeps no document session
-between requests. With `max_units=1` (and unchanged inputs and resources),
-resuming after any unit produces byte-identical subsequent model messages;
-multi-unit runs resume from the first uncommitted unit without re-sending
-committed groups.
+which units to skip, never where to cut, so the length of the whole text
+sets the unit limit, not the length of the scope: a text of at most 2,000
+scalars is one unit, and any longer text is cut at 1,800. A client that
+sends only what is left gets the units the first run had, and a site that
+counts characters per unit does not count them again. One case can still cut
+differently: next to a sentence longer than 1,800 scalars, which is cut
+mid-sentence (`hard_cut`), a scope that starts after completed units may join
+paragraphs in another way. Core keeps no document session between requests.
+With `max_units=1` (and unchanged inputs and resources), resuming after any
+unit produces byte-identical subsequent model messages; multi-unit runs resume
+from the first uncommitted unit without re-sending committed groups.
 
 Clients must not cut translation units, loop over them or cache per-unit
 prompt projections. They retain editing and review boundaries, alignment,
@@ -71,7 +78,7 @@ client requests one unit at a time, Core chooses the next unit.
 
 | Segmentation and batching | Earlier renderings | Genre |
 |---|---|---|
-| 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A single scope of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
+| 1,800-scalar units (`segmentation-v1`); contiguous pending plain units stream in one batch up to 11,000 scalars (bounded by `max_units`). A text of at most 2,000 scalars translates whole. | Machine suggestions remain tentative, separate from human confirmations (empty on a fresh single-batch run; carried across `max_units=1`, resume, >11,000-scalar batches, and fallback) | Per batch / unit |
 
 ## Rollout
 
