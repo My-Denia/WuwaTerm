@@ -1,23 +1,12 @@
 """Protocol-neutral translation application layer.
 
-This module owns the shared dictionary-first pipeline used by Telegram command
-handlers, the HTTP API, and the API process's private web layer:
+This module owns the dictionary-first pipeline shared by the HTTP API, the CLI
+and library callers:
 
     prepare -> resolve direction -> exact dictionary hit -> trusted fuzzy hit
     -> input length gate -> long-text splitting -> dictionary-guided LLM call
 
-Linked-channel auto-translation is intentionally different: ``channel.py``
-owns channel admission, freshness, edit and delivery orchestration and calls
-the protocol-neutral term and sentence primitives directly. It does not return
-a :class:`TranslationOutcome` from this pipeline.
-
-Nothing here knows about Telegram, HTTP, chats, users or markup formats. For
-callers that use this pipeline, the one adapter-specific step is injected:
-
-* ``markup_translator`` — an adapter-supplied async callable that translates a
-  markup payload (Telegram HTML today) while preserving its structure. The
-  Telegram command adapter injects one; the HTTP API deliberately injects none
-  and is therefore plain-text only.
+Nothing here knows about Telegram, HTTP, chats, users or markup formats.
 
 Text longer than one model request is cut with segmentation-v1 (ADR 0019): each
 segment's whitespace separators are copied verbatim and only its core is
@@ -25,8 +14,8 @@ translated, with the previous segment as read-only context.
 
 Pipeline callers receive a :class:`TranslationOutcome` and decide how to
 render it.
-User-facing wording that belongs to a protocol (bilingual Telegram notices,
-HTTP error envelopes) stays in the adapter; this layer returns a stable
+User-facing wording that belongs to a protocol (chat notices, HTTP error
+envelopes) stays in the adapter; this layer returns a stable
 ``kind`` plus a stable ``error_code`` from :data:`TRANSLATION_ERROR_CODES`.
 """
 
@@ -64,13 +53,15 @@ from .lookup import (
     select_preferred_exact_entry as select_preferred_exact_entry,
 )
 from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
-from .normalize import count_cjk as count_cjk
-from .normalize import count_latin as count_latin
-from .normalize import normalize_ascii, normalize_prose_text
-from .normalize import normalize_text as normalize_text
+from .normalize import (
+    count_cjk,
+    count_latin,
+    normalize_ascii,
+    normalize_prose_text,
+    normalize_text,
+)
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
-from .protected_text import ProtectedTextIntegrityError as ProtectedTextIntegrityError
 from .review import (
     MAX_SIDE_SCALARS,
     REASON_AMBIGUOUS_MENTION,
@@ -83,7 +74,6 @@ from .review import (
 )
 from . import request_trace
 from . import semantic_review_contract as _semantic_contract
-from .segmentation import Segment as Segment
 from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
 from .semantic_review import (
     SEMANTIC_MODEL_ENV,
@@ -115,14 +105,10 @@ from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS as MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
     ENTITY_PROFILE_PRONOUNS as ENTITY_PROFILE_PRONOUNS,
     RENDERING_AUTHORITIES as RENDERING_AUTHORITIES,
-    RENDERING_AUTHORITY_AUTO as RENDERING_AUTHORITY_AUTO,
-    RENDERING_AUTHORITY_HUMAN as RENDERING_AUTHORITY_HUMAN,
     DocumentAnchor as DocumentAnchor,
     EntityProfile as EntityProfile,
     EstablishedRendering as EstablishedRendering,
-    SectionPathTracker as SectionPathTracker,
     extract_document_anchor as extract_document_anchor,
-    extract_established_renderings as extract_established_renderings,
 )
 from .document_selection import (
     Choice as Choice,
@@ -178,23 +164,12 @@ from .knowledge_inspect import (
     inspect_knowledge as inspect_knowledge,
 )
 from .knowledge_runtime import (
-    DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
-    DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
-    DEFAULT_MAX_CONTEXTS_PER_HIT as DEFAULT_MAX_CONTEXTS_PER_HIT,
-    DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
     KnowledgeReadScope,
-    KnowledgeContextSnippet as KnowledgeContextSnippet,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
-    KnowledgeEvidenceKind as KnowledgeEvidenceKind,
-    KnowledgeMatchReason as KnowledgeMatchReason,
-    KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeQueryMode as KnowledgeQueryMode,
-    KnowledgeRelationDirection as KnowledgeRelationDirection,
-    KnowledgeRelationEvidence as KnowledgeRelationEvidence,
     KnowledgeRuntime as KnowledgeRuntime,
-    KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     KnowledgeUnavailableError as KnowledgeUnavailableError,
     project_knowledge_query_result as project_knowledge_query_result,
 )
@@ -204,15 +179,7 @@ from .prompt_references import (
     PROMPT_REFERENCES_MAX_CALLS as PROMPT_REFERENCES_MAX_CALLS,
     PROMPT_REFERENCES_MAX_ITEMS as PROMPT_REFERENCES_MAX_ITEMS,
     PROMPT_REFERENCES_MAX_RESPONSE_BYTES as PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    PromptCallAttemptKind as PromptCallAttemptKind,
-    PromptCallOutcome as PromptCallOutcome,
-    PromptReferenceCall as PromptReferenceCall,
     PromptReferenceCollector as PromptReferenceCollector,
-    PromptReferenceItem as PromptReferenceItem,
-    PromptReferenceKind as PromptReferenceKind,
-    PromptReferenceRecord as PromptReferenceRecord,
-    PromptReferencesSnapshot as PromptReferencesSnapshot,
-    RenderedPromptReferences as RenderedPromptReferences,
     collect_prompt_references as collect_prompt_references,
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
@@ -220,7 +187,6 @@ from .prompt_references import (
 from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
-    DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError as LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
@@ -247,7 +213,6 @@ from .translation_plan import (
     MAX_MEMORY_REFERENCES as MAX_MEMORY_REFERENCES,
     MEMORY_REFERENCE_MATCH_KINDS as MEMORY_REFERENCE_MATCH_KINDS,
     MemoryReference as MemoryReference,
-    MemoryReferenceMatchKind as MemoryReferenceMatchKind,
     OperationExecutionBudget as OperationExecutionBudget,
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
 )
@@ -307,13 +272,9 @@ KIND_LLM: Literal["llm"] = "llm"
 KIND_DICTIONARY_FALLBACK: Literal["dictionary_fallback"] = "dictionary_fallback"
 KIND_ERROR: Literal["error"] = "error"
 
-TRANSLATION_KINDS = frozenset(
-    {KIND_NOOP, KIND_EXACT, KIND_FUZZY, KIND_LLM, KIND_DICTIONARY_FALLBACK, KIND_ERROR}
-)
-
 # Error codes are part of the published contract: adapters map them to their
-# own transport (HTTP status, Telegram notice) but must not invent new ones
-# without extending this set.
+# own transport (HTTP status) but must not invent new ones without extending
+# this set.
 ERROR_UNAUTHORIZED = "unauthorized"
 ERROR_FORBIDDEN = "forbidden"
 ERROR_RATE_LIMITED = "rate_limited"
@@ -339,8 +300,7 @@ TRANSLATION_ERROR_CODES = frozenset(
 DIRECTION_TO_CHINESE: Literal["zh"] = "zh"
 DIRECTION_TO_ENGLISH: Literal["en"] = "en"
 
-# Protocol-neutral pipeline messages. Adapters may replace them; the Telegram
-# adapter keeps them verbatim because they are already its published wording.
+# Protocol-neutral pipeline messages. Adapters may replace them.
 EMPTY_INPUT_MESSAGE = "Nothing to translate after removing metadata."
 
 
@@ -417,16 +377,12 @@ class ProtectedTranslationOutcome:
 
 @dataclass(frozen=True)
 class TranslationJob:
-    """One protocol-neutral translation request.
+    """One protocol-neutral plain-text translation request.
 
-    ``markup`` carries an optional adapter-specific rich-text payload that only
-    a matching ``markup_translator`` understands. Adapters without markup pass
-    ``None`` and always get plain text back. ``context`` is opt-in and applies
-    to the plain-text model path only.
+    ``context`` is opt-in and applies to the plain-text model path only.
     """
 
     text: str
-    markup: str | None = None
     forced_to_chinese: bool | None = None
     context: TranslationContext | None = None
 
@@ -437,14 +393,13 @@ class TranslationOutcome:
 
     ``dictionary_miss`` reports that the answer came from the LLM for a short
     query with no locked dictionary term; adapters decide whether and how to
-    surface that (the Telegram adapter appends its bilingual flag).
+    surface that.
     """
 
     kind: TranslationKind
     text: str
     to_chinese: bool = False
     dictionary_miss: bool = False
-    markup_used: bool = False
     error_code: str | None = None
     llm_failure: LLMFailureDiagnostic | None = field(
         default=None, compare=False, repr=False
@@ -457,25 +412,6 @@ class TranslationOutcome:
     @property
     def failed(self) -> bool:
         return self.kind == KIND_ERROR
-
-
-@dataclass(frozen=True)
-class MarkupTranslation:
-    """What an adapter's markup translator reports back to the pipeline.
-
-    Exactly one of the three shapes is meaningful:
-
-    * ``text`` set — markup translated successfully.
-    * ``fallback_to_plain`` — markup translation is not possible or produced
-      structurally broken output; retry the plain path (formatting is lost but
-      the request is still answered).
-    * ``message`` + ``error_code`` — hard failure; the pipeline stops.
-    """
-
-    text: str | None = None
-    message: str | None = None
-    error_code: str | None = None
-    fallback_to_plain: bool = False
 
 
 _P = ParamSpec("_P")
@@ -492,7 +428,6 @@ class Offload(Protocol):
     ) -> Awaitable[_R]: ...
 
 
-MarkupTranslator = Callable[..., Awaitable[MarkupTranslation]]
 # Called immediately before each LLM request, after the concurrency slot is
 # held; awaitable results are awaited. Raise to refuse without an upstream call.
 LlmCallGuard = Callable[[], None | Awaitable[None]]
@@ -806,7 +741,6 @@ def _dictionary_fallback_outcome(outcome: TranslationOutcome) -> TranslationOutc
         text=outcome.text,
         to_chinese=outcome.to_chinese,
         dictionary_miss=outcome.dictionary_miss,
-        markup_used=outcome.markup_used,
     )
 
 
@@ -1213,7 +1147,6 @@ async def translate_request_async(
     translator: SentenceTranslator,
     request: TranslationJob,
     *,
-    markup_translator: MarkupTranslator | None = None,
     before_llm_call: LlmCallGuard | None = None,
     offload: Offload | None = None,
     execution_budget: OperationExecutionBudget | None = None,
@@ -1244,7 +1177,6 @@ async def translate_request_async(
         execution_budget=execution_budget, llm_config=llm_config,
         before_llm_call=before_llm_call, translation_cache=translation_cache,
         offload=offload, allow_dictionary_fallback=allow_dictionary_fallback,
-        markup_translator=markup_translator,
     )
 
 
@@ -1262,7 +1194,6 @@ async def _translate_prepared(
     offload: Offload | None,
     allow_dictionary_fallback: bool,
     on_draft: Callable[[str], None] | None = None,
-    markup_translator: MarkupTranslator | None = None,
 ) -> TranslationOutcome:
     effective_llm_config = _effective_llm_config(translator, llm_config)
     model_configured = _is_llm_configured(effective_llm_config)
@@ -1273,7 +1204,7 @@ async def _translate_prepared(
         translator,
         offload=offload,
         knowledge_scope=scope,
-        enabled=markup_translator is None and model_configured,
+        enabled=model_configured,
         request_kind="plain",
         to_chinese=to_chinese,
         retrieval_mode=effective_mode,
@@ -1288,49 +1219,10 @@ async def _translate_prepared(
             text=cached.text,
             to_chinese=cached.to_chinese,
             dictionary_miss=cached.dictionary_miss,
-            markup_used=False,
         )
 
     op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
     with op_budget.activate(), scope.track():
-        if request.markup and markup_translator is not None and request.context is None:
-            markup_kwargs: dict[str, Any] = (
-                {"before_llm_call": before_llm_call}
-                if before_llm_call is not None
-                else {}
-            )
-            markup = await markup_translator(
-                request.markup, to_chinese=to_chinese, **markup_kwargs
-            )
-            if markup.text is not None:
-                return TranslationOutcome(
-                    kind=KIND_LLM,
-                    text=markup.text,
-                    to_chinese=to_chinese,
-                    dictionary_miss=_should_append_dict_miss(
-                        prepared, translator, markup.text, to_chinese=to_chinese
-                    ),
-                    markup_used=True,
-                )
-            if not markup.fallback_to_plain:
-                code = markup.error_code
-                if code not in TRANSLATION_ERROR_CODES:
-                    if code is not None:
-                        LOGGER.warning(
-                            "markup translator returned an unknown error code; "
-                            "reporting %s instead",
-                            ERROR_LLM_UNAVAILABLE,
-                        )
-                    code = ERROR_LLM_UNAVAILABLE
-                return TranslationOutcome(
-                    kind=KIND_ERROR,
-                    text=markup.message or "",
-                    to_chinese=to_chinese,
-                    error_code=code,
-                )
-            refusal = _budget_refusal(op_budget)
-            if refusal is not None:
-                return _llm_failure_outcome(refusal, to_chinese)
         outcome = await _translate_plain_async(
             translator,
             prepared,
@@ -1369,7 +1261,7 @@ def _interleave_visible_context(
 
 
 _PROTECTED_FALLBACK_REASONS = frozenset(
-    {"protected_text_integrity", "html_integrity", "invalid_response"}
+    {"protected_text_integrity", "invalid_response"}
 )
 
 
@@ -1600,9 +1492,6 @@ def build_translator(
     )
 
 
-_fuzzy_dictionary_answer = fuzzy_dictionary_answer
-
-
 def llm_configured(*, llm_config: LlmRuntimeConfig | None = None) -> bool:
     """Whether LLM credentials are present in explicit config or process env."""
     if llm_config is not None:
@@ -1629,14 +1518,6 @@ def _term_match(candidate: LookupCandidate) -> TermMatch:
         score=candidate.score,
         reason=candidate.reason,
     )
-
-
-def lookup_exact_terms(
-    service: TermService, query: str, *, limit: int = 5
-) -> list[TermMatch]:
-    """Exact dictionary candidates for ``query`` (official strings only)."""
-    result = service.lookup_exact(query, limit=limit)
-    return [_term_match(candidate) for candidate in result.candidates]
 
 
 def lookup_terms(
@@ -2776,8 +2657,8 @@ class LlmCallBudget:
 class SlidingWindowRateLimiter:
     """In-process sliding-window limiter keyed by any hashable principal.
 
-    Keys are chat ids for the Telegram adapter and device ids for the HTTP
-    API. The window is process-local: two processes do not share a budget.
+    The HTTP API keys it by device id. The window is process-local: two
+    processes do not share a budget.
     """
 
     def __init__(self, limit: int = 10, window_seconds: float = 60.0):

@@ -213,6 +213,22 @@ function fail(): never {
 /** `value` as a non-negative integer below `limit`. */
 const count = (value: unknown, limit = Infinity): number => (
   typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < limit ? value : fail());
+/** `state` with what a machine wrote at `lines`, in order, said to be a person's. */
+export function writtenByHand(state: TranslationState, lines: readonly { start: number; end: number }[]): TranslationState {
+  const mine = new Set<number>();
+  let [at, i] = [0, 0];
+  for (let r = 0; r < state.target.length; r += 2) {
+    while (i < lines.length && lines[i]!.end <= at) i += 1;
+    at += state.target[r]!;
+    if (i < lines.length && lines[i]!.start < at) state.attrs[state.target[r + 1]!]!.slice(1).forEach(owner => mine.add(owner));
+  }
+  return { ...state, owners: state.owners.map((owner, id) => {
+    if (!mine.has(id)) return owner;
+    const [unit, source, target] = typeof owner === 'number' ? [owner, ...state.units[owner]!] as const : owner;
+    return [unit, source, target, null];
+  }) };
+}
+
 const string = (value: unknown): string => (typeof value === 'string' ? value : fail());
 const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : fail());
 const tuple = (value: unknown, size: number): unknown[] => (list(value).length === size ? list(value) : fail());

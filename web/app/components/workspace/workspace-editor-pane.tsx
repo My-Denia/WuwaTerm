@@ -11,6 +11,7 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
+import { protectedLines } from '../../../lib/workbench-protection';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
 import {
@@ -23,6 +24,8 @@ import {
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
+import { LocalDraftBar } from './local-draft-bar';
+import type { LocalDraftControls } from './use-local-draft';
 import { TargetEditor } from './target-editor';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';
@@ -53,8 +56,9 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   targetRevision: s.targetRevision,
   documentPromptReference: s.documentPromptReference,
   formatEnvelope: s.formatEnvelope,
-  paragraphProtection: s.paragraphProtection,
   entityProfiles: s.entityProfiles,
+  /** Confirming protects a line without changing the draft. */
+  confirmations: s.confirmations,
 });
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
@@ -88,6 +92,7 @@ type Props = {
   waitedSeconds: number;
   copied: 'done' | 'failed' | null;
   saveStateText: string;
+  localDraft: LocalDraftControls;
   noticeText: string;
   errorTextValue: string;
   errorDetails: string[];
@@ -161,6 +166,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   waitedSeconds,
   copied,
   saveStateText,
+  localDraft,
   noticeText,
   errorTextValue,
   errorDetails,
@@ -608,6 +614,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </>}
       </div>
     </form>
+    {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
       const file = e.target.files?.[0];
@@ -737,12 +744,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
           )}
           {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
-          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || snapshot.paragraphProtection.length > 0) && (
+          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || protectedLines(snapshot.draft, null).length > 0) && (
             <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
           )}
           <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
         </MoreActions>}
       </div>
+      <LocalDraftBar lang={lang} localDraft={localDraft} />
       {structuredFormat && structuredPillText && structuredExportLabel && (
         <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">
           <div className="structured-format-meta">

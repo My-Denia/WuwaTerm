@@ -1,5 +1,5 @@
 //! Line-local evidence shared by anchor harvesting and consistency review.
-use crate::consistency_lqa::{endpoint, source_key};
+use crate::consistency_lqa::{SEGMENTS, endpoint, source_key};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::LazyLock};
@@ -436,7 +436,7 @@ fn harvest(input: Input) -> Result<Harvest, &'static str> {
 
 pub fn anchor_extract_v1_json(input: &str) -> String {
     endpoint(input, |req: Request| {
-        if req.segments.len() > 512 {
+        if req.segments.len() > SEGMENTS {
             return Err("anchor_limit");
         }
         req.segments

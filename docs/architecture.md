@@ -4,7 +4,7 @@ Maintainer entry for the **current** system: Core provides the protocol-neutral
 application pipeline and its HTTP API adapter (`wuwaterm-api`), plus offline
 dictionary/knowledge-base builders. Products consume Core:
 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (standalone
-Telegram Bot wheel) and [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)
+Telegram bot) and [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)
 (desktop client), plus the Web workbench and anonymous public beta Site in
 [`web/`](../web) here; [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
 keeps the released Web history, 0.17.0-era links and emergency releases.
@@ -19,7 +19,7 @@ Operational detail lives in sibling guides. Decision rationale lives in
 ```
 Desktop client / Web (web/) / standalone WuwaTerm-Telegram (optional external consumers)
                                        |
-                                       | https, cert verified (or local core wheel)
+                                       | https, cert verified (or loopback on the host)
                                        v
                      +---------------------------------+
                      | reverse proxy already serving   |
@@ -56,7 +56,7 @@ application layer, and three external presentation products:
 | Surface | What it is | Where |
 |---------|------------|-------|
 | HTTP API | Presentation adapter: versioned routes, device authentication, one error envelope, plain text | `src/wuwaterm_api/` |
-| Telegram bot (standalone) | Independent presentation product consuming Core's protocol-neutral pipeline and `ProtectedText` (legacy inline `bot.py`/`channel.py` retired from Core after `v0.16.0`) | [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) |
+| Telegram bot (standalone) | Independent presentation product calling `/v1` with a device token: no Core library, no dictionary, no model key (legacy inline `bot.py`/`channel.py` retired from Core after `v0.16.0`) | [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) |
 | Desktop client | **Not** an adapter — a consumer of the API's published contract, holding no translation logic | [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) |
 | Web workbench & Public beta Site | **Not** an in-process sub-app — standalone Web workbench and Hosted / Cloudflare Worker BFF consuming `/v1` with a device token (legacy in-process `src/wuwaterm_api/web/` retired from Core after `v0.16.0`) | [`web/`](../web) (0.18.0 and later released through this repository's `web-v*` line; [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) for 0.17.x and earlier) |
 
@@ -97,7 +97,7 @@ environment, and the operator checklist are in [sites.md](sites.md).
 
 | Actor | Role | Evidence |
 |-------|------|----------|
-| Telegram users / admins / linked channels | Served by standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) consuming Core's library and `ProtectedText` (legacy inline Core bot retired after `v0.16.0`) | [docs/telegram-behavior.md](telegram-behavior.md) |
+| Telegram users / admins / linked channels | Served by standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (legacy inline Core bot retired after `v0.16.0`) | [docs/telegram-behavior.md](telegram-behavior.md) |
 | API device principal | Any registered, unrevoked device: translate and dictionary reads over HTTP | `src/wuwaterm_api/auth.py`, [ADR 0010](adr/0010-device-principal-authentication.md) |
 | Owner at a browser | Standalone Web workbench calling `/v1` with a device credential (legacy in-process `/wuwaterm-web` retired after `v0.16.0`) | [`web/`](../web) |
 | Anonymous public beta visitor | Same-origin `/api/*` on the Hosted origin; the Worker then calls `/v1` as one device | [`web/`](../web), [sites.md](sites.md) |
@@ -109,18 +109,16 @@ environment, and the operator checklist are in [sites.md](sites.md).
 |--------|-----------|---------|
 | OpenAI-compatible HTTP API | Outbound when LLM configured and dictionary miss | Sentence translation with dictionary terms as contextual references |
 | Owner's desktop client | **Inbound** over HTTPS through the operator's existing ingress | Published `/v1` contract caller ([WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows)) |
-| Standalone Web workbench / Sites Worker | **Inbound** to `/v1` over HTTPS using a Core device token | Published `/v1` contract caller ([`web/`](../web)); browsers never talk directly to `/v1` on the public beta Site |
+| Standalone Web workbench / Sites Worker / Telegram bot | **Inbound** to `/v1` using a Core device token | Published `/v1` contract callers ([`web/`](../web), [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)); browsers never talk directly to `/v1` on the public beta Site |
 | GitHub game-data repos | Builder sparse checkout only | Source for `terms.db` (`data_source.py`, `constants.py` pins) |
 | Local Docker Compose host | Runtime (one Core API container, `wuwaterm-api`) + optional builder jobs | Supported single-host topology |
 
 ### Trust boundaries
 
-1. **External chat and markup surfaces are untrusted input.** Standalone chat
-   adapters (such as [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram))
-   pass untrusted text through Core's `ProtectedText` boundary so structural
-   tokens and prose are treated as data, not instructions
-   (`docs/privacy-and-llm.md`; sentence system prompt + protected-text
-   protect/restore).
+1. **External chat and markup surfaces are untrusted input.** Chat adapters
+   send their text to `/v1`, where Core's protected-text protect/restore keeps
+   structural tokens apart from prose: both are data, not instructions
+   (`docs/privacy-and-llm.md`; sentence system prompt).
 2. **The HTTP surface is untrusted input, and so is anything that has already
    passed TLS.** The API's boundary is the API process, not the proxy in front
    of it: the proxy proves the SERVER's identity to the client and proves
@@ -142,9 +140,8 @@ environment, and the operator checklist are in [sites.md](sites.md).
    `TELEGRAM_TEST_CHAT_ID`, `OWNER_USER_ID`, `WUWATERM_REDACTION_SECRET`, and
    `WUWATERM_API_DEVICE_DB_PATH`.
 5. **Terminology DB is trusted after candidate verification**, then mounted
-   read-only at runtime (`/app/data:ro`) by `wuwaterm-api` (and by standalone
-   `WuwaTerm-Telegram` when deployed). Promotion is owner-scripted, not
-   in-process self-update.
+   read-only at runtime (`/app/data:ro`) by `wuwaterm-api`. Promotion is
+   owner-scripted, not in-process self-update.
 6. **Mutable state is local, private and isolated per surface.** Core API
    writes `state-api/` (a sibling of any legacy or standalone Telegram `state/`
    directory, never a child). Neither is committed
@@ -199,23 +196,17 @@ in the table: `WUWATERM_SITE_DEVICE_TOKEN` lives in the Hosted runtime.
 Revoking that device stops the Worker the same way it stops any other `/v1`
 caller. It does not authenticate the person who opened the Sites URL.
 
-## Cost topology: budgets are per process, and the worst case is their sum
+## Cost topology: budgets are per process
 
-Each runtime process has its OWN limiter objects, in its own memory. Nothing
-coordinates across processes, and nothing in `wuwaterm-api` can observe an
-external product's spend.
+Model calls run in `wuwaterm-api`, against its own limiter objects in its own
+memory.
 
 | Process | Model concurrency | Model calls per minute | Per-caller limit |
 |---|---|---|---|
-| `wuwaterm-api` (Core) | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) | per-device sliding-window rate limiter (default 30/min) |
-| Standalone `WuwaTerm-Telegram` (if deployed separately) | configured in its own container (`WUWATERM_LLM_MAX_CONCURRENCY`) | independent per-process channel/command limits in that product | per-chat request rate limiter in that product |
+| `wuwaterm-api` | `WUWATERM_API_LLM_MAX_CONCURRENCY` (default 2) | `WUWATERM_API_LLM_CALLS_PER_MINUTE` (default 30) | per-device sliding-window rate limiter (default 30/min) |
 
 Read that table as follows, because the wording is the point:
 
-- **The worst case for the host and for the model account is the SUM.** If
-  standalone `WuwaTerm-Telegram` shares the same upstream LLM account with
-  `wuwaterm-api`, concurrent calls from both processes add up. There is no
-  configuration that merges separate processes into one shared ceiling.
 - **These counters are per process, never global.** They are in-memory objects
   belonging to one container. A second copy of `wuwaterm-api` would have its
   own counters and would double the ceiling; a restart resets them.
@@ -227,15 +218,14 @@ Read that table as follows, because the wording is the point:
 What would make it worth building: a second human user or a second client
 machine; an observed breach of the model account's own limits or spend
 budget; or any topology with more than one instance of the API. Until one of
-those is real, the honest description is per-process budgets whose worst case
-across multiple processes is their sum.
+those is real, the honest description is per-process budgets.
 
-Sites and standalone Web workbench traffic lands in the API process as device
-principals. Each shares its device's sliding window and the API process's model
-budget with every other caller of the same token. A dedicated Sites device
-keeps the public Site from starving the desktop client; sharing one token does
-the opposite. Any standalone `WuwaTerm-Telegram` process sharing the same
-upstream model key remains a separate summand.
+Sites, standalone Web workbench and Telegram bot traffic lands in the API
+process as device principals. Callers of one token share its device's sliding
+window; every caller of the process shares its model budget. A dedicated device
+per product keeps one from using up another's rate window, and reserves none of
+the model budget. A product's own admission limits, such as the Telegram bot's
+per-chat and channel limits, only narrow what it sends.
 
 The API's other limits are its own too, and none of them are model budgets:
 a per-request time budget, a request body cap enforced by streaming rather
@@ -278,9 +268,9 @@ translation logic of its own.
 | Managed runtime | Desktop-managed mode: the synthetic session device, one dictionary/LLM generation per request with hot swaps that wait for none, and the background data update; the `wuwaterm-core` entry point adds the handshake and the parent/stdin watch | `src/wuwaterm_api/local.py`, `src/wuwaterm/local_data.py`, `src/wuwaterm/core_cli.py` |
 
 The contract is published at `docs/api/openapi.json` and drift-gated by
-`scripts/check_api_contract.py`. Answers are plain text: the adapter injects
-no markup translator, so chat markup cannot reach this contract even by
-accident.
+`scripts/check_api_contract.py`. Plain-text requests return plain text, and
+structured content travels explicitly through `/v1/translations` protected
+segments or `/v1/documents/translations`.
 
 ## Component map and dependency direction
 
@@ -436,7 +426,7 @@ single-segment `translate_request_async` defaults to at most 2 upstream calls
 and 1 shared corrective slot across protected-text/HTML->plain fallback and
 paragraph repair (closing MY-483); document
 translations size calls to non-empty segments plus at most one corrective call per
-segment; external chat adapters (such as standalone `WuwaTerm-Telegram`) can
+segment; in-process callers can
 align `OperationExecutionBudget` with their own admission guards; and
 `llm_transport.post_chat_completion` enforces active cancellation, deadline, and
 total-call bounds at the HTTP choke point. HTTP requests get their deadline
@@ -467,26 +457,19 @@ The check walks strongly connected components rather than mutual pairs, so any
 cycle of two or more scripts fails unless recorded in `KNOWN_SCRIPTS_CYCLES`
 (currently empty), and any stale entry fails until it is deleted.
 
-The application layer holds the shared API/CLI/library pipeline (prepare →
+The application layer holds the shared API/CLI pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked
-LLM call with contextual term references) and knows nothing about Telegram or HTTP. Its adapter-shaped steps
-are injected by the caller: external chat adapters (such as standalone `WuwaTerm-Telegram`) can inject a markup translator;
-the HTTP API injects none, which is why its answers are
-plain text by construction. Callers receive a `TranslationOutcome` and
-own their wording.
+LLM call with contextual term references) and knows nothing about Telegram or HTTP.
+Callers receive a `TranslationOutcome` and own their wording.
 
-Adapters can construct `ProtectedText` and `ProtectedStructure` through
-`application` and call the translator's `translate_protected_async`. Each opaque structure carries its own visible
+Structured callers build a `ProtectedTranslationJob` from visible segments and `ProtectedStructure` values: the `/v1/translations` adapter calls `translate_protected_request_async` with it, and document translation (`document_events`) builds the same job inside Core. Each opaque structure carries its own visible
 context; Core uses that context for term boundaries, keeps dictionary terms as
 contextual references within each visible segment, validates structural
 placeholders and returns translated segments with their original structures. For
 an English target the restored segments also get one space where an ASCII word
 (or an English closing bracket) meets an ASCII word across a structure; the
 structure itself is never inspected and no space is added before punctuation
-or after CJK text. The adapter owns parsing and output validation.
-A guarded markup hook must
-forward `before_llm_call` to the translator; the guard runs after acquiring the
-shared model slot. Unguarded legacy hooks remain supported.
+or after CJK text. The caller owns parsing and output validation.
 
 **Inline-tag delivery check.** A visible inline tag (`<te href=...>`,
 `<color=...>`, ...) is not a structural placeholder, so `ProtectedText` does not
@@ -640,7 +623,6 @@ Automated enforcement: `scripts/check_architecture_boundaries.py`,
 | `sentence` → `telegram_html` | Resolved | Legacy HTML forwarding bridges and `telegram_html.py` retired from Core; `sentence.py` has zero presentation dependencies |
 | `db` top-level imports `data_source.SourceProvenance` | Mild storage/builder type coupling | Provenance metadata is shared with build path |
 | `segmentation`/`translation_plan`/`sentence` imported pure text helpers from `review` | Resolved | Pure Unicode-scalar span helpers (`WHITESPACE`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_core`, `paragraph_ranges`) live in stdlib-only `text_spans`; Rule #11 forbids `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, and `sqlite3` across all pure matching/text modules (checked transitively by `tests/test_architecture_boundaries.py`), while `review` re-exports compatible public/private aliases |
-| Core API and external consumers share one upstream LLM credential | Deliberate | When standalone `WuwaTerm-Telegram` or `WuwaTerm-Web` runs alongside `wuwaterm-api`, each container keeps its own state/identity isolation while upstream model keys remain operator-managed |
 
 ## Request flows
 
@@ -676,8 +658,8 @@ Evidence: `src/wuwaterm_api/routes/translate.py` `create_translation`,
 Telegram command handling (`/tr`, `/term`, `/sentence`) and linked-channel
 auto-translation are no longer implemented in WuwaTerm Core (removed after
 `v0.16.0`); they live in standalone
-[My-Denia/WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) on
-top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
+[My-Denia/WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram), which calls
+the HTTP API. See
 [docs/telegram-behavior.md](telegram-behavior.md).
 
 ### Paths that never call the LLM
@@ -685,7 +667,7 @@ top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 | Path | Why |
 |------|-----|
 | Exact dictionary hit (`lookup_exact` + early returns in the shared pipeline) | Official string from SQLite |
-| Fuzzy dictionary short answers (`_fuzzy_dictionary_answer`) | DB-only |
+| Fuzzy dictionary short answers (`fuzzy_dictionary_answer`) | DB-only |
 | `GET /v1/terms`, `GET /v1/terms/localized`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), deterministic review targeting and repair preview ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)), and probes only |
 | Unauthorized / rate-limited / malformed HTTP requests | Rejected before translation work |
 | LLM env incomplete | Core HTTP API refuses with `llm_unavailable` (`503`); offline `SentenceTranslator` library/CLI callers fall back to deterministic term substitution without inventing terms |
@@ -694,7 +676,7 @@ top of Core's protocol-neutral `application` and `ProtectedText` interfaces. See
 
 | Path | What leaves the process | Notes |
 |------|-------------------------|-------|
-| `POST /v1/translations` (and standalone `WuwaTerm-Telegram` / CLI callers invoking Core's `translate_request_async`) | The source text (up to 2,000 characters per request) with official terms as contextual references | One shared pipeline, only after a dictionary miss. Passing top-level `include_prompt_references: true` (`prompt-references-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)) returns bounded `prompt_references` without changing prompts or default responses |
+| `POST /v1/translations` (also called by standalone `WuwaTerm-Telegram`), and CLI callers invoking Core's `translate_request_async` | The source text (up to 2,000 characters per request) with official terms as contextual references | One shared pipeline, only after a dictionary miss. Passing top-level `include_prompt_references: true` (`prompt-references-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)) returns bounded `prompt_references` without changing prompts or default responses |
 | `POST /v1/semantic-reviews` (`semantic-review-v1`) | Both the source segment **and** the translation, plus read-only context and human precedents | Experimental and off by default (`WUWATERM_SEMANTIC_REVIEW_ENABLED`). At most one model call per request (none for two blank sides), sharing the translation budget, concurrency limit and per-device limit. Listed in `GET /v1/capabilities` only when switched on and a model is configured. See [ADR 0018](adr/0018-semantic-review.md) |
 | `POST /v1/translations` with `context` (`translation-context-v1`) | The text, plus the previous segment and human precedents the request names | Opt-in per request; without `context` the request and prompt are unchanged. Documents sent to `POST /v1/documents/translations` carry the previous segment the same way. See [ADR 0019](adr/0019-document-context-and-human-precedents.md) |
 | `POST /v1/translations` with a `document_anchor` or `user_glossary_references` in `context` | The bounded document anchor, and matched `wuwaterm-termbase-v1` entries | Opt-in per request: the two members exist on Core's `TranslationContext` for opt-in clients and offline evaluation, hold at most 720 scalars and 16 entries, and render only when set. Under `long-doc-ledger-v1` the anchor may also carry a heading breadcrumb, graded renderings and character profiles ([ADR 0026](adr/0026-long-document-ledger-anchor.md)). A user entry never becomes a placeholder lock and loses to an official surface in the same segment. See [ADR 0021](adr/0021-local-user-termbase.md) |
@@ -726,7 +708,7 @@ translation segmentation and client-side bilingual review pairing follow
 | Companion knowledge SQLite (optional) | `data/knowledge.db` (`WUWATERM_API_KNOWLEDGE_DB_PATH`, `/app/data` **ro** in `wuwaterm-api`) | Immutable at runtime | Built offline against the same `terms.db` revision and upstream `source_commit`; promoted atomically alongside `terms.db` via `deploy/vps-update.sh` |
 | Device credential store | `state-api/devices.db` | Mutable, operator-written | Sibling of any legacy or standalone Telegram `state/` directory; created by the operator path only, never by a request ([ADR 0010](adr/0010-device-principal-authentication.md)) |
 | Legacy / standalone Telegram chat state | `state/chat_settings.json`, `state/channel_replies.json` (owned by standalone `WuwaTerm-Telegram`; legacy Core `v0.16.0` layout preserved for migration/rollback) | Mutable | Not mounted or accessed by `wuwaterm-api` ([ADR 0005](adr/0005-file-backed-single-instance-state.md)) |
-| Rate limiters, model budgets, credential pool | Process memory, inside `wuwaterm-api` | Mutable, lost on restart | Per-process only; never shared with external products |
+| Rate limiters, model budgets, credential pool | Process memory, inside `wuwaterm-api` | Mutable, lost on restart | Per-process only |
 | Source pins / profile | `constants.py` + DB metadata | Immutable until rebuild | |
 | Secrets | Host `.env` mode `600` | Operator-managed | Not in image; not in builder; narrowed per container |
 | Client base address | `%APPDATA%/WuwaTerm/config.json` on the owner's PC | Mutable, non-secret | The device token is never written here — it lives in the OS credential store |
@@ -801,7 +783,7 @@ likely product/ops changes:
 |-----------|-------------------------|
 | Private overlay network instead of the public route | Evidence of unwanted traffic on the route; a decision that the surface should not be public; a second machine that also needs access ([ADR 0012](adr/0012-client-transport-selection.md)) |
 | Multi-user / a principals table | A second human user, or per-user quotas. Today the device id IS the principal id |
-| Shared cross-process LLM budget | A second client machine, an observed breach of the model account's limits, or more than one instance of the API — see [cost topology](#cost-topology-budgets-are-per-process-and-the-worst-case-is-their-sum) |
+| Shared cross-process LLM budget | A second client machine, an observed breach of the model account's limits, or more than one instance of the API — see [cost topology](#cost-topology-budgets-are-per-process) |
 | Web admin console | Operators need bulk allowlist/audit or device management over HTTP; multi-owner RBAC. Standalone `WuwaTerm-Web` (which replaced the retired in-process private web layer) holds no administration capability and cannot issue/revoke devices or authorize Telegram chats |
 | Multi-instance / external state | Sustained load exceeds one process **and** the delivery model is redesigned |
 | Postgres / Redis / queue | State or job volume exceeds single-host SQLite operational comfort; multi-host deploy becomes a requirement |
@@ -815,7 +797,7 @@ Until those triggers are real, adding the machinery would be ceremony.
 |-----------|-------------|
 | Single VPS, Compose, one Core API container (`wuwaterm-api`) bound to loopback, published by a path route on the operator's existing HTTPS ingress | The API binding a public interface, a second open port, multi-replica HA, or answering `/v1` without a device credential |
 | Standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (deployed via `./deploy/setup.sh --with-web` or hosted separately) calling `/v1` with a Core device token | Re-enabling the retired in-process `/wuwaterm-web` sub-app on Core `main` (roll back to `v0.16.0` if needed) |
-| Standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (deployed via `./deploy/setup.sh --with-telegram`) consuming Core's pinned wheel | Running the retired inline Core `wuwaterm-bot` alongside current Core `main`, multi-token sharding, or active-active bot polling |
+| Standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (deployed via `./deploy/setup.sh --with-telegram`) calling `/v1` with a Core device token | Running the retired inline Core `wuwaterm-bot` alongside current Core `main`, multi-token sharding, or active-active bot polling |
 | `data/terms.db` RO in `wuwaterm-api` + `state-api/` RW to `wuwaterm-api` only | Runtime writing game TextMaps or self-promoting DB; cross-surface state sharing |
 | One owner, devices registered by the operator | Multi-tenant accounts, self-service registration, public sign-up |
 | Dictionary-first + optional LLM, plain text over HTTP | LLM-only glossary, secondary name-map layer, chat markup in the HTTP contract |

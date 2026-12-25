@@ -4,7 +4,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Why a Shared Pure-Algorithm Kernel
 
-`text_spans`, `segmentation-v1`, `segmentation-v1-gaps`, `structure-check-v1`, `structured-formats-v1`, Unicode scalar <-> UTF-16 coordinate mapping, multi-pattern exact term scanning, and FST-backed CJK boundary gating are deterministic pure text algorithms shared by Core (Python), Windows, Telegram, and Web/Worker clients (JavaScript/TypeScript). Centralizing them in a pure-Rust crate (using mature `aho-corasick`, `fst`, `memchr`, `serde`, and `serde_json` libraries, with zero network, SQLite, or UI dependencies) eliminates cross-runtime drift and duplicate pure-Python implementations.
+`text_spans`, `segmentation-v1`, `segmentation-v1-gaps`, `structure-check-v1`, `structured-formats-v1`, Unicode scalar <-> UTF-16 coordinate mapping, multi-pattern exact term scanning, and FST-backed CJK boundary gating are deterministic pure text algorithms shared by Core (Python), Windows, and Web/Worker clients (JavaScript/TypeScript). Centralizing them in a pure-Rust crate (using mature `aho-corasick`, `fst`, `memchr`, `serde`, and `serde_json` libraries, with zero network, SQLite, or UI dependencies) eliminates cross-runtime drift and duplicate pure-Python implementations.
 
 ## Workspace Layout
 
