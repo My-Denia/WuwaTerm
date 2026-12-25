@@ -355,23 +355,22 @@ released from its own repository. Core previously carried a legacy inline bot
 started that one); it has since been retired from Core, and the released
 standalone product is the supported bot.
 
-**What the product's own install looks like.** It is a container built from
-two verified wheels: its own release wheel and the Core wheel its
-`core-lock.json` pins. It mounts `data/` read-only and `state/` read-write,
-keeps transient poll health on a private tmpfs, and runs as the Compose service
-`wuwaterm-telegram` from its own `deploy/docker-compose.yml`. It needs:
+**What the product's own install looks like.** A release carries the wheel,
+the source distribution, the container image as `image.oci.tar` and
+`SHA256SUMS`. The container runs as the Compose service `wuwaterm-telegram`
+from the product's own `deploy/docker-compose.yml`, mounts `state/`
+read-write and keeps transient poll health on a private tmpfs. It carries no
+Core package and reads no dictionary: it needs a running Core HTTP API
+(0.39.0 or later for long or formatted posts) and:
 
 | Input | Where it comes from |
 | --- | --- |
 | A bot token | BotFather, in the product's `.env` as `TELEGRAM_BOT_TOKEN` |
 | `OWNER_USER_ID` | The Telegram user id allowed to use it in a private chat; empty rejects everyone there |
-| A schema-2 `data/terms.db` | Built by this checkout (step 3 above) and copied into the product's `data/`; the bot only reads it |
-| Model settings | The same `WUWATERM_OPENAI_*` values; sentence translation needs them, exact lookup does not |
+| `WUWATERM_CORE_API_URL` | The address of `wuwaterm-api`, reachable from inside the container |
+| `WUWATERM_CORE_API_TOKEN` | A device token with the `translate` and `meta` scopes, issued by Core |
 
-It does **not** need the HTTP API in front of it. The bot uses the Core
-library from its pinned wheel, so the API and the bot are independent: one
-host can run the API for the Windows client and the Web workbench while the
-bot runs somewhere else, as long as each has the database.
+Model settings stay with Core.
 
 **What `--with-telegram` does.** It orchestrates standalone
 `WuwaTerm-Telegram` (`v0.7.0`+) in pure HTTP Core mode against `wuwaterm-api`
@@ -385,10 +384,10 @@ Web credentials are not copied. `--status` here reports the standalone
 
 **Deploying `WuwaTerm-Telegram` without `--with-telegram`.** The product's own
 repository is authoritative at the release tag: follow its README to write the
-product's `.env`, fetch the Core wheel its `core-lock.json` pins, download its
-release wheel and check it against that release's `SHA256SUMS`, prepare the
-Docker context with `scripts/prepare_docker_context.py`, then
-`docker compose -f deploy/docker-compose.yml up --build -d`.
+product's `.env`, then either run
+`docker compose -f deploy/docker-compose.yml up --build -d` from a checkout of
+the tag, or install the release wheel after checking it against that release's
+`SHA256SUMS`.
 
 **The legacy inline bot has been retired from Core.** `deploy/docker-compose.yml`
 no longer defines `wuwaterm` (`wuwaterm-bot`), `deploy/setup.sh --with-legacy-bot`
@@ -404,8 +403,7 @@ docker stop wuwaterm-bot
 ```
 
 Then install standalone `WuwaTerm-Telegram` from its own repository: clone it
-at the release tag, copy this installation's `data/terms.db` into its `data/`,
-and follow its README for the `.env` and Compose steps.
+at the release tag and follow its README for the `.env` and Compose steps.
 
 The bot's settings and channel reply index are plain JSON at
 `state/chat_settings.json` and `state/channel_replies.json` in this checkout.

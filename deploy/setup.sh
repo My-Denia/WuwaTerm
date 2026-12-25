@@ -1005,12 +1005,10 @@ ensure_api_device() {
 }
 
 # WuwaTerm-Telegram is its own product: its own repository, release, OCI
-# image, Compose file, state and pinned Core wheel in core-lock.json. Its
-# production releases read the schema-3 database this install builds; Core
-# does not embed its bot implementation. --with-telegram orchestrates that
-# standalone product over the Core HTTP API (device token, telegram.env,
-# verified OCI image, labeled container) instead of rebuilding its wheels and
-# image here, which would drift from its own release pipeline.
+# image, Compose file and state; Core does not embed its bot implementation.
+# --with-telegram orchestrates that standalone product over the Core HTTP API
+# (device token, telegram.env, verified OCI image, labeled container) instead
+# of rebuilding its image here, which would drift from its own release pipeline.
 telegram_product_repo=https://github.com/My-Denia/WuwaTerm-Telegram
 # The Web product moved into this repository at 0.18.0: older releases are
 # vX.Y.Z tags in My-Denia/WuwaTerm-Web, newer ones web-vX.Y.Z tags here.
@@ -1023,7 +1021,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.19.1
+DEFAULT_TELEGRAM_VERSION=v0.20.0
 DEFAULT_WEB_VERSION=web-v0.26.0
 DEFAULT_WINDOWS_VERSION=v0.28.0
 
