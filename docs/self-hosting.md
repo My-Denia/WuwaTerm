@@ -237,9 +237,8 @@ What it does, in this order:
    local archive via `--telegram-package`), refuses to overwrite any existing
    unmanaged `wuwaterm-telegram` or Compose-managed Telegram container, starts
    `wuwaterm-telegram` labeled `org.wuwaterm.managed-by=setup.sh` with
-   `--network host`, `data:/app/data:ro`, `state-telegram/state:/app/state:rw`
-   and a private tmpfs, and runs
-   `python -B -m wuwaterm_telegram.operations health`.
+   `--network host`, `state-telegram/state:/app/state:rw` and a private tmpfs,
+   and runs `python -B -m wuwaterm_telegram.operations health`.
    For a different tag, see [Get The Source At A Release Tag](#get-the-source-at-a-release-tag).
 6. `--with-web` writes `state-web/web.env` (mode `0600`) with the runtime
    mode, the external HTTPS origin (`--web-origin`), a dedicated
@@ -355,23 +354,22 @@ released from its own repository. Core previously carried a legacy inline bot
 started that one); it has since been retired from Core, and the released
 standalone product is the supported bot.
 
-**What the product's own install looks like.** It is a container built from
-two verified wheels: its own release wheel and the Core wheel its
-`core-lock.json` pins. It mounts `data/` read-only and `state/` read-write,
-keeps transient poll health on a private tmpfs, and runs as the Compose service
-`wuwaterm-telegram` from its own `deploy/docker-compose.yml`. It needs:
+**What the product's own install looks like.** A release carries the wheel,
+the source distribution, the container image as `image.oci.tar` and
+`SHA256SUMS`. The container runs as the Compose service `wuwaterm-telegram`
+from the product's own `deploy/docker-compose.yml`, mounts `state/`
+read-write and keeps transient poll health on a private tmpfs. It carries no
+Core package and reads no dictionary: it needs a running Core HTTP API
+(0.39.0 or later for long or formatted posts) and:
 
 | Input | Where it comes from |
 | --- | --- |
 | A bot token | BotFather, in the product's `.env` as `TELEGRAM_BOT_TOKEN` |
 | `OWNER_USER_ID` | The Telegram user id allowed to use it in a private chat; empty rejects everyone there |
-| A schema-2 `data/terms.db` | Built by this checkout (step 3 above) and copied into the product's `data/`; the bot only reads it |
-| Model settings | The same `WUWATERM_OPENAI_*` values; sentence translation needs them, exact lookup does not |
+| `WUWATERM_CORE_API_URL` | The address of `wuwaterm-api`, reachable from inside the container |
+| `WUWATERM_CORE_API_TOKEN` | A device token with the `translate` and `meta` scopes, issued by Core |
 
-It does **not** need the HTTP API in front of it. The bot uses the Core
-library from its pinned wheel, so the API and the bot are independent: one
-host can run the API for the Windows client and the Web workbench while the
-bot runs somewhere else, as long as each has the database.
+Model settings stay with Core.
 
 **What `--with-telegram` does.** It orchestrates standalone
 `WuwaTerm-Telegram` (`v0.7.0`+) in pure HTTP Core mode against `wuwaterm-api`
@@ -385,10 +383,10 @@ Web credentials are not copied. `--status` here reports the standalone
 
 **Deploying `WuwaTerm-Telegram` without `--with-telegram`.** The product's own
 repository is authoritative at the release tag: follow its README to write the
-product's `.env`, fetch the Core wheel its `core-lock.json` pins, download its
-release wheel and check it against that release's `SHA256SUMS`, prepare the
-Docker context with `scripts/prepare_docker_context.py`, then
-`docker compose -f deploy/docker-compose.yml up --build -d`.
+product's `.env`, then either run
+`docker compose -f deploy/docker-compose.yml up --build -d` from a checkout of
+the tag, or install the release wheel after checking it against that release's
+`SHA256SUMS`.
 
 **The legacy inline bot has been retired from Core.** `deploy/docker-compose.yml`
 no longer defines `wuwaterm` (`wuwaterm-bot`), `deploy/setup.sh --with-legacy-bot`
@@ -404,13 +402,17 @@ docker stop wuwaterm-bot
 ```
 
 Then install standalone `WuwaTerm-Telegram` from its own repository: clone it
-at the release tag, copy this installation's `data/terms.db` into its `data/`,
-and follow its README for the `.env` and Compose steps.
+at the release tag and follow its README for the `.env` and Compose steps.
 
 The bot's settings and channel reply index are plain JSON at
 `state/chat_settings.json` and `state/channel_replies.json` in this checkout.
-Copy those two files into the product's `state/` while both processes are
-stopped, to keep group permissions and channel replies.
+Copy those two files into the product's `state/` (`state-telegram/state/` for
+`--with-telegram`) while both processes are stopped, to keep group permissions
+and channel replies. An inline bot run without `WUWATERM_STATE_DIR` kept them
+in `data/`. `--with-telegram` stops before it builds anything while `data/`
+holds a `chat_settings.json`, `channel_replies.json` or `channel_queue.json`
+that `state-telegram/state/` lacks: copy each one there with mode `0600`, or
+move the old files out of `data/` to start empty.
 
 ## Configure
 
@@ -467,7 +469,7 @@ written by `--with-telegram` — not in Core's `.env`.
 | `WUWATERM_API_KNOWLEDGE_DB_PATH` | Companion read-only entity knowledge database bound to `terms.db`'s revision (enables `knowledge-retrieval-v1` and `POST /v1/knowledge/query`). Enabled by default: unset resolves to a `knowledge.db` beside `terms.db` (the env templates set the relative `data/knowledge.db`, which under Compose resolves from the `/app` working directory into the read-only `/app/data` mount). Set it to `off` (or leave it explicitly empty) to run dictionary-only mode. Missing or revision-mismatched files degrade safely without blocking API startup. `deploy/setup.sh` verifies an existing file or builds, verifies and promotes it against `data/terms.db`. |
 | `WUWATERM_API_PORT` | The loopback port. Default `8788`. Under Compose the bind address itself is fixed in the Compose file and is deliberately not an environment knob. |
 | `WUWATERM_API_STATE_DIR` | Where the device credential store (`devices.db`) lives. Default `state-api`, kept separate from any legacy or standalone Telegram `state/` directory. |
-| `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). They are per process and not shared with standalone `WuwaTerm-Telegram`; if both share one upstream LLM account, the worst case is the sum of the processes. |
+| `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). |
 | `WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES` | How many times one model call is retried after a bounded transient failure: `502`/`503`/`504`, a `429` that is not a quota decision, or a connection or protocol drop. Range `0`–`3`, unset means `0` in the Core library and `2` in the HTTP API. A `429` that carries a quota signal is not retried; it keeps the budget notice. |
 | `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Neither is a translation with fewer paragraphs than its source, so asking again can still return a complete one. Restarting the process empties it. |
 | `WUWATERM_API_METRICS_ENABLED` | Turns on the Prometheus exposition at `GET /metrics`, off by default. When on, the endpoint answers only a loopback scraper (`127.0.0.0/8` or `::1`) that carries no proxy forwarding header, and needs no device credential; the route stays out of the published contract document. Accepted values are `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`; any other word refuses to serve rather than staying silently off. Metric vocabulary is in [deployment](deployment.md#the-metrics-endpoint). |
@@ -1603,7 +1605,7 @@ with the source.
 | `403` with `forbidden` from `/v1` | The device has the wrong scopes | `translate` admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews` and `POST /v1/structure-checks`; `meta` admits `GET /v1/terms` and `GET /v1/meta`. Issue a device with both. |
 | `429` with `rate_limited` | Two different bounds answer with this code. One is the per-device request limiter. The other is credential-verification admission: verification is deliberately expensive, so a bounded number of them may run at once and a request that finds every slot taken is refused **before** it is authenticated | If the completion record for that request carries no device principal, it was refused at verification admission and raising `WUWATERM_API_RATE_LIMIT_PER_MINUTE` will not help — raise `WUWATERM_API_AUTH_MAX_CONCURRENCY`, or reduce how many unauthenticated requests arrive at once. If it does name a device, it is the per-device limiter. |
 | `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | If you configured none, this is the documented behaviour. If you did, check the endpoint, the key and `WUWATERM_API_LLM_TIMEOUT_SECONDS`. |
-| `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. Budgets are per process and are not shared with standalone `WuwaTerm-Telegram` or other external processes. |
+| `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. |
 | `503` with `knowledge_unavailable` | The companion `knowledge.db` is disabled (`off` or explicitly empty), no file exists at the resolved path (an unset variable resolves beside `terms.db`), or `knowledge.db`'s `terms_db_revision` does not match the active `terms.db` | Verify the companion database with `python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db` (which checks both `terms_db_revision` and `source_commit`) and rebuild both `terms.db` and `knowledge.db` together when upstream commits diverge, or rebuild `knowledge.db` against `terms.db` when they share the same upstream commit. |
 | The API will not start: bind error | `WUWATERM_API_BIND` set to something that is not a numeric loopback address | It is refused on purpose. Bind loopback and publish through a TLS terminator. |
 | The API will not start: port in use | Something else holds the port | Change `WUWATERM_API_PORT`, and change the reverse proxy target with it. |

@@ -9,9 +9,8 @@ on in :mod:`wuwaterm_api.dependencies`, the published wire models in
 
 Design constraints that show up all over this module:
 
-* Plain text only. The Telegram HTML path is an adapter extension injected by
-  the bot; this adapter injects no markup translator, so rich-text markup can
-  never leak into the HTTP contract.
+* Plain text only. This adapter injects no markup translator, so rich-text
+  markup can never leak into the HTTP contract.
 * Every failure renders the same envelope with an enumerated code
   (see :mod:`wuwaterm_api.errors`), so a client can branch on ``code`` and
   never on prose.

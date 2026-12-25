@@ -2,13 +2,12 @@
 
 `segmentation-v1` defines source boundaries and bilingual pairing for semantic
 review. Core owns translation cuts under
-[ADR 0030](adr/0030-document-translation-engine.md). Released Web, Windows
-and Telegram clients delegate translation cuts to Core and continue to
-pair text for review. Core ships the reference implementation
-`wuwaterm.segmentation` and the shared fixtures
-[`contracts/segmentation-v1.json`](../contracts/segmentation-v1.json). The Web,
-Windows and Telegram implementations run the same fixtures. Where this page
-and the reference implementation disagree, that is a bug in one of them; the
+[ADR 0030](adr/0030-document-translation-engine.md). Released Web and Windows
+clients delegate translation cuts to Core and continue to pair text for review.
+Core ships the reference implementation `wuwaterm.segmentation` and the shared
+fixtures [`contracts/segmentation-v1.json`](../contracts/segmentation-v1.json).
+The Web and Windows implementations run the same fixtures. Where this page and
+the reference implementation disagree, that is a bug in one of them; the
 fixtures decide which until it is fixed.
 
 Background and the reason for each rule:

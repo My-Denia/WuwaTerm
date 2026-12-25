@@ -1,23 +1,17 @@
 """Protocol-neutral translation application layer.
 
-This module owns the shared dictionary-first pipeline used by Telegram command
-handlers, the HTTP API, and the API process's private web layer:
+This module owns the dictionary-first pipeline shared by the HTTP API, the CLI
+and library callers:
 
     prepare -> resolve direction -> exact dictionary hit -> trusted fuzzy hit
     -> input length gate -> long-text splitting -> dictionary-guided LLM call
-
-Linked-channel auto-translation is intentionally different: ``channel.py``
-owns channel admission, freshness, edit and delivery orchestration and calls
-the protocol-neutral term and sentence primitives directly. It does not return
-a :class:`TranslationOutcome` from this pipeline.
 
 Nothing here knows about Telegram, HTTP, chats, users or markup formats. For
 callers that use this pipeline, the one adapter-specific step is injected:
 
 * ``markup_translator`` — an adapter-supplied async callable that translates a
-  markup payload (Telegram HTML today) while preserving its structure. The
-  Telegram command adapter injects one; the HTTP API deliberately injects none
-  and is therefore plain-text only.
+  markup payload while preserving its structure. The HTTP API injects none and
+  is therefore plain-text only.
 
 Text longer than one model request is cut with segmentation-v1 (ADR 0019): each
 segment's whitespace separators are copied verbatim and only its core is
@@ -25,8 +19,8 @@ translated, with the previous segment as read-only context.
 
 Pipeline callers receive a :class:`TranslationOutcome` and decide how to
 render it.
-User-facing wording that belongs to a protocol (bilingual Telegram notices,
-HTTP error envelopes) stays in the adapter; this layer returns a stable
+User-facing wording that belongs to a protocol (chat notices, HTTP error
+envelopes) stays in the adapter; this layer returns a stable
 ``kind`` plus a stable ``error_code`` from :data:`TRANSLATION_ERROR_CODES`.
 """
 
@@ -339,8 +333,7 @@ TRANSLATION_ERROR_CODES = frozenset(
 DIRECTION_TO_CHINESE: Literal["zh"] = "zh"
 DIRECTION_TO_ENGLISH: Literal["en"] = "en"
 
-# Protocol-neutral pipeline messages. Adapters may replace them; the Telegram
-# adapter keeps them verbatim because they are already its published wording.
+# Protocol-neutral pipeline messages. Adapters may replace them.
 EMPTY_INPUT_MESSAGE = "Nothing to translate after removing metadata."
 
 
@@ -2776,8 +2769,8 @@ class LlmCallBudget:
 class SlidingWindowRateLimiter:
     """In-process sliding-window limiter keyed by any hashable principal.
 
-    Keys are chat ids for the Telegram adapter and device ids for the HTTP
-    API. The window is process-local: two processes do not share a budget.
+    The HTTP API keys it by device id. The window is process-local: two
+    processes do not share a budget.
     """
 
     def __init__(self, limit: int = 10, window_seconds: float = 60.0):
