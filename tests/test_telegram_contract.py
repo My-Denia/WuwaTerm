@@ -114,14 +114,16 @@ def test_the_adapter_reads_translations_from_this_core(
                 await client.lookup_exact("今汐"),
                 await client.term_review("今汐登场。", "Jinhsi appears.", "en"),
                 await client.term_review("今汐登场。", "Someone appears.", "en"),
-                # Two official names, then a paragraph the target does not have.
+                # A term with two official names, both used; then a paragraph
+                # the target does not have.
                 await client.term_review(
-                    "巧手烹调很好。\n\n今汐登场。", "Life Skill or Skillful Cooking.", "en"),
+                    "巧手烹调很好。", "Life Skill or Skillful Cooking.", "en"),
+                await client.term_review("今汐登场。\n\n守岸人也在。", "Jinhsi appears.", "en"),
             )
         finally:
             await client.aclose()
 
-    short, longest, formatted, term, review, untranslated, unsettled = run(scenario())
+    short, longest, formatted, term, review, untranslated, both, unpaired = run(scenario())
     assert (short.kind, short.error_code, short.to_chinese) == ("llm", None, False)
     assert short.dictionary_miss is True
     # The adapter's own copy of the single-request limit still fits.
@@ -134,9 +136,9 @@ def test_the_adapter_reads_translations_from_this_core(
     (missing,) = untranslated.findings
     assert missing.source_span.text == "今汐"
     assert ("今汐", "Jinhsi") in missing.candidates
-    two_names, unpaired = unsettled.findings
+    (two_names,) = both.findings
     assert two_names.target_span.text in ("Life Skill", "Skillful Cooking")
-    assert unpaired.reason == "no_target_region"
+    assert [item.reason for item in unpaired.findings] == ["no_target_region"] * 2
 
 
 def test_the_adapter_gets_a_dictionary_answer_without_a_model(
