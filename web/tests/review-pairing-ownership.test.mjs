@@ -388,6 +388,52 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   assert.equal(structurePlan(ce4Draft).items.length, 3);
 });
 
+test('translating around hand-aligned paragraphs pairs and checks the manuscript as translating it at once does, and a paragraph moved elsewhere still prompts', async () => {
+  const paras = ['甲段原文。', '乙段原文。', '丙段原文。', '丁段原文。', '戊段原文。'];
+  const trans = ['Alpha.', 'Beta.', 'Gamma.', 'Delta.', 'Epsilon.'];
+  const reviews = [];
+  const open = () => createWorkbenchController({
+    initialMode: 'manuscript',
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION, 'review-v2'],
+    streamPost: async (_path, body) => documentResponse(body, text => text.split('\n\n').map(p => trans[paras.indexOf(p)]).join('\n\n')),
+    post: async (_path, body) => { reviews.push(body); return { response: new Response('{}', { status: 503 }), value: {} }; },
+  });
+  // Every character is in the BMP, so string offsets are scalar offsets.
+  const span = (text, part) => ({ start: text.indexOf(part), end: text.indexOf(part) + part.length, text: part });
+  const pairsOf = doc => segmentInputs(doc.getSnapshot().draft).items.map(it => it.pair);
+
+  const atOnce = open();
+  atOnce.editText('source', paras.join('\n\n'));
+  await atOnce.startTranslateRun();
+  await waitDone(atOnce);
+
+  const doc = open();
+  doc.editText('source', paras.join('\n\n'));
+  doc.editText('target', `${trans[1]}\n\n${trans[3]}`);
+  for (const i of [1, 3]) {
+    const { source, target } = doc.getSnapshot().draft;
+    assert.equal(doc.recordAlignment(span(source, paras[i]), span(target, trans[i])), true);
+  }
+  await doc.startTranslateRun();
+  await waitDone(doc);
+  const { draft } = doc.getSnapshot();
+  assert.equal(draft.target, trans.join('\n\n'));
+  assert.deepEqual(pairsOf(doc), pairsOf(atOnce));
+
+  // Core judges no term outside the rows it is given.
+  await doc.check();
+  assert.deepEqual(reviews.at(-1).alignments, paras.map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) })));
+
+  // "Gamma." moved past the aligned "Delta.": what stands beside "Epsilon." is no longer its translation alone.
+  const without = [trans[0], trans[1], trans[3], trans[4]].join('\n\n');
+  doc.editText('target', without, { coalesce: false });
+  doc.editText('target', `${without}\n\n${trans[2]}`, { coalesce: false });
+  assert.equal(doc.getSnapshot().draft.alignments.length, 2);
+  assert.ok(pairsOf(doc).some(pair => pair.status === 'needs_manual_split'));
+  atOnce.dispose();
+  doc.dispose();
+});
+
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {
   const s1 = `甲一。${'文'.repeat(700)}`;
   const s2 = `甲二。${'文'.repeat(700)}`;

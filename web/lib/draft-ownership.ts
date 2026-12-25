@@ -658,7 +658,7 @@ export function sameOwnershipForPairing(before: Draft, after: Draft): boolean {
 
 /**
  * Known correspondence rows read from the draft's ownership Document, or null when the draft has no trustworthy ownership
- * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments`:
+ * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments` / `pairSegmentsWithGaps`:
  * - Excludes `mixed` (multi-line paste/rewrite) owners and any owner whose span sandwiches unowned visible text or
  *   another owner on either side (preventing silent overwrite of user-inserted paragraphs).
  * - Merges target-order-crossing spans into `crossed: true` rows.
