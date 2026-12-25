@@ -669,6 +669,10 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
+  return keeping(doc, now => _edit(now, splices));
+}
+
+function _edit(doc: Document, splices: readonly Splice[]): Document {
   let now = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
@@ -2209,6 +2213,20 @@ export function stand(doc: Document, kept: (line: Line, index: number) => unknow
     while (i < lines.length && lines[i]!.b <= at) i += 1;
     return i < lines.length && lines[i]!.a <= at && hasInk(p.text) ? { ...p, stood: lines[i]!.stood } : p;
   })) });
+}
+
+/** What a file says of a line a person wrote or changed. */
+export const MANUAL = { origin: 'manual', source_hash: null, direction: null } as const;
+
+/** Whether what a person writes into the translation is protected: a machine's is there too, or a line someone approved. */
+export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...run.keys].some(owner => owner.baseline !== null)
+  || run.items.some(part => part.stood && part.stood.kept !== null));
+
+/** `doc` after `change`. When the last a machine wrote goes with it, what was protected until then stays so. */
+export function keeping(doc: Document, change: (doc: Document) => Document): Document {
+  const next = change(doc);
+  return !guarded(doc) || guarded(next) ? next
+    : change(stand(doc, ({ by, stood }) => (stood || by === 'machine' ? undefined : MANUAL)));
 }
 
 /** Source ranges that have no translation, in UTF-16. */

@@ -6,7 +6,7 @@ import { directionOf } from './direction.js';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { MAX_PROTECTED_PARAGRAPHS, validFormatEnvelope } from './manuscript.js';
 import { decodeState, type TranslationState } from './ownership-state.ts';
-import { stand, target_lines, type Document, type Line } from './ownership.ts';
+import { guarded, MANUAL, stand, target_lines, type Document, type Line } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
 import type { Direction, Draft, FormatEnvelopeV6, ParagraphProtectionEntry } from './workbench-model.ts';
 import {
@@ -186,8 +186,7 @@ export function restoreParagraphProtection(
  * line someone approved. In one that is all the person's own nothing needs to be.
  */
 export function needsProtection(doc: Document, envelope: FormatEnvelopeV6 | null): boolean {
-  return envelope !== null || doc.tgt.runs.some(run => [...run.keys].some(owner => owner.baseline !== null)
-    || run.items.some(part => part.stood && part.stood.kept !== null));
+  return envelope !== null || guarded(doc);
 }
 
 /**
@@ -218,8 +217,6 @@ export function holding<T extends Range>(spans: readonly T[], ranges: readonly R
     return low < spans.length && spans[low]!.start < end ? spans[low] : undefined;
   });
 }
-
-const MANUAL = { origin: 'manual', source_hash: null, direction: null } as const;
 
 /** The protection entries of a manuscript: each paragraph with a protected line, `confirmed` while it reads as it was confirmed. */
 export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 | null): ParagraphProtectionEntry[] {
@@ -286,7 +283,7 @@ export function confirmTranslation(
 }
 
 /**
- * A term put into many places changes no line's protection. `after` has the lines of `before`.
+ * A term put into many places, or an alignment, changes no line's protection. `after` has the lines of `before`.
  */
 export function sameProtection(before: Draft, after: Draft, envelope: FormatEnvelopeV6 | null): void {
   const [was, doc] = [documentOf(before), documentOf(after)];

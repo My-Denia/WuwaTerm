@@ -19,7 +19,7 @@ import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import {
-  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
+  alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -27,7 +27,7 @@ import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
-import { formatEnvelopeOf, protectedLines, sameProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, needsProtection, protectedLines, sameProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
@@ -248,15 +248,22 @@ export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, ta
   }
   const aligned: Draft = { ...draft, alignments: next };
   alignDraft(draft, aligned);
-  editDraft(host, aligned, 'alignmentRecorded');
+  editAlignments(host, aligned, 'alignmentRecorded');
   return true;
+}
+
+/** Alignments change no text, so no line's protection either. */
+function editAlignments(host: WorkbenchHost, next: Draft, message: string): void {
+  const { draft, formatEnvelope } = host.getState();
+  if (needsProtection(documentOf(draft), formatEnvelope)) sameProtection(draft, next, formatEnvelope);
+  editDraft(host, next, message);
 }
 
 function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {
   const { draft } = host.getState();
   const next: Draft = { ...draft, alignments };
   unalignDraft(draft, next);
-  editDraft(host, next, message);
+  editAlignments(host, next, message);
 }
 
 export function clearAlignments(host: WorkbenchHost): void {
