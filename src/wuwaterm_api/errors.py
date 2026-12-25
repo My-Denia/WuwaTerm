@@ -85,9 +85,11 @@ class ApiError(Exception):
         *,
         status_code: int | None = None,
         headers: Mapping[str, str] | None = None,
+        detail: str | None = None,
     ) -> None:
         self.code = code
         self.message = message or MESSAGE_BY_CODE.get(code, MESSAGE_BY_CODE[ERROR_INTERNAL])
+        self.detail = detail
         self.status_code = (
             status_code
             or STATUS_BY_CODE.get(code)
@@ -135,8 +137,17 @@ def rate_limited(
     return ApiError(ERROR_RATE_LIMITED, headers=headers)
 
 
-def error_body(code: str, message: str, request_id: str) -> dict[str, Any]:
+def error_body(
+    code: str,
+    message: str,
+    request_id: str,
+    *,
+    detail: str | None = None,
+) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if detail is not None:
+        error["detail"] = detail
     return {
-        "error": {"code": code, "message": message},
+        "error": error,
         "request_id": request_id,
     }

@@ -209,6 +209,7 @@ v19 ones.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import threading
 from functools import lru_cache
@@ -424,4 +425,28 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "e615614b0269d93d9fcf6a19081720b05dc8f8f0b653f213f737119f2289df83"
+def compute_matcher_revision() -> str:
+    """SHA-256 of every matcher input; ``MATCHER_REVISION`` records its value.
+
+    A literal is kept so that importing this module reads none of those inputs.
+    ``scripts/bump_game_data.py`` writes it when the game data moves.
+    """
+    payload = json.dumps(
+        [
+            "wuwaterm-cjk-matcher-v20",
+            JIEBA_COMMIT,
+            LEXICON_FILTER,
+            sorted(_load_words_text().splitlines()),
+            sorted(_SINGLE_NAME_COMPOUNDS),
+            sorted(_EVERYDAY_STANDALONE_CHARS),
+            sorted(_SINGLE_NAME_HONORIFICS),
+            sorted(_SINGLE_NAME_PARTICLES),
+            hashlib.sha256(resource_text("name_boundary.json").encode()).hexdigest(),
+        ],
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+MATCHER_REVISION = "896272df60696933f73d6d040a82e603b529a5594295647935f64c1bc930c9b1"

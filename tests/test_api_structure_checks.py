@@ -14,6 +14,7 @@ import re
 import pytest
 
 from tests.test_api import bearer, build_client_app, call, issue_device, run
+from wuwaterm.cjk_span import MATCHER_REVISION
 from wuwaterm_api.auth import SCOPE_META
 
 BODY_LIMIT = 32 * 1024
@@ -240,13 +241,15 @@ def test_structure_check_logs_counts_and_never_text(tmp_path, sample_db, caplog)
 # section) is byte-identical. `review-v2-basis-features` moved once more with
 # matcher v18 (no English number inflection on proper-name categories), changing
 # only its `matcher_revision` field, and likewise with matcher v19 (a one-character
-# name in Traditional prose is judged by its Simplified folding too). A
-# legitimate change to /v1/reviews updates these together with its own tests.
+# name in Traditional prose is judged by its Simplified folding too). It now
+# holds a placeholder where that field was, so a new matcher revision (every
+# game-data upgrade makes one) leaves these alone. A legitimate change to
+# /v1/reviews updates these together with its own tests.
 REVIEW_CONTRACT_SHA256 = "cc7bdd22147b44bf73813118d2f2b697a707bed6c4d57de02acec4aaa625886f"
 REVIEW_RESPONSE_SHA256 = {
     "review-v1": "d36603462ff8e8e9f5365319894be039f05bc6b67fca13aec7bb39826c4440fe",
     "review-v2": "a454a18950dd0efb06770f93118b329ac554ce33bca7ceda0af6fdbf03f79544",
-    "review-v2-basis-features": "cfbeea4369317b7ae344d18da1235c4bc4831e22ee4c87d4f7f04254a97893e9",
+    "review-v2-basis-features": "19adae09bbf1b52676984e326970b5db294f2f82776e8cd38b2634d7f9bc283f",
     "invalid": "ab443ded6062379594904b9c323234d2aecb7a61d422b658c7e6607b6d338b8a",
 }
 _REVIEW_SCHEMAS = (
@@ -293,10 +296,13 @@ def _review_bytes(app, token: str, body: dict, headers: dict | None = None) -> b
             headers={**bearer(token), **(headers or {})},
         )
     )
+    # MATCHER_REVISION moves with every game-data upgrade (the measured name
+    # table records its commit), so the recorded bytes hold a placeholder.
+    content = response.content.replace(MATCHER_REVISION.encode("ascii"), b"<matcher-revision>")
     return response.headers.get("X-WuwaTerm-Review-Features", "").encode() + b"|" + (
         str(response.status_code).encode()
         + b"|"
-        + _REQUEST_ID.sub(b'"request_id":"-"', response.content)
+        + _REQUEST_ID.sub(b'"request_id":"-"', content)
     )
 
 

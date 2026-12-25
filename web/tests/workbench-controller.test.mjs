@@ -2060,7 +2060,7 @@ test('source edits mid-stream keep unchanged segments, cap requests under contin
   doc.editText('source', `${doc.getSnapshot().draft.source}又一句。`);
   gates[0]('First.');
   await waitUntil(() => gates.length === 2, 500);
-  // Without a scope Core cuts the edited text afresh and refuses `done` that no longer matches its units.
+  // Core cuts only the ranges named, so `done` need not match how the edited text would be cut afresh.
   const { scope, done } = route.calls[1].body;
   assert.ok(scope?.length, 'the ranges to translate are named');
   assert.ok(done.every(part => scope.every(range => part.end <= range.start || part.start >= range.end)));
@@ -2275,10 +2275,9 @@ test('a paused translation continues with a scope once a sentence was paired by 
   doc.startTranslateRun();
   await waitUntil(() => gates.length === 1, 500);
   await pauseAfterIt();
-  // Untouched, Core cuts the source as before and `done` names its units.
-  assert.equal((await resume()).scope, undefined);
+  await resume();
   await pauseAfterIt();
-  // A sentence picked out of a waiting paragraph is no unit of Core's: without a scope it answers done_misaligned.
+  // A sentence picked out of a waiting paragraph is no unit of Core's, so the ranges around it are named apart.
   const { source, target } = doc.getSnapshot().draft;
   const at = source.indexOf('丙段');
   const from = target.indexOf('Part 2.');

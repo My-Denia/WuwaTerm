@@ -372,8 +372,6 @@ export type TranslateRunPlan = {
   expectedTarget: string;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
-  /** The rows the run's last write left translated: a pairing made or dropped since names other ones. */
-  leftDone?: string;
   trackTmModelCalls?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;
@@ -691,8 +689,8 @@ export function isRunActive(run: RunState, pairTranslating: number | null = null
     || pairTranslating !== null;
 }
 
-export function failureFields(response: Response, value: unknown): { requestId?: string; retryAfter?: number } {
-  const body = value && typeof value === 'object' ? value as { request_id?: unknown; retry_after_seconds?: unknown } : {};
+export function failureFields(response: Response, value: unknown): { requestId?: string; retryAfter?: number; detail?: string } {
+  const body = value && typeof value === 'object' ? value as { request_id?: unknown; retry_after_seconds?: unknown; detail?: unknown } : {};
   const header = Number(response.headers.get('retry-after'));
   const retryAfter = typeof body.retry_after_seconds === 'number'
     ? body.retry_after_seconds
@@ -700,6 +698,7 @@ export function failureFields(response: Response, value: unknown): { requestId?:
   return {
     ...(typeof body.request_id === 'string' && body.request_id ? { requestId: body.request_id } : {}),
     ...(retryAfter !== undefined ? { retryAfter } : {}),
+    ...(typeof body.detail === 'string' && body.detail ? { detail: body.detail } : {}),
   };
 }
 
@@ -709,9 +708,9 @@ export function errorFrom(cause: unknown, fallbackKey: string): ErrorState {
   return code && Object.hasOwn(errors, code) ? { code } : { code: fallbackKey };
 }
 
-export function detailOf(cause: unknown): { requestId?: string; retryAfter?: number } {
+export function detailOf(cause: unknown): { requestId?: string; retryAfter?: number; detail?: string } {
   return cause && typeof cause === 'object' && 'gahDetail' in cause
-    ? (cause as { gahDetail: { requestId?: string; retryAfter?: number } }).gahDetail
+    ? (cause as { gahDetail: { requestId?: string; retryAfter?: number; detail?: string } }).gahDetail
     : {};
 }
 

@@ -2,7 +2,7 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _line_at, _ranges, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
+  Document, Parts, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
   target_lines, untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type Rule, type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -18,10 +18,10 @@ type Range = { start: number; end: number };
 
 /**
  * One replaced stretch of a text: what `inserted` took the place of, in the text before the edit. `compared`: read from the
- * lines of the translation a replacement wrote over. `hand`: as in `Splice`.
+ * lines of the translation a replacement wrote over. `hand`, `whole`: as in `Splice`.
  */
 export type TextChange = {
-  start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean; hand?: boolean;
+  start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean; hand?: boolean; whole?: boolean;
 };
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
@@ -276,6 +276,7 @@ function byLines(side: Side, before: string, changes: readonly TextChange[]): Te
   }
   return groups.flatMap(({ first, last, lines, held }) => {
     if (!lines) return held.map(item => item.change);
+    const whole = _whole(before, held[0]!.from, held[0]!.to);
     let [now, pos] = ['', first];
     for (const { from, to, change } of held) {
       now += before.slice(pos, from) + change.inserted;
@@ -283,7 +284,7 @@ function byLines(side: Side, before: string, changes: readonly TextChange[]): Te
     }
     return lineSplices(before.slice(first, last), now + before.slice(pos, last), side === 'target')
       .map(([from, to, inserted, rewrite]) => ({
-        start: at.point(first + from), oldEnd: at.point(first + to), inserted, rewrite, compared: side === 'target',
+        start: at.point(first + from), oldEnd: at.point(first + to), inserted, rewrite, compared: side === 'target', whole,
       }));
   });
 }
@@ -313,9 +314,10 @@ function apply(doc: Document, side: Side, changes: readonly TextChange[], write:
     (sum, removed) => (removed.oldEnd <= position ? sum + removed.oldEnd - removed.start : sum), 0);
   // From the last one, so that the earlier positions stay.
   return write(doc, [
-    ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite })),
-    ...[...rest].reverse().map(c => (
-      { side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite, hand: c.hand })),
+    ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite, whole: c.whole })),
+    ...[...rest].reverse().map(c => ({
+      side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite, hand: c.hand, whole: c.whole,
+    })),
   ]);
 }
 

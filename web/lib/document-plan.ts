@@ -37,8 +37,6 @@ export type DocumentInput = {
   direction: 'en' | 'zh';
   /** The source ranges to translate, in order; null for the whole text. */
   scope: readonly Range[] | null;
-  /** Nothing is held back from this run, so no scope is sent and Core divides the whole text as it would from the start. */
-  whole?: boolean;
   /** The translated parts, as `plan` of lib/ownership.ts lists them. */
   done: readonly DoneRow[];
   /** Whether the page itself says a person stands behind a part: it is in the memory, reviewed or protected. */
@@ -151,7 +149,7 @@ export function documentRequest(input: DocumentInput) {
   const base = {
     source: draft.source,
     ...(input.to ? { to: input.to } : {}),
-    ...(scope && !input.whole ? { scope: scope.map(({ start, end }) => ({ start, end })) } : {}),
+    ...(scope ? { scope: scope.map(({ start, end }) => ({ start, end })) } : {}),
     ...(done.length ? { done } : {}),
     ...(choices.length ? { choices } : {}),
     ...(profiles.length ? { profiles } : {}),
