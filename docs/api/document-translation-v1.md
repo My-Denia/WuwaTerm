@@ -54,7 +54,9 @@ sends a `: keepalive` comment every 15 seconds.
 
 1. Read `start` for the request ID, direction, total units and remaining count.
 2. A `unit` announces offsets before a model call. A `draft` replaces the
-   previous temporary preview and must never be saved.
+   previous temporary preview and must never be saved. While a whole-batch
+   stream waits to verify a group boundary, a `draft` may continue past the
+   current unit's end; it remains temporary and must still never be saved.
 3. Commit only a `segment`, provided its destination still matches the editor.
    Copy outer whitespace from the original around the translated core. When a
    single line splits into multiple units for English output

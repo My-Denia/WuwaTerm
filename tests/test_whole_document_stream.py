@@ -28,6 +28,7 @@ from wuwaterm.application import (
 from wuwaterm.segmentation import SEGMENT_LIMIT, segment_text
 from wuwaterm.sentence import LLMTranslationError, LockedSentence, SentenceTranslator
 from wuwaterm.structural_checks import StreamingGroupSplitter
+from wuwaterm.translation_draft import finished_sentences
 
 
 def _sse_chunk(text: str, finish: str | None = None) -> bytes:
@@ -100,9 +101,11 @@ def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects()
     # Pure narrative without headings: must defer G0 until EOF, catching any shift before commit.
     g0 = "First narrative line.\n\nSecond narrative line."
     g1 = "Third narrative line.\n\nFourth narrative line."
-    # Normal with blank-line collapse -> commits both at EOF.
+    # Normal with blank-line collapse -> commits both at EOF; draft continues past G0 before commit.
     sp = StreamingGroupSplitter([g0, g1])
     assert sp.feed("第一行。\n第二行。\n第三行。\n第四行。\n") == []
+    draft_g, draft_text = sp.current_group_draft()
+    assert draft_g == 0 and draft_text.rstrip("\n") == "第一行。\n第二行。\n第三行。\n第四行。"
     assert not sp.aborted
     assert [i for i, _ in sp.finish()] == [0, 1]
 
@@ -132,6 +135,12 @@ def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects()
     sp_ph = StreamingGroupSplitter(["甲", tok])
     assert sp_ph.feed(f"A {tok}\n{tok}\n") == []
     assert sp_ph.finish() == [] and sp_ph.aborted and sp_ph.committed_count == 0
+    # Cross-group drafts never expose internal placeholders, even split across chunks.
+    sp_mask = StreamingGroupSplitter(["First line.", f"Second {tok} line."])
+    assert sp_mask.feed("第一行。\n第二行。__WU") == []
+    assert finished_sentences(sp_mask.current_group_draft()[1]) == "第一行。\n第二行。"
+    assert sp_mask.feed(f"{tok[4:]}后续。\n") == []
+    assert finished_sentences(sp_mask.current_group_draft()[1]) == "第一行。\n第二行。"
     try:
         LockedSentence("甲", (), ()).restore(f"A {tok}", to_en=True)
         raise AssertionError("expected foreign placeholder rejection")

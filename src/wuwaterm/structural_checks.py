@@ -1283,18 +1283,11 @@ class StreamingGroupSplitter:
         return ready
 
     def current_group_draft(self) -> tuple[int, str]:
-        """Current uncommitted group index and its accumulated streamed text."""
+        """Current uncommitted group index and streamed text from its start."""
         g_idx = min(self.committed_count, len(self.group_bounds) - 1)
-        lo, hi = self.group_bounds[g_idx]
-        seen = len(self._tgt_raw_indices)
-        if seen <= lo:
-            return g_idx, self._pending_tail
-        raw_hi = self._tgt_raw_indices[min(hi, seen) - 1]
-        parts = list(self._raw_lines[self._tgt_raw_indices[lo] : raw_hi + 1])
-        if seen < hi and self._pending_tail:
-            parts.extend(self._raw_lines[raw_hi + 1 :])
-            parts.append(self._pending_tail)
-        return g_idx, "\n".join(parts)
+        lo = self.group_bounds[g_idx][0]
+        start = self._tgt_raw_indices[lo] if len(self._tgt_raw_indices) > lo else len(self._raw_lines)
+        return g_idx, "\n".join((*self._raw_lines[start:], self._pending_tail))
 
     def _push_line(self, line: str) -> str | None:
         raw_idx = len(self._raw_lines)
