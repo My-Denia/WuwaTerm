@@ -1,0 +1,135 @@
+// A paragraph is confirmed, replaced or translated again only with its own translation, also when the paragraph counts agree
+// although the texts have moved against each other.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { pairDoubts } from '../lib/draft-ownership.ts';
+import { describeTmSegmentAlignment, resolveActiveSegment, segmentParagraphs } from '../lib/tm-segment.ts';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
+
+const SOURCE = '甲一。\n甲二。\n甲三。\n\n乙。\n\n丙。\n\n丁。';
+const TARGET = 'A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD.';
+
+/** A manuscript this page translated. What it asks for after that comes back as `Anew.` */
+async function translated(source = SOURCE, target = TARGET) {
+  const say = new Map(source.split('\n\n').map((text, i) => [text, target.split('\n\n')[i]]));
+  const { streamPost, calls } = documentRoute(text => text.split('\n\n').map(p => say.get(p) ?? 'Anew.').join('\n\n'));
+  const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost, initialCapabilities: ['document-translation-v1'] });
+  doc.editText('source', source);
+  await doc.translateInReview();
+  for (let i = 0; i < 200 && doc.getSnapshot().draft.target !== target; i += 1) await new Promise(done => setTimeout(done, 2));
+  assert.equal(doc.getSnapshot().draft.target, target);
+  say.clear();
+  return { doc, calls };
+}
+const draftOf = doc => doc.getSnapshot().draft;
+/** The person makes the first `text` of a side read `next`: typed over it, or before or after it when it stays. */
+function type(doc, side, text, next) {
+  const base = draftOf(doc)[side];
+  const at = base.indexOf(text);
+  assert.ok(at >= 0, `${text} in ${base}`);
+  const [from, to, insert] = next.endsWith(text) ? [at, at, next.slice(0, next.length - text.length)]
+    : next.startsWith(text) ? [at + text.length, at + text.length, next.slice(text.length)] : [at, at + text.length, next];
+  doc.editText(side, base.slice(0, from) + insert + base.slice(to), { typed: { base, ranges: [{ from, to, insert }], hand: true }, coalesce: false });
+}
+const source = (text, insert) => doc => type(doc, 'source', text, insert);
+const target = (text, insert) => doc => type(doc, 'target', text, insert);
+const span = ({ coreStart, coreEnd, text }) => ({ start: coreStart, end: coreEnd, text });
+const align = (i, j) => doc => {
+  const { source: a, target: b } = draftOf(doc);
+  assert.ok(doc.recordAlignment(span(segmentParagraphs(a)[i]), span(segmentParagraphs(b)[j])));
+};
+const confirm = i => doc => doc.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft: draftOf(doc) })[i]]);
+const reset = doc => doc.resetAlignments();
+const firstToEnd = [target('A1.\nA2.\nA3.\n\n', ''), target('D.', 'D.\n\nA1.\nA2.\nA3.')];
+
+const APART = 'alignment_ambiguous';
+const PARTLY = 'partly_translated';
+const cases = [
+  // The edits, then what each source paragraph can be confirmed with, or why it can not.
+  ['untouched', [], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
+  ['words changed on both sides', [target('B.', 'Bee.'), source('丙。', '丙改。')], ['A1.\nA2.\nA3.', 'Bee.', 'C.', 'D.']],
+  ['a translation rewritten, and one deleted and written again', [target('B.', 'Quite another.'), target('C.\n\n', ''), target('D.', 'Sea.\n\nD.')],
+    ['A1.\nA2.\nA3.', 'Quite another.', 'Sea.', 'D.']],
+  ['its lines joined and cut inside a paragraph', [target('A1.\nA2.', 'A1. A2.'), source('甲三。', '甲\n三。')], ['A1. A2.\nA3.', 'B.', 'C.', 'D.']],
+  ['cut in the same place, and a paragraph added, on both sides', [source('甲二。\n', '甲二。\n\n'), target('A2.\n', 'A2.\n\n'), source('丁。', '丁。\n\n戊。'), target('D.', 'D.\n\nE.')],
+    ['A1.\nA2.', 'A3.', 'B.', 'C.', 'D.', 'E.']],
+
+  ['a translation moved', firstToEnd, [APART, APART, APART, APART]],
+  ['two translations joined, another cut', [target('B.\n\nC.', 'B. C.'), target('A2.\nA3.', 'A2.\n\nA3.')], [APART, APART, APART, 'D.']],
+  ['a paragraph dropped from the source and one added', [source('甲一。\n甲二。\n甲三。\n\n', ''), source('丁。', '丁。\n\n戊。')], [APART, APART, APART, APART]],
+  ['one source paragraph left of four', [source('\n\n乙。\n\n丙。\n\n丁。', '')], [APART]],
+  ['a line of the translation in the next paragraph', [target('A3.\n\n', ''), target('B.', '\nA3.\nB.')], [APART, APART, 'C.', 'D.']],
+  ['a line that waits for its translation', [source('乙。', '乙。\n乙二。')], ['A1.\nA2.\nA3.', PARTLY, 'C.', 'D.']],
+
+  ['a moved translation, paired by hand', [...firstToEnd, align(0, 3)], ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['… and that pair dropped again', [...firstToEnd, align(0, 3), reset], [APART, APART, APART, APART]],
+  ['a waiting line said to be translated, and the pair dropped', [source('乙。', '乙。\n乙二。'), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
+  ['a wrong pair by hand, then the right ones, dropped again', [align(0, 1), reset, align(0, 0), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D.']],
+  ['paired by hand with a line of another among its own', [confirm(0), source('甲二。\n', ''), source('乙。', '乙。\n甲二。'), align(0, 0)],
+    ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['another translation moved into a pair made by hand, then another pair made', [align(0, 0), target('\n\nD.', ''), target('A1.', 'A1.\n\nD.\n'), align(2, 4)],
+    [APART, APART, 'C.', APART]],
+];
+
+for (const [name, edits, offered] of cases) {
+  test(`confirmed and replaced only with its own translation: ${name}`, async () => {
+    const { doc } = await translated();
+    for (const edit of edits) edit(doc);
+    const draft = draftOf(doc);
+    const rows = buildSegmentStatusRows({ draft });
+    const paragraphs = segmentParagraphs(draft.source);
+    const refused = text => text === APART || text === PARTLY;
+    assert.deepEqual(rows.map(row => (row.confirmable ? row.targetText : null)), offered.map(text => (refused(text) ? null : text)), 'the list');
+    offered.forEach((text, i) => {
+      if (refused(text)) assert.equal(rows[i].eligibleForBatchConfirm, false, `batch, paragraph ${i}`);
+      const at = { kind: 'offset', side: 'source', offset: paragraphs[i].coreStart };
+      const active = resolveActiveSegment(draft.source, draft.target, at, draft.alignments, pairDoubts(draft));
+      const { status } = describeTmSegmentAlignment(draft.source, draft.target, active, draft.alignments);
+      if (refused(text)) assert.notEqual(status, 'aligned', `the panel, paragraph ${i}`);
+      else assert.equal(active.targetText, text, `the panel, paragraph ${i}`);
+      if (text === PARTLY) assert.equal(status, PARTLY);
+      const { applied } = doc.applyMemorySuggestion(i, 'Taken.');
+      if (text === APART) {
+        assert.equal(applied, false, `taking a memory entry, paragraph ${i}`);
+        assert.equal(draftOf(doc).target, draft.target);
+      } else {
+        const [from, to] = [rows[i].targetSpan.start, rows[i].targetSpan.end];
+        assert.equal(draftOf(doc).target, `${draft.target.slice(0, from)}Taken.${draft.target.slice(to)}`);
+        doc.undo();
+      }
+    });
+    doc.dispose();
+  });
+}
+
+test('one part is translated again only in place of its own translation', async () => {
+  const [S, T] = [
+    ['甲', '乙', '丙'].map(x => `${x}一。\n${`${x}的一句话。`.repeat(200)}`),
+    ['A', 'B', 'C'].map(x => `${x}1.\n${x}${' and more words'.repeat(60)}.`),
+  ];
+  const short = target => target.replaceAll(' and more words', '');
+  const [text, translation] = [S.join('\n\n'), T.join('\n\n')];
+  const toEnd = [target(`${T[0]}\n\n`, ''), target(T[2], `${T[2]}\n\n${T[0]}`)];
+  for (const [name, edits, part, result] of [
+    ['untouched', [], 1, [T[0], 'Anew.', T[2]]],
+    ['a line of its source deleted', [source('乙一。\n', '')], 1, [T[0], 'Anew.', T[2]]],
+    ['a translation moved', toEnd, 0, null],
+    ['a moved translation, paired by hand', [...toEnd, align(0, 2)], 0, [T[1], T[2], 'Anew.']],
+    ['a line of another translation moved into a pair made by hand', [align(1, 1), target('C1.\n', ''), target('B1.', 'B1.\nC1.')], 1, null],
+  ]) {
+    const { doc, calls } = await translated(text, translation);
+    for (const edit of edits) edit(doc);
+    const before = draftOf(doc).target;
+    const sent = calls.length;
+    const { coreStart } = segmentParagraphs(draftOf(doc).source)[part];
+    const view = doc.host.viewsFor().items.find(({ pair }) => pair.status === 'ready' && pair.source.core_start === coreStart);
+    if (!result) assert.equal(doc.retranslationNeedsConfirm(view), false, `${name}: no question before a refusal`);
+    await doc.translatePair(view);
+    assert.equal(short(draftOf(doc).target), short(result?.join('\n\n') ?? before), name);
+    assert.equal(calls.length, sent + (result ? 1 : 0), name);
+    assert.equal(doc.getSnapshot().notice, result ? 'sem:retranslated' : 'sem:segmentApart', name);
+    doc.dispose();
+  }
+});

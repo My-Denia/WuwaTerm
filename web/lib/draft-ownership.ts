@@ -733,12 +733,14 @@ function homes(doc: Document, side: Side, ranges: readonly Range[]): Homes {
 function brokenPairs(doc: Document, pairs: readonly PairRanges[], whole: boolean): Set<number> {
   const broken = new Set<number>();
   const from = homes(doc, 'source', pairs.map(pair => pair.source));
-  for (const [owner, { kept, typed }] of homes(doc, 'target', pairs.map(pair => pair.target))) {
+  for (const [owner, there] of homes(doc, 'target', pairs.map(pair => pair.target))) {
     const here = from.get(owner);
-    const own = here ? [...(here.kept.size ? here.kept : here.typed)] : [];
-    if (own.length ? (kept.size ? kept.size === own.length && own.every(i => kept.has(i)) : own.some(i => typed.has(i)))
-      : !whole || !kept.size) continue;
-    for (const i of [...own, ...kept, ...typed]) if (i >= 0) broken.add(i);
+    if (!here && !(whole && there.kept.size)) continue;
+    const [own, its] = [here, there].map(home => (home?.kept.size ? home.kept : home?.typed ?? new Set<number>()));
+    const common = [...own!].filter(i => its!.has(i)).length;
+    // Words of the pair on both sides stand in the same ranges; where one side is written anew, one range in common will do.
+    if (here?.kept.size && there.kept.size ? common === own!.size && common === its!.size : common) continue;
+    for (const i of [...own!, ...there.kept, ...there.typed]) if (i >= 0) broken.add(i);
   }
   if (!whole) return broken;
   const paragraphs = textParagraphs(doc.target).map(p => ({ start: p.coreStart, end: p.coreEnd }));
