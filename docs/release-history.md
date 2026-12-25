@@ -473,3 +473,7 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 - 旧版兼容：0.26.0 打开 v8 稿件时直接拒绝且不改动当前正文，通过「另存兼容副本」导出的文件可在 0.26.0 正常打开。
 
 1 万段极长稿自动保存实测：大段改写时写盘窗口内最长停顿 28 ms，整篇粘贴全程最长 150 ms。边打字边自动保存时仍有偶发停顿：连续打字中位 37.0 ms、p90 125 ms、最长 221 ms；插入未译段中位 33.5 ms、p90 127 ms、最长 273 ms。原因是后台线程序列化约 2.1 MB 的 `translation_state` JSON 时与界面线程争用 Python 解释器。该现象已写入本版已知限制，留待下一版优化。
+
+## 2026-12-25 · Web 0.25.0 发布
+
+[Web 0.25.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.25.0)（标签 `web-v0.25.0`）来源 `16d998c9`，[Web CI 51744679030](https://github.com/My-Denia/WuwaTerm/actions/runs/51744679030)、[候选 51745394704](https://github.com/My-Denia/WuwaTerm/actions/runs/51745394704) 与[发布 51745857610](https://github.com/My-Denia/WuwaTerm/actions/runs/51745857610) 均通过，9 项发布资产与候选一致，SHA-256 记录于[产品清单](../contracts/products.json)。GitHub Release Latest 仍为 Core 0.40.0。0.25.0 稿件翻译仍需 Core 0.39.0 或更高版本，稿件沿用 v8 格式，可与 Windows 0.27.0 直接互开（Windows 0.26.0 及更早版本需用「另存兼容副本」）。公开站上线记录待部署完成后补记。

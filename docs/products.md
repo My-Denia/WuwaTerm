@@ -7,7 +7,7 @@
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
 | Core / API | `7f56dc87` | [v0.40.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.40.0) | 生产 API 已部署，使用 4.0.0 新建词库（`TERMS_BUILDER_VERSION = 2`）和知识库。回退点为 0.39.0 及对应的升级前双库，镜像与双库须一起回退。 |
-| Web | `cf47394c` | [web-v0.24.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.24.0) | 公共站运行 Sites 版本 58，回退时在原项目重新部署版本 57（沿用 D1 与 v8 稿件格式）。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
+| Web | `16d998c9` | [web-v0.25.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.25.0) | 公共站仍运行 Sites 版本 58（Web 0.24.0），0.25.0 待部署（沿用 D1 与 v8 稿件格式）。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
 | Windows | `57df54fb` | [v0.27.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.27.0) | 未签名便携包内置 Core 0.39.0 和本地 Web 0.22.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。 |
 | Telegram | `06e81892` | [v0.19.1](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1) | 生产机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.19.0 时保留配置和状态，只运行一个轮询进程。 |
 
