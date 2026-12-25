@@ -452,9 +452,19 @@ def test_translator_env_provider_profile_and_redaction(
 
     t_default = build_translator(db_path)
     try:
-        assert t_default._provider_profile == DEFAULT_PROVIDER_PROFILE
+        # Configured non-DeepSeek endpoint defaults to standard OpenAI reasoning
+        # so DeepSeek-only ``thinking`` fields are not sent to other providers.
+        assert t_default._provider_profile == OPENAI_REASONING_PROVIDER_PROFILE
     finally:
         asyncio.run(t_default.aclose())
+
+    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://api.deepseek.com/v1")
+    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "deepseek-chat")
+    t_deepseek = build_translator(db_path)
+    try:
+        assert t_deepseek._provider_profile == DEFAULT_PROVIDER_PROFILE
+    finally:
+        asyncio.run(t_deepseek.aclose())
 
     monkeypatch.setenv(PROVIDER_PROFILE_ENV, "neon_gateway")
     t_neon = build_translator(db_path)

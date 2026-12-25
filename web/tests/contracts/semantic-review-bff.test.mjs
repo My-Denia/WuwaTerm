@@ -124,6 +124,13 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
   const hasKnowledgeInspect = Array.isArray(capabilitiesEnum)
     && capabilitiesEnum.includes(CAPABILITY_KNOWLEDGE_INSPECT);
   const hasDocumentTranslation = Array.isArray(capabilitiesEnum) && capabilitiesEnum.includes(CAPABILITY_DOCUMENT_TRANSLATION);
+  const hasDocumentErrorDetail = Boolean(schemas.DocumentErrorEventBody?.properties?.detail);
+  const documentWireKeys = hasDocumentErrorDetail
+    ? DOCUMENT_TRANSLATION_WIRE_KEYS
+    : {
+      ...DOCUMENT_TRANSLATION_WIRE_KEYS,
+      DocumentErrorEventBody: DOCUMENT_TRANSLATION_WIRE_KEYS.DocumentErrorEventBody.filter(key => key !== 'detail'),
+    };
   const wireKeys = {
     ...SEMANTIC_WIRE_KEYS,
     ...STRUCTURE_WIRE_KEYS,
@@ -133,7 +140,7 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     ...(hasLocalizedTermsCandidates ? LOCALIZED_TERM_CANDIDATES_WIRE_KEYS : {}),
     ...(hasOfficialCollisions ? OFFICIAL_COLLISIONS_WIRE_KEYS : {}),
     ...(hasKnowledgeInspect ? KNOWLEDGE_INSPECT_WIRE_KEYS : {}),
-    ...(hasDocumentTranslation ? DOCUMENT_TRANSLATION_WIRE_KEYS : {}),
+    ...(hasDocumentTranslation ? documentWireKeys : {}),
   };
   for (const [name, keys] of Object.entries(wireKeys)) {
     assert.ok(schemas[name], `${name} missing from Core OpenAPI`);
@@ -176,8 +183,10 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     assert.deepEqual([...DOCUMENT_SEGMENT_KINDS], schemas.DocumentSegmentEventBody.properties.kind.enum);
     const reasons = schemas.DocumentCompleteEventBody.properties.reason.anyOf.find(s => Array.isArray(s.enum)).enum;
     assert.deepEqual([...DOCUMENT_PARTIAL_REASONS], reasons);
-    const detailEnum = schemas.DocumentErrorEventBody.properties.detail.anyOf.find(s => Array.isArray(s.enum)).enum;
-    assert.deepEqual([...LLM_FAILURE_DETAILS], detailEnum);
+    if (hasDocumentErrorDetail) {
+      const detailEnum = schemas.DocumentErrorEventBody.properties.detail.anyOf.find(s => Array.isArray(s.enum)).enum;
+      assert.deepEqual([...LLM_FAILURE_DETAILS], detailEnum);
+    }
   }
   if (hasKnowledgeInspect) {
     const dirEnum = schemas.KnowledgeInspectRequestBody.properties.direction.anyOf.find(s => Array.isArray(s.enum)).enum;

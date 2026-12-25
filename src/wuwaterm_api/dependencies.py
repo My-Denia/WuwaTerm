@@ -623,9 +623,10 @@ def raise_if_llm_error(
 ) -> None:
     log_llm_failure_diagnostic(request, outcome)
     code = error_code or ERROR_INTERNAL
-    detail = (
-        llm_failure_detail_for_wire(getattr(outcome, "llm_failure", None))
-        if code == ERROR_LLM_UNAVAILABLE
-        else None
-    )
+    detail: str | None = None
+    if code == ERROR_LLM_UNAVAILABLE:
+        try:
+            detail = llm_failure_detail_for_wire(getattr(outcome, "llm_failure", None))
+        except Exception:
+            detail = None
     raise ApiError(code, detail=detail)
