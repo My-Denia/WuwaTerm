@@ -765,8 +765,7 @@ def _cap_domain_knowledge_candidates(
     entity_ids: set[str] = set()
     used = 0
     for candidate in candidates:
-        # Another spelling (繁/简) of a kept row carries its own spans and costs
-        # nothing: rendering admits one row per entity.
+        # The other spelling (繁/简) of a kept row costs no slot: one is rendered.
         if candidate.entity_id in entity_ids:
             kept.append(candidate)
             continue

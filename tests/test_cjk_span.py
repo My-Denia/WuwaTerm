@@ -338,7 +338,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert cjk_span._NATIVE_GATE is None
-assert cjk_span.MATCHER_REVISION == "6f32ee3ed19f88e7b2d9723c97246e115784e71d57aa0be3f5a1b85fae57b2eb"
+assert cjk_span.MATCHER_REVISION == "0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d"
 assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert cjk_span._NATIVE_GATE is not None

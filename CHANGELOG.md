@@ -10,11 +10,14 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - Traditional Chinese prose no longer turns part of an ordinary word into a
   one-character name or term (`專家` was offered as `家 = Home`), and one
   official phrase written in both scripts takes one reference slot instead of
-  two. The matcher label is now `wuwaterm-cjk-matcher-v19`
-  (`MATCHER_REVISION =
-  6f32ee3ed19f88e7b2d9723c97246e115784e71d57aa0be3f5a1b85fae57b2eb`), so stored
+  two. `review-v2` asks the target for the same Traditional one-character names
+  translation gives the model. The Traditional folding table no longer reads a
+  rewording as a spelling (`夯` was folded to `火`, `絡` to `系`) and now covers
+  `訊`, so official phrases such as `飞讯` are found in Traditional text. The
+  matcher label is now `wuwaterm-cjk-matcher-v19` (`MATCHER_REVISION =
+  0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d`), so stored
   `review-v2` resolution contexts and saved manuscript review results are
-  checked again.
+  checked again, and cached translations are translated again.
 
 ## 0.40.0 - 2026-12-25
 
