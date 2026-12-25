@@ -147,7 +147,7 @@ for (const [name, open] of Object.entries(stores)) {
     await t.test('a segment that arrives as the caller leaves is not charged', async () => {
       await fill(LIMIT);
       const early = (await ask(text(['夏', 1500]), { answer: body => [frames(body, translated).join('')] })).body.getReader();
-      await early.read();
+      for (const event of ['start', 'unit']) assert.match(new TextDecoder().decode((await early.read()).value), new RegExp(`event: ${event}`, 'u'));
       await early.cancel();
       const reader = (await ask(text(['夏', 1500]), { answer: async function* (body) {
         const [start, unit, , segment] = frames(body, translated, { drafts: ['EN draft'] });
