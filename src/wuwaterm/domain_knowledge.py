@@ -382,8 +382,7 @@ class StructuredEntityFact:
     ``hint`` is already projected into the request's target language by
     ``knowledge_runtime``. ``anchored`` marks a fact for an entity the
     request already names through a lock or dictionary reference: it renders as
-    background only, never as a second ``source=target`` line and never as a
-    term obligation. The structure is deliberately independent of
+    background only, never as a second ``source=target`` line. The structure is deliberately independent of
     ``DomainKnowledgeCandidate`` so the candidate field contract stays fixed.
     """
 

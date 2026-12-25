@@ -387,8 +387,8 @@ def _uncertain_latin_name_spans(
     here produces the hard ``NOT at:`` exclusion.
 
     The authority order is: official full name and explicit alias first;
-    then local domain context; then formal shape, which can only lower the
-    obligation to uncertain. A multi-word capitalized continuation and a
+    then local domain context; then formal shape, which can only mark the
+    mention uncertain. A multi-word capitalized continuation and a
     left-hand compound (``Voss Aster``) are deliberately not judged.
     """
     if not selected:

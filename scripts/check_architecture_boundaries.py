@@ -46,7 +46,6 @@ DOMAIN_CORE = frozenset(
         "dialogue_corpus",
         "domain_knowledge",
         "entity_graph",
-        "evidence",
         "fuzzy_index",
         "knowledge_db",
         "knowledge_inspect",

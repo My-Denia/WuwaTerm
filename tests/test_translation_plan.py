@@ -569,7 +569,7 @@ def test_collision_references_need_document_evidence():
     from wuwaterm.document_anchor import DocumentAnchor
     from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, StructuredEntityFact
     from wuwaterm.termbase import UserGlossaryReference
-    from wuwaterm.translation_plan import assemble_request_evidence
+    from wuwaterm.translation_plan import assemble_domain_knowledge
 
     nasa = (
         "NASA sent a Rover to the station on Mars. The vehicle took photographs of "
@@ -599,7 +599,7 @@ def test_collision_references_need_document_evidence():
             )
             if en in source
         )
-        evidence = assemble_request_evidence(
+        render = assemble_domain_knowledge(
             source_text=source, to_chinese=True, references=refs,
             domain_knowledge_candidates=(station,) if "station" in source else (),
             structured_facts=(
@@ -608,7 +608,7 @@ def test_collision_references_need_document_evidence():
         )
         spec = _spec(_plan(
             source, to_chinese=True, references=refs,
-            domain_knowledge_render=evidence.domain_knowledge, evidence_ledger=evidence.ledger,
+            domain_knowledge_render=render,
         ))
         for ref in refs:
             assert (ref.zh in spec.system_prompt) is allowed
@@ -616,7 +616,6 @@ def test_collision_references_need_document_evidence():
             assert "天槎空间站" not in spec.system_prompt
             assert "性别: 女" not in spec.system_prompt
             assert not spec.rendered_prompt_references.items
-            assert not evidence.ledger.prompt_mentions()
 
     rover = TermReference("Rover", "漂泊者", "Rover", "core_term")
     for context in (

@@ -68,7 +68,6 @@ from .lookup import (
     build_lockable_snapshot,
     preferred_exact_entry,
 )
-from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import (
@@ -145,8 +144,7 @@ from .translation_plan import (
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
     CompactDomainKnowledgeRender,
-    RequestEvidence,
-    assemble_request_evidence,
+    assemble_domain_knowledge,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
@@ -204,12 +202,12 @@ async def run_offloaded(
 
 @dataclass(frozen=True, slots=True)
 class _PreparedUnit:
-    """One prepared translation unit (locks, references, KB, and evidence)."""
+    """One prepared translation unit (locks, references and knowledge)."""
 
     source: str
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
-    evidence: RequestEvidence
+    knowledge: CompactDomainKnowledgeRender
 
 
 @dataclass(frozen=True, slots=True)
@@ -836,7 +834,7 @@ class SentenceTranslator:
             names = cached[1]
         return names
 
-    def _assemble_request_evidence(
+    def _assemble_domain_knowledge(
         self,
         *,
         source_text: str,
@@ -851,15 +849,15 @@ class SentenceTranslator:
         max_chars: int | None = None,
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
-    ) -> RequestEvidence:
-        """Build this request's single evidence ledger and final KB render."""
+    ) -> CompactDomainKnowledgeRender:
+        """Admit and render this request's knowledge candidates once."""
         context_kb = (
             tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
             if context is not None
             else ()
         )
         snapshot = self.service.snapshot()
-        return assemble_request_evidence(
+        return assemble_domain_knowledge(
             source_text=source_text,
             prepared_text=prepared_text,
             locked_text=locked.locked_text,
@@ -890,7 +888,7 @@ class SentenceTranslator:
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
     ) -> _PreparedUnit:
-        """Prepare one unit's locks, references, KB candidates, and evidence."""
+        """Prepare one unit's locks, references and rendered knowledge."""
         single_nl = (
             (context is None)
             if single_newline_paragraphs is None
@@ -912,7 +910,7 @@ class SentenceTranslator:
             context=context,
             retrieval_mode=retrieval_mode,
         )
-        evidence = self._assemble_request_evidence(
+        knowledge = self._assemble_domain_knowledge(
             source_text=text,
             prepared_text=text,
             locked=locked,
@@ -922,7 +920,7 @@ class SentenceTranslator:
             structured_facts=kb_result.structured_facts,
             single_newline_paragraphs=single_nl,
         )
-        return _PreparedUnit(text, locked, kb_result, evidence)
+        return _PreparedUnit(text, locked, kb_result, knowledge)
 
     def plan_translation(
         self,
@@ -955,8 +953,7 @@ class SentenceTranslator:
             context=context,
             prompt_templates=current_prompt_templates(),
             domain_knowledge_candidates=unit.kb_result.candidates,
-            evidence_ledger=unit.evidence.ledger,
-            domain_knowledge_render=unit.evidence.domain_knowledge,
+            domain_knowledge_render=unit.knowledge,
             knowledge_revision=unit.kb_result.knowledge_revision,
         )
         return None, plan
@@ -1495,8 +1492,7 @@ class SentenceTranslator:
                 domain_knowledge_candidates=unit.kb_result.candidates,
                 kb_source_text=unit.source,
                 knowledge_revision=unit.kb_result.knowledge_revision,
-                evidence_ledger=unit.evidence.ledger,
-                domain_knowledge_render=unit.evidence.domain_knowledge,
+                domain_knowledge_render=unit.knowledge,
                 llm_config=llm_config,
             ),
         )
@@ -2030,7 +2026,7 @@ class SentenceTranslator:
             if is_configured
             else DomainKnowledgeCandidatesResult()
         )
-        evidence = self._assemble_request_evidence(
+        knowledge = self._assemble_domain_knowledge(
             source_text=visible_text,
             prepared_text=visible_text,
             locked=locked,
@@ -2051,7 +2047,7 @@ class SentenceTranslator:
             )
         )
         request = self._segment_request(
-            _PreparedUnit(visible_text, locked, kb_result, evidence),
+            _PreparedUnit(visible_text, locked, kb_result, knowledge),
             to_chinese=to_chinese,
             context=context,
             before_llm_call=before_llm_call,
@@ -2115,7 +2111,6 @@ class SentenceTranslator:
         domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
         kb_source_text: str | None = None,
         knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         llm_config: LlmRuntimeConfig | None = None,
         on_content: Callable[[str], None] | None = None,
@@ -2206,8 +2201,6 @@ class SentenceTranslator:
                 extra_kb_kwargs["kb_source_text"] = kb_source_text
             if knowledge_revision is not None:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
-            if evidence_ledger is not None:
-                extra_kb_kwargs["evidence_ledger"] = evidence_ledger
             if domain_knowledge_render is not None:
                 extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
             if on_content is not None:
@@ -2456,7 +2449,7 @@ class SentenceTranslator:
         revs = {u.kb_result.knowledge_revision for u in units if u.kb_result.knowledge_revision is not None}
         kb_revision = next(iter(revs)) if len(revs) == 1 else None
         m = max(1, len(units))
-        evidence = self._assemble_request_evidence(
+        knowledge = self._assemble_domain_knowledge(
             source_text=source_text, prepared_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
@@ -2469,8 +2462,8 @@ class SentenceTranslator:
             source_text=source_text, prepared_text=source_text, locked_text=merged_locked.locked_text,
             locks=merged_locked.locks, references=merged_locked.references, to_chinese=to_chinese,
             html_mode=False, context=context, prompt_templates=current_prompt_templates(),
-            domain_knowledge_candidates=merged_kb, evidence_ledger=evidence.ledger,
-            domain_knowledge_render=evidence.domain_knowledge, knowledge_revision=kb_revision,
+            domain_knowledge_candidates=merged_kb, domain_knowledge_render=knowledge,
+            knowledge_revision=kb_revision,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,
@@ -2486,7 +2479,7 @@ class SentenceTranslator:
             kb_keys = {
                 *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
-                *((r.entity_id, normalize_text(r.source)) for r in unit.evidence.domain_knowledge.references),
+                *((r.entity_id, normalize_text(r.source)) for r in unit.knowledge.references),
             }
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
@@ -2888,7 +2881,6 @@ async def _call_llm_async(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -2930,7 +2922,6 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_content=on_content,
@@ -2963,7 +2954,6 @@ async def _call_llm_async(
             domain_knowledge_candidates=domain_knowledge_candidates,
             kb_source_text=kb_source_text,
             knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
             on_content=on_content,
@@ -2988,7 +2978,6 @@ async def _call_llm_async_with_client(
     domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
     kb_source_text: str | None = None,
     knowledge_revision: str | None = None,
-    evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
@@ -3029,7 +3018,6 @@ async def _call_llm_async_with_client(
         context=context,
         prompt_templates=current_prompt_templates(),
         domain_knowledge_candidates=kb_tuple,
-        evidence_ledger=evidence_ledger,
         domain_knowledge_render=domain_knowledge_render,
         knowledge_revision=knowledge_revision,
     )

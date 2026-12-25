@@ -7,7 +7,7 @@
 - Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
   decision 4 to the compatibility path.
 - Revised 2026-12-25: corrective calls only restore missing content. The
-  term-driven repair that read this ledger's obligations and the
+  term-driven repair, the evidence ledger whose obligations it read, and the
   `check_tag_binding` part of decision 5 were retired; see
   [Revision 2026-12-25](#revision-2026-12-25).
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
@@ -249,13 +249,19 @@ days of production logs showed what the post-translation repairs actually did.
   a lost ordinary placeholder or broken tags; the lock placeholder retry; and
   rejection of an answer whose paired tags are still broken.
 
-Decision 1 keeps the single evidence assembly. Its statements that post-verify
-reads `required` and that review wording reads `preferred` no longer apply.
+- **Evidence ledger.** With the term-driven repair gone, nothing read
+  `EvidenceLedger`, its mentions or their grades, so `evidence.py` and the code
+  that filled the ledger were removed. The requests built from 469 recorded
+  source texts are byte for byte the same without it.
+
+Of decision 1, the single admission pass and the single
+`CompactDomainKnowledgeRender` stay, now built by
+`translation_plan.assemble_domain_knowledge`. Everything it says about the
+ledger, obligations and post-verify is history.
 
 ## Evidence
 
-- `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades.
-- `src/wuwaterm/translation_plan.py` - `assemble_request_evidence`,
+- `src/wuwaterm/translation_plan.py` - `assemble_domain_knowledge`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
   ratio, 400/800 character cap *(historical: replaced by 200/800 character cap

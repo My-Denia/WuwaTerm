@@ -637,7 +637,7 @@ def _enrich_with_structured_evidence(
     same ``knowledge_revision`` as the lexical candidates. Facts are collected
     for real entity-level exact hits and for locked/referenced official
     surfaces resolved through the bounded indexed helper; all reads are capped
-    by the module limits. Nothing here changes admission, locks or obligations.
+    by the module limits. Nothing here changes admission or locks.
     """
     facts: list[StructuredEntityFact] = []
     # Only real entity-level exact hits may spend the structured quota. A
@@ -1170,7 +1170,7 @@ class KnowledgeRuntime:
                         )
                     return DomainKnowledgeCandidatesResult()
                 # The reader's own admission gate is the only admission
-                # decision on this path: ``assemble_request_evidence`` applies
+                # decision on this path: ``assemble_domain_knowledge`` applies
                 # the prompt-specific exact-tier narrowing once, against this
                 # same candidate set. Re-running the full gate here made a
                 # second, drifting copy of that decision.
