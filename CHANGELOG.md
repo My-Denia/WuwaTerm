@@ -5,6 +5,21 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- Translation prompts no longer attach official descriptions or `senses:`
+  hints to knowledge candidates. They appeared almost only where the source
+  used the ordinary word: across the 12 development articles, all 5
+  descriptions explained the wrong sense, some with raw game markup, and all 6
+  `senses:` hints only repeated the name already given. Candidate names, type
+  tags and pronoun hints are unchanged, and
+  `prompt_references` items report only text that was sent.
+  `/v1/knowledge/query` and `/v1/knowledge/inspect` still return this data.
+  Knowledge builds also stop treating the term table's internal editor label
+  as an official alias (`同行`, the label for `同排`, had turned "travelling
+  together" into `Same Row`); this part takes effect after `knowledge.db` is
+  rebuilt.
+
 ## 0.40.0 - 2026-12-25
 
 - `POST /v1/documents/translations` (`document` preset) now translates

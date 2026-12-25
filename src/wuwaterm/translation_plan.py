@@ -1325,7 +1325,6 @@ def domain_knowledge_candidates_from_ledger(
             trust_tier="official_authoritative",
             retrieval_channel="lexical_alias",
             score=0.0,
-            context_gloss=mention.semantic_note or "",
             matched_source_spans=(mention.span,),
             evidence_tier="exact_surface",
         )
@@ -1407,24 +1406,14 @@ def _join_hints(hints: Iterable[str]) -> str:
     return "; ".join(parts)
 
 
-def _candidate_note(*, gloss: str = "", hint: str = "") -> str:
-    """Compact note for one KB candidate from text that actually rendered.
-
-    Both ``gloss`` and ``hint`` are the compact text that survived the budget
-    for this candidate's line. A gloss or hint dropped by the budget never
-    reaches the prompt-reference gloss or the ledger mention.
-    """
-    return " · ".join(part for part in (gloss, hint) if part)
-
-
 def _facts_by_entity(
     facts: Sequence[StructuredEntityFact],
 ) -> dict[str, list[StructuredEntityFact]]:
-    """Group soft (non-background) facts per entity in priority order."""
+    """Group soft (non-background) facts per entity."""
     grouped: dict[str, list[StructuredEntityFact]] = {}
     for fact in sorted(
         (item for item in facts if not item.anchored),
-        key=lambda item: (item.priority, item.entity_id, item.hint),
+        key=lambda item: (item.entity_id, item.hint),
     ):
         grouped.setdefault(fact.entity_id, []).append(fact)
     return grouped
@@ -1440,21 +1429,6 @@ def _group_hint(
         for candidate in group
         for fact in facts_by_entity.get(candidate.entity_id, ())
     )
-
-
-def _compact_gloss(gloss: str, *, to_chinese: bool) -> str:
-    """One target-language side of a bilingual gloss, compacted for one line."""
-    text = " ".join((gloss or "").split())
-    # Graph provenance annotations are retrieval metadata, never prompt text.
-    text = " ".join(re.sub(r"\[1-hop:[^\]]*\]", " ", text).split())
-    if not text:
-        return ""
-    if "|" in text:
-        left, right = (part.strip() for part in text.split("|", 1))
-        chosen = left if to_chinese else right
-        if chosen:
-            return chosen
-    return text
 
 
 def _kb_group_line(
@@ -1485,12 +1459,14 @@ def render_compact_domain_knowledge(
 
     One line per source surface (``source=target``), aggregated when several
     entities share a surface. Fragment surfaces keep the full-name offer, and
-    contested surfaces keep every target plus a compact field tag and optional
-    single-target gloss. Budget is a pure character ceiling (200 for short
+    contested surfaces keep every target plus a compact field tag. An entity's
+    ``context_gloss`` never renders: only contested surfaces would show it, and
+    there the source usually means the ordinary word, so it argued for the
+    wrong reading. Budget is a pure character ceiling (200 for short
     sources <= 120 chars, 800 otherwise -- see ``compact_domain_knowledge_char_cap``),
     filled in strict priority order: anchored dossier background lines, then
-    KB base lines, then type tags, then hints and glosses. When the ceiling is
-    hit, optional glosses/hints and tags drop before any base or dossier line,
+    KB base lines, then type tags, then hints. When the ceiling is hit,
+    optional hints and tags drop before any base or dossier line,
     and a tag never renders without its base line.
     """
     renderable = renderable_kb_candidates(selected, to_chinese=to_chinese)
@@ -1511,10 +1487,7 @@ def render_compact_domain_knowledge(
 
     rendered_lines: list[str] = []
     background_facts: list[StructuredEntityFact] = []
-    for entity_id in sorted(
-        anchored_groups,
-        key=lambda eid: (min(f.priority for f in anchored_groups[eid]), eid),
-    ):
+    for entity_id in sorted(anchored_groups):
         group_facts = anchored_groups[entity_id]
         hint = _join_hints(fact.hint for fact in group_facts)
         surface = group_facts[0].surface
@@ -1530,9 +1503,7 @@ def render_compact_domain_knowledge(
             background_facts.append(replace(group_facts[0], hint=hint))
 
     background_lines = tuple(rendered_lines)
-    entries: list[
-        tuple[str, str, str, str, str, tuple[str, ...], str]
-    ] = []
+    entries: list[tuple[str, str, str, str]] = []
     for source, group in grouped.items():
         base_line, targets = _kb_group_line(group, to_chinese=to_chinese)
         if not base_line:
@@ -1558,28 +1529,12 @@ def render_compact_domain_knowledge(
                     joined = candidate_tag
             if joined:
                 tags_text = f" [{joined}]"
-        gloss_parts: tuple[str, ...] = ()
-        gloss_text = ""
-        if ambiguous:
-            glosses: list[str] = []
-            for candidate in group:
-                compact = _compact_gloss(candidate.context_gloss, to_chinese=to_chinese)
-                if compact and compact not in glosses:
-                    glosses.append(compact)
-                if len(glosses) == 2:
-                    break
-            gloss_parts = tuple(glosses)
-            if gloss_parts:
-                gloss_text = " — " + " / ".join(gloss_parts)
-        hint_text = _group_hint(group, facts_by_entity)
-        hint_suffix = f"; {hint_text}" if hint_text else ""
         entries.append(
-            (source, base_line, tags_text, hint_text, hint_suffix, gloss_parts, gloss_text)
+            (source, base_line, tags_text, _group_hint(group, facts_by_entity))
         )
 
     planned: list[str | None] = [None] * len(entries)
-    hinted_indices = [False] * len(entries)
-    glossed_indices = [False] * len(entries)
+    rendered_hints: dict[str, str] = {}
 
     def _fits_planned(
         *,
@@ -1607,38 +1562,19 @@ def render_compact_domain_knowledge(
         if _fits_planned(trial_index=index, trial_line=tagged):
             planned[index] = tagged
 
-    # Tier 4: hints and glosses for placed entries from leftover budget.
-    for index, (_src, _base, _tags, hint_text, hint_suffix, gloss_parts, gloss_text) in enumerate(
-        entries
-    ):
+    # Tier 4: hints for placed entries from leftover budget.
+    for index, (source, _base, _tags, hint_text) in enumerate(entries):
         prefix = planned[index]
-        if prefix is None or (not hint_suffix and not gloss_text):
+        if prefix is None or not hint_text:
             continue
-        for suffix, has_hint, has_gloss in (
-            (hint_suffix + gloss_text, bool(hint_text), bool(gloss_parts)),
-            (hint_suffix, bool(hint_text), False),
-            (gloss_text, False, bool(gloss_parts)),
-        ):
-            if not suffix:
-                continue
-            if _fits_planned(trial_index=index, trial_line=prefix + suffix):
-                planned[index] = prefix + suffix
-                hinted_indices[index] = has_hint
-                glossed_indices[index] = has_gloss
-                break
-
-    kept_surface_order: list[str] = []
-    rendered_hints: dict[str, str] = {}
-    rendered_glosses: dict[str, tuple[str, ...]] = {}
-    for index, entry in enumerate(entries):
-        if planned[index] is None:
-            continue
-        source, _base_line, _tags, hint_text, _hint_suffix, gloss_parts, _gloss_text = entry
-        kept_surface_order.append(source)
-        if hinted_indices[index]:
+        hinted = f"{prefix}; {hint_text}"
+        if _fits_planned(trial_index=index, trial_line=hinted):
+            planned[index] = hinted
             rendered_hints[source] = hint_text
-        if glossed_indices[index]:
-            rendered_glosses[source] = gloss_parts
+
+    kept_surface_order = [
+        entry[0] for index, entry in enumerate(entries) if planned[index] is not None
+    ]
 
     rendered_lines = [
         *background_lines,
@@ -1674,12 +1610,6 @@ def render_compact_domain_knowledge(
         for fact in background_facts
     ]
 
-    def _surviving_gloss(candidate: DomainKnowledgeCandidate) -> str:
-        compact = _compact_gloss(candidate.context_gloss, to_chinese=to_chinese)
-        if compact and compact in rendered_glosses.get(candidate.source_surface, ()):
-            return compact
-        return ""
-
     references.extend(
         PromptReferenceRecord(
             kind="domain_knowledge",
@@ -1690,11 +1620,7 @@ def render_compact_domain_knowledge(
             entity_type=candidate.entity_type,
             trust_tier=candidate.trust_tier,
             retrieval_channel=candidate.retrieval_channel,
-            gloss=_candidate_note(
-                gloss=_surviving_gloss(candidate),
-                hint=rendered_hints.get(candidate.source_surface, ""),
-            )
-            or None,
+            gloss=rendered_hints.get(candidate.source_surface),
         )
         for candidate in selected_after
     )

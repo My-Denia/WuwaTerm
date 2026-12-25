@@ -599,9 +599,13 @@ immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
 up to 120 characters; 800 characters otherwise), while upstream admission keeps
 its 8-candidate / 400-scalar bound. Lines fill that ceiling in strict priority
 order: anchored background dossiers (`surface — facts`), then KB base term
-pairs, then type tags, then hints and glosses; when the ceiling is hit,
-optional glosses/hints and tags drop before any base or dossier line, and a
-tag never renders without its base line. Prompt
+pairs, then type tags, then pronoun hints; when the ceiling is hit,
+optional hints and tags drop before any base or dossier line, and a
+tag never renders without its base line. An entity's official description
+(`context_gloss`) and its `kb_senses` rows never render: they serve lookups
+(`/v1/knowledge/query`, `/v1/knowledge/inspect`). The description still counts
+toward the 400-scalar admission bound, because freeing that space only let
+lower-ranked everyday-word entries in. Prompt
 bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
 consume that one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun

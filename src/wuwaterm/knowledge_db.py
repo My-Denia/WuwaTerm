@@ -474,20 +474,6 @@ class SurfacePrior:
 
 
 @dataclass(frozen=True)
-class KnowledgeSense:
-    """One competing translation of a surface, kept instead of picking ``[0]``."""
-
-    surface: str
-    en_norm: str
-    field_role: str
-    key_family: str
-    occurrence_count: int
-    is_multi_translation: bool
-    is_multi_role: bool
-    example_key: str
-
-
-@dataclass(frozen=True)
 class KnowledgePhrase:
     """One verified compound CJK/English phrase pair."""
 
@@ -1466,35 +1452,6 @@ class KnowledgeBaseReader:
         surfaces are never shielded.
         """
         return decide_surface_shield(self.query_surface_prior(surface, script=script))
-
-    def query_senses(self, surface: str) -> tuple[KnowledgeSense, ...]:
-        """Return every competing sense of ``surface``, strongest first.
-
-        Multiple translations and multiple ``field_role`` meanings are kept
-        side by side instead of collapsing to a single default.
-        """
-        if not self._has_structured_tables or not surface or not surface.strip():
-            return ()
-        rows = self._conn.execute(
-            "SELECT surface_zh, en_norm, field_role, key_family, occurrence_count, "
-            "is_multi_translation, is_multi_role, example_key "
-            "FROM kb_senses WHERE surface_zh = ? "
-            "ORDER BY occurrence_count DESC, en_norm, field_role, key_family",
-            (surface.strip(),),
-        ).fetchall()
-        return tuple(
-            KnowledgeSense(
-                surface=str(row["surface_zh"]),
-                en_norm=str(row["en_norm"]),
-                field_role=str(row["field_role"]),
-                key_family=str(row["key_family"]),
-                occurrence_count=int(row["occurrence_count"]),
-                is_multi_translation=bool(row["is_multi_translation"]),
-                is_multi_role=bool(row["is_multi_role"]),
-                example_key=str(row["example_key"]),
-            )
-            for row in rows
-        )
 
     def _load_phrase_index(
         self,

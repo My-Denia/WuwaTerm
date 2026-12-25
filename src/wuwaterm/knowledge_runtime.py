@@ -48,7 +48,6 @@ from .knowledge_db import (
     KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
-    KnowledgeSense as KnowledgeSense,
     KnowledgeDossier as KnowledgeDossier,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     kb_builder_identity_mismatches,
@@ -328,8 +327,6 @@ _MAX_STRUCTURED_ENRICH_CANDIDATES = 6
 _MAX_DOSSIER_HOPS = 0
 _MAX_DOSSIERS_PER_ENTITY = 8
 _MAX_DOSSIER_FACTS = 3
-_MAX_HINT_CHARS = 64
-_MAX_SENSE_SURFACES = 6
 _MAX_ANCHOR_SURFACES = 8
 # Empirical Dice floor for mined ``kb_phrases`` rows entering translation
 # prompts (only 0.0 and 0.60 were compared on the offline corpus).
@@ -410,32 +407,11 @@ def _dossier_facts(
                     entity_type=root_type,
                     field_role=dossier.field_role,
                     anchored=anchored,
-                    priority=0,
                 )
             )
             if len(facts) >= _MAX_DOSSIER_FACTS:
                 return tuple(facts)
     return tuple(facts)
-
-
-def _sense_hint(senses: Sequence[KnowledgeSense], *, to_chinese: bool) -> str:
-    """One disambiguation line for a genuinely contested surface.
-
-    ``kb_senses`` stores the competing English renderings of a Chinese
-    surface, so it only helps when the source is Chinese (``zh->en``). In the
-    other direction the model is choosing the Chinese side and the English
-    alternatives would be noise.
-    """
-    if to_chinese or not senses:
-        return ""
-    en_values = tuple(dict.fromkeys(sense.en_norm for sense in senses if sense.en_norm))
-    roles = tuple(dict.fromkeys(sense.field_role for sense in senses if sense.field_role))
-    if len(en_values) < 2 and len(roles) < 2:
-        return ""
-    hint = "senses: " + " / ".join(en_values[:3])
-    if len(roles) > 1:
-        hint += f" [{'/'.join(roles[:3])}]"
-    return hint[:_MAX_HINT_CHARS].rstrip()
 
 
 def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
@@ -674,7 +650,6 @@ def _enrich_with_structured_evidence(
         and not candidate.entity_id.startswith("official_phrase:")
     )
     if to_chinese is not None:
-        sense_surfaces: list[str] = []
         for candidate in exact[:_MAX_STRUCTURED_ENRICH_CANDIDATES]:
             dossiers = reader.query_dossiers_for_entities(
                 (candidate.entity_id,),
@@ -689,32 +664,6 @@ def _enrich_with_structured_evidence(
                     anchored=False,
                 )
             )
-            if to_chinese:
-                continue
-            for surface in (candidate.source_surface, candidate.zh):
-                if (
-                    not surface
-                    or surface in sense_surfaces
-                    or len(sense_surfaces) >= _MAX_SENSE_SURFACES
-                ):
-                    continue
-                sense_surfaces.append(surface)
-                hint = _sense_hint(
-                    reader.query_senses(surface), to_chinese=to_chinese
-                )
-                if not hint:
-                    continue
-                facts.append(
-                    StructuredEntityFact(
-                        entity_id=candidate.entity_id,
-                        surface=candidate.source_surface,
-                        hint=hint,
-                        zh=candidate.zh,
-                        en=candidate.en,
-                        entity_type=candidate.entity_type,
-                        priority=5,
-                    )
-                )
         for surface, entity_id in _anchor_entity_pairs(
             reader, (*locked_surfaces, *reference_surfaces)
         ):
