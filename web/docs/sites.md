@@ -476,8 +476,10 @@ Switching languages re-renders copy only: it never rewrites the manuscript,
 user input, terms, proper nouns, source evidence or the translation
 direction, keeps the active finding, expansions and report currency, and
 sends no translation, review or meta request. Browser tests check that the
-language choice is the only cookie and that exercised workbench state is not
-written to browser storage. The client-secret scan checks emitted artifacts.
+language choice is the only cookie and that by default (with opt-in switches
+off) workbench state is not written to browser storage; the client-secret scan
+also enforces a source-file allowlist for browser storage access alongside
+checking emitted artifacts.
 
 Downloads remain local: the manuscript JSON (`wuwaterm-manuscript-v1`, `-v2`, `-v3`, `-v4` or `-v5`,
 the lowest that holds the work), the result JSON (`wuwaterm-result-v2`), the translation TXT, and a readable

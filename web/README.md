@@ -20,11 +20,19 @@ pool. Initialize the pinned dictionary on first use. Model settings last until
 Core exits. Save manuscripts as `.wuwaterm` files and export confirmed translation
 memory separately before closing the tab. The static build does not package Core.
 
-The workbench cannot confirm the download reached disk. Link departures ask first
-when work cannot be restored from the imported manuscript. Cross-page links load
-a full document, so Back, Forward and reload use the browser's own warning.
-Cancelling leaves the current manuscript, decisions and reports in place.
-A crash or forced quit can also discard the page. See the
+The workbench cannot confirm the download reached disk. By default no manuscript
+data is written to browser storage, so refreshing or closing discards the page;
+link departures ask first when work cannot be restored from the imported
+manuscript, and Back, Forward and reload use the browser's own warning.
+Cancelling leaves the current manuscript, decisions and reports in place. You can
+opt in to **Auto-save draft in this browser** (off by default) to keep the same
+`.wuwaterm` manuscript payload (including character profiles and adopted
+translations in the manuscript, never standalone My terms or Translation memory)
+in this browser's IndexedDB only; it is never uploaded, and turning the switch
+off (or clicking Clear local draft / clearing the manuscript) deletes it
+immediately. Once the current manuscript is saved locally, leaving no longer
+prompts for that manuscript, though browser storage can still be cleared by
+private mode or site data cleanup. See the
 [privacy boundary](docs/privacy-and-llm.md) and [product guide](docs/sites.md).
 
 **Send personal references** is off by default. When the backend supports

@@ -16,6 +16,7 @@ import type {
   Snapshot,
   Span,
 } from '../../../lib/workbench-model';
+import type { LocalDraftRecord } from '../../../lib/local-draft';
 import { Excerpt } from './workspace-excerpt';
 import type { SidebarUnsavedState } from './use-canonical-guard';
 
@@ -35,7 +36,7 @@ export type RevisionIntent = {
 export type PendingReplacement =
   | { kind: 'text'; text: string }
   | { kind: 'query'; text: string }
-  | { kind: 'workfile'; workfile: PendingWorkfile }
+  | { kind: 'workfile'; workfile: PendingWorkfile; localDraftRecord?: LocalDraftRecord }
   | { kind: 'structured'; structured: PendingStructuredImport }
   | { kind: 'structured_columns'; structured: PendingStructuredImport }
   | { kind: 'retranslate' };
@@ -48,6 +49,7 @@ type Props = {
   translating: boolean;
   holdsWork: boolean;
   saveView: string;
+  manuscriptSavedLocally?: boolean;
   sidebarUnsaved?: SidebarUnsavedState;
   error: ErrorState | null;
   errorTextValue: string;
@@ -79,6 +81,7 @@ export function WorkspaceDialogs({
   translating,
   holdsWork,
   saveView,
+  manuscriptSavedLocally = false,
   sidebarUnsaved,
   error,
   errorTextValue,
@@ -110,7 +113,7 @@ export function WorkspaceDialogs({
   if (sidebarUnsaved?.termbase) sidebarItems.push(m.review.leaveSidebarTermbase);
   if (sidebarUnsaved?.memory) sidebarItems.push(m.review.leaveSidebarMemory);
   if (sidebarUnsaved?.pendingReview) sidebarItems.push(m.review.leaveSidebarPendingReview);
-  const hasManuscriptLeaveWarning = saveView !== 'empty' && saveView !== 'matches-import';
+  const hasManuscriptLeaveWarning = saveView !== 'empty' && saveView !== 'matches-import' && !manuscriptSavedLocally;
 
   return <>
     <dialog className="handoff-dialog revision-dialog" ref={revisionDialog} aria-labelledby="revision-title" aria-describedby="revision-description" onCancel={onCancelRevision}>

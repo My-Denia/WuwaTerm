@@ -24,10 +24,21 @@ const canaries = syntheticCanaries;
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const scanExtensions = new Set(['.html', '.js', '.css', '.map', '.json']);
+const sourceExtensions = new Set(['.ts', '.tsx', '.js', '.jsx', '.mjs']);
+const browserStoragePattern = /\b(?:localStorage|sessionStorage|indexedDB)\b/u;
+// Only these client source files may access browser storage; every other client file stays storage-free.
+export const browserStorageAllowedFiles = new Set([
+  'lib/local-draft.ts',
+  'lib/workbench-controller.ts',
+]);
 const requiredBuildArtifacts = [
   'dist/server/index.js',
   'dist/client/vinext-client-entry-manifest.json',
 ];
+
+function stripComments(source) {
+  return source.replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
+}
 
 function* walk(directory) {
   for (const entry of readdirSync(directory, { withFileTypes: true })) {
@@ -37,7 +48,30 @@ function* walk(directory) {
   }
 }
 
+function* walkSources(directory) {
+  for (const entry of readdirSync(directory, { withFileTypes: true })) {
+    const path = join(directory, entry.name);
+    if (entry.isDirectory()) yield* walkSources(path);
+    else if (sourceExtensions.has(extname(entry.name))) yield path;
+  }
+}
+
+function checkBrowserStorageAllowlist() {
+  for (const sourceRoot of ['app', 'lib', 'local']) {
+    const absolute = join(root, sourceRoot);
+    if (!existsSync(absolute)) continue;
+    for (const file of walkSources(absolute)) {
+      const rel = relative(root, file).split(sep).join('/');
+      if (browserStorageAllowedFiles.has(rel)) continue;
+      const code = stripComments(readFileSync(file, 'utf8'));
+      const match = browserStoragePattern.exec(code);
+      assert.equal(match, null, `${rel} uses browser storage (${match?.[0]}) outside browserStorageAllowedFiles`);
+    }
+  }
+}
+
 function main() {
+  checkBrowserStorageAllowlist();
   const local = process.argv.includes('--local');
   for (const artifact of local
     ? ['dist-local/index.html', 'dist-local/workbench.json', 'dist-local/wasm/wuwaterm_text_kernel_wasm.wasm']

@@ -1135,7 +1135,7 @@ export class WorkbenchController {
   // ---- Import / Save / Export ----
 
   replacementNeedsConfirm(): boolean { return ioShouldConfirmImport(this.host); }
-  importFile(file?: ImportFileLike): Promise<ImportOutcome> { return ioImportFile(this.host, file); }
+  importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(segmentIndex: number, sourceText: string): boolean {

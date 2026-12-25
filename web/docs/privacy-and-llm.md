@@ -34,12 +34,22 @@ totals — not input, output, request IDs, browser identifiers or per-person
 allowances. So that a part translated again after a lost connection is not
 charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
 parts and how often each may still be sent without a charge, in process memory
-only: never the text, never in the database, cleared on restart. Results remain in the current page. The review workbench asks before
-link navigation when that page cannot restore the work from the manuscript
-imported in the visit. Cross-page links load full documents, so Back, Forward
-and reload request the browser's own warning; cancelling keeps the current work.
-The site cannot confirm a manuscript download reached disk, and a crash or
-forced quit can still discard the page.
+only: never the text, never in the database, cleared on restart. Results remain in the current page by default, and refreshing or closing clears
+them. **Auto-save draft in this browser** is off by default; only after you turn
+it on does the browser store the opt-in flag (and a per-tab identifier) and keep
+the same `.wuwaterm` manuscript payload as “Save manuscript” (including character
+profiles and adopted translations in the manuscript, never standalone My terms or
+Translation memory) in IndexedDB on this device only — never uploaded and never
+sent in requests. Turning the switch off immediately deletes the stored draft and
+preference; clicking “Clear local draft”, clearing the manuscript, or clearing
+site data also deletes it. The review workbench asks before link navigation when
+work cannot be restored from the imported manuscript (or has not yet been written
+to the browser draft, or when unexported My terms / Translation memory remain).
+Cross-page links load full documents, so Back, Forward and reload request the
+browser's own warning when unsaved work remains; cancelling keeps the current
+work. The site cannot confirm a manuscript download reached disk, and browser
+storage can still be cleared by private mode or site cleanup, so keep a
+downloaded manuscript file for long-term work.
 
 That application boundary is not a promise that every infrastructure layer has
 zero logs or retention. Hosting, network transport and the configured model

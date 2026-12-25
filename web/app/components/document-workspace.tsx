@@ -65,6 +65,7 @@ import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './
 import { RuntimeStatus } from './runtime-status';
 import { useUiLanguage } from './ui-language-context';
 import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
+import { useLocalDraft } from './workspace/use-local-draft';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
@@ -595,10 +596,17 @@ export function DocumentWorkspace() {
     pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
-  const { saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
+  const { canonical, computeCanonicalSync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
-    importedCanonical, downloadedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
+    importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
+  const localDraft = useLocalDraft({
+    doc, holdsWork, canonical, computeCanonicalSync, saveView, draft,
+    onSavedCanonicalChange: setLocalDraftSavedCanonical,
+    onNeedsConfirm: (workfile, localDraftRecord) => setPendingImport({ kind: 'workfile', workfile, localDraftRecord }),
+  });
+  const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
 
   const m = msg(lang);
   const w = m.workspace;
@@ -1105,7 +1113,7 @@ export function DocumentWorkspace() {
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">
     <WorkspaceDialogs
       lang={lang} direction={direction} target={target} phase={phase} translating={translating}
-      holdsWork={holdsWork} saveView={saveView} sidebarUnsaved={sidebarUnsaved} error={error} errorTextValue={errorTextValue}
+      holdsWork={holdsWork} saveView={saveView} manuscriptSavedLocally={manuscriptSavedLocally} sidebarUnsaved={sidebarUnsaved} error={error} errorTextValue={errorTextValue}
       revision={rev.revision} revisionDialog={rev.revisionDialog} fragmentBox={rev.fragmentBox}
       onUpdateRevision={rev.updateRevision} onCancelRevision={() => rev.cancelRevision()} onConfirmRevision={rev.confirmRevision}
       leaveDialog={leaveDialog} stayLeaveButton={stayLeaveButton} onDismissLeave={() => setPendingLeaveUrl(null)}
@@ -1117,7 +1125,10 @@ export function DocumentWorkspace() {
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
-        else replaceWithWorkfile(pending.workfile);
+        else {
+          replaceWithWorkfile(pending.workfile);
+          if (pending.localDraftRecord) localDraft.markConfirmedRestore(pending.localDraftRecord);
+        }
       }}
     />
     <header className="workspace-head">
@@ -1138,6 +1149,7 @@ export function DocumentWorkspace() {
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
           waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
+          localDraft={localDraft}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}

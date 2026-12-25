@@ -94,7 +94,11 @@ function structuredImportNotice(kind: StructuredFormatKind): string {
   return 'importedStructuredJson';
 }
 
-export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Promise<ImportOutcome> {
+export async function importFile(
+  host: WorkbenchHost,
+  file?: ImportFileLike,
+  options: { localDraft?: boolean } = {},
+): Promise<ImportOutcome> {
   if (!file) return { status: 'ignored' };
   const attempt = ++host.rt.importAttempt;
   host.rt.columnChangeAttempt += 1;
@@ -290,6 +294,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       paragraphProtection,
       entityProfiles,
       notice: stateNotice ?? v6Notice,
+      ...(options.localDraft ? { fromLocalDraft: true } : {}),
     };
     if (shouldConfirmImport(host)) {
       return { status: 'needs_confirm_workfile', pendingWorkfile };

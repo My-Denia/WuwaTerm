@@ -354,8 +354,15 @@ memory entries in `tm.sqlite3` in the same directory as `WUWATERM_LOCAL_DB_PATH`
 mode-0600 permissions, and stop-before-copy backup/restore rules.
 
 Public Sites mode keeps translation memory in page memory. Only when you enable
-“Send personal references” does the browser save an opt-in flag in `localStorage`.
-The flag contains no manuscript text, terms or translations.
+“Send personal references” does the browser save an opt-in flag in `localStorage`
+(containing no manuscript text, terms or translations). In both public and
+self-hosted modes, **Auto-save draft in this browser** is also off by default:
+only after you enable it does the browser store the opt-in flag, a per-tab
+identifier, and the same `.wuwaterm` manuscript payload as “Save manuscript”
+(never standalone My terms or Translation memory) in IndexedDB on the user's
+device only. Turning the switch off deletes the stored draft immediately; users
+can also clear it with “Clear local draft”, by clearing the manuscript, or by
+clearing site data.
 
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;
