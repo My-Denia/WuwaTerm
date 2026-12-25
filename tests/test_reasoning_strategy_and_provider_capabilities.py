@@ -567,8 +567,8 @@ def test_ambiguous_encore_contexts_provide_non_locking_candidates(tmp_path: Path
         )
         spec_b2 = t.build_request_spec(explicit_candidate_plan)
         assert (
-            "decline it where the occurrence is an ordinary word"
-            in spec_b2.system_prompt
+            "Extra game terms (reference only):" in spec_b2.system_prompt
+            and "keep ordinary words ordinary" in spec_b2.system_prompt
             and "encore = 安可" in spec_b2.system_prompt
         )
         assert "__WUWA_TERM_" not in spec_b2.user_prompt

@@ -2,7 +2,7 @@
   "memory-short-paragraphs": [
     {
       "call": 1,
-      "first": 22,
+      "first": 21,
       "remove": 1,
       "lines": [
         "[{\"source\": \"沈舟提起「纸灯会」的旧事，说澜声那一夜也在场。\", \"target\": \"Shen Zhou brought up the old Paper Lantern Fair and said Lanshen had been there that night.\", \"match_kind\": \"normalized\"}]"
@@ -12,7 +12,7 @@
   "retranslate-one": [
     {
       "call": 4,
-      "first": 13,
+      "first": 12,
       "remove": 0,
       "lines": [
         "The following are human judgments made at one earlier place. They state the meaning and rendering at that place only. The same surface may mean something else in this segment; judge it from this segment's context, and reuse the rendering when the meaning is the same.",
@@ -22,7 +22,7 @@
     },
     {
       "call": 4,
-      "first": 17,
+      "first": 16,
       "remove": 1,
       "lines": [
         "[{\"source\": \"澜声\", \"target\": \"Lanshen\", \"authority\": \"human\"}, {\"source\": \"顾南\", \"target\": \"Gunnar\", \"authority\": \"human\"}]"
@@ -30,7 +30,7 @@
     },
     {
       "call": 4,
-      "first": 19,
+      "first": 18,
       "remove": 1,
       "lines": [
         "[{\"source\": \"阿黎\", \"target\": \"Ali\", \"authority\": \"auto\"}, {\"source\": \"纸灯会\", \"target\": \"Paper Lantern Fair\", \"authority\": \"auto\"}, {\"source\": \"雾港纪事\", \"target\": \"Mist Harbor Chronicle\", \"authority\": \"auto\"}, {\"source\": \"第一章 码头\", \"target\": \"Chapter One Dock\", \"authority\": \"auto\"}, {\"source\": \"潮汐手记\", \"target\": \"Tide Notebook\", \"authority\": \"auto\"}]"

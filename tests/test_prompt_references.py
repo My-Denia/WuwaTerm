@@ -277,6 +277,9 @@ def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
             m = re.match(r"^(.+?) = (.+?) \(([^()]*)\) — ", line)
             if m:
                 scoped_refs.append((m.group(1), m.group(2), m.group(3)))
+        elif mode == "kb" and " = " in line:
+            lhs, rhs = line.split(" = ", 1)
+            global_refs.append((lhs, rhs, ""))
         elif mode == "kb" and "=" in line:
             source, target = line.split("=", 1)
             kb_items.append({"source": source, "target": target})
@@ -336,8 +339,8 @@ def test_build_translation_prompt_single_source_of_truth_and_identity_invariance
 
     parsed = _extract_prompt_sections(built.messages[0]["content"])
     assert len(parsed["locks"]) == 1
-    assert len(parsed["global_refs"]) == 1
-    assert len(parsed["scoped_refs"]) == 2
+    assert len(parsed["global_refs"]) == 2  # 今汐 (Dictionary) + demoted 延奏 (Extra)
+    assert len(parsed["scoped_refs"]) == 1  # 椿 (strong scoped)
     assert len(parsed["kb_items"]) == 1  # plan_kb_ok consumed scalar budget or merged
 
     # Every recorded item must match rendered prompt exactly

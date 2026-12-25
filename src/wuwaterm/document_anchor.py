@@ -66,38 +66,7 @@ ENTITY_PROFILE_PRONOUNS: tuple[str, ...] = ("", "he", "she", "it", "they")
 ANCHOR_SEGMENT_WINDOW = 8
 
 _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
-_QUOTED_SPAN_RE = re.compile(r"[《「『“]([^《》「」『』“”\n]{1,40})[》」』”]")
-_LATIN_NAME_RE = re.compile(r"[A-Z][A-Za-z0-9'’\-]{1,}")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
-# A capitalized English function word is capitalized because it starts a
-# sentence, not because it names anything. Counting them would make ``The`` or
-# ``This`` the most active "entity" of any prose document, ahead of the actual
-# names, so they are not candidates at all. Casefolded: ``The`` and ``the`` are
-# the same word. Quoted spans are never filtered; the author marked those.
-_ENGLISH_FUNCTION_WORDS = frozenset(
-    {
-        "a", "about", "across", "after", "again", "against", "all", "along",
-        "also", "although", "among", "an", "and", "another", "any", "are",
-        "around", "as", "at", "be", "because", "before", "behind", "being",
-        "below", "beside", "between", "beyond", "both", "but", "by", "can",
-        "could", "despite", "did", "do", "does", "during", "each", "either",
-        "else", "even", "every", "except", "far", "few", "for", "from",
-        "further", "had", "has", "have", "he", "her", "here", "hers",
-        "herself", "him", "himself", "his", "how", "however", "i", "if",
-        "in", "inside", "into", "is", "it", "its", "itself", "just", "may",
-        "me", "might", "more", "most", "much", "must", "my", "myself",
-        "neither", "no", "nor", "not", "now", "of", "off", "on", "once",
-        "only", "or", "other", "our", "ours", "ourselves", "out", "outside",
-        "over", "own", "same", "she", "should", "since", "so", "some",
-        "still", "such", "than", "that", "the", "their", "theirs", "them",
-        "themselves", "then", "there", "these", "they", "this", "those",
-        "though", "through", "thus", "to", "today", "too", "toward", "towards",
-        "under", "unless", "until", "up", "upon", "us", "very", "was", "we",
-        "were", "what", "when", "where", "whether", "which", "while", "who",
-        "whom", "why", "will", "with", "within", "without", "would", "yet",
-        "you", "your", "yours", "yourself", "yourselves",
-    }
-)
 
 
 def _has_isolated_surrogate(text: str) -> bool:
@@ -815,31 +784,6 @@ def _first_line_title(segment: str) -> str | None:
     return None
 
 
-def _active_entities(segments: Sequence[str]) -> tuple[str, ...]:
-    counts: dict[str, int] = {}
-    order: dict[str, int] = {}
-    position = 0
-    for segment in segments:
-        for match in _QUOTED_SPAN_RE.finditer(segment):
-            span = match.group(1).strip()
-            if span:
-                counts[span] = counts.get(span, 0) + 1
-                order.setdefault(span, position)
-                position += 1
-        for match in _LATIN_NAME_RE.finditer(segment):
-            token = match.group(0)
-            if token.casefold() in _ENGLISH_FUNCTION_WORDS:
-                continue
-            counts[token] = counts.get(token, 0) + 1
-            order.setdefault(token, position)
-            position += 1
-    ranked = sorted(
-        (name for name, count in counts.items() if count >= 2),
-        key=lambda name: (-counts[name], -order[name]),
-    )
-    return tuple(ranked)
-
-
 def extract_established_renderings(
     source_text: str,
     target_text: str,
@@ -951,18 +895,17 @@ def extract_document_anchor(
     """The read-only anchor for segment ``current_index`` of ``segments``.
 
     Pure and deterministic, and bounded in work as well as in output: it reads
-    at most ``ANCHOR_SEGMENT_WINDOW`` preceding segments for the heading and the
-    entities, and the same number of segments at the start of the document for
-    the title, so no call touches more than ``2 * ANCHOR_SEGMENT_WINDOW``
-    segments however long the document is. ``topic`` is the first level-1
-    heading in the document head that reads as a title, or failing that the
-    first non-blank line of the first non-empty segment there. A line that
-    carries no word -- a standalone ellipsis, a rule, a bare marker, a template
-    field -- is not a title, and the search stops at it: the next line of a
-    narrative is dialogue, not a document name. ``section_heading`` is the nearest
-    Markdown heading in the window of preceding segments; ``active_entities``
-    are quoted spans and Latin names that occur at least twice in that same
-    window, most frequent and most recent first.
+    at most ``ANCHOR_SEGMENT_WINDOW`` preceding segments for the heading, and
+    the same number of segments at the start of the document for the title, so
+    no call touches more than ``2 * ANCHOR_SEGMENT_WINDOW`` segments however
+    long the document is. ``topic`` is the first level-1 heading in the
+    document head that reads as a title, or failing that the first non-blank
+    line of the first non-empty segment there. A line that carries no word -- a
+    standalone ellipsis, a rule, a bare marker, a template field -- is not a
+    title, and the search stops at it: the next line of a narrative is
+    dialogue, not a document name. ``section_heading`` is the nearest Markdown
+    heading in the window of preceding segments; ``active_entities`` is kept
+    empty as a wire-compatibility field.
 
     ``section_path`` is a caller-maintained breadcrumb (see
     :class:`SectionPathTracker`). It replaces ``section_heading`` when given,
@@ -1016,11 +959,9 @@ def extract_document_anchor(
                     break
             if heading:
                 break
-    entities = _active_entities(preceding)
     return build_document_anchor(
         topic=topic,
         section_heading=heading,
-        active_entities=entities,
         established_renderings=tuple(established_renderings),
         section_path=path,
         entity_profiles=tuple(entity_profiles),

@@ -130,7 +130,9 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
             if fact.entity_id == "resonator:1001"
         ]
         assert any("pronoun: she/her" in hint for hint in role_hints)
-        assert any("ability: Gale Edge" in hint for hint in role_hints)
+        assert not any(
+            hint.startswith(("ability:", "outfit:", "ref:")) for hint in role_hints
+        )
         assert any(hint.startswith("senses: ") for hint in (
             fact.hint for fact in result.structured_facts
         ))
@@ -352,11 +354,11 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         built = build_translation_prompt(plan)
         assert built.rendered_references.knowledge_revision == plan.knowledge_revision
         system = built.messages[0]["content"]
-        # The locked/referenced character keeps its dossier slots even though
-        # it is excluded from soft KB candidates.
+        # The locked/referenced character keeps its pronoun/gender dossier slot
+        # without non-pronoun fields (ability/outfit/ref).
         assert "Qingfeng — 性别: 女" in system
-        assert "共鸣能力: 风刃" in system
-        assert "衣装: 云水间" in system
+        assert "共鸣能力:" not in system
+        assert "衣装:" not in system
         # Background never repeats the official source=target line.
         assert len(re.findall(r"Qingfeng\s*=\s*清风", system)) == 1
 

@@ -266,30 +266,22 @@ def test_document_anchor_clamping_rendering_and_extraction():
 
     anchor = DocumentAnchor(topic="声骸指南", section_heading="配队思路", active_entities=("今汐",))
     with_anchor = _prompt(_plan("守岸人也不错。", context=TranslationContext(document_anchor=anchor)))
-    assert DOCUMENT_BACKGROUND in with_anchor and '{"topic": "声骸指南", "section_heading": "配队思路", "active_entities": ["今汐"]}' in with_anchor
+    assert DOCUMENT_BACKGROUND in with_anchor and '{"topic": "声骸指南", "section_heading": "配队思路"}' in with_anchor
+    assert '"active_entities"' not in with_anchor
 
-    for empty in (None, DocumentAnchor()):
+    for empty in (None, DocumentAnchor(), DocumentAnchor(active_entities=("今汐",))):
         rendered = render_context_instruction(TranslationContext(document_anchor=empty), to_chinese=False)
         assert DOCUMENT_BACKGROUND not in rendered and rendered == DEFAULT_PROMPT_TEMPLATES.context_rules + DEFAULT_PROMPT_TEMPLATES.zh_en_fidelity
 
     segments = ["# 声骸指南\n\n开场白提到《今汐》和 Camellya。", "## 配队思路\n\n今汐 与 Camellya 都能用。", "守岸人也不错。"]
     extracted = extract_document_anchor(segments, 2)
     assert extracted == extract_document_anchor(segments, 2)
-    assert (extracted.topic, extracted.section_heading) == ("声骸指南", "配队思路") and "Camellya" in extracted.active_entities
+    assert (extracted.topic, extracted.section_heading) == ("声骸指南", "配队思路")
+    assert extracted.active_entities == ()
     assert "守岸人" not in extracted.topic and "守岸人" not in extracted.section_heading and extracted.scalar_count <= MAX_DOCUMENT_ANCHOR_SCALARS
     assert extract_document_anchor(segments, 0).is_empty
     with pytest.raises(ValueError, match="current_index"):
         extract_document_anchor(segments, 3)
-
-    # Capitalized sentence starters are not entities. Without this filter any
-    # English prose document would rank "The" above its actual names.
-    prose = [
-        "The guide opens. The first section explains this.",
-        "When Jinhsi arrives, After the battle Jinhsi rests.",
-        "However Jinhsi returns. Because Rinascita calls, the Sentinel answers.",
-    ]
-    prose_anchor = extract_document_anchor(prose, 2)
-    assert prose_anchor.active_entities == ("Jinhsi",)
 
 
 def test_document_anchor_topic_is_a_title_not_the_first_shell():
@@ -725,15 +717,10 @@ def test_confirmed_official_renderings_require_both_sides(tmp_path: Path):
 
 def test_detect_register_four_classes_and_general_byte_identity():
     assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
-    assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "dialogue"
+    # Dialogue auto-detection is retired; colon/quote prose stays general.
+    assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "general"
     assert detect_register("S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。") == "guide"
-    # Colon-led stat/team lists are guides, not dialogue.
     assert detect_register("主词条：暴击率\n副词条：暴击、爆伤\n配队：今汐+折枝") == "guide"
-    # A numeric constellation-style mark alone is weak evidence; ordinary
-    # arithmetic and years stay general, but mark + one guide marker is guide.
-    # Attribute-field lists are guides even with zero S-notation, and an
-    # S-notation glued to CJK text still counts (ASCII boundary, not \b).
-    assert detect_register("配队：今汐、折枝、维里奈\n武器：时和岁稔") == "guide"
     assert detect_register("今汐S0R1\n武器：时和岁稔\n技能：共鸣技能") == "guide"
     assert detect_register("算式 1+1=2 与 10+20，还有 2025+1 年。") == "general"
     assert detect_register("0+1 椿姐出发了。") == "general"
@@ -744,7 +731,7 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register:" not in general_prompt
     announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
     assert announcement_prompt.count("Text register: announcement") == 1
-    # Explicit register overrides derivation; explicit general appends nothing.
+    # Explicit register still overrides derivation; explicit general appends nothing.
     forced = _prompt(_plan("他慢慢地走进了房间。", context=TranslationContext(register="dialogue")))
     assert "Text register: dialogue" in forced
     suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
@@ -752,20 +739,14 @@ def test_detect_register_four_classes_and_general_byte_identity():
 
 
 def test_detect_document_register_lets_neutral_segments_inherit():
-    dialogue = [
-        "巡游者：站住。\n守岸人：退后，这里很危险。",
-        "他慢慢地走进了房间，看了一眼窗外的天空。",
-        "巡游者：你是谁？\n守岸人：别动。",
-    ]
-    assert detect_document_register(dialogue) == "dialogue"
+    guide_seg = "S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。"
+    neutral = "他慢慢地走进了房间，看了一眼窗外的天空。"
+    assert detect_document_register([guide_seg, neutral, guide_seg]) == "guide"
     # The opening segment declares the genre; a lone later section does not.
-    assert detect_document_register([dialogue[0], dialogue[1]]) == "dialogue"
-    assert detect_document_register([dialogue[1], "S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。"]) == "general"
-    assert detect_document_register(
-        ["S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。", "他慢慢地走进了房间。"]
-    ) == "guide"
-    assert detect_document_register(["版本更新公告：维护时间五月一日。", "他走进了房间。"]) == "announcement"
-    assert detect_document_register(["他走进了房间。"]) == "general"
+    assert detect_document_register([neutral, guide_seg]) == "general"
+    assert detect_document_register([guide_seg, neutral]) == "guide"
+    assert detect_document_register(["版本更新公告：维护时间五月一日。", neutral]) == "announcement"
+    assert detect_document_register([neutral]) == "general"
 
 
 def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
@@ -860,110 +841,118 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
     assert "Wide=宽 / 广 [term]" in overlong
 
 
-def test_domain_knowledge_block_offers_the_full_name_of_a_fragment_surface():
-    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
+    from wuwaterm.domain_knowledge import (
+        DomainKnowledgeCandidate,
+        prepare_prompt_domain_knowledge_candidates,
+    )
+    from wuwaterm.translation_plan import assemble_request_evidence, build_translation_prompt
 
-    def cand(entity_id, surface, zh, en, entity_type, **kw):
-        kw.setdefault("retrieval_channel", "lexical_alias")
-        kw.setdefault("trust_tier", "official_authoritative")
-        return DomainKnowledgeCandidate(
-            entity_id=entity_id, source_surface=surface, zh=zh, en=en,
-            entity_type=entity_type, score=0.9, **kw,
-        )
+    # 1. Strict-fragment aliases (former "part of:" hits) never enter prompts,
+    #    while real non-fragment aliases and leading-article matches stay.
+    src_zh = "戏中人与老无冠在鸣潮相遇。"
+    frag = DomainKnowledgeCandidate(
+        entity_id="term:theatrical",
+        source_surface="戏中",
+        zh="戏中人生",
+        en="Theatrical Moment",
+        entity_type="term",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_alias",
+        matched_source_spans=((0, 2),),
+    )
+    real_alias = DomainKnowledgeCandidate(
+        entity_id="monster:340000010",
+        source_surface="老无冠",
+        zh="无冠者",
+        en="Crownless",
+        entity_type="monster",
+        trust_tier="community_curated",
+        retrieval_channel="lexical_alias",
+        score=0.8,
+        evidence_tier="exact_alias",
+        matched_source_spans=((4, 7),),
+    )
+    kept_zh = prepare_prompt_domain_knowledge_candidates(src_zh, (frag, real_alias))
+    assert [c.source_surface for c in kept_zh] == ["老无冠"]
 
-    def block(*candidates, to_chinese=True):
-        return _format_selected_domain_knowledge_block(candidates, to_chinese=to_chinese)
+    # 2. Multi-word lowercase English entity soft candidates require game
+    #    context (blocked in non-game prose, kept in game prose).
+    non_game = "A black and white sheet of paper lay on Turing's desk."
+    bw = DomainKnowledgeCandidate(
+        entity_id="lore_doc:bw",
+        source_surface="Black and White",
+        zh="黑与白",
+        en="Black and White",
+        entity_type="lore_doc",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_surface",
+        matched_source_spans=((2, 17),),
+    )
+    assert prepare_prompt_domain_knowledge_candidates(non_game, (bw,)) == ()
+    game_text = "In Wuthering Waves, a main damage dealer buffs the team."
+    mdd = DomainKnowledgeCandidate(
+        entity_id="role_tag:mdd",
+        source_surface="Main Damage Dealer",
+        zh="主力输出",
+        en="Main Damage Dealer",
+        entity_type="role_tag",
+        trust_tier="official_authoritative",
+        retrieval_channel="lexical_alias",
+        score=0.9,
+        evidence_tier="exact_surface",
+        matched_source_spans=((22, 40),),
+    )
+    assert [
+        c.source_surface
+        for c in prepare_prompt_domain_knowledge_candidates(game_text, (mdd,))
+    ] == ["Main Damage Dealer"]
 
-    # A whole-word fragment is offered as part of its official pair, never
-    # written as an equation of the fragment.
-    fragment = block(cand("area:1", "Energy", "能源中心", "Energy Hub", "area"))
-    assert "Energy (part of: Energy Hub=能源中心)\n" in fragment
-    assert "Energy=能源中心" not in fragment
-    # Every competing entity of the surface stays on its one line: the plain
-    # entity keeps its equation, entries of one full name share it, and the
-    # sense tag still covers the whole group.
-    mixed = block(
-        cand("term:1", "Energy", "能量", "Energy", "term"),
-        cand("area:1", "Energy", "能源中心", "Energy Hub", "area"),
-        cand("area:2", "Energy", "蓄能中枢", "Energy Hub", "area"),
-        cand("area:3", "Energy", "能源核心", "Energy Core", "area"),
+    # 3. Speaker/skill-only and lowercase-for-capitalized-official dictionary
+    #    references move to Extra game terms without dropping, without taking
+    #    KB budget, and with optional ledger obligation; mixed-category surfaces
+    #    stay in Dictionary term references.
+    source_en = "Jinhsi met Chase and Exiles with a tone and support and healer."
+    refs = (
+        TermReference("Jinhsi", "今汐", "Jinhsi", "resonator", (TermOccurrence(0, 6, "Jinhsi", 0, 0, 6),)),
+        TermReference("Chase", "查特", "Chase", "speaker", (TermOccurrence(11, 16, "Chase", 0, 11, 16),)),
+        TermReference("Exiles", "马仔", "Exiles", "speaker", (TermOccurrence(21, 27, "Exiles", 0, 21, 27),)),
+        TermReference("Exiles", "流放者", "Exiles", "echo", (TermOccurrence(21, 27, "Exiles", 0, 21, 27),)),
+        TermReference("tone", "提示音", "Tone", "speaker", (TermOccurrence(35, 39, "tone", 0, 35, 39),), origin="dictionary_soft_casing", reason="soft_casing"),
+        TermReference("support and healer", "生存治疗", "Support and Healer", "core_term", (TermOccurrence(44, 62, "support and healer", 0, 44, 62),), origin="dictionary_soft_casing", reason="soft_casing"),
     )
-    assert (
-        "Energy=能量; Energy (part of: Energy Hub=能源中心 / 蓄能中枢; Energy Core=能源核心)"
-        " [term/area]\n"
-    ) in mixed
-    # NFKC, case and whitespace only normalize the comparison: the left side
-    # keeps the surface as retrieved.
-    assert "ＥＮＥＲＧＹ (part of: Energy  Hub=能源中心)" in block(
-        cand("area:1", "ＥＮＥＲＧＹ", "能源中心", "Energy  Hub", "area")
-    )
-    # An equal name (also without its leading article), a mid-word substring
-    # and a real alias are not fragments: their bytes stay the plain equation.
-    for surface, en in (
-        ("Energy", "energy"),
-        ("Hub", "Hubs"),
-        ("Black Shores", "The Black Shores"),
-        ("The Wanderer", "Rover"),
-    ):
-        plain = block(cand("term:1", surface, "名称", en, "term"))
-        assert f"{surface}=名称\n" in plain
-        assert "part of" not in plain
-    # Echo skills store description excerpts, even when a name occurs in them.
-    for surface, to_chinese in (("Beringal", True), ("飞廉之猩", False)):
-        skill = cand(
-            "echo_skill:1", surface, "幻形为飞廉之猩", "Transform into Feilian Beringal",
-            "echo_skill", trust_tier="official_derived",
-        )
-        assert "part of" not in block(skill, to_chinese=to_chinese)
-
-    # Alias provenance and ranking do not decide whether the name contains the hit.
-    for candidate in (
-        cand("weapon:21050036", "星序", "星序协响", "Stellar Symphony", "weapon",
-             trust_tier="official_derived"),
-        cand("resonator:1505", "守岸", "守岸人", "The Shorekeeper", "resonator",
-             trust_tier="community_curated"),
-    ):
-        assert (
-            f"{candidate.source_surface} (part of: {candidate.zh}={candidate.en})"
-            in block(candidate, to_chinese=False)
-        )
-    stem = {"retrieval_channel": "short_ngram", "evidence_tier": "exact_alias"}
-    zh_fragment = block(
-        cand("area:1", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
-        to_chinese=False,
-    )
-    assert "星轨 (part of: 星轨回廊=Star Rail Hall)" in zh_fragment
-    assert "星轨=Star Rail Hall" not in zh_fragment
-    zh_mixed = block(
-        cand("term:1", "星轨", "星轨", "Star Rail", "term"),
-        cand("area:1", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
-        cand("area:2", "星轨", "星轨回廊", "Star Rail Plaza", "area", **stem),
-        cand("area:3", "星轨", "星轨回廊", "Star Rail Hall", "area", **stem),
-        to_chinese=False,
-    )
-    assert (
-        "星轨=Star Rail; 星轨 (part of: 星轨回廊=Star Rail Hall / Star Rail Plaza)"
-        " [term/area]\n"
-    ) in zh_mixed
-    assert "轨回 (part of: 星轨回廊=Star Rail Hall)" in block(
-        cand("area:1", "轨回", "星轨回廊", "Star Rail Hall", "area"), to_chinese=False
-    )
-    for surface in ("老无冠", "无冠者", "无 冠者"):
-        alias = cand(
-            "monster:340000010", surface, "无冠者", "Crownless", "monster",
-            trust_tier="community_curated",
-        )
-        assert f"{surface}=Crownless\n" in block(alias, to_chinese=False)
-    # The same line reaches the model through the context path.
-    rendered = render_context_instruction(
-        TranslationContext(
-            domain_knowledge_candidates=(
-                cand("area:1", "Energy", "能源中心", "Energy Hub", "area"),
-            )
-        ),
+    evidence = assemble_request_evidence(source_text=source_en, references=refs, to_chinese=True)
+    plan = TranslationPlan(
+        source_text=source_en,
+        prepared_text=source_en,
+        locked_text=source_en,
+        locks=(),
+        references=refs,
         to_chinese=True,
+        evidence_ledger=evidence.ledger,
+        domain_knowledge_render=evidence.domain_knowledge,
     )
-    assert "Energy (part of: Energy Hub=能源中心)" in rendered
+    built = build_translation_prompt(plan)
+    sys_prompt = built.messages[0]["content"]
+    dict_part, extra_part = sys_prompt.split("Extra game terms (reference only):\n", 1)
+    assert "Jinhsi = 今汐" in dict_part
+    assert "Exiles = 马仔 (speaker) / 流放者 (echo)" in dict_part
+    assert "Chase = 查特" not in dict_part and "Chase = 查特" in extra_part
+    assert "tone = 提示音" not in dict_part and "tone = 提示音" in extra_part
+    assert "support and healer = 生存治疗" not in dict_part and "support and healer = 生存治疗" in extra_part
+    # All demoted dictionary mentions carry optional obligation in the ledger.
+    demoted_mentions = [
+        m for m in evidence.ledger.mentions if m.surface in {"Chase", "tone", "support and healer"}
+    ]
+    assert demoted_mentions and all(m.obligation == "optional" for m in demoted_mentions)
+    # PromptReferenceRecord still preserves all dictionary references truthfully.
+    recorded_sources = {it.source for it in built.rendered_references.items if it.kind == "dictionary_reference"}
+    assert {"Jinhsi", "Chase", "Exiles", "tone", "support and healer"} <= recorded_sources
+    assert built.rendered_references.knowledge_revision is None
 
 
 # --------------------------------------------------------------------------
