@@ -133,7 +133,7 @@ def test_docs_next_to_a_pin_keep_the_docs_gate():
 
 
 def test_test_infrastructure_selects_the_contracts():
-    for path in ("tests/conftest.py", "tests/test_api.py"):
+    for path in ("tests/conftest.py", "tests/test_api.py", "tests/_product_test_helpers.py"):
         result = routing.route([path])
         assert {"web", "windows", "telegram"} <= _selected(result), path
 

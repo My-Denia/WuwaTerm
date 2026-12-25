@@ -113,11 +113,15 @@ def test_the_adapter_reads_translations_from_this_core(
                     "今天天气很好。", html="<b>今天</b>天气很好。", to_chinese=False),
                 await client.lookup_exact("今汐"),
                 await client.term_review("今汐登场。", "Jinhsi appears.", "en"),
+                await client.term_review("今汐登场。", "Someone appears.", "en"),
+                # Two official names, then a sentence the target does not have.
+                await client.term_review(
+                    "巧手烹调很好。今汐登场。", "Life Skill or Skillful Cooking.", "en"),
             )
         finally:
             await client.aclose()
 
-    short, longest, formatted, term, review = run(scenario())
+    short, longest, formatted, term, review, untranslated, unsettled = run(scenario())
     assert (short.kind, short.error_code, short.to_chinese) == ("llm", None, False)
     assert short.dictionary_miss is True
     # The adapter's own copy of the single-request limit still fits.
@@ -126,6 +130,13 @@ def test_the_adapter_reads_translations_from_this_core(
     assert "<b>" in formatted.text
     assert term == "Jinhsi"
     assert review.verified == 1
+    # The adapter skips verified terms, so only the others show what it reads.
+    (missing,) = untranslated.findings
+    assert missing.source_span.text == "今汐"
+    assert ("今汐", "Jinhsi") in missing.candidates
+    two_names, no_sentence = unsettled.findings
+    assert two_names.target_span.text in ("Life Skill", "Skillful Cooking")
+    assert no_sentence.reason == "no_target_region"
 
 
 def test_the_adapter_gets_a_dictionary_answer_without_a_model(
