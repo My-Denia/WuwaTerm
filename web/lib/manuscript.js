@@ -182,11 +182,16 @@ function text(x, max = 2000, empty = true) {
 }
 /** @param {unknown} x @returns {x is Direction} */
 function direction(x) { return x === 'en' || x === 'zh'; }
-/** @param {unknown} span @param {unknown} content @returns {span is Span} */
-export function validSpan(span, content) {
+// Without surrogate pairs scalar offsets are string offsets. A list of spans asks once: counting from the start of a long text for
+// each of them is what an edit then waits for.
+/** @param {unknown} x @returns {x is string} */
+function plainText(x) { return typeof x === 'string' && !/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(x); }
+/** @param {unknown} span @param {unknown} content @param {boolean} [plain] `plainText(content)`, when known @returns {span is Span} */
+export function validSpan(span, content, plain = false) {
   return keys(span, ['start', 'end', 'text']) && Number.isInteger(span.start) && Number.isInteger(span.end)
     && span.start >= 0 && span.end > span.start && text(span.text, MAX_SPAN_SCALARS, false)
-    && highlightSegments(content, /** @type {Span} */ (span)) !== null;
+    && (plain ? span.end <= /** @type {string} */ (content).length && /** @type {string} */ (content).slice(span.start, span.end) === span.text
+      : highlightSegments(content, /** @type {Span} */ (span)) !== null);
 }
 /** The most alignments a manuscript holds. */
 export const MAX_ALIGNMENTS = 64;
@@ -195,9 +200,10 @@ export function validAlignments(items, source, target) {
   if (items === null) return true;
   if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
   let sourceEnd = 0; let targetEnd = 0;
+  const [plainSource, plainTarget] = [plainText(source), plainText(target)];
   for (const item of items) {
-    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)
-      || (item.target !== null && !validSpan(item.target, target)) || item.source.start < sourceEnd) return false;
+    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source, plainSource)
+      || (item.target !== null && !validSpan(item.target, target, plainTarget)) || item.source.start < sourceEnd) return false;
     sourceEnd = item.source.end;
     if (item.target !== null) {
       if (item.target.start < targetEnd) return false;
@@ -288,11 +294,11 @@ export const INVALIDATION_REASONS = Object.freeze(/** @type {const} */ (['crosse
 const copySpan = span => ({ start: span.start, end: span.end, text: span.text });
 /** @param {Alignment} entry @returns {Alignment} */
 const copyEntry = entry => ({ source: copySpan(entry.source), target: entry.target === null ? null : copySpan(entry.target) });
-/** @param {readonly string[]} list @param {number} start @param {number} end @returns {Span} */
+/** @param {string | readonly string[]} list @param {number} start @param {number} end @returns {Span} */
 const sliceSpan = (list, start, end) => ({
   start: /** @type {ScalarOffset} */ (start),
   end: /** @type {ScalarOffset} */ (end),
-  text: list.slice(start, end).join(''),
+  text: typeof list === 'string' ? list.slice(start, end) : list.slice(start, end).join(''),
 });
 /** @param {Alignment[] | null} alignments @returns {AlignmentRemap} */
 const unchanged = alignments => ({ alignments, invalidated: [], emptiedTargets: [], fallbackAll: false });
@@ -309,7 +315,7 @@ const fallbackAll = (invalidated = []) => ({ alignments: [], invalidated, emptie
  * when the splice lies inside it and leaves text (R2), `emptied` when its text is deleted (an edit inside it that leaves nothing,
  * or a pure deletion that covers it) and `crossed` otherwise (R3).
  * @param {Span} span
- * @param {readonly string[]} nextChars
+ * @param {string | readonly string[]} nextChars
  * @param {number} start
  * @param {number} end
  * @param {number} length
@@ -372,7 +378,9 @@ function settle(alignments, kept, invalidated, emptiedTargets, nextSource, nextT
 function remapSplice(alignments, side, nextSource, nextTarget, start, end, length, fill = null, ambiguous = []) {
   if (alignments === null) return unchanged(null);
   if (!alignments.length) return unchanged([]);
-  const nextChars = Array.from(side === 'source' ? nextSource : nextTarget);
+  const nextText = side === 'source' ? nextSource : nextTarget;
+  // An array of a long text on every keystroke is dear; without surrogate pairs the string indexes alike.
+  const nextChars = plainText(nextText) ? nextText : Array.from(nextText);
   if (![start, end, length].every(Number.isSafeInteger) || start < 0 || end < start || length < 0 || start + length > nextChars.length) {
     return fallbackAll();
   }

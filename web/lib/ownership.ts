@@ -1905,4 +1905,4 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
 export const untranslatedSpans = (doc: Document): Span[] => (
   _blocks(doc, () => {})[0].filter(block => !block.keys.size).map((block): Span => [block.start, block.end]));
 
-export { SPACE, _changed, _keys, _pieces, _recover, _rows };
+export { SPACE, _changed, _keys, _pieces, _ranges, _recover, _rows };
