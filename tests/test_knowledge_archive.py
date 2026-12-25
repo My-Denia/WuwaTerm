@@ -376,7 +376,9 @@ def test_phrases_are_the_names_official_text_delimits(tmp_path: Path) -> None:
         ("恒谐·偏移", "Tune Concord - Shifting"),
         ("恒谐·干涉", "Tune Concord - Interfered"),
         ("确认提交", "Submit"),
+        ("谢谢", "Thank you"),
         ("找到「命运」。", 'Find "Fate".'),
+        ("引发<te href=800018>风息裂象</te>。", "Triggers <te href=800018>Breeze Breaker</te>."),
         # Two marked names, in a different order in each language
         (
             "<color=Highlight>朝圣船</color>与<color=Highlight>神启者</color>",
@@ -390,7 +392,9 @@ def test_phrases_are_the_names_official_text_delimits(tmp_path: Path) -> None:
             (f"施加集谐·偏移{i}层。", f"Inflict {i} stacks of Tune Strain - Shifting."),
             (f"第{i}艘朝圣船已经启航。", f"Now the Pilgrim's Sail {i} has departed."),
             (f"第{i}位神启者还在这里。", f"Now the Enlightened One {i} is still here."),
+            (f"再次引发风息裂象{i}。", f"This triggers Breeze Breaker {i} again."),
             (f"点击确认提交第{i}份。", f"Submit item {i}."),
+            (f"我想说谢谢{i}次。", f"I say, Thank you {i} times."),
             (f"这就是我的命运{i}。", f"This is my fate {i}."),
         ]
     for lang, idx in (("zh-Hans", 0), ("zh-Hant", 0), ("en", 1)):
@@ -401,11 +405,12 @@ def test_phrases_are_the_names_official_text_delimits(tmp_path: Path) -> None:
 
     phrases = {r["phrase_zh"]: r["phrase_en"] for r in mine_aligned_corpus(tmp_path, ()).phrase_rows}
 
-    # Not there: the button 确认提交, 命运 (running text writes a lowercase
-    # "fate"), and 偏移, the generic half of two names.
+    # Not there: the button 确认提交, the phrase 谢谢, 命运 (running text writes a
+    # lowercase "fate"), and 偏移, the generic half of two names.
     assert phrases == {
         "朝圣船": "Pilgrim's Sail",
         "神启者": "Enlightened One",
+        "风息裂象": "Breeze Breaker",
         "恒谐": "Tune Concord",
         "恒谐·偏移": "Tune Concord - Shifting",
         "恒谐偏移": "Tune Concord - Shifting",

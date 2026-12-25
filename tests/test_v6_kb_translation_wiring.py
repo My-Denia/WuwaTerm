@@ -671,6 +671,7 @@ def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
                 ("偏谐值", "off-tune", 203, 0.98, 10.5),
                 ("恒谐", "tune concord", 57, 1.0, 12.4),
                 ("集谐", "tune strain", 134, 0.99, 11.1),
+                ("谐度破坏", "Tune Break", 90, 0.97, 10.9),
             ],
         )
         conn.commit()
@@ -737,6 +738,15 @@ def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
             assert all(
                 mixed_text[s:e] == cand.source_surface for s, e in cand.matched_source_spans
             )
+
+        # The game named in Traditional covers the paragraphs after it as well.
+        _exact, titled_plan = translator.plan_translation(
+            "鳴潮攻略\n\n第二段只提諧度破壞。", to_chinese=False
+        )
+        assert titled_plan is not None and titled_plan.domain_knowledge_render is not None
+        assert [
+            cand.en for cand in titled_plan.domain_knowledge_render.selected_candidates
+        ] == ["Tune Break"]
 
         # Both spellings of one phrase take a single candidate slot.
         both_text = "鳴潮的集諧、集谐與偏諧值。"

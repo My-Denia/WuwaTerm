@@ -32,15 +32,17 @@ from .knowledge_archive import (
 MINING_SCHEMA_VERSION = "wuwaterm.knowledge_mining.v1"
 
 _EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
-_MARKUP_RE = re.compile(r"<(color|te)=([^>]*)>(.*?)</\1>", re.DOTALL)
+# ``<color=Highlight>name</color>`` and ``<te href=800018>name</te>``.
+_MARKUP_RE = re.compile(r"<(color|te)(?:=|\s+)([^>]*)>(.*?)</\1>", re.DOTALL)
 _ZH_QUOTED_RE = re.compile(r"[「『【《“]([^「『【《“」』】》”\n]+)[」』】》”]")
 _EN_QUOTED_RE = re.compile(
     r"\"([^\"\n]+)\"|“([^”\n]+)”|\[([^\]\n]+)\]|(?<!\w)'([^'\n]+)'(?!\w)"
 )
 _ZH_NAME_RE = re.compile(r"[\u3400-\u9fff]+(?:·[\u3400-\u9fff]+)*")
-# Title case: only short function words may start in lower case.
+# Title case: only short function words inside the name may start in lower case
+# (``Bell of the Dawn``, not ``Thank you``).
 _EN_NAME_RE = re.compile(
-    r"[A-Z0-9][\w'’.-]*(?:(?: - |: | )(?:[A-Z0-9][\w'’.-]*|[a-z]{1,4}))*", re.ASCII
+    r"[A-Z0-9][\w'’.-]*(?:(?: - |: | )(?:[A-Z0-9][\w'’.-]*|[a-z]{1,4}(?= )))*", re.ASCII
 )
 _EN_NAME_SEPARATOR_RE = re.compile(r" - |: ")
 # What may stand between two words of one sentence.
@@ -239,7 +241,7 @@ def _delimited_pairs(raw_zh: str, raw_en: str, zh: str, en: str) -> set[tuple[st
         tagged: dict[tuple[str, str], tuple[list[str], list[str]]] = defaultdict(lambda: ([], []))
         for side, raw in enumerate((raw_zh, raw_en)):
             for tag, attribute, inner in _MARKUP_RE.findall(raw):
-                tagged[tag, attribute][side].append(clean_archive_text(inner))
+                tagged[tag, attribute.strip()][side].append(clean_archive_text(inner))
         groups.extend(tagged.values())
     return {
         pair

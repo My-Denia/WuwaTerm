@@ -113,7 +113,11 @@ that were coupled, not independent:
    when two names share it and it reaches Dice 0.80; the generic second part
    (`偏移`, `技能`) is not. A
    term the official text never delimits alone, such as `伤害加成`, is
-   therefore absent. Prompt admission checks a phrase against the whole request
+   therefore absent, and so is `谐度` = `Tune`: standing alone, `谐度` is
+   officially `Tunability`. Splitting off every first part that several names
+   share would also recover `星炬` = `Startorch` and `深空` = `Spacetrek`, but
+   about 10 of the 38 names it adds are cut in the middle (`第二章第` =
+   `Chapter II Act`). Prompt admission checks a phrase against the whole request
    before the 8-candidate limit applies, not after.
 
    Translation no longer puts bilingual examples into prompts. The opt-in

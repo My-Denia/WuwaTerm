@@ -157,7 +157,7 @@ _ORDINARY_CJK_HOMOGRAPH_SUPPLEMENT: frozenset[str] = frozenset(
 
 WUWA_GAME_TITLE_PATTERNS: tuple[str, ...] = (
     r"wuthering\s+waves",
-    r"鸣潮",
+    r"[鸣鳴]潮",
     r"\bwuwa\b",
 )
 _WUWA_GAME_TITLE_RE = re.compile(

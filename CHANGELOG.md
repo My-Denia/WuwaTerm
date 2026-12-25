@@ -16,11 +16,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   and `Crit DMG` / `暴击伤害提升` are gone. The official phrases in `knowledge.db`
   now come from names the official text marks itself instead of from pieces cut
   out of sentences. On 18,163 official lines new in game version 4.0, a 3.8
-  database supplies a correct name the other sources miss in 670 lines, up from
+  database supplies a correct name the other sources miss in 669 lines, up from
   431. This needs a rebuilt `knowledge.db`, so run a full data update after
   upgrading; the old database keeps working until then.
 - In guides that mention many terms, a term that does not fit the context no
   longer pushes a fitting one out of the prompt.
+- A guide titled in Traditional Chinese (`鳴潮攻略`) now keeps official terms in
+  its later paragraphs, as one titled `鸣潮攻略` already did.
 
 ## 0.41.0 - 2026-12-25
 
