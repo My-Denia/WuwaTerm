@@ -1,6 +1,7 @@
 """Protocol-neutral translation application layer.
 
-This module owns the dictionary-first pipeline shared by the HTTP API and CLI:
+This module owns the dictionary-first pipeline shared by the HTTP API, the CLI
+and library callers:
 
     prepare -> resolve direction -> exact dictionary hit -> trusted fuzzy hit
     -> input length gate -> long-text splitting -> dictionary-guided LLM call
@@ -13,9 +14,9 @@ translated, with the previous segment as read-only context.
 
 Pipeline callers receive a :class:`TranslationOutcome` and decide how to
 render it.
-User-facing wording that belongs to a protocol (HTTP error envelopes) stays in
-the adapter; this layer returns a stable ``kind`` plus a stable ``error_code``
-from :data:`TRANSLATION_ERROR_CODES`.
+User-facing wording that belongs to a protocol (chat notices, HTTP error
+envelopes) stays in the adapter; this layer returns a stable
+``kind`` plus a stable ``error_code`` from :data:`TRANSLATION_ERROR_CODES`.
 """
 
 from __future__ import annotations

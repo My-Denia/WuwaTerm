@@ -98,7 +98,7 @@ HTTP API 暴露词典优先的应用层，供公测站、Windows 客户端以及
 
 ### Telegram bot
 
-目前没有公开可用的 bot。bot 是独立产品 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)：它用自己的 BotFather token 在自己的服务器上运行，按该仓库的校验制品安装，并读取本仓库构建的术语数据库。安装以该仓库的 README 为准；看两者如何配合、`--with-telegram` 会准备什么，见[自建部署指南](docs/self-hosting.md)。再授权它可以服务的群组。
+目前没有公开可用的 bot。bot 是独立产品 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram)：它用自己的 BotFather token 在自己的服务器上运行，按该仓库的校验制品安装，查词和翻译都经本仓库的 HTTP API。安装以该仓库的 README 为准；看两者如何配合、`--with-telegram` 会准备什么，见[自建部署指南](docs/self-hosting.md)。再授权它可以服务的群组。
 
 | 发送 | bot 回复 |
 | --- | --- |
