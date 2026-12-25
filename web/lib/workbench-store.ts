@@ -382,6 +382,8 @@ export type TranslateRunPlan = {
   serials: number[];
   /** The translation as the run last left it. */
   expectedTarget: string;
+  /** The mark of the last request, by which its unanswered source is known in the draft. */
+  request?: number;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
   /** The rows the run's last write left translated: a pairing made or dropped since names other ones. */

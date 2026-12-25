@@ -12,6 +12,7 @@ import {
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
 import { changeOf, documentOf, editedByHand, followDraft, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
+import type { Rule } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -1160,7 +1161,7 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | 'guess' | null {
+  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | 'ask' | null {
     return tmResumableTranslate(this.host, d, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
@@ -1180,7 +1181,7 @@ export class WorkbenchController {
     }
     runStartTerm(this.host, onlyIndices);
   }
-  startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
+  startTranslateRun(missing?: Rule['missing']): Promise<void> { return tmStartTranslateRun(this.host, missing); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
   /** Translating again would replace a long translation, or one the user worked on, that is not just the last result. */
   retranslationNeedsConfirm(): boolean {
