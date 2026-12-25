@@ -18,7 +18,6 @@ from tests.test_api import issue_device
 from wuwaterm import translation_draft
 from wuwaterm.application import DEFAULT_PROVIDER_PROFILE, KnowledgeBaseStatus
 from wuwaterm.models import TermRecord
-from wuwaterm.protected_text import ProtectedText
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_TRANSLATE
@@ -46,7 +45,7 @@ def _parse_sse(raw: str) -> list[tuple[str, dict[str, Any]]]:
 
 
 class _FakeStreamTranslator:
-    """Minimal translator double for plain and protected calls."""
+    """Minimal translator double for plain calls."""
 
     def __init__(self, handler=None) -> None:
         self.calls: list[str] = []
@@ -81,21 +80,11 @@ class _FakeStreamTranslator:
 
         return preferred_exact_entry(service, prepared)
 
-    def has_locked_terms(self, text: str, *, to_chinese: bool = False) -> bool:
-        return False
-
     async def translate_async(self, text: str, **kwargs: Any) -> str:
         self.calls.append(text)
         if self._handler is not None:
             return await self._handler(text, **kwargs)
         return f"ZH:{text}"
-
-    async def translate_protected_async(self, protected: ProtectedText, **kwargs: Any) -> ProtectedText:
-        self.calls.append("protected")
-        return ProtectedText(
-            tuple(f"ZH:{seg}" for seg in protected.visible_segments),
-            protected.structures,
-        )
 
     async def aclose(self) -> None:
         return None
@@ -383,17 +372,6 @@ def _make_model_app(tmp_path: Path, monkeypatch, handler):
     return app, token
 
 
-def _model_reply(request: httpx.Request, pieces: list[str]) -> httpx.Response:
-    if json.loads(request.content).get("stream"):
-        return httpx.Response(
-            200,
-            headers={"content-type": "text/event-stream"},
-            stream=_ModelStream(*pieces),
-        )
-    message = {"content": "".join(pieces)}
-    return httpx.Response(200, json={"choices": [{"message": message}]})
-
-
 def test_disconnect_while_drafting_closes_the_model_connection(tmp_path: Path, monkeypatch):
     stream = _ModelStream("第一句。", hang=True)
 
@@ -483,7 +461,8 @@ def test_answer_with_lock_placeholders_is_not_drafted(tmp_path: Path, monkeypatc
 
     def handler(request: httpx.Request) -> httpx.Response:
         bodies.append(json.loads(request.content))
-        return _model_reply(request, [bodies[-1]["messages"][-1]["content"], "\n"])
+        message = {"content": bodies[-1]["messages"][-1]["content"] + "\n"}
+        return httpx.Response(200, json={"choices": [{"message": message}]})
 
     translator = SentenceTranslator(db_path, llm_transport=httpx.MockTransport(handler))
     drafts: list[str] = []

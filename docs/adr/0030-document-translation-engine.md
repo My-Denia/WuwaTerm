@@ -106,10 +106,9 @@ invariants live in [`tests/test_document_translation.py`](../../tests/test_docum
 [`tests/test_document_stream.py`](../../tests/test_document_stream.py) and
 [`tests/test_whole_document_stream.py`](../../tests/test_whole_document_stream.py).
 
-Released clients no longer send `allow_long_text`, so on 2026-12-25
-`legacy_long`, its confirmed-only `DocLedger` and
-`POST /v1/translations/stream` were removed. The earlier plan was to route the
-flag through `document`. That would keep a second long-text entry for no
-released caller, one that cannot resume and has to finish the whole text within
-the short endpoint's deadline. The flag is ignored instead, and text over 2,000
-characters gets `422 input_too_long`.
+Released clients no longer send `allow_long_text`, so `legacy_long`, its
+confirmed-only `DocLedger` and `POST /v1/translations/stream` were removed. The
+earlier plan was to route the flag through `document`. That would keep a second
+long-text entry for no released caller, one that cannot resume and has to finish
+the whole text within the short endpoint's deadline. The flag is ignored
+instead, and text over 2,000 characters gets `422 input_too_long`.

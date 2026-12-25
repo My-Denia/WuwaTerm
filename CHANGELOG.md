@@ -44,9 +44,10 @@ Update these older clients before or together with Core:
   Core for local use. `0.27.0` and later are unaffected.
 - **Web `0.19.0` to `0.22.0`:** translation falls back from the stream to
   `POST /v1/translations`, without the live preview. For up to five minutes
-  after the Core upgrade, these versions can show an error instead of falling
-  back, and each attempt counts against the site quota. Other versions are
-  unaffected.
+  after the Core upgrade, these versions still try the stream first. `0.19.0`
+  to `0.21.0` then fall back on their own, but the text counts twice against
+  the site quota. `0.22.0` shows an error instead, and each attempt counts
+  against the quota. Other versions are unaffected.
 - **Telegram `0.17.0` and earlier:** posts still translate, but as plain text
   without their formatting. With no model configured they report that
   translation is unavailable instead of returning a dictionary substitution.

@@ -4,8 +4,8 @@
   document brief was retired on 2026-12-23
   ([ADR 0026 revision](0026-long-document-ledger-anchor.md))
 - Date: 2026-12-21
-- Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
-  decision 4 to the compatibility path.
+- Amended by [ADR 0030](0030-document-translation-engine.md), which replaced
+  decision 4 (the compatibility path is removed).
 - Revised 2026-12-25: corrective calls only restore missing content. The
   term-driven repair, the evidence ledger whose obligations it read, and the
   `check_tag_binding` part of decision 5 were retired; see
@@ -153,7 +153,7 @@ that were coupled, not independent:
    `segmentation-v1` wire contract. Automatic renderings no longer propagate
    across segments: only `official` and `user` entries cross, through the
    confirmed-only `DocLedger`.
-   (2026-12-25: this window and `DocLedger` were removed with the old long-text
+   (This window and `DocLedger` were later removed with the old long-text
    path; [ADR 0030](0030-document-translation-engine.md) holds the current
    policy.)
 
