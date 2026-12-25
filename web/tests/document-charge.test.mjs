@@ -63,7 +63,11 @@ for (const [name, open] of Object.entries(stores)) {
       const reader = (await ask(source, { answer: body => failing(body).slice(0, -1) })).body.getReader();
       const decoder = new TextDecoder();
       let seen = '';
-      while ((seen.match(/event: draft/gu) ?? []).length < 3) seen += decoder.decode((await reader.read()).value, { stream: true });
+      while ((seen.match(/event: draft/gu) ?? []).length < 3) {
+        const chunk = await reader.read();
+        assert.equal(chunk.done, false, seen);
+        seen += decoder.decode(chunk.value, { stream: true });
+      }
       await reader.cancel();
       assert.equal(await used(), 204 + 1597, 'left while unit 3 was on screen as a draft');
       assert.match(await read(source, { done, answer: failing }), /llm_unavailable/u);
