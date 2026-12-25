@@ -501,9 +501,9 @@ There is no per-visitor, per-IP or personal fair-use allowance. A single caller
 can exhaust the entire pool. D1 stores one singleton row of aggregate counters:
 second/minute/day window numbers and admitted request/input counts. It never
 stores or derives visitor identifiers or IPs, and never stores hashes, input,
-output, request IDs, accounts or history. No cleanup scheduler is required: the row is overwritten
-as active windows advance; inactive old aggregate windows can remain until
-another admission. This is not a time-based deletion promise.
+output, request IDs, accounts or history. No cleanup scheduler is required: the
+row is overwritten as active windows advance; inactive old aggregate windows can
+remain until another admission. This is not a time-based deletion promise.
 
 | Boundary | Public beta ceiling |
 | --- | --- |
