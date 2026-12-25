@@ -2222,11 +2222,14 @@ export const MANUAL = { origin: 'manual', source_hash: null, direction: null } a
 export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...run.keys].some(owner => owner.baseline !== null)
   || run.items.some(part => part.stood && part.stood.kept !== null));
 
-/** `doc` after `change`. When the last a machine wrote goes with it, what was protected until then stays so. */
+/**
+ * `doc` after `change`. When the last that called for protection goes with it, what was protected until then stays so, and
+ * what a person changes in the rest still will be.
+ */
 export function keeping(doc: Document, change: (doc: Document) => Document): Document {
   const next = change(doc);
   return !guarded(doc) || guarded(next) ? next
-    : change(stand(doc, ({ by, stood }) => (stood || by === 'machine' ? undefined : MANUAL)));
+    : change(stand(doc, ({ by, stood }) => (stood ? stood.kept ?? false : by === 'machine' ? undefined : MANUAL)));
 }
 
 /** Source ranges that have no translation, in UTF-16. */
