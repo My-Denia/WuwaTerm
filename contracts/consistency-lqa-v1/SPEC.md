@@ -16,7 +16,7 @@ The stateless operations above remain the contract of record.
 
 Responses are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"..."}}`.
 Malformed JSON, unknown fields and invalid enum values yield
-`invalid_request`. The encoded request limit is 8 MiB (`request_limit`).
+`invalid_request`. The encoded request limit is 32 MiB (`request_limit`).
 Errors never echo input text. All indices are zero-based.
 [Golden requests and responses](cases.json) are shared by Rust, Node and Python.
 
@@ -36,8 +36,9 @@ rendering per source wins and established sources are excluded. Each side
 is clipped to 60 scalars. `bounded` retains the prefix fitting 12 pairs and
 720 combined scalars before other ledger fields. The host owns authority,
 remaining budget and history. See [established renderings](../established-renderings-v1.json).
-More than 512 segments, 2,000 entries in either pair list per segment or
-64 KiB of combined segment text yields `anchor_limit`.
+More than 32,768 segments, 16 MiB of combined segment text, 2,000 entries in
+either pair list per segment or 64 KiB of combined text in one segment yields
+`anchor_limit`.
 
 ## consistency-lqa-v1 scan
 
@@ -89,17 +90,18 @@ or curly apostrophe extend English words. Han text permits substrings.
   Rose translated as 玫瑰 fails even if the note says 玫瑰. The reverse
   direction follows the same rule.
 
-The scan limits are 512 segments, 2,000 personal and 2,000 official entries,
-512 UTF-8 bytes per matching surface, 64 KiB combined text per segment,
-65,536 raw term hits and 4,096 observations plus applicable term/segment
-pairs. Exceeding a limit or passing an incomplete snapshot sets
-`truncated: true`. Partial results are for inspection only.
+The scan limits are 32,768 segments, 16 MiB of combined segment text across
+non-ignored segments, 2,000 personal and 2,000 official entries, 512 UTF-8
+bytes per matching surface, 64 KiB combined text per segment, 4,194,304 raw
+term hits and 524,288 observations plus applicable term/segment pairs.
+Exceeding a limit or passing an incomplete snapshot sets `truncated: true`.
+Partial results are for inspection only.
 
 ## Planning and application
 
 Pass {snapshot, source, replacement, segment_indices}. The planner reruns
 the scan and visits distinct selected indices in ascending order. Invalid
-indices yield `invalid_index`. More than 512 selections, an empty source,
+indices yield `invalid_index`. More than 32,768 selections, an empty source,
 a source or replacement over 512 bytes or a replacement containing CR,
 LF or NUL yields `invalid_selection`. A live prefer or DNT rule controls
 the replacement. Avoid rules never supply a replacement. Otherwise choose
@@ -112,7 +114,7 @@ Other segments cannot supply it. The planner never writes the draft.
 `skipped` records segment_index and one reason from `truncated`, `ignored`,
 `protected`, `official_collision`, `empty_replacement`, `stale_selection`,
 `not_applicable`, `not_found`, `ambiguous`, `overlap` or `already_matches`.
-The planner separately caps raw surface matches at 65,536 across all
+The planner separately caps raw surface matches at 4,194,304 across all
 selected segments, including matches rejected by word boundaries. Exceeding
 that budget discards earlier patches and marks every selection truncated.
 Truncation disables every patch. Overlapping occurrences count separately.

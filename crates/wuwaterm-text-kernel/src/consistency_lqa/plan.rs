@@ -1,8 +1,9 @@
 use super::normalize::boundary;
 use super::scan::{Analysis, analyze};
 use super::*;
+use crate::text_spans::count_utf8_scalars;
 use aho_corasick::AhoCorasick;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet};
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -83,7 +84,7 @@ impl Selection<'_> {
             return Err("stale_selection");
         }
         if let Some(id) = self.rule {
-            if !analysis.applicable[index].contains(&id) {
+            if analysis.applicable[index].binary_search(&id).is_err() {
                 return Err("not_applicable");
             }
         }
@@ -141,12 +142,12 @@ impl Selection<'_> {
         if satisfied {
             return Err("already_matches");
         }
-        let offset = target[..start].chars().count();
+        let offset = count_utf8_scalars(&target.as_bytes()[..start]);
         Ok(Patch {
             segment_index: index,
             expected_target: Some(target.clone()),
             start: offset,
-            end: offset + old.chars().count(),
+            end: offset + count_utf8_scalars(old.as_bytes()),
             expected_slice: target[start..end].into(),
             replacement: self.replacement.into(),
         })
@@ -247,7 +248,11 @@ fn plan_analyzed(
         };
     // Deduplicate with the same folding as the automaton. Otherwise
     // case variants emit duplicate matches for a single occurrence.
-    let protected: BTreeSet<_> = std::iter::once(replacement)
+    // Pre-deduplicate raw slices before lowercasing so repeated speaker
+    // renderings across thousands of segments allocate once.
+    let mut seen_raw = HashSet::new();
+    let mut protected = BTreeSet::new();
+    for surface in std::iter::once(replacement)
         .chain(
             doc.official_pairs
                 .iter()
@@ -262,9 +267,11 @@ fn plan_analyzed(
                 .map(Rule::expected),
         )
         .chain(analysis.local.iter().flatten().map(|(_, t)| t.as_str()))
-        .filter(|s| !s.is_empty() && s.len() <= 512)
-        .map(str::to_ascii_lowercase)
-        .collect();
+    {
+        if !surface.is_empty() && surface.len() <= 512 && seen_raw.insert(surface) {
+            protected.insert(surface.to_ascii_lowercase());
+        }
+    }
     let surfaces = automaton(protected)?;
     let selection = Selection {
         key,

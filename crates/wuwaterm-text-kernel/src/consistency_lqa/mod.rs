@@ -13,10 +13,13 @@ pub use session::LqaSession;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
-const SEGMENTS: usize = 512;
+pub(crate) const SEGMENTS: usize = 32_768;
 const TERMS: usize = 2000;
-const DETAILS: usize = 4096;
-const RAW_HITS: usize = 65_536;
+const DETAILS: usize = 524_288;
+const RAW_HITS: usize = 4_194_304;
+const SEGMENT_BYTES: usize = 65_536;
+pub(crate) const TOTAL_TEXT_BYTES: usize = 16 * 1024 * 1024;
+const REQUEST_BYTES: usize = 32 * 1024 * 1024;
 
 fn automaton<S: AsRef<[u8]>>(
     patterns: impl IntoIterator<Item = S>,
@@ -29,7 +32,7 @@ fn automaton<S: AsRef<[u8]>>(
 }
 
 pub(crate) fn parse_request<I: DeserializeOwned>(input: &str) -> Result<I, &'static str> {
-    if input.len() > 8 * 1024 * 1024 {
+    if input.len() > REQUEST_BYTES {
         return Err("request_limit");
     }
     if !input.trim_start().starts_with('{') {
