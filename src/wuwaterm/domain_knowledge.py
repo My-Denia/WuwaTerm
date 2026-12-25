@@ -13,6 +13,7 @@ import unicodedata
 from collections import Counter
 from collections.abc import Collection, Iterable, Sequence
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from typing import Literal
 
 from .cjk_span import (
@@ -568,6 +569,11 @@ _LATIN_WORD_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9'_-]*")
 _CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]+")
 
 
+@lru_cache(maxsize=8192)
+def _normalized_cluster(cluster: str) -> str:
+    return SPACE_RE.sub("", unicodedata.normalize("NFKC", cluster).casefold())
+
+
 def build_normalized_index(text: str) -> NormalizedTextIndex:
     """Normalize ``text`` by combining-character clusters using NFKC + casefold.
 
@@ -583,9 +589,7 @@ def build_normalized_index(text: str) -> NormalizedTextIndex:
         end = idx + 1
         while end < length and unicodedata.combining(text[end]) != 0:
             end += 1
-        cluster = text[idx:end]
-        piece = SPACE_RE.sub("", unicodedata.normalize("NFKC", cluster).casefold())
-        for norm_ch in piece:
+        for norm_ch in _normalized_cluster(text[idx:end]):
             norm_chars.append(norm_ch)
             orig_spans.append((idx, end))
         idx = end
@@ -2426,27 +2430,18 @@ def _span_has_word_boundaries(text: str, start: int, end: int) -> bool:
         normalized = unicodedata.normalize("NFKC", ch)
         return normalized.isascii() and normalized.isalnum()
 
+    joins_cjk = False
     if start > 0:
         prev = text[start - 1]
         if first.isascii() and first.isalnum() and _nfkc_is_ascii_alnum(prev):
             return False
-        if (
-            is_single_cjk_char(first)
-            and is_single_cjk_char(prev)
-            and span_inside_known_word(text, start, end)
-        ):
-            return False
+        joins_cjk = is_single_cjk_char(first) and is_single_cjk_char(prev)
     if end < len(text):
         nxt = text[end]
         if last.isascii() and last.isalnum() and _nfkc_is_ascii_alnum(nxt):
             return False
-        if (
-            is_single_cjk_char(last)
-            and is_single_cjk_char(nxt)
-            and span_inside_known_word(text, start, end)
-        ):
-            return False
-    return True
+        joins_cjk = joins_cjk or (is_single_cjk_char(last) and is_single_cjk_char(nxt))
+    return not (joins_cjk and span_inside_known_word(text, start, end))
 
 
 def _span_has_full_boundaries(text: str, span: tuple[int, int]) -> bool:

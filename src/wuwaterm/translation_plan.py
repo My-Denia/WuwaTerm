@@ -24,6 +24,7 @@ from collections.abc import Callable, Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from typing import Any, Literal, Protocol
 
 from . import llm_transport
@@ -1854,6 +1855,7 @@ def _prompt_reference_selections(
     )
 
 
+@lru_cache(maxsize=2048)
 def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
     return re.compile(
         rf"(?<![A-Za-z0-9]){re.escape(form)}(?![A-Za-z0-9])",

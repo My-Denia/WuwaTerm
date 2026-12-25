@@ -20,6 +20,7 @@ from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
 
@@ -423,17 +424,23 @@ def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
     return tuple(spans)
 
 
-def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
+# One guide can name more phrases than the 512 patterns ``re`` keeps.
+@lru_cache(maxsize=2048)
+def _latin_phrase_pattern(phrase: str) -> re.Pattern[str] | None:
     words = _EN_PHRASE_TOKEN_RE.findall(phrase)
-    if not text or not words:
-        return ()
-    pattern = re.compile(
+    if not words:
+        return None
+    return re.compile(
         r"(?<![A-Za-z0-9])"
         + r"[^A-Za-z0-9\r\n]+".join(re.escape(word) for word in words)
         + r"(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
-    return tuple(match.span() for match in pattern.finditer(text))
+
+
+def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
+    pattern = _latin_phrase_pattern(phrase)
+    return () if pattern is None else tuple(m.span() for m in pattern.finditer(text))
 
 
 def _phrase_source_spans(
