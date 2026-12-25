@@ -5,11 +5,9 @@
 Primary source:
 
 - `https://github.com/Arikatsu/WutheringWaves_Data`
-- pinned commit: `fb2fb23e26d5b6ccbae1c5a871e5262ce4704344`
-- pinned version: `GameVer 4.0.0 | ResVer 4.0.8 | Changelist 9981458`
 
-Both source profiles, with their pinned commits, are defined in
-`src/wuwaterm/constants.py`.
+The pinned commit and game version of both source profiles are in
+`src/wuwaterm/constants.py`, and only there.
 
 Fallback mirror to try manually if the primary source is unavailable:
 
@@ -88,7 +86,7 @@ clean tracked state, and all three version fields in the root README match the
 active source profile. The builder writes those observed values into DB
 metadata. The verifier opens the candidate read-only and checks integrity,
 exact tables/columns/indexes, schema and source metadata, every required
-category, and the representative exact pair `景燃 -> Jingran` in both
+category, and the source profile's representative exact pair in both
 directions. It must pass before any production promotion.
 
 `build-db` also reads every official English string that has a Chinese
@@ -131,23 +129,96 @@ record.
 
 ## Move the pinned game data
 
-A pull request that moves the pin in `src/wuwaterm/constants.py` also re-measures
-`src/wuwaterm/name_boundary.json`, between the build and the verification above:
+The `Upstream data watch` workflow compares upstream with the pin every six
+hours and opens, or comments on, an issue labelled `game-data`. It can also be
+started by hand from the Actions tab. GitHub switches schedules off after 60
+days without repository activity; turn it back on there.
+
+Needed: a clean `main` checkout on Linux or WSL with the development environment
+and the [native text kernel](../CONTRIBUTING.md#setting-up), network
+access, about 1 GB of temporary disk and 600 MB of free memory.
+
+### 1. Run the command
+
+Upstream also publishes pre-download packages, possibly days before the live
+release. Merge the live one.
 
 ```bash
-.venv/bin/python scripts/build_name_boundary.py data/terms.candidate.db --data-dir data/wutheringdata
+git switch -c chore/game-data main
+.venv/bin/python scripts/bump_game_data.py --commit <sha from the issue> --report-dir data/bump-report
 ```
 
-The script stops unless the checkout is the pinned commit the candidate was built
-from, and the file records that commit. `scripts/verify_db.py` rejects every
-candidate while it differs from the pin, and so do its tests in CI. A
-table left on older data withdraws some of the new characters' names. Rebuilding
-on unchanged data writes the same bytes, so nobody else needs this step. It takes
-about 20 seconds.
+It takes a few minutes: it builds the current dictionary from the committed
+code, then in a throwaway copy moves the pin, downloads the new data, builds
+both databases, re-measures `src/wuwaterm/name_boundary.json` (and the
+`MATCHER_REVISION` that hashes it) and runs the four database verifiers. Only
+when all pass does it write `constants.py`, `curated_aliases.json`,
+`name_boundary.json` and `cjk_span.py`, then print a summary that is safe for a
+public pull request. A failed run changes none of them. Without `--commit` it
+takes upstream's newest commit, and exits 0 if that is already pinned.
 
-A changed table also changes `MATCHER_REVISION` in `src/wuwaterm/cjk_span.py`,
-which hashes it: `tests/test_cjk_span.py` fails until the literal there and in
-that test is updated.
+### 2. Review
+
+Read the summary, and `data/bump-report/diff.txt` for every name. That folder
+holds official names in bulk: do not commit, attach or paste it.
+
+- **Unregistered `RedirectDbIndex`**: upstream added a text table. Add it to
+  `TEXTMAP_REDIRECT_DIRS` and its `MultiText.json` files to the source manifest
+  in `constants.py`.
+- **New names with status prefixes, placeholders or editor labels**: add a
+  cleaning rule in `builder.py`.
+- **Changed or removed core names, or a new name that is also an ordinary
+  word**: decide whether matching needs to change.
+- **Curated alias targets without an alias**: the entity moved or is gone; fix
+  `curated_aliases.json`. Add the community's short names for new characters.
+- **`verify_db.py` rejects the representative pair**: run with
+  `--work-dir /tmp/bump`, pick a pair that is single-valued both ways in
+  `/tmp/bump/terms.db` and set `representative_exact_hits`.
+
+After editing code, run the command again, adding `--rebuild` if the pin files
+were already written, and before committing so the summary still compares
+against the old data.
+
+A new pin alone moves no version constant: the pin is what makes clients
+rebuild. Changed rules do:
+
+- `builder.py` produces other term rows from the same data:
+  `TERMS_BUILDER_VERSION` in `constants.py`.
+- The knowledge builder produces other rows from the same data:
+  `KB_CONTENT_VERSION` in `knowledge_db.py`.
+- Leave `KB_BUILDER_VERSION` alone. The Windows client refuses an in-app Core
+  update that changes it.
+
+### 3. Ship
+
+Add a `CHANGELOG.md` line with the old and new game version, open a pull
+request, wait for CI, merge, and release Core by the
+[release checklist](release-checklist.md). Users then get the new names as
+follows:
+
+- The public Web reads the production API, so it changes when production's
+  databases do.
+- Standalone Core and its workbench never rebuild on their own. Running the new
+  Core, they report `data_current: false` and the workbench offers an update,
+  which downloads the new data and rebuilds both databases.
+- The Windows client, once it runs the new Core, shows that a new dictionary is
+  available and rebuilds when the user accepts.
+
+### 4. Update production
+
+Run `sh deploy/vps-update.sh` ([deployment](deployment.md)): the full update
+builds and verifies new databases before swapping them, and rolls back on
+failure. `--runtime-only` does not apply, because it requires the existing
+database to match the pin.
+
+Do not build on a host with less than about 2 GB of available memory. On
+another machine, run `refresh-data`, `build-db`, `verify-db`, `build-kb` and
+`verify-kb` with the builder image of the same release, and copy the two
+databases over. On the host, compare their SHA-256 and verify them again, back
+up both old databases and note the old image, then stop the service, swap both
+databases together and start the new release. Check `/readyz` and look the
+representative pair up in both directions. Roll the image and both databases
+back together.
 
 ## Lookup
 
@@ -158,11 +229,10 @@ that test is updated.
 
 ## Refresh Checks
 
-`景燃 -> Jingran` remains the required representative exact check. It was
-re-measured on the built 4.0.0 candidate and is still single-valued in both
-directions, as is `棠宁 -> Tangning`. A representative pair must stay
-single-valued in both directions in the built database; pick or keep it by
-measuring the candidate, not by reading upstream release notes.
+The required representative exact pair is `representative_exact_hits` in
+`src/wuwaterm/constants.py`. It must stay single-valued in both directions in the
+built database; pick or keep it by measuring the candidate, not by reading
+upstream release notes.
 Offline candidate verification proves the source and DB content; it does not
 prove that a VPS is running that DB. After a deployment, the
 immutable deployment manifest records the DB hash and provenance. A live

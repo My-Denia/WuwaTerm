@@ -189,6 +189,7 @@ separate CI jobs, listed here. The pull request's checks are the verdict.
 | Advisories on the locked dependency set | `Dependency audit` workflow | pull requests that change a dependency file, every `main` push, weekly |
 | The container install path of [docs/self-hosting.md](docs/self-hosting.md) | `Self-host smoke` workflow | pull requests that change `deploy/**` or `docs/self-hosting.md` |
 | Rust text kernel: unit tests, WASM build, PyO3 build, differential parity | `Rust Text Kernel` workflow | pull requests that change `crates/**` or the Python files it mirrors |
+| Upstream game data ahead of the pin ([procedure](docs/data-refresh.md#move-the-pinned-game-data)) | `Upstream data watch` workflow | every six hours and by hand; opens an issue, never a required check |
 | Chosen commands on a branch: test selections, mutation checks, browser specs, performance comparisons ([example](AGENTS.md#validation)) | `Remote check` workflow | started by hand by a maintainer; never a required check |
 
 The full Web suite runs in this repository's `Web CI` workflow.

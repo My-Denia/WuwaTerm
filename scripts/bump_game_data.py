@@ -147,7 +147,11 @@ Upstream also publishes pre-download packages: check this is the live release be
         gh("issue", "comment", str(number), "--body-file", "-", body=body)
     else:
         gh("label", "create", ISSUE_LABEL, "--force", "--description", "Upstream game data reminders")
-        gh("issue", "create", "--title", title, "--label", ISSUE_LABEL, "--body-file", "-", body=body)
+        # Assigned to the owner so it notifies whatever their watch settings are.
+        gh(
+            "issue", "create", "--title", title, "--label", ISSUE_LABEL,
+            "--assignee", REPOSITORY.partition("/")[0], "--body-file", "-", body=body,
+        )  # fmt: skip
     return 0
 
 
@@ -338,10 +342,7 @@ def upgrade(profile: SourceProfile, commit: str, work: Path, report_dir: Path | 
     )
     if report_dir:
         report_dir.mkdir(parents=True, exist_ok=True)
-        (report_dir / "summary.md").write_text(text, encoding="utf-8")
         (report_dir / "diff.txt").write_text(diff_terms_db.report_to_text(report), encoding="utf-8")
-        full = json.dumps(diff_terms_db.report_to_dict(report), ensure_ascii=False, indent=2)
-        (report_dir / "diff.json").write_text(full, encoding="utf-8")
     publish(package, ROOT / "src" / "wuwaterm")
     return text
 

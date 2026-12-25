@@ -49,22 +49,11 @@ Every product updates the same two files after publication: `contracts/products.
 
 ### Game data
 
-- Supported source profile: `arikatsu`
-- Supported game data version:
-  `GameVer 4.0.0 | ResVer 4.0.8 | Changelist 9981458`
-- Pinned source repository:
-  `https://github.com/Arikatsu/WutheringWaves_Data`
-- Pinned source commit:
-  `fb2fb23e26d5b6ccbae1c5a871e5262ce4704344`
-- Fallback source profile: `dimbreath_legacy`
-- Fallback pinned commit:
-  `e9234ffe094b2d944d16b222d31102e8ab32d954`
-
-These values are not typed into the release notes by hand. The workflow reads
-them out of `src/wuwaterm/constants.py` at build time and writes them into the
-notes and into `release-manifest.json`, so a stale pin in this file cannot
-become a wrong claim in a published release. Keep them in step anyway — this is
-the page a reader checks first.
+The supported source profiles, game version and pinned commits are in
+`src/wuwaterm/constants.py`. The workflow reads them at build time and writes
+them into the release notes and `release-manifest.json`, so none is typed by
+hand. Moving them is described in
+[Data Refresh](data-refresh.md#move-the-pinned-game-data).
 
 ## What A Release Carries
 
@@ -653,10 +642,10 @@ generated notes before publishing rather than assuming this page.
 
 - Source profile: arikatsu
 - Source repository: https://github.com/Arikatsu/WutheringWaves_Data
-- Pinned source commit: fb2fb23e26d5b6ccbae1c5a871e5262ce4704344
-- GameVer: 4.0.0
-- ResVer: 4.0.8
-- Changelist: 9981458
+- Pinned source commit: <commit>
+- GameVer: <game-version>
+- ResVer: <resource-version>
+- Changelist: <changelist>
 
 ### Validation
 

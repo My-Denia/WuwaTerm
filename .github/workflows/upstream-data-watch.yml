@@ -1,0 +1,35 @@
+name: Upstream data watch
+
+# Opens or updates the reminder issue when upstream game data moves past the pin
+# (docs/data-refresh.md). It reads upstream's head and README only; nothing is
+# built. GitHub disables schedules in a public repository after 60 days without
+# repository activity: re-enable it from the Actions tab.
+on:
+  schedule:
+    # Every six hours: upstream publishes at no fixed hour.
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  watch:
+    name: upstream game data
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+      - run: python scripts/bump_game_data.py --notify
+        env:
+          GH_TOKEN: ${{ github.token }}
