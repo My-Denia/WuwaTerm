@@ -160,7 +160,7 @@ export function editText(
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
-      ? changesFromEditor(typed.base, typed.ranges) : undefined),
+      ? changesFromEditor(typed) : undefined),
   }));
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');

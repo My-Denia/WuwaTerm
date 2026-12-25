@@ -23,6 +23,14 @@ function load(doc, draft) {
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
 }
 
+/** Types at the end of the translation, as the editors report the keyboard. */
+function typeInto(doc, text) {
+  for (const insert of text) {
+    const base = doc.getSnapshot().draft.target;
+    doc.editText('target', base + insert, { typed: { base, ranges: [{ from: base.length, to: base.length, insert }], hand: true } });
+  }
+}
+
 function makeClock(start = 1_700_000_000_000) {
   let current = start;
   let nextId = 1;
@@ -1691,6 +1699,56 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
   }
 });
 
+test('a paragraph pasted while a manuscript is translated stops the run at once, and which it is is asked', async () => {
+  const below = { sent: 4, target: 'New 1.\n\nPasted.', edit: doc => doc.editText('target', 'New 1.\n\nPasted.') };
+  const pasted = {
+    'before the first unit is written': { sent: 3, target: 'Pasted.', edit: doc => doc.editText('target', 'Pasted.') },
+    'before the second unit is asked for': below,
+    'before the connection is lost': { ...below, lost: true },
+    'after the source changed too': {
+      sent: 3, target: 'Pasted.',
+      edit: doc => { doc.editText('source', `${LONG_PARAGRAPHS.join('\n\n')}完。`); doc.editText('target', 'Pasted.'); },
+    },
+  };
+  for (const [when, { sent, target, edit, lost }] of Object.entries(pasted)) {
+    const requests = [];
+    const streamPost = async (path, body) => new Response(new ReadableStream({
+      start(controller) {
+        const events = frames(body, (text, unit, n) => `New ${n + 1}.`, { drafts: ['PROVISIONAL.'] });
+        requests.push({
+          open: true,
+          send: count => controller.enqueue(new TextEncoder().encode(events.splice(0, count).join(''))),
+          left: () => events.length,
+          lose() { this.open = false; controller.close(); },
+        });
+      },
+      cancel() { requests.at(-1).open = false; },
+    }), { headers: SSE_HEADERS });
+    const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost });
+    const shown = () => doc.getSnapshot();
+    doc.editText('source', LONG_PARAGRAPHS.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => requests.length, 500);
+    requests[0].send(sent); // start, the first unit, its draft, and perhaps its translation
+    await waitUntil(() => (sent < 4 ? shown().segmentDraft : shown().draft.target), 500);
+    edit(doc);
+    if (lost) requests[0].lose();
+    else requests[0].send(1); // one event more, and the server does not end the stream
+    await waitUntil(() => shown().run.phase === 'stopped', 500);
+    assert.deepEqual([requests[0].open, shown().draft.target, shown().run.stopCode, shown().notice, doc.resumableTranslate()],
+      [false, target, 'translateTargetChanged', 'sem:translateTargetChanged', 'ask'], when);
+
+    if (when === 'before the first unit is written') {
+      doc.startTranslateRun({ start: 0, count: 1 });
+      await waitUntil(() => requests.length === 2, 500);
+      requests[1].send(requests[1].left());
+      await waitUntil(() => shown().run.phase === 'done', 500);
+      assert.deepEqual([shown().draft.target, shown().notice], ['New 1.\n\nPasted.\n\nNew 2.', 'sem:translateRunDone']);
+    }
+    doc.dispose();
+  }
+});
+
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
   const { stream, next } = scriptedStreams();
   const { doc, DB, clock } = await manuscript({ stream });
@@ -2139,6 +2197,37 @@ test('receipts follow edits: a rename translates nothing, a corrected machine pa
   doc.dispose();
 });
 
+test('a translation typed from the top is gone on with unasked, and the text is not called translated while another stretch is asked about', async () => {
+  const route = documentRoute(text => `[${text}]`);
+  const typing = createWorkbenchController();
+  const doc = createWorkbenchController({ streamPost: route.streamPost });
+  const finish = async missing => {
+    route.calls.length = 0;
+    doc.startTranslateRun(missing);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    return route.calls.map(call => plan(call.body).text).join('|');
+  };
+  typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
+  typeInto(typing, 'A.');
+  assert.equal(typing.resumableTranslate(), 'known');
+  // The file holds which paragraph that is, not how it was written.
+  await doc.importFile(fileFromText('typed.json', typing.save().content));
+  assert.equal(doc.resumableTranslate(), 'known');
+  assert.equal(await finish(), '乙。\n\n丙。\n\n丁。');
+  assert.equal(doc.getSnapshot().draft.target, 'A.\n\n[乙。\n\n丙。\n\n丁。]');
+  assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
+
+  load(doc, {
+    source: '甲。\n\n乙。\n\n丙。\n\n丁。\n\n戊。', target: 'A.\n\nC.\n\nE.', direction: 'en',
+    alignments: [{ source: { start: 8, end: 10, text: '丙。' }, target: { start: 4, end: 6, text: 'C.' } }],
+  });
+  assert.equal(await finish({ start: 4, count: 1 }), '乙。');
+  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
+  assert.equal(await finish({ start: 12, count: 1 }), '丁。');
+  assert.deepEqual([doc.resumableTranslate(), doc.getSnapshot().notice], [null, 'sem:translateRunDone']);
+});
+
 test('receipts follow edits: a paragraph typed inside a unit is translated alone, and a rename along one line keeps both units', async () => {
   const route = documentRoute(text => text.split('\n\n').map(line => `The ${line.slice(0, 1)} hall. Jinhsi returns.`).join('\n\n'));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
@@ -2205,7 +2294,7 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   await liveDoc.startTranslateRun();
   await waitUntil(() => route.calls.length === 1, 500);
   // User types a translation for the first paragraph while the whole 3-paragraph unit is in flight.
-  liveDoc.editText('target', 'My first.');
+  typeInto(liveDoc, 'My first.');
   release();
   await waitUntil(() => !isRunActive(liveDoc.getSnapshot().run), 500);
   assert.equal(liveDoc.getSnapshot().run.phase, 'done');

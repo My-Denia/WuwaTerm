@@ -246,8 +246,8 @@ export type EditRangeHint = {
 /** One change in raw offsets of the text before it. */
 export type RawChange = { from: number; to: number; insert: string };
 
-/** The changes one edit made to `base`, each by itself. */
-export type TypedChanges = { base: string; ranges: readonly RawChange[] };
+/** The changes one edit made to `base`, each by itself. `hand`: the keyboard or an input method made them, not a paste. */
+export type TypedChanges = { base: string; ranges: readonly RawChange[]; hand?: boolean };
 
 export type AppliedRawDomChanges = {
   ranges?: RawChange[];
