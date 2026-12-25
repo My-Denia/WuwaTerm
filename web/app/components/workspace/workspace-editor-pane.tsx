@@ -23,7 +23,8 @@ import {
 import type { TermbaseExternalFeedback } from '../my-terms';
 import { PromptReferencesPanel } from '../prompt-references-panel';
 import { RequestId } from '../request-feedback';
-import { LocalDraftBar, type LocalDraftControls } from './local-draft-bar';
+import { LocalDraftBar } from './local-draft-bar';
+import type { LocalDraftControls } from './use-local-draft';
 import { TargetEditor } from './target-editor';
 import { TranslateRun } from './translate-run';
 import { WORKSPACE_HIGHLIGHT_CAP } from './workspace-highlights';

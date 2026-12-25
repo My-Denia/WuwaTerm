@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { draftSnippet, isQuotaError, makeDraftFile } from '../lib/local-draft.ts';
+import { draftSnippet, formatDraftTimestamp, isQuotaError, makeDraftFile } from '../lib/local-draft.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 
 test('draftSnippet extracts opening words from source or target and tolerates corrupted JSON', () => {
@@ -9,6 +9,21 @@ test('draftSnippet extracts opening words from source or target and tolerates co
   assert.equal(draftSnippet(JSON.stringify({ source: '', target: 'Only target text' })), 'Only target text');
   assert.equal(draftSnippet(JSON.stringify({ source: 'a'.repeat(60) }), 10), `${'a'.repeat(10)}…`);
   assert.equal(draftSnippet('{not-json'), '');
+});
+
+test('formatDraftTimestamp shows time on same day and includes date on earlier days', () => {
+  const now = new Date(2026, 11, 25, 16, 30, 0).getTime();
+  const earlierToday = new Date(2026, 11, 25, 9, 15, 5).getTime();
+  const yesterday = new Date(2026, 11, 24, 14, 20, 0).getTime();
+  const lastYear = new Date(2025, 10, 3, 8, 5, 0).getTime();
+
+  const todayEn = formatDraftTimestamp(earlierToday, 'en', now);
+  const yesterdayEn = formatDraftTimestamp(yesterday, 'en', now);
+  const lastYearEn = formatDraftTimestamp(lastYear, 'en', now);
+  assert.match(todayEn, /09:15:05/u);
+  assert.equal(todayEn.includes('Dec'), false);
+  assert.match(yesterdayEn, /Dec\s+24/u);
+  assert.match(lastYearEn, /2025/u);
 });
 
 test('isQuotaError detects browser quota errors and ignores ordinary failures', () => {

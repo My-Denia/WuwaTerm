@@ -41,7 +41,9 @@ manuscript payload as “Save manuscript” (including character profiles and
 adopted translations in the manuscript, never standalone My terms or
 Translation memory) in IndexedDB on this device only — never uploaded and never
 sent in requests — so you can restore it with one click after reloading or
-reopening. Turning the switch off immediately clears the stored drafts and
+reopening. At most the 10 most recent unrecovered drafts are kept; older ones
+are removed automatically when a page opens. Turning the switch off immediately
+clears the stored drafts and
 preference; clicking “Clear local draft”, clearing the manuscript, or clearing
 site data also deletes it. The review workbench asks before link navigation when
 work cannot be restored from the imported manuscript (or has not yet been written

@@ -65,7 +65,7 @@ import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './
 import { RuntimeStatus } from './runtime-status';
 import { useUiLanguage } from './ui-language-context';
 import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
-import { useLocalDraft } from './workspace/local-draft-bar';
+import { useLocalDraft } from './workspace/use-local-draft';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
