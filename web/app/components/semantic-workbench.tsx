@@ -1070,6 +1070,7 @@ export function SemanticWorkbench(props: Props) {
         pairTranslating={pairTranslating}
         semanticOn={semanticOn}
         translationClosed={translationClosed}
+        translationOff={poolData?.translation_enabled === false}
         promptRefsOn={promptRefsOn}
         selectedSegment={selectedSegment}
         splitOpen={splitOpen}
@@ -1101,6 +1102,7 @@ const SegmentChips = memo(function SegmentChips({
   pairTranslating,
   semanticOn,
   translationClosed,
+  translationOff,
   promptRefsOn,
   selectedSegment,
   splitOpen,
@@ -1123,6 +1125,7 @@ const SegmentChips = memo(function SegmentChips({
   pairTranslating: number | null;
   semanticOn: boolean;
   translationClosed: boolean;
+  translationOff: boolean;
   promptRefsOn: boolean;
   selectedSegment: number | null;
   splitOpen: number | null;
@@ -1166,7 +1169,7 @@ const SegmentChips = memo(function SegmentChips({
       const sourceCoreLength = view.pair.status === 'untranslated' || (view.pair.status === 'ready' && !view.pair.hard_cut)
         ? scalarLength(view.sCore)
         : 0;
-      const segmentClosed = translationClosed && !doc.translationPending(view.sCore);
+      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.sCore));
       const segRef = promptRefsOn ? (deferredSegmentPromptRefs[view.pair.index] ?? null) : null;
       const segStale = segRef ? (segRef.sourceText !== view.sCore || segRef.targetText !== view.tCore) : false;
       return <li key={view.itemKey + view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
