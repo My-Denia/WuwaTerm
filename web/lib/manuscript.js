@@ -545,7 +545,7 @@ const MESSAGES = {
   workfile_not_json: '无法读取 JSON 稿件文件。',
   workfile_too_large: '稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。',
   workfile_too_deep: '稿件文件嵌套过深。',
-  workfile_too_many_entries: '稿件文件条目过多；超过 512 段的稿件请拆成几份保存，选择历史过多时请先移除部分记录。',
+  workfile_too_many_entries: '稿件文件条目过多；选择历史过多时请先移除部分记录。',
   workfile_too_many_fields: '稿件文件字段过多。',
   workfile_forbidden_field: '稿件文件含不支持的字段。',
   workfile_unsupported_format: '不支持此稿件格式或版本。请导入“保存稿件”生成的文件。',

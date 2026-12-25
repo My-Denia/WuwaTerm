@@ -633,7 +633,7 @@ export function manuscriptBody(
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
-  const protection = listedProtection(
+  const listed = listedProtection(
     extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null), state, nextDraft);
   const base = {
     ...draft,
@@ -643,10 +643,10 @@ export function manuscriptBody(
     ...parts,
     // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
     ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    ...(protection.length ? { paragraph_protection: protection } : {}),
+    ...(listed.entries.length ? { paragraph_protection: listed.entries } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
-    ...(state ? { translation_state: state } : {}),
+    ...(listed.state ? { translation_state: listed.state } : {}),
   };
   return semanticWorkfileParts(base, semantic);
 }

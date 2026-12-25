@@ -5,7 +5,7 @@
 import { directionOf } from './direction.js';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { MAX_PROTECTED_PARAGRAPHS, validFormatEnvelope } from './manuscript.js';
-import { decodeState, type TranslationState } from './ownership-state.ts';
+import { decodeState, writtenByHand, type TranslationState } from './ownership-state.ts';
 import { guarded, MANUAL, stand, target_lines, type Document, type Line } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
 import type { Direction, Draft, FormatEnvelopeV6, ParagraphProtectionEntry } from './workbench-model.ts';
@@ -144,7 +144,6 @@ function normalized(entries: Iterable<ParagraphProtectionEntry>): ParagraphProte
     const previous = byIndex.get(entry.target_index);
     if (!previous || (previous.origin !== 'confirmed' && entry.origin === 'confirmed')) byIndex.set(entry.target_index, entry);
   }
-  // No truncation: over the contract's 512 entries the manuscript writer fails closed instead of dropping protection.
   return [...byIndex.values()].sort((a, b) => a.target_index - b.target_index);
 }
 
@@ -235,34 +234,45 @@ export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 |
   return [...found.values()];
 }
 
-/** A file lists 512. Of more `entries`, those that `state`, the translation state beside them, makes up for are left out first. */
-export function listedProtection(
-  entries: readonly ParagraphProtectionEntry[], state: TranslationState | null, { source, target }: Pick<Draft, 'source' | 'target'>,
-): readonly ParagraphProtectionEntry[] {
-  let over = entries.length - MAX_PROTECTED_PARAGRAPHS;
-  const reopened = over > 0 ? decodeState(state, source, target) : null;
-  if (!reopened) return entries;
-  const told = new Set(holding(segmentParagraphs(target), target_lines(reopened.document).filter(line => line.by === 'edited'))
-    .map(paragraph => paragraph?.index));
-  return entries.filter(entry => entry.origin !== 'manual' || !told.has(entry.target_index) || over-- <= 0);
+/**
+ * The entry that protects each of `lines`: that of its paragraph, or, where a person edited it and the file tells whose each line
+ * is, only for the lines that are not a machine's.
+ */
+function heldBy(entries: readonly ParagraphProtectionEntry[], target: string, lines: readonly Line[]) {
+  const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
+  const named = holding(segmentParagraphs(target), lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
+  const told = new Set(named.filter((entry, i) => entry?.origin === 'manual' && lines[i]!.by !== 'machine'));
+  return named.map((entry, i) => (entry && told.has(entry) && lines[i]!.by === 'machine' ? undefined : entry));
 }
 
 /**
- * Take an opened manuscript's translation as it stands, the paragraphs its `entries` name protected: all of one, or, where a
- * person edited it and the file tells whose each line is, the lines that are not a machine's. A full list may have left out
- * others a person edited.
+ * What a file, which lists 512, says of `entries` with the translation `state` beside them. Of more, it leaves some out, `manual`
+ * ones first: the lines they protect are a person's in the state, and a full list protects all of those.
  */
-export function openProtection(draft: Draft, entries: readonly ParagraphProtectionEntry[]): void {
+export function listedProtection(
+  entries: readonly ParagraphProtectionEntry[], state: TranslationState | null, { source, target }: Pick<Draft, 'source' | 'target'>,
+): { entries: readonly ParagraphProtectionEntry[]; state: TranslationState | null } {
+  const over = entries.length - MAX_PROTECTED_PARAGRAPHS;
+  const read = over > 0 ? decodeState(state, source, target) : null;
+  if (!state || !read) return { entries, state };
+  const left = new Set([...entries].sort((a, b) => Number(a.origin === 'confirmed') - Number(b.origin === 'confirmed')).slice(0, over));
+  const lines = target_lines(read.document);
+  const held = heldBy([...left], target, lines);
+  return {
+    entries: entries.filter(entry => !left.has(entry)),
+    state: writtenByHand(state, lines.filter((line, i) => held[i] && line.by === 'machine')),
+  };
+}
+
+/**
+ * Take an opened manuscript's translation as it stands, the lines its `entries` name protected. A full list beside a translation
+ * state may have left others out: every line that is not a machine's is.
+ */
+export function openProtection(draft: Draft, entries: readonly ParagraphProtectionEntry[], stated = false): void {
   const doc = documentOf(draft);
-  const lines = target_lines(doc);
-  const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
-  const named = holding(segmentParagraphs(draft.target), lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
-  const told = new Set(named.filter((entry, i) => entry?.origin === 'manual' && lines[i]!.by !== 'machine'));
-  setDocument(draft, stand(doc, ({ by }, i) => {
-    const entry = named[i];
-    if (entry && !(by === 'machine' && told.has(entry))) return entry;
-    return by === 'edited' && entries.length === MAX_PROTECTED_PARAGRAPHS ? undefined : null;
-  }));
+  const held = heldBy(entries, draft.target, target_lines(doc));
+  const full = stated && entries.length === MAX_PROTECTED_PARAGRAPHS;
+  setDocument(draft, stand(doc, ({ by }, i) => held[i] ?? (full && by !== 'machine' ? MANUAL : null)));
 }
 
 /** A person confirmed the translation at each of `rows`, as that of its `source`. */

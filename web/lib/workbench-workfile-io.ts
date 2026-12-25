@@ -13,6 +13,7 @@ import {
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
+  MAX_SEGMENTS,
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
@@ -256,7 +257,8 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
         v6Notice = 'manuscriptSkeletonRejected';
       }
     }
-    openProtection(nextDraft, hasV6Fields ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target) : []);
+    openProtection(nextDraft, hasV6Fields ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target) : [],
+      value.format === WORKFILE_FORMAT_V8);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({
@@ -294,9 +296,15 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
 export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+    const content = serializeWorkfile(body);
+    const { records } = semantic.long;
+    const checked = (list: readonly { result: unknown }[]) => list.filter(record => record.result).length;
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
+    host.setState({
+      downloadedCanonical: content, error: null,
+      notice: records.length > MAX_SEGMENTS && checked(body.segments) < checked(records) ? 'savedSomeChecks' : 'saved',
+    });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');
