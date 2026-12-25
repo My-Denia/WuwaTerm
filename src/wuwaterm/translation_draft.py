@@ -10,6 +10,8 @@ import re
 import time
 from collections.abc import Callable
 
+from .protected_text import PLACEHOLDER_PREFIX
+
 DRAFT_INTERVAL_SECONDS = 0.5
 
 # A Latin stop ends a sentence only once whitespace follows it, so ``3.8`` and
@@ -17,9 +19,7 @@ DRAFT_INTERVAL_SECONDS = 0.5
 _SENTENCE_END_RE = re.compile(
     r"""\n|[。！？…][”’」』）】]*|[.!?]["'”’)\]]*(?=\s)"""
 )
-_MARKUP_RE = re.compile(
-    r"<[A-Za-z/!|]|(?i:(?:[_＿][\\ _＿]{0,4}WUWA[\\ ]{0,4}[_＿]|WUWA[\\ ]{0,4}[_＿][\\ _＿]{0,4}(?:TERM|HTML)))"
-)
+_MARKUP_RE = re.compile(rf"<[A-Za-z/!|]|{PLACEHOLDER_PREFIX}")
 
 
 def finished_sentences(answer: str) -> str:
