@@ -6,8 +6,8 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `7f56dc87` | [v0.40.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.40.0) | 生产 API 已部署，使用 4.0.0 新建词库（`TERMS_BUILDER_VERSION = 2`）和知识库。回退点为 0.39.0 及对应的升级前双库，镜像与双库须一起回退。 |
-| Web | `16d998c9` | [web-v0.25.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.25.0) | 公共站仍运行 Sites 版本 58（Web 0.24.0），0.25.0 待部署（沿用 D1 与 v8 稿件格式）。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
+| Core / API | `e1312d9b` | [v0.41.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.41.0) | 生产 API 已部署，使用 4.0.0 重建词库（`TERMS_BUILDER_VERSION = 2`）和知识库（`KB_CONTENT_VERSION = 1`）。回退点为 0.40.0 及对应的升级前双库，镜像与双库须一起回退；只退 Core 不必动网页 0.25.0。 |
+| Web | `16d998c9` | [web-v0.25.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.25.0) | 公共站运行 Sites 版本 59（2026-12-25 15:48 北京时间上线并验收通过，沿用 D1 与 v8 稿件格式）。因 Core 0.41.0 会让长文草稿提前跨段出现、网页 0.24.0 会把还没扣费的段落先显示出来，公共站退回 Sites 版本 58（网页 0.24.0）前须先把 Core 退回 0.40.0。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
 | Windows | `57df54fb` | [v0.27.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.27.0) | 未签名便携包内置 Core 0.39.0 和本地 Web 0.22.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。 |
 | Telegram | `06e81892` | [v0.19.1](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1) | 生产机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.19.0 时保留配置和状态，只运行一个轮询进程。 |
 
@@ -17,7 +17,7 @@
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
 - **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库**：从 3.8 升到 4.0 或从 0.39.0 升到 0.40.0，桌面端点击「更新本地词库」自动重建，自托管按[升级步骤](self-hosting.md#upgrade)一起重建双库以获得新增常驻玩法与系统功能词（旧 4.0 词库仍可启动，但不含新表）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+- **已有词库**：从 3.8 升到 4.0 或升级 Core 到 0.41.0，本地网页状态栏出现提示时点击「更新数据」，Windows 0.27.0 安装 Core 0.41.0 并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」，自托管按[升级步骤](self-hosting.md#upgrade)先备份再重建双库（旧 4.0 双库仍可启动，但 `--runtime-only` 会拒绝旧知识库）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
 
