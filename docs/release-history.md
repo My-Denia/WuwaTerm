@@ -440,3 +440,22 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 2026-12-25 10:22:41（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 58，回退点为版本 57。部署使用 Web CI 的 `public-build-dist` 产物，保留上一版（0.23.0）的 5 个脚本块和 1 个 Worker，域名、访问权限、D1 绑定与环境变量未变。
 
 上线验收：一次请求连续译出多段；暂停后续译只译剩下的；手改的译文未被覆盖；翻译途中修改未译到的段落按新文字译出；粘贴覆盖整份译文后只重译删掉的那段；保存为 v8 再打开一致；切换前已打开的旧页面照常可用；静态文件 32/32、保留的旧文件 6/6 摘要一致。已知问题：暂停时会多扣下一段的公共额度，正在修复。
+
+## 2026-12-25 · Core 0.40.0 发布与上线
+
+[Core 0.40.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.40.0) 来源 `7f56dc87`，[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51712631954)、[Web CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51712631889)、[依赖审计](https://github.com/My-Denia/WuwaTerm/actions/runs/51712631876)、[CodeQL](https://github.com/My-Denia/WuwaTerm/actions/runs/51712631887)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51713320344)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51714496647)均通过，发布时间 `2026-12-25T03:07:35Z`。10 项资产重新下载后与 `SHA256SUMS`、`release-manifest.json` 逐项一致，摘要记录于[产品清单](../contracts/products.json)；运行时镜像 `ghcr.io/my-denia/wuwaterm`（`sha256:19cc8f8c…`）与构建器镜像 `ghcr.io/my-denia/wuwaterm-builder`（`sha256:d135950a…`）的 `v0.40.0` 与 `0.40` 标签均指向清单记录的摘要，tag `v0.40.0` 指向 `7f56dc87`，`/releases/latest` 指向本版。
+
+双库使用正式发布的 `ghcr.io/my-denia/wuwaterm-builder:v0.40.0` 镜像在异地以固定 4.0.0 数据（`fb2fb23e`）完整 Git 稀疏检出构建（`build-kb` 不带 `--with-corpus`，与线上 `parallel_corpus = absent` 一致）：`terms.db` 为 `13,988` 行（`terms_builder_version = 2`，相对旧库 `13,926` 行新增 62 行，SHA-256 `966162b0…`），`knowledge.db` 为 `38.92 MiB`（`kb_dossiers` 3,919 行含 67 条代词、`kb_relations` 4,045、`kb_phrases` 2,093、`kb_entities` 5,051，仅 `exploration_tool` 按设计避让新词表减 8，SHA-256 `95751fdf…`）。2026-12-25 11:13（北京时间）在服务端只读核验候选双库 SHA-256、`verify-db`、元数据 `terms_builder_version = 2`、`verify-kb --require-source-commit`、`verify_exact_hits.py`（500 条）与 `verify_seed_terms.py` 全部通过，并备份旧双库、旧镜像与配置且核验回退脚本后完成切换，停服到 `/readyz` 返回 200 耗时 7.58 秒。回退点为 Core 0.39.0 及对应的升级前双库，镜像与双库须一起回退。
+
+上线验收：`/readyz` 返回 200（dictionary / devices / knowledge 全部 ok），`/openapi.json` 版本 `0.40.0`，`/v1/capabilities` 含 `document-translation-v1` 且不含 `hybrid-rag-v1`，`/v1/documents/translations` 传入 `retrieval_mode: "hybrid"` 返回 HTTP `422`；新增词条 `终焉矩阵 → Endstate Matrix`、`Tower of Adversity`（双义 `逆境深塔` / `原点科考站`）、`Whimpering Wastes → 冥歌海墟` 查词通过；非鸣潮英文句含 `Gallery`、`Guidebook`、`Utilities`、`Crafting` 经 `plan_translation` 验证零锁定、零词典参考、零知识库注入。公开站 0.24.0 查词 `终焉矩阵` 与一次 34 字短文翻译均返回 200 且译文准确；Telegram 0.19.1 未重启，连 Core `/v1/meta` 返回 200（`0.40.0`、`13,988` 词条），日志零错误。切换后 Core 重启 0 次、日志零错误与警告，PSS 181.7 MiB。
+
+| 生产实测对比（`POST /v1/documents/translations`，同两篇长文） | Core 0.39.0 | Core 0.40.0 |
+| --- | ---: | ---: |
+| 中译英（5,782 字，4 段）模型调用次数 | 4 | 1 |
+| 中译英 首段到达 / 全文耗时（秒） | 5.51 / 24.57 | 9.02 / 20.60 |
+| 中译英 输出 token（`completion_tokens`） | 4,224 | 4,006 |
+| 英译中（6,561 字，4 段）模型调用次数 | 4 | 1 |
+| 英译中 首段到达 / 全文耗时（秒） | 3.68 / 11.86 | 4.30 / 7.77 |
+| 英译中 输出 token（`completion_tokens`） | 1,434 | 1,426 |
+
+两篇长文在 0.39.0 与 0.40.0 上均返回 `done`、`4/4` 段零漏段；服务端日志不记录 `prompt_tokens`，输入 token 未统计。

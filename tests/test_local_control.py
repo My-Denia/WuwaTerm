@@ -1922,3 +1922,149 @@ def test_managed_core_exits_on_every_lifecycle_ending(
         if parent is not None and parent.poll() is None:
             parent.kill()
             parent.wait(timeout=10)
+
+
+def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_completes_kb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from tests._product_test_helpers import pin_readme
+    from wuwaterm import data_source as ds_mod
+    from wuwaterm import knowledge_builder as kb_mod
+    from wuwaterm.constants import (
+        ARIKATSU_REQUIRED_SOURCE_FILES,
+        KNOWLEDGE_ARCHIVE_TABLE_PATHS,
+    )
+    from wuwaterm.knowledge_db import KnowledgeBaseReader
+    from wuwaterm.local_data import source_manifest_is_current
+
+    profile = get_source_profile("arikatsu")
+    payloads: dict[str, bytes] = {
+        rel: b"[]\n" for rel in ARIKATSU_REQUIRED_SOURCE_FILES if rel.endswith(".json")
+    }
+    payloads["README.md"] = pin_readme()
+    payloads["BinData/role/roleinfo.json"] = json.dumps(
+        [{"Id": 1001, "Name": "RoleInfo_1001_Name", "NickName": "", "RoleType": 1}]
+    ).encode("utf-8")
+    payloads["BinData/favor/favorroleinfo.json"] = json.dumps(
+        [{"Id": 1, "RoleId": 1001, "Sex": "FavorRoleInfo_1001_Sex", "CVNameCn": "FavorRoleInfo_1001_CN"}]
+    ).encode("utf-8")
+    mt_rows = [
+        ("RoleInfo_1001_Name", "清风", "清風", "Qingfeng"),
+        ("FavorRoleInfo_1001_Sex", "女", "女", "Female"),
+        ("FavorRoleInfo_1001_CN", "声优甲", "聲優甲", "VA Alpha"),
+    ]
+    for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
+        payloads[f"Textmaps/{lang}/multi_text/MultiText.json"] = json.dumps(
+            [{"Id": r[0], "Content": r[idx + 1], "RedirectDbIndex": 0} for r in mt_rows],
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+    # 0.40.0-style install: current terms/kb builders, but 46-file .wuwaterm-source.json
+    # missing the 15 archive-only tables.
+    archive_only = set(KNOWLEDGE_ARCHIVE_TABLE_PATHS.values()) - {
+        "BinData/role/roleinfo.json", "BinData/influence/country.json",
+        "BinData/skill/skill.json", "BinData/Term/termconfig.json", "BinData/item/iteminfo.json",
+    }
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    old_rev = "rev-040"
+    layout.revision_dir(old_rev).mkdir(parents=True)
+    old_source = layout.source_dir(old_rev)
+    old_hashes: dict[str, str] = {}
+    for rel in ARIKATSU_REQUIRED_SOURCE_FILES:
+        if rel in archive_only:
+            continue
+        target = old_source / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payloads[rel])
+        old_hashes[rel] = hashlib.sha256(payloads[rel]).hexdigest()
+    (old_source / ds_mod.HTTP_SOURCE_METADATA_FILENAME).write_text(
+        json.dumps({"format_version": 1, "fetch_method": "http", "profile": profile.name,
+                    "repo_url": profile.repo_url, "commit": profile.pinned_commit, "files": old_hashes}),
+        encoding="utf-8",
+    )
+    old_terms = _write_dictionary_db(layout.terms_db_path(old_rev), RECORDS, profile=profile)
+    make_knowledge_db(
+        layout.knowledge_db_path(old_rev),
+        terms_db_revision=compute_terms_db_revision(old_terms),
+        entities=KNOWLEDGE_ENTITIES,
+        commit=profile.pinned_commit,
+    )
+    layout.write_active(old_rev, terms=True, knowledge=True,
+                        source_game_version=profile.expected_game_version, pinned_commit=profile.pinned_commit)
+
+    fetched: list[str] = []
+    seed_dirs: list[object] = []
+    fail_http = [True]
+    real_fetch = ds_mod.fetch_pinned_source_http
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        # New revision dir must not receive a copied terms.db before download finishes
+        # (otherwise a SIGKILL mid-download leaves a half-baked revision that beats old_rev in cleanup).
+        for entry in layout.revisions_dir.iterdir():
+            if entry.name != old_rev:
+                assert not (entry / "terms.db").exists()
+        if fail_http[0]:
+            return httpx.Response(503)
+        rel = str(request.url).split(f"/{profile.pinned_commit}/", 1)[1]
+        fetched.append(rel)
+        return httpx.Response(200, content=payloads[rel])
+
+    def _wrapped_fetch(*args, **kwargs):
+        seed_dirs.append(kwargs.get("seed_dir"))
+        return real_fetch(*args, **kwargs, transport=httpx.MockTransport(_handler))
+
+    monkeypatch.setattr(ds_mod, "fetch_pinned_source_http", _wrapped_fetch)
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic",
+                        lambda *_a, **_kw: pytest.fail("current terms.db must be reused"))
+    monkeypatch.setattr(kb_mod, "load_curated_aliases", lambda *_a, **_kw: ())
+    monkeypatch.setattr(kb_mod, "is_ordinary_cjk_word", lambda _s: False)
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=old_terms)
+    try:
+        assert runtime.generation.terms_builder_current is True
+        assert runtime.generation.knowledge_builder_current is True
+        assert runtime.generation.source_manifest_current is False
+        assert runtime.status()["data_current"] is False
+
+        # Failed incremental download keeps old revision live and usable.
+        assert runtime.request_update(force=False) is True
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(20.0)
+        assert runtime.status()["state"] == "error"
+        assert runtime.generation.revision == old_rev
+        assert runtime.generation.term_service.term_count() == len(RECORDS)
+
+        # force=True must not reuse the incomplete cache as seed_dir.
+        assert runtime.request_update(force=True) is True
+        runtime._update_thread.join(20.0)
+        assert seed_dirs[-1] is None
+
+        # Retry fetches only the 15 missing files, reuses terms.db, publishes complete KB.
+        fail_http[0] = False
+        assert runtime.request_update(force=False) is True
+        runtime._update_thread.join(30.0)
+        status = runtime.status()
+        assert status["state"] == "ready" and status["revision"] != old_rev
+        assert status["data_current"] is True
+        assert set(fetched) == archive_only
+        assert runtime.generation.source_manifest_current is True
+
+        new_rev = status["revision"]
+        # Deleting the old revision must leave hard-linked cached files intact.
+        shutil.rmtree(layout.revision_dir(old_rev))
+        assert ds_mod.inspect_data_source(layout.source_dir(new_rev), profile.name).commit == profile.pinned_commit
+        with KnowledgeBaseReader(
+            layout.knowledge_db_path(new_rev),
+            expected_terms_db_revision=compute_terms_db_revision(layout.terms_db_path(new_rev)),
+        ) as reader:
+            dossiers = reader.query_dossiers_for_entities(["resonator:1001"])
+            assert any(d.card_id == "role:1001" and d.pronoun == "she/her" for d in dossiers)
+            assert reader.is_negative_shield("声优甲") == "hard"
+
+        # Current revision short-circuits; deleting source/ (offline/cleaned) stays current.
+        assert runtime.request_update(force=False) is True and not runtime.is_updating()
+        shutil.rmtree(layout.source_dir(new_rev))
+        assert source_manifest_is_current(layout, new_rev) is True
+    finally:
+        runtime.close()
