@@ -424,12 +424,12 @@ test('translating around hand-aligned paragraphs pairs and checks the manuscript
   await doc.check();
   assert.deepEqual(reviews.at(-1).alignments, paras.map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) })));
 
-  // "Gamma." moved past the aligned "Delta.": what stands beside "Epsilon." is no longer its translation alone.
+  // "Gamma." moved past the aligned "Delta.": its own paragraph has nothing beside it, and "Epsilon." no longer stands alone.
   const without = [trans[0], trans[1], trans[3], trans[4]].join('\n\n');
   doc.editText('target', without, { coalesce: false });
   doc.editText('target', `${without}\n\n${trans[2]}`, { coalesce: false });
   assert.equal(doc.getSnapshot().draft.alignments.length, 2);
-  assert.ok(pairsOf(doc).some(pair => pair.status === 'needs_manual_split'));
+  assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'needs_manual_split']);
   atOnce.dispose();
   doc.dispose();
 });
