@@ -442,8 +442,9 @@ test.describe('WC desktop (1440x900)', () => {
     await expect(refsPanel).toHaveAttribute('data-stale', 'true');
     await expect(page.getByTestId('prompt-references-stale-badge')).toContainText('旧结果');
 
-    // A failed translation MUST NOT overwrite or clear the existing record!
+    // The edited translation is replaced only after a yes, and a failed translation MUST NOT overwrite or clear the existing record!
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
+    await page.getByRole('button', { name: M_ZH.review.retranslateConfirm, exact: true }).click();
     await expect(page.locator('.error-panel')).toBeVisible();
     await expect(refsPanel).toBeVisible();
     await expect(page.getByTestId('prompt-references-group-locked_term')).toContainText('今汐');
@@ -451,6 +452,7 @@ test.describe('WC desktop (1440x900)', () => {
     // Exact dictionary match -> "本次没有调用模型" (and English wording check).
     await page.locator('#review-source').fill('今汐');
     await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
+    await page.getByRole('button', { name: M_ZH.review.retranslateConfirm, exact: true }).click();
     await expectEditorValue(page, '#review-target', 'Jinhsi');
     await expect(refsPanel).toHaveAttribute('data-stale', 'false');
     await expect(page.getByTestId('prompt-references-no-model')).toContainText('本次没有调用模型');
