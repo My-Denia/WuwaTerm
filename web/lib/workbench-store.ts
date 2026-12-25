@@ -335,7 +335,7 @@ export type WorkbenchSnapshot = {
   subtitleQaPresetChoice: SrtQaPreset | null;
   /**
    * The persisted form of `structuredFormat` (the v6 format envelope), with its content digests computed once when the
-   * skeleton was imported or its columns changed, never per keystroke. Session state; written only to a saved v6 file.
+   * skeleton was imported or its columns changed, never per keystroke. Written to saved v6+ files and, when enabled, the opt-in browser local draft.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
   /** How many times a translation was confirmed: that changes what a file says and leaves the draft the same object. */
@@ -346,7 +346,8 @@ export type WorkbenchSnapshot = {
   lastAutoPropagate: AutoPropagateFeedback | null;
   /**
    * Character profiles for `long-doc-ledger-v1` (Core ADR 0026): at most 6 entries / 180 scalars.
-   * Persisted in `.wuwaterm` v7 workfiles, cleared when the manuscript is cleared or replaced, and never written to browser storage.
+   * Persisted in `.wuwaterm` v7+ workfiles (and in the opt-in browser local draft when enabled), cleared when the
+   * manuscript is cleared or replaced, and never written to browser storage by default.
    */
   entityProfiles: readonly EntityProfile[];
 };

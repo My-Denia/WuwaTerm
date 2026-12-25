@@ -812,11 +812,11 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     history: nextHistory,
     documentCheckpoint: checkpoint,
     sourceDirtyForTranslation: false,
-    importedCanonical: pending.importedBody,
+    importedCanonical: pending.fromLocalDraft ? null : pending.importedBody,
     structuredFormat: pending.structuredFormat ?? null,
     formatEnvelope: pending.formatEnvelope ?? null,
     entityProfiles: pending.entityProfiles ? pending.entityProfiles.map(profile => ({ ...profile })) : [],
-    notice: pending.notice ?? 'imported',
+    notice: pending.notice ?? (pending.fromLocalDraft ? 'restoredLocalDraft' : 'imported'),
     workspaceMode: 'manuscript',
   }, pending.semantic);
 }

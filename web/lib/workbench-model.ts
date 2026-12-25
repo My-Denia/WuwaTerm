@@ -214,6 +214,7 @@ export type PendingWorkfile = {
   formatEnvelope: FormatEnvelopeV6 | null;
   entityProfiles: EntityProfile[];
   notice: string | null;
+  fromLocalDraft?: boolean;
 };
 export type PendingStructuredImport = {
   envelope: StructuredFormatEnvelope;

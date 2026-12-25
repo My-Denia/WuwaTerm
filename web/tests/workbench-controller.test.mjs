@@ -13,6 +13,7 @@ import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
 import { translationNumber } from '../lib/translation-number.ts';
+import { makeDraftFile } from '../lib/local-draft.ts';
 import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -1758,6 +1759,49 @@ test('translating again over a translation is charged, also on a page that finds
   assert.equal(doc.getSnapshot().draft.target, 'EN 第一段');
   assert.equal(used(), 2 * both + 2 * one);
   doc.dispose();
+  pool.doc.dispose();
+  pool.DB.close();
+});
+
+test('continuing translation after restoring a local draft reuses the unfinished number without charging again', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const used = () => pool.DB.row().character_used;
+  let arrives = 1;
+  const site = async (_path, input, options) => {
+    pool.DB.advance(60);
+    const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
+    const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
+    if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
+    const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (seen.length) controller.enqueue(new TextEncoder().encode(seen.pop()));
+        else controller.error(new TypeError('terminated'));
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const both = Array.from(PIECES.join('')).length;
+
+  const first = (await manuscript({ site })).doc;
+  first.editText('source', PIECES.join('\n\n'));
+  first.startTranslateRun();
+  await waitUntil(() => first.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(used(), both);
+  assert.equal(stored.size, 1);
+  const saved = first.save();
+  assert.ok(saved);
+  first.dispose();
+
+  arrives = Infinity;
+  const restored = (await manuscript({ site })).doc;
+  assert.equal((await restored.importFile(makeDraftFile(saved.content), { localDraft: true })).status, 'imported');
+  restored.startTranslateRun();
+  await waitUntil(() => restored.getSnapshot().run.phase === 'done', 500);
+  assert.equal(restored.getSnapshot().draft.target, 'EN 第一段\n\nEN 第二段');
+  assert.equal(used(), both, 'continuing a restored draft must reuse the unfinished number and not charge again');
+  assert.equal(stored.size, 0, 'finishing the resumed translation removes the stored number');
+  restored.dispose();
   pool.doc.dispose();
   pool.DB.close();
 });
