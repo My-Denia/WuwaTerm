@@ -480,17 +480,17 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 
 ## 2026-12-25 · 公开站切至 Web 0.25.0（Sites 版本 59）
 
-2026-12-25 15:48（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 59（Web 0.25.0）并验收通过，先于 Core 0.41.0 完成切换。因 Core 0.41.0 会让长文草稿提前跨段出现、网页 0.24.0 会把尚未扣费的段落先显示出来，若需将公开站退回 Sites 版本 58（Web 0.24.0），须先把 Core 退回 0.40.0。
+2026-12-25 15:48（北京时间）[公开站](https://wuwaterm.denia-official.chatgpt.site)在同一 Sites 项目切至版本 59（Web 0.25.0），16:09 完成验收，先于 Core 0.41.0 切换。暂停计费有效实测 3 次：首次约 2,000 字符稿件在第 3 段刚开始时点暂停，页面报第 3 段「网络连接失败」，该段 218 字符已计额度，继续翻译后又计一次；之后两次 82 字符短稿在第 2 段途中暂停，只计已译的 56 字符，1 分钟内没有多计。第 3 段刚开始时暂停的问题正在修复。因 Core 0.41.0 会让长文草稿提前跨段出现、网页 0.24.0 会把尚未扣费的段落先显示出来，若需将公开站退回 Sites 版本 58（Web 0.24.0），须先把 Core 退回 0.40.0。
 
 ## 2026-12-25 · Core 0.41.0 发布与上线
 
 [Core 0.41.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.41.0) 来源 `e1312d9b`，[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51746901816)、[Web CI](https://github.com/My-Denia/WuwaTerm/actions/runs/51746901700)、[依赖审计](https://github.com/My-Denia/WuwaTerm/actions/runs/51746901757)、[CodeQL](https://github.com/My-Denia/WuwaTerm/actions/runs/51746900607)、[试跑](https://github.com/My-Denia/WuwaTerm/actions/runs/51747631931)、[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/51748571356)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/51749793890)均通过，发布时间 `2026-12-25T07:45:43Z`。10 项资产重新下载后与 `SHA256SUMS`、`release-manifest.json` 逐项一致，摘要记录于[产品清单](../contracts/products.json)；运行时镜像 `ghcr.io/my-denia/wuwaterm`（`sha256:2361e316…`）与构建器镜像 `ghcr.io/my-denia/wuwaterm-builder`（`sha256:80692839…`）的 `v0.41.0` 与 `0.41` 标签均指向清单记录的摘要（历史 `v0.40.0`、`v0.6.0`、`v0.4.0`、`0.4` 标签未变），tag `v0.41.0` 指向 `e1312d9b`，`/releases/latest` 指向本版。全新检出 `v0.41.0` 核对安装默认值为 Core 0.41.0、Web `web-v0.25.0`。
 
-双库使用正式发布的 `ghcr.io/my-denia/wuwaterm-builder:v0.41.0` 镜像在异地以固定 4.0.0 数据（`fb2fb23e`）完整稀疏检出构建（`build-kb` 不带 `--with-corpus`，与线上 `parallel_corpus = absent` 一致）：`terms.db` 为 `13,988` 行（`terms_builder_version = 2`，SHA-256 `966162b0…`，与 0.40.0 逐字节相同）；`knowledge.db` 为 `40,787,968` 字节（`kb_builder_version = 6`，`KB_CONTENT_VERSION = 1`，指纹 `6e88aac4…`，SHA-256 `8620cf0d…`），仅 `kb_aliases` 去掉 12 条编辑内部标签（`4,704 -> 4,692`），对应 `kb_fts_trigram` 减 10、`kb_short_ngrams` 减 2，其余各表零差异。2026-12-25 16:11（北京时间）在服务端只读核验候选双库 SHA-256、`verify-db`、`verify-kb --require-source-commit`、`verify_exact_hits.py`（500 条）与 `verify_seed_terms.py` 全部通过，并完整备份旧双库、旧镜像与配置且核验回退脚本后完成切换，停服到 `/readyz` 返回 200 与 `/openapi.json` 返回 `0.41.0` 共耗时 8.40 秒。回退点为 Core 0.40.0 及升级前双库，镜像与双库须一起回退；只退 Core 不必动网页 0.25.0。
+双库使用正式发布的 `ghcr.io/my-denia/wuwaterm-builder:v0.41.0` 镜像在异地以固定 4.0.0 数据（`fb2fb23e`）完整稀疏检出构建（`build-kb` 不带 `--with-corpus`，与线上 `parallel_corpus = absent` 一致）：`terms.db` 为 `13,988` 行（`terms_builder_version = 2`，SHA-256 `966162b0…`，与 0.40.0 逐字节相同）；`knowledge.db` 为 `40,787,968` 字节（`kb_builder_version = 6`，`KB_CONTENT_VERSION = 1`，指纹 `6e88aac4…`，SHA-256 `8620cf0d…`），仅 `kb_aliases` 去掉 12 条编辑内部标签（`4,704 -> 4,692`），对应 `kb_fts_trigram` 减 10、`kb_short_ngrams` 减 2，其余各表零差异。2026-12-25 16:11（北京时间）在服务端只读核验候选双库 SHA-256、`verify-db`、`verify-kb --require-source-commit`、`verify_exact_hits.py`（500 条）与 `verify_seed_terms.py` 全部通过，备份旧双库与配置、记录旧镜像 ID 并核验回退脚本后完成切换，停服到 `/readyz` 返回 200 与 `/openapi.json` 返回 `0.41.0` 共耗时 8.40 秒。回退点为 Core 0.40.0 及升级前双库，镜像与双库须一起回退；只退 Core 不必动网页 0.25.0。
 
 上线验收：`/readyz` 返回 200（dictionary / devices / knowledge 全部 ok），`/openapi.json` 版本 `0.41.0`，线上双库与 `.env` 哈希核对一致，切换后及整轮实测后重启 0 次、日志零错误与警告，PSS 切换后 89.3 MiB、实测后 150.8 MiB；Telegram 0.19.1 未重启且探测 `/v1/meta` 返回 200（`0.41.0`）、日志零错误。短句中译英（含繁体短语 `電鋸型態 → chainsaw mode`）、短句英译中、查词 `终焉矩阵 → Endstate Matrix` 与带标签占位符的保护分段均返回 200 且零内部占位符泄漏。
 
-冷启动预热（101 字中译英，1 组）：首句草稿 2.27 秒，完成 2.72 秒（1 次模型调用）。以下为热态流式长文实测（`POST /v1/documents/translations`，带 `include_drafts`，各 2 次，均返回 `done` 零漏段、1 次模型调用、零占位符泄漏）：
+冷启动预热（101 字中译英，1 组）：首句草稿 2.27 秒，完成 2.72 秒（1 次模型调用；模型调用次数与下表服务端准备开销均取自服务端计时日志）。以下为热态流式长文实测（`POST /v1/documents/translations`，带 `include_drafts`，各 2 次，均返回 `done` 零漏段、1 次模型调用、零占位符泄漏；服务端准备开销按服务端计时日志 `duration_ms - llm_post_ms` 计算）：
 
 | 生产实测（Core 0.41.0 热态各 2 次） | 首句草稿（秒） | 首草稿后最长停顿（秒） | 首组落定（秒） | 全文完成（秒） | 服务端准备开销（ms） |
 | --- | ---: | ---: | ---: | ---: | ---: |
@@ -498,4 +498,4 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 | 英译中长文（6,561 字符，4 组）#1 / #2 | 1.50 / 1.38 | 0.53 / 0.52 | 4.46 / 4.35 | 10.55 / 10.66 | 889 / 884 |
 | 无标题中译英长文（4,530 字，66 段，3 组）#1 / #2 | 0.79 / 0.79 | 0.51 / 0.52 | 16.83 / 29.45 | 16.85 / 29.47 | 371 / 330 |
 
-6 次热态首句草稿中位数 1.26 秒，无标题长文在首组尚未落定时持续输出草稿且最长停顿不超过 0.52 秒；同两篇长文的服务端准备开销较 Core 0.40.0（中译英 3,059 ms、英译中 2,290 ms）明显下降。首组落定与全文完成均比 0.40.0 那次慢：中译英首组落定 9.02 → 10.63 / 10.92 秒、全文完成 20.60 → 31.69 / 31.64 秒；英译中首组落定 4.30 → 4.46 / 4.35 秒、全文完成 7.77 → 10.55 / 10.66 秒。两版译文长度几乎相同（中译英约 1.95 万字符，英译中约 2,200 字符），差距在每秒出字速度。0.40.0 那次未带 `include_drafts` 且测于不同时段，目前无法判断变慢来自上游时段还是草稿流，当晚会在同一时段做带与不带草稿的交替复测。
+6 次热态首句草稿中位数 1.26 秒，无标题长文在首组尚未落定时持续输出草稿且最长停顿不超过 0.52 秒；同两篇长文的服务端准备开销较 Core 0.40.0（同口径，取自服务端计时日志：中译英 2,434 ms、英译中 2,287 ms）明显下降。0.40.0 的中译英在切换后约 1 分钟测得，首帧 1.04 秒，可能含冷启动，2,434 ms 不宜直接与热态值相比。首组落定与全文完成均比 0.40.0 那次慢：中译英首组落定 9.02 → 10.63 / 10.92 秒、全文完成 20.60 → 31.69 / 31.64 秒；英译中首组落定 4.30 → 4.46 / 4.35 秒、全文完成 7.77 → 10.55 / 10.66 秒。两版译文长度几乎相同（中译英约 1.95 万字符，英译中约 2,200 字符），差距在每秒出字速度。0.40.0 每篇只测 1 次、未带 `include_drafts`、时段不同，0.41.0 的提示词也有改动；0.41.0 同一篇无标题长文两次全文耗时也相差 16.85 与 29.47 秒。没做同时段带与不带草稿的对照，变慢原因不知道。
