@@ -2,7 +2,7 @@
 // and Layer 1 structure checks for WorkbenchController. Zero React imports.
 import {
   applyConsistencyPatchesToDraft,
-  extractConsistencySegmentsWithParagraphs,
+  extractConsistencySegments,
   findOfficialTermCollision,
   officialCollisionSkips,
   planConsistencyPropagationFromExtraction,
@@ -55,9 +55,8 @@ import {
   type SegmentRowSnapshotStamp,
 } from './workbench-segment-filter.ts';
 import { scalarOffset } from './workbench-model.ts';
-import { segmentParagraphs } from './tm-segment.ts';
 import { validateStructuredSlots } from './structured-formats.ts';
-import { addParagraphProtection, paragraphProtectionNeeded } from './workbench-protection.ts';
+import { confirmTranslation, holding, protectedLines, sameProtection } from './workbench-protection.ts';
 import type {
   Decision, Draft, ParagraphCut, Region, SemanticDecisionCommand, SemanticDecisionResult,
   SemanticState, Span, Splice, TermCandidateRef, TermFindingRef, TermOccurrenceAction,
@@ -65,7 +64,7 @@ import type {
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
-import { followDraft } from './draft-ownership.ts';
+import { documentOf, followDraft } from './draft-ownership.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -332,12 +331,13 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   }
 
   const appliedLen = applied === null ? 0 : chars(applied).length;
-  const remap = nextTarget === null
-    ? null
-    : remapForSplice(startDraft.alignments, 'target', startDraft.source, nextTarget, spliceStart, spliceEnd, appliedLen);
-  const nextDraft = nextTarget === null || remap === null
+  const nextDraft = nextTarget === null
     ? undefined
-    : { ...startDraft, target: nextTarget, alignments: remap.alignments };
+    : {
+        ...startDraft,
+        target: nextTarget,
+        alignments: remapForSplice(startDraft.alignments, 'target', startDraft.source, nextTarget, spliceStart, spliceEnd, appliedLen),
+      };
   const targetSplice = nextTarget === null
     ? null
     : {
@@ -348,7 +348,6 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   let allHandled = false;
   const serial = host.commit({
     draft: nextDraft,
-    invalidated: remap?.invalidated,
     ...(targetSplice === null ? {} : { splices: { target: targetSplice } }),
     semantic: cur => (upsertDecision(cur, decision, placed.id) as SemanticState) ?? cur,
     extraPatch: (nextSemantic, committedSerial) => {
@@ -422,17 +421,16 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
         return false;
       }
       if (out.target === undefined) return false;
-      const remap = remapForSplice(d.alignments, 'target', d.source, out.target, action.docTarget.start, action.docTarget.end,
+      const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, action.docTarget.start, action.docTarget.end,
         chars(replacement).length);
       const targetSplice = {
         start: action.docTarget.start,
         oldEnd: action.docTarget.end,
         newEnd: out.span.end,
       };
-      const nextDraft = { ...d, target: out.target, alignments: remap.alignments };
+      const nextDraft = { ...d, target: out.target, alignments };
       host.commit({
         draft: nextDraft,
-        invalidated: remap.invalidated,
         splices: { target: targetSplice },
         notice: 'sem:longTargetReplaced',
       });
@@ -473,17 +471,16 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
     if (out.error !== 'noop') host.commit({ semantic: x => x, notice: 'sem:longReviseInvalid', remember: false });
     return { applied: false, error: out.error };
   }
-  const remap = remapForSplice(d.alignments, 'target', d.source, out.target, item.range.target_start, item.range.target_end,
+  const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, item.range.target_start, item.range.target_end,
     chars(nextText).length);
   const targetSplice = {
     start: item.range.target_start,
     oldEnd: item.range.target_end,
     newEnd: scalarOffset(item.range.target_start + chars(nextText).length),
   };
-  const nextDraft = { ...d, target: out.target, alignments: remap.alignments };
+  const nextDraft = { ...d, target: out.target, alignments };
   host.commit({
     draft: nextDraft,
-    invalidated: remap.invalidated,
     splices: { target: targetSplice },
     notice: 'sem:longSegmentRevised',
   });
@@ -578,7 +575,8 @@ export async function previewConsistencyFix(
   const generation = host.rt.docGeneration;
   const epoch = host.rt.documentEpoch;
   const entries = host.currentTermbaseEntries();
-  const { draft, paragraphProtection, structuredFormat } = state;
+  const { draft, structuredFormat } = state;
+  const doc = documentOf(draft);
   const collision = findOfficialTermCollision({ source: request.source, direction: directionOf(draft) }, officialTerms);
   if (structuredFormat) {
     const slots = await validateStructuredSlots(structuredFormat, draft.target, {
@@ -588,21 +586,23 @@ export async function previewConsistencyFix(
     });
     if (!slots.valid || slots.slot_count !== structuredFormat.slotCount) throw new Error('structured_export_alignment_mismatch');
   }
-  const extraction = extractConsistencySegmentsWithParagraphs(draft);
-  const segments = new Map(extraction.segments.map(seg => [seg.index, seg]));
+  const extracted = extractConsistencySegments(draft);
+  const segments = new Map(extracted.map(seg => [seg.index, seg]));
+  const protectedSegments = new Set(holding(protectedLines(draft, state.formatEnvelope),
+    extracted.map(seg => ({ start: seg.targetStart, end: seg.targetEnd }))).flatMap((line, i) => (line ? [extracted[i]!.index] : [])));
   // Official terms suppress drift findings. List only segments whose source really contains
   // the term here without submitting a personal replacement for them, even if it equals the
   // official rendering; unrelated segments must never be reported as collisions.
   const plan = collision ? {
     patches: [], appliedSegments: [], truncated: false,
-    skippedSegments: officialCollisionSkips(draft, extraction, request.source, { paragraphProtection }),
-  } : await planConsistencyPropagationFromExtraction(draft, extraction, request, {
-    termbaseEntries: entries, officialTerms, paragraphProtection,
+    skippedSegments: officialCollisionSkips(extracted, request.source, protectedSegments),
+  } : await planConsistencyPropagationFromExtraction(draft, extracted, request, {
+    termbaseEntries: entries, officialTerms, protectedSegments,
   });
   const current = (official: OfficialTermIndex) => {
     const live = host.getState();
     return !host.rt.disposed && host.rt.docGeneration === generation && host.rt.documentEpoch === epoch
-      && live.draft === draft && live.paragraphProtection === paragraphProtection
+      && live.draft === draft && documentOf(draft) === doc
       && live.structuredFormat === structuredFormat && live.formatEnvelope === state.formatEnvelope
       && live.reports === state.reports && live.semantic.long.records === state.semantic.long.records
       && live.documentPromptReference === state.documentPromptReference
@@ -615,20 +615,11 @@ export async function previewConsistencyFix(
     if (!patches.length || patches.some(p => /[\r\n]/.test(p.oldSurface + p.replacement))) return null;
     const applied = applyConsistencyPatchesToDraft(draft, patches);
     // Reject the whole selection on a failed slice check or overlapping patches.
-    if (applied.appliedCount !== patches.length || (structuredFormat && applied.invalidated.length)) return null;
-    // The controller's default single splice would mark unchecked paragraphs between edits as manual.
-    const touched = new Set<number>();
-    if (paragraphProtectionNeeded(state)) {
-      const paragraphs = extraction.targetParagraphs ?? segmentParagraphs(draft.target);
-      let cursor = 0;
-      for (const patch of patches) {
-        while (cursor < paragraphs.length && paragraphs[cursor].end <= patch.docSpan.start) cursor++;
-        if (cursor < paragraphs.length) touched.add(paragraphs[cursor].index);
-      }
-    }
+    if (applied.appliedCount !== patches.length || (structuredFormat && applied.draft.alignments?.length !== draft.alignments?.length)) return null;
     followDraft(draft, applied.draft, () => ({
       target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
     }));
+    sameProtection(draft, applied.draft, state.formatEnvelope);
     const review = new Set<number>();
     if (!isLong(applied.draft)) {
       // The short-document endpoint reviews the whole draft even when local pairing splits it.
@@ -649,13 +640,8 @@ export async function previewConsistencyFix(
     }
     host.commit({
       draft: applied.draft,
-      invalidated: applied.invalidated,
       ...(applied.singleSplice ? { splices: { target: applied.singleSplice } } : {}),
       notice: 'consistencyPropagated',
-      ...(touched.size ? { extraPatch: () => ({
-        paragraphProtection: addParagraphProtection(paragraphProtection, applied.draft.target, [...touched], 'manual'),
-        untouchedMachineTargetSegments: state.untouchedMachineTargetSegments.filter(i => !touched.has(i)),
-      }) } : {}),
     });
     return {
       applied: applied.appliedCount, appliedSegments: applied.appliedSegments,
@@ -713,8 +699,6 @@ export function autoPropagateConfirmedSegment(
     sourceText: input.sourceText,
     targetText: input.targetText,
     tmEntries: input.tmEntries ?? host.currentTmEntries(),
-    untouchedMachineTargetSegments: state.untouchedMachineTargetSegments,
-    paragraphProtection: state.paragraphProtection,
     semantic: state.semantic,
   });
 
@@ -748,13 +732,10 @@ export function autoPropagateConfirmedSegment(
 
   const serial = host.commit({
     draft: outcome.draft,
-    invalidated: outcome.invalidated,
     ...(outcome.singleSplice ? { splices: { target: outcome.singleSplice } } : {}),
     notice: 'autoPropagated',
     remember: true,
     extraPatch: (_nextSemantic, committedSerial) => ({
-      untouchedMachineTargetSegments: outcome.nextUntouchedMachineTargetSegments,
-      paragraphProtection: outcome.paragraphProtection,
       lastAutoPropagate: committedSerial === null ? null : {
         undoSerial: committedSerial,
         sourceSegmentIndex: input.segmentIndex,
@@ -780,32 +761,15 @@ export function autoPropagateConfirmedSegment(
 }
 
 /**
- * Records that a segment's translation was confirmed into memory: every target paragraph it covers
- * becomes protected (origin `confirmed`, with the source hash and language pair), so a later
- * automatic propagation can never overwrite it. This only restricts propagation; the memory entry
- * and its confirmation count are written by the memory path itself.
- * @returns whether the protection list changed
+ * Records that the translations of `segments` were confirmed into memory: automatic propagation can never overwrite them
+ * from then on, and a file says so with the source hash and language pair. The memory entry and its confirmation count are
+ * written by the memory path itself.
  */
-export function recordConfirmedTargetProtection(
-  host: WorkbenchHost,
-  segmentIndex: number,
-  sourceText: string,
-): boolean {
-  const state = host.getState();
-  const item = segmentInputs(state.draft).items[segmentIndex];
-  if (!item) return false;
-  const paragraphs = segmentParagraphs(state.draft.target);
-  const indices: number[] = [];
-  for (const paragraph of paragraphs) {
-    if (paragraph.end > item.pair.target.core_start && paragraph.start < item.pair.target.core_end) indices.push(paragraph.index);
-  }
-  if (indices.length === 0) return false;
-  const next = addParagraphProtection(state.paragraphProtection, state.draft.target, indices, 'confirmed', {
-    source: sourceText,
-    direction: directionOf(state.draft),
-  });
-  if (next.length === state.paragraphProtection.length
-    && next.every((entry, i) => JSON.stringify(entry) === JSON.stringify(state.paragraphProtection[i]))) return false;
-  host.setState({ paragraphProtection: next });
-  return true;
+export function recordConfirmedTargetProtection(host: WorkbenchHost, segments: readonly { index: number; sourceText: string }[]): void {
+  const { draft, formatEnvelope, confirmations } = host.getState();
+  const { items } = segmentInputs(draft);
+  const rows = segments.flatMap(({ index, sourceText }) => (items[index]
+    ? [{ start: items[index].pair.target.core_start, end: items[index].pair.target.core_end, source: sourceText }] : []));
+  confirmTranslation(draft, formatEnvelope, rows);
+  host.setState({ confirmations: confirmations + 1 });
 }

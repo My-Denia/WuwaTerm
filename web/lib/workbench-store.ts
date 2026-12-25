@@ -16,11 +16,9 @@ import {
   MAX_V4_CHOICES,
   canonicalManuscript,
   recoverableWorkPresent,
-  type AlignmentRemap,
-  type InvalidatedAlignment,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { paragraphProtectionForSave } from './workbench-protection.ts';
+import { listedProtection, paragraphProtectionOf } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -137,25 +135,16 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
 
 /**
  * The notice of an edit transaction that touched explicit alignments: `editedAlignments` when it left none of them,
- * `editedAlignmentsPartial` when it invalidated only some, else null (kept, shifted, resized or emptied-target entries only).
+ * `editedAlignmentsPartial` when it took only some out, else null (kept, shifted, resized or emptied-target entries only).
  */
-export const alignmentNotice = (prev: Draft['alignments'], remap: AlignmentRemap): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
-  prev === null || prev.length === 0 ? null
-    : remap.alignments !== null && remap.alignments.length === 0 ? 'editedAlignments'
-      : remap.invalidated.length > 0 ? 'editedAlignmentsPartial' : null;
-
-/** The session list of invalidated alignments keeps the latest entries, at most the 64 an alignment list can hold. */
-export const MAX_SESSION_INVALIDATIONS = 64;
-export const appendInvalidations = (list: readonly InvalidatedAlignment[], added: readonly InvalidatedAlignment[]): InvalidatedAlignment[] =>
-  (added.length ? [...list, ...added].slice(-MAX_SESSION_INVALIDATIONS) : [...list]);
+export const alignmentNotice = (prev: Draft['alignments'], next: Draft['alignments']): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
+  !prev?.length || !next || next.length >= prev.length ? null : next.length ? 'editedAlignmentsPartial' : 'editedAlignments';
 
 /**
- * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction, with the session list of
- * alignments that edits invalidated, so stepping back restores every entry a transaction took out. `checkpoint` is the protected
+ * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { invalidations?: InvalidatedAlignment[]; checkpoint?: DocumentCheckpoint };
-export const invalidationsOf = (entry: Undo): InvalidatedAlignment[] => (entry as UndoEntry).invalidations ?? [];
+export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export type WorkbenchPost = (
@@ -276,7 +265,6 @@ export type WorkbenchSnapshot = {
    * Alignments that edit transactions took out of the list this session (reason and the entry before the edit). Session state
    * only: undo entries and the document checkpoint carry it, a saved manuscript never does, and nothing writes it to browser storage.
    */
-  alignmentInvalidations: InvalidatedAlignment[];
   semantic: SemanticState;
   basis: SessionBasis;
   capabilities: string[] | null;
@@ -347,20 +335,19 @@ export type WorkbenchSnapshot = {
   subtitleQaPresetChoice: SrtQaPreset | null;
   /**
    * The persisted form of `structuredFormat` (the v6 format envelope), with its content digests computed once when the
-   * skeleton was imported or its columns changed, never per keystroke. Session state; written only to a saved v6 file.
+   * skeleton was imported or its columns changed, never per keystroke. Written to saved v6+ files and, when enabled, the opt-in browser local draft.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
-  /** Target paragraphs a person edited or confirmed; automatic propagation never overwrites them (v6 paragraph protection). */
-  paragraphProtection: ParagraphProtectionEntry[];
-  /** Session-only 0-based target paragraph indices written by machine translation and still untouched (whitelist; carried in undo/redo, never persisted). */
-  untouchedMachineTargetSegments: readonly number[];
+  /** How many times a translation was confirmed: that changes what a file says and leaves the draft the same object. */
+  confirmations: number;
   /** Session-only toggle: auto-propagate confirmed segment translations to untouched same-context identical segments (default ON). */
   autoPropagateOnConfirm: boolean;
   /** Session-only feedback for the most recent auto-propagation check/batch, carrying its optional single-step undo serial. */
   lastAutoPropagate: AutoPropagateFeedback | null;
   /**
    * Character profiles for `long-doc-ledger-v1` (Core ADR 0026): at most 6 entries / 180 scalars.
-   * Persisted in `.wuwaterm` v7 workfiles, cleared when the manuscript is cleared or replaced, and never written to browser storage.
+   * Persisted in `.wuwaterm` v7+ workfiles (and in the opt-in browser local draft when enabled), cleared when the
+   * manuscript is cleared or replaced, and never written to browser storage by default.
    */
   entityProfiles: readonly EntityProfile[];
 };
@@ -409,7 +396,6 @@ export type TranslateRunPlan = {
 export type CompositionState = {
   side: 'source' | 'target';
   base: Draft;
-  invalidations: InvalidatedAlignment[];
   semantic: SemanticState;
   mapped: SemanticState | null;
 };
@@ -420,7 +406,6 @@ export type CommitInput = {
   semantic?: (state: SemanticState) => SemanticState;
   notice?: string | null;
   remember?: boolean;
-  invalidated?: readonly InvalidatedAlignment[];
   extraPatch?: (nextSemantic: SemanticState, serial: number | null) => Partial<WorkbenchSnapshot>;
 };
 
@@ -620,6 +605,7 @@ export function cleanSnapshot(snapshot: Snapshot) {
 
 export type WorkfileExtras = {
   formatEnvelope?: FormatEnvelopeV6 | null;
+  /** Which paragraphs a person edited or confirmed. Left out, it is taken from the draft. */
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
   /** Who translated what. Left out, it is taken from the draft; null writes a copy without it, for older clients. */
@@ -648,6 +634,8 @@ export function manuscriptBody(
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
+  const listed = listedProtection(
+    extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null), state, nextDraft);
   const base = {
     ...draft,
     direction: directionOf(nextDraft),
@@ -656,18 +644,17 @@ export function manuscriptBody(
     ...parts,
     // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
     ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    // Anchored the same way for the leave guard and for a save, so the two can never disagree.
-    ...(extras.paragraphProtection?.length ? { paragraph_protection: paragraphProtectionForSave(extras.paragraphProtection, nextDraft.target) } : {}),
+    ...(listed.entries.length ? { paragraph_protection: listed.entries } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
-    ...(state ? { translation_state: state } : {}),
+    ...(listed.state ? { translation_state: listed.state } : {}),
   };
   return semanticWorkfileParts(base, semantic);
 }
 
 /**
  * Whether the workbench holds work that replacing the manuscript would lose: the texts, alignments, choices and reports,
- * semantic decisions and results, v6 envelope/protection, v7 character profiles, and the long-mode records, choices and
+ * semantic decisions and results, v6 envelope, v7 character profiles, and the long-mode records, choices and
  * choice history. One predicate for the save state, clearing and a received draft, so they cannot disagree.
  */
 export function workPresent(
@@ -675,14 +662,12 @@ export function workPresent(
   choices: Choice[],
   reports: Snapshot[],
   semantic: SemanticState,
-  protection: readonly ParagraphProtectionEntry[] = [],
   envelope: FormatEnvelopeV6 | null = null,
   entityProfiles: readonly EntityProfile[] = [],
 ): boolean {
   return recoverableWorkPresent({ ...draft, choices, reports })
     || semantic.decisions.length > 0
     || semantic.results.length > 0
-    || protection.length > 0
     || envelope !== null
     || entityProfiles.length > 0
     || longHoldsWork(semantic.long);

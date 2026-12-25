@@ -11,7 +11,7 @@ import {
   scanConsistencyLqa,
   sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
-import { addParagraphProtection } from '../lib/workbench-protection.ts';
+import { openProtection } from '../lib/workbench-protection.ts';
 import { freshSemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 
@@ -29,6 +29,13 @@ function makeTermbaseEntry(overrides = {}) {
     note: overrides.note ?? '',
     updated_at: '2026-12-14T00:00:00Z',
   };
+}
+
+/** `draft` as opened from a file that protects the paragraphs at `indices`. */
+function guarded(draft, ...indices) {
+  openProtection(draft, indices.map(target_index => (
+    { target_index, target_hash: '0'.repeat(64), origin: 'manual', source_hash: null, direction: null })));
+  return draft;
 }
 
 async function applyAll(doc, request, { officialTerms = [] } = {}) {
@@ -280,13 +287,12 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const entries = [entry];
   const doc = createWorkbenchController({ disableLocalStructureWorker: true });
   doc.setTermbaseEntries(entries);
-  const protection = addParagraphProtection([], target, [12], 'manual');
-  const load = (draft, paragraphProtection) => doc.replaceWithWorkfile({
-    draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null, paragraphProtection,
+  const load = draft => doc.replaceWithWorkfile({
+    draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null,
   });
-  load(draft, protection);
+  load(guarded(draft, 12));
   const index = buildOfficialTermIndex([]);
-  const scan = await scanConsistencyLqa(draft, { termbaseEntries: entries, paragraphProtection: protection });
+  const scan = await scanConsistencyLqa(draft, { termbaseEntries: entries });
   const request = scan.termbaseDrifts[0];
   const preview = await doc.previewConsistencyFix(request, index);
   assert.equal(preview.plan.patches.length, 12);
@@ -311,17 +317,17 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const span = text => ({ start: 0, end: text.length, text });
   const joined = makeDraft('秧秧：你好。', 'Yanyang: Hello.\n\nOther.');
   joined.alignments = [{ source: span(joined.source), target: span(joined.target) }];
-  load(joined, addParagraphProtection([], joined.target, [1], 'manual'));
-  const guarded = await doc.previewConsistencyFix({ ...request, segmentIndices: [0] }, index);
-  assert.deepEqual(guarded.plan.skippedSegments, [{ segmentIndex: 0, reason: 'protected' }]);
-  assert.equal(guarded.plan.patches.length, 0);
+  load(guarded(joined, 1));
+  const locked = await doc.previewConsistencyFix({ ...request, segmentIndices: [0] }, index);
+  assert.deepEqual(locked.plan.skippedSegments, [{ segmentIndex: 0, reason: 'protected' }]);
+  assert.equal(locked.plan.patches.length, 0);
   // Pairing splits at 1,800 scalars, but a manuscript up to 2,000 still uses a single review request.
   const boundary = makeDraft('例。'.repeat(900) + '\n\n秧秧：你好。', 'A.'.repeat(900) + '\n\nYanyang: Hello.');
-  load(boundary, []);
+  load(boundary);
   const lastOnly = await doc.previewConsistencyFix({ ...request, segmentIndices: [1] }, index);
   assert.deepEqual(lastOnly.apply(new Set([1]), index).reviewIndices, [0]);
   const long = makeDraft(boundary.source + '例。'.repeat(120), boundary.target + 'A.'.repeat(120));
-  load(long, []);
+  load(long);
   const secondUnit = await doc.previewConsistencyFix({ ...request, segmentIndices: [1] }, index);
   assert.deepEqual(secondUnit.apply(new Set([1]), index).reviewIndices, [1]);
   const oversized = makeDraft(Array(513).fill('秧秧：你好。').join('\n\n'), Array(513).fill('Yanyang: Hello.').join('\n\n'));
@@ -345,10 +351,10 @@ test('official collision preview and planning only select segments whose source 
 
   const doc = createWorkbenchController({ disableLocalStructureWorker: true });
   doc.setTermbaseEntries([entry]);
-  const load = (next, protection = []) => doc.replaceWithWorkfile({
-    draft: next, choices: [], reports: [], semantic: freshSemantic(next), importedBody: null, paragraphProtection: protection,
+  const load = next => doc.replaceWithWorkfile({
+    draft: next, choices: [], reports: [], semantic: freshSemantic(next), importedBody: null,
   });
-  load(draft, addParagraphProtection([], target, [3], 'manual'));
+  load(guarded(draft, 3));
 
   // Only segment 7 really contains 共鸣者; the unrelated protected segment 3 must not be listed.
   const preview = await doc.previewConsistencyFix(request, index);
@@ -362,11 +368,11 @@ test('official collision preview and planning only select segments whose source 
   assert.deepEqual(plan.skippedSegments, [{ segmentIndex: 7, reason: 'official_collision' }]);
 
   // A protected segment that does contain the term keeps the kernel's `protected` reason.
-  load(draft, addParagraphProtection([], target, [3, 7], 'manual'));
+  load(guarded(draft, 3, 7));
   const protectedPreview = await doc.previewConsistencyFix(request, index);
   assert.deepEqual(protectedPreview.plan.skippedSegments, [{ segmentIndex: 7, reason: 'protected' }]);
   const protectedPlan = await planConsistencyPropagation(draft, request, {
-    termbaseEntries: [entry], officialTerms, paragraphProtection: addParagraphProtection([], target, [7], 'manual'),
+    termbaseEntries: [entry], officialTerms, protectedSegments: new Set([7]),
   });
   assert.deepEqual(protectedPlan.skippedSegments, [{ segmentIndex: 7, reason: 'protected' }]);
 

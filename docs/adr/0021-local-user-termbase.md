@@ -196,3 +196,17 @@ the `user-memory-context-v1` capability (advertised when an LLM is configured):
   `user_glossary_references` and `document_anchor` (including
   `established_renderings`) so per-user preferences never cross-contaminate
   cached responses and remain strictly in-memory.
+
+## Implementation status (2026-12-25)
+
+WuwaTerm Web now provides opt-in browser-local manuscript drafts (off by
+default): while disabled, no user manuscript content is written to browser
+storage (browser storage holds only the opt-in personal-reference toggle if
+enabled and, while a translation has not fully arrived, its random run number);
+when enabled by the user, the browser stores the opt-in flag in `localStorage`
+and the canonical `.wuwaterm` manuscript payload in `IndexedDB` on that device
+only (saving about 1 second after pausing and every 5 seconds while typing,
+restored with one click on reload), and turning the switch off clears all stored
+drafts immediately. The §4 storage boundary for `wuwaterm-termbase-v1` (My
+terms) and standalone `wuwaterm-tm-v1` (Translation memory) is unchanged:
+neither is written to browser storage or included in `.wuwaterm` manuscripts.
