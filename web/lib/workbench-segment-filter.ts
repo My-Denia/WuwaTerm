@@ -218,7 +218,7 @@ function locateExactAlignment(
  * Mirrors `tm-segment.ts` alignment safety: refuses positional guessing when multi-paragraph
  * target count disagrees with source without explicit alignments.
  */
-function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot[] {
+export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot[] {
   const sourceSegments = segmentParagraphs(draft.source);
   const total = sourceSegments.length;
   if (total === 0) return [];
@@ -590,8 +590,6 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
               for (const idx of overlappingSourceSlots(slots, occ.sourceSpan.start, occ.sourceSpan.end)) {
                 hitSet.add(idx);
               }
-            } else if (occ.segmentIndex >= 0 && occ.segmentIndex < count) {
-              hitSet.add(occ.segmentIndex);
             }
           }
         }
@@ -601,8 +599,6 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
             for (const idx of overlappingSourceSlots(slots, seg.sourceSpan.start, seg.sourceSpan.end)) {
               hitSet.add(idx);
             }
-          } else if (seg.segmentIndex >= 0 && seg.segmentIndex < count) {
-            hitSet.add(seg.segmentIndex);
           }
         }
       }
@@ -1008,8 +1004,6 @@ function collectLockedSemanticSegments(
         for (const slotIdx of overlappingSourceSlots(slots, item.pair.source.core_start, item.pair.source.core_end)) {
           semanticDecided.add(slotIdx);
         }
-      } else if (decision.segment_index >= 0 && decision.segment_index < slots.length) {
-        semanticDecided.add(decision.segment_index);
       }
     }
   }

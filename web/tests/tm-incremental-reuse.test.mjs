@@ -6,6 +6,7 @@ import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { resolveTmAutoReuseBasisFromRuntime } from '../lib/tm-live-provenance.ts';
 import { CAPABILITY_DICTIONARY_IDENTITY } from '../lib/semantic-review.js';
+import { semanticSegmentViews } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
 import { layerTwoRows, structurePlan, structureSummary, structureViews } from '../lib/structure-layer.ts';
@@ -159,6 +160,8 @@ test('edited third segment reuses untouched first segment, demotes second to exa
   // The reused paragraph goes along as the user's own translation.
   assert.deepEqual(doneTexts(route.calls[0].body), [s1]);
   assert.equal(route.calls[0].body.done[0].origin, 'human');
+  // And translating its part again asks before replacing it.
+  assert.equal(doc.retranslationNeedsConfirm(semanticSegmentViews(snap.draft, snap.semantic, null).items[0]), true);
   assert.deepEqual(snap.tmReceipt, {
     reused: 1,
     referenced: 1,

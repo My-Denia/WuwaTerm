@@ -7,10 +7,10 @@ import {
 } from '../lib/workbench-protection.ts';
 import { followDraft } from '../lib/draft-ownership.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
-import { segmentInputs } from '../lib/long-review.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
 import { segmentParagraphs } from '../lib/tm-segment.ts';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 const fileOf = (name, text) => {
@@ -39,6 +39,7 @@ const typed = (draft, target) => {
   followDraft(draft, next);
   return next;
 };
+const rowsOf = doc => buildSegmentStatusRows({ draft: doc.getSnapshot().draft });
 const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, doc.getSnapshot().formatEnvelope);
 /** A saved manuscript opened again: from its file, and from the draft the browser kept, over other work. */
 const openedAgain = async content => {
@@ -245,13 +246,27 @@ test('a tampered v6 file opens the bilingual manuscript but not the skeleton, an
 test('a confirmed segment is held as confirmed protection with its source hash and language pair', async () => {
   const doc = createWorkbenchController();
   await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
-  doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐' }]);
+  const [row] = rowsOf(doc);
+  // The memory panel gives the whole box when there is only one paragraph.
+  doc.recordConfirmedTargetProtection([{ ...row, targetText: `${row.targetText}\n` }]);
   const held = entry(0, 'Jinhsi', 'confirmed', { source: '今汐', direction: 'en' });
   assert.deepEqual(protection(doc), [held]);
-  doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐' }, { index: 9, sourceText: '今汐' }]);
-  assert.deepEqual(protection(doc), [held], 'an identical confirmation or an unknown segment changes nothing');
+  doc.recordConfirmedTargetProtection([row, { ...row, index: 9, targetText: 'Echo' }]);
+  assert.deepEqual(protection(doc), [held], 'an identical confirmation or an unknown paragraph changes nothing');
   doc.editText('target', 'Jinhsi edited');
   assert.deepEqual(protection(doc), [entry(0, 'Jinhsi edited')]);
+});
+
+test('a paragraph that moved while its confirmation was being saved is the one protected', () => {
+  const doc = createWorkbenchController();
+  doc.editText('source', '今汐\n\n声骸\n\n今州\n\n声骸');
+  doc.editText('target', 'Jinhsi\n\nEcho\n\nJinzhou\n\nEcho');
+  const rows = rowsOf(doc);
+  doc.editText('source', '声骸\n\n今州\n\n声骸');
+  doc.editText('target', 'Echo\n\nJinzhou\n\nEcho');
+  // Of two that read the same nobody can tell which one was meant.
+  doc.recordConfirmedTargetProtection([rows[2], rows[3]]);
+  assert.deepEqual(protection(doc).map(entry => entry.target_index), [1]);
 });
 
 test('ordinary target typing never creates protection in an ordinary manuscript', async () => {
@@ -312,7 +327,7 @@ test('an older file that lists 512 paragraphs says nothing of its others', async
   const doc = createWorkbenchController({ onPoolRefresh() {} });
   doc.editText('source', lines.map((_, i) => `第${i}句。`).join('\n\n'));
   doc.editText('target', lines.join('\n\n'));
-  doc.recordConfirmedTargetProtection(segmentInputs(doc.getSnapshot().draft).items.map((item, index) => ({ index, sourceText: item.sourceCore })));
+  doc.recordConfirmedTargetProtection(rowsOf(doc));
   const file = JSON.parse(doc.save().content);
   file.format = 'wuwaterm-manuscript-v7';
   delete file.translation_state;
@@ -328,10 +343,10 @@ test('more confirmed paragraphs than a file lists are saved, and all are protect
   doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
   await doc.startTranslateRun();
   while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
-  const rows = segmentInputs(doc.getSnapshot().draft).items.map((item, index) => ({ index, sourceText: item.sourceCore }));
-  doc.recordConfirmedTargetProtection(rows.slice(1));
-  const held = protection(doc).map(entry => entry.target_index);
-  assert.ok(held.length > 512 && held.length < 700, `${held.length} confirmed`);
+  const rows = rowsOf(doc).slice(100);
+  doc.recordConfirmedTargetProtection(rows);
+  const held = rows.map(row => row.index);
+  assert.deepEqual(protection(doc).map(entry => entry.target_index), held);
   const { content } = doc.save();
   assert.equal(JSON.parse(content).paragraph_protection.length, 512);
   for (const reopened of await openedAgain(content)) {
@@ -359,7 +374,7 @@ test('recording an alignment and taking it away again changes no protection', as
   doc.removeAlignment(1);
   assert.deepEqual(protection(doc), held);
   // Opened again, each line is held as it was: the changed and the confirmed one now, a brought and a machine's once changed.
-  doc.recordConfirmedTargetProtection([{ index: 1, sourceText: '第2句。' }]);
+  doc.recordConfirmedTargetProtection([rowsOf(doc)[1]]);
   held.push(entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' }));
   for (const again of [doc, ...await openedAgain(doc.save().content)]) {
     assert.deepEqual(protection(again), held);

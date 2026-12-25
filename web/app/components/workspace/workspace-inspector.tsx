@@ -14,7 +14,7 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import { selectInspectorState } from '../../../lib/workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { isRunActive } from '../../../lib/workbench-store';
-import type { Draft, Span } from '../../../lib/workbench-model';
+import type { Draft, PairView, Span } from '../../../lib/workbench-model';
 import type { SegmentRowSnapshotStamp, SegmentStatusRow } from '../../../lib/workbench-segment-filter';
 import {
   ConcordancePanel,
@@ -267,6 +267,7 @@ type InspectorProps = {
   segmentRowStamp: SegmentRowSnapshotStamp;
   segmentRowsStale: boolean;
   tmBatchBusy: boolean;
+  onTranslateSegment: (view: PairView) => void;
   onConfirmSegment: (
     row: SegmentStatusRow,
     stamp: SegmentRowSnapshotStamp,
@@ -351,6 +352,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
   segmentRowStamp,
   segmentRowsStale,
   tmBatchBusy,
+  onTranslateSegment,
   onConfirmSegment,
   onBatchConfirmSegments,
   tools,
@@ -502,6 +504,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
             onBatchConfirm={onBatchConfirmSegments}
           />
         )}
+        onTranslateSegment={onTranslateSegment}
         onReveal={onReveal}
         onAttentionChange={onAttentionChange}
         termbaseEntries={tools.termbaseEntries}

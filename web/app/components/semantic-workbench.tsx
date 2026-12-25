@@ -80,6 +80,8 @@ type Props = {
   layers: ReactNode;
   /** The part filter and batch confirmation, shown with the part list. */
   segmentFilter: ReactNode;
+  /** Translate one segment, asking first where that would replace what a person confirmed or changed. */
+  onTranslateSegment: (view: PairView) => void;
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
   /** What waits in the panel: parts to split by hand, and long-document places still to handle. */
@@ -170,7 +172,7 @@ function Snippet({ text, span, missing }: { text: string; span: Span | null; mis
 }
 
 export function SemanticWorkbench(props: Props) {
-  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onReveal, onAttentionChange, active: panelActive = true } = props;
+  const { doc, snapshot, lang, pool, locate, termbaseEntries, onPromoteToTermbase, onActiveSemanticChange, onTranslateSegment, onReveal, onAttentionChange, active: panelActive = true } = props;
   const { draft, semantic, capabilities, basis, resetSignal, run, now, pairTranslating, lastSemanticAction, structure, tmReceipt } = snapshot;
   const s = semanticMsg(lang);
   const m = msg(lang);
@@ -458,8 +460,8 @@ export function SemanticWorkbench(props: Props) {
     if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.itemKey !== expectedView.itemKey || liveView.pair.status !== expectedView.pair.status) {
       return;
     }
-    void doc.translatePair(liveView);
-  }, [doc, deferredDraft]);
+    onTranslateSegment(liveView);
+  }, [doc, deferredDraft, onTranslateSegment]);
 
   const toggleSegmentFinishedForView = useCallback((expectedView: PairView, nextFinished: boolean) => {
     const live = doc.getSnapshot();

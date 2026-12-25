@@ -435,6 +435,8 @@ export function useTmWorkspace(options: {
     expectedStamp: SegmentRowSnapshotStamp;
   }) => {
     const snap = doc.getSnapshot();
+    if (snap.documentEpoch !== info.expectedStamp.documentEpoch) return;
+    doc.recordConfirmedTargetProtection([{ index: info.segmentIndex, sourceText: info.sourceText, targetText: info.targetText }]);
     if (!isSegmentRowSnapshotCurrent(snap, info.expectedStamp)) return;
     if (!snap.autoPropagateOnConfirm) return;
     doc.autoPropagateConfirmedSegment({
@@ -491,7 +493,6 @@ export function useTmWorkspace(options: {
         tmEntriesRef.current = outcome.entries;
         setTmEntries(outcome.entries);
         recordConfirmedTmBaseline(direction, segment.sourceText, segment.targetText, startEpoch);
-        doc.recordConfirmedTargetProtection([segment]);
         handleConfirmedSegment({
           segmentIndex: segment.index,
           sourceText: segment.sourceText,
@@ -512,7 +513,6 @@ export function useTmWorkspace(options: {
     tmEntriesRef.current = outcome.entries;
     setTmEntries(outcome.entries);
     recordConfirmedTmBaseline(direction, segment.sourceText, segment.targetText, startEpoch);
-    doc.recordConfirmedTargetProtection([segment]);
     handleConfirmedSegment({
       segmentIndex: segment.index,
       sourceText: segment.sourceText,
@@ -578,7 +578,7 @@ export function useTmWorkspace(options: {
     const indices = new Set(batch.confirmedIndices);
     const confirmed = segments.filter(seg => indices.has(seg.index));
     for (const seg of confirmed) recordConfirmedTmBaseline(direction, seg.sourceText, seg.targetText, startEpoch);
-    doc.recordConfirmedTargetProtection(confirmed);
+    if (doc.getSnapshot().documentEpoch === startEpoch) doc.recordConfirmedTargetProtection(confirmed);
 
     return {
       confirmedCount: batch.confirmedIndices.length,

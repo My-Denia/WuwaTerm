@@ -1106,6 +1106,16 @@ export function DocumentWorkspace() {
     validInput, translating, reviewsClosed,
   ]);
 
+  const translateAll = () => {
+    setCopy(null);
+    if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces() });
+    else void doc.translateInReview({ translationClosed });
+  };
+  const translateSegment = useCallback((view: PairView) => {
+    if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: { view, draft: doc.getSnapshot().draft } });
+    else void doc.translatePair(view);
+  }, [doc]);
+
   return <section className="document-workspace" data-mode={workspaceMode} aria-labelledby="workspace-title">
     <WorkspaceDialogs
       lang={lang} direction={direction} target={target} phase={phase} translating={translating}
@@ -1117,7 +1127,7 @@ export function DocumentWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void doc.retranslate({ translationClosed }); }
+        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void (pending.segment ? doc.translatePair(pending.segment.view, pending.segment.draft) : doc.retranslate({ translationClosed })); }
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
@@ -1174,12 +1184,8 @@ export function DocumentWorkspace() {
             openPanel('review');
           }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
-          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); setCopy(null); void doc.translateInReview({ translationClosed }); }}
-          onTranslateInReview={() => {
-            setCopy(null);
-            if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate' });
-            else void doc.translateInReview({ translationClosed });
-          }}
+          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); translateAll(); }}
+          onTranslateInReview={translateAll}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;
@@ -1244,6 +1250,7 @@ export function DocumentWorkspace() {
           onPromoteToTermbase={termbase.promoteToTermbase} onActiveSemanticChange={setActiveSemanticId}
           segmentStatusRows={segmentStatusRows} segmentRowStamp={segmentRowStamp} segmentRowsStale={segmentRowsStale}
           tmBatchBusy={tm.tmBatchBusy}
+          onTranslateSegment={translateSegment}
           onConfirmSegment={tm.confirmSegment} onBatchConfirmSegments={tm.batchConfirmSegments}
           tools={sharedTools}
         />}

@@ -4,9 +4,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
-import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence } from '../lib/semantic-state.js';
+import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
 import { directionOf } from '../lib/direction.js';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 const quiet = { setTimeout: () => 0, clearTimeout: () => {}, setInterval: () => 0, clearInterval: () => {} };
@@ -284,6 +285,93 @@ test('a long source keeps the automatic direction and translates by segment; onl
   assert.match(doc.getSnapshot().draft.target, /^译文4。\s*译文5。\s*$/u);
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, translated);
+  doc.dispose();
+});
+
+test('translating again asks first, and says how many, where that replaces confirmed or changed paragraphs', async () => {
+  for (const [words, blocks] of [['', 1], ['，灯火渐渐亮起'.repeat(150), 3]]) {
+    const { calls, streamPost } = documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.'));
+    const doc = controller({ initialMode: 'manuscript', streamPost });
+    const views = () => semanticSegmentViews(doc.getSnapshot().draft, doc.getSnapshot().semantic, null).items;
+    const settled = async () => {
+      for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
+    };
+    doc.editText('source', [1, 2, 3].map(n => `第${n}句${words}。`).join('\n\n'));
+    await doc.translateInReview();
+    await settled();
+    assert.equal(views().length, blocks);
+    assert.equal(doc.retranslationReplaces(), 0);
+    if (blocks === 1) assert.equal(doc.retranslationNeedsConfirm(), false, 'only this page wrote it');
+
+    doc.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft: doc.getSnapshot().draft })[1]]);
+    assert.deepEqual([doc.retranslationNeedsConfirm(), doc.retranslationReplaces()], [true, 1]);
+    const { target } = doc.getSnapshot().draft;
+    doc.editText('target', target.replace('Line 3.', 'Line three.'));
+    assert.deepEqual([doc.retranslationNeedsConfirm(), doc.retranslationReplaces()], [true, 2]);
+    // One part of the review: the same question, for what stands in it.
+    assert.deepEqual(views().map(view => [doc.retranslationNeedsConfirm(view), doc.retranslationReplaces(view)]),
+      blocks === 1 ? [[true, 2]] : [[false, 0], [true, 1], [true, 1]]);
+
+    await doc.retranslate();
+    await settled();
+    assert.equal(doc.getSnapshot().draft.target.trim(), target.trim());
+    assert.equal(doc.retranslationReplaces(), 0);
+    doc.undo();
+    assert.equal(doc.retranslationReplaces(), 2);
+
+    // Whatever changed between the question and the answer: nothing is sent, and no word of it is lost.
+    const asked = views()[0];
+    const sent = calls.length;
+    const after = (side, text) => () => {
+      const at = Array.from(doc.getSnapshot().draft[side]);
+      doc.editText(side, [...at.slice(0, asked.pair[side].core_end), text, ...at.slice(asked.pair[side].core_end)].join(''));
+    };
+    for (const [what, change] of Object.entries({
+      'a source paragraph above': () => doc.editText('source', `第0句。\n\n${doc.getSnapshot().draft.source}`),
+      'more source at its end': after('source', '还有一句。'),
+      'more translation at its end': after('target', ' And more.'),
+      'another line of translation': after('target', '\nOne more line.'),
+      'another paragraph of translation': after('target', '\n\nOne more paragraph.'),
+      'the direction': () => doc.setDirection('zh'),
+      'an alignment by hand': () => {
+        const { draft } = doc.getSnapshot();
+        const first = side => { const text = draft[side].split('\n\n')[0]; return { start: 0, end: Array.from(text).length, text }; };
+        assert.ok(doc.recordAlignment(blocks === 1 ? first('source') : { ...first('source'), end: 4, text: '第1句，' }, first('target')));
+      },
+    })) {
+      const before = doc.getSnapshot().draft;
+      change();
+      const { draft } = doc.getSnapshot();
+      assert.notEqual(draft, before, what);
+      await doc.translatePair(asked, before);
+      assert.deepEqual([calls.length, doc.getSnapshot().notice], [sent, 'sem:segmentChanged'], what);
+      assert.equal(doc.getSnapshot().draft, draft, what);
+      doc.undo();
+      assert.deepEqual(doc.getSnapshot().draft, before, what);
+    }
+    await doc.translatePair(asked, doc.getSnapshot().draft);
+    assert.equal(calls.length, sent + 1, 'nothing changed');
+
+    // A translation of the person's own that no machine wrote before asks too; a machine's does not, whatever its source is now.
+    doc.editText('source', `我的。${words}\n\n第2句${words}。`);
+    doc.editText('target', '');
+    doc.editText('target', 'My own 😀😀😀.');
+    if (blocks === 3) await doc.startTranslateRun({ start: Array.from(`我的。${words}`).length + 2, count: 1 });
+    await settled();
+    const ask = () => views().map(view => doc.retranslationNeedsConfirm(view));
+    assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
+    doc.editText('source', doc.getSnapshot().draft.source.replace('第2句', '第二句'));
+    assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
+    doc.dispose();
+  }
+
+  // One translation may stand in two parts: changing a word in one is no reason to ask about the other.
+  const doc = controller({ initialMode: 'manuscript', streamPost: documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.')).streamPost });
+  doc.editText('source', [1, 2].map(n => `第${n}句${'，灯火渐渐亮起'.repeat(130)}。`).join('\n\n'));
+  await doc.translateInReview();
+  doc.editText('target', doc.getSnapshot().draft.target.replace('Line 1.', 'Line one.'));
+  const { draft, semantic } = doc.getSnapshot();
+  assert.deepEqual(semanticSegmentViews(draft, semantic, null).items.map(view => doc.retranslationNeedsConfirm(view)), [true, false]);
   doc.dispose();
 });
 
