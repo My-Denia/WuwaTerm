@@ -804,4 +804,8 @@ test('Writing: of more than 512 results a file holds first those with a choice a
   assert.deepEqual(reopened.records.flatMap((r, i) => (r.result ? [] : [i])), [510, 511, 512, 513, 514, 515, 516, 517]);
   assert.equal(reopened.records[519].choices.length, 1);
   assert.deepEqual(reopened.progress.completed, [518]);
+  const { choices } = long.records[519];
+  const chosen = L.workfileParts({ ...long, records: long.records.map(r => ({ ...r, choices })) }, MANY, { basis: B });
+  assert.equal(chosen.segments.length, 512);
+  assert.deepEqual(chosen.segment_choice_history.map(c => c.source_hash), long.records.slice(512).map(r => r.source_hash));
 });

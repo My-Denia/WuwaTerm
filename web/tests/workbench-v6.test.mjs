@@ -280,6 +280,20 @@ test('more hand edits than a file lists are saved, and all are protected when it
   assert.deepEqual(protection(reopened), protection(doc));
 });
 
+test('an older file that lists 512 paragraphs says nothing of its others', async () => {
+  const lines = Array.from({ length: 520 }, (_, i) => `Line ${i}.`);
+  const doc = createWorkbenchController({ onPoolRefresh() {} });
+  doc.editText('source', lines.map((_, i) => `第${i}句。`).join('\n\n'));
+  doc.editText('target', lines.join('\n\n'));
+  doc.recordConfirmedTargetProtection(segmentInputs(doc.getSnapshot().draft).items.map((item, index) => ({ index, sourceText: item.sourceCore })));
+  const file = JSON.parse(doc.save().content);
+  file.format = 'wuwaterm-manuscript-v7';
+  delete file.translation_state;
+  const reopened = createWorkbenchController({ onPoolRefresh() {} });
+  assert.equal((await reopened.importFile(fileOf('older.json', JSON.stringify(file)))).status, 'imported');
+  assert.equal(protection(reopened).length, 512);
+});
+
 test('more confirmed paragraphs than a file lists are saved, and all are protected when it is opened again', async () => {
   const numbers = Array.from({ length: 700 }, (_, i) => i + 1);
   const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
@@ -334,18 +348,20 @@ test('a save says so when it leaves check results out', () => {
 test('recording an alignment and taking it away again changes no protection', async () => {
   const route = documentRoute(text => text.replace(/第(\d)句。/g, 'Line $1.'));
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
-  doc.editText('source', '第1句。');
-  doc.editText('target', 'Brought 1.');
-  doc.editText('source', '第1句。\n\n第2句。');
+  doc.editText('source', '第1句。\n\n第2句。\n\n第3句。');
+  doc.editText('target', 'Brought 1.\n\nBrought 2.\n\nBrought 3.');
+  doc.editText('source', '第1句。\n\n第2句。\n\n第3句。\n\n第4句。');
   await doc.startTranslateRun();
   while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
-  assert.equal(doc.getSnapshot().draft.target, 'Brought 1.\n\nLine 2.');
-  doc.editText('target', 'Mine 1.\n\nLine 2.');
+  const target = 'Brought 1.\n\nBrought 2.\n\nBrought 3.\n\nLine 4.';
+  assert.equal(doc.getSnapshot().draft.target, target);
+  doc.editText('target', target.replace('Brought 1', 'Mine 1'));
   const held = [entry(0, 'Mine 1.')];
   assert.deepEqual(protection(doc), held);
-  assert.equal(doc.recordAlignment(span(doc, 'source', '第2句。'), span(doc, 'target', 'Line 2.'), false, false), true);
+  assert.equal(doc.recordAlignment(span(doc, 'source', '第2句。'), span(doc, 'target', 'Brought 2.')), true);
+  assert.equal(doc.recordAlignment(span(doc, 'source', '第4句。'), span(doc, 'target', 'Line 4.')), true);
   assert.deepEqual(protection(doc), held);
-  doc.removeAlignment(0);
+  doc.removeAlignment(1);
   assert.deepEqual(protection(doc), held);
 });
 

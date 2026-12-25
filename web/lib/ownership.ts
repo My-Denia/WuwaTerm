@@ -2229,7 +2229,7 @@ export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...
 export function keeping(doc: Document, change: (doc: Document) => Document): Document {
   const next = change(doc);
   return !guarded(doc) || guarded(next) ? next
-    : change(stand(doc, ({ by, stood }) => (stood ? stood.kept ?? false : by === 'machine' ? undefined : MANUAL)));
+    : change(stand(doc, ({ stood }) => (stood ? stood.kept ?? false : MANUAL)));
 }
 
 /** Source ranges that have no translation, in UTF-16. */

@@ -84,7 +84,7 @@ export function playedLines(item) {
       const entries = paragraphProtectionOf(draft, null);
       draft = { ...draft };
       if (!step.without_state) setDocument(draft, decodeState(encodeState(doc, true, false), doc.source, doc.target).document);
-      openProtection(draft, entries);
+      openProtection(draft, entries, !step.without_state);
     } else {
       const changes = splices(step.changes ?? [step]);
       next(['source', 'target'].reduce((now, side) => (changes[side].length ? edited(now, side, changes[side]) : now), doc));
