@@ -1,12 +1,12 @@
 // Which text of a manuscript is translated already (lib/ownership.ts).
 //
 // fixtures/document-ownership.json is a byte-for-byte copy of contracts/document-ownership.json in
-// My-Denia/WuwaTerm-Windows at 2fb641c (pull request 164), the case table of the module this one is a port of. Both sides
+// My-Denia/WuwaTerm-Windows at 83687e2 (PR 165 + done-context fix), the case table of the module this one is a port of. Both sides
 // run the same file: change it there and copy it again. The driver below follows tests/test_document_ownership.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { Document, plan, replace_pair } from '../lib/ownership.ts';
+import { Document, plan, replace_pair, translation_of } from '../lib/ownership.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
@@ -16,8 +16,8 @@ for (const item of fixture.cases) {
     const doc = played(item);
     const found = plan(doc);
     consistent(found.document);
-    // `translation_of` asks what a selection's translation is; only the Windows client has that command.
-    const { translation_of: _, ...expected } = item.expected;
+    const { translation_of: spans = [], ...expected } = item.expected;
+    for (const [a, b, span] of spans) assert.deepEqual(translation_of(doc, a, b), span);
     assert.ok(found.pending.every(slot => found.done.every(row => slot.end <= row.start || slot.start >= row.end)));
     assert.deepEqual({
       source: doc.source,
