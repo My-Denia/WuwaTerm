@@ -4374,8 +4374,13 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
             ["resonator:1001"], max_hops=2, max_dossiers=2
         )
         assert len(capped) == 2
-        # Native zh-Hant alias hit on the existing resonator entity.
-        assert any(candidate.entity_id == "resonator:1001" for candidate in reader.query("清風"))
+        # Native zh-Hant alias hit on the existing resonator entity (清風 folds to
+        # the ordinary word 清风, so like 清风 it requires domain context).
+        assert reader.query("清風") == ()
+        assert any(
+            candidate.entity_id == "resonator:1001"
+            for candidate in reader.query("鳴潮清風")
+        )
         # A CV name never surfaces as an entity candidate.
         assert reader.query("聲優甲") == ()
 
