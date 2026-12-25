@@ -7,6 +7,19 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Many more game terms now reach the translation prompt with their official
+  names, in both directions: `集谐` / `Tune Strain`, `偏谐值` /
+  `Off-Tune Level`, `失谐` / `Mistune`, `变奏` / `Intro`, `爆裂模式` /
+  `Annihilation Mode`, `数据坞` / `Data Bank`, `厄里斯` / `Eris`, and names of
+  characters, places and quests that the dictionary does not list. English
+  names keep their official capitals. Wrong pairs such as `Intro` / `放变奏技`
+  and `Crit DMG` / `暴击伤害提升` are gone. The official phrases in `knowledge.db`
+  now come from names the official text marks itself instead of from pieces cut
+  out of sentences. On 18,163 official lines new in game version 4.0, a 3.8
+  database supplies a correct name the other sources miss in 670 lines, up from
+  431. Takes effect after `knowledge.db` is rebuilt.
+- In guides that mention many terms, a term that does not fit the context no
+  longer pushes a fitting one out of the prompt.
 - Whole-document streaming drafts (`POST /v1/documents/translations` with
   `include_drafts: true`) now continue past uncommitted group boundaries
   instead of pausing until the next alignment anchor confirms the current

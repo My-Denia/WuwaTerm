@@ -6,8 +6,9 @@ Builds three compact offline tables in SQLite:
     plus ``field_family='cv_name', prior=0.0`` negative-shield entries from archives.
   - ``senses``: ambiguous surfaces clustered by TextMap key family and ``field_role``
     (preserves competing senses instead of picking a single default).
-  - ``phrases``: archive-derived compound CJK-EN n-gram pairs verified by full-corpus
-    Dice and PMI scores.
+  - ``phrases``: names the official text delimits on both sides itself (a whole
+    short line, a colour or link tag, brackets or quotes), verified by how often
+    both sides occur together in running text.
 """
 
 from __future__ import annotations
@@ -30,198 +31,35 @@ from .knowledge_archive import (
 
 MINING_SCHEMA_VERSION = "wuwaterm.knowledge_mining.v1"
 
-_CJK_RUN_RE = re.compile(r"[\u3400-\u9fff]{2,}")
 _EN_WORD_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
-_QUOTED_CJK_RE = re.compile(r"[「『【《“]([\u3400-\u9fff]{2,10})[」』】》”]")
-_ZH_SENT_SPLIT_RE = re.compile(r"[。！？；\n]+")
-_EN_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
+_MARKUP_RE = re.compile(r"<(color|te)=([^>]*)>(.*?)</\1>", re.DOTALL)
+_ZH_QUOTED_RE = re.compile(r"[「『【《“]([^「『【《“」』】》”\n]+)[」』】》”]")
+_EN_QUOTED_RE = re.compile(
+    r"\"([^\"\n]+)\"|“([^”\n]+)”|\[([^\]\n]+)\]|(?<!\w)'([^'\n]+)'(?!\w)"
+)
+_ZH_NAME_RE = re.compile(r"[\u3400-\u9fff]+(?:·[\u3400-\u9fff]+)*")
+# Title case: only short function words may start in lower case.
+_EN_NAME_RE = re.compile(
+    r"[A-Z0-9][\w'’.-]*(?:(?: - |: | )(?:[A-Z0-9][\w'’.-]*|[a-z]{1,4}))*", re.ASCII
+)
+_EN_NAME_SEPARATOR_RE = re.compile(r" - |: ")
+# What may stand between two words of one sentence.
+_SAME_SENTENCE_GAP_RE = re.compile(r"[ '\"“‘\[(-]+|, ")
 _SPACE_RE = re.compile(r"\s+")
 _HAS_CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _PLACEHOLDER_BRACES_RE = re.compile(r"\{[^{}]*\}")
 
-_ZH_TRIM_CHARS = frozenset(
-    "的了是在和与并或着过被把从向对将予于而之但冷却也都就很更最这那有不没会能可要去来到说让给为以中上下里内外前后时等啊呢吗吧哦呀嘛且若如其所之此彼每各再又只才"
-)
-_ZH_STOP_PHRASES = frozenset(
-    {
-        "一个",
-        "一种",
-        "一些",
-        "什么",
-        "怎么",
-        "可以",
-        "没有",
-        "不是",
-        "已经",
-        "现在",
-        "这里",
-        "那里",
-        "我们",
-        "你们",
-        "他们",
-        "她们",
-        "它们",
-        "自己",
-        "因为",
-        "所以",
-        "但是",
-        "如果",
-        "虽然",
-        "还是",
-        "这个",
-        "那个",
-        "成为",
-        "进行",
-        "能够",
-        "开始",
-        "出现",
-        "发现",
-        "存在",
-        "知道",
-        "觉得",
-        "希望",
-        "时候",
-        "之后",
-        "之前",
-        "一样",
-        "一切",
-        "所有",
-        "任何",
-        "无法",
-        "非常",
-        "已经",
-    }
-)
-_EN_STOPWORDS = frozenset(
-    {
-        "a",
-        "an",
-        "the",
-        "of",
-        "in",
-        "on",
-        "at",
-        "to",
-        "for",
-        "with",
-        "and",
-        "or",
-        "by",
-        "as",
-        "is",
-        "are",
-        "was",
-        "were",
-        "be",
-        "been",
-        "being",
-        "it",
-        "its",
-        "his",
-        "her",
-        "hers",
-        "their",
-        "theirs",
-        "this",
-        "that",
-        "these",
-        "those",
-        "from",
-        "into",
-        "over",
-        "under",
-        "about",
-        "after",
-        "before",
-        "between",
-        "through",
-        "during",
-        "without",
-        "within",
-        "not",
-        "no",
-        "nor",
-        "but",
-        "if",
-        "then",
-        "than",
-        "so",
-        "such",
-        "very",
-        "can",
-        "may",
-        "will",
-        "would",
-        "could",
-        "should",
-        "has",
-        "have",
-        "had",
-        "do",
-        "does",
-        "did",
-        "he",
-        "she",
-        "they",
-        "we",
-        "you",
-        "who",
-        "whom",
-        "whose",
-        "which",
-        "what",
-        "when",
-        "where",
-        "why",
-        "how",
-        "all",
-        "any",
-        "each",
-        "every",
-        "some",
-        "more",
-        "most",
-        "other",
-        "only",
-        "also",
-        "even",
-        "just",
-        "still",
-        "once",
-        "upon",
-        "out",
-        "up",
-        "down",
-    }
-)
-
-_PRIORITY_SEMANTIC_ROLES = frozenset(
-    {
-        "role_bio",
-        "country",
-        "faction",
-        "resonance_evaluation",
-        "overclocking_report",
-        "outfit_bg",
-        "geography_region",
-        "geography_desc",
-        "echo_class",
-        "echo_intensity",
-        "echo_place",
-        "monster_desc",
-        "loading_tip_text",
-        "glossary_desc",
-        "title_desc",
-        "skill_resume",
-        "favor_story_content",
-        "favor_goods_content",
-        "info_display_text",
-        "handbook_noun_text",
-    }
-)
-_HIGH_SIGNAL_SHORT_ROLES = frozenset(
-    {"role_bio", "country", "faction", "geography_region", "echo_class", "title_desc", "outfit_bg"}
-)
+_MAX_NAME_CJK_CHARS = 12
+_MAX_NAME_EN_WORDS = 6
+# Running-text rows in which both sides of a phrase must occur together, and
+# the Dice score those rows must reach. A leading part that official text never
+# delimits by itself needs the stronger score.
+_MIN_PHRASE_SUPPORT = 5
+_MIN_PHRASE_DICE = 0.60
+_MIN_LEADING_PART_DICE = 0.80
+# Rows that write the English capitalised inside a sentence. Names keep their
+# capitals there; button captions, objectives and dialogue lines do not.
+_MIN_MID_SENTENCE_ROWS = 2
 
 
 def classify_key_family(textmap_key: str) -> tuple[str, str]:
@@ -338,48 +176,6 @@ def _contains_en_phrase(haystack_lower: str, needle_lower: str) -> bool:
         start = idx + 1
 
 
-def _extract_cjk_ngrams(text: str, min_len: int = 2, max_len: int = 6) -> list[str]:
-    grams: list[str] = []
-    seen: set[str] = set()
-    for run in _CJK_RUN_RE.findall(text):
-        rlen = len(run)
-        upper = min(max_len, rlen)
-        for length in range(min_len, upper + 1):
-            for i in range(rlen - length + 1):
-                g = run[i : i + length]
-                if g[0] in _ZH_TRIM_CHARS or g[-1] in _ZH_TRIM_CHARS:
-                    continue
-                if g in _ZH_STOP_PHRASES or g in seen:
-                    continue
-                seen.add(g)
-                grams.append(g)
-    return grams
-
-
-def _extract_en_ngrams(text: str, min_words: int = 1, max_words: int = 4) -> list[str]:
-    tokens = [t.casefold() for t in _EN_WORD_RE.findall(text)]
-    if not tokens:
-        return []
-    grams: list[str] = []
-    seen: set[str] = set()
-    tlen = len(tokens)
-    for width in range(min_words, min(max_words, tlen) + 1):
-        for i in range(tlen - width + 1):
-            window = tokens[i : i + width]
-            if window[0] in _EN_STOPWORDS or window[-1] in _EN_STOPWORDS:
-                continue
-            if width == 1 and len(window[0]) < 3:
-                continue
-            if all(w.isdigit() for w in window):
-                continue
-            phrase = " ".join(window)
-            if phrase in seen:
-                continue
-            seen.add(phrase)
-            grams.append(phrase)
-    return grams
-
-
 def _build_two_char_index(surfaces: Iterable[str]) -> dict[str, tuple[str, ...]]:
     buckets: dict[str, list[str]] = defaultdict(list)
     seen: set[str] = set()
@@ -417,128 +213,154 @@ class _PriorTarget:
     linked_count: int = 0
 
 
-@dataclass(slots=True)
-class PhraseCandidateSpec:
-    """Candidate CJK-EN phrase pairs discovered from archive/encyclopedia texts."""
+def _name_pair(zh: str, en: str) -> tuple[str, str] | None:
+    """Return the trimmed pair when both sides are shaped like a name."""
+    zh = zh.strip(" 「」『』【】《》“”，。！？：")
+    en = _SPACE_RE.sub(" ", en).strip(" \"“”[],.!?:;")
+    if not 2 <= len(zh) <= _MAX_NAME_CJK_CHARS or not _ZH_NAME_RE.fullmatch(zh):
+        return None
+    if not _EN_NAME_RE.fullmatch(en) or len(_EN_WORD_RE.findall(en)) > _MAX_NAME_EN_WORDS:
+        return None
+    return zh, en
 
-    zh_cands: set[str]
-    en_cands: set[str]
-    pairs: dict[tuple[str, str], set[str]]  # (zh, en) -> source field roles
+
+def _delimited_pairs(raw_zh: str, raw_en: str, zh: str, en: str) -> set[tuple[str, str]]:
+    """Pair the names one aligned row delimits alike on both sides.
+
+    A name is a whole line, a colour or link tag, or a bracketed or quoted span.
+
+    Languages order their clauses differently, so a row that marks several names
+    offers every combination; the counts across rows decide between them.
+    """
+    groups: list[tuple[list[str], list[str]]] = [([zh], [en])]
+    if quoted_zh := _ZH_QUOTED_RE.findall(zh):
+        groups.append((quoted_zh, ["".join(found) for found in _EN_QUOTED_RE.findall(en)]))
+    if "<" in raw_zh:
+        tagged: dict[tuple[str, str], tuple[list[str], list[str]]] = defaultdict(lambda: ([], []))
+        for side, raw in enumerate((raw_zh, raw_en)):
+            for tag, attribute, inner in _MARKUP_RE.findall(raw):
+                tagged[tag, attribute][side].append(clean_archive_text(inner))
+        groups.extend(tagged.values())
+    return {
+        pair
+        for zh_spans, en_spans in groups
+        if len(zh_spans) == len(en_spans)
+        for zh_span in zh_spans
+        for en_span in en_spans
+        if (pair := _name_pair(zh_span, en_span)) is not None
+    }
 
 
-def extract_phrase_candidates(
-    cards: Sequence[EntityCard],
-    *,
-    max_zh_cands: int = 12_000,
-    max_pairs: int = 35_000,
-) -> PhraseCandidateSpec:
-    """Extract compound CJK/EN candidate pairs from archive semantic texts."""
-    zh_doc_freq: Counter[str] = Counter()
-    quoted_zh: set[str] = set()
-    high_signal_zh: set[str] = set()
-    aligned_segments: list[tuple[str, str, str]] = []  # (field_role, zh, en)
+def _leading_parts(pairs: Iterable[tuple[str, str]]) -> set[tuple[str, str]]:
+    """Split the qualifying first part off names built alike in both languages.
 
-    for card in cards:
-        if card.entity_type == "cv":
-            continue
-        # Short titles/names of multi-character archive records help seed compounds
-        name_zh = card.names.get("zh-Hans", "")
-        name_en = card.names.get("en", "")
-        if 2 <= len(name_zh) <= 8 and name_en and _HAS_CJK_RE.search(name_zh):
-            if card.field_role in {
-                "resonance_ability",
-                "combat_skill",
-                "outfit",
-                "player_title",
-                "glossary_term",
-                "geography",
-                "echo",
-                "monster",
-                "country",
-            }:
-                aligned_segments.append((card.field_role, name_zh, name_en))
-                high_signal_zh.add(name_zh)
+    ``恒谐·干涉 = Tune Concord - Interfered`` gives ``恒谐 = Tune Concord``, and
+    ``变奏技能 = Intro Skill`` minus ``技能 = Skill`` gives ``变奏 = Intro``. The
+    remaining part (``干涉``, ``技能``) is the generic half and is not split off.
+    One name alone does not show where the halves meet (``潮汐任务 = Main Quest``
+    does not make ``潮汐`` mean Main), so a part must recur in another name.
+    """
+    pairs = set(pairs)
+    english: dict[str, set[str]] = defaultdict(set)
+    for zh, en in pairs:
+        english[zh].add(en)
+    parts: dict[tuple[str, str], set[str]] = defaultdict(set)
+    for zh, en in pairs:
+        zh_parts = zh.split("·")
+        en_parts = _EN_NAME_SEPARATOR_RE.split(en)
+        if len(zh_parts) == len(en_parts) > 1:
+            parts[zh_parts[0], en_parts[0]].add(zh)
+        for cut in range(2, len(zh) - 1):
+            for tail in english.get(zh[cut:], ()):
+                if en.endswith(f" {tail}"):
+                    parts[zh[:cut], en[: -len(tail) - 1]].add(zh)
+    return {
+        part for part, names in parts.items() if len(names) > 1 and _name_pair(*part) == part
+    } - pairs
 
-        for sem in card.semantics:
-            role = sem.get("field_role", "")
-            if role not in _PRIORITY_SEMANTIC_ROLES:
+
+def _verify_phrases(
+    delimited: Mapping[tuple[str, str], int], body: Sequence[tuple[str, str]]
+) -> list[dict[str, Any]]:
+    """Keep the delimited pairs that running official text confirms."""
+    times_delimited: Counter[tuple[str, str]] = Counter()
+    spellings: dict[str, Counter[str]] = defaultdict(Counter)
+    for (zh, en), count in [*delimited.items(), *((part, 0) for part in _leading_parts(delimited))]:
+        key = " ".join(_EN_WORD_RE.findall(en))
+        times_delimited[zh, key] += count
+        spellings[key][en] += count
+    partners: dict[str, list[str]] = defaultdict(list)
+    for zh, key in times_delimited:
+        partners[key].append(zh)
+    # First word -> second word ("" for a one-word name) -> lengths to try.
+    openings: dict[str, dict[str, set[int]]] = defaultdict(lambda: defaultdict(set))
+    for key in spellings:
+        words = key.split(" ")
+        openings[words[0]][words[1] if len(words) > 1 else ""].add(len(words))
+
+    # Only the official capitalised spelling counts: lowercase ``fate`` in a
+    # sentence is the ordinary word, not evidence for a name.
+    en_rows: Counter[str] = Counter()
+    both_rows: Counter[tuple[str, str]] = Counter()
+    mid_sentence_rows: Counter[str] = Counter()
+    for zh_text, en_text in body:
+        words = _EN_WORD_RE.findall(en_text)
+        found: dict[str, int] = {}
+        for start, word in enumerate(words):
+            if word not in openings:
                 continue
-            zh_text = sem.get("zh-Hans", "")
-            en_text = sem.get("en", "")
-            if not zh_text or not en_text:
-                continue
-            for qm in _QUOTED_CJK_RE.findall(zh_text):
-                if qm[0] not in _ZH_TRIM_CHARS and qm[-1] not in _ZH_TRIM_CHARS:
-                    quoted_zh.add(qm)
+            if "" in openings[word]:
+                found[word] = start
+            for width in openings[word].get("".join(words[start + 1 : start + 2]), ()):
+                key = " ".join(words[start : start + width])
+                if key in spellings:
+                    found[key] = start
+        for key, start in found.items():
+            en_rows[key] += 1
+            for zh in partners[key]:
+                if zh in zh_text:
+                    both_rows[zh, key] += 1
+            if start and mid_sentence_rows[key] < _MIN_MID_SENTENCE_ROWS:
+                matches = list(_EN_WORD_RE.finditer(en_text))
+                gap = en_text[matches[start - 1].end() : matches[start].start()]
+                mid_sentence_rows[key] += _SAME_SENTENCE_GAP_RE.fullmatch(gap) is not None
 
-            zh_sents = [s.strip() for s in _ZH_SENT_SPLIT_RE.split(zh_text) if s.strip()]
-            en_sents = [s.strip() for s in _EN_SENT_SPLIT_RE.split(en_text) if s.strip()]
-            if len(zh_sents) == len(en_sents):
-                for zs, es in zip(zh_sents, en_sents):
-                    if len(zs) <= 180 and len(es) <= 450:
-                        aligned_segments.append((role, zs, es))
-            elif len(zh_text) <= 220 and len(en_text) <= 500:
-                aligned_segments.append((role, zh_text, en_text))
+    supported = {
+        pair: both
+        for pair, both in both_rows.items()
+        if both >= _MIN_PHRASE_SUPPORT and mid_sentence_rows[pair[1]] >= _MIN_MID_SENTENCE_ROWS
+    }
+    zh_index = _build_two_char_index(zh for zh, _key in supported)
+    zh_rows: Counter[str] = Counter()
+    for zh_text, _en_text in body:
+        zh_rows.update(_find_indexed_surfaces(zh_text, zh_index))
 
-    segment_grams: list[tuple[str, list[str], list[str]]] = []
-    for role, zs, es in aligned_segments:
-        zgrams = _extract_cjk_ngrams(zs, min_len=2, max_len=8)
-        if not zgrams:
+    # Each side keeps the partner it is delimited with most often.
+    ranked: list[tuple[int, float, int, str, str]] = []
+    for (zh, key), both in supported.items():
+        count = times_delimited[zh, key]
+        dice = 2.0 * both / (zh_rows[zh] + en_rows[key])
+        if dice >= (_MIN_PHRASE_DICE if count else _MIN_LEADING_PART_DICE):
+            ranked.append((count, dice, both, zh, key))
+    ranked.sort(reverse=True)
+    rows: list[dict[str, Any]] = []
+    used: set[str] = set()
+    for _count, dice, both, zh, key in ranked:
+        if zh in used or key in used:
             continue
-        egrams = _extract_en_ngrams(es, min_words=1, max_words=4)
-        if not egrams:
-            continue
-        # Prefer longer compound CJK/EN n-grams when bounding fan-out below.
-        zgrams.sort(key=lambda g: (-len(g), g))
-        egrams.sort(key=lambda g: (-(g.count(" ") + 1), -len(g), g))
-        for zg in zgrams:
-            zh_doc_freq[zg] += 1
-            if role in _HIGH_SIGNAL_SHORT_ROLES and len(zg) >= 2:
-                high_signal_zh.add(zg)
-        segment_grams.append((role, zgrams, egrams))
-
-    # Prioritize quoted phrases, repeated archive phrases, and short high-signal roles
-    eligible_zh = [
-        (freq, zg)
-        for zg, freq in zh_doc_freq.items()
-        if freq >= 2 or zg in quoted_zh or zg in high_signal_zh
-    ]
-    eligible_zh.sort(key=lambda item: (-item[0], -len(item[1]), item[1]))
-    zh_cands = {zg for _, zg in eligible_zh[:max_zh_cands]}
-
-    pair_roles: dict[tuple[str, str], set[str]] = defaultdict(set)
-    pair_archive_hits: Counter[tuple[str, str]] = Counter()
-    for role, zgrams, egrams in segment_grams:
-        active_z = [zg for zg in zgrams if zg in zh_cands]
-        if not active_z:
-            continue
-        # Bound pair fan-out on any single segment while keeping compounds
-        limited_z = active_z[:16]
-        limited_e = egrams[:24]
-        for zg in limited_z:
-            for eg in limited_e:
-                key = (zg, eg)
-                pair_archive_hits[key] += 1
-                if len(pair_roles[key]) < 4:
-                    pair_roles[key].add(role)
-
-    # Keep pairs seen >=2 times in archive OR originating from high-signal short fields
-    selected_pairs: list[tuple[int, tuple[str, str]]] = []
-    for key, hits in pair_archive_hits.items():
-        roles = pair_roles[key]
-        if hits >= 2 or key[0] in quoted_zh or (roles & _HIGH_SIGNAL_SHORT_ROLES and len(key[0]) <= 8):
-            selected_pairs.append((hits, key))
-    selected_pairs.sort(key=lambda item: (-item[0], -len(item[1][0]), item[1]))
-
-    kept_pairs: dict[tuple[str, str], set[str]] = {}
-    kept_zh: set[str] = set()
-    kept_en: set[str] = set()
-    for _, key in selected_pairs[:max_pairs]:
-        kept_pairs[key] = pair_roles[key]
-        kept_zh.add(key[0])
-        kept_en.add(key[1])
-
-    return PhraseCandidateSpec(zh_cands=kept_zh, en_cands=kept_en, pairs=kept_pairs)
+        used.update((zh, key))
+        # Official text also writes ``集谐·偏移`` as ``集谐偏移``.
+        for spelling in dict.fromkeys((zh, zh.replace("·", ""))):
+            rows.append(
+                {
+                    "phrase_zh": spelling,
+                    "phrase_en": max(spellings[key], key=lambda en: (spellings[key][en], en)),
+                    "count_both": both,
+                    "dice": round(dice, 6),
+                    "pmi": round(math.log2(both * len(body) / (zh_rows[zh] * en_rows[key])), 6),
+                }
+            )
+    return rows
 
 
 @dataclass(slots=True)
@@ -669,13 +491,8 @@ def mine_aligned_corpus(
     wutheringdata_root: Path,
     cards: Sequence[EntityCard],
     cv_names: Sequence[Mapping[str, str]] = (),
-    *,
-    min_phrase_cooccur: int = 2,
-    min_phrase_dice: float = 0.30,
-    min_phrase_pmi: float = 4.0,
-    max_phrases_per_zh: int = 2,
 ) -> MiningResult:
-    """Run one streaming pass over aligned MultiText to mine all 3 tables."""
+    """Stream aligned MultiText once, then verify phrases against its running text."""
     root = Path(wutheringdata_root)
 
     # 1. Prepare surface_prior matchers (separate zh-Hans and zh-Hant-only indices)
@@ -689,16 +506,11 @@ def mine_aligned_corpus(
         hant_by_surface[target.surface_zh].append(target)
     hant_index = _build_two_char_index(hant_by_surface.keys())
 
-    # 2. Prepare archive-seeded phrase candidates
-    phrase_spec = extract_phrase_candidates(cards)
-    hans_index = _build_two_char_index(hans_by_surface.keys() | phrase_spec.zh_cands)
-    phrase_en_by_zh: dict[str, list[str]] = defaultdict(list)
-    for zg, eg in phrase_spec.pairs:
-        phrase_en_by_zh[zg].append(eg)
-    phrase_zh_counts: Counter[str] = Counter()
-    phrase_en_counts: Counter[str] = Counter()
-    phrase_both_counts: Counter[tuple[str, str]] = Counter()
-    max_en_words = max((eg.count(" ") + 1 for eg in phrase_spec.en_cands), default=0)
+    hans_index = _build_two_char_index(hans_by_surface)
+
+    # 2. Names the rows delimit themselves, and the text that verifies them
+    delimited: Counter[tuple[str, str]] = Counter()
+    body: list[tuple[str, str]] = []
 
     # 3. Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
     # To limit RAM, track counts and keep at most 3 example keys per sense bucket.
@@ -741,28 +553,9 @@ def mine_aligned_corpus(
                         if _contains_en_phrase(en_lower, target.official_en_lower):
                             target.linked_count += 1
 
-        # (b) phrases: full-corpus co-occurrence stats for Dice/PMI
-        if phrase_spec.pairs:
-            hit_pzh = hit_hans & phrase_spec.zh_cands
-            tokens = _EN_WORD_RE.findall(en_lower)
-            hit_pen: set[str] = set()
-            if tokens and max_en_words > 0:
-                tlen = len(tokens)
-                upper_w = min(max_en_words, tlen)
-                for width in range(1, upper_w + 1):
-                    for i in range(tlen - width + 1):
-                        cand = " ".join(tokens[i : i + width])
-                        if cand in phrase_spec.en_cands:
-                            hit_pen.add(cand)
-            for zg in hit_pzh:
-                phrase_zh_counts[zg] += 1
-            for eg in hit_pen:
-                phrase_en_counts[eg] += 1
-            if hit_pzh and hit_pen:
-                for zg in hit_pzh:
-                    for eg in phrase_en_by_zh[zg]:
-                        if eg in hit_pen:
-                            phrase_both_counts[(zg, eg)] += 1
+        # (b) phrases: names the row delimits, verified against all rows below
+        body.append((zh_clean, en_clean))
+        delimited.update(_delimited_pairs(raw_zh, raw_en, zh_clean, en_clean))
 
         # (c) senses: group short surfaces by (key_family, field_role, en_norm)
         if _is_sense_candidate(zh_clean, en_clean):
@@ -839,79 +632,7 @@ def mine_aligned_corpus(
             )
     sense_buckets.clear()
 
-    # Maximal-span pruning: drop strict ZH/EN substrings whose co-occurrence and
-    # Dice are already captured by a longer phrase containing them.
-    raw_phrase_rows: list[dict[str, Any]] = []
-    n_rows = max(aligned_rows, 1)
-    for (zg, eg), c_both in phrase_both_counts.items():
-        if c_both < min_phrase_cooccur:
-            continue
-        c_zh = phrase_zh_counts[zg]
-        c_en = phrase_en_counts[eg]
-        if c_zh <= 0 or c_en <= 0:
-            continue
-        dice = (2.0 * c_both) / (c_zh + c_en)
-        pmi = math.log2((c_both * n_rows) / (c_zh * c_en))
-        if dice < min_phrase_dice or pmi < min_phrase_pmi:
-            continue
-        raw_phrase_rows.append(
-            {
-                "phrase_zh": zg,
-                "phrase_en": eg,
-                "count_zh": c_zh,
-                "count_en": c_en,
-                "count_both": c_both,
-                "dice": round(dice, 6),
-                "pmi": round(pmi, 6),
-                "source_roles": sorted(phrase_spec.pairs.get((zg, eg), ())),
-            }
-        )
-
-    # Prune subsumed ZH fragments for the same EN phrase.
-    by_en: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in raw_phrase_rows:
-        by_en[row["phrase_en"]].append(row)
-    zh_pruned: list[dict[str, Any]] = []
-    for rows_for_en in by_en.values():
-        rows_for_en.sort(key=lambda r: (-len(r["phrase_zh"]), -r["count_both"], -r["dice"]))
-        kept_for_en: list[dict[str, Any]] = []
-        for cand_row in rows_for_en:
-            cz = cand_row["phrase_zh"]
-            subsumed = any(
-                cz != k["phrase_zh"]
-                and cz in k["phrase_zh"]
-                and cand_row["count_both"] <= k["count_both"] * 1.05
-                and cand_row["dice"] <= k["dice"] + 0.02
-                for k in kept_for_en
-            )
-            if not subsumed:
-                kept_for_en.append(cand_row)
-        zh_pruned.extend(kept_for_en)
-
-    # Prune subsumed EN fragments for the same ZH phrase.
-    phrases_by_zh: dict[str, list[dict[str, Any]]] = defaultdict(list)
-    for row in zh_pruned:
-        phrases_by_zh[row["phrase_zh"]].append(row)
-
-    phrase_rows: list[dict[str, Any]] = []
-    for zg in sorted(phrases_by_zh):
-        cands = phrases_by_zh[zg]
-        cands.sort(key=lambda r: (-(r["phrase_en"].count(" ") + 1), -r["count_both"], -r["dice"], r["phrase_en"]))
-        kept_for_zh: list[dict[str, Any]] = []
-        for cand_row in cands:
-            ce = cand_row["phrase_en"]
-            subsumed = any(
-                ce != k["phrase_en"]
-                and _contains_en_phrase(k["phrase_en"], ce)
-                and cand_row["count_both"] <= k["count_both"] * 1.05
-                and cand_row["dice"] <= k["dice"] + 0.02
-                for k in kept_for_zh
-            )
-            if not subsumed:
-                kept_for_zh.append(cand_row)
-        kept_for_zh.sort(key=lambda r: (-r["dice"], -r["count_both"], -r["pmi"], r["phrase_en"]))
-        phrase_rows.extend(kept_for_zh[:max_phrases_per_zh])
-    phrase_rows.sort(key=lambda r: (-r["count_both"], -r["dice"], r["phrase_zh"]))
+    phrase_rows = _verify_phrases(delimited, body)
 
     stats = {
         "schema_version": MINING_SCHEMA_VERSION,
@@ -922,9 +643,7 @@ def mine_aligned_corpus(
         "sense_rows": len(sense_rows),
         "multi_translation_surfaces": multi_translation_surfaces,
         "multi_role_surfaces": multi_role_surfaces,
-        "phrase_candidates_zh": len(phrase_spec.zh_cands),
-        "phrase_candidates_en": len(phrase_spec.en_cands),
-        "phrase_candidate_pairs": len(phrase_spec.pairs),
+        "phrase_candidate_pairs": len(delimited),
         "phrase_rows_verified": len(phrase_rows),
     }
 

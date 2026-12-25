@@ -193,7 +193,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         ),
         # Intentionally share exact surface "风刃" with Skill_5001_SkillName!
         ("FavorRoleInfo_1001_TalentName", "风刃", "風刃", "Gale Edge"),
-        ("FavorRoleInfo_1001_TalentDoc", "与风卫队巡查官相关的记录。", "與風衛隊巡查官相關的記錄。", "Record of the Wind Guard Inspector."),
+        ("FavorRoleInfo_1001_TalentDoc", "与「风卫队巡查官」相关的记录。", "與「風衛隊巡查官」相關的記錄。", "Record of the \"Wind Guard Inspector\"."),
         ("FavorRoleInfo_1001_TalentCertification", "状态稳定。", "狀態穩定。", "Stable."),
         ("FavorRoleInfo_1001_CN", "声优甲", "聲優甲", "VA Alpha"),
         ("FavorRoleInfo_1001_JP", "声優乙", "聲優乙", "VA Beta"),
@@ -232,7 +232,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         ("Country_2_Title", "南境", "南境", "Southland"),
         ("Term850001_Title", "星辉", "星輝", "Starlight"),
         ("Term850001_Desc", "古老组织。", "古老組織。", "Ancient order."),
-        # Extra corpus rows for surface_prior, senses, and phrase Dice/PMI
+        # Extra corpus rows for surface_prior, senses, and phrase support
         ("LevelPlay_10_Name", "风刃", "風刃", "Wind Slash"),
         ("Main_100_1", "清风正在等待。", "清風正在等待。", "Qingfeng is waiting."),
         ("Main_100_2", "清风出发前往北境。", "清風出發前往北境。", "Qingfeng sets off for Northland."),
@@ -317,14 +317,7 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     assert len(compact) <= 600
 
     # 3. Single-pass streaming mining
-    mining = mine_aligned_corpus(
-        root,
-        archive.cards,
-        archive.cv_names,
-        min_phrase_cooccur=2,
-        min_phrase_dice=0.3,
-        min_phrase_pmi=1.0,
-    )
+    mining = mine_aligned_corpus(root, archive.cards, archive.cv_names)
     assert mining.aligned_rows >= 40
 
     # CV names must be written with field_family='cv_name' and prior=0.0
@@ -358,15 +351,13 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         r["field_role"] for r in wind_senses
     }
 
-    # Compound phrase verified by Dice/PMI; subsumed fragments should be pruned
-    assert any(
-        r["phrase_zh"] == "风卫队巡查官" and r["phrase_en"] == "wind guard inspector"
-        for r in mining.phrase_rows
-    )
-    assert not any(
-        r["phrase_zh"] == "卫队巡查官" and r["phrase_en"] == "wind guard inspector"
-        for r in mining.phrase_rows
-    )
+    # Phrases are the names a row quotes on both sides or holds alone
+    assert {(r["phrase_zh"], r["phrase_en"]) for r in mining.phrase_rows} == {
+        ("风卫队巡查官", "Wind Guard Inspector"),
+        ("风卫队", "Wind Guard"),
+        ("北境", "Northland"),
+        ("清风", "Qingfeng"),
+    }
 
     # 4. Missing required archive table fails closed instead of silently dropping cards
     from wuwaterm.knowledge_builder import KnowledgeBuildError, extract_archive_and_mining
@@ -377,6 +368,52 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         extract_knowledge_archive(root)
     with pytest.raises(KnowledgeBuildError, match=missing_rel):
         extract_archive_and_mining(root)
+
+
+def test_phrases_are_the_names_official_text_delimits(tmp_path: Path) -> None:
+    rows = [
+        ("集谐·偏移", "Tune Strain - Shifting"),
+        ("恒谐·偏移", "Tune Concord - Shifting"),
+        ("恒谐·干涉", "Tune Concord - Interfered"),
+        ("确认提交", "Submit"),
+        ("找到「命运」。", 'Find "Fate".'),
+        # Two marked names, in a different order in each language
+        (
+            "<color=Highlight>朝圣船</color>与<color=Highlight>神启者</color>",
+            "The <color=Highlight>Enlightened One</color> and the <color=Highlight>Pilgrim's Sail</color>",
+        ),
+    ]
+    for i in range(6):
+        rows += [
+            (f"施加恒谐·偏移{i}层。", f"Inflict {i} stacks of Tune Concord - Shifting."),
+            (f"目标处于恒谐·干涉状态{i}秒。", f"The target is in Tune Concord - Interfered for {i}s."),
+            (f"施加集谐·偏移{i}层。", f"Inflict {i} stacks of Tune Strain - Shifting."),
+            (f"第{i}艘朝圣船已经启航。", f"Now the Pilgrim's Sail {i} has departed."),
+            (f"第{i}位神启者还在这里。", f"Now the Enlightened One {i} is still here."),
+            (f"点击确认提交第{i}份。", f"Submit item {i}."),
+            (f"这就是我的命运{i}。", f"This is my fate {i}."),
+        ]
+    for lang, idx in (("zh-Hans", 0), ("zh-Hant", 0), ("en", 1)):
+        _write_json(
+            tmp_path / "Textmaps" / lang / "multi_text" / "MultiText.json",
+            [{"Id": f"Row_{n}", "Content": row[idx]} for n, row in enumerate(rows)],
+        )
+
+    phrases = {r["phrase_zh"]: r["phrase_en"] for r in mine_aligned_corpus(tmp_path, ()).phrase_rows}
+
+    # Not there: the button 确认提交, 命运 (running text writes a lowercase
+    # "fate"), and 偏移, the generic half of two names.
+    assert phrases == {
+        "朝圣船": "Pilgrim's Sail",
+        "神启者": "Enlightened One",
+        "恒谐": "Tune Concord",
+        "恒谐·偏移": "Tune Concord - Shifting",
+        "恒谐偏移": "Tune Concord - Shifting",
+        "恒谐·干涉": "Tune Concord - Interfered",
+        "恒谐干涉": "Tune Concord - Interfered",
+        "集谐·偏移": "Tune Strain - Shifting",
+        "集谐偏移": "Tune Strain - Shifting",
+    }
 
 
 def test_classify_key_family_generic_rules() -> None:

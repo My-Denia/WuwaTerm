@@ -943,7 +943,20 @@ def _covered_by_longer_span(
     )
 
 
-_TERM_WORD_RE = re.compile(r"[A-Za-z]+")
+_TERM_WORD_RE = re.compile(r"[A-Za-z]+(?:['’][A-Za-z]+)*")
+
+
+def _all_content_words_capitalized(phrase: str) -> bool:
+    """Return True when ``phrase`` has content words and every one is capitalized."""
+    words = _TERM_WORD_RE.findall(phrase)
+    saw_content = False
+    for word in words:
+        if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
+            continue
+        saw_content = True
+        if not word[0].isupper():
+            return False
+    return saw_content
 
 
 def _is_term_styled_compound_official_phrase(
@@ -956,9 +969,9 @@ def _is_term_styled_compound_official_phrase(
     English source: every non-function word in each occurrence lacking local
     paragraph evidence must be capitalized (``Tune Concord``, ``Off-Tune``;
     not lowercase prose like ``new solar``).
-    Chinese source: the phrase table's official English rendering must contain
-    an uppercase letter (so lowercase ordinary phrases like ``certain
-    resonators`` never relax across paragraphs).
+    Chinese source: every non-function word in the phrase table's official
+    English rendering must be capitalized (so mixed-case ordinary phrases
+    like ``certain Resonators`` never relax across paragraphs).
     """
     if candidate.entity_type != "official_phrase":
         return False
@@ -968,21 +981,13 @@ def _is_term_styled_compound_official_phrase(
     if is_single_latin_word(surface) and "-" not in surface:
         return False
     if has_cjk(surface):
-        return any(ch.isupper() for ch in candidate.en)
+        return _all_content_words_capitalized(candidate.en)
     if not ungrounded_spans:
         return False
-    for start, end in ungrounded_spans:
-        words = _TERM_WORD_RE.findall(text[start:end])
-        saw_content = False
-        for word in words:
-            if word.casefold() in _PARTIAL_MISMATCH_STOPWORDS:
-                continue
-            saw_content = True
-            if not word[0].isupper():
-                return False
-        if not saw_content:
-            return False
-    return True
+    return all(
+        _all_content_words_capitalized(text[start:end])
+        for start, end in ungrounded_spans
+    )
 
 
 def _prompt_candidate_has_domain_context(

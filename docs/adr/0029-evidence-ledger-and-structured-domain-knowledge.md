@@ -89,6 +89,20 @@ that were coupled, not independent:
    out, the default build measured 86% less build time and a 94.5% smaller
    artifact.
 
+   *Revised 2026-12-25:* `kb_phrases` no longer comes from cutting sentences
+   into n-grams and keeping the pieces that co-occur; 73 of 100 sampled rows
+   were cut in the wrong place (`放变奏技` for `Intro`). A phrase now has to be
+   delimited by the official text itself, in the same way on both sides: a
+   whole short line, a colour or link tag, brackets or quotes. The running
+   text then has to confirm the pair (at least five rows, Dice 0.60, and the
+   English capitalised inside a sentence, which button captions are not). The
+   qualifying first part of a compound name (`恒谐` of `恒谐·偏移`) is added
+   when two names share it and it reaches Dice 0.80; the generic second part
+   (`偏移`, `技能`) is not. A
+   term the official text never delimits alone, such as `伤害加成`, is
+   therefore absent. Prompt admission checks a phrase against the whole request
+   before the 8-candidate limit applies, not after.
+
    Translation no longer puts bilingual examples into prompts. The opt-in
    `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` stayed off pending acceptance on
    unseen articles; the trial did not show less editing work, so its

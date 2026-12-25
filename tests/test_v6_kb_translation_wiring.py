@@ -146,33 +146,6 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
             not fact.entity_id.startswith("official_phrase:")
             for fact in result.structured_facts
         )
-        # The caller's caps still hold after the structured supplement.
-        capped = runtime.query_candidates_with_revision(
-            service,
-            "鸣潮中风卫队巡查官守护此处。",
-            max_candidates=1,
-            source_to_chinese=False,
-        ).candidates
-        assert len(capped) == 1
-        capped_scalars = runtime.query_candidates_with_revision(
-            service,
-            "鸣潮中风卫队巡查官守护此处。",
-            max_candidates=2,
-            max_scalars=50,
-            source_to_chinese=False,
-        ).candidates
-        assert len(capped_scalars) <= 2
-        assert (
-            sum(
-                len(c.source_surface)
-                + len(c.zh)
-                + len(c.en)
-                + len(c.context_gloss)
-                for c in capped_scalars
-            )
-            <= 50
-        )
-
         phrase_result = runtime.query_candidates_with_revision(
             service, "鸣潮中风卫队巡查官守护此处。", source_to_chinese=False
         )
@@ -250,6 +223,7 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
             ),
         ),
     )
+    ordinary_words = ("Fate", "Order", "Harbor", "Mirror", "Garden", "Shadow", "Winter", "Thunder")
     root = _write_structured_wutheringdata(tmp_path / "structured")
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
@@ -267,6 +241,7 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
                     (zh, en.casefold(), 120, 0.95, 11.0)
                     for zh, en in covered_long_phrases
                 ),
+                *((f"官方{en}", en, 200, 0.99, 11.0) for en in ordinary_words),
                 ("恒谐", "Tune Concord", 57, 1.0, 12.4),
                 ("恒谐", "tune concord", 10, 0.80, 9.0),
                 ("共鸣模态", "Resonance Mode", 120, 0.98, 11.3),
@@ -323,6 +298,19 @@ def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases
         assert ("Boss", "老大") not in rendered
         for _zh, en in covered_long_phrases:
             assert all(surf.casefold() != en.casefold() for surf, _ in rendered)
+
+        # Eight higher-Dice words without game context do not use up the
+        # candidate limit before the fitting term is looked at.
+        _exact_plain, plan_plain = translator.plan_translation(
+            f"Qingfeng fights with a Rectifier.\n\nThe old song names {', '.join(ordinary_words)}.",
+            to_chinese=True,
+        )
+        assert plan_plain is not None and plan_plain.domain_knowledge_render is not None
+        assert {
+            cand.zh
+            for cand in plan_plain.domain_knowledge_render.selected_candidates
+            if cand.entity_type == "official_phrase"
+        } == {"音感仪"}
 
         # A fragment alias ("恒谐" for "恒谐伤害") must not mask the complete
         # official phrase "恒谐=Tune Concord" on the same span, and case-insensitive

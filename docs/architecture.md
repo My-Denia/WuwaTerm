@@ -348,7 +348,8 @@ projects the v6 structured evidence: bounded target-language dossier and sense
 facts are returned beside the candidates as a separate immutable structure
 (never as candidate fields) for real entity-level exact hits and for
 locked/referenced official surfaces resolved through indexed name/alias
-lookups, while source-side official compound phrases join as late soft
+lookups, while source-side official phrases (names the official text
+delimits alike in both languages) join as late soft
 candidates that require independent domain context and never supply it
 themselves. Every structured read stays bounded. The mined surface priors
 remain a shield signal in the reader's shared admission, not a second filter:

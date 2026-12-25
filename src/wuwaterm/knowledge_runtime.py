@@ -19,13 +19,11 @@ import time
 from collections.abc import Callable, Collection, Iterator, Sequence
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
 from .domain_knowledge import (
-    DEFAULT_MAX_CANDIDATES,
-    DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
     StructuredEntityFact,
@@ -331,7 +329,7 @@ _MAX_DOSSIER_FACTS = 3
 _MAX_HINT_CHARS = 64
 _MAX_SENSE_SURFACES = 6
 _MAX_ANCHOR_SURFACES = 8
-# Empirical Dice floor for mined ``kb_phrases`` rows entering translation
+# Empirical Dice floor for ``kb_phrases`` rows entering translation
 # prompts (only 0.0 and 0.60 were compared on the offline corpus).
 _MIN_PHRASE_DICE = 0.60
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
@@ -747,38 +745,6 @@ def _enrich_with_structured_evidence(
     )
 
 
-def _cap_domain_knowledge_candidates(
-    candidates: Sequence[DomainKnowledgeCandidate],
-    *,
-    max_candidates: int,
-    max_scalars: int,
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Enforce the caller's count/scalar caps after the structured supplement.
-
-    Uses the same per-candidate cost as prompt admission (surface plus both
-    language fields plus the retained gloss), trimming a gloss that does not
-    fit and skipping a candidate whose base fields cannot fit at all.
-    """
-    if max_candidates <= 0 or max_scalars <= 0:
-        return ()
-    kept: list[DomainKnowledgeCandidate] = []
-    used = 0
-    for candidate in candidates:
-        if len(kept) >= max_candidates or used >= max_scalars:
-            break
-        base = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
-        if base > max_scalars - used:
-            continue
-        allowed = max_scalars - used - base
-        if len(candidate.context_gloss) > allowed:
-            candidate = replace(
-                candidate, context_gloss=candidate.context_gloss[:allowed].rstrip()
-            )
-        kept.append(candidate)
-        used += base + len(candidate.context_gloss)
-    return tuple(kept)
-
-
 class KnowledgeRuntime:
     """Thread-safe, revision-checked read-only runtime wrapper for ``knowledge.db``.
 
@@ -1169,8 +1135,6 @@ class KnowledgeRuntime:
         reference_surfaces: Collection[str] = (),
         anchor_surfaces: Collection[str] = (),
         use_graph: bool = True,
-        max_candidates: int = DEFAULT_MAX_CANDIDATES,
-        max_scalars: int = DEFAULT_MAX_SCALARS,
         source_to_chinese: bool | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
@@ -1195,8 +1159,6 @@ class KnowledgeRuntime:
                         reference_surfaces=reference_surfaces,
                         anchor_surfaces=anchor_surfaces,
                         use_graph=use_graph,
-                        max_candidates=max_candidates,
-                        max_scalars=max_scalars,
                         prose_translation=True,
                         source_to_chinese=source_to_chinese,
                     )
@@ -1250,22 +1212,14 @@ class KnowledgeRuntime:
             return DomainKnowledgeCandidatesResult()
         with self._lock:
             self._note_query_ok_locked(reader)
-        # The caller's caps still hold after the structured supplement: the
-        # phrase rows and background facts are additional, never a way around
-        # ``max_candidates``/``max_scalars``.
-        capped = _cap_domain_knowledge_candidates(
-            candidates, max_candidates=max_candidates, max_scalars=max_scalars
-        )
-        kept_ids = {candidate.entity_id for candidate in capped}
-        structured_facts = tuple(
-            fact
-            for fact in structured_facts
-            if fact.anchored or fact.entity_id in kept_ids
-        )
-        if not capped and not structured_facts:
+        # Nothing is cut here: prompt admission checks each candidate against
+        # the whole request first and applies the one count/scalar budget after
+        # that, so a phrase it would reject cannot take the place of one it
+        # would keep.
+        if not candidates and not structured_facts:
             return DomainKnowledgeCandidatesResult()
         return DomainKnowledgeCandidatesResult(
-            candidates=capped,
+            candidates=tuple(candidates),
             knowledge_revision=revision,
             structured_facts=structured_facts,
         )
