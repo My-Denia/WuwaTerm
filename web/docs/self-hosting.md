@@ -357,14 +357,13 @@ Public Sites mode keeps translation memory in page memory. Only when you enable
 “Send personal references” does the browser save an opt-in flag in `localStorage`
 (containing no manuscript text, terms or translations). In both public and
 self-hosted modes, **Auto-save draft in this browser** is also off by default:
-only after you enable it does the browser store the opt-in flag and the same
-`.wuwaterm` manuscript payload as “Save manuscript” (never standalone My terms or
-Translation memory) in IndexedDB on the user's device only, with one-click
-restore on reload (keeping at most the 10 most recent unrecovered drafts and
-pruning older ones when a page opens). Turning the switch off clears the stored
-drafts immediately;
-users can also clear them with “Clear local draft”, by clearing the manuscript,
-or by clearing site data.
+only after you enable it does the browser store the opt-in flag and manuscripts
+from manuscript mode (the same `.wuwaterm` payload as “Save manuscript”, never
+standalone My terms or Translation memory) in IndexedDB on the user's device
+only, with one-click restore on reload. Turning the switch off clears all stored
+drafts immediately; “Clear local draft” deletes this tab's draft and unrecovered
+drafts without deleting drafts open in other tabs; clearing the manuscript
+deletes this tab's draft; clearing site data removes everything.
 
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;

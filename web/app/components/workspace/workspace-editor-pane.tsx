@@ -612,7 +612,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </>}
       </div>
     </form>
-    {quick && <LocalDraftBar lang={lang} localDraft={localDraft} />}
+    {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
     <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
       const file = e.target.files?.[0];

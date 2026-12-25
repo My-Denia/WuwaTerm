@@ -16,7 +16,7 @@ import type {
   Snapshot,
   Span,
 } from '../../../lib/workbench-model';
-import type { LocalDraftRecord } from '../../../lib/local-draft';
+import type { LocalDraftSummary } from '../../../lib/local-draft';
 import { Excerpt } from './workspace-excerpt';
 import type { SidebarUnsavedState } from './use-canonical-guard';
 
@@ -36,7 +36,7 @@ export type RevisionIntent = {
 export type PendingReplacement =
   | { kind: 'text'; text: string }
   | { kind: 'query'; text: string }
-  | { kind: 'workfile'; workfile: PendingWorkfile; localDraftRecord?: LocalDraftRecord }
+  | { kind: 'workfile'; workfile: PendingWorkfile; localDraftSummary?: LocalDraftSummary }
   | { kind: 'structured'; structured: PendingStructuredImport }
   | { kind: 'structured_columns'; structured: PendingStructuredImport }
   | { kind: 'retranslate' };

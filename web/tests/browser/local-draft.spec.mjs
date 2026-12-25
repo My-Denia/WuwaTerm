@@ -48,33 +48,81 @@ async function openTab(page) {
   await openManuscript(page, { review: false });
 }
 
-test('1. click Restore after reload recovers full manuscript and replaces the old record', async ({ page }) => {
+test('1. enabling with existing content saves immediately, and clicking Restore after reload adopts the same record', async ({ page }) => {
   await openTab(page);
-  await page.getByTestId('local-draft-toggle').check();
+  // Enter manuscript content BEFORE turning the toggle on (catches lock deadlock on enable-with-content).
   await fillEditor(page, '#review-source', '今汐在今州城巡视。');
   await fillEditor(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
-  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
+  await page.waitForTimeout(300);
+
+  await page.getByTestId('local-draft-toggle').check();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 2_000 });
+  await expect(page.locator('.manuscript-save-state')).toContainText('还没存成文件；已暂存在这个浏览器里。');
   const before = await readStorage(page);
   expect(before.drafts).toHaveLength(1);
-  const oldId = before.drafts[0].id;
+  const originalId = before.drafts[0].id;
 
-  // Reload: saved locally, so reload proceeds cleanly and shows the recovery bar without auto-overwriting.
+  // Reload lands on quick mode where only the recovery bar is shown (toggle is manuscript-only).
   await page.reload();
+  await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'quick');
+  await expect(page.getByTestId('local-draft-toggle')).toHaveCount(0);
   await expect(page.getByTestId('local-draft-recovery')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId('local-draft-recovery')).toContainText('今汐在今州城巡视');
 
-  // Click Restore: full content comes back and old record is deleted only after the new tab writes its own copy.
+  // Click Restore: recovers full manuscript into manuscript mode and takes over the original record id.
   await page.getByTestId('local-draft-restore-btn').click();
   await expectEditorValue(page, '#review-source', '今汐在今州城巡视。', { timeout: 15_000 });
   await expectEditorValue(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
   await expect(page.getByTestId('local-draft-recovery')).toHaveCount(0);
   await expect.poll(async () => {
     const s = await readStorage(page);
-    return { count: s.drafts.length, hasOld: s.drafts.some(r => r.id === oldId) };
-  }, { timeout: 10_000 }).toEqual({ count: 1, hasOld: false });
+    return { count: s.drafts.length, id: s.drafts[0]?.id };
+  }, { timeout: 10_000 }).toEqual({ count: 1, id: originalId });
 });
 
-test('2. turning off clears the table and stops another open tab from writing', async ({ context, page }) => {
+test('2. continuous typing flushes to disk within the 5s max-wait without pausing', async ({ page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await page.locator('#review-source').click();
+
+  let savedDuringTyping = false;
+  for (let i = 0; i < 28; i += 1) {
+    await page.keyboard.type('字');
+    await page.waitForTimeout(260);
+    if (i >= 22 && !savedDuringTyping) {
+      const s = await readStorage(page);
+      if (s.drafts.length === 1 && s.drafts[0].text.includes('字字字字字')) {
+        savedDuringTyping = true;
+      }
+    }
+  }
+  expect(savedDuringTyping).toBe(true);
+});
+
+test('3. switching tab flushes through the same state path, and clearing the manuscript empties disk', async ({ page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await fillEditor(page, '#review-source', '切走标签页之前刚打的字');
+  await page.waitForTimeout(250);
+
+  // Simulate switching away and back before the debounce fires.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 5_000 }).toBe(1);
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+
+  // Clearing the manuscript must delete that record from IndexedDB.
+  await page.getByRole('button', { name: '清空稿件', exact: true }).click();
+  await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 5_000 }).toBe(0);
+});
+
+test('4. turning off clears the table and stops another open tab from writing', async ({ context, page }) => {
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
   await fillEditor(page, '#review-source', '第一页内容。');
@@ -86,20 +134,18 @@ test('2. turning off clears the table and stops another open tab from writing', 
   await fillEditor(page2, '#review-source', '第二页内容。');
   await expect(page2.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
 
-  // Turn off in Tab 1: flag removed, table cleared, Tab 2 flips off via storage event and stops writing.
   await page.getByTestId('local-draft-toggle').uncheck();
   await expect(page2.getByTestId('local-draft-toggle')).not.toBeChecked({ timeout: 10_000 });
   await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 10_000 }).toBe(0);
   expect((await readStorage(page)).local['wuwaterm.localDraftEnabled']).toBeUndefined();
 
-  // Further edits in Tab 2 must not write back to IndexedDB.
   await fillEditor(page2, '#review-source', '关闭后在第二页继续编辑。');
   await page2.waitForTimeout(1100);
   expect((await readStorage(page2)).drafts).toHaveLength(0);
   await page2.close();
 });
 
-test('3. two tabs editing simultaneously never overwrite each other', async ({ context, page }) => {
+test('5. two tabs editing simultaneously never overwrite each other', async ({ context, page }) => {
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
   await fillEditor(page, '#review-source', '第一章原文。');
@@ -108,13 +154,11 @@ test('3. two tabs editing simultaneously never overwrite each other', async ({ c
 
   const page2 = await context.newPage();
   await openTab(page2);
-  // Tab 1 holds its Web Lock, so Tab 2 does not show Tab 1's active draft as abandoned.
   await expect(page2.getByTestId('local-draft-recovery')).toHaveCount(0);
   await fillEditor(page2, '#review-source', '第二章原文。');
   await fillEditor(page2, '#review-target', 'Chapter 2 target.');
   await expect(page2.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
 
-  // Edit Tab 1 again while Tab 2 is still open; both records coexist independently.
   await fillEditor(page, '#review-target', 'Chapter 1 revised.');
   await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器', { timeout: 10_000 });
   await expect.poll(async () => {
@@ -126,7 +170,7 @@ test('3. two tabs editing simultaneously never overwrite each other', async ({ c
   await page2.close();
 });
 
-test('4. default off writes zero storage; when enabled, saved draft excludes personal termbase and TM', async ({ page }) => {
+test('6. default off writes zero storage; when enabled, saved draft excludes personal termbase and TM', async ({ page }) => {
   const apiRequests = [];
   await openTab(page);
   page.on('request', req => { if (req.url().includes('/api/')) apiRequests.push(req.url()); });
@@ -138,7 +182,6 @@ test('4. default off writes zero storage; when enabled, saved draft excludes per
   await fillEditor(page, '#review-source', '今汐在今州城巡视。');
   await fillEditor(page, '#review-target', 'Jinhsi patrols Jinzhou City.');
 
-  // Add a personal termbase entry.
   await openInspectorTab(page, 'terms');
   const myTerms = page.locator('.my-terms');
   const expandTerms = myTerms.getByRole('button', { name: '展开', exact: true });
@@ -147,7 +190,6 @@ test('4. default off writes zero storage; when enabled, saved draft excludes per
   await myTerms.locator('#my-terms-target').fill('PRIVATE_TERMBASE_ONLY');
   await myTerms.getByRole('button', { name: '添加条目', exact: true }).click();
 
-  // Import a standalone translation memory entry.
   await openInspectorTab(page, 'memory');
   const myMemory = page.locator('.my-memory');
   const expandMem = myMemory.getByRole('button', { name: '展开', exact: true });

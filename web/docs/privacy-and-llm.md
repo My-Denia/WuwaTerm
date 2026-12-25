@@ -36,16 +36,16 @@ charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
 parts and how often each may still be sent without a charge, in process memory
 only: never the text, never in the database, cleared on restart. Results remain in the current page by default, and refreshing or closing clears
 them. **Auto-save draft in this browser** is off by default; only after you turn
-it on does the browser store the opt-in flag and keep the same `.wuwaterm`
-manuscript payload as “Save manuscript” (including character profiles and
-adopted translations in the manuscript, never standalone My terms or
-Translation memory) in IndexedDB on this device only — never uploaded and never
-sent in requests — so you can restore it with one click after reloading or
-reopening. At most the 10 most recent unrecovered drafts are kept; older ones
-are removed automatically when a page opens. Turning the switch off immediately
-clears the stored drafts and
-preference; clicking “Clear local draft”, clearing the manuscript, or clearing
-site data also deletes it. The review workbench asks before link navigation when
+it on does the browser store the opt-in flag and keep manuscripts edited in
+manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including
+character profiles and adopted translations in the manuscript, never standalone
+My terms or Translation memory) in IndexedDB on this device only — never
+uploaded and never sent in requests — so you can restore them with one click
+after reloading or reopening. Turning the switch off immediately clears all
+stored drafts and the preference; clicking “Clear local draft” deletes this
+tab's draft and unrecovered drafts without deleting drafts open in other tabs;
+clearing the manuscript deletes this tab's draft; clearing site data removes
+everything. The review workbench asks before link navigation when
 work cannot be restored from the imported manuscript (or has not yet been written
 to the browser draft, or when unexported My terms / Translation memory remain).
 Cross-page links load full documents, so Back, Forward and reload request the

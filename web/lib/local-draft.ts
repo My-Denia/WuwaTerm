@@ -6,7 +6,7 @@ import type { ImportFileLike } from './workbench-model.ts';
 
 export const LOCAL_DRAFT_KEY = 'wuwaterm.localDraftEnabled';
 export const LOCAL_DRAFT_DEBOUNCE_MS = 700;
-export const MAX_UNCLAIMED_DRAFTS = 10;
+export const LOCAL_DRAFT_MAX_WAIT_MS = 5000;
 
 const DB_NAME = 'wuwaterm-local-draft';
 const STORE_NAME = 'drafts';
@@ -19,11 +19,20 @@ export type LocalDraftRecord = {
   text: string;
 };
 
+export type LocalDraftSummary = {
+  id: string;
+  savedAt: number;
+  snippet: string;
+};
+
 export type DraftWriteResult =
   | { ok: true; savedAt: number }
   | { ok: false; reason: 'disabled' | 'quota' | 'failed' };
 
-export function isQuotaError(cause: unknown): boolean {
+let openDb: IDBDatabase | null = null;
+let openingDb: Promise<IDBDatabase> | null = null;
+
+function isQuotaError(cause: unknown): boolean {
   const err = cause as { name?: unknown; code?: unknown } | null;
   return (
     err?.name === 'QuotaExceededError'
@@ -82,8 +91,7 @@ export function makeDraftFile(text: string): ImportFileLike {
   };
 }
 
-/** Opening words of a stored manuscript JSON for the recovery bar; returns '' on unreadable text. */
-export function draftSnippet(text: string, maxChars = 48): string {
+function extractSnippet(text: string, maxChars = 48): string {
   try {
     const parsed = JSON.parse(text) as { source?: unknown; target?: unknown } | null;
     const raw = (typeof parsed?.source === 'string' && parsed.source.trim())
@@ -131,14 +139,20 @@ export function formatDraftTimestamp(
   }
 }
 
-export function acquireDraftLock(id: string): Promise<() => void> {
+export function tryAcquireDraftLock(id: string): Promise<(() => void) | null> {
   return new Promise(resolve => {
     void navigator.locks
-      .request(`${LOCK_PREFIX}${id}`, () => new Promise<void>(release => {
-        resolve(release);
-      }))
+      .request(`${LOCK_PREFIX}${id}`, { ifAvailable: true }, lock => {
+        if (!lock) {
+          resolve(null);
+          return;
+        }
+        return new Promise<void>(release => {
+          resolve(release);
+        });
+      })
       .catch(() => {
-        resolve(() => {});
+        resolve(null);
       });
   });
 }
@@ -153,43 +167,69 @@ function isLocalDraftRecord(row: unknown): row is LocalDraftRecord {
   );
 }
 
-async function withStore<T>(
-  mode: IDBTransactionMode,
-  run: (store: IDBObjectStore) => IDBRequest<T> | void,
-): Promise<T> {
-  const db = await new Promise<IDBDatabase>((resolve, reject) => {
+/** Keeps one open IndexedDB connection while enabled so pagehide can queue a put synchronously. */
+export function openDraftDb(): Promise<IDBDatabase> {
+  if (openDb) return Promise.resolve(openDb);
+  if (openingDb) return openingDb;
+  openingDb = new Promise<IDBDatabase>((resolve, reject) => {
     const request = indexedDB.open(DB_NAME, 1);
     request.onupgradeneeded = () => {
       if (!request.result.objectStoreNames.contains(STORE_NAME)) {
         request.result.createObjectStore(STORE_NAME, { keyPath: 'id' });
       }
     };
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onclose = () => {
+        if (openDb === db) openDb = null;
+      };
+      openDb = db;
+      openingDb = null;
+      resolve(db);
+    };
+    request.onerror = () => {
+      openingDb = null;
+      reject(request.error);
+    };
   });
-  try {
-    return await new Promise<T>((resolve, reject) => {
-      const transaction = db.transaction(STORE_NAME, mode);
-      const request = run(transaction.objectStore(STORE_NAME));
-      let result = undefined as T;
-      if (request) {
-        request.onsuccess = () => {
-          result = request.result;
-        };
-      }
-      transaction.oncomplete = () => resolve(result);
-      transaction.onerror = () => reject(transaction.error ?? request?.error);
-      transaction.onabort = () => reject(transaction.error ?? request?.error);
-    });
-  } finally {
-    db.close();
-  }
+  return openingDb;
 }
 
-export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftRecord[]> {
+export function closeDraftDb(): void {
+  if (openDb) {
+    openDb.close();
+    openDb = null;
+  }
+  openingDb = null;
+}
+
+function runTx<T>(
+  db: IDBDatabase,
+  mode: IDBTransactionMode,
+  run: (store: IDBObjectStore) => IDBRequest<T> | void,
+): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const transaction = mode === 'readwrite'
+      ? db.transaction(STORE_NAME, mode, { durability: 'strict' })
+      : db.transaction(STORE_NAME, mode);
+    const request = run(transaction.objectStore(STORE_NAME));
+    let result = undefined as T;
+    if (request) {
+      request.onsuccess = () => {
+        result = request.result;
+      };
+    }
+    transaction.oncomplete = () => resolve(result);
+    transaction.onerror = () => reject(transaction.error ?? request?.error);
+    transaction.onabort = () => reject(transaction.error ?? request?.error);
+  });
+}
+
+export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSummary[]> {
   if (!isLocalDraftEnabled()) return [];
+  const db = openDb ?? await openDraftDb();
   const [rows, lockState] = await Promise.all([
-    withStore<unknown[]>('readonly', store => store.getAll()),
+    runTx<unknown[]>(db, 'readonly', store => store.getAll()),
     navigator.locks.query(),
   ]);
   const heldIds = new Set<string>();
@@ -201,7 +241,18 @@ export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftRe
   return (rows ?? [])
     .filter(isLocalDraftRecord)
     .filter(row => row.id !== ownId && !heldIds.has(row.id))
-    .sort((a, b) => b.savedAt - a.savedAt);
+    .sort((a, b) => b.savedAt - a.savedAt)
+    .map(row => ({
+      id: row.id,
+      savedAt: row.savedAt,
+      snippet: extractSnippet(row.text),
+    }));
+}
+
+export async function readDraftText(id: string): Promise<string | null> {
+  const db = openDb ?? await openDraftDb();
+  const row = await runTx<unknown>(db, 'readonly', store => store.get(id));
+  return isLocalDraftRecord(row) ? row.text : null;
 }
 
 export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteResult> {
@@ -210,7 +261,9 @@ export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteRe
     return { ok: false, reason: 'failed' };
   }
   try {
-    await withStore<void>('readwrite', store => {
+    // When openDb is already open, this skips any await and queues put() synchronously (needed for pagehide).
+    const db = openDb ?? await openDraftDb();
+    await runTx<void>(db, 'readwrite', store => {
       store.put(record);
     });
   } catch (cause) {
@@ -224,21 +277,29 @@ export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteRe
   return { ok: true, savedAt: record.savedAt };
 }
 
-export function deleteDrafts(ids: readonly string[]): Promise<void> {
-  if (ids.length === 0) return Promise.resolve();
-  return withStore<void>('readwrite', store => {
-    for (const id of ids) {
-      store.delete(id);
-    }
-  }).catch(() => {});
+export async function deleteDrafts(ids: readonly string[]): Promise<boolean> {
+  if (ids.length === 0) return true;
+  try {
+    const db = openDb ?? await openDraftDb();
+    await runTx<void>(db, 'readwrite', store => {
+      for (const id of ids) {
+        store.delete(id);
+      }
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }
 
-export function deleteDraft(id: string): Promise<void> {
-  return deleteDrafts([id]);
-}
-
-export function clearAllDrafts(): Promise<void> {
-  return withStore<void>('readwrite', store => {
-    store.clear();
-  }).catch(() => {});
+export async function clearAllDrafts(): Promise<boolean> {
+  try {
+    const db = openDb ?? await openDraftDb();
+    await runTx<void>(db, 'readwrite', store => {
+      store.clear();
+    });
+    return true;
+  } catch {
+    return false;
+  }
 }

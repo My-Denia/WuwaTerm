@@ -597,14 +597,14 @@ export function DocumentWorkspace() {
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
-  const { canonical, computeCanonicalSync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { canonical, computeCanonicalSync, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, holdsWork, canonical, computeCanonicalSync, saveView,
+    doc, quick, holdsWork, draft, canonical, computeCanonicalSync, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
-    onNeedsConfirm: (workfile, localDraftRecord) => setPendingImport({ kind: 'workfile', workfile, localDraftRecord }),
+    onNeedsConfirm: (workfile, localDraftSummary) => setPendingImport({ kind: 'workfile', workfile, localDraftSummary }),
   });
   const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
 
@@ -617,7 +617,7 @@ export function DocumentWorkspace() {
     : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
     : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
   const { saveStateText, noticeText, errorTextValue, errorDetails } = formatWorkspaceStatus({
-    lang, saveView, notice, contextTrimmed, error, sourceLength,
+    lang, saveView, manuscriptSavedLocally, notice, contextTrimmed, error, sourceLength,
   });
 
   const verdictFilterRef = useRef(verdictFilter);
@@ -1127,7 +1127,7 @@ export function DocumentWorkspace() {
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
         else {
           replaceWithWorkfile(pending.workfile);
-          if (pending.localDraftRecord) localDraft.markConfirmedRestore(pending.localDraftRecord);
+          if (pending.localDraftSummary) localDraft.markConfirmedRestore(pending.localDraftSummary);
         }
       }}
     />

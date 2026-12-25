@@ -38,10 +38,10 @@ totals — not input, output, request IDs, browser identifiers or per-person
 allowances. So that a part translated again after a lost connection is not
 charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
 parts and how often each may still be sent without a charge, in process memory
-only: never the text, never in the database, cleared on restart. Results remain in the current page. The review workbench asks before
+only: never the text, never in the database, cleared on restart. Results remain in the current page unless the user turns on browser-local drafts (off by default). The review workbench asks before
 an ordinary leave or refresh when that page cannot restore the work from the
 manuscript imported in the visit. The site cannot confirm a manuscript
-download reached disk, and a crash or forced quit can still discard the page.
+download reached disk, and without browser-local drafts, a crash or forced quit can still discard the page.
 
 That application boundary is not a promise that every infrastructure layer has
 zero logs or retention. Hosting, network transport and the configured model
