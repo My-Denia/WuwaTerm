@@ -382,7 +382,10 @@ start again from zero.
 
 For versions after `0.27.0`, upgrade the Core API to `0.43.0` or later first. With
 an older Core nothing fails or goes missing, but if a translation is cut off with
-1,801 to 2,000 characters left, continuing it can count one part twice.
+1,801 to 2,000 characters left, continuing it can count one part twice. If you
+installed with `deploy/setup.sh`, follow
+[Upgrade WuwaTerm-Web](../../docs/self-hosting.md#upgrade-wuwaterm-web) from a
+checkout of the new Core tag, not from the old one.
 
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;
