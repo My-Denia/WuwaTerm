@@ -145,9 +145,10 @@ test('3. switching tab flushes through the same state path, and clearing the man
   });
   await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
 
-  // Clearing the manuscript must delete that record from IndexedDB.
+  // Clearing the manuscript must delete that record from IndexedDB and clear the saved status.
   await page.getByRole('button', { name: '清空稿件', exact: true }).click();
   await expect.poll(async () => (await readStorage(page)).drafts.length, { timeout: 5_000 }).toBe(0);
+  await expect(page.getByTestId('local-draft-status')).not.toContainText('已暂存到当前浏览器');
 });
 
 test('4. turning off clears the table and stops another open tab from writing', async ({ context, page }) => {

@@ -413,15 +413,17 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       const runtime = runtimeRef.current;
       if (!runtime.enabled || !runtime.activeId) return;
       stopTimers(runtime);
-      const seq = ++runtime.seq;
+      runtime.seq += 1;
       const ownId = runtime.activeId;
       runtime.lastEpoch = runtime.options.doc.getSnapshot().documentEpoch;
       runtime.lastSaved = null;
       runtime.cleared = null;
       runtime.options.onSavedCanonicalChange(null);
+      setView(prev => ({ ...prev, savedAt: null, status: 'idle' }));
       void deleteDraft(ownId).then(ok => {
-        if (runtime.seq !== seq || !runtime.enabled) return;
-        setView(prev => ({ ...prev, savedAt: null, status: ok ? 'idle' : 'delete_failed' }));
+        if (!ok && runtime.enabled) {
+          setView(prev => ({ ...prev, status: 'delete_failed' }));
+        }
       });
     },
     toggleEnabled(next) {
