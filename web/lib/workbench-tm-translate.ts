@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, insertionOf, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
+  answered, changeOf, documentOf, hasWritten, insertionOf, isBrokenPair, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -1301,6 +1301,11 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   if (view.pair.status !== 'untranslated' && (!isRetranslate || view.pair.hard_cut)) return;
   const epoch = host.rt.documentEpoch;
   const range = { start: view.pair.source.core_start, end: view.pair.source.core_end };
+  // The result would take the place of another part's translation.
+  if (isRetranslate && isBrokenPair(d, { source: range, target: { start: view.pair.target.core_start, end: view.pair.target.core_end } })) {
+    host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
+    return;
+  }
   const abort = new AbortController();
   host.rt.pairAbort = abort;
   host.setState({ pairTranslating: view.pair.index, tmReceipt: null });

@@ -19,7 +19,7 @@ import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import {
-  alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
+  alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -283,6 +283,9 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const state = host.getState();
   const { draft, reports } = state;
   const sourceSegments = segmentParagraphs(draft.source);
+  if (pairDoubts(draft).apart.has(activeIndex)) {
+    return { target: draft.target, alignments: draft.alignments, splice: null, applied: false, reason: 'unaligned_target' };
+  }
   const outcome = applySegmentSuggestionResult(draft.target, sourceSegments, activeIndex, suggestionText, {
     source: draft.source,
     alignments: draft.alignments,

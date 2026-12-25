@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
+import { changeOf, documentOf, editedByHand, followDraft, isBrokenPair, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
 import type { Rule } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -1154,6 +1154,8 @@ export class WorkbenchController {
     const { draft, lastTranslation } = this.state;
     if (view) {
       const [source, target] = [view.pair.source, view.pair.target].map(side => ({ start: side.core_start, end: side.core_end }));
+      // `translatePair` refuses it.
+      if (isBrokenPair(draft, { source: source!, target: target! })) return false;
       return this.retranslationReplaces(view) > 0 || editedByHand(draft, source, target);
     }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0

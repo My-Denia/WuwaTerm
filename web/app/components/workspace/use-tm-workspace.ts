@@ -10,6 +10,7 @@ import {
   tmConfirmBasis,
   tmDisplayMatchBasis,
 } from '../../../lib/tm-live-provenance';
+import { pairDoubts } from '../../../lib/draft-ownership';
 import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
@@ -35,7 +36,7 @@ import {
 } from '../../../lib/workbench-segment-filter';
 import { workbenchPath } from '../../../lib/ui-runtime';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { Alignment, Snapshot } from '../../../lib/workbench-model';
+import type { Draft, Snapshot } from '../../../lib/workbench-model';
 import type { TmDictionaryStatusView, TmPersistenceAdapter } from '../my-memory';
 import { directionOf } from '../../../lib/direction.js';
 
@@ -47,15 +48,13 @@ function tmFingerprint(entries: readonly TmEntry[]): string {
 
 export function useTmWorkspace(options: {
   doc: WorkbenchController;
-  source: string;
-  target: string;
-  alignments: Alignment[] | null;
+  draft: Draft;
   resetSignal: number;
   latest: Snapshot | null;
   selfHosted: boolean;
   onFocusTarget: () => void;
 }) {
-  const { doc, source, target, alignments, resetSignal, latest, selfHosted, onFocusTarget } = options;
+  const { doc, draft, resetSignal, latest, selfHosted, onFocusTarget } = options;
   const runtime = useRuntimeStore();
   const { meta, dictionary } = useRuntime();
 
@@ -91,23 +90,25 @@ export function useTmWorkspace(options: {
     [selfHosted, tmEntries, tmSavedBaseline],
   );
 
-  const tmSegmentInput = useMemo(() => ({ source, target, tmCursor, alignments }), [source, target, tmCursor, alignments]);
+  const tmSegmentInput = useMemo(() => ({ draft, tmCursor }), [draft, tmCursor]);
   const deferredTmSegmentInput = useDeferredValue(tmSegmentInput);
   const activeTmSegment = useMemo(
     () => resolveActiveSegment(
-      deferredTmSegmentInput.source,
-      deferredTmSegmentInput.target,
+      deferredTmSegmentInput.draft.source,
+      deferredTmSegmentInput.draft.target,
       deferredTmSegmentInput.tmCursor,
-      deferredTmSegmentInput.alignments,
+      deferredTmSegmentInput.draft.alignments,
+      // Reading a large manuscript takes a while, and only the open panel can store or replace a translation.
+      tmOpen ? pairDoubts(deferredTmSegmentInput.draft) : null,
     ),
-    [deferredTmSegmentInput],
+    [deferredTmSegmentInput, tmOpen],
   );
   const tmAlignmentStatus = useMemo(
     () => describeTmSegmentAlignment(
-      deferredTmSegmentInput.source,
-      deferredTmSegmentInput.target,
+      deferredTmSegmentInput.draft.source,
+      deferredTmSegmentInput.draft.target,
       activeTmSegment,
-      deferredTmSegmentInput.alignments,
+      deferredTmSegmentInput.draft.alignments,
     ),
     [deferredTmSegmentInput, activeTmSegment],
   );
