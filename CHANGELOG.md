@@ -16,6 +16,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   moves past the pin.
 - [Data Refresh](docs/data-refresh.md#move-the-pinned-game-data) is the one-page
   procedure.
+- `name_boundary.json` is re-measured: it had been measured on a dictionary
+  built before the permanent-activity and system tables were added. Two
+  two-character pieces drop out, and `MATCHER_REVISION` moves with them, so
+  saved review results are reviewed again. No database rebuild is needed.
 
 ### Contract changes
 
