@@ -11,7 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
-import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
+import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -73,8 +73,6 @@ function mergeHandNotices(host: WorkbenchHost, source: string, added: readonly N
 }
 
 const TRANSLATE_RUN_ITEMS = [{ key: 'tr', index: 0 }];
-
-const doneRanges = (planned: Plan) => planned.done.map(row => `${row.start}-${row.end}`).join();
 
 /**
  * The pending ranges as a request names them. With alignments made by hand they are also cut at the rows still without a
@@ -266,7 +264,6 @@ export function documentBody(host: WorkbenchHost, input: {
   draft: Draft;
   to?: 'en' | 'zh';
   scope: readonly Range[] | null;
-  whole?: boolean;
   done: readonly DoneRow[];
   drafts: boolean;
   maxUnits?: number;
@@ -280,7 +277,6 @@ export function documentBody(host: WorkbenchHost, input: {
     ...(input.to ? { to: input.to } : {}),
     direction: directionOf(draft),
     scope: input.scope,
-    ...(input.whole ? { whole: true } : {}),
     done: input.done,
     drafts: input.drafts,
     ...(input.maxUnits ? { maxUnits: input.maxUnits } : {}),
@@ -385,18 +381,12 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     finishDone();
     return;
   }
-  // Without a scope Core cuts the whole source itself and `done` must be its own units: the rows this run left, in the
-  // texts it left. After an edit, or a pairing made or dropped by hand, they need not be.
-  const asLeft = !planned.done.length || (!plan.edited && sentDraft.source === plan.source
-    && sentDraft.target === plan.expectedTarget && doneRanges(planned) === plan.leftDone);
   const request = ++requests;
   setDocument(sentDraft, mark(planned, request));
   const body = documentBody(host, {
     draft: sentDraft,
     to: plan.direction,
     scope,
-    // Core's own cut runs past a gap left before translated paragraphs, so only a trailing remainder goes without a scope.
-    whole: plan.kind === 'blank' && !planned.notices.length && asLeft && planned.done.every(row => row.start < planned.pending[0]!.start),
     done: planned.done,
     drafts: true,
     maxUnits: DOCUMENT_SOURCE_LIMIT,
@@ -488,8 +478,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     plan.expectedTarget = nextTarget;
-    const left = planOf(nextDraft);
-    plan.leftDone = 'scope' in body ? undefined : doneRanges(left);
     plan.received += 1;
     deliveredCount += 1;
     handledCount += 1;
