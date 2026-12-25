@@ -1311,6 +1311,12 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   const isRetranslate = view.pair.status === 'ready';
   if (view.pair.status !== 'untranslated' && (!isRetranslate || view.pair.hard_cut)) return;
   const d = state.draft;
+  // The person may have been asked in between: the text can have changed since the view was read.
+  const now = (side: 'source' | 'target') => slice(chars(d[side]), view.pair[side].core_start, view.pair[side].core_end);
+  if (now('source') !== view.sCore || now('target') !== view.tCore) {
+    host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
+    return;
+  }
   const epoch = host.rt.documentEpoch;
   const range = { start: view.pair.source.core_start, end: view.pair.source.core_end };
   const abort = new AbortController();

@@ -290,7 +290,8 @@ test('a long source keeps the automatic direction and translates by segment; onl
 
 test('translating again asks first, and says how many, where that replaces confirmed or changed paragraphs', async () => {
   for (const [words, blocks] of [['', 1], ['，灯火渐渐亮起'.repeat(150), 3]]) {
-    const doc = controller({ initialMode: 'manuscript', streamPost: documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.')).streamPost });
+    const { calls, streamPost } = documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.'));
+    const doc = controller({ initialMode: 'manuscript', streamPost });
     const views = () => semanticSegmentViews(doc.getSnapshot().draft, doc.getSnapshot().semantic, null).items;
     const settled = async () => {
       for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
@@ -317,6 +318,13 @@ test('translating again asks first, and says how many, where that replaces confi
     assert.equal(doc.retranslationReplaces(), 0);
     doc.undo();
     assert.equal(doc.retranslationReplaces(), 2);
+
+    // The text moved between the question and the answer: what stands at the old place now is not replaced.
+    const asked = views().at(-1);
+    const sent = calls.length;
+    doc.editText('source', `第0句。\n\n${doc.getSnapshot().draft.source}`);
+    await doc.translatePair(asked);
+    assert.deepEqual([calls.length, doc.getSnapshot().notice], [sent, 'sem:segmentChanged']);
     doc.dispose();
   }
 });
