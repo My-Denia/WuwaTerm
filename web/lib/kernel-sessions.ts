@@ -82,21 +82,39 @@ export function formatsEnvelopeKey(envelope: {
   });
 }
 
-function stableStringify(value: unknown): string {
-  if (value === null || typeof value !== 'object') return JSON.stringify(value) ?? 'null';
-  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
-  const entries = Object.entries(value as Record<string, unknown>)
-    .filter(([, item]) => item !== undefined)
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${stableStringify(item)}`).join(',')}}`;
+function canonicalLqaSnapshotJson(snapshot: LqaSnapshot): string {
+  const normalized: Record<string, unknown> = { direction: snapshot.direction };
+  if (snapshot.official_pairs !== undefined) {
+    normalized.official_pairs = snapshot.official_pairs;
+  }
+  normalized.segments = snapshot.segments.map(seg => {
+    const entry: Record<string, unknown> = {};
+    if (seg.ignored !== undefined) entry.ignored = seg.ignored;
+    if (seg.protected !== undefined) entry.protected = seg.protected;
+    entry.source = seg.source;
+    entry.target = seg.target;
+    return entry;
+  });
+  if (snapshot.terms !== undefined) {
+    normalized.terms = snapshot.terms.map(term => ({
+      direction: term.direction,
+      kind: term.kind,
+      source: term.source,
+      target: term.target,
+    }));
+  }
+  if (snapshot.truncated !== undefined) {
+    normalized.truncated = snapshot.truncated;
+  }
+  return JSON.stringify(normalized);
 }
 
 const lqaSnapshotKeys = new WeakMap<LqaSnapshot, Promise<string>>();
 
 /**
- * Content key of an LQA snapshot. The canonical JSON is order-independent, so
- * the same snapshot built twice hashes the same; the digest is what crosses the
- * Worker boundary instead of the 512-segment / 2,000-term snapshot itself.
+ * Content key of an LQA snapshot. Keys are emitted in canonical alphabetical
+ * order before hashing, so the same snapshot built twice hashes the same; the
+ * digest is what crosses the Worker boundary instead of the full snapshot.
  * Snapshots are immutable, so one object keeps its computed key across the
  * scan→plan and fallback calls instead of canonicalizing and hashing again.
  */
@@ -112,7 +130,7 @@ export function lqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
 }
 
 async function computeLqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
-  const text = stableStringify(snapshot);
+  const text = canonicalLqaSnapshotJson(snapshot);
   const subtle = globalThis.crypto?.subtle;
   if (!subtle) {
     // No digest available: the exact canonical text is still a safe identity
@@ -147,6 +165,19 @@ export function acquireLqaSession(
   return handle;
 }
 
+function withLqaSession<T>(
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, key: string, snapshot: LqaSnapshot,
+  ask: (handle: LqaSessionHandle) => ReviewResult<T>,
+): ReviewResult<T> {
+  try {
+    return ask(acquireLqaSession(sessions, kernel, key, snapshot));
+  } catch (error) {
+    const recovered = recoverError(error);
+    if (recovered) return recovered;
+    throw error;
+  }
+}
+
 export function releaseLqaSession(sessions: KernelSessions): void {
   const cached = sessions.lqa;
   sessions.lqa = null;
@@ -170,18 +201,18 @@ export function acquireFormatsDocument(
     sessions.formats = { kernel, key: formatsDocumentKey(handle.parsed), handle };
     return { ok: true, data: handle.parsed };
   } catch (error) {
-    const recovered = recoverFormatsError(error);
+    const recovered = recoverError(error);
     if (recovered) return recovered;
     throw error;
   }
 }
 
 /**
- * `FormatsDocument.open` reports parse failures by throwing the serialized
+ * Opening a document or an LQA session reports failures by throwing the serialized
  * `{ ok:false, error }` envelope; recover it so callers keep the same
  * structured error (code, line, slot, cue) the stateless endpoint returns.
  */
-function recoverFormatsError(error: unknown): FormatsResult<never> | null {
+function recoverError(error: unknown): { ok: false; error: StructuredError } | null {
   if (!(error instanceof WuwaTermKernelError)) return null;
   try {
     const parsed = JSON.parse(error.message) as { ok?: unknown; error?: StructuredError };
@@ -261,11 +292,7 @@ export async function scanLqaSession(
   snapshot: LqaSnapshot,
 ): Promise<{ result: ReviewResult<LqaReport>; sessionKey: string }> {
   const key = await lqaSnapshotKey(snapshot);
-  const handle = acquireLqaSession(sessions, kernel, key, snapshot);
-  return {
-    result: handle.scan(),
-    sessionKey: key,
-  };
+  return { result: withLqaSession(sessions, kernel, key, snapshot, handle => handle.scan()), sessionKey: key };
 }
 
 /** Plans on the cached session when `sessionKey` still names it; `null` means fall back. */
@@ -290,7 +317,5 @@ export async function planLqaWithSnapshot(
   knownKey?: string,
 ): Promise<ReviewResult<LqaPlanWithoutExpectedTarget>> {
   const key = knownKey ?? await lqaSnapshotKey(snapshot);
-  const handle = acquireLqaSession(sessions, kernel, key, snapshot);
-  const request: LqaPlanSelection & { omit_expected_target: true } = { ...selection, omit_expected_target: true };
-  return handle.plan(request);
+  return withLqaSession(sessions, kernel, key, snapshot, handle => handle.plan({ ...selection, omit_expected_target: true }));
 }
