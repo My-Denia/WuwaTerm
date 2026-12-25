@@ -7,6 +7,23 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Translation prompts no longer attach official descriptions or `senses:`
+  hints to knowledge candidates. Across the 12 development articles, all 5
+  descriptions explained a game meaning where the source used the ordinary
+  word, some with raw game markup, and all 6 `senses:` hints only repeated the
+  name already given. Candidate names, type tags and pronoun hints are
+  unchanged, and `prompt_references` items report only text that was sent.
+  `/v1/knowledge/query` still returns descriptions and
+  `/v1/knowledge/inspect` still returns senses.
+- Knowledge builds no longer treat the term table's internal editor label as an
+  official alias. `同行`, the label for `同排`, had turned "travelling together"
+  into `Same Row`. The fix needs a rebuilt `knowledge.db`, so run a full data
+  update after upgrading; the old database keeps working until then. On a
+  server, `--runtime-only` refuses the old database and says to run a full
+  update. In the local Web workbench shipped with this release, the status line
+  says the official dictionary has supplemental data and highlights
+  **Update data**. Windows 0.27.0 shows no notice when the data pin is
+  unchanged; use **更新本地词库** in Settings. Either way, one update is enough.
 - Whole-document streaming drafts (`POST /v1/documents/translations` with
   `include_drafts: true`) now continue past uncommitted group boundaries
   instead of pausing until the next alignment anchor confirms the current

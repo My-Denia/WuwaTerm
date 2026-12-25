@@ -783,14 +783,9 @@ def extract_knowledge_records(
                         )
             yield entity_id, sid, row, pair
 
-    # 1. termconfig.json
-    for entity_id, _sid, row, pair in extract_table(_TERM_SPEC):
-        raw_term = row.get("Term")
-        if isinstance(raw_term, str) and (cleaned_term := clean_kb_text(raw_term)) and cleaned_term != pair[0]:
-            aliases.append(AliasSpec(entity_id, cleaned_term, _detect_lang(cleaned_term), "term_config_name"))
-
-    # 2–6, 8, 12. Simple declarative tables
-    for table_spec in _SIMPLE_TABLE_SPECS:
+    # 1–6, 8, 12. Simple declarative tables. A term's own ``Term`` field is an
+    # editor label ("同行" for the displayed "同排"), so it is never an alias.
+    for table_spec in (_TERM_SPEC, *_SIMPLE_TABLE_SPECS):
         for _ in extract_table(table_spec):
             pass
 
