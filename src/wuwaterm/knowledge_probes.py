@@ -230,6 +230,11 @@ def find_case_insensitive_spans(
     return merge_intervals(spans) if len(spans) > 1 else spans
 
 
+def is_latin_word_char(ch: str) -> bool:
+    """True when ``ch`` continues a Latin/numeric word (blocks a word boundary)."""
+    return ch.isalnum() and not has_cjk(ch)
+
+
 def classify_latin_probe_spans(
     column_text: str,
     spans: Sequence[tuple[int, int]],
@@ -243,12 +248,8 @@ def classify_latin_probe_spans(
     for start, end in spans:
         if not (0 <= start < end <= col_len):
             continue
-        left_ok = start == 0 or not (
-            column_text[start - 1].isalnum() and not has_cjk(column_text[start - 1])
-        )
-        right_ok = end == col_len or not (
-            column_text[end].isalnum() and not has_cjk(column_text[end])
-        )
+        left_ok = start == 0 or not is_latin_word_char(column_text[start - 1])
+        right_ok = end == col_len or not is_latin_word_char(column_text[end])
         if left_ok and right_ok:
             return "full"
         if left_ok and probe_starts_upper and len(probe) >= 3:
@@ -308,12 +309,8 @@ def compute_partial_surface_coverage(
             if is_cjk_probe:
                 intervals.append((pos, end))
                 break
-            left_ok = pos == 0 or not (
-                surface_cf[pos - 1].isalnum() and not has_cjk(surface_cf[pos - 1])
-            )
-            right_ok = end == surf_len or not (
-                surface_cf[end].isalnum() and not has_cjk(surface_cf[end])
-            )
+            left_ok = pos == 0 or not is_latin_word_char(surface_cf[pos - 1])
+            right_ok = end == surf_len or not is_latin_word_char(surface_cf[end])
             if (left_ok and right_ok) or (left_ok and probe_starts_upper and len(probe) >= 3):
                 intervals.append((pos, end))
                 break

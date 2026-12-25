@@ -17,6 +17,7 @@ import re
 import sqlite3
 import threading
 import weakref
+from bisect import bisect_left
 from collections.abc import Collection, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
@@ -56,9 +57,10 @@ from .knowledge_probes import (
     extract_fts_probes,
     extract_short_ngram_probes,
     find_case_insensitive_spans,
+    is_latin_word_char,
     quote_fts5_phrase,
 )
-from .normalize import has_cjk, normalize_text
+from .normalize import CJK_RE, has_cjk, normalize_text
 
 
 KB_SCHEMA_VERSION = "1"
@@ -456,6 +458,15 @@ def parse_dossier_relations(
         if limit is not None and len(relations) >= limit:
             break
     return tuple(relations)
+
+
+# Prefilter bounds for Tier-0 FTS5 queries against ``kb_fts_trigram`` names.
+# ASCII word-start lookup stores up to 48 casefolded chars per word start;
+# SQLite's FTS5 ``trigram case_sensitive 0`` folds only ASCII letters plus
+# U+017F (ſ -> s) and U+212A (K -> k) to ASCII alphanumerics.
+_NAME_START_CHARS = 48
+_ASCII_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9\u017f\u212a]+")
+_CJK_TRIGRAM_RUN_RE = re.compile(f"{CJK_RE.pattern}{{3,}}")
 
 
 class KnowledgeBaseError(RuntimeError):
@@ -1032,6 +1043,8 @@ class KnowledgeBaseReader:
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
         self._has_structured_tables = False
+        self._name_starts: tuple[str, ...] | None = None
+        self._name_trigrams: frozenset[str] | None = None
         self._phrase_index: (
             tuple[
                 tuple[KnowledgePhrase, ...],
@@ -1055,6 +1068,7 @@ class KnowledgeBaseReader:
                 self._retrieval_corpus_size = (
                     int(retrieval_row["count"]) if retrieval_row is not None else 0
                 )
+                self._name_starts, self._name_trigrams = self._load_name_prefilter()
         except Exception:
             self.close()
             raise
@@ -1143,6 +1157,8 @@ class KnowledgeBaseReader:
         self._sonata_piece_by_entity = None
         self._entity_elements = None
         self._phrase_index = None
+        self._name_starts = None
+        self._name_trigrams = None
         handles = self._live_handles_locked()
         self._handles.clear()
         self._thread_handle = threading.local()
@@ -1916,6 +1932,55 @@ class KnowledgeBaseReader:
                 rowids.update(rid for _sc, _eid, rid in matched)
         return filtered, rowids
 
+    def _load_name_prefilter(self) -> tuple[tuple[str, ...], frozenset[str]]:
+        """Build sorted Latin word-start slices and CJK name trigrams in one pass."""
+        seen: set[str] = set()
+        starts: set[str] = set()
+        trigrams: set[str] = set()
+        with closing(self._conn.cursor()) as cursor:
+            cursor.row_factory = None
+            for row in cursor.execute("SELECT surface, zh, en FROM kb_fts_trigram"):
+                for value in row:
+                    if not value:
+                        continue
+                    name = str(value)
+                    if name in seen:
+                        continue
+                    seen.add(name)
+                    for match in _ASCII_ALNUM_RUN_RE.finditer(name):
+                        pos = match.start()
+                        if pos == 0 or not is_latin_word_char(name[pos - 1]):
+                            starts.add(name[pos : pos + _NAME_START_CHARS].casefold())
+                    for run in _CJK_TRIGRAM_RUN_RE.findall(name):
+                        for i in range(len(run) - 2):
+                            trigrams.add(run[i : i + 3])
+        return tuple(sorted(starts)), frozenset(trigrams)
+
+    def _names_can_match(self, probe: str) -> bool:
+        """False only when Tier-0 FTS5 on ``{surface, zh, en}`` cannot yield a kept hit.
+
+        Latin probes are later dropped by ``classify_latin_probe_spans`` unless
+        they start at a word boundary, so an ASCII probe starting with an
+        alphanumeric of length <= ``_NAME_START_CHARS`` needs no FTS5 query when
+        no word-start slice begins with it. Pure CJK probes need every 3-gram
+        present in ``kb_fts_trigram``. All other probes fall through to SQLite.
+        """
+        starts = self._name_starts
+        trigrams = self._name_trigrams
+        if starts is None or trigrams is None:
+            return True
+        if _CJK_TRIGRAM_RUN_RE.fullmatch(probe):
+            return all(probe[i : i + 3] in trigrams for i in range(len(probe) - 2))
+        if (
+            not probe
+            or not (probe.isascii() and probe[0].isalnum())
+            or len(probe) > _NAME_START_CHARS
+        ):
+            return True
+        folded = probe.casefold()
+        idx = bisect_left(starts, folded)
+        return idx < len(starts) and starts[idx].startswith(folded)
+
     def _query_fts_batched(
         self,
         text: str,
@@ -1936,10 +2001,12 @@ class KnowledgeBaseReader:
         tier0_queries = [
             (idx, f"{{surface zh en}} : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
             for idx, (p, _) in enumerate(extracted)
+            if self._names_can_match(p)
         ]
         tier0_matches = self._execute_fts_tier_batch(
             tier0_queries, per_probe_limit=per_probe_limit, categories=categories
         )
+        tier0_by_probe = dict(tier0_queries)
         tier1_queries = (
             [
                 (idx, f"context_gloss : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
@@ -1993,7 +2060,7 @@ class KnowledgeBaseReader:
         for probe_idx, matched in tier0_filtered:
             probe_raw, probe_spans = extracted[probe_idx]
             is_latin_probe = not has_cjk(probe_raw)
-            fts_direct_query = tier0_queries[probe_idx][1]
+            fts_direct_query = tier0_by_probe[probe_idx]
             for rank_score, entity_id, rowid in matched:
                 if (content := tier0_content.get(rowid)) is None:
                     continue
