@@ -99,7 +99,9 @@ jobs:
           echo "commit $commit"
           code=0
           SECONDS=0
-          timeout --kill-after=30s 15m bash -eo pipefail -c "$COMMAND" 2>&1 | tee "$log" || code=$?
+          # A file, not a pipe: a server the command leaves running would hold the pipe open.
+          timeout --kill-after=30s 15m bash -eo pipefail -c "$COMMAND" > "$log" 2>&1 || code=$?
+          cat "$log"
           echo "exit $code after ${SECONDS}s"
           {
             printf '### exit %s after %ss\n\nCommit %s; last 200 lines, the job log has all of them.\n\n' "$code" "$SECONDS" "$commit"

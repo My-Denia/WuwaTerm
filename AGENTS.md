@@ -87,7 +87,9 @@ Full validation runs on CI.
 
   `setup` is `python`, `web` or `browser`; none of them builds `web/`. Commands
   start at the repository root with full history, so one command can measure both
-  versions on the same machine (`git worktree add ../main origin/main`).
+  versions on the same machine (`git worktree add ../main origin/main`). That
+  second tree needs its own `npm ci` in `web/`; a Python script there needs
+  `PYTHONPATH=src` and still loads the native kernel built from `ref`.
   `gh run view <run-id>` lists each command's result and exit code, and
   `gh run view <run-id> --log` prints the output. Commands and logs are public:
   use only repository content and public data, never a local corpus, log or
