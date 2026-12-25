@@ -2,11 +2,12 @@
 // browser-safe. A result is kept per segment by the content hashes of its two cores, so it describes exactly the texts it was
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
-import { contentHash, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { ownershipRevision } from './draft-ownership.ts';
+import { escapeRegExp, extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
-import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, guardPairForRequest, pairSegments } from './segmentation.ts';
 import { STRUCTURE_LIMITS, structureCheckBatches, structureFindingCovers } from './structure-check.js';
-import type { Alignment, Decision, Draft, PairStatus, PairView, Placed, Region, Report, ScalarOffset, SegmentInput, SemanticState, Span } from './workbench-model.ts';
+import type { Decision, Draft, PairStatus, PairView, Placed, Region, Report, ScalarOffset, SemanticState, Span } from './workbench-model.ts';
 import { scalarOffset } from './workbench-model.ts';
 
 export type StructureRule =
@@ -43,122 +44,59 @@ type StructureUnit = {
   targetStart: ScalarOffset;
   targetEnd: ScalarOffset;
   checkable: boolean;
+  hardCut: boolean;
+  proportionalCut?: boolean;
 };
 
-function splitOversizedAlignmentUnit(
-  unit: Omit<StructureUnit, 'index'>,
-  sc: readonly string[],
-  tc: readonly string[],
-): Omit<StructureUnit, 'index'>[] {
-  const sLen = unit.sourceEnd - unit.sourceStart;
-  const tLen = unit.targetEnd - unit.targetStart;
-  if (sLen <= STRUCTURE_LIMITS.side && tLen <= STRUCTURE_LIMITS.side) return [unit];
-  if (sLen === 0 || tLen === 0) return [unit];
-  try {
-    const unitAlignment: Alignment = {
-      source: { start: scalarOffset(0), end: scalarOffset(sLen), text: unit.source },
-      target: { start: scalarOffset(0), end: scalarOffset(tLen), text: unit.target },
-    };
-    const subPairs = pairSegments(unit.source, unit.target, SEGMENT_LIMIT, [unitAlignment]).map(p => guardPairForRequest(p));
-    if (!subPairs.length) return [unit];
-    return subPairs.map(pair => {
-      const sourceStart = scalarOffset(unit.sourceStart + pair.source.core_start);
-      const sourceEnd = scalarOffset(unit.sourceStart + pair.source.core_end);
-      const targetStart = scalarOffset(unit.targetStart + pair.target.core_start);
-      const targetEnd = scalarOffset(unit.targetStart + pair.target.core_end);
-      const source = sc.slice(sourceStart, sourceEnd).join('');
-      const target = tc.slice(targetStart, targetEnd).join('');
-      return {
-        key: keyOf(contentHash(source), contentHash(target)),
-        source,
-        target,
-        sourceStart,
-        sourceEnd,
-        targetStart,
-        targetEnd,
-        checkable: CHECKED.includes(pair.status) && !!source.trim(),
-      };
-    });
-  } catch {
-    return [unit];
-  }
-}
-
-const unitCache = new WeakMap<Draft, readonly StructureUnit[]>();
-const unitBaseCache = new WeakMap<SegmentInput, Omit<StructureUnit, 'index'>>();
+const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUnit[] }>();
 
 /**
- * Layer 1 units of a draft. When complete explicit alignments exist (> 1 entry, no uncovered gaps), each alignment is
- * projected independently: alignments within Core's per-side limit stay separate (so short TM-reused segments are never
- * merged and keep per-segment keys/findings), while any alignment exceeding STRUCTURE_LIMITS.side is split in isolation
- * via pairSegments so oversized paragraphs keep bounded checkable sub-units without swallowing neighboring alignments.
+ * Layer 1 units of a draft, derived from the single pairing source (`labelledPairs` / `segmentInputs`).
+ * When complete explicit alignments exist (> 1 entry, no uncovered gaps), pairs are read unmerged at Core's
+ * per-side structure limit so short TM-reused segments keep per-segment keys and findings.
  */
 function computeStructureUnits(draft: Draft): StructureUnit[] {
-  const alignments = draft.alignments;
-  if (alignments && alignments.length > 1) {
-    let hasGaps = true;
-    try {
-      hasGaps = alignmentsLeaveGaps(draft.source, draft.target, alignments);
-    } catch {
-      hasGaps = true;
-    }
-    if (!hasGaps) {
-      const sc = Array.from(draft.source);
-      const tc = Array.from(draft.target);
-      const units: Omit<StructureUnit, 'index'>[] = [];
-      for (const entry of alignments) {
-        const [sCs, sCe] = core(sc, entry.source.start, entry.source.end);
-        const sourceText = sc.slice(sCs, sCe).join('');
-        let tCs = 0;
-        let tCe = 0;
-        let targetText = '';
-        if (entry.target !== null) {
-          const [cs, ce] = core(tc, entry.target.start, entry.target.end);
-          tCs = cs;
-          tCe = ce;
-          targetText = tc.slice(cs, ce).join('');
-        }
-        const unit: Omit<StructureUnit, 'index'> = {
-          key: keyOf(contentHash(sourceText), contentHash(targetText)),
-          source: sourceText,
-          target: targetText,
-          sourceStart: scalarOffset(sCs),
-          sourceEnd: scalarOffset(sCe),
-          targetStart: scalarOffset(tCs),
-          targetEnd: scalarOffset(tCe),
-          checkable: !!sourceText.trim(),
-        };
-        units.push(...splitOversizedAlignmentUnit(unit, sc, tc));
-      }
-      return units.map((unit, index) => ({ ...unit, index }));
-    }
-  }
-  return segmentInputs(draft).items.map((item, index) => {
-    // The unit fields are the item's own; caching them per item object lets an incremental pairing reuse the untouched segments'
-    // units instead of rebuilding (and re-trimming) them on every keystroke.
-    let base = unitBaseCache.get(item);
-    if (!base) {
-      base = {
-        key: keyOf(item.sourceHash, item.targetHash),
-        source: item.sourceCore,
-        target: item.targetCore,
-        sourceStart: item.range.source_start,
-        sourceEnd: item.range.source_end,
-        targetStart: item.range.target_start,
-        targetEnd: item.range.target_end,
-        checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
+  const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false });
+  if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
+    const { cores } = extractPairCores(draft, labelled.pairs);
+    return labelled.pairs.map((pair, index) => {
+      const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
+      return {
+        index,
+        key: keyOf(sourceHash, targetHash),
+        source: sourceCore,
+        target: targetCore,
+        sourceStart: range.source_start,
+        sourceEnd: range.source_end,
+        targetStart: range.target_start,
+        targetEnd: range.target_end,
+        checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
+        hardCut: pair.hard_cut,
+        ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
       };
-      unitBaseCache.set(item, base);
-    }
-    return { ...base, index };
-  });
+    });
+  }
+  return segmentInputs(draft).items.map((item, index) => ({
+    index,
+    key: keyOf(item.sourceHash, item.targetHash),
+    source: item.sourceCore,
+    target: item.targetCore,
+    sourceStart: item.range.source_start,
+    sourceEnd: item.range.source_end,
+    targetStart: item.range.target_start,
+    targetEnd: item.range.target_end,
+    checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
+    hardCut: item.pair.hard_cut,
+    ...(item.proportionalCut ? { proportionalCut: true } : {}),
+  }));
 }
 
 function structureUnits(draft: Draft): readonly StructureUnit[] {
+  const rev = ownershipRevision(draft);
   const cached = unitCache.get(draft);
-  if (cached) return cached;
+  if (cached && cached.rev === rev) return cached.units;
   const units = computeStructureUnits(draft);
-  unitCache.set(draft, units);
+  unitCache.set(draft, { rev, units });
   return units;
 }
 
@@ -183,6 +121,7 @@ export function structurePlan(draft: Draft) {
 export type StructureView = {
   index: number;
   checkable: boolean;
+  hardCut: boolean;
   sourceStart: ScalarOffset;
   sourceEnd: ScalarOffset;
   targetStart: ScalarOffset;
@@ -193,6 +132,20 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
+const numberPresentInText = (whole: string, tok: string): boolean => {
+  const trimmed = tok.trim();
+  if (!trimmed) return false;
+  return new RegExp(`(?<!\\d)(?<!\\d[.,])${escapeRegExp(trimmed)}(?!\\d)(?![.,]\\d)`).test(whole);
+};
+
+/** On proportional hard-cut fragments, report missing/unexpected numbers only when absent from the whole opposite side. */
+function keepStructureFinding(finding: StructureFinding, draft: Draft, proportionalCut: boolean): boolean {
+  if (!proportionalCut) return true;
+  if (finding.rule_id === 'number_missing') return !finding.source_span || !numberPresentInText(draft.target, finding.source_span.text);
+  if (finding.rule_id === 'number_unexpected') return !finding.target_span || !numberPresentInText(draft.source, finding.target_span.text);
+  return true;
+}
+
 /** The Layer 1 view of every segment of the draft under `structure`, in segment order. */
 export function structureViews(draft: Draft, structure: StructureState): StructureView[] {
   return structureUnits(draft).map(unit => {
@@ -200,17 +153,20 @@ export function structureViews(draft: Draft, structure: StructureState): Structu
     return {
       index: unit.index,
       checkable: unit.checkable,
+      hardCut: unit.hardCut,
       sourceStart: unit.sourceStart,
       sourceEnd: unit.sourceEnd,
       targetStart: unit.targetStart,
       targetEnd: unit.targetEnd,
       result: stored && unit.checkable ? {
         ...stored,
-        findings: stored.findings.map(f => ({
-          ...f,
-          source_span: shift(f.source_span, unit.sourceStart),
-          target_span: shift(f.target_span, unit.targetStart),
-        })),
+        findings: stored.findings
+          .filter(f => keepStructureFinding(f, draft, !!unit.proportionalCut))
+          .map(f => ({
+            ...f,
+            source_span: shift(f.source_span, unit.sourceStart),
+            target_span: shift(f.target_span, unit.targetStart),
+          })),
       } : null,
     };
   });

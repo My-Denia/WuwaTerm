@@ -75,7 +75,6 @@ from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
 from .protected_text import (
-    PLACEHOLDER_PREFIX,
     ProtectedStructure,
     ProtectedText,
     ProtectedTextIntegrityError,
@@ -4280,17 +4279,15 @@ class SentenceTranslator:
                 return
             if on_draft is not None and splitter.committed_count < len(prepared.units):
                 cur_g, cur_raw = splitter.current_group_draft()
-                cur_u = prepared.units[cur_g]
-                if not cur_u.locked.locks and cur_u.protected is None and PLACEHOLDER_PREFIX not in cur_raw:
-                    if cur_g != active_draft_group or draft_feed is None:
-                        active_draft_group = cur_g
-                        draft_feed = DraftFeed(partial(on_draft, cur_g))
-                    draft_feed(cur_raw)
+                if cur_g != active_draft_group or draft_feed is None:
+                    active_draft_group = cur_g
+                    draft_feed = DraftFeed(partial(on_draft, cur_g))
+                draft_feed(cur_raw)
 
         try:
             if op_budget is not None:
                 op_budget.check_can_continue()
-            async with self._current_long_stream_slots():
+            async with request_trace.llm_slot(self._current_long_stream_slots()):
                 if op_budget is not None:
                     op_budget.check_can_continue()
                 async with request_trace.llm_slot(self._current_llm_slots()):

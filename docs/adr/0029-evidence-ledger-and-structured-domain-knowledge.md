@@ -65,7 +65,20 @@ that were coupled, not independent:
    ceiling up to 1,500 source scalars that scales smoothly to 800 beyond, and
    the token ratio as the hard limit *(historical decision: superseded by the
    200/800-character ceiling and dossier → base → tag → gloss priority order
-   in PR #751)*. Prompt bytes,
+   in PR #751)*.
+
+   *Revised 2026-12-25:* official descriptions and `senses:` hints no longer
+   render. A description only appeared on a contested surface, where game
+   prose usually means the ordinary word. In the 12 development articles,
+   prepared as 14 whole-document requests, all 5 descriptions explained the
+   wrong sense (`印象` "impression" came with a skill resource, internal
+   markup included), and all 6 `senses:` hints only repeated the target in
+   lowercase next to internal role names. `/v1/knowledge/query` still returns
+   descriptions and `/v1/knowledge/inspect` still reads `kb_senses`. Bring them
+   back only with a selector that is right for at least half of the surfaces it
+   annotates.
+
+   Prompt bytes,
    `prompt_references.items`, the call's `knowledge_revision` and post-verify all
    consume that one render, so a line dropped for budget cannot leave a
    reference, a revision or a term obligation behind.
@@ -177,6 +190,11 @@ verified, not because a newer one exists. These stay:
   serving. Runtime-only admission requires the current identity and the
   complete table set, so rebuild in a coordinated full deployment before
   using `--runtime-only` again.
+  *Revised 2026-12-25:* the fingerprint hashes the builder version, the
+  schema version, the packaged curated-alias digest and now
+  `KB_CONTENT_VERSION`, which is raised when a build writes different rows
+  from the same official data. `KB_BUILDER_VERSION` stays 6 for such a change:
+  the Windows client updates Core in place only between equal builder versions.
 - **`terms.db` stays schema 3.** The `zh-Hant` rows are optional rows in an
   existing side table; a schema-2 database is still readable for
   Chinese/English work, and the localized capability is the only part that
@@ -207,8 +225,9 @@ verified, not because a newer one exists. These stay:
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
   ratio, 400/800 character cap *(historical: replaced by 200/800 character cap
   in PR #751)*, homograph gate.
-- `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`, structured schema,
-  `decide_surface_shield`, `kb_builder_identity_mismatches`,
+- `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`,
+  `KB_CONTENT_VERSION`, structured schema, `decide_surface_shield`,
+  `kb_builder_identity_mismatches`,
   `normalize_kb_script`.
 - `src/wuwaterm/knowledge_builder.py` - archive/mined rows,
   `official_zh_hant` aliases, `--with-corpus` shape and metadata.

@@ -344,8 +344,8 @@ bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
 budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
 and feeds both plain-text and `translate_protected_async` visible-text soft RAG
 retrieval through `application` and `sentence`. Inside one read session it also
-projects the v6 structured evidence: bounded target-language dossier and sense
-facts are returned beside the candidates as a separate immutable structure
+projects the v6 structured evidence: bounded target-language dossier facts
+are returned beside the candidates as a separate immutable structure
 (never as candidate fields) for real entity-level exact hits and for
 locked/referenced official surfaces resolved through indexed name/alias
 lookups, while source-side official compound phrases join as late soft
@@ -378,7 +378,8 @@ v5 adds ShowTalk links. Builder v6 adds the archive/mined structured tables
 (`kb_dossiers`, `kb_surface_prior`, `kb_senses`, `kb_phrases`) and the native
 `official_zh_hant` alias kind. The structured tables stay optional to the
 reader: a v5 artifact without them keeps serving its entity evidence exactly
-as before, and the translation path reads them only when they are present.
+as before, and the translation path reads the dossiers, priors and phrases
+only when they are present.
 Readers still serve v3 entities and v4 examples. Runtime-only deployment
 requires a current identity and complete table set. Rebuild `knowledge.db` in
 a coordinated full deployment before using `--runtime-only` again.
@@ -599,9 +600,14 @@ immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
 up to 120 characters; 800 characters otherwise), while upstream admission keeps
 its 8-candidate / 400-scalar bound. Lines fill that ceiling in strict priority
 order: anchored background dossiers (`surface — facts`), then KB base term
-pairs, then type tags, then hints and glosses; when the ceiling is hit,
-optional glosses/hints and tags drop before any base or dossier line, and a
-tag never renders without its base line. Prompt
+pairs, then type tags, then pronoun hints; when the ceiling is hit,
+optional hints and tags drop before any base or dossier line, and a
+tag never renders without its base line. An entity's official description
+(`context_gloss`) and its `kb_senses` rows never render: `/v1/knowledge/query`
+returns the description and `/v1/knowledge/inspect` the senses. The
+description still counts toward the 400-scalar admission bound, because
+freeing that space let in lower-ranked entries, almost all of them everyday
+words. Prompt
 bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
 consume that one result, so a line dropped for budget cannot leave a reference
 or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
