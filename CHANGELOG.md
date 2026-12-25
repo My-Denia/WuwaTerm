@@ -5,7 +5,7 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## 0.43.0 - 2026-12-26
+## Unreleased
 
 ### Game data upgrades
 
@@ -21,6 +21,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   玄枢 or 雷套, is matched, and 深塔 keeps doing the same. `MATCHER_REVISION`
   moves with it, so saved review results are reviewed again and cached
   translations are made anew. No database rebuild is needed.
+
+## 0.43.0 - 2026-12-26
 
 ### Contract changes
 
