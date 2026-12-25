@@ -28,11 +28,12 @@ The active Arikatsu source profile uses sparse checkout for only:
 
 Managed HTTP installs fetch the files listed in `ARIKATSU_REQUIRED_SOURCE_FILES`.
 These include the `multi_text_1sthalf` and `multi_text_2ndhalf` `MultiText.json`
-files that supply text for main-table entries with `RedirectDbIndex=1` and `2` and
-`BinData/flowState/flowstate.json` for dialogue positions and branches. Run a data
-update after upgrading an older installation. Even at the same pinned commit,
-the updater downloads a fresh source tree if the cached manifest lacks these
-files, then rebuilds the knowledge database.
+files that supply text for main-table entries with `RedirectDbIndex=1` and `2`,
+`BinData/flowState/flowstate.json` for dialogue positions and branches, and the
+knowledge archive tables in `KNOWLEDGE_ARCHIVE_TABLE_PATHS`. Run a data update
+after upgrading an older installation. Even at the same pinned commit, when a
+cached source lacks newly required files, the updater reuses verified cached
+files and fetches only the missing files before rebuilding the databases.
 
 WuwaTerm builds `terms.db` and `knowledge.db` locally. The knowledge database
 includes the parallel Chinese and English corpus only when built with

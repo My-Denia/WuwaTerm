@@ -932,13 +932,15 @@ def update_revision(
             )
             check_cancelled()
             source: Path | None = None
+            seed_source: Path | None = None
             reused_terms = False
             if pinned_active is not None:
                 candidate_source = layout.source_dir(pinned_active.revision)
                 try:
                     inspect_data_source(candidate_source, profile.name)
-                except Exception:  # noqa: BLE001 - an unusable source is fetched again
-                    pass
+                except Exception:  # noqa: BLE001 - incomplete cache seeds incremental fetch
+                    if candidate_source.is_dir():
+                        seed_source = candidate_source
                 else:
                     source = candidate_source
                 if reuse_terms and reusable is not None:
@@ -957,6 +959,7 @@ def update_revision(
                     source_dir,
                     profile_name=profile.name,
                     base_url_prefix=base_url_prefix,
+                    seed_dir=seed_source,
                     on_progress=download_progress,
                 )
                 source = source_dir

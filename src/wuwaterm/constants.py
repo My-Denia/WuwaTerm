@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
+from types import MappingProxyType
 
 # The HTTP API and local-control protocol this Core speaks. One copy because
 # the API adapter, the standalone entry point and the Web workbench metadata
@@ -89,9 +91,37 @@ WUTHERINGDATA_REPO = ACTIVE_SOURCE_PROFILE.repo_url
 TEXTMAP_REDIRECT_DIRS: dict[int, str] = {1: "multi_text_1sthalf", 2: "multi_text_2ndhalf"}
 
 # Complete, single-source-of-truth file manifest read from Arikatsu
-# WutheringWaves_Data by data_source, builder, and knowledge_builder.
+# WutheringWaves_Data by data_source, builder, knowledge_builder, and
+# knowledge_archive.
 FLOW_STATE_SOURCE = "BinData/flowState/flowstate.json"
-ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
+# Archive tables read by ``knowledge_archive.extract_knowledge_archive``.
+# Defined once here and folded straight into ``ARIKATSU_REQUIRED_SOURCE_FILES``
+# so the archive reader and the HTTP downloader cannot drift apart.
+KNOWLEDGE_ARCHIVE_TABLE_PATHS: Mapping[str, str] = MappingProxyType(
+    {
+        "roleinfo": "BinData/role/roleinfo.json",
+        "favorroleinfo": "BinData/favor/favorroleinfo.json",
+        "favorstory": "BinData/favor/favorstory.json",
+        "favorgoods": "BinData/favor/favorgoods.json",
+        "roleskin": "BinData/role/roleskin.json",
+        "loadingtipstext": "BinData/loadingtips/loadingtipstext.json",
+        "geographyhandbook": "BinData/handbook/geographyhandbook.json",
+        "monsterhandbook": "BinData/handbook/monsterhandbook.json",
+        "phantomhandbook": "BinData/handbook/phantomhandbook.json",
+        "animalhandbook": "BinData/handbook/animalhandbook.json",
+        "itemhandbook": "BinData/handbook/itemhandbook.json",
+        "chiphandbook": "BinData/handbook/chiphandbook.json",
+        "nounhandbook": "BinData/handbook/nounhandbook.json",
+        "infodisplay": "BinData/infodisplay/infodisplay.json",
+        "playertitle": "BinData/PersonalTitle/playertitle.json",
+        "plothandbook": "BinData/PlotHandBook/plothandbookconfig.json",
+        "country": "BinData/influence/country.json",
+        "skill": "BinData/skill/skill.json",
+        "termconfig": "BinData/Term/termconfig.json",
+        "iteminfo": "BinData/item/iteminfo.json",
+    }
+)
+_ARIKATSU_TEXT_SOURCE_FILES: tuple[str, ...] = (
     "README.md",
     "Textmaps/zh-Hans/multi_text/MultiText.json",
     "Textmaps/en/multi_text/MultiText.json",
@@ -105,6 +135,8 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "Textmaps/zh-Hans/multi_text_2ndhalf/MultiText.json",
     "Textmaps/en/multi_text_2ndhalf/MultiText.json",
     "Textmaps/zh-Hant/multi_text_2ndhalf/MultiText.json",
+)
+_ARIKATSU_CORE_BIN_SOURCE_FILES: tuple[str, ...] = (
     "BinData/PhoneMsg/chatbg.json",
     "BinData/PhoneMsg/chatcharm.json",
     "BinData/PhoneMsg/chatdialog.json",
@@ -139,6 +171,10 @@ ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
     "BinData/speaker/speaker.json",
     "BinData/weapon/weaponconf.json",
     "BinData/weapon/weaponreson.json",
+)
+ARIKATSU_REQUIRED_SOURCE_FILES: tuple[str, ...] = (
+    *_ARIKATSU_TEXT_SOURCE_FILES,
+    *sorted({*_ARIKATSU_CORE_BIN_SOURCE_FILES, *KNOWLEDGE_ARCHIVE_TABLE_PATHS.values()}),
 )
 
 CATEGORY_ORDER = {

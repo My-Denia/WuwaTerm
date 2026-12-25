@@ -1922,3 +1922,164 @@ def test_managed_core_exits_on_every_lifecycle_ending(
         if parent is not None and parent.poll() is None:
             parent.kill()
             parent.wait(timeout=10)
+
+
+def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_completes_kb(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    from wuwaterm import builder as builder_mod
+    from wuwaterm import data_source as ds_mod
+    from wuwaterm import knowledge_builder as kb_mod
+    from wuwaterm.constants import (
+        ARIKATSU_REQUIRED_SOURCE_FILES,
+        KNOWLEDGE_ARCHIVE_TABLE_PATHS,
+    )
+    from wuwaterm.knowledge_db import KnowledgeBaseReader
+
+    profile = get_source_profile("arikatsu")
+    readme = (
+        "# WW_Data\n\n"
+        f"> Game Version: {profile.expected_game_version}</br>\n"
+        f"> Resource Version: {profile.expected_resource_version}</br>\n"
+        f"> Changelist: {profile.expected_changelist}\n"
+    ).encode("utf-8")
+
+    payloads: dict[str, bytes] = {
+        rel: b"[]\n" for rel in ARIKATSU_REQUIRED_SOURCE_FILES if rel.endswith(".json")
+    }
+    payloads["README.md"] = readme
+    payloads["BinData/role/roleinfo.json"] = json.dumps(
+        [{"Id": 1001, "Name": "RoleInfo_1001_Name", "NickName": "", "RoleType": 1}],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    payloads["BinData/favor/favorroleinfo.json"] = json.dumps(
+        [
+            {
+                "Id": 1,
+                "RoleId": 1001,
+                "Sex": "FavorRoleInfo_1001_Sex",
+                "CVNameCn": "FavorRoleInfo_1001_CN",
+            }
+        ],
+        ensure_ascii=False,
+    ).encode("utf-8")
+    mt_rows = [
+        ("RoleInfo_1001_Name", "清风", "清風", "Qingfeng"),
+        ("FavorRoleInfo_1001_Sex", "女", "女", "Female"),
+        ("FavorRoleInfo_1001_CN", "声优甲", "聲優甲", "VA Alpha"),
+    ]
+    for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
+        payloads[f"Textmaps/{lang}/multi_text/MultiText.json"] = json.dumps(
+            [{"Id": r[0], "Content": r[idx + 1], "RedirectDbIndex": 0} for r in mt_rows],
+            ensure_ascii=False,
+        ).encode("utf-8")
+
+    # Simulate a pre-fix installation: terms_builder_version=1, old 46-file cache
+    # missing the 15 archive-only tables, and an active revision serving it.
+    archive_only = set(KNOWLEDGE_ARCHIVE_TABLE_PATHS.values()) - {
+        "BinData/role/roleinfo.json",
+        "BinData/influence/country.json",
+        "BinData/skill/skill.json",
+        "BinData/Term/termconfig.json",
+        "BinData/item/iteminfo.json",
+    }
+    old_manifest = tuple(
+        rel for rel in ARIKATSU_REQUIRED_SOURCE_FILES if rel not in archive_only
+    )
+    data = tmp_path / "data"
+    layout = LocalDataLayout(data)
+    old_rev = "rev-v039"
+    layout.revision_dir(old_rev).mkdir(parents=True)
+    old_source = layout.source_dir(old_rev)
+    old_source.mkdir(parents=True)
+    old_hashes: dict[str, str] = {}
+    for rel in old_manifest:
+        target = old_source / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(payloads[rel])
+        old_hashes[rel] = hashlib.sha256(payloads[rel]).hexdigest()
+    (old_source / ds_mod.HTTP_SOURCE_METADATA_FILENAME).write_text(
+        json.dumps(
+            {
+                "format_version": 1,
+                "fetch_method": "http",
+                "profile": profile.name,
+                "repo_url": profile.repo_url,
+                "commit": profile.pinned_commit,
+                "files": old_hashes,
+            }
+        ),
+        encoding="utf-8",
+    )
+    old_terms = _write_dictionary_db(
+        layout.terms_db_path(old_rev), RECORDS, profile=profile
+    )
+    with sqlite3.connect(old_terms) as conn:
+        conn.execute(
+            "UPDATE metadata SET value = '1' WHERE key = 'terms_builder_version'"
+        )
+        conn.commit()
+    make_knowledge_db(
+        layout.knowledge_db_path(old_rev),
+        terms_db_revision=compute_terms_db_revision(old_terms),
+        entities=KNOWLEDGE_ENTITIES,
+        commit=profile.pinned_commit,
+    )
+    layout.write_active(
+        old_rev,
+        terms=True,
+        knowledge=True,
+        source_game_version=profile.expected_game_version,
+        pinned_commit=profile.pinned_commit,
+    )
+
+    fetched: list[str] = []
+    real_fetch = ds_mod.fetch_pinned_source_http
+
+    def _handler(request: httpx.Request) -> httpx.Response:
+        rel = str(request.url).split(f"/{profile.pinned_commit}/", 1)[1]
+        fetched.append(rel)
+        return httpx.Response(200, content=payloads[rel])
+
+    monkeypatch.setattr(
+        ds_mod,
+        "fetch_pinned_source_http",
+        lambda *args, **kwargs: real_fetch(
+            *args, **kwargs, transport=httpx.MockTransport(_handler)
+        ),
+    )
+    exclusion_meta = '{"max_aligned_ratio":[1,5],"min_occurrences":10,"surfaces":[],"version":1}'
+    monkeypatch.setattr(builder_mod, "measure_free_text_exclusions", lambda *_a, **_kw: exclusion_meta)
+    monkeypatch.setattr(builder_mod, "measure_free_text_zh_exclusions", lambda *_a, **_kw: exclusion_meta)
+    monkeypatch.setattr(kb_mod, "load_curated_aliases", lambda *_a, **_kw: ())
+    monkeypatch.setattr(kb_mod, "is_ordinary_cjk_word", lambda _s: False)
+
+    runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=old_terms)
+    try:
+        # Old revision serves immediately before and while the upgrade runs.
+        assert runtime.generation.revision == old_rev
+        assert runtime.generation.terms_ready is True
+        assert runtime.generation.knowledge_ready is True
+        assert runtime.generation.terms_builder_current is False
+
+        assert runtime.request_update(force=False) is True
+        assert runtime._update_thread is not None
+        runtime._update_thread.join(30.0)
+        assert not runtime.is_updating()
+
+        status = runtime.status()
+        assert status["state"] == "ready", status
+        assert status["revision"] != old_rev
+        assert set(fetched) == archive_only
+
+        new_rev = status["revision"]
+        new_kb = layout.knowledge_db_path(new_rev)
+        new_terms = layout.terms_db_path(new_rev)
+        with KnowledgeBaseReader(
+            new_kb, expected_terms_db_revision=compute_terms_db_revision(new_terms)
+        ) as reader:
+            dossiers = reader.query_dossiers_for_entities(["resonator:1001"])
+            assert any(d.card_id == "role:1001" and d.pronoun == "she/her" for d in dossiers)
+            assert reader.is_negative_shield("声优甲") == "hard"
+    finally:
+        runtime.close()

@@ -5,6 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
+from wuwaterm.constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS
 from wuwaterm.knowledge_archive import (
     ENTITY_CARD_SCHEMA_VERSION,
     EntityCard,
@@ -260,7 +263,7 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
 
     # 2. Extract structured archive cards
     archive = extract_knowledge_archive(root)
-    assert archive.missing_tables == []
+    assert len(archive.table_counts) == len(KNOWLEDGE_ARCHIVE_TABLE_PATHS)
     assert archive.source_meta.get("Game Version") == "9.9.9"
 
     by_id = {c.card_id: c for c in archive.cards}
@@ -428,6 +431,8 @@ def test_iter_multitext_redirects_and_chunked_object_mode(tmp_path: Path) -> Non
 def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path: Path) -> None:
     root = tmp_path / "wd_plot"
     bd = root / "BinData"
+    for rel_path in KNOWLEDGE_ARCHIVE_TABLE_PATHS.values():
+        _write_json(root / rel_path, [])
     _write_json(
         bd / "PlotHandBook" / "plothandbookconfig.json",
         [
@@ -458,3 +463,30 @@ def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path
     sem = next(s for s in plot_card.semantics if s["field_role"] == "plot_steps")
     assert sem["zh-Hans"].split(" | ") == ["第一步", "第二步", "第三步"]
     assert sem["en"].split(" | ") == ["Step One", "", "Step Three"]
+
+
+def test_missing_archive_table_fails_extraction_and_kb_build(tmp_path: Path) -> None:
+    from wuwaterm.data_source import SourceProvenance
+    from wuwaterm.knowledge_builder import KnowledgeBuildError, build_knowledge_database
+
+    root = _build_fixture_root(tmp_path)
+    missing_rel = "BinData/favor/favorroleinfo.json"
+    (root / missing_rel).unlink()
+
+    with pytest.raises(FileNotFoundError, match=missing_rel):
+        extract_knowledge_archive(root)
+
+    with pytest.raises(KnowledgeBuildError, match=missing_rel):
+        build_knowledge_database(
+            root,
+            tmp_path / "knowledge.db",
+            terms_db_revision="a" * 64,
+            source_provenance=SourceProvenance(
+                profile="arikatsu",
+                repo_url="https://example.invalid/ww",
+                commit="a" * 40,
+                game_version="9.9.9",
+                resource_version="9.9.9",
+                changelist="1",
+            ),
+        )

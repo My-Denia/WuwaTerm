@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -655,12 +655,71 @@ def refresh_data(
     return dest_path
 
 
+def _collect_reusable_seed_files(
+    seed_dir: Path,
+    profile: SourceProfile,
+    target_commit: str,
+    manifest: Sequence[str],
+) -> dict[str, tuple[Path, str]]:
+    """Return verified ``rel_path -> (path, sha256)`` entries from a prior HTTP cache.
+
+    Used when the manifest grows on the same pinned commit so an upgrade
+    fetches only the missing files instead of re-downloading the whole tree.
+    Any mismatch in metadata, commit, profile, repo URL, or file digest drops
+    that file (or the whole seed) so it is fetched fresh over HTTPS.
+    """
+    if seed_dir.is_symlink() or not seed_dir.is_dir():
+        return {}
+    metadata_path = seed_dir / HTTP_SOURCE_METADATA_FILENAME
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        return {}
+    try:
+        raw_meta = _validate_http_source_metadata_payload(metadata_path)
+    except DataSourceError:
+        return {}
+    if (
+        raw_meta["profile"] != profile.name
+        or raw_meta["repo_url"] != profile.repo_url
+        or raw_meta["commit"] != target_commit
+    ):
+        return {}
+    files_obj: dict[str, str] = raw_meta["files"]
+    root_resolved = seed_dir.resolve(strict=False)
+    reusable: dict[str, tuple[Path, str]] = {}
+    for rel_path in manifest:
+        expected_sha = files_obj.get(rel_path)
+        if not expected_sha:
+            continue
+        candidate = seed_dir / rel_path
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        if not candidate.resolve(strict=False).is_relative_to(root_resolved):
+            continue
+        try:
+            actual_sha = _sha256_file(candidate)
+        except OSError:
+            continue
+        if actual_sha != expected_sha:
+            continue
+        reusable[rel_path] = (candidate, expected_sha)
+    return reusable
+
+
+def _stage_seeded_file(src: Path, dst: Path) -> None:
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copyfile(src, dst)
+
+
 def fetch_pinned_source_http(
     dest_dir: str | Path,
     *,
     commit: str | None = None,
     profile_name: str | None = None,
     base_url_prefix: str | None = None,
+    seed_dir: str | Path | None = None,
     max_concurrency: int = 4,
     timeout_seconds: float = 60.0,
     max_file_bytes: int = DEFAULT_HTTP_MAX_FILE_BYTES,
@@ -675,10 +734,14 @@ def fetch_pinned_source_http(
     tree via :func:`inspect_data_source`, and promotes into ``dest_dir`` only
     after full verification passes (fail-closed; never deletes unmanaged dirs).
 
+    When ``seed_dir`` names an earlier HTTP-managed cache for the same profile,
+    repository URL and pinned commit, verified files already present there are
+    staged directly and only missing or unverified manifest files are fetched.
+
     When ``on_progress`` is provided, it is called serially under a lock with
     ``(completed_files, total_files, downloaded_bytes)`` starting at
-    ``(0, total_files, 0)``, after each non-empty downloaded chunk, and after
-    each file finishes writing and validation.
+    ``(seeded_files, total_files, 0)``, after each non-empty downloaded chunk,
+    and after each fetched file finishes writing and validation.
     """
     import httpx
 
@@ -923,49 +986,64 @@ def fetch_pinned_source_http(
             return rel_path, digest
 
     try:
-        own_client = client is None
-        active_client = (
-            httpx.Client(
-                trust_env=True,
-                follow_redirects=False,
-                timeout=httpx.Timeout(effective_timeout),
-                limits=httpx.Limits(
-                    max_connections=max(4, effective_concurrency),
-                    max_keepalive_connections=effective_concurrency,
-                ),
-                transport=transport,
-            )
-            if own_client
-            else client
-        )
-        assert active_client is not None
         file_hashes: dict[str, str] = {}
-        try:
-            _report_progress()
-            workers = min(effective_concurrency, len(manifest))
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = {
-                    executor.submit(_fetch_one, active_client, rel_path): rel_path
-                    for rel_path in manifest
-                }
-                first_error: Exception | None = None
-                for future in as_completed(futures):
-                    try:
-                        rel_path, digest = future.result()
-                        file_hashes[rel_path] = digest
-                    except Exception as exc:
-                        if first_error is None:
-                            first_error = exc
-                            stop_event.set()
-                            for pending in futures:
-                                pending.cancel()
-                if first_error is not None:
-                    if isinstance(first_error, DataSourceError):
-                        raise first_error
-                    raise DataSourceError(str(first_error)) from first_error
-        finally:
-            if own_client:
-                active_client.close()
+        reusable_seed = (
+            _collect_reusable_seed_files(
+                Path(seed_dir), profile, target_commit, manifest
+            )
+            if seed_dir is not None
+            else {}
+        )
+        for rel_path, (seed_file, digest) in reusable_seed.items():
+            _stage_seeded_file(seed_file, staging_dir / rel_path)
+            file_hashes[rel_path] = digest
+        completed_files = len(reusable_seed)
+        to_fetch = [
+            rel_path for rel_path in manifest if rel_path not in reusable_seed
+        ]
+        _report_progress()
+        if to_fetch:
+            own_client = client is None
+            active_client = (
+                httpx.Client(
+                    trust_env=True,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(effective_timeout),
+                    limits=httpx.Limits(
+                        max_connections=max(4, effective_concurrency),
+                        max_keepalive_connections=effective_concurrency,
+                    ),
+                    transport=transport,
+                )
+                if own_client
+                else client
+            )
+            assert active_client is not None
+            try:
+                workers = min(effective_concurrency, len(to_fetch))
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = {
+                        executor.submit(_fetch_one, active_client, rel_path): rel_path
+                        for rel_path in to_fetch
+                    }
+                    first_error: Exception | None = None
+                    for future in as_completed(futures):
+                        try:
+                            rel_path, digest = future.result()
+                            file_hashes[rel_path] = digest
+                        except Exception as exc:
+                            if first_error is None:
+                                first_error = exc
+                                stop_event.set()
+                                for pending in futures:
+                                    pending.cancel()
+                    if first_error is not None:
+                        if isinstance(first_error, DataSourceError):
+                            raise first_error
+                        raise DataSourceError(str(first_error)) from first_error
+            finally:
+                if own_client:
+                    active_client.close()
 
         metadata_payload: dict[str, Any] = {
             "format_version": HTTP_SOURCE_METADATA_FORMAT_VERSION,
