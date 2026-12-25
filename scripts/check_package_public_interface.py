@@ -38,8 +38,8 @@ def main() -> None:
     from wuwaterm.db import SCHEMA, SCHEMA_VERSION, initialize
     from wuwaterm.native_kernel import compress_ranges, require_native_module
 
-    assert importlib.util.find_spec("wuwaterm.core_cli") is not None
-    assert get_source_profile().name
+    profile = get_source_profile()
+    assert profile.expected_game_version and profile.pinned_commit
     assert SCHEMA and SCHEMA_VERSION
     assert compress_ranges([65, 66, 67, 70]) == [(65, 67), (70, 70)]
     if importlib.util.find_spec("_wuwaterm_text_kernel") is not None:

@@ -110,7 +110,7 @@ def _reference_payload(monkeypatch, sample_db, source, answer, *, to_chinese):
     "reason",
     [
         "budget", "rate_limit", "upstream", "timeout", "connect", "request", "http",
-        "invalid_api_response", "invalid_response", "html_integrity",
+        "invalid_api_response", "invalid_response",
         "stale_before_llm", "authorization_changed_before_llm",
         "translation_unavailable", "unknown",
     ],

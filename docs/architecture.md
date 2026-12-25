@@ -462,9 +462,7 @@ direction → exact hit → trusted fuzzy hit → length gate → chunked
 LLM call with contextual term references) and knows nothing about Telegram or HTTP.
 Callers receive a `TranslationOutcome` and own their wording.
 
-Structured callers (the HTTP API's protected-translation and document endpoints)
-construct `ProtectedText` and `ProtectedStructure` through
-`application` and call `translate_protected_request_async`. Each opaque structure carries its own visible
+Structured callers build a `ProtectedTranslationJob` from visible segments and `ProtectedStructure` values: the `/v1/translations` adapter calls `translate_protected_request_async` with it, and document translation (`document_events`) builds the same job inside Core. Each opaque structure carries its own visible
 context; Core uses that context for term boundaries, keeps dictionary terms as
 contextual references within each visible segment, validates structural
 placeholders and returns translated segments with their original structures. For

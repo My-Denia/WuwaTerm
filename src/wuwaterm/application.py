@@ -62,7 +62,6 @@ from .normalize import (
 )
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
-from .protected_text import ProtectedTextIntegrityError as ProtectedTextIntegrityError
 from .review import (
     MAX_SIDE_SCALARS,
     REASON_AMBIGUOUS_MENTION,
@@ -75,7 +74,6 @@ from .review import (
 )
 from . import request_trace
 from . import semantic_review_contract as _semantic_contract
-from .segmentation import Segment as Segment
 from .segmentation import WHITESPACE as _SEGMENT_WHITESPACE
 from .semantic_review import (
     SEMANTIC_MODEL_ENV,
@@ -107,14 +105,10 @@ from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS as MAX_DOCUMENT_ANCHOR_TOPIC_SCALARS,
     ENTITY_PROFILE_PRONOUNS as ENTITY_PROFILE_PRONOUNS,
     RENDERING_AUTHORITIES as RENDERING_AUTHORITIES,
-    RENDERING_AUTHORITY_AUTO as RENDERING_AUTHORITY_AUTO,
-    RENDERING_AUTHORITY_HUMAN as RENDERING_AUTHORITY_HUMAN,
     DocumentAnchor as DocumentAnchor,
     EntityProfile as EntityProfile,
     EstablishedRendering as EstablishedRendering,
-    SectionPathTracker as SectionPathTracker,
     extract_document_anchor as extract_document_anchor,
-    extract_established_renderings as extract_established_renderings,
 )
 from .document_selection import (
     Choice as Choice,
@@ -170,23 +164,12 @@ from .knowledge_inspect import (
     inspect_knowledge as inspect_knowledge,
 )
 from .knowledge_runtime import (
-    DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
-    DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
-    DEFAULT_MAX_CONTEXTS_PER_HIT as DEFAULT_MAX_CONTEXTS_PER_HIT,
-    DEFAULT_MAX_RELATIONS_PER_HIT as DEFAULT_MAX_RELATIONS_PER_HIT,
     DomainKnowledgeQueryResult as DomainKnowledgeQueryResult,
     KnowledgeBaseStatus as KnowledgeBaseStatus,
     KnowledgeReadScope,
-    KnowledgeContextSnippet as KnowledgeContextSnippet,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
-    KnowledgeEvidenceKind as KnowledgeEvidenceKind,
-    KnowledgeMatchReason as KnowledgeMatchReason,
-    KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeQueryMode as KnowledgeQueryMode,
-    KnowledgeRelationDirection as KnowledgeRelationDirection,
-    KnowledgeRelationEvidence as KnowledgeRelationEvidence,
     KnowledgeRuntime as KnowledgeRuntime,
-    KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     KnowledgeUnavailableError as KnowledgeUnavailableError,
     project_knowledge_query_result as project_knowledge_query_result,
 )
@@ -196,15 +179,7 @@ from .prompt_references import (
     PROMPT_REFERENCES_MAX_CALLS as PROMPT_REFERENCES_MAX_CALLS,
     PROMPT_REFERENCES_MAX_ITEMS as PROMPT_REFERENCES_MAX_ITEMS,
     PROMPT_REFERENCES_MAX_RESPONSE_BYTES as PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    PromptCallAttemptKind as PromptCallAttemptKind,
-    PromptCallOutcome as PromptCallOutcome,
-    PromptReferenceCall as PromptReferenceCall,
     PromptReferenceCollector as PromptReferenceCollector,
-    PromptReferenceItem as PromptReferenceItem,
-    PromptReferenceKind as PromptReferenceKind,
-    PromptReferenceRecord as PromptReferenceRecord,
-    PromptReferencesSnapshot as PromptReferencesSnapshot,
-    RenderedPromptReferences as RenderedPromptReferences,
     collect_prompt_references as collect_prompt_references,
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
@@ -212,7 +187,6 @@ from .prompt_references import (
 from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
-    DEFAULT_LLM_TIMEOUT_SECONDS as DEFAULT_LLM_TIMEOUT_SECONDS,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
     LLMTranslationError as LLMTranslationError,
     LlmRuntimeConfig as LlmRuntimeConfig,
@@ -239,7 +213,6 @@ from .translation_plan import (
     MAX_MEMORY_REFERENCES as MAX_MEMORY_REFERENCES,
     MEMORY_REFERENCE_MATCH_KINDS as MEMORY_REFERENCE_MATCH_KINDS,
     MemoryReference as MemoryReference,
-    MemoryReferenceMatchKind as MemoryReferenceMatchKind,
     OperationExecutionBudget as OperationExecutionBudget,
     STRUCTURAL_RETRY_MIN_REMAINING_SECONDS as STRUCTURAL_RETRY_MIN_REMAINING_SECONDS,
 )
@@ -1288,7 +1261,7 @@ def _interleave_visible_context(
 
 
 _PROTECTED_FALLBACK_REASONS = frozenset(
-    {"protected_text_integrity", "html_integrity", "invalid_response"}
+    {"protected_text_integrity", "invalid_response"}
 )
 
 

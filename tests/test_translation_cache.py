@@ -678,7 +678,7 @@ def test_cache_key_tracks_zh_hant_without_a_metadata_refresh(
     assert key() == hant_key
 
 
-def test_errors_fallbacks_markup_and_disabled_cache_never_cache(
+def test_errors_fallbacks_and_disabled_cache_never_cache(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     db_path = tmp_path / "terms.db"
