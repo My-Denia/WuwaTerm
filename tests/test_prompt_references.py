@@ -880,18 +880,18 @@ def test_http_oversized_ordinary_translation_keeps_text_intact_and_prompt_invari
     assert set(r_off.json()) == _TRANSLATION_EXACT_5_KEYS
     assert "prompt_references" in r_on.json()
 
-    # 2. Protected compat alias `protected_text` + noop protected
-    compat_payload = {
+    # 2. Noop protected
+    noop_payload = {
         "to": "en",
-        "protected_text": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]},
+        "protected": {"visible_segments": ["   ", "   "], "structures": [{"visible_context": ""}]},
     }
-    r_compat_off = post(app, "/v1/translations", compat_payload, token=token)
-    assert r_compat_off.status_code == 200
-    assert "prompt_references" not in r_compat_off.json() and "visible_segments" in r_compat_off.json()
+    r_noop_off = post(app, "/v1/translations", noop_payload, token=token)
+    assert r_noop_off.status_code == 200
+    assert "prompt_references" not in r_noop_off.json() and "translated_segments" in r_noop_off.json()
 
-    r_compat_on = post(app, "/v1/translations", {**compat_payload, "include_prompt_references": True}, token=token)
-    assert r_compat_on.status_code == 200
-    assert r_compat_on.json()["prompt_references"] == _EMPTY_PR
+    r_noop_on = post(app, "/v1/translations", {**noop_payload, "include_prompt_references": True}, token=token)
+    assert r_noop_on.status_code == 200
+    assert r_noop_on.json()["prompt_references"] == _EMPTY_PR
 
     # 3. Ordinary translation whose translated text alone exceeds 60 KiB:
     return_huge = True

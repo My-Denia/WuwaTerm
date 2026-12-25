@@ -115,21 +115,6 @@ from wuwaterm.application import (
 # --------------------------------------------------------------------------
 
 
-def _validate_protected_shape(model: Any) -> Any:
-    """One more visible segment than structures, and no isolated surrogates.
-
-    Shared by ``ProtectedTextRequestBody`` and its deprecated compat alias so
-    the two cannot drift apart in what they accept.
-    """
-    if len(model.visible_segments) != len(model.structures) + 1:
-        raise ValueError("one more visible segment than structures is required")
-    if any(_has_isolated_surrogate(seg) for seg in model.visible_segments) or any(
-        _has_isolated_surrogate(item.visible_context) for item in model.structures
-    ):
-        raise ValueError("protected payload contains an isolated surrogate")
-    return model
-
-
 class ProtectedStructureRequestBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     visible_context: str = Field(
@@ -167,36 +152,14 @@ class ProtectedTextRequestBody(BaseModel):
 
     @model_validator(mode="after")
     def validate_protected_shape(self) -> "ProtectedTextRequestBody":
-        return _validate_protected_shape(self)
-
-
-class ProtectedStructureCompatBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    original: str = Field(
-        default="",
-        description="Ignored opaque client token; never logged or forwarded to models.",
-    )
-    visible_context: str = Field(
-        default="",
-        max_length=PROTECTED_MAX_VISIBLE_CONTEXT_SCALARS,
-    )
-
-
-class ProtectedTextCompatRequestBody(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    visible_segments: list[str] = Field(
-        min_length=1,
-        max_length=PROTECTED_MAX_STRUCTURES + 1,
-    )
-    structures: list[ProtectedStructureCompatBody] = Field(
-        default_factory=list,
-        max_length=PROTECTED_MAX_STRUCTURES,
-    )
-    fallback_to_plain: bool = Field(default=False)
-
-    @model_validator(mode="after")
-    def validate_protected_shape(self) -> "ProtectedTextCompatRequestBody":
-        return _validate_protected_shape(self)
+        """One more visible segment than structures, and no isolated surrogates."""
+        if len(self.visible_segments) != len(self.structures) + 1:
+            raise ValueError("one more visible segment than structures is required")
+        if any(_has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
+            _has_isolated_surrogate(item.visible_context) for item in self.structures
+        ):
+            raise ValueError("protected payload contains an isolated surrogate")
+        return self
 
 
 class TranslationRequestBody(BaseModel):
@@ -233,13 +196,6 @@ class TranslationRequestBody(BaseModel):
             "`translated_segments` and `protected_used`."
         ),
     )
-    protected_text: ProtectedTextCompatRequestBody | None = Field(
-        default=None,
-        description=(
-            "Compatibility alias for protected-translation-v1 returning "
-            "`visible_segments` and `protected_used`."
-        ),
-    )
     fallback: Literal["error", "dictionary"] | None = Field(
         default=None,
         description=(
@@ -247,10 +203,6 @@ class TranslationRequestBody(BaseModel):
             "`dictionary` to receive term-locked substitution (`kind: "
             "dictionary_fallback`) when no LLM is configured."
         ),
-    )
-    dictionary_fallback: bool | None = Field(
-        default=None,
-        description="Boolean compatibility alias for `fallback='dictionary'`.",
     )
     include_prompt_references: bool = Field(
         default=False,
@@ -267,25 +219,14 @@ class TranslationRequestBody(BaseModel):
     def validate_request_combinations(self) -> "TranslationRequestBody":
         if self.text is not None and _has_isolated_surrogate(self.text):
             raise ValueError("text contains an isolated surrogate")
-        if self.protected is not None and self.protected_text is not None:
-            raise ValueError("protected and protected_text are mutually exclusive")
-        protected_payload = (
-            self.protected if self.protected is not None else self.protected_text
-        )
-        if protected_payload is None and self.text is None:
-            raise ValueError("text is required for plain-text translation")
-        if self.fallback is not None and self.dictionary_fallback is not None:
-            if (self.fallback == "dictionary") != self.dictionary_fallback:
-                raise ValueError("fallback and dictionary_fallback conflict")
-        use_dictionary_fallback = (
-            self.fallback == "dictionary" or self.dictionary_fallback is True
-        )
-        if protected_payload is not None and use_dictionary_fallback:
+        if self.protected is None:
+            if self.text is None:
+                raise ValueError("text is required for plain-text translation")
+            return self
+        if self.fallback == "dictionary":
             raise ValueError("dictionary fallback is not supported for protected translation")
-        if (
-            protected_payload is not None
-            and protected_payload.fallback_to_plain
-            and (self.text is None or not self.text.strip())
+        if self.protected.fallback_to_plain and (
+            self.text is None or not self.text.strip()
         ):
             raise ValueError("fallback_to_plain requires non-blank text")
         return self
@@ -395,10 +336,6 @@ class TranslationResponseBody(BaseModel):
     translated_segments: list[str] | None = Field(
         default=None,
         description="Present only when the request opted into `protected`.",
-    )
-    visible_segments: list[str] | None = Field(
-        default=None,
-        description="Present only when the request opted into `protected_text`.",
     )
     protected_used: bool | None = Field(
         default=None,

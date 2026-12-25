@@ -483,8 +483,8 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         tr_b.build_request_spec(plan_b, policy=policy_b).wire_payload()
     )
 
-    # 2. Mounted knowledge.db: protected HTML path injects soft KB from visible text only,
-    # preserves all structural placeholders, and never exposes raw markup to retrieval.
+    # 2. Mounted knowledge.db: protected path injects soft KB from visible text and
+    # preserves all structural placeholders.
     kb_captured: list[dict] = []
     app_kb, store_kb, _ = _mock_llm_app(
         tmp_path / "with_kb",
@@ -500,14 +500,9 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         "/v1/translations",
         {
             "to": "en",
-            "protected_text": {
+            "protected": {
                 "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
-                "structures": [
-                    {"original": "<b data-tag='椿'>", "visible_context": ""},
-                    {"original": "</b>", "visible_context": ""},
-                    {"original": "<i>", "visible_context": ""},
-                    {"original": "</i>", "visible_context": ""},
-                ],
+                "structures": [{"visible_context": ""}] * 4,
             },
         },
         token=token_kb,
@@ -515,16 +510,11 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert prot_resp.status_code == 200, prot_resp.text
     prot_body = prot_resp.json()
     assert prot_body["protected_used"] is True
-    assert prot_body["visible_segments"] == ["", "夜归", "释放了", "冷凝", "技能。"]
+    assert prot_body["translated_segments"] == ["", "夜归", "释放了", "冷凝", "技能。"]
     sys_prompt = kb_captured[-1]["messages"][0]["content"]
-    user_prompt = kb_captured[-1]["messages"][1]["content"]
     assert DOMAIN_KNOWLEDGE_HEADER in sys_prompt
     assert "Midnight Rangers" in sys_prompt
     assert "Glacio" in sys_prompt
-    # Raw HTML tag text containing '椿' must NEVER reach retrieval or prompt.
-    assert "Camellya" not in sys_prompt
-    assert "data-tag" not in sys_prompt
-    assert "data-tag" not in user_prompt
     # Soft KB never creates term placeholders in Locked terms. A request with
     # no hard locks renders no ``Locked terms:`` block at all.
     locked_section = (

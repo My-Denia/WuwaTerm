@@ -22,6 +22,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   - `WUWATERM_API_LONG_TEXT_INPUT_LIMIT` and
     `WUWATERM_TRANSLATION_SEGMENT_LIMIT` have no effect and can be deleted from
     `.env`.
+  - The aliases `protected_text` and `dictionary_fallback` are removed from the
+    request, and `visible_segments` from the response. Send `protected` and
+    `fallback: "dictionary"`, and read `translated_segments`. Requests that
+    still carry the aliases have them ignored.
   - In the Python package, `translate_request_async` loses `input_limit`,
     `on_segment`, `should_cancel`, `on_draft` and `dictionary_preparation`;
     `DocumentRequest` loses `preset`, `segment_limit`, `stream_first_window` and
@@ -34,6 +38,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     installs this Core for local use. Updating to `0.27.0` restores both.
   - Web `0.22.0` and earlier: translation falls back from the stream to
     `POST /v1/translations`, without the live preview.
+  - Telegram `0.17.0` and earlier: posts still translate, but as plain text
+    without their formatting, because these versions send `protected_text`. With
+    no model configured they report that translation is unavailable instead of
+    returning a dictionary substitution. `0.18.0` and later are unaffected.
 
 ## 0.40.0 - 2026-12-25
 

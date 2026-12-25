@@ -79,8 +79,7 @@ async def create_translation(
         request, body.context.retrieval_mode if body.context is not None else None
     )
     services = core_services(request)
-    is_compat = body.protected_text is not None
-    protected_payload = body.protected_text if is_compat else body.protected
+    protected_payload = body.protected
     forced_to_chinese = None if body.to is None else body.to == "zh"
     context = _translation_context(body.context)
     async with active_device_window(request, device):
@@ -123,9 +122,7 @@ async def create_translation(
                     ),
                     before_llm_call=device_llm_guard(request, device),
                     offload=asyncio.to_thread,
-                    allow_dictionary_fallback=(
-                        body.fallback == "dictionary" or body.dictionary_fallback is True
-                    ),
+                    allow_dictionary_fallback=body.fallback == "dictionary",
                     translation_cache=request.app.state.translation_cache,
                 )
             prompt_snapshot = collector.snapshot() if collector is not None else None
@@ -158,9 +155,7 @@ async def create_translation(
             "on" if outcome.protected_used else "fallback", request_id(request),
         )
         payload["protected_used"] = outcome.protected_used
-        payload["visible_segments" if is_compat else "translated_segments"] = list(
-            outcome.translated_segments
-        )
+        payload["translated_segments"] = list(outcome.translated_segments)
     else:
         LOGGER.info(
             "translation device=%s kind=%s direction=%s context=%s request_id=%s",

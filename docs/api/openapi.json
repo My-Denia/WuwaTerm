@@ -2938,25 +2938,6 @@
         "title": "PromptReferencesBody",
         "type": "object"
       },
-      "ProtectedStructureCompatBody": {
-        "additionalProperties": false,
-        "properties": {
-          "original": {
-            "default": "",
-            "description": "Ignored opaque client token; never logged or forwarded to models.",
-            "title": "Original",
-            "type": "string"
-          },
-          "visible_context": {
-            "default": "",
-            "maxLength": 32,
-            "title": "Visible Context",
-            "type": "string"
-          }
-        },
-        "title": "ProtectedStructureCompatBody",
-        "type": "object"
-      },
       "ProtectedStructureRequestBody": {
         "additionalProperties": false,
         "properties": {
@@ -2969,38 +2950,6 @@
           }
         },
         "title": "ProtectedStructureRequestBody",
-        "type": "object"
-      },
-      "ProtectedTextCompatRequestBody": {
-        "additionalProperties": false,
-        "properties": {
-          "fallback_to_plain": {
-            "default": false,
-            "title": "Fallback To Plain",
-            "type": "boolean"
-          },
-          "structures": {
-            "items": {
-              "$ref": "#/components/schemas/ProtectedStructureCompatBody"
-            },
-            "maxItems": 256,
-            "title": "Structures",
-            "type": "array"
-          },
-          "visible_segments": {
-            "items": {
-              "type": "string"
-            },
-            "maxItems": 257,
-            "minItems": 1,
-            "title": "Visible Segments",
-            "type": "array"
-          }
-        },
-        "required": [
-          "visible_segments"
-        ],
-        "title": "ProtectedTextCompatRequestBody",
         "type": "object"
       },
       "ProtectedTextRequestBody": {
@@ -4916,18 +4865,6 @@
             ],
             "description": "translation-context-v1, opt-in. Send it only when GET /v1/capabilities lists translation-context-v1: older servers ignore it silently. A present context, even {}, applies the context rules to this request; the response shape is unchanged."
           },
-          "dictionary_fallback": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Boolean compatibility alias for `fallback='dictionary'`.",
-            "title": "Dictionary Fallback"
-          },
           "fallback": {
             "anyOf": [
               {
@@ -4960,17 +4897,6 @@
               }
             ],
             "description": "protected-translation-v1, opt-in. When set, the response adds `translated_segments` and `protected_used`."
-          },
-          "protected_text": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ProtectedTextCompatRequestBody"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Compatibility alias for protected-translation-v1 returning `visible_segments` and `protected_used`."
           },
           "text": {
             "description": "Source text to translate. Plain text only. Required unless `protected` is provided. At most 2,000 characters; send longer documents to POST /v1/documents/translations. The server applies its authoritative limit after text preparation, so a normalized superset may be accepted; callers must not depend on that permissiveness.",
@@ -5072,21 +4998,6 @@
             ],
             "description": "Present only when the request opted into `protected`.",
             "title": "Translated Segments"
-          },
-          "visible_segments": {
-            "anyOf": [
-              {
-                "items": {
-                  "type": "string"
-                },
-                "type": "array"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present only when the request opted into `protected_text`.",
-            "title": "Visible Segments"
           }
         },
         "required": [

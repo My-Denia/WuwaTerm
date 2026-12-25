@@ -3775,14 +3775,13 @@ def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
     assert default_refused.status_code == 503
     assert default_refused.json()["error"]["code"] == "llm_unavailable"
 
-    # Opt-in fallback="dictionary" and Telegram's dictionary_fallback=true both return exact 5 keys.
-    for extra in ({"fallback": "dictionary"}, {"dictionary_fallback": True}):
-        resp = post(app, "/v1/translations", {"text": "今天使用声骸", **extra}, token=token)
-        assert resp.status_code == 200, resp.text
-        body = resp.json()
-        assert set(body) == _TRANSLATION_EXACT_5_KEYS
-        assert body["kind"] == "dictionary_fallback"
-        assert "Echo" in body["text"]
+    # Opt-in fallback="dictionary" returns exact 5 keys.
+    resp = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "dictionary"}, token=token)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert set(body) == _TRANSLATION_EXACT_5_KEYS
+    assert body["kind"] == "dictionary_fallback"
+    assert "Echo" in body["text"]
 
     # Explicit fallback="error" still fails with 503.
     explicit_err = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "error"}, token=token)
@@ -3790,16 +3789,14 @@ def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
     assert explicit_err.json()["error"]["code"] == "llm_unavailable"
 
 
-def test_translations_protected_and_compat_modes_preserve_default_5_keys(
+def test_translations_protected_mode_preserves_default_5_keys(
     monkeypatch, tmp_path, sample_db
 ):
-    seen_user_prompts: list[str] = []
     forced_responses: list[str] = []
 
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         user_msg = payload["messages"][1]["content"]
-        seen_user_prompts.append(user_msg)
         content = forced_responses.pop(0) if forced_responses else user_msg
         return httpx.Response(
             200, json={"choices": [{"message": {"content": content}}]}
@@ -3832,31 +3829,7 @@ def test_translations_protected_and_compat_modes_preserve_default_5_keys(
     assert prot_body["protected_used"] is True
     assert prot_body["translated_segments"] == ["", "椿", " joins."]
 
-    # 3. Telegram `protected_text` compat mode accepts and strips `original`, returns `visible_segments`.
-    compat_resp = post(
-        app,
-        "/v1/translations",
-        {
-            "text": "今汐来了。",
-            "to": "en",
-            "protected_text": {
-                "visible_segments": ["", "今汐", "来了。"],
-                "structures": [
-                    {"original": "<b>SECRET_HTML_TAG</b>", "visible_context": ""},
-                    {"original": "</b>", "visible_context": ""},
-                ],
-            },
-        },
-        token=token,
-    )
-    assert compat_resp.status_code == 200, compat_resp.text
-    compat_body = compat_resp.json()
-    assert set(compat_body) == _TRANSLATION_EXACT_5_KEYS | {"visible_segments", "protected_used"}
-    assert compat_body["protected_used"] is True
-    assert len(compat_body["visible_segments"]) == 3
-    assert all("SECRET_HTML_TAG" not in p for p in seen_user_prompts)
-
-    # 4. Integrity failure: fallback_to_plain=False -> 503; fallback_to_plain=True -> plain retry.
+    # 3. Integrity failure: fallback_to_plain=False -> 503; fallback_to_plain=True -> plain retry.
     prot_payload = {
         "text": "测试句子。",
         "protected": {
@@ -3903,15 +3876,9 @@ def test_translations_reject_long_text_and_invalid_combinations(
 
     # Fail-closed 400 invalid_request cases.
     bad_requests = [
-        {"text": "测试", "fallback": "error", "dictionary_fallback": True},
         {"text": "测试", "fallback": "dictionary", "protected": {"visible_segments": ["a"], "structures": []}},
         {"protected": {"visible_segments": ["a", "b"], "structures": []}},
         {"protected": {"visible_segments": ["a"], "structures": [], "fallback_to_plain": True}},
-        {
-            "text": "测试",
-            "protected": {"visible_segments": ["a"], "structures": []},
-            "protected_text": {"visible_segments": ["a"], "structures": []},
-        },
         {"text": "测试", "context": {"retrieval_mode": "lexical"}},
         {"text": "测试", "context": {"retrieval_mode": "hybrid"}},
     ]
