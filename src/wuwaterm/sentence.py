@@ -1747,7 +1747,21 @@ def _unaligned_out_of_domain_regressed(
     With no alignment a protected position cannot be checked item by item, so
     only a change that is provably limited to numbers, structure and quote
     style is allowed; any other change falls back to #635's whole-group check.
+    When the retry restores missing paragraph(s) back to the source count,
+    the added prose necessarily changes the skeleton and may legitimately
+    introduce an ordinary translation that collides with an official term, so
+    only dropping a Latin surface already preserved in the draft counts as a
+    regression.
     """
+    restored = (
+        len(_paragraph_units(draft))
+        < len(analysis.source_paragraphs)
+        == len(_paragraph_units(retry))
+    )
+    if restored:
+        return _count_latin_word_occurrences(
+            retry, group.surfaces
+        ) < _count_latin_word_occurrences(draft, group.surfaces)
     protected = [
         index
         for index in group.out_of_domain_indices
