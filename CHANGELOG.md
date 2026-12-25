@@ -8,8 +8,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 ## Unreleased
 
 - After a translation comes back, Core now asks the model again only when the
-  answer is incomplete: empty, missing paragraphs, or missing a placeholder or
-  tag. The following changes come with it:
+  answer is incomplete: it lacks paragraphs, a placeholder or a tag, or it is
+  markup without words. The following changes come with it:
   - English gender switches such as `{Male=his;Female=her}` are no longer
     written back into a Chinese translation. A changed switch, or a placeholder
     the source does not have, no longer costs a second model call.

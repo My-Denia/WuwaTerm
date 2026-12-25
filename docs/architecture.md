@@ -536,9 +536,10 @@ translation layer only: the public `structure-check-v1` output is unchanged.
 
 **Corrective call for incomplete answers.** After the lock placeholders are
 restored, an answer gets at most one corrective call, and only when it is not a
-complete delivery. In `en->zh` that means an empty answer, fewer paragraphs
-than the source, a lost ordinary placeholder, or a lost or broken tag; `zh->en`
-repairs broken paired tags. A lock placeholder that did not survive has its own
+complete delivery. In `en->zh` that means fewer paragraphs than the source, a
+lost ordinary placeholder, a lost or broken tag, or HTML structure that came
+back without words; `zh->en` repairs broken paired tags. A completely blank
+answer fails at once in both directions. A lock placeholder that did not survive has its own
 bounded retry, which draws on the same corrective slot. Wording never starts a
 call: official names, numbers and extra paragraphs are left as the model wrote
 them, and so is a gender switch such as `{Male=his;Female=her}`, whose values

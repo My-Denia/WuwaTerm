@@ -248,9 +248,9 @@ days of production logs showed what the post-translation repairs actually did.
   `EvidenceLedger`, its mentions or their grades, so `evidence.py` and the code
   that filled the ledger were removed. The requests built from 469 recorded
   source texts are byte for byte the same without it.
-- **What stays.** One corrective call for an empty answer, missing paragraphs,
-  a lost ordinary placeholder or broken tags; the lock placeholder retry; and
-  rejection of an answer whose paired tags are still broken. Both retries
+- **What stays.** One corrective call for missing paragraphs, a lost ordinary
+  placeholder, broken tags or markup without words; the lock placeholder retry;
+  and rejection of an answer whose paired tags are still broken. Both retries
   repeat the whole first request, so a restored passage keeps its official
   names and personal terms.
 

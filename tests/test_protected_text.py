@@ -293,7 +293,7 @@ def test_an_answer_with_structure_but_no_text_is_not_delivered(sample_db, model_
     with pytest.raises(LLMTranslationError) as failure:
         asyncio.run(run(text))
     assert failure.value.diagnostic.detail == "empty_output"
-    # Only `en->zh` asks once more for an empty answer.
+    # Only `en->zh` asks once more when the markup came back without words.
     assert len(model_server.requests) == (2 if to_chinese else 1)
     # A source without text of its own has nothing to lose.
     assert not "".join(asyncio.run(run(" ")).visible_segments).strip()
