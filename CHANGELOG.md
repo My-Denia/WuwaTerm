@@ -5,55 +5,149 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 0.40.0 - 2026-12-25
 
-- Dictionary references whose only recorded categories are `speaker`/`skill`,
-  and `en->zh` references matched in all-lowercase English against a
-  capitalized official entry, are now demoted to the shared untrusted
-  `Extra game terms (reference only):` section with `optional` obligation
-  (never deleted, never counted as missing terms, never triggering repair, and
-  never consuming the KB 8-candidate / 400-scalar / 200-or-800-character
-  budget). Multi-word lowercase English entity soft candidates follow the same
-  casing check and require segment-level game context.
-- Retired low-value prompt additions: strict-fragment KB aliases (former
-  `part of:` lines), heuristic `active_entities` extraction and prompt
-  emission, non-pronoun character dossier fields (keeping only grammatical
-  gender/pronoun), and automatic `Text register: dialogue` detection (explicit
-  `register="dialogue"` remains supported). Narrowed the `en->zh` abbreviation
-  retention instruction to technical abbreviations only.
+- `POST /v1/documents/translations` (`document` preset) now translates
+  contiguous newline-separated natural-paragraph groups in a single streaming
+  pass of up to 11,000 source characters per batch in both `zh->en` and
+  `en->zh`, validating and delivering each ~1,800-character group incrementally
+  instead of issuing one sequential model call per segment. Per-group
+  preparation, prompt references, and post-processing/repair stay isolated to
+  each unit; structural and placeholder integrity checks detect line-alignment
+  drift early and fall back to single-unit translation from the first
+  uncommitted group without losing already-delivered segments. Request
+  preparation runs off the event loop with shielded cancellation cleanup,
+  upstream streaming runs decoupled from client read speed, and at least one
+  LLM concurrency slot is reserved for short requests and per-group repairs.
+  Measured locally: ~11,000-character batch preparation median 373.4 ms
+  (`zh->en`) and 1,112.9 ms (`en->zh`), event-loop max stall during ~10k-char
+  `en->zh` preparation reduced from 965.0 ms to 16.8 ms, and short-request
+  wait behind two concurrent 5-second long streams (`llm_max_concurrency=2`)
+  reduced from 4.974 s to 0.001 s. Public HTTP/SSE wire contracts,
+  `segmentation-v1`, databases, protected-structure single-unit behavior, and
+  `max_units: 1` single-unit execution are unchanged.
+- Reduced misleading references and low-value prompt noise:
+  - Dictionary references whose only recorded categories are `speaker` or
+    `skill`, and `en->zh` references where every occurrence in the source is
+    all-lowercase English against a capitalized official entry, are demoted to
+    the shared untrusted `Extra game terms (reference only):` section with
+    `optional` obligation (never deleted, never counted as missing terms, never
+    triggering repair, and never consuming the KB 8-candidate / 400-scalar /
+    200-or-800-character budget). Multi-word lowercase English entity soft
+    candidates follow the same casing check and require game context.
+  - Retired auto-derived strict-fragment KB aliases (former `part of:` lines),
+    heuristic `active_entities` extraction and prompt output, non-pronoun
+    character dossier fields (keeping only grammatical gender/pronoun),
+    automatic `Text register: dialogue` detection (explicit
+    `register="dialogue"` remains supported), and an unvalidated
+    negation/analogy sentence from the system prompt. Narrowed the `en->zh`
+    abbreviation retention instruction to technical abbreviations only.
+  - Measured offline across 12 long articles (56 segments) and 44
+    out-of-sample texts on the 4.0 dictionary: 0 dictionary references lost
+    while average system prompt length fell 9.1%–11.0%; in blind dual-reviewer
+    live translation evaluation across 6 articles (3 runs each), weighted error
+    rounds dropped 22.4%–23.8% with 0 critical errors.
 - Official phrase candidates from `kb_phrases` (`dice >= 0.60`) now skip spans
-  already covered by dictionary terms or canonical exact entities (fragment
-  aliases no longer mask complete phrases) and rank ahead of entity soft
-  candidates by `dice` then `support`, instead of truncating at four longest
-  phrases and sorting behind all entities at `score = -1.0`. Standalone
-  shorter phrases still enter when a longer phrase is dictionary-covered,
-  `query_phrases` indexes and deduplicates phrase rows case-insensitively while
-  preserving table casing and matching hyphenated English parts, multi-word
-  phrase spans stay on one line while allowing inline punctuation (e.g.
-  `Crit. DMG`), term-styled non-homograph compound phrases (title-cased English
-  or Chinese phrases with capitalized official English) relax across paragraphs
-  only when the segment explicitly names the game, and compact KB rendering
-  now uses pure character ceilings (200 chars for short sources `<= 120` chars,
-  800 chars otherwise) filled in priority order (anchored dossiers, KB base
-  lines, type tags, then hints/glosses) without the 15% token ratio or
-  internal `[official_phrase]` tag.
-- For English output (`zh->en`), inline continuation units produced when a
-  single paragraph exceeds 1,800 scalars without intervening whitespace now
-  carry a single leading space on `draft`, `segment.text`, and protected
-  `parts[0].text` when the preceding unit does not end with whitespace and the
-  continuation begins with a letter, digit, opening quote, or opening bracket
-  (skipping cuts where both adjacent source characters are ASCII or the
-  continuation source starts with closing punctuation or a straight quote),
-  keeping stop-and-resume byte-identical without doubling spaces. The legacy
-  long-text translation path (`legacy_long`) for `zh->en` receives the same
-  space.
-- When `POST /v1/documents/translations` receives multiple earlier `choices`
-  for the same surface, the rendering ledger now picks the occurrence nearest
-  before the current unit, matching `select_precedents` and independent of
-  request order.
-- Replaying a contiguous run of already-translated segments between two pending
-  units now runs in a single offloaded batch instead of blocking the event loop
-  or switching threads per segment.
+  already covered by dictionary terms or canonical exact entities and rank
+  ahead of entity soft candidates by `dice` then `support`, instead of
+  truncating at four longest phrases and sorting behind all entities at
+  `score = -1.0`. `query_phrases` indexes and deduplicates case-insensitively
+  while preserving table casing and matching hyphenated English parts;
+  multi-word phrase spans stay on one line while allowing inline punctuation
+  (such as `Crit. DMG`), and non-homograph compound phrases relax across
+  paragraphs only when the segment explicitly names the game. Compact KB prompt
+  rendering now uses direct character ceilings (200 characters for sources
+  `<= 120` characters, 800 characters otherwise) filled in priority order
+  (anchored dossiers, KB base lines, type tags, then hints/glosses) without the
+  15% token-ratio heuristic or internal `[official_phrase]` tag.
+- Dictionary builds now ingest three additional official WutheringData BinData
+  tables: `BinData/map/mapperiodicactivity.json` (permanent endgame modes:
+  Tower of Adversity, Whimpering Wastes, Fantasies of the Thousand Gateways,
+  and Endstate Matrix), `BinData/adventure_detect/secondaryguidedata.json`,
+  and `BinData/function/functioncondition.json` (the latter two as
+  reference-only with ordinary CJK filtering, retired/disabled row and exact
+  placeholder filtering such as `Obsolete`/`Deprecated`/`TBA`/`TBD`/`TODO`, and
+  game-context gating for single-word English labels including plural forms so
+  non-game text stays unaffected). On the pinned 4.0.0 data, the dictionary
+  grows by +62 rows (`13,926` to `13,988`; +57 distinct
+  `(source_file, zh, en, category)` entries) while preserving multi-sense
+  entries such as `Tower of Adversity` (`core_term` and `location`) and
+  `Sonoro Sphere`. `TERMS_BUILDER_VERSION` increased from `"1"` to `"2"`.
+- Stopped English singular/plural inflection (`+s`/`+es`) on personal-name
+  categories (`speaker`, `resonator`), while preserving inflection on countable
+  categories (`core_term`, `item`, `echo`, etc.) and exact possessives
+  (`Eri's`). On the 4.0 dictionary this removes 227 single-word proper-name
+  plural collisions (such as `Eri -> Eris` and `Axi -> Axis`) and 104 confirmed
+  personal-name false positives across the 289,763-line official EN TextMap
+  while retaining 89.5% (`13,475 / 15,057`) of countable plural hits.
+  The matcher label is now `wuwaterm-cjk-matcher-v18` (`MATCHER_REVISION =
+  05217de33354f67c3043bb02e61ac7aefec384cc4fe33592ce66360b0d03d25b`), so stored
+  `review-v2` resolution contexts and saved manuscript review results are
+  checked again.
+- Document-translation engine fixes:
+  - For English output (`zh->en`), inline continuation units produced when a
+    single paragraph exceeds 1,800 scalars without intervening whitespace now
+    carry a single leading ASCII space on `draft`, `segment.text`, and
+    protected `parts[0].text` when the preceding unit does not end with
+    whitespace and the continuation begins with a letter, digit, opening quote,
+    or opening bracket (skipping cuts where both adjacent source characters are
+    ASCII or the continuation source starts with closing punctuation or a
+    straight quote), keeping stop-and-resume byte-identical without doubling
+    spaces. The `legacy_long` path receives the same spacing.
+  - Multiple earlier `choices` for the same surface now pick the occurrence
+    nearest before the current unit regardless of request order.
+  - Contiguous runs of already-translated (`done`) segments between pending
+    units now replay in a single offloaded batch instead of blocking the event
+    loop per segment (reducing replay event-loop stall on 1,900–5,000-paragraph
+    documents from 112.8–565.7 ms to 1.2–6.3 ms).
+- Removed retired, unreferenced offline evaluation, historical replay, and
+  idempotent-build verification tooling (`-10,932` net lines across scripts,
+  tests, and workflows; no production runtime changes).
+
+### Contract changes
+
+- Removed the retired `hybrid-rag-v1` capability token from
+  `GET /v1/capabilities` and removed `"hybrid"` from the `mode` and
+  `retrieval_mode` enums across Core, HTTP API schemas, and
+  `docs/api/openapi.json`.
+  - Callers sending `retrieval_mode: "hybrid"` to
+    `POST /v1/documents/translations` now receive HTTP `422 invalid_request`
+    before streaming starts instead of an HTTP `200` stream ending in an
+    `error` event.
+  - Callers sending `mode: "hybrid"` to `POST /v1/knowledge/query`, or
+    `context.retrieval_mode: "hybrid"` to `POST /v1/translations` or
+    `POST /v1/translations/stream`, still receive HTTP `400 invalid_request`
+    (now with the standard schema validation message).
+  - Callers asserting `"hybrid-rag-v1"` in `GET /v1/capabilities` or validating
+    against the previous OpenAPI enum must drop it.
+  - Official clients Web `0.23.0`, Windows `0.26.0`, and Telegram `0.19.1` do
+    not send `"hybrid"` or read `"hybrid-rag-v1"` and are unaffected.
+
+### Upgrade
+
+- From 0.39.0, run a **full update** to rebuild both `terms.db`
+  (`TERMS_BUILDER_VERSION = "2"`) and companion `knowledge.db` alongside the
+  runtime image. A runtime-only update (`--runtime-only` /
+  `scripts/runtime_update.py`) does not rebuild `terms.db` or reject
+  `terms_builder_version = "1"`.
+- Existing HTTP source caches lack the three newly required BinData files
+  (`BinData/map/mapperiodicactivity.json`,
+  `BinData/adventure_detect/secondaryguidedata.json`,
+  `BinData/function/functioncondition.json`) and must re-download from the
+  pinned WutheringData 4.0.0 source (`fb2fb23e26d5b6ccbae1c5a871e5262ce4704344`)
+  before rebuilding.
+- The data pin stays at WutheringData 4.0.0 (`GameVer 4.0.0 | ResVer 4.0.8 |
+  Changelist 9981458`). `terms.db` schema stays 3, `KB_BUILDER_VERSION` stays
+  6, and the text kernels are unchanged: PyO3 0.4.5, Rust and WebAssembly
+  crates 0.4.0.
+- To roll back to 0.39.0, restore both the 0.39.0 runtime image and the
+  pre-upgrade `terms.db` and `knowledge.db` backups together (0.39.0 does not
+  classify `secondaryguidedata.json` or `functioncondition.json` as
+  reference-only or game-context-gated, so running 0.39.0 against a 0.40.0
+  `terms.db` leaks single-word English labels such as `Gallery`, `Utilities`,
+  `Guidebook`, and `Crafting` into non-game `en->zh` prompts and changes
+  locking for all three newly added tables). Saved `review-v2` results are
+  checked again because `MATCHER_REVISION` moves back to v17.
 
 ## 0.39.0 - 2026-12-24
 
