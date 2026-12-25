@@ -249,7 +249,7 @@ below go through `uv pip install`, and the pinned `python-telegram-bot`
 downgrades `httpx` below the version `uv.lock` pins. Delete the venv
 when done. With a plain `python3 -m venv` venv, its
 interpreter's `python -m pip` takes the place of the three `uv pip install`
-lines:
+lines. The venv also needs the native text kernel described above:
 
 ```sh
 uv venv --python 3.11 ../wuwaterm-telegram-contract-venv
