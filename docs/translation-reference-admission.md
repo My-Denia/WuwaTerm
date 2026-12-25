@@ -495,11 +495,10 @@ covered by longer global terms).
 
 ## Prompt-local knowledge admission
 
-`evaluate_knowledge_admission` keeps its single admission flow, homograph
-suppression and alias-trimming order for both `/v1/knowledge/query` and
-translation prompt preparation. The prompt path adds one validation pass after
-normal admission and alias trimming, before candidate-count and scalar-budget
-selection: a context-dependent knowledge candidate must carry independent
+`evaluate_knowledge_admission` keeps its single admission flow and homograph
+suppression for both `/v1/knowledge/query` and translation prompt preparation.
+The prompt path adds one validation pass after normal admission, before
+candidate-count and scalar-budget selection: a context-dependent knowledge candidate must carry independent
 evidence in every paragraph holding one of its boundary-valid occurrences not
 covered by a confirmed locked/reference span or an admitted longer canonical
 official candidate. Paragraph boundaries match the request's own splitting

@@ -992,30 +992,6 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
     assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
 
-    # The same single-char rule must apply to the remaining uncovered alias
-    # positions after a complete official surface trims the covered occurrence.
-    heart_alias = _cand(
-        "resonator:1699", "心", zh="心", en="Hsin", score=0.95,
-        retrieval_channel="lexical_alias",
-        evidence_tier="exact_alias",
-        matched_source_spans=((0, 1), (5, 6)),
-        requires_domain_context=True,
-    )
-    heart_adult = _cand(
-        "term:heart_adult", "心大人", zh="心大人", en="Heart Adult",
-        entity_type="term",
-        evidence_tier="exact_surface",
-        matched_source_spans=((0, 3),),
-    )
-    assert [
-        candidate.entity_id
-        for candidate in evaluate_knowledge_admission(
-            "心大人今天心情很好",
-            [heart_alias, heart_adult],
-            prompt_injection=True,
-        ).candidates
-    ] == ["term:heart_adult"]
-
     # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
     forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
     assert evaluate_knowledge_admission("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates == ()
@@ -3101,10 +3077,11 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
         [
             _ent("lore:blazing_valor", "lore", "炽盛决意", "Blazing Valor", src="BinData/lore.json", sid="1", gloss="Once the following Resonator enters battle, grant bonus."),
             _ent("skill:tianluo_fox", "skill", "天罗狐影", "Nexus Fox Shadow", src="BinData/skill.json", sid="2", gloss="梦枢天罗区域的狐影机关说明。"),
-            _ent("area:distractor_1", "area", "今州城", "Jinzhou", src="BinData/area.json", sid="11", gloss="Capital city of Huanglong."),
-            _ent("area:distractor_2", "area", "黑海岸", "Black Shores", src="BinData/area.json", sid="12", gloss="Archipelago monitoring the Lament."),
-            _ent("area:distractor_3", "area", "乘霄山", "Mt. Firmament", src="BinData/area.json", sid="13", gloss="Misty island of ancient ruins."),
-            _ent("area:distractor_4", "area", "七丘", "Septimont", src="BinData/area.json", sid="14", gloss="Mountain arena city."),
+            # BM25 weights a rare probe only against a corpus of realistic size.
+            *(
+                _ent(f"area:{n}", "area", f"地区{n}", f"Area {n}", src="BinData/area.json", sid=str(n), gloss="Misty island of ancient ruins.")
+                for n in range(100, 220)
+            ),
         ],
         rev="d" * 64,
     )

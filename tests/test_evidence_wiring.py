@@ -291,7 +291,7 @@ def test_prompt_admission_drops_alias_covered_by_complete_official_pair() -> Non
     assert len(render.lines) == len(render.references) == 1
 
 
-def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
+def test_prompt_keeps_an_alias_that_also_stands_alone() -> None:
     source = "漂泊者驾驶科考摩托，后来换成摩托。"
     covered_start = source.index("摩托")
     independent_start = source.index("摩托", covered_start + 2)
@@ -302,14 +302,6 @@ def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
             (independent_start, independent_start + 2),
         ),
     )
-    selected = prepare_prompt_domain_knowledge_candidates(
-        source, (weak_alias, complete)
-    )
-    by_id = {candidate.entity_id: candidate for candidate in selected}
-    assert by_id["echo_skill:280002"].matched_source_spans == (
-        (independent_start, independent_start + 2),
-    )
-
     built = build_translation_prompt(_kb_plan(source, (weak_alias, complete)))
     assert "科考摩托=Expedition Motorbike" in built.messages[0]["content"]
     assert "摩托=Inferno Rider" in built.messages[0]["content"]
