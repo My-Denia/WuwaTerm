@@ -44,7 +44,6 @@ from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
-    is_lowercase_english_for_capitalized_official,
 )
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
@@ -105,11 +104,11 @@ from .term_preparation import (
     QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
-    _recorded_spelling_supported,
     name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
+    split_lowercase_reference,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import clause_units, paragraph_ranges, segment_core
@@ -4206,33 +4205,17 @@ class SentenceTranslator:
                     )
                     for occ in ref.occurrences
                 )
-                # Keep lowercase English occurrences under a lowercase source
-                # when merging across units so a capitalized proper-noun match
-                # in another segment never upgrades a lowercase ordinary word
-                # out of the Extra tier.
-                buckets: dict[str, list[TermOccurrence]] = {}
-                if to_chinese and occs and ref.source != ref.source.lower():
-                    low_src = ref.source.lower()
-                    for occ in occs:
-                        if is_lowercase_english_for_capitalized_official(occ.matched_text, ref.en):
-                            target_src = (
-                                low_src
-                                if _recorded_spelling_supported(low_src, occ.matched_text)
-                                else occ.matched_text
-                            )
-                            buckets.setdefault(target_src, []).append(occ)
-                        else:
-                            buckets.setdefault(ref.source, []).append(occ)
-                else:
-                    buckets[ref.source] = list(occs)
-                for bucket_src, bucket_occs in buckets.items():
-                    b_ref = ref if bucket_src == ref.source else replace(ref, source=bucket_src)
+                for b_ref in split_lowercase_reference(
+                    ref, occs, to_chinese=to_chinese
+                ):
                     rkey = (b_ref.dedupe_key(), b_ref.origin, b_ref.reason)
                     prev = ref_map.get(rkey)
                     ref_map[rkey] = (
-                        replace(b_ref, occurrences=tuple(bucket_occs))
+                        b_ref
                         if prev is None
-                        else replace(prev, occurrences=prev.occurrences + tuple(bucket_occs))
+                        else replace(
+                            prev, occurrences=prev.occurrences + b_ref.occurrences
+                        )
                     )
                     u_rkeys.add(b_ref.dedupe_key())
             unit_ref_keys.append(u_rkeys)
