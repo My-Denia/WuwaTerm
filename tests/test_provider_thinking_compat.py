@@ -288,13 +288,10 @@ def test_ordinary_http_failures_never_retry_and_classify_detail(
     provider, empty_db, status, error_body, reason, expected_detail
 ):
     # Mark thinking as already succeeded so generic 400 tests the non-retry path.
-    provider.responder = lambda _b, idx: (
-        (200, {"choices": [{"message": {"content": ANSWER}}]})
-        if idx == 1
-        else (status, error_body)
-    )
+    provider.responder = lambda _b, _i: (200, {"choices": [{"message": {"content": ANSWER}}]})
     assert translate(empty_db) == ANSWER
     provider.calls.clear()
+    provider.responder = lambda _b, _i: (status, error_body)
 
     with pytest.raises(lt.LLMTranslationError) as caught:
         translate(empty_db)
@@ -319,13 +316,10 @@ def test_ordinary_http_failures_never_retry_and_classify_detail(
 )
 def test_lookalikes_do_not_trigger_parameter_retry(provider, empty_db, error):
     # Once thinking has succeeded on this endpoint, lookalike 400s must not retry.
-    provider.responder = lambda _b, idx: (
-        (200, {"choices": [{"message": {"content": ANSWER}}]})
-        if idx == 1
-        else (400, {"error": error})
-    )
+    provider.responder = lambda _b, _i: (200, {"choices": [{"message": {"content": ANSWER}}]})
     assert translate(empty_db) == ANSWER
     provider.calls.clear()
+    provider.responder = lambda _b, _i: (400, {"error": error})
 
     with pytest.raises(lt.LLMTranslationError) as caught:
         translate(empty_db)
