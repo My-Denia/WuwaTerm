@@ -115,7 +115,7 @@ def _within_compact_budget(body: str, source: str) -> bool:
     return len(body) <= compact_domain_knowledge_char_cap(source)
 
 
-def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
+def test_runtime_projects_v6_dossiers_and_phrases(v6_artifact) -> None:
     kb_path, terms_db = v6_artifact
     service = TermService(terms_db)
     runtime = KnowledgeRuntime(kb_path)
@@ -133,9 +133,6 @@ def test_runtime_projects_v6_dossiers_senses_and_phrases(v6_artifact) -> None:
         assert not any(
             hint.startswith(("ability:", "outfit:", "ref:")) for hint in role_hints
         )
-        assert any(hint.startswith("senses: ") for hint in (
-            fact.hint for fact in result.structured_facts
-        ))
         # Facts are separate from the candidate field contract and never come
         # from a synthesized phrase id.
         assert all(

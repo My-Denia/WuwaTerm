@@ -47,6 +47,7 @@ from wuwaterm.knowledge_db import (
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     decide_surface_shield,
+    kb_builder_identity_mismatches,
 )
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
@@ -116,7 +117,7 @@ def _build_synthetic_wutheringdata(root: Path) -> Path:
         [
             {"Id": 0, "Term": "无效零号术语", "Placeholder": []},
             {"Id": 850086, "Term": "夜归", "Placeholder": []},
-            {"Id": 850099, "Term": "共鸣回路", "Placeholder": []},
+            {"Id": 850099, "Term": "共鸣回路1", "Placeholder": []},
             {"Id": 850100, "Term": "dnt/内部测试词条", "Placeholder": []},
         ],
     )
@@ -709,6 +710,10 @@ def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path)
         assert ("term:850086", "夜归先锋", "zh", 0) in te_aliases
         assert ("term:850099", "共鸣核心", "zh", 0) in te_aliases
         assert ("term:850099", "Forte Core", "en", 0) in te_aliases
+        # The config's own ``Term`` text is an editor label, not a name.
+        assert conn.execute(
+            "SELECT 1 FROM kb_aliases WHERE alias_surface = '共鸣回路1'"
+        ).fetchone() is None
 
         relations = {
             (str(r[0]), str(r[1]), str(r[2]))
@@ -3283,7 +3288,7 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
 
 
 def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Builder v2 fingerprint rejects stem-stripped or forged DBs and gates legacy DBs behind --allow-legacy-builder."""
     terms_db = tmp_path / "terms.db"
@@ -3319,6 +3324,12 @@ def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
     assert meta["kb_schema_version"] == KB_SCHEMA_VERSION
     assert meta["kb_builder_version"] == KB_BUILDER_VERSION
     assert meta["kb_feature_fingerprint"] == compute_kb_feature_fingerprint()
+    # Raising the content version alone marks this artifact as out of date.
+    with monkeypatch.context() as patch:
+        patch.setattr("wuwaterm.knowledge_db.KB_CONTENT_VERSION", "next")
+        assert [field for field, _, _ in kb_builder_identity_mismatches(meta)] == [
+            "kb_feature_fingerprint"
+        ]
 
     # Anti-forgery 1: Stripping ALL leading stems while keeping v2 metadata MUST fail
     # (even with allow_legacy_builder=True), eliminating the old self-referential heuristic.
@@ -4342,6 +4353,12 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
     assert stats.zh_hant_aliases > 0
     assert stats.surface_prior_rows > 0
     assert stats.sense_rows > 0
+    with closing(sqlite3.connect(kb_path)) as conn:
+        # Competing senses are preserved instead of collapsing to one.
+        senses = conn.execute(
+            "SELECT en_norm, field_role FROM kb_senses WHERE surface_zh = '风刃'"
+        ).fetchall()
+    assert len({en for en, _ in senses}) >= 2 and len({role for _, role in senses}) >= 2
     assert stats.phrase_rows >= 1
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision="a" * 64) as reader:
@@ -4377,10 +4394,6 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         assert reader.is_negative_shield("石川由依", script="zh-Hant") == "hard"
         # A traditional-only spelling is not served under the simplified script.
         assert reader.query_surface_prior("清風", script="Hans") == ()
-        # Competing senses are preserved instead of collapsing to one.
-        senses = reader.query_senses("风刃")
-        assert len({sense.field_role for sense in senses}) >= 2
-        assert len({sense.en_norm for sense in senses}) >= 2
         # Official compound phrase verified by the corpus.
         phrases = reader.query_phrases("风卫队巡查官守护此处。")
         assert any(phrase.phrase_zh == "风卫队巡查官" for phrase in phrases)
@@ -4421,7 +4434,6 @@ def test_legacy_v5_artifact_without_structured_tables_still_serves(tmp_path: Pat
         assert reader.has_structured_tables is False
         assert reader.query_surface_prior("清風") == ()
         assert reader.is_negative_shield("聲優甲") == "none"
-        assert reader.query_senses("风刃") == ()
         assert reader.query_phrases("风卫队巡查官") == ()
         assert reader.query_dossiers_for_entities(["resonator:1001"]) == ()
 
@@ -4504,6 +4516,5 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
         assert reader.has_structured_tables is True
         assert reader.query_surface_prior("任何") == ()
         assert reader.is_negative_shield("任何") == "none"
-        assert reader.query_senses("任何") == ()
         assert reader.query_phrases("任何文本") == ()
         assert reader.query_dossiers_for_entities(["resonator:1603"]) == ()
