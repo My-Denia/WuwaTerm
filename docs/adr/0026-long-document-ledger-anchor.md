@@ -210,3 +210,13 @@ A later document-level pass can take the whole-document candidate scan
 (`collect_entity_candidates`), the strict single-object JSON parser
 (`parse_brief_json`) and the attested-target validation (`validate_brief`) from
 `src/wuwaterm/document_brief.py` at commit `6c663f44`.
+
+## Revision (2026-12-25): confirmed-only long-text loop retired
+
+Items 2 and 3 of the 2026-12-20 revision no longer apply.
+[ADR 0030](0030-document-translation-engine.md) replaced that loop with one
+document engine, which cuts at 1,800 scalars and carries machine renderings
+marked as tentative. The 4,500-scalar window,
+`WUWATERM_TRANSLATION_SEGMENT_LIMIT`, `DocLedger`, `DocLedgerEntry` and
+`bounded_established_renderings` are removed. The anchor wire format, its
+bounds and the `human` / `auto` labels are unchanged.
