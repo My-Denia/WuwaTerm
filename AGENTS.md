@@ -143,14 +143,36 @@ Full validation runs on CI.
   internal technical noise. Do not add speculative UI infrastructure: no
   custom UI compiler, model-generated JSX/HTML runtime, separate UI DSL, or
   extra LLM calls solely for UI generation.
-- Stop layering guard rules and exception patches around existing
-  architectural limits. Redesign the translation engine, domain semantics,
-  and product around future capability, grounded in MT research, verifiable
-  open-source implementations, and mature product practice: re-evaluate
-  existing tech and data assets, keep or restructure what creates real user
-  value, and retire what does not. Judge by real translation quality on
-  unfamiliar text and user experience, not by the number of local rules or an
-  isolated offline metric.
+- WuwaTerm's own scope is Wuthering Waves knowledge (official bilingual data,
+  names, aliases, version changes, player jargon), the editing and review
+  experience, and keeping up with game versions. General language understanding
+  belongs to model vendors. Do not add rules, prompt text, extra model calls or
+  post-corrections to make up for a weak model; first try a stronger or newer
+  model with a short list of official terms.
+- Before starting or extending a translation-mechanism experiment, write down
+  how often the error occurs in real text, what a user loses if it stays, and
+  the most latency, tokens and upkeep a fix may cost. Before writing production
+  code, schemas, flags or cross-client contracts for an uncertain
+  translation-quality idea or unproven mechanism, falsify it outside the repo:
+  zero-call checks on real data first, then 10–30 real-model calls against
+  same-model direct translation and the current default; offline scores and
+  synthetic cases cannot substitute (security, data-integrity and ordinary bug
+  fixes, and contract tests, do not need this). One failed falsification ends
+  the line—classify the failure (principle, data, experiment, model,
+  architectural fit or implementation) and do not retry unless new evidence
+  appears. A fix for a rare error must not make every translation slower or
+  longer; prefer keeping the original name, a local hint or an easy user
+  confirmation.
+- The goal is to be as correct as practical and to make the remaining errors
+  easy to correct. Judge on unfamiliar text by must-fix errors per 1,000
+  characters, severe errors and errors that block publication; the zero-edit
+  rate is one measure among them. Model reviews and edit distance are partial
+  evidence, and human editing time is known only when it was measured. Never
+  lower the bar, drop hard samples or hide errors to show progress.
+- Keep models replaceable: put model-specific prompts, limits and parameters in
+  configuration. Every knowledge source needs a traceable origin and measured
+  translation value. Prefer mature open-source components, and retire local
+  rules that no longer create user value.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
@@ -161,16 +183,6 @@ Full validation runs on CI.
   an OOM cushion, not a way to hide resident-memory problems.
 - This repo squash-merges with `(#NN)`. Do not force-push main or use admin
   bypass. Codex PR review is auto-triggered; do not comment `@codex review`.
-- Before writing production code, schemas, flags, or cross-client contracts
-  for an uncertain translation-quality idea, or building on an unproven
-  translation mechanism, falsify it outside the repo: zero-call checks on
-  real data first, then 10–30 real-model calls against same-model direct
-  translation and the current default; offline scores and synthetic cases
-  cannot substitute. Security, data-integrity and ordinary bug fixes, and
-  contract tests, do not need this.
-- Classify a failed experiment (principle, data, experiment, model,
-  architectural fit, or implementation) before deciding whether to abandon or
-  retry a technique.
 - Keep one-off research scripts out of `scripts/`, `tests/`, and CI gates.
 
 ## Project Facts
