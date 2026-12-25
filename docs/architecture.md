@@ -611,10 +611,12 @@ against a capitalized official entry (`en->zh`), are demoted to the shared untru
 never counted as missing terms, never triggering repair, and never consuming the KB
 8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
 check applies to multi-word English entity soft candidates (requiring segment-level
-game context so non-game prose stays clean). Strict-fragment alias candidates (former
-`part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun
-dossier fields, and automatic `Text register: dialogue` detection are retired; the
-`en->zh` abbreviation clause is narrowed to technical abbreviations only.
+game context so non-game prose stays clean). Strict-fragment alias candidates (former `part of:` lines, plus 2-char CJK strict-prefix
+`community_curated` aliases for `resonator`/`monster`/`weapon` while keeping lookup and
+gameplay `term` prefixes), single-char CJK `kb_short_ngrams` recall (routed through the
+dictionary compound gate instead), heuristic `active_entities` extraction/rendering,
+non-pronoun dossier fields, and automatic `Text register: dialogue` detection are retired;
+the `en->zh` abbreviation clause is narrowed to technical abbreviations only.
 
 **Conditional term review.** When an `en->zh` draft's only deterministic
 defects are missing official terms, and the request's own term evidence is what

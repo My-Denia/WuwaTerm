@@ -152,7 +152,9 @@ verified, not because a newer one exists. These stay:
   context requirement, and deleting the gate would let `心`, `Echo` or `Star`
   lock as names in ordinary prose.
 - **Bigram short n-grams and the FTS trigram channel.** `kb_short_ngrams`
-  (2-character stems and 1-character surfaces) and `kb_fts_trigram` (3+
+  (2-character stems; 1-character CJK unigrams were later retired from
+  `kb_short_ngrams` query recall so embedded single characters route through
+  the dictionary compound gate) and `kb_fts_trigram` (3+
   scalars, substrings included) are the shared partial-recall channels for
   every entity, not only archive rows. The v6 dossier/sense/phrase tables are
   late supplements ranked above a gloss; they do not reproduce partial

@@ -456,10 +456,8 @@ def _strip_leading_article(name: str) -> str:
 
 
 def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
-    """True when an auto-derived alias candidate's surface is a strict fragment of its full official name."""
+    """True when an alias candidate's surface is a strict fragment of its full official name."""
     if candidate.entity_type in ("echo_skill", "official_phrase"):
-        return False
-    if candidate.trust_tier == "community_curated":
         return False
     if candidate.evidence_tier != "exact_alias" or is_canonical_official_surface(candidate):
         return False
@@ -467,9 +465,18 @@ def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
     if not surface:
         return False
     if has_cjk(surface):
-        surf_norm = normalize_text(surface)
-        zh_norm = normalize_text(candidate.zh)
-        return bool(surf_norm and zh_norm and surf_norm != zh_norm and surf_norm in zh_norm)
+        surf_norm, zh_norm = normalize_text(surface), normalize_text(candidate.zh)
+        if not (surf_norm and zh_norm and surf_norm != zh_norm and surf_norm in zh_norm):
+            return False
+        if candidate.trust_tier != "community_curated":
+            return True
+        return (
+            candidate.entity_type in ("resonator", "monster", "weapon")
+            and len(surf_norm) == 2
+            and zh_norm.startswith(surf_norm)
+        )
+    if candidate.trust_tier == "community_curated":
+        return False
     norm_surface = " ".join(unicodedata.normalize("NFKC", surface).split())
     norm_en = " ".join(unicodedata.normalize("NFKC", candidate.en).split())
     if not norm_surface or not norm_en:

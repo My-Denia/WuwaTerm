@@ -636,7 +636,8 @@ def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
 
 
 def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(tmp_path: Path):
-    # (d) 1-2 char short terms recalled via kb_short_ngrams; 香椿/臭椿/心情 strictly 0.0%
+    # (d) 2-char short terms recalled via kb_short_ngrams; embedded 1-char CJK
+    # names route through the dictionary compound gate, and 香椿/臭椿/心情/心思 stay 0.0%
     data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
@@ -645,25 +646,17 @@ def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(tmp_path
         assert any(c.zh == "冷凝" and c.en == "Glacio" for c in glacio_hits), glacio_hits
         assert all(c.lock_eligible is False for c in glacio_hits)
 
-        # 1-char short term in valid resonator context: 椿 -> Camellya
-        camellya_hits = reader.query("欢迎椿来到队伍")
-        assert any(
-            c.zh == "椿" and c.en == "Camellya" and c.lock_eligible is False
-            for c in camellya_hits
-        ), camellya_hits
-
-        # 1-char short term in honorific context: 心大人 -> Hsin
-        hsin_hits = reader.query("心大人请指示")
-        assert any(
-            c.zh == "心" and c.en == "Hsin" and c.lock_eligible is False
-            for c in hsin_hits
-        ), hsin_hits
+        # Standalone 1-char exact lookup still works via exact entity match
+        assert any(c.zh == "椿" and c.en == "Camellya" for c in reader.query("椿"))
+        assert any(c.zh == "心" and c.en == "Hsin" for c in reader.query("心"))
 
         # Ordinary words containing 椿/心: strictly 0.0% false injection / false lock
         for ordinary_sentence in (
             "今天晚餐吃了香椿炒蛋",
             "院子里的臭椿长高了",
             "她今天的心情非常愉快",
+            "原本需要花些心思才能穿越",
+            "心怀理想的正义骑士",
             "香椿",
             "臭椿",
             "心情",
