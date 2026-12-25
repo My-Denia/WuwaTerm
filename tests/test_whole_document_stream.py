@@ -638,6 +638,130 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
             release_prepare.set()
             await tr5.aclose()
 
+        # 6. AnyIO cancellation during run_offloaded does not busy-spin asyncio.shield,
+        #    and worker ValueError during Task.cancel() never masks CancelledError.
+        import time as _time
+        import anyio
+        from wuwaterm.sentence import run_offloaded
+
+        orig_shield = asyncio.shield
+        shield_calls = 0
+
+        def _counting_shield(fut):
+            nonlocal shield_calls
+            shield_calls += 1
+            return orig_shield(fut)
+
+        asyncio.shield = _counting_shield  # type: ignore[assignment]
+        cpu_before = _time.process_time()
+        try:
+            with anyio.move_on_after(0.01) as cancel_scope:
+                await run_offloaded(asyncio.to_thread, _time.sleep, 0.08)
+        finally:
+            asyncio.shield = orig_shield  # type: ignore[assignment]
+        assert cancel_scope.cancelled_caught
+        assert shield_calls <= 6, f"busy-spun shield {shield_calls} times"
+        assert _time.process_time() - cpu_before < 0.05
+
+        def _raise_after_delay() -> None:
+            _time.sleep(0.03)
+            raise ValueError("worker failure during cancel")
+
+        boom_task = asyncio.create_task(run_offloaded(asyncio.to_thread, _raise_after_delay))
+        await asyncio.sleep(0.005)
+        boom_task.cancel()
+        got_cancel = False
+        try:
+            await boom_task
+        except asyncio.CancelledError:
+            got_cancel = True
+        assert got_cancel
+
+        # 7. Batch KB candidate matched_source_spans are shifted to batch coordinates
+        #    (so group 1's leading span is not covered by group 0's leading lock)
+        #    while each unit keeps its own group-local spans.
+        from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
+        from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
+
+        en_g0 = f"{pair0.en} leads the team." + " Calm wind crosses the valley." * 30
+        en_g1 = "Valkyrie arrives at dawn." + " Quiet waves meet the shore." * 30
+        en_batch = en_g0 + "\n\n" + en_g1
+        g1_cand = DomainKnowledgeCandidate(
+            entity_id="ent:valkyrie",
+            source_surface="Valkyrie",
+            zh="瓦尔基里",
+            en="Valkyrie",
+            entity_type="resonator",
+            trust_tier="official_authoritative",
+            retrieval_channel="lexical_alias",
+            score=1.0,
+            matched_source_spans=((0, len("Valkyrie")),),
+            evidence_tier="exact_surface",
+            matched_char_len=len("Valkyrie"),
+            matched_probe_count=1,
+        )
+        tr6 = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(h_fast), llm_max_concurrency=2
+        )
+
+        def _fake_kb(text, **kwargs):
+            if text.startswith("Valkyrie"):
+                return DomainKnowledgeCandidatesResult(candidates=(g1_cand,), knowledge_revision="rev-kb")
+            return DomainKnowledgeCandidatesResult()
+
+        tr6.retrieve_domain_knowledge_with_revision = _fake_kb  # type: ignore[method-assign]
+        try:
+            prep_kb = tr6.prepare_batch_request((en_g0, en_g1), en_batch, to_chinese=True)
+            assert "Valkyrie=瓦尔基里" in prep_kb.spec.system_prompt
+            assert prep_kb.units[1].kb_result.candidates[0].matched_source_spans == ((0, len("Valkyrie")),)
+            assert any(i.kind == "domain_knowledge" and i.source == "Valkyrie" for i in prep_kb.group_prompt_references[1].items)
+            assert not any(i.kind == "domain_knowledge" and i.source == "Valkyrie" for i in prep_kb.group_prompt_references[0].items)
+        finally:
+            await tr6.aclose()
+
+        # 8. memory_reference examples are isolated by original segment span and
+        #    intersected with what the batch actually sent.
+        from wuwaterm.application import Example
+
+        ex0 = Example(ref_segs[0].start, ref_segs[0].end, "甲段例句", "Group 0 example", "similar")
+        ex1 = Example(ref_segs[1].start, ref_segs[1].end, "乙段例句", "Group 1 example", "similar")
+        tr7 = SentenceTranslator(
+            sample_db, service=service, llm_transport=httpx.MockTransport(h_refs), llm_max_concurrency=2
+        )
+
+        @asynccontextmanager
+        async def acquire7():
+            yield DocumentRuntime(service, tr7)
+
+        mem_events: list[CompletedSegment] = []
+        try:
+            async with aclosing(
+                document_events(
+                    DocumentRequest(
+                        ref_doc, False, include_prompt_references=True, examples=(ex0, ex1)
+                    ),
+                    acquire7,
+                )
+            ) as evs:
+                async for ev in evs:
+                    if isinstance(ev, CompletedSegment):
+                        mem_events.append(ev)
+        finally:
+            await tr7.aclose()
+        assert len(mem_events) == 2
+        g0_mems = {
+            item["source"]
+            for item in (mem_events[0].result.prompt_references or {}).get("items", ())
+            if item["kind"] == "memory_reference"
+        }
+        g1_mems = {
+            item["source"]
+            for item in (mem_events[1].result.prompt_references or {}).get("items", ())
+            if item["kind"] == "memory_reference"
+        }
+        assert g0_mems == {"甲段例句"}
+        assert g1_mems == {"乙段例句"}
+
     try:
         asyncio.run(scenario())
     finally:

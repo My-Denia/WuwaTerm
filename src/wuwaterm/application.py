@@ -130,7 +130,11 @@ from .doc_ledger import (
     DocLedgerEntry as DocLedgerEntry,
     bounded_established_renderings as bounded_established_renderings,
 )
-from .document_selection import Choice as Choice, Example as Example
+from .document_selection import (
+    Choice as Choice,
+    Example as Example,
+    select_examples,
+)
 from .document_translation import (
     BatchCall,
     BatchDraft,
@@ -237,6 +241,7 @@ from .sentence import (
     SentenceTranslator,
     TRANSLATION_UNAVAILABLE_NOTICE as TRANSLATION_UNAVAILABLE_NOTICE,
     ConfirmedOfficialTerms,
+    await_shielded,
     llm_configured as _llm_configured,
     log_llm_failure,
     resolve_provider_profile_from_env,
@@ -1090,6 +1095,11 @@ def document_events(
         prepared_ref: PreparedBatchRequest | None = None
         end_event: BatchEnd | None = None
         prepare_cancelled = threading.Event()
+        group_mems = (
+            tuple(select_examples(u.segment, request.examples) for u in call.units)
+            if request.examples
+            else None
+        )
 
         def _push_group(g_idx: int, raw_slice: str) -> None:
             nonlocal latest_draft, max_pushed_group
@@ -1135,6 +1145,7 @@ def document_events(
                         llm_config=runtime.llm_config,
                         cancel_event=prepare_cancelled,
                         execution_budget=call.budget,
+                        group_memory_references=group_mems,
                     )
                 except LLMTranslationError as exc:
                     end_event = BatchEnd(
@@ -1159,13 +1170,7 @@ def document_events(
             prepare_cancelled.set()
             if not producer.done():
                 producer.cancel()
-            while not producer.done():
-                try:
-                    await asyncio.shield(producer)
-                except asyncio.CancelledError:
-                    pass
-            if not producer.cancelled():
-                producer.exception()
+            await await_shielded(producer)
 
         try:
             while ready_groups or latest_draft is not None or not producer.done():
@@ -1186,7 +1191,12 @@ def document_events(
                             try:
                                 finalized = await runtime.translator.finalize_batch_group(
                                     prepared_ref, g_idx, raw_slice,
-                                    to_chinese=request.to_chinese, context=call.context,
+                                    to_chinese=request.to_chinese,
+                                    context=(
+                                        replace(call.context, memory_references=group_mems[g_idx])
+                                        if group_mems is not None
+                                        else call.context
+                                    ),
                                     execution_budget=call.budget, before_llm_call=before_llm_call,
                                     llm_config=runtime.llm_config,
                                 )

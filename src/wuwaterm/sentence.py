@@ -23,6 +23,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Literal
 
+import anyio
 import httpx
 
 from . import llm_transport
@@ -143,6 +144,7 @@ from .translation_plan import (
     AttemptKind,
     ConcreteThinkingMode,
     EffortResolution as EffortResolution,
+    MemoryReference,
     OperationExecutionBudget as OperationExecutionBudget,
     PromptTemplates as PromptTemplates,
     ProviderProfile as ProviderProfile,
@@ -179,6 +181,18 @@ DEFAULT_LLM_MAX_CONCURRENCY = 4
 LlmCallGuard = Callable[[], object]
 
 
+async def await_shielded(task: asyncio.Future[Any]) -> None:
+    """Wait for ``task`` without spinning under AnyIO cancel or masking outer cancel."""
+    with anyio.CancelScope(shield=True):
+        while not task.done():
+            try:
+                await asyncio.gather(asyncio.shield(task), return_exceptions=True)
+            except asyncio.CancelledError:
+                pass
+        if not task.cancelled():
+            task.exception()
+
+
 async def run_offloaded(
     offload: Callable[..., Awaitable[Any]] | None,
     function: Callable[..., Any],
@@ -193,13 +207,7 @@ async def run_offloaded(
     try:
         return await asyncio.shield(task)
     except asyncio.CancelledError:
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                pass
-        if not task.cancelled():
-            task.exception()
+        await await_shielded(task)
         raise
 
 
@@ -4138,6 +4146,7 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None = None,
         cancel_event: threading.Event | None = None,
         execution_budget: OperationExecutionBudget | None = None,
+        group_memory_references: Sequence[Sequence[MemoryReference]] | None = None,
     ) -> PreparedBatchRequest:
         """Prepare each unit once, then merge into one streaming batch request."""
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
@@ -4195,7 +4204,15 @@ class SentenceTranslator:
                     else replace(prev, occurrences=prev.occurrences + occs)
                 )
             for cand in unit.kb_result.candidates:
-                kb_map.setdefault((cand.entity_id, normalize_text(cand.source_surface)), cand)
+                shifted_spans = tuple((s + g_start, e + g_start) for s, e in cand.matched_source_spans)
+                kkey = (cand.entity_id, normalize_text(cand.source_surface))
+                prev_kb = kb_map.get(kkey)
+                if prev_kb is None:
+                    kb_map[kkey] = replace(cand, matched_source_spans=shifted_spans)
+                else:
+                    base_kb = cand if cand.score > prev_kb.score else prev_kb
+                    merged_spans = tuple(dict.fromkeys((*prev_kb.matched_source_spans, *shifted_spans)))
+                    kb_map[kkey] = replace(base_kb, matched_source_spans=merged_spans)
             for fact in unit.kb_result.structured_facts:
                 fact_map.setdefault((fact.entity_id, fact.surface, fact.hint), fact)
             model_pos += len(unit.locked.locked_text)
@@ -4233,7 +4250,7 @@ class SentenceTranslator:
         lock_idx = 2 if to_chinese else 1
         sent = spec.rendered_prompt_references
         group_prompt_refs: list[prompt_references.RenderedPromptReferences] = []
-        for unit in units:
+        for g_idx, unit in enumerate(units):
             lock_keys = {(lk[lock_idx], lk[1], lk[2]) for lk in unit.locked.locks}
             ref_keys = {r.dedupe_key() for r in unit.locked.references}
             kb_keys = {
@@ -4241,6 +4258,11 @@ class SentenceTranslator:
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
                 *((r.entity_id, normalize_text(r.source)) for r in unit.evidence.domain_knowledge.references),
             }
+            mem_keys = (
+                {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
+                if group_memory_references is not None
+                else None
+            )
             u_cf = unit.source.casefold()
             items = tuple(
                 item for item in sent.items
@@ -4248,7 +4270,13 @@ class SentenceTranslator:
                 or (item.kind == "dictionary_reference" and (item.source, item.zh, item.en, item.category) in ref_keys)
                 or (item.kind == "domain_knowledge" and (item.entity_id, normalize_text(item.source)) in kb_keys)
                 or (item.kind == "user_glossary" and bool(item.source) and (item.source.casefold() in u_cf if item.source.isascii() else item.source in unit.source))
-                or item.kind == "memory_reference"
+                or (
+                    item.kind == "memory_reference"
+                    and (
+                        mem_keys is None
+                        or (item.source, item.zh if to_chinese else item.en, item.category) in mem_keys
+                    )
+                )
             )
             g_rev = sent.knowledge_revision if any(i.kind == "domain_knowledge" for i in items) else None
             group_prompt_refs.append(prompt_references.RenderedPromptReferences(items=items, knowledge_revision=g_rev))
