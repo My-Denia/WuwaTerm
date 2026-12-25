@@ -20,8 +20,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   into `Same Row`. The fix needs a rebuilt `knowledge.db`, so run a full data
   update after upgrading; the old database keeps working until then. On a
   server, `--runtime-only` refuses the old database and says to run a full
-  update. A local install shows its data as out of date and offers the update;
-  running it once is enough.
+  update. In the local Web workbench shipped with this release, the status line
+  says the official dictionary has supplemental data and highlights
+  **Update data**. Windows 0.27.0 shows no notice when the data pin is
+  unchanged; use **更新本地词库** in Settings. Either way, one update is enough.
 - Whole-document streaming drafts (`POST /v1/documents/translations` with
   `include_drafts: true`) now continue past uncommitted group boundaries
   instead of pausing until the next alignment anchor confirms the current
