@@ -125,6 +125,7 @@ const DISCONNECT_WORKER = `
 import { parseDocumentTranslationRequest, proxyDocumentTranslationRequest, runtimeEnvironment } from './lib/wuwaterm-proxy.js';
 
 let settled = Promise.resolve();
+let left = Promise.resolve();
 
 export default {
   async fetch(request) {
@@ -133,6 +134,11 @@ export default {
       await settled;
       return new Response('ok');
     }
+    if (url.pathname === '/__left') {
+      await left;
+      return new Response('ok');
+    }
+    left = new Promise(resolve => request.signal.addEventListener('abort', resolve, { once: true }));
     const env = await runtimeEnvironment();
     const fetchImpl = (targetUrl, init) => {
       const target = new URL(targetUrl);
@@ -195,7 +201,7 @@ function streamUntilAndDisconnect(url, body, stopOn, beforeDestroy, { pause = tr
   });
 }
 
-test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and refunds full reservation before first draft', async () => {
+test('workerd + D1 charge only finished units, stop when the client leaves, and send a lost unit again for free', async () => {
   const source = `${'潮'.repeat(978)}\n\n${'汐'.repeat(911)}\n\n${'灯'.repeat(908)}`;
   const u1 = { start: 0, end: 980, core_start: 0, core_end: 978 };
   const u2 = { start: 980, end: 1893, core_start: 980, core_end: 1891 };
@@ -234,15 +240,8 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
         write(sse('draft', { start: u3.start, text: 'UNSEEN_D3' }) + seg3 + sse('complete', { status: 'done', usage: { model_calls: 3 } }));
         res.end();
       }
-    } else if (scenario === 'before-d1') {
-      write(start + sse('unit', u1));
-      await gate;
-      if (!closed) {
-        write(sse('draft', { start: u1.start, text: 'UNSEEN_D1' }) + seg1 + sse('complete', { status: 'done', usage: { model_calls: 1 } }));
-        res.end();
-      }
-    } else if (scenario === 'fast-next') {
-      write(start + sse('unit', u1) + seg1 + sse('unit', u2) + sse('draft', { start: u2.start, text: 'UNSEEN_D2' }) + seg2 + sse('complete', { status: 'done', usage: { model_calls: 2 } }));
+    } else if (scenario === 'whole') {
+      write(start + sse('unit', u1) + seg1 + sse('unit', u2) + seg2 + sse('unit', u3) + seg3 + sse('complete', { status: 'done', usage: { model_calls: 3 } }));
       res.end();
     }
     markUpstreamDone();
@@ -264,7 +263,7 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
         ...WORKER_LIB_MODULES.map(rel => ({ type: 'ESModule', path: fileURLToPath(new URL('../' + rel, import.meta.url)) })),
       ],
       compatibilityDate: '2026-08-27',
-      compatibilityFlags: ['nodejs_compat'],
+      compatibilityFlags: ['nodejs_compat', 'enable_request_signal'],
       d1Databases: { DB: 'shared-beta' },
       bindings,
     }],
@@ -286,6 +285,7 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
     );
     assert.ok(seenAfterU2.includes('Tide-2'));
     assert.equal(seenAfterU2.includes('UNSEEN_D3'), false);
+    assert.equal((await fetch(`${baseUrl}/__left`)).status, 200);
     releaseGate();
     await upstreamDone;
     assert.equal((await fetch(`${baseUrl}/__settled`)).status, 200);
@@ -293,45 +293,15 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
     assert.equal(afterU2Row.character_used, 978 + 911);
     assert.equal(afterU2Row.translation_used, 1);
 
-    // 2. Client disconnects before the first unit's draft appears; full 2,000-char admission reservation is refunded.
-    await db.prepare('DELETE FROM shared_pool').run();
-    arm();
-    let reservedBeforeAbort = null;
-    const seenBeforeD1 = await streamUntilAndDisconnect(
-      `${baseUrl}/api/documents/translations?scenario=before-d1`,
-      { source, to: 'en', max_units: 10 },
-      '"core_end":978',
-      async () => {
-        reservedBeforeAbort = (await db.prepare('SELECT character_used FROM shared_pool WHERE id = 1').first())?.character_used;
-      },
-    );
-    assert.equal(reservedBeforeAbort, 2000);
-    assert.equal(seenBeforeD1.includes('UNSEEN_D1'), false);
-    releaseGate();
-    await upstreamDone;
-    assert.equal((await fetch(`${baseUrl}/__settled`)).status, 200);
-    const beforeD1Row = await db.prepare('SELECT character_used, translation_used FROM shared_pool WHERE id = 1').first();
-    assert.equal(beforeD1Row.character_used, 0);
-    assert.equal(beforeD1Row.translation_used, 1);
-
-    // 3. Unit 2's draft follows segment 1 immediately while the client leaves ~160 ms later:
-    // keepalives flow through the hold window and unit 2 is never leaked or charged.
-    await db.prepare('DELETE FROM shared_pool').run();
-    const seenFastNext = await streamUntilAndDisconnect(
-      `${baseUrl}/api/documents/translations?scenario=fast-next`,
-      { source, to: 'en', max_units: 10 },
-      'Tide-1',
-      () => new Promise(resolve => setTimeout(resolve, 160)),
-      { pause: false },
-    );
-    assert.ok(seenFastNext.includes('Tide-1'));
-    assert.equal(seenFastNext.includes('UNSEEN_D2'), false);
-    const keepalivesAfterSeg1 = (seenFastNext.slice(seenFastNext.indexOf('Tide-1')).match(/: keepalive/gu) ?? []).length;
-    assert.ok(keepalivesAfterSeg1 >= 2, `expected continuous keepalives during hold, got ${keepalivesAfterSeg1}`);
-    assert.equal((await fetch(`${baseUrl}/__settled`)).status, 200);
-    const fastNextRow = await db.prepare('SELECT character_used, translation_used FROM shared_pool WHERE id = 1').first();
-    assert.equal(fastNextRow.character_used, 978);
-    assert.equal(fastNextRow.translation_used, 1);
+    // 2. The whole document again, as after a closed page: only unit 3, which never went out, is charged.
+    await db.prepare('UPDATE shared_pool SET second_key = 0, minute_key = 0').run();
+    const again = await fetch(`${baseUrl}/api/documents/translations?scenario=whole`, {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ source, to: 'en', max_units: 10 }),
+    });
+    assert.ok((await again.text()).includes('Tide-3'));
+    const wholeRow = await db.prepare('SELECT character_used, translation_used FROM shared_pool WHERE id = 1').first();
+    assert.equal(wholeRow.character_used, 978 + 911 + 908);
+    assert.equal(wholeRow.translation_used, 2);
   } finally {
     await mf.dispose();
     server.closeAllConnections?.();

@@ -11,7 +11,7 @@ import {
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { admitRequest } from '../lib/shared-pool.js';
+import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
 import { proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, doneTexts, frame, frames, plan, SSE_HEADERS } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -1429,6 +1429,7 @@ async function manuscript({ spent = 0, refused, stream, site } = {}) {
   const environment = fixtureEnvironment(DB);
   for (let i = 0; i < spent; i += 1) {
     assert.ok((await admitRequest(environment, 'translations', 2000)).ok);
+    assert.ok((await chargeCharacters(environment, 2000)).ok);
     DB.advance(60);
   }
   const clock = makeClock();
