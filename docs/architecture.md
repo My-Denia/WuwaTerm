@@ -573,12 +573,18 @@ term review entirely; this path now checks it, and the retired dictionary
 review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
-**Document translation.** One Core iterator handles unit selection and
-context across a document. Existing `allow_long_text` JSON and SSE calls use
-the `legacy_long` preset with a confirmed-only ledger. The internal
-`document` preset can also carry tentative machine renderings, labelled
-separately. [ADR 0030](adr/0030-document-translation-engine.md) describes
-the two presets and the migration boundary. The [document endpoint](api/document-translation-v1.md) exposes both plain and protected units. Released clients retain their existing routes until migration.
+**Document translation.** One Core iterator handles unit selection,
+streaming batching and context across a document. Existing `allow_long_text`
+JSON and SSE calls use the `legacy_long` preset with a confirmed-only ledger.
+The internal `document` preset plans 1,800-scalar `segmentation-v1` units,
+batches contiguous pending newline-separated plain units into one streaming
+call up to 11,000 scalars (bounded by `max_units`), validates alignment
+incrementally before committing each group, and reserves at least one LLM
+concurrency slot for short requests when `llm_max_concurrency >= 2`.
+[ADR 0030](adr/0030-document-translation-engine.md) describes the two presets
+and the migration boundary. The [document endpoint](api/document-translation-v1.md)
+exposes both plain and protected units. Released clients retain their
+existing routes until migration.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,
@@ -597,27 +603,24 @@ optional glosses/hints and tags drop before any base or dossier line, and a
 tag never renders without its base line. Prompt
 bytes, `prompt_references.items`, the call's `kb_revision` and post-verify all
 consume that one result, so a line dropped for budget cannot leave a reference
-or a revision behind. Already locked or referenced entities render their
-dossier slots as read-only background lines (`surface — facts`): never a
-second `source=target`, never a required obligation, and always `optional` in
-the ledger. A hint trimmed by the budget is absent from the reference gloss
-and from the ledger note at the same time.
+or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
+dossier slot (`pronoun_from_sex`) as read-only background lines (`surface — 性别: …` /
+`pronoun: …`): never non-pronoun lore/ability/outfit/ref fields, never a second
+`source=target`, never a required obligation, and always `optional` in the ledger. A
+hint trimmed by the budget is absent from the reference gloss and from the ledger note
+at the same time.
 
-**Knowledge-base fragment surfaces.** The soft block groups candidates by
-surface. For English sources, a strict whole-word match inside a longer name
-uses `Energy (part of: Energy Hub=能源中心)`. Comparison normalizes NFKC,
-case and whitespace and treats names differing only by a leading `The` as
-equal. For Chinese sources, any nonempty proper substring after
-`normalize_text` qualifies, including derived weapon prefixes and curated
-abbreviations such as `守岸` for `守岸人`. Retrieval channel and rank do not
-decide this. Echo skills store description excerpts in both language fields
-and bypass name matching. Exact names and other aliases such as `老无冠`
-for `无冠者` retain their direct equations on the same line.
-
-Candidate admission already counts the surface, both language fields and
-the retained gloss. The rendered prompt can grow. Spans, prompt references
-and term review are unchanged, including same-position alternatives and
-ordinary-word review. The cache key includes the updated postprocess version.
+**Reference tiers and prompt subtractions.** Dictionary references whose only
+dictionary categories are `speaker`/`skill`, or whose English source is all-lowercase
+against a capitalized official entry (`en->zh`), are demoted to the shared untrusted
+`Extra game terms (reference only):` section with `optional` obligation (never deleted,
+never counted as missing terms, never triggering repair, and never consuming the KB
+8-candidate / 400-scalar / 200-or-800-char budget). The same lowercase-vs-capitalized
+check applies to multi-word English entity soft candidates (requiring segment-level
+game context so non-game prose stays clean). Strict-fragment alias candidates (former
+`part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun
+dossier fields, and automatic `Text register: dialogue` detection are retired; the
+`en->zh` abbreviation clause is narrowed to technical abbreviations only.
 
 **Conditional term review.** When an `en->zh` draft's only deterministic
 defects are missing official terms, and the request's own term evidence is what

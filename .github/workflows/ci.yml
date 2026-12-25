@@ -440,9 +440,6 @@ jobs:
         with:
           repository: ${{ steps.web.outputs.repository }}
           ref: ${{ steps.web.outputs.revision }}
-          # The resolved root is the only tree this direction reads. An empty
-          # root (the legacy Web repository) leaves the checkout unchanged.
-          sparse-checkout: ${{ steps.web.outputs.root }}
           path: .contract-sources/web
       - name: Verify Web source
         run: test "$(git -C .contract-sources/web rev-parse HEAD)" = "${{ steps.web.outputs.revision }}"

@@ -3,9 +3,11 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
+import type { Notice, NoticeKind } from '../../../lib/ownership.ts';
 import { paragraphRanges } from '../../../lib/segmentation.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
@@ -14,15 +16,24 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { RunActions, RunProgress } from '../run-status';
 
+/** One line per kind of notice, naming the source lines it is about. */
+function noticeLines(notices: readonly Notice[], texts: Record<NoticeKind, string>, separator: string): string[] {
+  const found = new Map<NoticeKind, Set<string>>();
+  for (const { kind, first, last } of notices) {
+    const lines = found.get(kind) ?? new Set<string>();
+    found.set(kind, lines.add(first === last ? `${first}` : `${first}–${last}`));
+  }
+  return [...found].map(([kind, lines]) => fill(texts[kind], { lines: [...lines].join(separator) }));
+}
+
 const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
-  semantic: s.semantic,
-  basis: s.basis,
   run: s.run,
   now: s.now,
   pairTranslating: s.pairTranslating,
   tmPreparing: s.tmPreparing,
   lastTranslation: s.lastTranslation,
+  handNotices: s.handNotices,
   // Whether the previous translation can still be restored depends on the latest undo step.
   undoTop: s.history.at(-1)?.serial,
 });
@@ -40,10 +51,10 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   /** The way into the review, beside copying the result. */
   children?: ReactNode;
 }) {
-  const { draft, semantic, basis, run, now, pairTranslating, tmPreparing, lastTranslation } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
+  const { draft, run, now, pairTranslating, tmPreparing, lastTranslation, handNotices } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
-  const input = useMemo(() => ({ draft, semantic, basis, lastTranslation, run }), [draft, semantic, basis, lastTranslation, run]);
+  const input = useMemo(() => ({ draft, lastTranslation, run }), [draft, lastTranslation, run]);
   const deferred = useDeferredValue(input);
   const blankLong = useMemo(
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
@@ -51,9 +62,16 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   );
   const runActive = isRunActive(run, pairTranslating);
   const resumable = useMemo(
-    () => (runActive ? null : doc.resumableTranslate(deferred.draft, deferred.semantic, deferred.basis, deferred.lastTranslation)),
+    () => (runActive ? null : doc.resumableTranslate(deferred.draft, deferred.lastTranslation)),
     [deferred, doc, runActive],
   );
+  // What was not translated, or left to the user, by line.
+  const notices = useMemo(() => {
+    // What the press took as done shows from the start of the run: an edit of the source during it ends the line numbers.
+    const hand = handNotices?.source === deferred.draft.source ? handNotices.notices : [];
+    const current = runActive ? [] : noticesToSay(deferred.draft);
+    return deferred.draft.target.trim() ? [...hand, ...current] : [];
+  }, [deferred.draft, handNotices, runActive]);
   const translating = run.kind === 'translate';
   // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
   const resumeRun = doc.canResumeTranslateRun();
@@ -67,14 +85,31 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
   // Only the paragraph counts point to unfinished text: the user says whether that is so.
-  const guess = resumeText === 'guess' && {
-    source: paragraphRanges(Array.from(deferred.draft.source)).length,
-    target: paragraphRanges(Array.from(deferred.draft.target)).length,
-  };
+  const guess = useMemo(() => {
+    if (resumeText !== 'guess') return null;
+    const paragraphs = paragraphRanges(Array.from(deferred.draft.source));
+    // Where the run would start, which single line breaks in the translation can put further on than the counts say.
+    const first = planOf(deferred.draft).pending[0]!.start;
+    return {
+      source: paragraphs.length,
+      target: paragraphRanges(Array.from(deferred.draft.target)).length,
+      from: paragraphs.filter(([start]) => start <= first).length,
+    };
+  }, [resumeText, deferred.draft]);
 
-  // One explanation at a time: the run's report gives way once the boxes no longer match it.
-  const showRun = translating && !guess && (runActive || doc.translateRunMatches());
-  const inBlock = !!guess || (resumeText === 'known' && !showRun);
+  // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
+  // translation is complete beside the offer to go on with what still waits.
+  const showRun = translating && !guess && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && resumeText === 'known')));
+  // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
+  const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
+  const resumeHint = useMemo(() => {
+    if (!offer) return s.translateResumeHint;
+    const { pending } = planOf(deferred.draft);
+    const hasReplace = pending.some(slot => !!slot.replace);
+    if (!hasReplace) return s.translateResumeHint;
+    return pending.every(slot => !!slot.replace) ? s.translateRetranslateChangedHint : s.translateResumeAndChangedHint;
+  }, [offer, deferred.draft, s]);
+  const inBlock = !!guess || offer;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
   const copyable = !!draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
@@ -100,11 +135,14 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {guess ? <div className="long-translate">
       <p>{fill(s.translateGuessHint, guess)}</p>
       <div className="actions">{translate}<button type="button" className="secondary-button" disabled={tmPreparing || translationClosed}
-        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.target + 1 })}</button>{copyControls}{children}</div>
+        onClick={() => void doc.startTranslateRun()}>{fill(s.translateFrom, { n: guess.from })}</button>{copyControls}{children}</div>
     </div> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
-    {resumeText === 'known' && !showRun && <div className="long-translate">
-      <p>{s.translateResumeHint}</p>
+    {notices.length > 0 && <div className="long-translate">
+      {noticeLines(notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}
+    </div>}
+    {offer && <div className="long-translate">
+      <p>{resumeHint}</p>
       <div className="actions">{translate}{continueButton}{children}</div>
     </div>}
     {showRun && <div className="translate-run" data-testid="translate-run">

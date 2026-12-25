@@ -4,7 +4,7 @@ import { S, fill, openWorkbench, fillPair, longPair, TRIO, trioResponse, downloa
 
 const WITHOUT = [
   ['an empty capability list', []],
-  ['only translation context', ['translation-context-v1']],
+  ['only document translation', ['document-translation-v1']],
   ['a 404 from an older service', 'not-found'],
   ['a network error', 'network-error'],
 ];
@@ -30,7 +30,7 @@ for (const [name, capabilities] of WITHOUT) {
 }
 
 test('a long manuscript keeps its segment panel, per-segment term check and manual split without semantic review', async ({ page }) => {
-  const rec = await openWorkbench(page, { capabilities: ['translation-context-v1'] });
+  const rec = await openWorkbench(page, { capabilities: ['document-translation-v1'] });
   const { source, target } = longPair(4);
   await fillPair(page, source, target);
   await expect(page.locator('.semantic-track')).toHaveCount(0);
@@ -44,14 +44,14 @@ test('a long manuscript keeps its segment panel, per-segment term check and manu
   // manuscript-v3 SPEC "Writing": the finished per-segment term results are saved with the manuscript (they used to be
   // export-only), and they are also exported.
   const saved = JSON.parse((await downloadFrom(page, '保存稿件')).text);
-  expect(saved.format).toBe('wuwaterm-manuscript-v3');
+  expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.segments.map(r => r.status)).toEqual(['done', 'done', 'done', 'done']);
   const result = JSON.parse((await downloadFrom(page, '导出当前结果')).text);
   expect(result.segment_term_reports.map(r => [r.segment, r.stale])).toEqual([[1, false], [2, false], [3, false], [4, false]]);
   expect(result.segment_term_reports.every(r => r.report.rule_version === 'review-v2')).toBe(true);
   const markdown = (await downloadFrom(page, '导出 Markdown 报告')).text;
   expect(markdown).toContain('逐段术语检查（4 段）');
-  // The precedent option applies to translation too, so it shows with the context capability.
+  // The precedent option applies to translation too, so it shows with the document translation capability.
   await openMenu(page, 'tools-menu');
   await expect(page.getByLabel(S.precedents)).toBeVisible();
   // Manual splitting stays available.

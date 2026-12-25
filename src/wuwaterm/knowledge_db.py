@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
 import importlib.resources
 import json
 import re
@@ -183,8 +184,6 @@ def kb_builder_identity_mismatches(
         )
     return tuple(mismatches)
 
-
-_FTS_UNION_CHUNK = 64
 
 EXPECTED_KB_LOGICAL_TABLES = frozenset(
     {
@@ -1122,18 +1121,27 @@ class KnowledgeBaseReader:
         with self._state_lock:
             return len(self._live_handles_locked())
 
+    def _fts_session_cache(
+        self,
+    ) -> dict[tuple[str, int, frozenset[str] | None], tuple[tuple[float, str, int], ...]] | None:
+        return getattr(self._thread_handle, "fts_cache", None)
+
     @contextmanager
     def session(self) -> Iterator[None]:
         """Hold the read handles open for one read-only operation.
 
         A ``close()`` racing this operation defers teardown to the release of
         the last session, so a reload cannot close a handle that another
-        thread is mid-query on.
+        thread is mid-query on. Outermost entry also binds a request-scoped
+        FTS probe cache that is dropped immediately when the session ends.
         """
         with self._state_lock:
             if self._closed:
                 raise KnowledgeBaseError("knowledge base reader is closed")
-            self._thread_handle.depth = self._session_depth() + 1
+            depth = self._session_depth()
+            if depth == 0:
+                self._thread_handle.fts_cache = {}
+            self._thread_handle.depth = depth + 1
             self._active_sessions += 1
         try:
             yield
@@ -1156,6 +1164,8 @@ class KnowledgeBaseReader:
             depth = self._session_depth()
             if depth:
                 self._thread_handle.depth = depth - 1
+                if depth == 1:
+                    self._thread_handle.fts_cache = None
             self._active_sessions -= 1
             if self._active_sessions or not self._closed:
                 return
@@ -1825,85 +1835,73 @@ class KnowledgeBaseReader:
                         hits.append((key[0], key[1], tuple(sorted(bucket.get(str(row["ngram"]), ())))))
         return hits
 
-    @staticmethod
-    def _fts_branch_sql(*, category_count: int) -> str:
-        """Return one probe's bounded FTS5 branch SQL.
-
-        The branch keeps only the best-ranked row of each matched entity and
-        then only ``LIMIT`` entities, so SQLite never hands the Python side a
-        probe's whole match set: a common trigram matched tens of thousands of
-        rows, and one entity with many indexed alias surfaces could occupy the
-        entire budget by itself. Ranking and truncation count entities, which is
-        the unit the two-phase evidence pass needs, and ``categories`` is pushed
-        into the join so the entity-type filter runs before the truncation:
-        filtering afterwards would silently drop eligible entities that a broad
-        probe pushed past its limit.
-        """
-        source = "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?"
-        if category_count:
-            placeholders = ", ".join("?" for _ in range(category_count))
-            source = (
-                "FROM kb_fts_trigram JOIN kb_entities "
-                "ON kb_entities.entity_id = kb_fts_trigram.entity_id "
-                "WHERE kb_fts_trigram MATCH ? "
-                f"AND kb_entities.entity_type IN ({placeholders})"
-            )
-        return (
-            "SELECT probe_idx, rowid, entity_id, rank_score FROM ("
-            "SELECT probe_idx, rowid, entity_id, rank_score, "
-            "ROW_NUMBER() OVER ("
-            "PARTITION BY entity_id ORDER BY rank_score, rowid"
-            ") AS entity_row FROM ("
-            "SELECT ? AS probe_idx, kb_fts_trigram.rowid AS rowid, "
-            "kb_fts_trigram.entity_id AS entity_id, "
-            "bm25(kb_fts_trigram) AS rank_score "
-            f"{source}"
-            ")) WHERE entity_row = 1 "
-            "ORDER BY rank_score, entity_id LIMIT ?"
-        )
-
     def _execute_fts_tier_batch(
         self,
         probe_queries: Sequence[tuple[int, str]],
         *,
         per_probe_limit: int,
         categories: frozenset[str] | None = None,
-    ) -> dict[int, list[tuple[float, str, int]]]:
-        """Run batched bounded FTS5 ``(bm25, entity_id, rowid)`` queries per probe.
+    ) -> dict[int, tuple[tuple[float, str, int], ...]]:
+        """Run bounded FTS5 ``(bm25, entity_id, rowid)`` queries per probe.
 
-        Each probe returns at most ``per_probe_limit`` entities, best row only,
-        instead of every matching row for the Python side to sort, and the
-        entity-type filter is part of the same statement so ``categories``
-        truncation runs after filtering.
+        Each probe keeps only the best-ranked row per entity and at most
+        ``per_probe_limit`` entities, with ``categories`` filtered in SQL before
+        truncation. Uses one simple prepared statement so empty probes (~90%)
+        avoid window-function setup and ``UNION ALL`` recompilation, and reuses
+        a request-scoped cache across probes and batch units.
         """
+        if not probe_queries or per_probe_limit <= 0:
+            return {}
         threshold = sorted(categories) if categories else []
-        branch_sql = self._fts_branch_sql(category_count=len(threshold))
-        by_probe: dict[int, list[tuple[float, str, int]]] = {}
-
-        def collect(statement: str, params: Sequence[object]) -> None:
-            for row in self._conn.execute(statement, params):
-                by_probe.setdefault(int(row["probe_idx"]), []).append(
-                    (float(row["rank_score"]), str(row["entity_id"]), int(row["rowid"]))
-                )
-
-        for chunk in _iter_chunks(probe_queries, _FTS_UNION_CHUNK):
-            params: list[object] = []
-            for probe_idx, fts_query in chunk:
-                params.extend([probe_idx, fts_query, *threshold, per_probe_limit])
-            union_sql = " UNION ALL ".join(
-                f"SELECT * FROM ({branch_sql})" for _ in chunk
+        if threshold:
+            placeholders = ", ".join("?" for _ in threshold)
+            sql = (
+                "SELECT kb_fts_trigram.rowid, kb_fts_trigram.entity_id, "
+                "bm25(kb_fts_trigram) "
+                "FROM kb_fts_trigram JOIN kb_entities "
+                "ON kb_entities.entity_id = kb_fts_trigram.entity_id "
+                "WHERE kb_fts_trigram MATCH ? "
+                f"AND kb_entities.entity_type IN ({placeholders})"
             )
-            try:
-                collect(union_sql, params)
-            except sqlite3.OperationalError:
-                for probe_idx, fts_query in chunk:
-                    try:
-                        collect(
-                            f"SELECT * FROM ({branch_sql})",
-                            [probe_idx, fts_query, *threshold, per_probe_limit],
-                        )
-                    except sqlite3.OperationalError:
-                        continue
+        else:
+            sql = (
+                "SELECT rowid, entity_id, bm25(kb_fts_trigram) "
+                "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?"
+            )
+        fts_cache = self._fts_session_cache()
+        cache = fts_cache if fts_cache is not None else {}
+        by_probe: dict[int, tuple[tuple[float, str, int], ...]] = {}
+        with closing(self._conn.cursor()) as cursor:
+            cursor.row_factory = None
+            for probe_idx, fts_query in probe_queries:
+                ckey = (fts_query, per_probe_limit, categories)
+                cached = cache.get(ckey)
+                if cached is not None:
+                    if cached:
+                        by_probe[probe_idx] = cached
+                    continue
+                best_by_entity: dict[str, tuple[float, int]] = {}
+                try:
+                    for rowid, entity_id, rank_score in cursor.execute(sql, [fts_query, *threshold]):
+                        score = float(rank_score)
+                        rid = int(rowid)
+                        prev = best_by_entity.get(entity_id)
+                        if prev is None or score < prev[0] or (score == prev[0] and rid < prev[1]):
+                            best_by_entity[entity_id] = (score, rid)
+                except sqlite3.OperationalError:
+                    cache[ckey] = ()
+                    continue
+                if not best_by_entity:
+                    cache[ckey] = ()
+                    continue
+                items = ((sc, eid, rid) for eid, (sc, rid) in best_by_entity.items())
+                top = tuple(
+                    heapq.nsmallest(per_probe_limit, items, key=lambda item: (item[0], item[1]))
+                    if len(best_by_entity) > per_probe_limit
+                    else sorted(items, key=lambda item: (item[0], item[1]))
+                )
+                cache[ckey] = top
+                by_probe[probe_idx] = top
         return by_probe
 
     def _load_fts_content_rows(
@@ -1945,7 +1943,7 @@ class KnowledgeBaseReader:
 
     @staticmethod
     def _filter_fts_tier_matches(
-        tier_matches: dict[int, list[tuple[float, str, int]]],
+        tier_matches: Mapping[int, Sequence[tuple[float, str, int]]],
         allowed_eids: set[str],
     ) -> tuple[list[tuple[int, list[tuple[float, str, int]]]], set[int]]:
         filtered: list[tuple[int, list[tuple[float, str, int]]]] = []
@@ -1965,6 +1963,7 @@ class KnowledgeBaseReader:
         per_probe_limit: int,
         existing_tier0_entities: set[str],
         categories: frozenset[str] | None = None,
+        include_gloss: bool = True,
     ) -> tuple[
         set[str],
         list[tuple[str, str, int, tuple[tuple[int, int], ...], float, tuple[str, ...]]],
@@ -1973,13 +1972,27 @@ class KnowledgeBaseReader:
         if not extracted:
             return set(), []
 
-        tier0_queries = [(idx, f"{{surface zh en}} : {quote_fts5_phrase(p)}") for idx, (p, _) in enumerate(extracted)]
-        tier1_queries = [(idx, f"context_gloss : {quote_fts5_phrase(p)}") for idx, (p, _) in enumerate(extracted)]
+        tier0_queries = [
+            (idx, f"{{surface zh en}} : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
+            for idx, (p, _) in enumerate(extracted)
+        ]
         tier0_matches = self._execute_fts_tier_batch(
             tier0_queries, per_probe_limit=per_probe_limit, categories=categories
         )
-        tier1_matches = self._execute_fts_tier_batch(
-            tier1_queries, per_probe_limit=per_probe_limit, categories=categories
+        tier1_queries = (
+            [
+                (idx, f"context_gloss : {quote_fts5_phrase(p.lower() if p.isascii() else p)}")
+                for idx, (p, _) in enumerate(extracted)
+            ]
+            if include_gloss
+            else []
+        )
+        tier1_matches = (
+            self._execute_fts_tier_batch(
+                tier1_queries, per_probe_limit=per_probe_limit, categories=categories
+            )
+            if include_gloss
+            else {}
         )
 
         # Phase 1 (bounded in SQL): each probe already contributed at most
@@ -2295,6 +2308,7 @@ class KnowledgeBaseReader:
         _, fts_hits = self._query_fts_batched(
             text, fts_probes, per_probe_limit=per_probe_limit,
             existing_tier0_entities=existing_tier0_entities, categories=category_filter,
+            include_gloss=not prose_translation,
         )
 
         raw_hits: list[_RawChannelHit] = [

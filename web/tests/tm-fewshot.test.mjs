@@ -1,21 +1,8 @@
-// Behavioral tests for user-memory-context-v1: TM few-shot retrieval guardrails,
-// workbench context assembly (glossary + document anchor + few-shot memory),
-// and BFF capability-gated forwarding/stripping + prompt_references validation.
+// Personal references: TM few-shot retrieval guardrails, and what a translation request carries of the user's glossary
+// and memory.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { extractDocumentAnchor } from '../lib/document-anchor.ts';
-import {
-  CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_PROMPT_REFERENCES,
-  CAPABILITY_USER_MEMORY_CONTEXT,
-  validPromptReferences,
-} from '../lib/knowledge-query.js';
-import {
-  CAPABILITY_TRANSLATION_CONTEXT,
-  KNOWN_CAPABILITIES,
-  validTranslationContext,
-} from '../lib/semantic-review.js';
-import { fitRequestBody } from '../lib/semantic-run.js';
+import { CAPABILITY_PROMPT_REFERENCES } from '../lib/knowledge-query.js';
 import { selectUserGlossaryReferences } from '../lib/termbase.ts';
 import {
   MAX_TM_FEW_SHOT_REFERENCES,
@@ -24,22 +11,12 @@ import {
   selectTmFewShotReferences,
 } from '../lib/translation-memory.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import {
-  parseTranslationRequest,
-  proxyCapabilitiesRequest,
-  proxyTranslationRequest,
-} from '../lib/wuwaterm-proxy.js';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { documentResponse, documentRoute } from './helpers/document-fake.mjs';
 
 const REV_A = 'a'.repeat(64);
 const REV_B = 'b'.repeat(64);
 const STAMP_OLD = '2026-10-01T00:00:00Z';
 const STAMP_NEW = '2026-11-20T00:00:00Z';
-
-const json = (body, status = 200) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json' },
-});
 
 function tmEntry(over = {}) {
   return {
@@ -70,39 +47,6 @@ function termbaseEntry(id, source, target, over = {}) {
     updated_at: STAMP_NEW,
     ...over,
   };
-}
-
-async function withPool(run) {
-  const DB = createPool();
-  try {
-    return await run(DB, fixtureEnvironment(DB));
-  } finally {
-    DB.close();
-  }
-}
-
-function makeUpstream({ capabilities = [], translation } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    const body = init?.body ? JSON.parse(init.body) : undefined;
-    calls.push({ path, method: init?.method ?? 'GET', body });
-    if (path === 'v1/capabilities') {
-      return json({ api_version: 'v1', capabilities, request_id: 'req-caps' });
-    }
-    if (path === 'v1/translations') {
-      if (translation) return translation(body);
-      return json({
-        kind: 'llm',
-        text: 'Translated text.',
-        direction: body.to ?? 'en',
-        dictionary_miss: false,
-        request_id: 'req-tr',
-      });
-    }
-    throw new Error(`Unexpected upstream path: ${path}`);
-  };
-  return { calls, fetchImpl };
 }
 
 test('TM few-shot retrieval strictly filters stale entries (terms_revision_changed / game_version_changed), even against >32 stale competitors', () => {
@@ -392,14 +336,31 @@ test('personal reference preference restores only explicit true and clears on op
   restored.dispose();
 });
 
-test('each segment reads current consent for glossary and similar TM without changing anchors or auto-reuse', async () => {
-  const posted = [];
+/** What Core echoes for a unit that used one glossary term and one memory example. */
+function echoedReferences(example) {
+  const item = (kind, source, en, category, gloss) => ({
+    kind, source, zh: source, en, category, entity_id: null, entity_type: null, trust_tier: null, retrieval_channel: null, gloss, call_indexes: [0],
+  });
+  return {
+    calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
+    items: [
+      { ...item('user_glossary', '主C', 'main DPS', 'preferred_term', 'team role'), entity_id: 'tb-001' },
+      item('memory_reference', example.source_text, example.target_text, 'masked', null),
+    ],
+    knowledge_revisions: [],
+    truncated: false,
+  };
+}
+
+/**
+ * Three equal segments. The user opts in to sharing after the first request and out while the third is being answered,
+ * which pauses the run; continuing sends that unit again.
+ */
+async function consentRun(t) {
   const similarTm = [
     tmEntry({
       source_text: '今汐释放共鸣技能，造成 120 点衍射伤害。',
       target_text: 'Jinhsi casts her Resonance Skill, dealing 120 Spectro DMG.',
-      terms_db_revision: REV_A,
-      game_version: '3.7.0',
     }),
     tmEntry({
       source_text: '旧版本废弃译名：今汐释放共鸣技能，造成 999 点衍射伤害。',
@@ -412,579 +373,107 @@ test('each segment reads current consent for glossary and similar TM without cha
     termbaseEntry('tb-001', '主C', 'main DPS', { note: 'team role' }),
     termbaseEntry('tb-002', 'other term', 'unused', { direction: 'zh' }),
   ];
-
-  const ctrl = createWorkbenchController({
-    initialCapabilities: [
-      CAPABILITY_TRANSLATION_CONTEXT,
-      CAPABILITY_USER_MEMORY_CONTEXT,
-      CAPABILITY_PROMPT_REFERENCES,
-    ],
+  let ctrl;
+  const route = documentRoute((_text, body, n) => {
+    if (n === 1) ctrl.setSendUserMemoryReferences(true);
+    if (n === 3) ctrl.setSendUserMemoryReferences(false);
+    return documentResponse(body, `Translated segment ${n}.`,
+      body.examples ? { extra: { prompt_references: echoedReferences(similarTm[0]) } } : {});
+  });
+  ctrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1', CAPABILITY_PROMPT_REFERENCES],
     initialMode: 'manuscript',
     getTmEntries: () => similarTm,
     getTermbaseEntries: () => termbase,
     resolveTmAutoReuseBasis: async () => ({ currentTermsDbRevision: REV_A, currentGameVersion: '3.7.0' }),
     getTmServiceBasis: () => ({ currentTermsDbRevision: REV_A, currentGameVersion: '3.7.0' }),
-    post: async (path, body) => {
-      posted.push({ path, body });
-      // Opt in after the first request, then revoke before the third.
-      if (posted.length <= 2) ctrl.setSendUserMemoryReferences(posted.length === 1);
-      return {
-        response: json({
-          kind: 'llm',
-          text: `Translated segment ${posted.length}.`,
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: `req-${posted.length}`,
-          prompt_references: {
-            calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
-            items: [
-              {
-                kind: 'user_glossary',
-                source: '主C',
-                zh: '主C',
-                en: 'main DPS',
-                category: 'preferred_term',
-                entity_id: 'tb-001',
-                entity_type: null,
-                trust_tier: null,
-                retrieval_channel: null,
-                gloss: 'team role',
-                call_indexes: [0],
-              },
-              {
-                kind: 'memory_reference',
-                source: similarTm[0].source_text,
-                zh: similarTm[0].source_text,
-                en: similarTm[0].target_text,
-                category: 'masked',
-                entity_id: null,
-                entity_type: null,
-                trust_tier: null,
-                retrieval_channel: null,
-                gloss: null,
-                call_indexes: [0],
-              },
-            ],
-            knowledge_revisions: [],
-            truncated: false,
-          },
-        }),
-        value: {
-          kind: 'llm',
-          text: `Translated segment ${posted.length}.`,
-          direction: 'en',
-          dictionary_miss: false,
-          request_id: `req-${posted.length}`,
-          prompt_references: {
-            calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
-            items: [
-              {
-                kind: 'user_glossary',
-                source: '主C',
-                zh: '主C',
-                en: 'main DPS',
-                category: 'preferred_term',
-                entity_id: 'tb-001',
-                entity_type: null,
-                trust_tier: null,
-                retrieval_channel: null,
-                gloss: 'team role',
-                call_indexes: [0],
-              },
-              {
-                kind: 'memory_reference',
-                source: similarTm[0].source_text,
-                zh: similarTm[0].source_text,
-                en: similarTm[0].target_text,
-                category: 'masked',
-                entity_id: null,
-                entity_type: null,
-                trust_tier: null,
-                retrieval_channel: null,
-                gloss: null,
-                call_indexes: [0],
-              },
-            ],
-            knowledge_revisions: [],
-            truncated: false,
-          },
-        },
-      };
-    },
+    streamPost: route.streamPost,
   });
-
-  // All three segments match the same personal term and similar (not exact) TM entry.
+  t.after(() => ctrl.dispose());
   const match = '今汐作为主C，释放共鸣技能，造成 240 点衍射伤害。';
-  const para1 = '# 瑝珑角色攻略\n\n《共鸣者》与《共鸣者》在主线中的定位介绍。' + match + '甲'.repeat(1_050);
-  const para2 = match + '乙'.repeat(1_050);
-  ctrl.edit({ source: [para1, para2, para2].join('\n\n'), target: '', direction: 'en', alignments: null });
-
+  const paragraphs = ['甲', '乙', '丙'].map(pad => match + pad.repeat(1_050));
+  ctrl.edit({ source: paragraphs.join('\n\n'), target: '', direction: 'en', alignments: null });
   await ctrl.startTranslateRun();
-  // Wait for serial run to finish all queued items.
-  for (let i = 0; i < 50 && ctrl.getSnapshot().run.phase !== 'done'; i += 1) {
-    await new Promise(r => setTimeout(r, 10));
-  }
+  await waitUntil(() => ctrl.getSnapshot().run.phase === 'paused');
+  ctrl.resumeRun();
+  await waitUntil(() => ctrl.getSnapshot().run.phase === 'done');
+  return { ctrl, calls: route.calls.map(call => call.body), similarTm };
+}
 
+test('each request reads current consent for glossary and similar TM without changing auto-reuse', async t => {
+  const { ctrl, calls, similarTm } = await consentRun(t);
+  assert.equal(calls.length, 4);
   // Similar matches never skip a model call.
-  const trCalls = posted.filter(c => c.path === '/api/translations');
-  assert.equal(trCalls.length, 3);
   assert.equal(ctrl.getSnapshot().tmReceipt?.reused, 0);
   assert.equal(ctrl.getSnapshot().tmReceipt?.modelCalls, 3);
-
-  for (const index of [0, 2]) {
-    const ctx = trCalls[index].body.context;
-    assert.equal(Object.hasOwn(ctx, 'user_glossary_references'), false);
-    assert.equal(Object.hasOwn(ctx, 'memory_references'), false);
+  for (const index of [0, 3]) {
+    assert.equal(calls[index].glossary, undefined);
+    assert.equal(calls[index].examples, undefined);
   }
-  assert.equal(trCalls[2].body.context.document_anchor.topic, '瑝珑角色攻略');
-
-  const secondCtx = trCalls[1].body.context;
-  assert.ok(secondCtx);
-  assert.deepEqual(secondCtx.user_glossary_references, [
-    { id: 'tb-001', source: '主C', target: 'main DPS', direction: 'en', kind: 'preferred_term', note: 'team role' },
-  ]);
-  assert.equal(secondCtx.document_anchor.topic, '瑝珑角色攻略');
-  assert.equal(secondCtx.document_anchor.section_heading, '瑝珑角色攻略');
-  assert.deepEqual(secondCtx.document_anchor.active_entities, ['共鸣者']);
-  assert.ok(Array.isArray(secondCtx.memory_references) && secondCtx.memory_references.length === 1);
-  assert.equal(secondCtx.memory_references[0].target, similarTm[0].target_text);
-  assert.ok(secondCtx.memory_references.every(ref => !ref.target.includes('STALE_OLD_TERM')));
-  assert.equal(validTranslationContext(secondCtx), true);
-
-  // Prompt references echoed by Core with user_glossary & memory_reference are recorded on segment 1.
-  const segRefs = ctrl.getSnapshot().segmentPromptReferences[1]?.references;
-  assert.ok(segRefs);
-  assert.deepEqual(segRefs.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
-  ctrl.dispose();
+  for (const index of [1, 2]) {
+    assert.deepEqual(calls[index].glossary, [
+      { id: 'tb-001', source: '主C', target: 'main DPS', direction: 'en', kind: 'preferred_term', note: 'team role' },
+    ]);
+    // Only the fresh similar entry, never the stale one.
+    assert.deepEqual([...new Set(calls[index].examples.map(example => example.target))], [similarTm[0].target_text]);
+  }
+  // Examples are tied to the paragraph they were found for.
+  const example = calls[1].examples[0];
+  assert.match(Array.from(calls[1].source).slice(example.start, example.end).join(''), /乙/u);
+  // Opted out: the glossary hit Core reported for segment 2 is not sent back either.
+  assert.equal(calls[3].done.flatMap(item => item.refs ?? []).some(ref => ref.kind === 'user_glossary'), false);
+  // References Core echoed are recorded on the segment they came with.
+  assert.deepEqual(ctrl.getSnapshot().segmentPromptReferences[1]?.references.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
 });
 
-test('WorkbenchController omits user-memory-context fields when Core does not advertise user-memory-context-v1', async () => {
-  const posted = [];
-  const ctrl = createWorkbenchController({
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT],
-    initialMode: 'quick',
-    getTmEntries: () => [tmEntry()],
-    getTermbaseEntries: () => [termbaseEntry('tb-001', '今汐', 'Jinhsi custom')],
-    post: async (_path, body) => {
-      posted.push(body);
-      const reply = { kind: 'llm', text: 'Jinhsi.', direction: 'en', dictionary_miss: false, request_id: 'req-1' };
-      return { response: json(reply), value: reply };
-    },
-  });
-  ctrl.setSendUserMemoryReferences(true);
-  ctrl.edit({ source: '今汐释放共鸣技能。', target: '', direction: 'en', alignments: null });
-  await ctrl.translateInReview();
-  assert.equal(posted.length, 1);
-  assert.deepEqual(posted[0].context, {});
-  ctrl.dispose();
+test('after opting out, no memory example Core echoed back is sent again', async t => {
+  const { calls } = await consentRun(t);
+  assert.deepEqual(calls[3].done.flatMap(item => item.refs ?? []).filter(ref => ref.kind === 'memory_reference'), []);
 });
 
-test('WorkbenchController gates document_anchor.established_renderings on usePrecedents across translatePair and sendTranslate', async () => {
-  const posted = [];
-  const para1 = '今汐在第一段出场。《共鸣者》与《共鸣者》。' + '甲'.repeat(1_050);
-  const para2 = '今汐在第二段登场。' + '乙'.repeat(1_050);
-  const fullSource = `${para1}\n\n${para2}`;
-  const fullTarget = 'Jinhsi appears in paragraph 1.';
-
-  const makeCtrl = (usePrecedents) => {
-    const ctrl = createWorkbenchController({
-      initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_USER_MEMORY_CONTEXT],
-      initialMode: 'manuscript',
-      post: async (path, body) => {
-        posted.push({ path, body });
-        const reply = { kind: 'llm', text: 'Jinhsi enters paragraph 2.', direction: 'en', dictionary_miss: false, request_id: 'req-prec' };
-        return { response: json(reply), value: reply };
-      },
-    });
+test('with document memory off a segment request carries no choices or profiles, and only the context that leads up to it', async t => {
+  const paragraphs = ['今汐在第一段出场。', '这一段还没有译。', '今汐在第三段登场。', '今汐在第四段告别。'];
+  const source = paragraphs.join('\n\n');
+  const targets = ['Jinhsi appears.', 'Jinhsi steps in.'];
+  const target = targets.join('\n\n');
+  const span = (text, needle) => { const start = text.indexOf(needle); return { start, end: start + needle.length, text: needle }; };
+  const alignments = [
+    { source: span(source, paragraphs[0]), target: span(target, targets[0]) },
+    { source: span(source, paragraphs[1]), target: null },
+    { source: span(source, paragraphs[2]), target: span(target, targets[1]) },
+    { source: span(source, paragraphs[3]), target: null },
+  ];
+  const ask = async usePrecedents => {
+    const route = documentRoute(() => 'Jinhsi says goodbye.');
+    const ctrl = createWorkbenchController({ initialCapabilities: ['document-translation-v1'], initialMode: 'manuscript', streamPost: route.streamPost });
+    t.after(() => ctrl.dispose());
     ctrl.setUsePrecedents(usePrecedents);
-    ctrl.edit({
-      source: fullSource,
-      target: fullTarget,
-      direction: 'en',
-      alignments: [
-        { source: { start: 0, end: Array.from(para1).length, text: para1 }, target: { start: 0, end: fullTarget.length, text: fullTarget } },
-        { source: { start: Array.from(para1).length + 2, end: Array.from(fullSource).length, text: para2 }, target: null },
-      ],
-    });
-    // Seed a human choice in segment 0 so established_renderings would be populated when precedents are enabled.
-    const snap = ctrl.getSnapshot();
-    const seededChoice = {
-      source: fullSource,
-      direction: 'en',
-      source_span: { start: 0, end: 2, text: '今汐' },
-      scope: 'occurrence',
-      choice: 'official_pair',
-      candidate: { candidate_id: REV_A, zh: '今汐', en: 'Jinhsi', category: 'character' },
-      basis: { rule_version: 'review-v2', dictionary: { schema_version: '1', source_commit: null, term_count: 1, revision: REV_A } },
-    };
-    snap.choices.push(seededChoice);
-    return ctrl;
+    ctrl.edit({ source, target, direction: 'en', alignments });
+    ctrl.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
+    await ctrl.translatePair(3);
+    assert.equal(route.calls.length, 1);
+    return route.calls[0].body;
   };
-
-  // 1. translatePair with usePrecedents=false MUST NOT leak established_renderings (or precedents).
-  const ctrlOff = makeCtrl(false);
-  await ctrlOff.translatePair(1);
-  assert.equal(posted.length, 1);
-  assert.equal(posted[0].body.context.precedents, undefined);
-  assert.equal(posted[0].body.context.document_anchor, undefined);
-  ctrlOff.dispose();
-
-  // 2. translatePair with usePrecedents=true includes established_renderings from segment 0.
-  const ctrlOn = makeCtrl(true);
-  await ctrlOn.translatePair(1);
-  assert.equal(posted.length, 2);
-  assert.deepEqual(posted[1].body.context.document_anchor?.established_renderings, [
-    { source: '今汐', target: 'Jinhsi' },
-  ]);
-  ctrlOn.dispose();
-
-  // 3. sendTranslate (untranslated_pairs) with usePrecedents=false MUST NOT leak established_renderings either.
-  const ctrlRunOff = makeCtrl(false);
-  await ctrlRunOff.startTranslateRun();
-  for (let i = 0; i < 50 && ctrlRunOff.getSnapshot().run.phase !== 'done'; i += 1) {
-    await new Promise(r => setTimeout(r, 10));
-  }
-  assert.equal(posted.length, 3);
-  assert.equal(posted[2].body.context.precedents, undefined);
-  assert.equal(posted[2].body.context.document_anchor, undefined);
-  ctrlRunOff.dispose();
+  const off = await ask(false);
+  assert.equal(off.document_memory, false);
+  assert.equal(off.choices, undefined);
+  assert.equal(off.profiles, undefined);
+  assert.deepEqual(off.done.map(item => item.target), [undefined, targets[1]]);
+  const on = await ask(true);
+  assert.equal(on.document_memory, true);
+  assert.deepEqual(on.profiles, [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she' }]);
+  assert.deepEqual(on.done.map(item => item.target), targets);
 });
 
-test('selectUserGlossaryReferences caps at 16 deduplicated entries and extractDocumentAnchor enforces 280 base / 420 total bounds', () => {
+test('selectUserGlossaryReferences caps at 16 deduplicated entries', () => {
   const entries = Array.from({ length: 20 }, (_, i) => termbaseEntry(`tb-${i}`, `词条${i}`, `Term ${i}`));
   const text = entries.map(e => e.source).join(' ');
-  const selected = selectUserGlossaryReferences(entries, text, 'en');
-  assert.equal(selected.length, 16);
-
-  const anchor = extractDocumentAnchor(
-    ['# Guide Title\n\n## Boss Mechanics\n\n《鸣式》与《鸣式》的机制。', '当前段落'],
-    1,
-    [
-      { source: '鸣式', target: 'Threnodian' },
-      { source: '鸣式', target: 'Threnodian' }, // duplicate deduped
-      { source: '主C', target: 'main DPS' },
-    ],
-  );
-  assert.ok(anchor);
-  assert.equal(anchor.topic, 'Guide Title');
-  assert.equal(anchor.section_heading, 'Boss Mechanics');
-  assert.deepEqual(anchor.active_entities, ['鸣式']);
-  assert.deepEqual(anchor.established_renderings, [
-    { source: '鸣式', target: 'Threnodian' },
-    { source: '主C', target: 'main DPS' },
-  ]);
-  assert.equal(validTranslationContext({ document_anchor: anchor }), true);
-
-  // Extract clamping: topic (120) + heading (120) = 240; only entities fitting inside 280 base budget are kept,
-  // while established_renderings may use the remaining 420 total budget.
-  const longTopic = 'T'.repeat(120);
-  const longHeading = 'H'.repeat(120);
-  const entA = 'AlphaEntityNameLongEnough30Chr'; // 30 scalars -> 240 + 30 = 270 <= 280
-  const entB = 'BetaEntityExceedingBaseBudget2'; // 30 scalars -> 270 + 30 = 300 > 280 (must drop)
-  const clamped = extractDocumentAnchor(
-    [`# ${longTopic}\n## ${longHeading}\n${entA} ${entA} ${entB} ${entB}`, '当前段落'],
-    1,
-    [{ source: 'S'.repeat(60), target: 'R'.repeat(60) }],
-  );
-  assert.ok(clamped);
-  const baseScalars = Array.from(clamped.topic).length
-    + Array.from(clamped.section_heading).length
-    + clamped.active_entities.reduce((n, e) => n + Array.from(e).length, 0);
-  assert.ok(baseScalars <= 280, `baseScalars=${baseScalars} must be <= 280`);
-  assert.deepEqual(clamped.active_entities, [entB]);
-  assert.equal(clamped.established_renderings?.length, 1);
-  assert.equal(validTranslationContext({ document_anchor: clamped }), true);
+  assert.equal(selectUserGlossaryReferences(entries, text, 'en').length, 16);
 });
 
-test('BFF proxy strips user-memory-context fields for old Core and forwards + accepts new prompt_references for new Core', async () => {
-  assert.ok(KNOWN_CAPABILITIES.includes(CAPABILITY_USER_MEMORY_CONTEXT));
-
-  const fullContext = {
-    before: { source: '上一段', target: 'Previous.' },
-    retrieval_mode: 'lexical',
-    user_glossary_references: [
-      { id: 'tb-001', source: '主C', target: 'main DPS', direction: 'en', kind: 'preferred_term', note: 'role' },
-    ],
-    document_anchor: {
-      topic: 'Guide',
-      section_heading: 'Combat',
-      active_entities: ['Jinhsi'],
-      established_renderings: [{ source: '主C', target: 'main DPS' }],
-    },
-    memory_references: [
-      { source: '今汐释放共鸣技能。', target: 'Jinhsi casts her Resonance Skill.', match_kind: 'similar' },
-    ],
-  };
-  const input = { text: '今汐作为主C登场。', to: 'en', context: fullContext, include_prompt_references: true };
-
-  // Request parser accepts valid payload.
-  const parsed = await parseTranslationRequest(new Request('https://site.test/api/translations', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify(input),
-  }));
-  assert.equal(parsed.ok, true);
-
-  const newPromptRefs = {
-    calls: [{ index: 0, attempt_kind: 'initial', outcome: 'response_received', knowledge_revision: null }],
-    items: [
-      {
-        kind: 'user_glossary',
-        source: '主C',
-        zh: '主C',
-        en: 'main DPS',
-        category: 'preferred_term',
-        entity_id: 'tb-001',
-        entity_type: null,
-        trust_tier: null,
-        retrieval_channel: null,
-        gloss: 'role',
-        call_indexes: [0],
-      },
-      {
-        kind: 'memory_reference',
-        source: '今汐释放共鸣技能。',
-        zh: '今汐释放共鸣技能。',
-        en: 'Jinhsi casts her Resonance Skill.',
-        category: 'similar',
-        entity_id: null,
-        entity_type: null,
-        trust_tier: null,
-        retrieval_channel: null,
-        gloss: null,
-        call_indexes: [0],
-      },
-    ],
-    knowledge_revisions: [],
-    truncated: false,
-  };
-  assert.equal(validPromptReferences(newPromptRefs), true);
-
-  // 1. Old Core (v0.23.1: no user-memory-context-v1): BFF MUST strip the 3 new context fields without mutating input!
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      capabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
-      translation: () => json({
-        kind: 'llm',
-        text: 'Jinhsi enters as main DPS.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: 'req-old',
-        prompt_references: { calls: [], items: [], knowledge_revisions: [], truncated: false },
-      }),
-    });
-    const res = await proxyTranslationRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    const forwarded = up.calls.find(c => c.path === 'v1/translations').body;
-    assert.deepEqual(forwarded, {
-      text: input.text,
-      to: 'en',
-      context: { before: fullContext.before, retrieval_mode: 'lexical' },
-      include_prompt_references: true,
-    });
-    assert.ok(Object.hasOwn(input.context, 'user_glossary_references'), 'input must not be mutated');
-  });
-
-  // 2. Old Core unexpectedly returns user_glossary/memory_reference in prompt_references -> fail closed 502!
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      capabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_PROMPT_REFERENCES],
-      translation: () => json({
-        kind: 'llm',
-        text: 'Jinhsi enters.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: 'req-old-bad',
-        prompt_references: newPromptRefs,
-      }),
-    });
-    const res = await proxyTranslationRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 502);
-    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-  });
-
-  // 3. New Core (advertises user-memory-context-v1): BFF forwards all 3 fields and projects new prompt_references!
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      capabilities: [
-        CAPABILITY_TRANSLATION_CONTEXT,
-        CAPABILITY_KNOWLEDGE_RETRIEVAL,
-        CAPABILITY_PROMPT_REFERENCES,
-        CAPABILITY_USER_MEMORY_CONTEXT,
-      ],
-      translation: () => json({
-        kind: 'llm',
-        text: 'Jinhsi enters as main DPS.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: 'req-new',
-        prompt_references: newPromptRefs,
-      }),
-    });
-    const capRes = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
-    assert.ok((await capRes.json()).capabilities.includes(CAPABILITY_USER_MEMORY_CONTEXT));
-
-    const res = await proxyTranslationRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    const forwarded = up.calls.find(c => c.path === 'v1/translations').body;
-    assert.deepEqual(forwarded, input);
-    const body = await res.json();
-    assert.deepEqual(body.prompt_references, newPromptRefs);
-  });
-
-  // 4. Boundary checks for 280 base budget / 720 long-doc total budget and invalid wire shapes
-  //    (over cap, >400 scalars, blank including Python Unicode whitespace U+0085/U+001C, NUL/surrogate).
-  // Exact 280 base scalars + 140 rendering scalars = 420 total -> valid.
-  assert.equal(validTranslationContext({
-    document_anchor: {
-      topic: 'a'.repeat(120),
-      section_heading: 'b'.repeat(120),
-      active_entities: ['c'.repeat(40)],
-      established_renderings: [
-        { source: 's'.repeat(60), target: 't'.repeat(60) },
-        { source: 'u'.repeat(10), target: 'v'.repeat(10) },
-      ],
-    },
-  }), true);
-  // 281 base scalars (even when total <= 420) -> rejected.
-  assert.equal(validTranslationContext({
-    document_anchor: {
-      topic: 'a'.repeat(120),
-      section_heading: 'b'.repeat(120),
-      active_entities: ['c'.repeat(41)],
-    },
-  }), false);
-  // long-doc-ledger-v1 widens the total budget to 720: 280 base + 141 rendering = 421 -> valid,
-  // and the widened bound still rejects 721 (280 base + 3 x 120 + 81).
-  assert.equal(validTranslationContext({
-    document_anchor: {
-      topic: 'a'.repeat(120),
-      section_heading: 'b'.repeat(120),
-      active_entities: ['c'.repeat(40)],
-      established_renderings: [
-        { source: 's'.repeat(60), target: 't'.repeat(60) },
-        { source: 'u'.repeat(11), target: 'v'.repeat(10) },
-      ],
-    },
-  }), true);
-  assert.equal(validTranslationContext({
-    document_anchor: {
-      topic: 'a'.repeat(120),
-      section_heading: 'b'.repeat(120),
-      active_entities: ['c'.repeat(40)],
-      established_renderings: [
-        { source: 's'.repeat(60), target: 't'.repeat(60) },
-        { source: 'u'.repeat(60), target: 'v'.repeat(60) },
-        { source: 'w'.repeat(60), target: 'x'.repeat(60) },
-        { source: 'y'.repeat(41), target: 'z'.repeat(40) },
-      ],
-    },
-  }), false);
-
-  const badContexts = [
-    { user_glossary_references: Array.from({ length: 17 }, (_, i) => ({ id: `tb-${i}`, source: `s${i}`, target: `t${i}`, direction: 'en', kind: 'preferred_term' })) },
-    { user_glossary_references: [{ id: ' ', source: 'a', target: 'b', direction: 'en', kind: 'preferred_term' }] },
-    { user_glossary_references: [{ id: '\u0085', source: 'a', target: 'b', direction: 'en', kind: 'preferred_term' }] },
-    { user_glossary_references: [{ id: 'tb-1', source: '\u001c', target: 'b', direction: 'en', kind: 'preferred_term' }] },
-    { user_glossary_references: [{ id: 'tb-1', source: 'a', target: 'b', direction: 'en', kind: 'unknown_kind' }] },
-    { memory_references: Array.from({ length: 4 }, (_, i) => ({ source: `s${i}`, target: `t${i}`, match_kind: 'similar' })) },
-    { memory_references: [{ source: 'x'.repeat(401), target: 'y', match_kind: 'similar' }] },
-    { memory_references: [{ source: 'x', target: 'y', match_kind: 'exact' }] },
-    { memory_references: [{ source: '\u0085', target: 'y', match_kind: 'similar' }] },
-    { memory_references: [{ source: 'x\u0000y', target: 'z', match_kind: 'similar' }] },
-    { document_anchor: { established_renderings: [{ source: ' ', target: 'x' }] } },
-    { document_anchor: { established_renderings: [{ source: '\u0085', target: 'x' }] } },
-    { document_anchor: { unknown_key: 'x' } },
-  ];
-  for (const bad of badContexts) {
-    assert.equal(validTranslationContext(bad), false, JSON.stringify(bad));
-  }
-  // Prompt references user_glossary entity_id also rejects U+0085-only blank values.
-  assert.equal(validPromptReferences({
-    ...newPromptRefs,
-    items: [{ ...newPromptRefs.items[0], entity_id: '\u0085' }],
-  }), false);
-
-  // 5. fitRequestBody trims before, then memory_references -> document_anchor -> user_glossary_references when over maxBytes.
-  const fit = fitRequestBody({ text: 'hello', to: 'en', context: fullContext }, 180);
-  assert.equal(fit.contextTrimmed, true);
-  assert.equal(fit.body.context?.before, undefined);
-  assert.equal(fit.body.context?.memory_references, undefined);
-  assert.equal(fit.body.context?.document_anchor, undefined);
-  assert.equal(fit.body.context?.user_glossary_references, undefined);
-});
-
-test('WorkbenchController trims memory_references before the explicit user glossary and surfaces contextTrimmed', async () => {
-  const posted = [];
-  const sourceTerms = Array.from({ length: 16 }, (_, i) => String.fromCodePoint(0x5000 + i).repeat(120));
-  const sourceText = sourceTerms.join(' ');
-  const termbase = sourceTerms.map((term, i) => ({
-    id: `号${String(i).padStart(2, '0')}${'识'.repeat(61)}`,
-    source: term,
-    target: '译'.repeat(160),
-    direction: 'en',
-    kind: 'preferred_term',
-    note: '注'.repeat(160),
-    updated_at: STAMP_NEW,
-  }));
-  const sourceChars = Array.from(sourceText);
-  const similarTm = [0, Math.floor((sourceChars.length - 400) / 2), sourceChars.length - 400].map((start, i) => tmEntry({
-    source_text: sourceChars.slice(start, start + 400).join(''),
-    target_text: String.fromCodePoint(0x6000 + i).repeat(400),
-    use_count: 3 - i,
-  }));
-
-  let currentTm = similarTm;
-  let currentTermbase = termbase;
-  const ctrl = createWorkbenchController({
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_USER_MEMORY_CONTEXT],
-    initialMode: 'quick',
-    getTmEntries: () => currentTm,
-    getTermbaseEntries: () => currentTermbase,
-    post: async (_path, body) => {
-      posted.push(body);
-      const reply = { kind: 'llm', text: 'Translated.', direction: 'en', dictionary_miss: false, request_id: `req-${posted.length}` };
-      return { response: json(reply), value: reply };
-    },
-  });
-  try {
-    ctrl.setSendUserMemoryReferences(true);
-    ctrl.edit({ source: sourceText, target: '', direction: 'en', alignments: null });
-    assert.equal(ctrl.getSnapshot().contextTrimmed, false);
-
-    // A trimmed request sets the status; undoing the translated draft clears it.
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 1);
-    const body = posted[0];
-    assert.equal(body.text, sourceText);
-    assert.equal(body.context.user_glossary_references.length, 16);
-    assert.equal(body.context.memory_references, undefined);
-    assert.equal(ctrl.getSnapshot().contextTrimmed, true);
-    ctrl.undo();
-    assert.equal(ctrl.getSnapshot().draft.target, '');
-    assert.equal(ctrl.getSnapshot().notice, 'undoLocal');
-    assert.equal(ctrl.getSnapshot().contextTrimmed, false);
-
-    // A later trimmed request sets it again, and a subsequent small request clears it.
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 2);
-    assert.equal(posted[1].context.user_glossary_references.length, 16);
-    assert.equal(ctrl.getSnapshot().contextTrimmed, true);
-    currentTm = [];
-    currentTermbase = [];
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 3);
-    assert.equal(posted[2].context?.user_glossary_references, undefined);
-    assert.equal(posted[2].context?.memory_references, undefined);
-    assert.equal(ctrl.getSnapshot().contextTrimmed, false);
-  } finally {
-    ctrl.dispose();
-  }
-});
-
-test('WorkbenchController quick auto direction matches Core script-ratio for mixed English with Han terms', async () => {
+test('quick auto direction matches Core script-ratio for mixed English with Han terms', async t => {
   const source = 'The boss 今汐 hits hard.';
-  const posted = [];
+  const route = documentRoute((_text, body) => (body.to === 'en' ? 'Boss Jinhsi hits hard.' : '首领今汐打人很痛。'));
   const termbase = [
     termbaseEntry('tb-zh', 'boss', '首领', { direction: 'zh' }),
     termbaseEntry('tb-en', '今汐', 'Jinhsi custom', { direction: 'en' }),
@@ -994,61 +483,193 @@ test('WorkbenchController quick auto direction matches Core script-ratio for mix
     tmEntry({ direction: 'en', source_text: source, target_text: 'Boss Jinhsi hits hard.' }),
   ];
   const ctrl = createWorkbenchController({
-    initialCapabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_USER_MEMORY_CONTEXT],
+    initialCapabilities: ['document-translation-v1'],
     initialMode: 'quick',
     getTmEntries: () => tmEntries,
     getTermbaseEntries: () => termbase,
-    post: async (_path, body) => {
-      posted.push(body);
-      const direction = body.to === 'en' ? 'en' : 'zh';
-      const reply = {
-        kind: 'llm',
-        text: direction === 'zh' ? '首领今汐打人很痛。' : 'Boss Jinhsi hits hard.',
-        direction,
-        dictionary_miss: false,
-        request_id: `req-${posted.length}`,
-      };
-      return { response: json(reply), value: reply };
-    },
+    streamPost: route.streamPost,
   });
-  try {
-    // 1. Default unauthorized state sends zero personal glossary/TM references and omits `to`.
-    ctrl.edit({ source, target: '', direction: null, alignments: null });
-    assert.equal(ctrl.getSnapshot().draft.direction, null);
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 1);
-    assert.equal(Object.hasOwn(posted[0], 'to'), false);
-    assert.equal(posted[0].context?.user_glossary_references, undefined);
-    assert.equal(posted[0].context?.memory_references, undefined);
+  t.after(() => ctrl.dispose());
+  const sent = () => route.calls.at(-1).body;
 
-    // 2. Authorized auto direction infers `zh` with no direction picked,
-    //    omitting `to` while attaching only `zh` glossary and TM references.
-    ctrl.edit({ source, target: '', direction: null, alignments: null });
-    ctrl.setSendUserMemoryReferences(true);
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 2);
-    assert.equal(Object.hasOwn(posted[1], 'to'), false);
-    assert.deepEqual(posted[1].context.user_glossary_references, [
-      { id: 'tb-zh', source: 'boss', target: '首领', direction: 'zh', kind: 'preferred_term', note: '' },
-    ]);
-    assert.deepEqual(posted[1].context.memory_references, [
-      { source, target: '首领今汐打人很痛。', match_kind: 'normalized' },
-    ]);
-    assert.equal(validTranslationContext(posted[1].context), true);
+  // 1. Unshared by default: no personal glossary or memory, and no `to`.
+  ctrl.edit({ source, target: '', direction: null, alignments: null });
+  await ctrl.translateInReview();
+  assert.equal(route.calls.length, 1);
+  assert.equal(Object.hasOwn(sent(), 'to'), false);
+  assert.equal(sent().glossary, undefined);
+  assert.equal(sent().examples, undefined);
 
-    // 3. Explicit manual direction overrides auto inference and sends `to: 'en'` with `en` references.
-    ctrl.setQuickDirection('en');
-    await ctrl.translateInReview();
-    assert.equal(posted.length, 3);
-    assert.equal(posted[2].to, 'en');
-    assert.deepEqual(posted[2].context.user_glossary_references, [
-      { id: 'tb-en', source: '今汐', target: 'Jinhsi custom', direction: 'en', kind: 'preferred_term', note: '' },
-    ]);
-    assert.deepEqual(posted[2].context.memory_references, [
-      { source, target: 'Boss Jinhsi hits hard.', match_kind: 'normalized' },
-    ]);
-    assert.equal(validTranslationContext(posted[2].context), true);
-  } finally {
-    ctrl.dispose();
-  }
+  // 2. Shared, direction inferred as `zh`: `to` stays omitted and only `zh` references go.
+  ctrl.edit({ source, target: '', direction: null, alignments: null });
+  ctrl.setSendUserMemoryReferences(true);
+  await ctrl.translateInReview();
+  assert.equal(Object.hasOwn(sent(), 'to'), false);
+  assert.deepEqual(sent().glossary.map(entry => entry.id), ['tb-zh']);
+  assert.deepEqual(sent().examples.map(example => example.target), ['首领今汐打人很痛。']);
+
+  // 3. A picked direction overrides the inference.
+  ctrl.setQuickDirection('en');
+  await ctrl.translateInReview();
+  assert.equal(route.calls.length, 3);
+  assert.equal(sent().to, 'en');
+  assert.deepEqual(sent().glossary.map(entry => entry.id), ['tb-en']);
+  assert.deepEqual(sent().examples.map(example => example.target), ['Boss Jinhsi hits hard.']);
 });
+
+test('multi-unit document requests include glossary terms past 15,000 chars and stay within the 4 MiB body ceiling', async t => {
+  const paragraphs = Array.from({ length: 12 }, (_, i) => (
+    i === 9 ? `星海灯塔在第10段。${'甲'.repeat(1600)}` : `第${i + 1}段内容。${'甲'.repeat(1600)}`
+  ));
+  const source = paragraphs.join('\n\n');
+  assert.ok(Array.from(source.slice(0, source.indexOf('星海灯塔'))).length > 14_000);
+  const termbase = [termbaseEntry('tb-15k', '星海灯塔', 'Starlight Beacon')];
+  const route = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 6)}`));
+  const ctrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTermbaseEntries: () => termbase,
+    streamPost: route.streamPost,
+  });
+  t.after(() => ctrl.dispose());
+  ctrl.setSendUserMemoryReferences(true);
+  ctrl.edit({ source, target: '', direction: 'en', alignments: null });
+  await ctrl.startTranslateRun();
+  await waitUntil(() => ctrl.getSnapshot().run.phase === 'done');
+  assert.equal(route.calls.length, 1);
+  assert.deepEqual(route.calls[0].body.glossary?.map(entry => entry.id), ['tb-15k']);
+
+  // Oversized TM examples across many paragraphs are capped to keep the request strictly within 4 MiB.
+  const line = `共鸣测试段落。${'测'.repeat(50)}`;
+  const tmEntries = Array.from({ length: 3 }, (_, i) => tmEntry({
+    source_text: `${line}${i}`,
+    target_text: 'T'.repeat(390) + i,
+  }));
+  const denseSource = Array.from({ length: 2_600 }, () => line).join('\n\n');
+  const denseRoute = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 2)}`));
+  const denseCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => tmEntries,
+    getTermbaseEntries: () => [termbaseEntry('tb-dense', '共鸣测试', 'Resonance Test')],
+    streamPost: denseRoute.streamPost,
+  });
+  t.after(() => denseCtrl.dispose());
+  denseCtrl.setSendUserMemoryReferences(true);
+  denseCtrl.edit({ source: denseSource, target: '', direction: 'en', alignments: null });
+  await denseCtrl.startTranslateRun();
+  await waitUntil(() => denseRoute.calls.length >= 1);
+  denseCtrl.resetRun();
+  const payload = denseRoute.calls[0].body;
+  assert.deepEqual(payload.glossary?.map(entry => entry.id), ['tb-dense']);
+  assert.ok(payload.examples.length > 0 && payload.examples.length < 2_600 * 3);
+  assert.ok(Array.isArray(payload.scope) && payload.scope.length > 0, 'truncated examples clamp scope to the covered prefix');
+  assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= 4 * 1024 * 1024);
+
+  // 300-paragraph manuscript with a similar TM match at paragraph 250:
+  // - With small TM (1 entry), compute budget does not split (1 request still carries paragraph 250's TM example).
+  // - With large TM (10,000 entries), splits at 200 paragraphs so paragraph 250 receives its TM example on request 2,
+  //   with 0 skipped/duplicated paragraphs, whole-doc progress total preserved, and no done/retrying flicker.
+  const { runDisplayState } = await import('../lib/semantic-run.js');
+  const p300 = Array.from({ length: 300 }, (_, i) => (
+    i === 249 ? '第250段：今汐在今州城高塔释放共鸣技能。' : `第${i + 1}段：海港灯塔巡夜记录第${i + 1}条。`
+  ));
+  const tm250 = tmEntry({
+    source_text: '今汐在今州城高塔释放共鸣技能。',
+    target_text: 'Jinhsi casts her Resonance Skill atop Jinzhou Tower.',
+  });
+  const smallTmRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `TR:${p.slice(0, 5)}`).join('\n\n')));
+  const smallTmCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => [tm250],
+    streamPost: smallTmRoute.streamPost,
+  });
+  t.after(() => smallTmCtrl.dispose());
+  smallTmCtrl.setSendUserMemoryReferences(true);
+  smallTmCtrl.edit({ source: p300.join('\n\n'), target: '', direction: 'en', alignments: null });
+  await smallTmCtrl.startTranslateRun();
+  await waitUntil(() => smallTmCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(smallTmRoute.calls.length, 1, 'small TM does not slice unnecessarily');
+  assert.ok(smallTmRoute.calls[0].body.examples?.some(e => e.target === tm250.target_text));
+
+  const largeTm = [
+    tm250,
+    ...Array.from({ length: 9_999 }, (_, i) => tmEntry({ source_text: `无关记忆条目${i}号文本。`, target_text: `Unrelated ${i}.` })),
+  ];
+  const seenStates = [];
+  const splitRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `TR:${p.slice(0, 5)}`).join('\n\n')));
+  const splitCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    getTmEntries: () => largeTm,
+    streamPost: splitRoute.streamPost,
+  });
+  t.after(() => splitCtrl.dispose());
+  splitCtrl.subscribe(() => {
+    const snap = splitCtrl.getSnapshot();
+    seenStates.push({ reqs: splitRoute.calls.length, state: runDisplayState(snap.run), notice: snap.notice, prog: snap.run.progress });
+  });
+  splitCtrl.setSendUserMemoryReferences(true);
+  splitCtrl.edit({ source: p300.join('\n\n'), target: '', direction: 'en', alignments: null });
+  await splitCtrl.startTranslateRun();
+  await waitUntil(() => splitCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(splitRoute.calls.length, 2);
+  assert.equal(splitRoute.calls[0].body.examples, undefined, 'first 200 paragraphs have no TM hit');
+  assert.ok(splitRoute.calls[1].body.examples?.some(e => e.target === tm250.target_text), 'paragraph 250 receives its similar TM example');
+  const outParas = splitCtrl.getSnapshot().draft.target.split('\n\n');
+  assert.equal(outParas.length, 300);
+  assert.equal(new Set(outParas).size, 300);
+  assert.equal(seenStates.some(s => s.state === 'retrying'), false, 'continuation never flashes retrying');
+  assert.equal(seenStates.filter(s => s.reqs < 2).some(s => s.state === 'done' || s.notice === 'sem:translateRunDone' || (s.prog && s.prog.done >= s.prog.total)), false, 'never flashes done before continuation');
+  assert.equal(seenStates.some(s => s.reqs === 1 && s.prog && s.prog.total < 4), false, 'sliced progress total stays at whole-document count');
+  assert.equal(seenStates.at(-1)?.state, 'done');
+
+  // Single-unit paths (translateInReview and translatePair) must never clamp scope even with >200 blank-line paragraphs and large TM.
+  const short260 = Array.from({ length: 260 }, (_, i) => `词${i}`).join('\n\n');
+  const shortRoute = documentRoute((_text, body) => documentResponse(body, text => text.split('\n\n').map(p => `T(${p})`).join('\n\n')));
+  const shortCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    getTmEntries: () => largeTm,
+    streamPost: shortRoute.streamPost,
+  });
+  t.after(() => shortCtrl.dispose());
+  shortCtrl.setSendUserMemoryReferences(true);
+  shortCtrl.editText('source', short260);
+  await shortCtrl.translateInReview();
+  assert.equal(shortRoute.calls[0].body.scope, undefined);
+  assert.equal((shortCtrl.getSnapshot().draft.target.match(/T\(词\d+\)/gu) || []).length, 260);
+
+  const pairSource = `${'甲'.repeat(1800)}\n\n${short260}`;
+  shortCtrl.editText('source', pairSource);
+  shortCtrl.editText('target', `Old 0.\n\n${Array.from({ length: 260 }, () => 'a').join('\n\n')}`);
+  await shortCtrl.translatePair(1);
+  assert.equal(shortRoute.calls[1].body.scope.length, 1);
+  assert.equal(shortRoute.calls[1].body.scope[0].end, Array.from(pairSource).length);
+  assert.equal((shortCtrl.getSnapshot().draft.target.match(/T\(词\d+\)/gu) || []).length, 260);
+
+  // 200k-char manuscript without TM memory is never split and finishes in 1 request.
+  const noTmSource = Array.from({ length: 112 }, (_, i) => `第${i + 1}段：${'潮'.repeat(1770)}`).join('\n\n');
+  assert.ok(Array.from(noTmSource).length > 195_000 && Array.from(noTmSource).length <= 200_000);
+  const noTmRoute = documentRoute((_text, body) => documentResponse(body, text => `OK-${text.slice(0, 4)}`));
+  const noTmCtrl = createWorkbenchController({
+    initialCapabilities: ['document-translation-v1'],
+    initialMode: 'manuscript',
+    streamPost: noTmRoute.streamPost,
+  });
+  t.after(() => noTmCtrl.dispose());
+  noTmCtrl.setSendUserMemoryReferences(true);
+  noTmCtrl.edit({ source: noTmSource, target: '', direction: 'en', alignments: null });
+  await noTmCtrl.startTranslateRun();
+  await waitUntil(() => noTmCtrl.getSnapshot().run.phase === 'done', 500);
+  assert.equal(noTmRoute.calls.length, 1);
+  assert.equal(noTmCtrl.getSnapshot().draft.target.split('\n\n').length, 112);
+});
+
+async function waitUntil(predicate, limit = 200) {
+  for (let i = 0; i < limit; i += 1) {
+    if (predicate()) return;
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+  assert.fail('condition did not settle in time');
+}

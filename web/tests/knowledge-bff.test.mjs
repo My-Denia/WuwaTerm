@@ -13,19 +13,17 @@ import {
 } from '../lib/knowledge-query.js';
 import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
 import {
-  CAPABILITY_TRANSLATION_CONTEXT,
   KNOWN_CAPABILITIES,
   projectCapabilities,
-  validTranslationContext,
 } from '../lib/semantic-review.js';
 import { POOL_LIMITS } from '../lib/shared-pool.js';
 import {
   parseKnowledgeQueryRequest,
-  parseTranslationRequest,
   proxyCapabilitiesRequest,
+  proxyDocumentTranslationRequest,
   proxyKnowledgeQueryRequest,
-  proxyTranslationRequest,
 } from '../lib/wuwaterm-proxy.js';
+import { documentResponse } from './helpers/document-fake.mjs';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
 const KB_REV = 'a'.repeat(64);
@@ -160,20 +158,11 @@ const samplePromptReferences = (over = {}) => ({
   ...over,
 });
 
-const plainTranslation = (over = {}) => ({
-  kind: 'llm',
-  text: 'Jinhsi commands the Midnight Rangers.',
-  direction: 'en',
-  dictionary_miss: false,
-  request_id: 'req-tr-1',
-  ...over,
-});
-
 function makeUpstream({
-  capabilities = [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES, CAPABILITY_TRANSLATION_CONTEXT],
+  capabilities = [CAPABILITY_KNOWLEDGE_RETRIEVAL, CAPABILITY_PROMPT_REFERENCES],
   capStatus = 200,
   knowledge = () => json(k1Response()),
-  translation = () => json(plainTranslation()),
+  references,
 } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
@@ -185,7 +174,9 @@ function makeUpstream({
         : json({ api_version: 'v1', capabilities, request_id: 'req-caps' }, capStatus);
     }
     if (path === 'v1/knowledge/query') return typeof knowledge === 'function' ? knowledge(calls) : knowledge;
-    if (path === 'v1/translations') return typeof translation === 'function' ? translation(calls) : translation;
+    if (path === 'v1/documents/translations') {
+      return documentResponse(calls.at(-1).body, 'Jinhsi', { extra: references ? { prompt_references: references } : {} });
+    }
     throw new Error(`unexpected path: ${path}`);
   };
   return { fetchImpl, calls, count: p => calls.filter(c => c.path === p).length };
@@ -560,181 +551,41 @@ test('POST /api/knowledge/query route wires parseKnowledgeQueryRequest and proxy
   }
 });
 
-test('translation BFF: include_prompt_references strict capability gating and strict presence/absence validation', async () => {
-  // 1. Plain translation without context or include_prompt_references: zero capabilities call, exact 5 keys.
-  await withPool(async (DB, environment) => {
-    const up = makeUpstream({ translation: () => json(plainTranslation()) });
-    const res = await proxyTranslationRequest({ environment, input: { text: '今汐', to: 'en' }, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), plainTranslation());
-    assert.equal(up.count('v1/capabilities'), 0);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, { text: '今汐', to: 'en' });
-    assert.equal(DB.row().translation_used, 1);
-    assert.equal(DB.row().character_used, 2);
-  });
-
-  // 2. include_prompt_references: false does not probe capabilities, does not forward the flag, forbids prompt_references.
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ translation: () => json(plainTranslation()) });
-    const res = await proxyTranslationRequest({
-      environment,
-      input: { text: '今汐', include_prompt_references: false },
-      fetchImpl: up.fetchImpl,
-    });
-    assert.equal(res.status, 200);
-    assert.equal(up.count('v1/capabilities'), 0);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, { text: '今汐' });
-  });
-
-  // 3. include_prompt_references: true WITH prompt-references-v1: forwarded, requires valid prompt_references (6 keys).
-  await withPool(async (_DB, environment) => {
-    const withRefs = plainTranslation({ prompt_references: samplePromptReferences() });
-    const up = makeUpstream({
-      capabilities: [CAPABILITY_PROMPT_REFERENCES],
-      translation: () => json(withRefs),
-    });
-    const res = await proxyTranslationRequest({
-      environment,
-      input: { text: '今汐', to: 'en', include_prompt_references: true },
-      fetchImpl: up.fetchImpl,
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), withRefs);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, {
-      text: '今汐',
-      to: 'en',
-      include_prompt_references: true,
-    });
-  });
-
-  // 4. Forwarded include_prompt_references: true, but upstream OMITS prompt_references or sends null -> 502!
-  for (const badBody of [plainTranslation(), plainTranslation({ prompt_references: null })]) {
+test('translation BFF: prompt_references reach the browser only when asked for, and a bad or tainted set stops the unit', async () => {
+  const ask = async (references, include) => {
+    let result;
     await withPool(async (_DB, environment) => {
-      const up = makeUpstream({
-        capabilities: [CAPABILITY_PROMPT_REFERENCES],
-        translation: () => json(badBody),
+      const up = makeUpstream({ capabilities: ['document-translation-v1'], references: references?.(environment) });
+      const response = await proxyDocumentTranslationRequest({
+        environment, input: { source: '今汐', to: 'en', ...(include ? { include_prompt_references: true } : {}) }, fetchImpl: up.fetchImpl,
       });
-      const res = await proxyTranslationRequest({
-        environment,
-        input: { text: '今汐', include_prompt_references: true },
-        fetchImpl: up.fetchImpl,
-      });
-      assert.equal(res.status, 502);
-      assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
+      assert.equal(response.status, 200);
+      const text = await response.text();
+      const data = /event: segment\ndata: (.+)/u.exec(text)?.[1];
+      result = { text, segment: data ? JSON.parse(data) : null, sent: up.calls.find(c => c.path === 'v1/documents/translations').body };
     });
+    return result;
+  };
+
+  const asked = await ask(() => samplePromptReferences(), true);
+  assert.equal(asked.sent.include_prompt_references, true);
+  assert.deepEqual(asked.segment.prompt_references, samplePromptReferences());
+
+  const unasked = await ask(() => samplePromptReferences(), false);
+  assert.equal(unasked.segment.text, 'Jinhsi');
+  assert.equal(unasked.segment.prompt_references, undefined);
+
+  const inconsistent = await ask(() => samplePromptReferences({ calls: [] }), true);
+  const tainted = await ask(environment => {
+    const value = samplePromptReferences();
+    value.items[2].gloss = `secret ${environment.WUWATERM_SITE_DEVICE_TOKEN}`;
+    return value;
+  }, true);
+  for (const bad of [inconsistent, tainted]) {
+    assert.equal(bad.segment, null);
+    assert.match(bad.text, /event: error/u);
+    assert.equal(bad.text.includes('SYNTHETIC_PRODUCT_TOKEN_61E8'), false);
   }
-
-  // 5. include_prompt_references: true WITHOUT prompt-references-v1: stripped on forward, and references the
-  //    browser was not offered are dropped from the response.
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({
-      capabilities: [CAPABILITY_TRANSLATION_CONTEXT],
-      translation: () => json(plainTranslation()),
-    });
-    const res = await proxyTranslationRequest({
-      environment,
-      input: { text: '今汐', to: 'en', include_prompt_references: true },
-      fetchImpl: up.fetchImpl,
-    });
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), plainTranslation());
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, { text: '今汐', to: 'en' });
-  });
-
-  // 6. Plain translation where upstream returns prompt_references nobody asked for: not forwarded.
-  for (const [capabilities, input] of [[[], { text: '今汐', include_prompt_references: true }], [[CAPABILITY_PROMPT_REFERENCES], { text: '今汐' }]]) {
-    await withPool(async (_DB, environment) => {
-      const up = makeUpstream({
-        capabilities,
-        translation: () => json(plainTranslation({ prompt_references: samplePromptReferences() })),
-      });
-      const res = await proxyTranslationRequest({ environment, input, fetchImpl: up.fetchImpl });
-      assert.equal(res.status, 200);
-      assert.deepEqual(await res.json(), plainTranslation());
-    });
-  }
-
-  // 7. Sensitive value inside prompt_references fails closed with 502.
-  await withPool(async (_DB, environment) => {
-    const tainted = samplePromptReferences();
-    tainted.items[2].gloss = `secret ${environment.WUWATERM_SITE_DEVICE_TOKEN}`;
-    const up = makeUpstream({
-      capabilities: [CAPABILITY_PROMPT_REFERENCES],
-      translation: () => json(plainTranslation({ prompt_references: tainted })),
-    });
-    const res = await proxyTranslationRequest({
-      environment,
-      input: { text: '今汐', include_prompt_references: true },
-      fetchImpl: up.fetchImpl,
-    });
-    assert.equal(res.status, 502);
-    assert.equal((await res.json()).reason, 'upstream_schema_mismatch');
-  });
-});
-
-test('translation BFF: retrieval_mode validation, no-context rejection, and capability-gated stripping', async () => {
-  // Valid retrieval_mode values inside context: auto, off, lexical, null.
-  for (const mode of ['auto', 'off', 'lexical', null]) {
-    assert.equal(validTranslationContext({ retrieval_mode: mode }), true, String(mode));
-    assert.equal(validTranslationContext({ before: { source: '甲', target: 'A' }, retrieval_mode: mode }), true);
-  }
-  // hybrid and other values are rejected.
-  for (const bad of ['hybrid', 'dense', '', 123, true]) {
-    assert.equal(validTranslationContext({ retrieval_mode: bad }), false, String(bad));
-  }
-
-  // BFF MUST NOT create context for retrieval_mode: top-level retrieval_mode (with or without context) is rejected 400!
-  for (const badInput of [
-    { text: '今汐', retrieval_mode: 'lexical' },
-    { text: '今汐', to: 'en', retrieval_mode: 'off' },
-    { text: '今汐', context: null, retrieval_mode: 'auto' },
-    { text: '今汐', context: { before: { source: 'a', target: 'b' } }, retrieval_mode: 'lexical' },
-    { text: '今汐', context: { retrieval_mode: 'hybrid' } },
-    { text: '今汐', include_prompt_references: 'true' },
-    { text: '今汐', include_prompt_references: null },
-  ]) {
-    const parsed = await parseTranslationRequest(new Request('https://site.test/api/translations', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(badInput),
-    }));
-    assert.equal(parsed.ok, false, JSON.stringify(badInput));
-    assert.equal(parsed.response.status, 400);
-    assert.equal((await parsed.response.json()).reason, 'site_invalid_request');
-  }
-
-  const before = { source: '上一句', target: 'Previous.' };
-  const inputWithMode = { text: '今汐', to: 'en', context: { before, retrieval_mode: 'lexical' } };
-
-  // Both translation-context-v1 and knowledge-retrieval-v1 present: full context including retrieval_mode is forwarded.
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ capabilities: [CAPABILITY_TRANSLATION_CONTEXT, CAPABILITY_KNOWLEDGE_RETRIEVAL] });
-    const res = await proxyTranslationRequest({ environment, input: inputWithMode, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, inputWithMode);
-  });
-
-  // translation-context-v1 present, knowledge-retrieval-v1 ABSENT: ONLY retrieval_mode is stripped, rest of context kept!
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ capabilities: [CAPABILITY_TRANSLATION_CONTEXT] });
-    const res = await proxyTranslationRequest({ environment, input: inputWithMode, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, {
-      text: '今汐',
-      to: 'en',
-      context: { before },
-    });
-    // Input object was not mutated.
-    assert.equal(inputWithMode.context.retrieval_mode, 'lexical');
-  });
-
-  // translation-context-v1 ABSENT: entire context is stripped (even if knowledge-retrieval-v1 were listed).
-  await withPool(async (_DB, environment) => {
-    const up = makeUpstream({ capabilities: [CAPABILITY_KNOWLEDGE_RETRIEVAL] });
-    const res = await proxyTranslationRequest({ environment, input: inputWithMode, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 200);
-    assert.deepEqual(up.calls.find(c => c.path === 'v1/translations').body, { text: '今汐', to: 'en' });
-  });
 });
 
 test('prompt_references validator enforces K2 invariants (call indexes, revisions, per-kind nullability, bounds)', () => {

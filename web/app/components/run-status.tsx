@@ -36,6 +36,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
   const stopText = (code: string | null) => {
     if (!code) return s.stopGeneric;
     if (code === 'translateTargetChanged') return s.notices.translateTargetChanged;
+    if (code === 'translateSourceChanged') return s.notices.translateSourceChanged;
     if (code === 'upstream_rate_limited' && run.stopRetryAfter) {
       return fill(s.translationRateLimit, { n: run.stopRetryAfter, button: s.resumeTranslate });
     }
@@ -46,7 +47,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     return code === 'upstream_timeout' ? `${s.stopRepeated} ${s.phaseTimeout}` : s.stopRepeated;
   };
   const done = progress.done; const total = progress.total;
-  const i = (sendingItem?.index ?? 0) + 1;
+  const i = run.progress ? Math.min(Math.max(1, total), done + 1) : (sendingItem?.index ?? 0) + 1;
   if (runState === 'running') return fill(run.kind === 'term' ? s.phaseTermRunning : run.kind === 'translate' ? s.phaseTranslateRunning : s.phaseRunning, { i });
   if (runState === 'retrying') {
     const waited = sendingItem?.waited;
@@ -54,11 +55,15 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
   }
   if (runState === 'waiting') return fill(s.phaseWaiting, { s: run.waitUntil ? Math.max(0, Math.ceil((run.waitUntil - now) / 1000)) : 0 });
   if (runState === 'paused') {
-    if (run.stopCode && isQuotaPause(run.stopCode)) return fill(run.kind === 'term' ? s.phaseTermQuota : s.phaseQuota, { done, total });
+    if (run.stopCode && isQuotaPause(run.stopCode)) {
+      const template = run.kind === 'term' ? s.phaseTermQuota : run.kind === 'translate' ? s.phaseTranslateQuota : s.phaseQuota;
+      return fill(template, { done, total });
+    }
     if (sendingItem) return fill(s.phasePausedInFlight, { done, total, i });
     if (run.stopCode) {
       const failedItem = run.items.find(item => item.status === 'queued' && (item.attempt ?? 0) > 0);
-      return [fill(s.phasePausedFailed, { done, total, i: (failedItem?.index ?? 0) + 1, reason: stopText(run.stopCode) }), ...stopDetails()].join(' ');
+      const at = run.progress ? i : (failedItem?.index ?? 0) + 1;
+      return [fill(s.phasePausedFailed, { done, total, i: at, reason: stopText(run.stopCode) }), ...stopDetails()].join(' ');
     }
     return fill(s.phasePaused, { done, total });
   }
@@ -69,7 +74,7 @@ function statusLine(lang: UiLanguage, run: RunState, now: number, needsRecheck: 
     // A changed translation box and a timed rate limit are whole messages of their own, and so is the network line;
     // every other cause gets the one sentence that says what to do.
     const line = run.stopCode === 'networkFailed' ? s.translateNetworkStop
-      : run.stopCode === 'translateTargetChanged' || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter) ? stopText(run.stopCode)
+      : run.stopCode === 'translateTargetChanged' || run.stopCode === 'translateSourceChanged' || (run.stopCode === 'upstream_rate_limited' && !!run.stopRetryAfter) ? stopText(run.stopCode)
       : fill(s.translateStopped, { cause: stopText(run.stopCode) });
     return [line, ...details].join(' ');
   }

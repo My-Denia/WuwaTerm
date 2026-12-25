@@ -39,7 +39,6 @@ import {
   SUBTITLE_QA_VERSION,
   loadKernel,
   type AnchorHarvest,
-  type AnchorSegment,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -125,7 +124,6 @@ export type StructureKernelClient = {
   lqaPlan(request: LqaPlanRequest, signal?: AbortSignal, snapshotKey?: string): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
   /** Plans on the session named by `sessionKey`; `handle_miss` when it is gone. */
   lqaPlanSelection(selection: LqaPlanSelectionRequest, sessionKey: string, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
-  anchorExtract(request: { segments: AnchorSegment[] }, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<AnchorHarvest[]>>>;
   dispose(): void;
 };
 
@@ -412,9 +410,6 @@ export function createStructureKernelClient(options: StructureKernelClientOption
         if (!outcome.ok && outcome.reason === 'handle_miss') lqaSessionKey = null;
         return outcome;
       });
-    },
-    anchorExtract(request: { segments: AnchorSegment[] }, signal?: AbortSignal) {
-      return send<ReviewResult<AnchorHarvest[]>>(base => ({ ...base, op: 'anchor_extract', request }), signal);
     },
     dispose(): void {
       if (disposed) return;
@@ -867,17 +862,6 @@ export async function wasmLqaPlan(
   return runSharedOp(
     client => client.lqaPlan(request, signal, sessionKey),
     kernel => planLqaWithSnapshot(directSessions, kernel, request.snapshot, selection, sessionKey),
-    signal,
-  );
-}
-
-export function wasmAnchorExtract(
-  request: { segments: AnchorSegment[] },
-  signal?: AbortSignal,
-): Promise<ReviewResult<AnchorHarvest[]>> {
-  return runSharedOp(
-    client => client.anchorExtract(request, signal),
-    kernel => kernel.anchorExtract(request),
     signal,
   );
 }

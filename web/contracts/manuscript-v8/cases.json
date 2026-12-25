@@ -1,0 +1,93 @@
+{
+  "format": "wuwaterm-manuscript-v8",
+  "limits": {
+    "max_workfile_bytes": 46137344,
+    "state_version": 2
+  },
+  "valid": [
+    {
+      "file": "valid-v8-basic.json",
+      "canonical": "valid-v8-basic.json",
+      "state": "read",
+      "note": "One paragraph as translated, one reworded by hand (its machine wording stays), one waiting."
+    },
+    {
+      "file": "valid-v8-deleted-source.json",
+      "canonical": "valid-v8-deleted-source.json",
+      "state": "read",
+      "note": "A deleted source paragraph leaves no text behind."
+    },
+    {
+      "file": "valid-v8-inferred.json",
+      "canonical": "valid-v8-inferred.json",
+      "state": "read",
+      "note": "Flag 4: the pairing was read from the paragraphs and no press has said so."
+    },
+    {
+      "file": "valid-v8-wide-characters.json",
+      "canonical": "valid-v8-wide-characters.json",
+      "state": "read",
+      "note": "Astral characters count one; U+001C, U+0085 and U+FEFF are not run blanks."
+    },
+    {
+      "file": "valid-v8-many-units.json",
+      "canonical": "valid-v8-many-units.json",
+      "state": "read",
+      "note": "600 units: the container tree limits do not apply to the state."
+    },
+    {
+      "file": "valid-v8-with-v6-v7-fields.json",
+      "canonical": "valid-v8-with-v6-v7-fields.json",
+      "state": "read",
+      "note": "Skeleton, protection, records and profiles beside the state."
+    },
+    {
+      "file": "valid-v8-state-unreadable.json",
+      "canonical": "valid-v8-state-unreadable.json",
+      "state": "ignored",
+      "note": "Runs that miss the text length: the file opens without the state."
+    },
+    {
+      "file": "valid-v8-basic.json",
+      "pad_to_bytes": 46137344,
+      "canonical": "valid-v8-basic.json",
+      "state": "read",
+      "note": "The same file padded with spaces to exactly 44 MiB: still accepted."
+    }
+  ],
+  "invalid": [
+    {
+      "file": "invalid-v8-missing-state.json",
+      "error": "workfile_unsupported_format"
+    },
+    {
+      "file": "invalid-v8-format-v7.json",
+      "error": "workfile_unsupported_format"
+    },
+    {
+      "file": "invalid-v8-unknown-top-level.json",
+      "error": "workfile_unsupported_format"
+    },
+    {
+      "file": "invalid-v8-forbidden-key.json",
+      "error": "workfile_forbidden_field"
+    },
+    {
+      "file": "invalid-v8-duplicate-key.json",
+      "error": "workfile_invalid_content",
+      "schema": "reader-only"
+    },
+    {
+      "file": "invalid-escaped-v8-format-duplicate.json",
+      "error": "workfile_invalid_content",
+      "schema": "full-only"
+    },
+    {
+      "file": "valid-v8-basic.json",
+      "pad_to_bytes": 46137345,
+      "error": "workfile_too_large",
+      "schema": "reader-only",
+      "note": "One byte over the 44 MiB cap: rejected before any content check."
+    }
+  ]
+}

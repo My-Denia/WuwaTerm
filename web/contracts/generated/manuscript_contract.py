@@ -65,8 +65,8 @@ SemanticResponseStatus = Literal["complete", "not_reviewed"]
 SEMANTIC_DECISION_KIND_VALUES: tuple[str, ...] = ("accepted", "adjusted", "ignored",)
 SemanticDecisionKind = Literal["accepted", "adjusted", "ignored"]
 
-WORKFILE_FORMAT_VALUES: tuple[str, ...] = ("wuwaterm-manuscript-v1", "wuwaterm-manuscript-v2", "wuwaterm-manuscript-v3", "wuwaterm-manuscript-v4", "wuwaterm-manuscript-v5", "wuwaterm-manuscript-v6", "wuwaterm-manuscript-v7",)
-WorkfileFormat = Literal["wuwaterm-manuscript-v1", "wuwaterm-manuscript-v2", "wuwaterm-manuscript-v3", "wuwaterm-manuscript-v4", "wuwaterm-manuscript-v5", "wuwaterm-manuscript-v6", "wuwaterm-manuscript-v7"]
+WORKFILE_FORMAT_VALUES: tuple[str, ...] = ("wuwaterm-manuscript-v1", "wuwaterm-manuscript-v2", "wuwaterm-manuscript-v3", "wuwaterm-manuscript-v4", "wuwaterm-manuscript-v5", "wuwaterm-manuscript-v6", "wuwaterm-manuscript-v7", "wuwaterm-manuscript-v8",)
+WorkfileFormat = Literal["wuwaterm-manuscript-v1", "wuwaterm-manuscript-v2", "wuwaterm-manuscript-v3", "wuwaterm-manuscript-v4", "wuwaterm-manuscript-v5", "wuwaterm-manuscript-v6", "wuwaterm-manuscript-v7", "wuwaterm-manuscript-v8"]
 
 class ContractSpan(TypedDict):
     start: int
@@ -573,6 +573,26 @@ class ContractManuscriptV7(TypedDict):
     paragraph_protection: list[ContractParagraphProtectionEntryV6]
     entity_profiles: list[ContractEntityProfileV7]
 
+class ContractManuscriptV8(TypedDict):
+    format: Literal['wuwaterm-manuscript-v8']
+    source: str
+    target: str
+    direction: Direction
+    alignments: None | list[ContractAlignment]
+    choices: list[ContractDocumentChoice]
+    history: list[ContractHistorySnapshotV5]
+    semantic_decisions: list[ContractSemanticDecision]
+    semantic_texts: list[ContractSemanticText]
+    semantic_history: list[ContractSemanticHistorySnapshot]
+    segments: list[ContractSegmentRecordV5]
+    segment_choice_history: list[ContractSegmentHistoryEntry]
+    progress: ContractProgress
+    review_features: list[ReviewFeature]
+    format_envelope: None | ContractFormatEnvelopeV6
+    paragraph_protection: list[ContractParagraphProtectionEntryV6]
+    entity_profiles: list[ContractEntityProfileV7]
+    translation_state: object
+
 ContractManuscript = (
     ContractManuscriptV1
     | ContractManuscriptV2
@@ -581,4 +601,5 @@ ContractManuscript = (
     | ContractManuscriptV5
     | ContractManuscriptV6
     | ContractManuscriptV7
+    | ContractManuscriptV8
 )

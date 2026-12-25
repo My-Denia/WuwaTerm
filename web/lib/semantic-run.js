@@ -198,7 +198,7 @@ function snippetOf(chars, span, limit) {
 
 /**
  * Earlier decisions of this document as precedents for the segment at
- * `segmentIndex` (translation-context-v1 / semantic-review-v1, Core ADR 0019).
+ * `segmentIndex` (semantic-review-v1, Core ADR 0019).
  * `items` are already in current whole-text coordinates.
  */
 export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 12 }) {
@@ -258,10 +258,8 @@ const byteLength = body => new TextEncoder().encode(JSON.stringify(body)).length
 function halve(text) { const chars = scalars(text); return chars.slice(chars.length - Math.floor(chars.length / 2)).join(''); }
 
 /**
- * Trim a request to the byte limit without touching the input or the source
- * text: furthest precedents first, then the previous-segment context, then
- * the user's explicit references (memory references, document anchor and user
- * glossary, in that order).
+ * Trim a review request to the byte limit without touching the input or the
+ * reviewed texts: furthest precedents first, then the previous-segment context.
  * @returns {{body: object, bytes: number, droppedPrecedents: number, contextTrimmed: boolean, fits: boolean}}
  */
 export function fitRequestBody(body, maxBytes = 32768) {
@@ -269,11 +267,9 @@ export function fitRequestBody(body, maxBytes = 32768) {
   let bytes = byteLength(next);
   let droppedPrecedents = 0;
   let contextTrimmed = false;
-  const semantic = Object.hasOwn(next, 'review_version') || Array.isArray(next.precedents);
-  const precedents = semantic ? next.precedents : next.context?.precedents;
-  if (Array.isArray(precedents)) {
-    while (bytes > maxBytes && precedents.length > 0) {
-      precedents.pop();
+  if (Array.isArray(next.precedents)) {
+    while (bytes > maxBytes && next.precedents.length > 0) {
+      next.precedents.pop();
       droppedPrecedents++;
       contextTrimmed = true;
       bytes = byteLength(next);
@@ -284,57 +280,12 @@ export function fitRequestBody(body, maxBytes = 32768) {
     contextTrimmed = true;
     before.source = halve(before.source);
     before.target = halve(before.target);
-    if (before.source === '' && before.target === '') {
-      if (semantic) delete next.context;
-      else {
-        delete next.context.before;
-        if (Object.keys(next.context).length === 0) delete next.context;
-      }
-    }
+    if (before.source === '' && before.target === '') delete next.context;
     bytes = byteLength(next);
-  }
-  if (!semantic && next.context && typeof next.context === 'object') {
-    if (Array.isArray(next.context.memory_references)) {
-      let trimmedMemory = false;
-      while (bytes > maxBytes && next.context.memory_references.length > 0) {
-        next.context.memory_references.pop();
-        contextTrimmed = true;
-        trimmedMemory = true;
-        bytes = byteLength(next);
-      }
-      if (trimmedMemory && next.context.memory_references.length === 0) {
-        delete next.context.memory_references;
-        bytes = byteLength(next);
-      }
-    }
-    if (bytes > maxBytes && Object.hasOwn(next.context, 'document_anchor')) {
-      delete next.context.document_anchor;
-      contextTrimmed = true;
-      bytes = byteLength(next);
-    }
-    if (Array.isArray(next.context.user_glossary_references)) {
-      let trimmedGlossary = false;
-      while (bytes > maxBytes && next.context.user_glossary_references.length > 0) {
-        next.context.user_glossary_references.pop();
-        contextTrimmed = true;
-        trimmedGlossary = true;
-        bytes = byteLength(next);
-      }
-      if (trimmedGlossary && next.context.user_glossary_references.length === 0) {
-        delete next.context.user_glossary_references;
-        bytes = byteLength(next);
-      }
-    }
   }
   return { body: next, bytes, droppedPrecedents, contextTrimmed, fits: bytes <= maxBytes };
 }
 
-// ---- failures and the serial run ----
-
-// Only a refusal the Site makes BEFORE admitting (and charging) a request may be
-// retried automatically. Every failure after admission, including an upstream
-// rate limit, was already charged to the shared pool: it is never resent without
-// the user asking for it.
 const WAIT = new Set(['shared_pool_busy']);
 const PAUSE = new Set(['translation_pool_exhausted', 'reviews_pool_exhausted', 'llm_budget_exhausted', 'translation_disabled']);
 const STOP = new Set(['llm_unavailable', 'semantic_review_unavailable', 'site_not_configured', 'upstream_unauthorized',
@@ -424,6 +375,16 @@ export function runReducer(state, event) {
       if (!added.length || !['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
       return { ...state, items: [...state.items, ...added].sort((a, b) => a.index - b.index) };
     }
+    case 'progress': {
+      if (!['running', 'paused', 'waiting', 'stopped'].includes(state.phase)) return state;
+      const items = event.done > (state.progress?.done ?? 0)
+        ? state.items.map(i => (i.status === 'sending' && (i.attempt ?? 0) > 1 ? { ...i, attempt: 1, waited: null } : i))
+        : state.items;
+      return { ...state, items, progress: { done: event.done, total: Math.max(event.done, event.total) } };
+    }
+    case 'requeue':
+      return item && item.status === 'sending'
+        ? { ...state, items: patchItem(state, event.key, { status: 'queued', code: null, attempt: 0, waited: null }) } : state;
     case 'skip':
       // The segment text changed under the run: neither a success nor a failure.
       return item && (item.status === 'queued' || item.status === 'sending')
@@ -487,10 +448,10 @@ export function itemDisplayState(state, item) {
 
 export function runProgress(state) {
   return {
-    done: state.items.filter(item => item.status === 'done').length,
+    done: state.progress ? state.progress.done : state.items.filter(item => item.status === 'done').length,
     failed: state.items.filter(item => item.status === 'failed').length,
     skipped: state.items.filter(item => item.status === 'skipped').length,
-    total: state.items.length,
+    total: state.progress ? state.progress.total : state.items.length,
   };
 }
 

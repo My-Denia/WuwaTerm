@@ -6,8 +6,8 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `89f2cb40` | [v0.39.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.39.0) | 生产 API 已部署，使用 4.0.0 词库和知识库。回退点为 0.38.0，双库相同。 |
-| Web | `a5e3caaf` | [web-v0.22.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.22.0) | 公共站运行 Sites 版本 56，回退时在原项目重新部署版本 55，沿用 D1。 |
+| Core / API | `7f56dc87` | [v0.40.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.40.0) | 生产 API 已部署，使用 4.0.0 新建词库（`TERMS_BUILDER_VERSION = 2`）和知识库。回退点为 0.39.0 及对应的升级前双库，镜像与双库须一起回退。 |
+| Web | `cf47394c` | [web-v0.24.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v0.24.0) | 公共站运行 Sites 版本 58，回退时在原项目重新部署版本 57（沿用 D1 与 v8 稿件格式）。翻译稿件需要 Core 0.39.0 或更高版本；v8 稿件在 Windows 0.26.0 等不支持 v8 的客户端中打不开，需用「另存兼容副本」，直到 Windows 0.27.0。 |
 | Windows | `9934d005` | [v0.26.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v0.26.0) | 未签名便携包内置 Core 0.38.0 和本地 Web 0.22.0。远程模式要求 Core 0.32.0 或更高版本。 |
 | Telegram | `06e81892` | [v0.19.1](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.19.1) | 生产机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.19.0 时保留配置和状态，只运行一个轮询进程。 |
 
@@ -17,7 +17,7 @@
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
 - **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库**：从 3.8 升到 4.0，桌面端点击「更新本地词库」，自托管按[升级步骤](self-hosting.md#upgrade)一起重建双库。当前 Core 可沿用 0.34.0 起构建的 4.0 双库。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+- **已有词库**：从 3.8 升到 4.0 或从 0.39.0 升到 0.40.0，桌面端点击「更新本地词库」自动重建，自托管按[升级步骤](self-hosting.md#upgrade)一起重建双库以获得新增常驻玩法与系统功能词（旧 4.0 词库仍可启动，但不含新表）。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
 

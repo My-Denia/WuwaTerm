@@ -1,3 +1,4 @@
+import { documentResponse } from './helpers/document-fake.mjs';
 import { createPool } from './helpers/pool-fixture.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -5,13 +6,13 @@ import test from 'node:test';
 import {
   parseOfficialCollisionsRequest,
   parseReviewRequest,
+  parseDocumentTranslationRequest,
   parseTermsRequest,
-  parseTranslationRequest,
   proxyMetaRequest,
   proxyOfficialCollisionsRequest,
   proxyReviewRequest,
+  proxyDocumentTranslationRequest,
   proxyTermsRequest,
-  proxyTranslationRequest,
 } from '../lib/wuwaterm-proxy.js';
 
 const TOKEN = 'SYNTHETIC_PRODUCT_TOKEN_61E8';
@@ -170,67 +171,50 @@ test('legal five-result fuzzy lookup preserves exact backend cardinality and ord
   assert.deepEqual(body.matches, matches);
 });
 
-test('translation forwards only text and an optional explicit target direction', async () => {
-  let captured;
-  const response = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: '今汐踏着月光而来。', to: 'en' },
-    fetchImpl: async (url, init) => {
-      captured = { url: url.toString(), init };
-      return upstreamJson(200, {
-        kind: 'llm',
-        text: 'Jinhsi arrives in the moonlight.',
-        direction: 'en',
-        dictionary_miss: false,
-        request_id: 'req-translation',
-      });
-    },
+/** One request of the document route against a Core that lists the capability and answers the POST with `respond`. */
+function translate(input, respond, options = {}) {
+  return proxyDocumentTranslationRequest({
+    environment: { ...ENVIRONMENT },
+    input,
+    fetchImpl: async (url, init) => (url.pathname.endsWith('/v1/capabilities')
+      ? upstreamJson(200, { api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'req-caps' })
+      : respond(url, init)),
+    ...options,
   });
-  assert.equal(captured.url, `${BASE_URL}v1/translations`);
-  assert.equal(captured.init.method, 'POST');
-  assert.equal(captured.init.headers['content-type'], 'application/json');
-  assert.deepEqual(JSON.parse(captured.init.body), {
-    text: '今汐踏着月光而来。',
-    to: 'en',
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    kind: 'llm',
-    text: 'Jinhsi arrives in the moonlight.',
-    direction: 'en',
-    dictionary_miss: false,
-    request_id: 'req-translation',
-  });
+}
+const SOURCE = { source: 'test' };
+const segmentOf = text => JSON.parse(/event: segment\ndata: (.+)/u.exec(text)[1]);
+const post = body => new Request('https://site.invalid/api/documents/translations', {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body,
 });
 
-test('automatic translation omits to instead of detecting direction in the Site', async () => {
-  let body;
-  await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: 'The shore is quiet.' },
-    fetchImpl: async (_url, init) => {
-      body = JSON.parse(init.body);
-      return upstreamJson(200, {
-        kind: 'exact',
-        text: '海岸很安静。',
-        direction: 'zh',
-        dictionary_miss: false,
-        request_id: 'req-auto',
-      });
-    },
-  });
-  assert.deepEqual(body, { text: 'The shore is quiet.' });
+test('translation defaults omitted max_units to 1 for older tabs and forwards explicit max_units unchanged', async () => {
+  for (const [input, expected] of [
+    [{ source: '今汐踏着月光而来。', to: 'en' }, { source: '今汐踏着月光而来。', to: 'en', max_units: 1 }],
+    [{ source: 'The shore is quiet.' }, { source: 'The shore is quiet.', max_units: 1 }],
+    [{ source: 'The shore is quiet.', max_units: 50 }, { source: 'The shore is quiet.', max_units: 50 }],
+  ]) {
+    let captured;
+    const response = await translate(input, (url, init) => {
+      captured = { url: url.toString(), init };
+      return documentResponse(JSON.parse(init.body), 'Jinhsi arrives in the moonlight.');
+    });
+    assert.equal(captured.url, `${BASE_URL}v1/documents/translations`);
+    assert.equal(captured.init.method, 'POST');
+    assert.equal(captured.init.redirect, 'manual');
+    assert.equal(captured.init.credentials, 'omit');
+    assert.equal(captured.init.headers.authorization, `Bearer ${TOKEN}`);
+    assert.deepEqual(JSON.parse(captured.init.body), expected);
+    assert.equal(response.status, 200);
+    assert.equal(segmentOf(await response.text()).text, 'Jinhsi arrives in the moonlight.');
+  }
 });
 
 test('enumerated upstream failures retain only status, reason, and request id', async () => {
-  const response = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: '需要模型处理的句子。' },
-    fetchImpl: async () => upstreamJson(503, {
-      error: { code: 'llm_unavailable', message: `secret ${TOKEN} ${BASE_URL}` },
-      request_id: 'req-llm-down',
-    }),
-  });
+  const response = await translate(SOURCE, () => upstreamJson(503, {
+    error: { code: 'llm_unavailable', message: `secret ${TOKEN} ${BASE_URL}` },
+    request_id: 'req-llm-down',
+  }));
   assert.equal(response.status, 503);
   assertSafeResponse(response);
   assert.deepEqual(await response.json(), {
@@ -242,14 +226,10 @@ test('enumerated upstream failures retain only status, reason, and request id', 
 
 test('an error request id containing a secret or case-equivalent internal origin is rejected, never reflected', async () => {
   for (const requestId of [TOKEN, `req-${HOST}`, `req-${BASE_URL}`, `req-${BASE_URL.toUpperCase()}`]) {
-    const response = await proxyTranslationRequest({
-      environment: ENVIRONMENT,
-      input: { text: 'test' },
-      fetchImpl: async () => upstreamJson(503, {
-        error: { code: 'llm_unavailable', message: 'safe' },
-        request_id: requestId,
-      }),
-    });
+    const response = await translate(SOURCE, () => upstreamJson(503, {
+      error: { code: 'llm_unavailable', message: 'safe' },
+      request_id: requestId,
+    }));
     assert.equal(response.status, 502);
     const text = await response.text();
     assert.equal(text.includes(requestId), false);
@@ -262,14 +242,10 @@ test('an error request id containing a secret or case-equivalent internal origin
 
 test('a credential colliding with a fixed error field is still never reflected', async () => {
   const collidingToken = 'llm_unavailable';
-  const response = await proxyTranslationRequest({
-    environment: { ...ENVIRONMENT, WUWATERM_SITE_DEVICE_TOKEN: collidingToken },
-    input: { text: 'test' },
-    fetchImpl: async () => upstreamJson(503, {
-      error: { code: 'llm_unavailable', message: 'safe' },
-      request_id: 'req-collision',
-    }),
-  });
+  const response = await translate(SOURCE, () => upstreamJson(503, {
+    error: { code: 'llm_unavailable', message: 'safe' },
+    request_id: 'req-collision',
+  }), { environment: { ...ENVIRONMENT, WUWATERM_SITE_DEVICE_TOKEN: collidingToken } });
   assert.equal(response.status, 502);
   const text = await response.text();
   assert.equal(text.includes(collidingToken), false);
@@ -295,14 +271,10 @@ test('malformed success payloads and redirects fail closed without reflecting up
     reason: 'upstream_schema_mismatch',
   });
 
-  const redirected = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: 'test' },
-    fetchImpl: async () => new Response(null, {
-      status: 302,
-      headers: { location: `https://attacker.invalid/${TOKEN}` },
-    }),
-  });
+  const redirected = await translate(SOURCE, () => new Response(null, {
+    status: 302,
+    headers: { location: `https://attacker.invalid/${TOKEN}` },
+  }));
   assert.equal(redirected.status, 502);
   assert.deepEqual(await redirected.json(), {
     status: 'unavailable',
@@ -310,21 +282,11 @@ test('malformed success payloads and redirects fail closed without reflecting up
   });
 });
 
-test('all translation success kinds pass the strict shared schema', async () => {
-  for (const kind of ['noop', 'exact', 'fuzzy', 'llm']) {
-    const response = await proxyTranslationRequest({
-      environment: ENVIRONMENT,
-      input: { text: 'test' },
-      fetchImpl: async () => upstreamJson(200, {
-        kind,
-        text: 'result',
-        direction: 'zh',
-        dictionary_miss: kind === 'llm',
-        request_id: `req-${kind}`,
-      }),
-    });
+test('all segment kinds pass the strict shared schema', async () => {
+  for (const kind of ['noop', 'exact', 'fuzzy', 'llm', 'dictionary_fallback']) {
+    const response = await translate(SOURCE, (_url, init) => documentResponse(JSON.parse(init.body), 'result', { kind }));
     assert.equal(response.status, 200);
-    assert.equal((await response.json()).kind, kind);
+    assert.equal(segmentOf(await response.text()).kind, kind);
   }
 });
 
@@ -333,13 +295,9 @@ test('only a validated translation rate limit projects decimal Retry-After secon
     ['0037', '37'], ['0', null], ['-1', null], ['1.5', null], ['1e2', null], ['37, 42', null],
     ['Wed, 21 Oct 2015 07:28:00 GMT', null], ['9007199254740992', null], ['37', null, 'internal'],
   ]) {
-    const response = await proxyTranslationRequest({
-      environment: ENVIRONMENT,
-      input: { text: 'test' },
-      fetchImpl: async () => upstreamJson(429, {
-        error: { code, message: 'private detail' }, request_id: 'req-limit',
-      }, { 'retry-after': header, 'set-cookie': 'discard=1' }),
-    });
+    const response = await translate(SOURCE, () => upstreamJson(429, {
+      error: { code, message: 'private detail' }, request_id: 'req-limit',
+    }, { 'retry-after': header, 'set-cookie': 'discard=1' }));
     assertSafeResponse(response);
     assert.equal(response.headers.get('retry-after'), expected);
     assert.deepEqual(await response.json(), code === 'rate_limited'
@@ -363,15 +321,11 @@ test('VPS error status and code must be a documented compatible pair', async () 
     [504, 'internal', 504, 'upstream_timeout'],
   ];
   for (const [upstreamStatus, code, clientStatus, reason] of valid) {
-    const response = await proxyTranslationRequest({
-      environment: ENVIRONMENT,
-      input: { text: 'test' },
-      fetchImpl: async () => upstreamJson(upstreamStatus, {
-        error: { code, message: 'safe message' },
-        request_id: `req-${code}`,
-      }),
-    });
-    assert.equal(response.status, clientStatus);
+    const response = await translate(SOURCE, () => upstreamJson(upstreamStatus, {
+      error: { code, message: 'safe message' },
+      request_id: `req-${code}`,
+    }));
+    assert.equal(response.status, clientStatus, code);
     assert.deepEqual(await response.json(), {
       status: 'unavailable',
       reason,
@@ -379,14 +333,10 @@ test('VPS error status and code must be a documented compatible pair', async () 
     });
   }
 
-  const mismatch = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: 'test' },
-    fetchImpl: async () => upstreamJson(503, {
-      error: { code: 'unauthorized', message: 'wrong status' },
-      request_id: 'req-mismatch',
-    }),
-  });
+  const mismatch = await translate(SOURCE, () => upstreamJson(503, {
+    error: { code: 'unauthorized', message: 'wrong status' },
+    request_id: 'req-mismatch',
+  }));
   assert.equal(mismatch.status, 502);
   assert.deepEqual(await mismatch.json(), {
     status: 'unavailable',
@@ -417,18 +367,10 @@ test('terms reject more matches than the backend contract permits', async () => 
   });
 });
 
-test('translation timeout covers response-header stalls and returns no upstream body', async () => {
-  let cancelled = false;
-  const response = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: 'test' },
-    timeoutMs: 5,
-    fetchImpl: async () => new Response(new ReadableStream({
-      pull() { return new Promise(() => {}); },
-      cancel() { cancelled = true; },
-    }), { status: 200, headers: { 'content-type': 'application/json' } }),
-  });
-  assert.equal(cancelled, true);
+test('translation timeout covers response-header stalls', async () => {
+  const response = await translate(SOURCE, (_url, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')), { once: true });
+  }), { timeoutMs: 5 });
   assert.equal(response.status, 504);
   assert.deepEqual(await response.json(), {
     status: 'unavailable',
@@ -439,15 +381,10 @@ test('translation timeout covers response-header stalls and returns no upstream 
 test('translation error-body timeout stays armed after response headers', async () => {
   let cancelled = false;
   const result = await Promise.race([
-    proxyTranslationRequest({
-      environment: ENVIRONMENT,
-      input: { text: 'test' },
-      timeoutMs: 5,
-      fetchImpl: async () => new Response(new ReadableStream({
-        pull() { return new Promise(() => {}); },
-        cancel() { cancelled = true; },
-      }), { status: 503, headers: { 'content-type': 'application/json' } }),
-    }),
+    translate(SOURCE, () => new Response(new ReadableStream({
+      pull() { return new Promise(() => {}); },
+      cancel() { cancelled = true; },
+    }), { status: 503, headers: { 'content-type': 'application/json' } }), { timeoutMs: 5 }),
     new Promise((resolve) => setTimeout(() => resolve('did-not-settle'), 100)),
   ]);
   assert.notEqual(result, 'did-not-settle');
@@ -461,19 +398,19 @@ test('translation error-body timeout stays armed after response headers', async 
 
 test('chunked inbound translation bodies are capped while streaming', async () => {
   let cancelled = false;
-  const request = new Request('https://site.invalid/api/translations', {
+  const request = new Request('https://site.invalid/api/documents/translations', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     duplex: 'half',
     body: new ReadableStream({
       start(controller) {
-        controller.enqueue(new Uint8Array(40_000));
-        controller.enqueue(new Uint8Array(30_000));
+        controller.enqueue(new Uint8Array(3 * 1024 * 1024));
+        controller.enqueue(new Uint8Array(2 * 1024 * 1024));
       },
       cancel() { cancelled = true; },
     }),
   });
-  const parsed = await parseTranslationRequest(request);
+  const parsed = await parseDocumentTranslationRequest(request);
   assert.equal(parsed.ok, false);
   assert.equal(parsed.response.status, 413);
   assert.equal(cancelled, true);
@@ -485,18 +422,14 @@ test('chunked inbound translation bodies are capped while streaming', async () =
 
 test('translation request rejects wrong content type and invalid JSON before fetching', async () => {
   for (const request of [
-    new Request('https://site.invalid/api/translations', {
+    new Request('https://site.invalid/api/documents/translations', {
       method: 'POST',
       headers: { 'content-type': 'text/plain' },
       body: '{}',
     }),
-    new Request('https://site.invalid/api/translations', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{broken',
-    }),
+    post('{broken'),
   ]) {
-    const parsed = await parseTranslationRequest(request);
+    const parsed = await parseDocumentTranslationRequest(request);
     assert.equal(parsed.ok, false);
     assert.equal(parsed.response.status, 400);
     assertSafeResponse(parsed.response);
@@ -512,25 +445,17 @@ test('local request parsers accept only the public Site contract', async () => {
   assert.equal(emptyTerms.ok, false);
   assert.equal(emptyTerms.response.status, 400);
 
-  const automatic = await parseTranslationRequest(new Request('https://site.invalid/api/translations', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '今汐', to: null }),
-  }));
-  assert.deepEqual(automatic, { ok: true, input: { text: '今汐' } });
+  const automatic = await parseDocumentTranslationRequest(post(JSON.stringify({ source: '今汐' })));
+  assert.deepEqual(automatic, { ok: true, input: { source: '今汐' } });
 
   for (const body of [
     {},
-    { text: '' },
-    { text: '今汐', to: 'fr' },
-    { text: '今汐', extra: true },
+    { source: '' },
+    { source: '今汐', to: 'fr' },
+    { source: '今汐', extra: true },
   ]) {
-    const parsed = await parseTranslationRequest(new Request('https://site.invalid/api/translations', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-    }));
-    assert.equal(parsed.ok, false);
+    const parsed = await parseDocumentTranslationRequest(post(JSON.stringify(body)));
+    assert.equal(parsed.ok, false, JSON.stringify(body));
     assert.equal(parsed.response.status, 400);
     assert.deepEqual(await parsed.response.json(), {
       status: 'unavailable',
@@ -670,70 +595,6 @@ test('oversized or invalid review requests never reach upstream', async () => {
   });
   assert.equal(tooLong.status, 400);
   assert.equal(calls, 0);
-});
-
-test('translation proxy accepts optional protected_used, translated_segments, and visible_segments fields', async () => {
-  const response = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: '今汐。', to: 'en' },
-    fetchImpl: async () => upstreamJson(200, {
-      kind: 'llm',
-      text: 'Jinhsi.',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-protected',
-      protected_used: true,
-      translated_segments: ['Jinhsi.'],
-    }),
-  });
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    kind: 'llm',
-    text: 'Jinhsi.',
-    direction: 'en',
-    dictionary_miss: false,
-    request_id: 'req-protected',
-    protected_used: true,
-    translated_segments: ['Jinhsi.'],
-  });
-
-  const compat = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: '今汐。', to: 'en' },
-    fetchImpl: async () => upstreamJson(200, {
-      kind: 'llm',
-      text: 'Jinhsi.',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-protected-compat',
-      protected_used: false,
-      visible_segments: ['Jinhsi.'],
-    }),
-  });
-  assert.equal(compat.status, 200);
-  assert.deepEqual(await compat.json(), {
-    kind: 'llm',
-    text: 'Jinhsi.',
-    direction: 'en',
-    dictionary_miss: false,
-    request_id: 'req-protected-compat',
-    protected_used: false,
-    visible_segments: ['Jinhsi.'],
-  });
-
-  const badType = await proxyTranslationRequest({
-    environment: ENVIRONMENT,
-    input: { text: '今汐。', to: 'en' },
-    fetchImpl: async () => upstreamJson(200, {
-      kind: 'llm',
-      text: 'Jinhsi.',
-      direction: 'en',
-      dictionary_miss: false,
-      request_id: 'req-bad-protected',
-      protected_used: 'yes',
-    }),
-  });
-  assert.equal(badType.status, 502);
 });
 
 test('official-collisions proxy enforces capability gate, strict validation, and whitelist projection', async () => {

@@ -9,14 +9,25 @@ const draft = { source: '今汐', target: 'Jinhsi', direction: 'en', review_vers
 const post = body => ({ method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const counters = db => db.prepare('SELECT * FROM shared_pool').first();
 
-async function json(response, status, label = '') {
+async function body(response, status, type, label = '') {
   assert.equal(response.status, status, label + ': ' + await response.clone().text());
   assert.equal(response.headers.get('cache-control'), 'no-store');
-  assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
+  assert.equal(response.headers.get('content-type'), type);
   const text = await response.text();
   for (const secret of [fixtureEnvironment(null).WUWATERM_SITE_DEVICE_TOKEN, 'api.wuwaterm-test.net', 'Bearer ']) assert.equal(text.includes(secret), false);
-  return JSON.parse(text);
+  return text;
 }
+
+const json = async (response, status, label) => JSON.parse(await body(response, status, 'application/json; charset=utf-8', label));
+
+/** The data of each frame of a document translation stream, by event name. */
+const events = async response => Object.fromEntries((await body(response, 200, 'text/event-stream; charset=utf-8'))
+  .split('\n\n').flatMap(block => {
+    const lines = block.split('\n').filter(line => line && !line.startsWith(':'));
+    if (!lines.length) return [];
+    const [event, data] = lines;
+    return [[event.replace('event: ', ''), JSON.parse(data.replace('data: ', ''))]];
+  }));
 
 async function boot(t, options) {
   const runtime = await bootBuilt(options);
@@ -45,9 +56,9 @@ test('built site renders landing pages and serves the emitted client assets', as
 
 test('built real routes use bound environment and D1 for the review-v2 visitor journey', async t => {
   const { server, db, upstream, tick } = await boot(t);
-  async function admitted(path, options) {
+  async function admitted(path, options, read = response => json(response, 200)) {
     const before = await counters(db);
-    const result = await json(await server.fetch(path, options), 200);
+    const result = await read(await server.fetch(path, options));
     const after = await counters(db);
     const expected = before?.minute_key === after.minute_key ? before.upstream_used + 1 : 1;
     assert.equal(after.upstream_used, expected, 'each admission debits its actual minute window exactly once');
@@ -62,8 +73,10 @@ test('built real routes use bound environment and D1 for the review-v2 visitor j
   const terms = await admitted('/api/terms?q=%E4%BB%8A%E6%B1%90');
   assert.equal(terms.matches[0].en, 'Jinhsi');
   await tick();
-  const translation = await admitted('/api/translations', post({ text: draft.source }));
-  assert.equal(translation.text, draft.target);
+  const translation = await admitted('/api/documents/translations', post({ source: draft.source }), events);
+  assert.equal(translation.segment.text, draft.target);
+  assert.equal(translation.complete.status, 'done');
+  assert.deepEqual(upstream.calls.at(-1).body, { source: draft.source, max_units: 1 });
   await tick();
   const input = { ...draft, alignments: [{ source: { start: 0, end: 2, text: draft.source }, target: { start: 0, end: 6, text: draft.target } }] };
   const report = await admitted('/api/reviews', post(input));
@@ -86,7 +99,8 @@ test('built real routes use bound environment and D1 for the review-v2 visitor j
   assert.equal(row.translation_used, 1);
   assert.equal(row.character_used, 2);
   assert.equal(row.review_used, 2);
-  assert.equal(upstream.calls.length, 5);
+  assert.deepEqual(upstream.calls.map(call => call.path.split('?')[0].replace('/wuwaterm-api/v1/', '')),
+    ['meta', 'terms', 'capabilities', 'documents/translations', 'reviews', 'reviews']);
   const after = await json(await server.fetch('/api/pool'), 200);
   assert.equal(after.terms.remaining, pool.terms.remaining - 1);
   assert.equal(after.translations.remaining, pool.translations.remaining - 1);
@@ -97,7 +111,7 @@ test('built real routes use bound environment and D1 for the review-v2 visitor j
 test('built production parser rejects malformed bodies and v2 fields before consuming quota', async t => {
   const { server, db, upstream } = await boot(t);
   assert.equal((await json(await server.fetch('/api/terms?q='), 400)).reason, 'site_invalid_request');
-  assert.equal((await json(await server.fetch('/api/translations', post({ text: '' })), 400)).reason, 'site_invalid_request');
+  assert.equal((await json(await server.fetch('/api/documents/translations', post({ source: '' })), 400)).reason, 'site_invalid_request');
   // The text/plain case must stay last: the production handler rejects it on
   // content type without reading the body, and wrangler's locked dispatch
   // transport fails the next request ("Network connection lost") whenever a
@@ -173,14 +187,15 @@ test('built review admission stays independent of translation exhaustion and den
   const { server, db, upstream } = await boot(t);
   await json(await server.fetch('/api/reviews', post(draft)), 200);
   await db.prepare('UPDATE shared_pool SET second_key=0,minute_key=0,day_key=unixepoch()/86400,upstream_used=0,translation_minute_used=0,translation_used=30,character_used=12000').run();
-  assert.equal((await json(await server.fetch('/api/translations', post({ text: '今汐' })), 429)).reason, 'translation_pool_exhausted');
+  assert.equal((await json(await server.fetch('/api/documents/translations', post({ source: '今汐' })), 429)).reason, 'translation_pool_exhausted');
   await json(await server.fetch('/api/reviews', post(draft)), 200);
   assert.equal((await counters(db)).review_used, 2);
   assert.equal((await counters(db)).translation_used, 30);
   await db.prepare('UPDATE shared_pool SET second_key=0,minute_key=0,upstream_used=0,review_used=60').run();
   assert.equal((await json(await server.fetch('/api/reviews', post(draft)), 429)).reason, 'reviews_pool_exhausted');
   assert.equal((await counters(db)).review_used, 60);
-  assert.equal(upstream.calls.length, 2);
+  // The capability read is free; the exhausted translation never reached Core's document route.
+  assert.deepEqual(upstream.calls.map(call => call.path.replace('/wuwaterm-api/v1/', '')), ['reviews', 'capabilities', 'reviews']);
 });
 
 for (const [label, options, reason] of [

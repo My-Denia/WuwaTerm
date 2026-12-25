@@ -23,9 +23,7 @@ import { isLong, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
-  CAPABILITY_LONG_DOC_LEDGER,
   CAPABILITY_PROMPT_REFERENCES,
-  CAPABILITY_USER_MEMORY_CONTEXT,
 } from '../../lib/knowledge-query.js';
 import { CAPABILITY_KNOWLEDGE_INSPECT } from '../../lib/knowledge-inspect.js';
 import { detectSingleTermCandidate, extractWordAtCaret } from '../../lib/content-intent';
@@ -33,8 +31,8 @@ import { filterExactLocalizedMatches } from '../../lib/localized-terms.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
   CAPABILITY_LOCALIZED_TERMS_CANDIDATES,
-  CAPABILITY_TRANSLATION_CONTEXT,
 } from '../../lib/semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../../lib/document-wire.js';
 import { useRuntime, useRuntimeStore } from '../../lib/runtime-provider';
 import { numberLocale } from '../../lib/ui-language';
 import { isSelfHosted } from '../../lib/ui-runtime';
@@ -689,6 +687,7 @@ export function DocumentWorkspace() {
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
       ...(edit.range ? { range: edit.range } : {}),
+      ...(edit.typed ? { typed: edit.typed } : {}),
     });
   function addAlignment(omit = false, whole = false) {
     doc.recordAlignment(whole ? null : sourceEditor.current?.selection() ?? null, omit || whole ? null : targetEditor.current?.selection() ?? null, omit, whole);
@@ -896,10 +895,7 @@ export function DocumentWorkspace() {
   const localizedTermsOn = !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS);
   const localizedTermsCandidatesOn = localizedTermsOn && !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
-  const contextOn = !!capabilities?.includes(CAPABILITY_TRANSLATION_CONTEXT);
-  const longDocLedgerOn = contextOn
-    && !!capabilities?.includes(CAPABILITY_USER_MEMORY_CONTEXT)
-    && !!capabilities?.includes(CAPABILITY_LONG_DOC_LEDGER);
+  const contextOn = !!capabilities?.includes(CAPABILITY_DOCUMENT_TRANSLATION);
 
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
     () => buildWorkspaceHighlights({
@@ -1116,7 +1112,7 @@ export function DocumentWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void doc.replaceTranslationByRun(); }
+        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void doc.retranslate({ translationClosed }); }
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
@@ -1230,7 +1226,7 @@ export function DocumentWorkspace() {
           lang={lang} doc={doc} reviewDraft={effectiveReviewDraft} pool={pool} inspectorTab={activeTab}
           open={reviewOpen} onReveal={reviewOpen ? undefined : () => showInspector('review')} onAttentionChange={reportAttention}
           onSelectTab={selectInspectorTab} reviewBadgeCount={reviewBadgeCount} reconciled={reconciled}
-          readyCount={ready.length} longDocLedgerOn={longDocLedgerOn}
+          readyCount={ready.length}
           scanReady={consistencyScanReady}
           retryScan={retryScan}
           consistencyScan={consistencyScan} consistencyScanError={consistencyScanError}

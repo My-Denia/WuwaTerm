@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { lookupCapabilities, proxyCapabilitiesRequest, proxySemanticReviewRequest, proxyTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { lookupCapabilities, proxyCapabilitiesRequest, proxySemanticReviewRequest } from '../lib/wuwaterm-proxy.js';
 import { revisionOf } from '../lib/review-report.js';
 import { applySemanticSuggestion, semanticIssueId } from '../lib/semantic-review.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
@@ -12,14 +12,13 @@ const precedent = { surface: '今汐', choice: 'official_pair', rendering: 'Jinh
 const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const caps = (capabilities) => ({ api_version: 'v1', capabilities, request_id: 'req-caps' });
 
-// A scripted upstream: capabilities answer, semantic answer, translation answer; records every call.
+// A scripted upstream: capabilities answer and semantic answer; records every call.
 function upstream({ capabilities = [SEM], capStatus = 200, semantic } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const path = url.pathname.replace('/wuwaterm-api/', '');
     calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body) });
     if (path === 'v1/capabilities') return capStatus === 404 ? new Response('no', { status: 404 }) : json(caps(capabilities), capStatus);
-    if (path === 'v1/translations') return json({ kind: 'exact', text: 'Jinhsi', direction: 'en', dictionary_miss: false, request_id: 'req-t' });
     return json(typeof semantic === 'function' ? semantic() : semantic);
   };
   return { fetchImpl, calls, count: (path) => calls.filter(call => call.path === path).length };
@@ -60,7 +59,7 @@ test('capabilities: unknown names are dropped, a missing document or a schema mi
     const up = upstream({ capabilities: [SEM, 'future-thing-v9', CTX] });
     const response = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { capabilities: [SEM, CTX], request_id: 'req-caps' });
+    assert.deepEqual(await response.json(), { capabilities: [SEM], request_id: 'req-caps' });
     assert.equal(DB.count(), 0);
   });
   const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: upstream({ capStatus: 404 }).fetchImpl });
@@ -99,7 +98,7 @@ test('capabilities are cached per environment: successes for 300 s, failures for
 });
 
 test('semantic review is refused without charging when the service does not list it', async () => {
-  for (const options of [{ capabilities: [] }, { capabilities: [CTX] }]) {
+  for (const options of [{ capabilities: [] }, { capabilities: ['structure-check-v1'] }]) {
     await withPool(async (DB, environment) => {
       const up = upstream(options);
       const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: up.fetchImpl });
@@ -208,27 +207,4 @@ test('a truncated suggestion span can never be adopted: BFF rejects it and the g
   assert.equal(Array.from(valid.target).length, 340);
   assert.equal(valid.target, replacement + 'a'.repeat(100));
   assert.deepEqual(valid.span, { start: 0, end: 240, text: replacement });
-});
-
-test('translation context is forwarded only to a service that lists translation-context-v1; billing stays len(text)', async () => {
-  const context = { before: { source: '上一句', target: 'Previous.' }, precedents: [precedent] };
-  const request = { text: '今汐', to: 'en', context };
-  for (const [options, forwarded] of [[{ capabilities: [CTX] }, true], [{ capabilities: [] }, false], [{ capStatus: 404 }, false]]) {
-    await withPool(async (DB, environment) => {
-      const up = upstream(options);
-      const response = await proxyTranslationRequest({ environment, input: request, fetchImpl: up.fetchImpl });
-      assert.equal(response.status, 200);
-      const sent = up.calls.find(call => call.path === 'v1/translations').body;
-      assert.deepEqual(sent, forwarded ? request : { text: '今汐', to: 'en' });
-      assert.equal(DB.row().translation_used, 1);
-      assert.equal(DB.row().character_used, 2);
-    });
-  }
-  await withPool(async (DB, environment) => {
-    const up = upstream();
-    await proxyTranslationRequest({ environment, input: { text: '今汐' }, fetchImpl: up.fetchImpl });
-    assert.equal(up.count('v1/capabilities'), 0);
-  });
-  const rejected = await proxyTranslationRequest({ environment: fixtureEnvironment(null), input: { text: 'x', context: { extra: 1 } }, fetchImpl: upstream().fetchImpl });
-  assert.equal(rejected.status, 400);
 });

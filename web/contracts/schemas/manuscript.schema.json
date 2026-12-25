@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://wuwaterm.local/contracts/manuscript.schema.json",
-  "title": "WuwaTerm Manuscript Contract (v1–v7)",
+  "title": "WuwaTerm Manuscript Contract (v1–v8)",
   "oneOf": [
     { "$ref": "#/$defs/ManuscriptV1" },
     { "$ref": "#/$defs/ManuscriptV2" },
@@ -9,7 +9,8 @@
     { "$ref": "#/$defs/ManuscriptV4" },
     { "$ref": "#/$defs/ManuscriptV5" },
     { "$ref": "#/$defs/ManuscriptV6" },
-    { "$ref": "#/$defs/ManuscriptV7" }
+    { "$ref": "#/$defs/ManuscriptV7" },
+    { "$ref": "#/$defs/ManuscriptV8" }
   ],
   "$defs": {
     "Direction": {
@@ -85,7 +86,8 @@
         "wuwaterm-manuscript-v4",
         "wuwaterm-manuscript-v5",
         "wuwaterm-manuscript-v6",
-        "wuwaterm-manuscript-v7"
+        "wuwaterm-manuscript-v7",
+        "wuwaterm-manuscript-v8"
       ]
     },
     "Hex64": {
@@ -1970,6 +1972,220 @@
             "$ref": "#/$defs/EntityProfileV7"
           }
         }
+      }
+    },
+    "ManuscriptV8": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "format",
+        "source",
+        "target",
+        "direction",
+        "alignments",
+        "choices",
+        "history",
+        "semantic_decisions",
+        "semantic_texts",
+        "semantic_history",
+        "segments",
+        "segment_choice_history",
+        "progress",
+        "review_features",
+        "format_envelope",
+        "paragraph_protection",
+        "entity_profiles",
+        "translation_state"
+      ],
+      "properties": {
+        "format": {
+          "const": "wuwaterm-manuscript-v8"
+        },
+        "source": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "direction": {
+          "$ref": "#/$defs/Direction"
+        },
+        "alignments": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "array",
+              "maxItems": 64,
+              "items": {
+                "$ref": "#/$defs/Alignment"
+              }
+            }
+          ]
+        },
+        "choices": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/DocumentChoice"
+          }
+        },
+        "history": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/HistorySnapshotV5"
+          }
+        },
+        "semantic_decisions": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "$ref": "#/$defs/SemanticDecision"
+          }
+        },
+        "semantic_texts": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/SemanticText"
+          }
+        },
+        "semantic_history": {
+          "type": "array",
+          "maxItems": 2,
+          "items": {
+            "$ref": "#/$defs/SemanticHistorySnapshot"
+          }
+        },
+        "segments": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/SegmentRecordV5"
+          }
+        },
+        "segment_choice_history": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/SegmentHistoryEntry"
+          }
+        },
+        "progress": {
+          "$ref": "#/$defs/Progress"
+        },
+        "review_features": {
+          "type": "array",
+          "maxItems": 8,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ReviewFeature"
+          }
+        },
+        "format_envelope": {
+          "oneOf": [
+            { "type": "null" },
+            { "$ref": "#/$defs/FormatEnvelopeV6" }
+          ]
+        },
+        "paragraph_protection": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "$ref": "#/$defs/ParagraphProtectionEntryV6"
+          }
+        },
+        "entity_profiles": {
+          "type": "array",
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/EntityProfileV7"
+          }
+        },
+        "translation_state": {
+          "$ref": "#/$defs/TranslationState"
+        }
+      }
+    },
+    "StateText": {
+      "oneOf": [
+        { "type": "null" },
+        { "type": "string" },
+        { "type": "array", "minItems": 2, "maxItems": 2, "items": { "type": "integer", "minimum": 0 } }
+      ]
+    },
+    "StateRuns": {
+      "type": "array",
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "StateRemovedLines": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "prefixItems": [{ "type": "string" }, { "$ref": "#/$defs/StateRuns" }],
+        "items": false
+      }
+    },
+    "TranslationState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "flags", "source", "target", "attrs", "owners", "units", "removed_source", "removed_target"],
+      "properties": {
+        "version": { "enum": [1, 2] },
+        "flags": { "type": "integer", "minimum": 0, "maximum": 7 },
+        "source": { "$ref": "#/$defs/StateRuns" },
+        "target": { "$ref": "#/$defs/StateRuns" },
+        "attrs": {
+          "type": "array",
+          "items": { "type": "array", "minItems": 1, "items": { "type": "integer", "minimum": 0 } }
+        },
+        "owners": {
+          "type": "array",
+          "items": {
+            "oneOf": [
+              { "type": "integer", "minimum": 0 },
+              {
+                "type": "array",
+                "minItems": 4,
+                "maxItems": 4,
+                "prefixItems": [
+                  { "type": "integer", "minimum": 0 },
+                  { "$ref": "#/$defs/StateText" },
+                  { "$ref": "#/$defs/StateText" },
+                  { "$ref": "#/$defs/StateText" }
+                ],
+                "items": false
+              }
+            ]
+          }
+        },
+        "units": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 7,
+            "maxItems": 7,
+            "prefixItems": [
+              { "$ref": "#/$defs/StateText" },
+              { "$ref": "#/$defs/StateText" },
+              { "$ref": "#/$defs/StateText" },
+              { "type": "integer", "minimum": 0, "maximum": 1 },
+              { "type": "integer", "minimum": 0 },
+              { "type": "integer", "minimum": 0 },
+              {
+                "type": "array",
+                "items": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "string" } }
+              }
+            ],
+            "items": false
+          }
+        },
+        "removed_source": { "$ref": "#/$defs/StateRemovedLines" },
+        "removed_target": { "$ref": "#/$defs/StateRemovedLines" }
       }
     }
   }

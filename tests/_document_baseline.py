@@ -150,7 +150,7 @@ class FakeTranslator:
         if to_chinese:
             names = rf"(?<![A-Za-z])(?:{names})(?![A-Za-z])"
         token = re.compile(
-            rf"(?:{names})|<[^<>]*>|\{{[^{{}}]*\}}|\d+|[A-Za-z][A-Za-z'’-]*|\s+|."
+            rf"__WUWA_TERM_[A-Za-z0-9_]+__|(?:{names})|<[^<>]*>|\{{[^{{}}]*\}}|\d+|[A-Za-z][A-Za-z'’-]*|\s+|."
         )
         line_of = self._chinese_line if to_chinese else self._english_line
         lines = []
@@ -167,7 +167,9 @@ class FakeTranslator:
     def _chinese_line(self, tokens: list[str], vocab: dict[str, str]) -> str:
         out = []
         for position, item in enumerate(tokens):
-            if item in vocab:
+            if item.startswith("__WUWA_TERM_"):
+                out.append(item)
+            elif item in vocab:
                 out.append(vocab[item])
             elif item.isspace():
                 continue
@@ -205,7 +207,10 @@ class FakeTranslator:
                 run += item
                 continue
             flush()
-            if item in vocab:
+            if item.startswith("__WUWA_TERM_"):
+                add(item)
+                capital = False
+            elif item in vocab:
                 add(vocab[item])
                 capital = False
             elif item.isspace():
@@ -276,15 +281,36 @@ class Upstream:
         system, user = messages[0]["content"], messages[-1]["content"]
         han = sum("一" <= char <= "鿿" for char in user)
         latin = sum(char.isascii() and char.isalpha() for char in user)
-        overrides: dict[str, str] = {}
-        for item in self.overrides:
-            if item["match"] in user:
-                overrides.update(item["vocab"])
-        content = self.translator.translate(user, latin > han, overrides)
-        # A repair call quotes the draft it corrects; it gets the clean answer.
-        if "\nDraft: " not in system:
+        to_chinese = latin > han
+        is_repair = "\nDraft: " in system
+        # Translate per paragraph so whole-document batch requests apply
+        # per-segment overrides and inline defects only to the paragraph
+        # carrying the marker, while join_paragraphs still spans paragraphs.
+        translated_paragraphs: list[str] = []
+        for para in user.split("\n\n"):
+            overrides: dict[str, str] = {}
+            for item in self.overrides:
+                if item["match"] in para:
+                    overrides.update(item["vocab"])
+            piece = self.translator.translate(para, to_chinese, overrides)
+            if not is_repair:
+                for defect in self.defects:
+                    if (
+                        defect["kind"] != "join_paragraphs"
+                        and not defect.get("used")
+                        and defect["match"] in para
+                    ):
+                        piece = apply_defect(piece, defect["kind"])
+                        defect["used"] = "yes"
+            translated_paragraphs.append(piece)
+        content = "\n\n".join(translated_paragraphs)
+        if not is_repair:
             for defect in self.defects:
-                if not defect.get("used") and defect["match"] in user:
+                if (
+                    defect["kind"] == "join_paragraphs"
+                    and not defect.get("used")
+                    and defect["match"] in user
+                ):
                     content = apply_defect(content, defect["kind"])
                     defect["used"] = "yes"
         return content

@@ -259,12 +259,11 @@ export async function scanLqaSession(
   sessions: KernelSessions,
   kernel: WuwaTermTextKernel,
   snapshot: LqaSnapshot,
-  options: { includeAnchorRenderings?: boolean } = {},
 ): Promise<{ result: ReviewResult<LqaReport>; sessionKey: string }> {
   const key = await lqaSnapshotKey(snapshot);
   const handle = acquireLqaSession(sessions, kernel, key, snapshot);
   return {
-    result: handle.scan({ includeAnchorRenderings: options.includeAnchorRenderings === true }),
+    result: handle.scan(),
     sessionKey: key,
   };
 }

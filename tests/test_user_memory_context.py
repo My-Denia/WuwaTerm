@@ -470,9 +470,8 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
     assert positional_ctx.retrieval_mode == "off"
     assert positional_ctx.memory_references == ()
 
-    # 120-char heading + two 30-char quoted entities (each repeated twice):
-    # baseline keeps 120 topic + 120 heading + 30 entity = 270 scalars (1 entity),
-    # never drifting into the extra established_renderings budget.
+    # 120-char heading stays within the base anchor budget; heuristic
+    # active_entities extraction is retired so active_entities stays empty.
     long_title = "标" * 120
     ent_a = "甲" * 30
     ent_b = "乙" * 30
@@ -482,9 +481,9 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
         "下一段正文。",
     ]
     extracted = extract_document_anchor(segments, 2)
-    assert extracted.base_scalar_count == 270
-    assert extracted.scalar_count == 270 <= MAX_DOCUMENT_ANCHOR_BASE_SCALARS
-    assert len(extracted.active_entities) == 1
+    assert extracted.base_scalar_count == 240
+    assert extracted.scalar_count == 240 <= MAX_DOCUMENT_ANCHOR_BASE_SCALARS
+    assert extracted.active_entities == ()
 
     clamped = build_document_anchor(
         topic="t" * 50,

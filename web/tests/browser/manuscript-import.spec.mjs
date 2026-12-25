@@ -4,6 +4,7 @@ import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
+import { fulfillDocument, plan } from '../helpers/document-fake.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
 const A = { source: '今汐。', target: 'Jinhsi.', direction: 'en' };
@@ -33,7 +34,7 @@ async function open(page) {
   const gate = { next: null };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: [], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: {
       status: 'available', translation_enabled: true,
       terms: { used: 0, limit: 100, remaining: 100 },
@@ -42,11 +43,11 @@ async function open(page) {
       reviews: { used: 0, limit: 60, remaining: 60 },
       reset_at: '2099-01-01T00:00:00Z',
     } });
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       translations.push(body);
-      return route.fulfill({ json: { kind: 'exact', text: body.text === A.source ? A.target : B.target,
-        direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      return fulfillDocument(route, body, plan(body).text === A.source ? A.target : B.target,
+        { kind: 'exact', requestId: 'synthetic-translation' });
     }
     if (path === '/api/reviews') {
       const body = route.request().postDataJSON();
@@ -539,7 +540,7 @@ test('a v2 manuscript with semantic records imports and restores its decisions',
   const parts = [];
   for await (const chunk of stream) parts.push(chunk);
   const saved = JSON.parse(Buffer.concat(parts).toString('utf-8'));
-  expect(saved.format).toBe('wuwaterm-manuscript-v2');
+  expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.semantic_decisions).toEqual(parsed.semantic_decisions);
 });
 

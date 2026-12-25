@@ -83,7 +83,7 @@ Unicode table decides the contract:
 | U+FEFF | zero width no-break space |
 
 This is the set the workbench already trims with (`UNICODE_EDGE_TRIM_RE` in
-`lib/document-anchor.ts`: JS `\s`, U+001C–U+001F and U+0085).
+`lib/entity-profiles.ts`: JS `\s`, U+001C–U+001F and U+0085).
 
 ## Name identity
 
@@ -130,8 +130,8 @@ deduplicates before writing.
 ### The file key and the anchor projection key
 
 The key above is the **file identity key**. It decides whether a saved file is valid and
-whether two saved cards are the same name. The translation anchor
-(`document_anchor.entity_profiles`, projected by `lib/document-anchor.ts` and bounded by
+whether two saved cards are the same name. The translation request
+(`profiles`, filtered by `lib/entity-profiles.ts` and bounded by
 Core `_bounded_profiles`) has a separate **projection key**: Web uses `toLowerCase()` and
 Core uses `casefold()`, so the two runtimes can disagree on non-ASCII case pairs. For
 `Straße` and `STRASSE`, Core's projection keeps the first entry and drops the second,
@@ -190,8 +190,8 @@ trims only `semantic_history` (oldest first) as v3 does.
 
 `entity_profiles` is session state, not tied to a paragraph: it has no paragraph
 index or hash and nothing to remap when the text changes. A client that opens a v7
-file restores it as the session's profiles, and sends it to Core only when Core
-advertises `long-doc-ledger-v1`, within the anchor's own budget. A new, cleared or
+file restores it as the session's profiles and sends it with translation requests
+while document memory is on; Core applies the bound. A new, cleared or
 replaced manuscript clears it, like the envelope and the protection list. Everything
 else is v6 "Runtime".
 

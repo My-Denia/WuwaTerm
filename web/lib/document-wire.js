@@ -2,7 +2,7 @@
 // document-translation-v1 wire rules, read by the same-origin proxy and the workbench. Pure and browser-safe; every offset counts
 // Unicode scalars, as Core does.
 import { PROMPT_REFERENCES_SHAPE, validPromptReferences } from './knowledge-query.js';
-import { readSseBlock } from './translation-frame.js';
+import { readSseBlock } from './sse-frame.js';
 import { boundedText } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 
@@ -14,6 +14,12 @@ export const DOCUMENT_TRANSLATION_WIRE_KEYS = Object.freeze({
     'source', 'to', 'scope', 'done', 'choices', 'profiles', 'glossary', 'examples',
     'document_memory', 'retrieval_mode', 'include_prompt_references', 'include_drafts', 'max_units',
   ]),
+  DocumentDoneBody: Object.freeze(['start', 'end', 'target', 'origin', 'baseline', 'refs']),
+  DocumentReferenceBody: Object.freeze(['kind', 'source', 'target']),
+  DocumentChoiceBody: Object.freeze(['start', 'end', 'choice', 'rendering']),
+  DocumentAnchorEntityProfileBody: Object.freeze(['name', 'rendering', 'pronoun', 'address']),
+  UserGlossaryReferenceBody: Object.freeze(['id', 'source', 'target', 'direction', 'kind', 'note']),
+  DocumentExampleBody: Object.freeze(['start', 'end', 'source', 'target', 'match_kind']),
   DocumentStartEventBody: Object.freeze(['request_id', 'direction', 'units', 'remaining']),
   DocumentUnitEventBody: Object.freeze(['start', 'end', 'core_start', 'core_end']),
   DocumentDraftEventBody: Object.freeze(['start', 'text']),
@@ -94,8 +100,10 @@ const ranges = (list, length) => Array.isArray(list) && list.every(item => plain
  */
 export function validDocumentRequest(value) {
   if (!plain(value) || Object.keys(value).some(key => !W.DocumentTranslationRequest.includes(key))) return false;
-  if (typeof value.source !== 'string' || !value.source) return false;
+  // A lone surrogate is refused by Core, after the pool has been charged.
+  if (typeof value.source !== 'string' || !value.source || /\p{Surrogate}/u.test(value.source)) return false;
   if (value.to !== undefined && value.to !== 'en' && value.to !== 'zh') return false;
+  if (value.max_units !== undefined && (!count(value.max_units) || value.max_units < 1)) return false;
   const length = Array.from(value.source).length;
   return ['scope', 'done'].every(key => value[key] === undefined || ranges(value[key], length))
     && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));

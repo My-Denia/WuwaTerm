@@ -1,6 +1,6 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
-import type { EditRangeHint } from './editor-coords.ts';
+import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import {
   REPORT_V4,
   REPORT_V5,
@@ -15,27 +15,22 @@ import {
   validReport,
   validSpan,
 } from './manuscript.js';
-import { CAPABILITY_TRANSLATION_STREAM } from './knowledge-inspect.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
+import { refsFrom } from './document-plan.ts';
 import {
-  assembleStreamPreview,
-  consumeTranslationStream,
-  draftSlot,
-  streamUnspent,
-  type TranslationStreamCompleteEvent,
-  type TranslationStreamErrorEvent,
-  type TranslationStreamSegmentEvent,
-} from './translation-stream.ts';
+  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
+} from './draft-ownership.ts';
+import { draftSlot, translateDocument } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
-import { diffSplice, fitRequestBody } from './semantic-run.js';
+import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { remapUntouchedMachineTargetParagraphs } from './workbench-segment-filter.ts';
-import { buildUserMemoryContext } from './workbench-tm-translate.ts';
+import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
   Candidate, Draft, ErrorState, Finding, NoticeState, PendingStructuredImport, PendingWorkfile,
@@ -57,9 +52,10 @@ import {
   invalidationsOf,
   isRunActive,
   nextDraftRevisions,
+  promptReferencesOn,
   resolvePromptReferences,
-  translationRequestFlags,
   workPresent,
+  type ActiveTranslationStream,
   type PendingCompletedTranslation,
   type TranslationStreamState,
   type UndoEntry,
@@ -115,7 +111,11 @@ export function editText(
   host: WorkbenchHost,
   side: 'source' | 'target',
   value: string,
-  options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint } = {},
+  options: {
+    composing?: boolean; coalesce?: boolean; range?: EditRangeHint;
+    /** Where the editor, or a replacement of several places, wrote. */
+    typed?: TypedChanges; changes?: readonly TextChange[];
+  } = {},
 ): void {
   const state = host.getState();
   const composing = options.composing === true;
@@ -150,6 +150,16 @@ export function editText(
     : splice?.start === 0 && splice.oldEnd === chars(before.source).length);
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
   const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: remap.alignments };
+  const { typed } = options;
+  // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
+  const other = side === 'source' ? 'target' : 'source';
+  const from = open && typed?.base === open.base[side] && open.base[other] === before[other] ? open.base : before;
+  followDraft(from, next, () => ({
+    [side]: options.changes ?? (typed && typed.base === from[side]
+      // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
+      && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
+      ? changesFromEditor(typed.base, typed.ranges) : undefined),
+  }));
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
@@ -253,22 +263,30 @@ export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, ta
     host.setState({ notice: 'alignmentInvalid' });
     return false;
   }
-  editDraft(host, { ...draft, alignments: next }, 'alignmentRecorded');
+  const aligned: Draft = { ...draft, alignments: next };
+  alignDraft(draft, aligned);
+  editDraft(host, aligned, 'alignmentRecorded');
   return true;
 }
 
+function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {
+  const { draft } = host.getState();
+  const next: Draft = { ...draft, alignments };
+  unalignDraft(draft, next);
+  editDraft(host, next, message);
+}
+
 export function clearAlignments(host: WorkbenchHost): void {
-  editDraft(host, { ...host.getState().draft, alignments: [] }, 'alignmentsCleared');
+  unalign(host, [], 'alignmentsCleared');
 }
 
 export function resetAlignments(host: WorkbenchHost): void {
-  editDraft(host, { ...host.getState().draft, alignments: null }, 'alignmentsReset');
+  unalign(host, null, 'alignmentsReset');
 }
 
 export function removeAlignment(host: WorkbenchHost, index: number): void {
-  const { draft } = host.getState();
-  if (!draft.alignments) return;
-  editDraft(host, { ...draft, alignments: draft.alignments.filter((_, j) => index !== j) }, 'alignmentRemoved');
+  const { alignments } = host.getState().draft;
+  if (alignments) unalign(host, alignments.filter((_, j) => index !== j), 'alignmentRemoved');
 }
 
 export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {
@@ -295,6 +313,11 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
   const segmentSourceText = sourceSegments[activeIndex]?.text ?? draft.source;
+  // Picked from memory, so it is the user's own translation of that paragraph.
+  const chosen = sourceSegments[Math.min(Math.max(activeIndex, 0), sourceSegments.length - 1)];
+  if (outcome.splice && chosen) {
+    noteChosen(draft, nextDraft, outcome.splice, { start: chosen.coreStart, end: chosen.coreEnd }, suggestionText);
+  }
   host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
     targetText: suggestionText,
     promptReferences: null,
@@ -466,6 +489,7 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
     target: targetSplice,
   }) as SemanticState;
+  followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
   const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(draft.target, next.target, state.untouchedMachineTargetSegments, {
     splice: targetSplice,
   });
@@ -570,9 +594,9 @@ export function undoStep(host: WorkbenchHost): void {
   }
   const last = state.history.at(-1) as UndoEntry | undefined;
   if (!last) return;
-  // Taking back a run's first segment brings the previous translation back, so the run ends with it: continuing
-  // would send only the rest.
-  if (state.run.kind === 'translate' && last.serial === plan?.replacedSerial) host.resetRun();
+  // Taking back what a run wrote ends the run. For its first segment that brings the previous translation back, and
+  // continuing would send only the rest.
+  if (state.run.kind === 'translate' && last.serial !== undefined && plan?.serials.includes(last.serial)) host.resetRun();
   const nextHistory = state.history.slice(0, -1);
   const notice = last.reports ? 'undoWithReports' : 'undoLocal';
   const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;
@@ -950,11 +974,16 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const before = current.draft;
   const { history } = host.pushUndo();
   const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
+  const { unit } = pending;
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const kind = reply.kind;
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
+  noteReplaced(translatedDraft, [{
+    start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
+    refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
+  }]);
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
     scope: 'document',
     segmentIndex: null,
@@ -1033,7 +1062,10 @@ export function applyTargetSpansReplacement(
   if (!applied || applied.appliedCount === 0 || applied.nextText === state.draft.target) {
     return { appliedCount: 0, firstSpan: null };
   }
-  editText(host, 'target', applied.nextText, { coalesce: false });
+  editText(host, 'target', applied.nextText, {
+    coalesce: false,
+    changes: spans.map(span => ({ start: span.start, oldEnd: span.end, inserted: replacement })),
+  });
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
@@ -1082,349 +1114,94 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const startTargetRevision = host.getState().targetRevision;
   const abort = new AbortController();
   host.rt.docAbort = abort;
-  // Register stream edit-protection BEFORE any async capability/context/stream request
-  // whenever streaming may be used, so manual target edits before SSE headers arrive never
-  // abort the in-flight translation and stay protected across stream and fallback paths.
-  const preCaps = host.getState().capabilities;
-  const activeStream = preCaps === null || preCaps.includes(CAPABILITY_TRANSLATION_STREAM)
-    ? {
-        abort,
-        generation: mine,
-        epoch: startEpoch,
-        source,
-        startTargetRevision,
-        userEditedTarget: false,
-        receivedAnySegment: false,
-      }
-    : null;
-  if (activeStream) host.rt.activeStream = activeStream;
+  // Registered before anything is awaited: an edit of the translation from here on keeps the request and is never overwritten.
+  const tracker: ActiveTranslationStream = {
+    abort, generation: mine, epoch: startEpoch, source, startTargetRevision, userEditedTarget: false, receivedAnySegment: false,
+  };
+  host.rt.activeStream = tracker;
   host.setState({ translating: true, translationStream: null, notice: null, contextTrimmed: false, inFlight: true, tmReceipt: null });
   const startedAt = host.clock.now();
   // Over the box, also when it holds an older translation: the draft is what that translation is about to become.
   const liveDraft = draftSlot(host, 0);
-
   const auto = host.getState().workspaceMode === 'quick' && draft.direction === null;
+  const gone = () => host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine
+    || host.rt.documentEpoch !== startEpoch || host.getState().draft.source !== source;
+  const userEdited = () => tracker.userEditedTarget || host.getState().targetRevision !== startTargetRevision;
+  const failed = (reason: string, detail: object) => Object.assign(new Error(), { gahReason: reason, gahDetail: detail });
   try {
-    const known = host.getState().capabilities ?? await (host.rt.capabilitiesPromise ?? Promise.resolve([]));
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
-    const beforePost = host.getState();
-    const { contextOn, retrievalOn, userMemoryContextOn, longDocLedgerOn, promptRefsOn } = translationRequestFlags(known, beforePost.includePromptReferences);
-    const effectiveDirection = direction;
-    const userMemory = userMemoryContextOn
-      ? await buildUserMemoryContext(host, {
-          coreText: source,
-          direction: effectiveDirection,
-          longDocLedger: longDocLedgerOn,
-        })
-      : {};
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
-    const prePostState = host.getState();
-    if (!prePostState.sendUserMemoryReferences) {
-      delete userMemory.user_glossary_references;
-      delete userMemory.memory_references;
-    }
-    if (!prePostState.usePrecedents) {
-      delete userMemory.document_anchor;
-    }
-    const context = contextOn
-      ? {
-          context: {
-            ...userMemory,
-            ...(retrievalOn ? { retrieval_mode: 'auto' } : {}),
-          },
-        }
-      : {};
-    const rawBody = {
-      text: source,
-      ...(auto ? {} : { to: direction }),
-      ...context,
-      ...(promptRefsOn ? { include_prompt_references: true } : {}),
-      ...(known.includes(CAPABILITY_TRANSLATION_STREAM) ? { include_drafts: true } : {}),
+    const blocked = await documentBlocker(host, source);
+    if (gone()) return;
+    if (blocked) throw failed(blocked, {});
+    const body = documentBody(host, {
+      draft: host.getState().draft, ...(auto ? {} : { to: direction }), scope: null, done: [], drafts: true,
+    });
+    let view: TranslationStreamState = {
+      status: 'streaming',
+      source,
+      direction,
+      totalSegments: 1,
+      completedSegments: 0,
+      stage: 'connecting',
+      previewText: '',
+      userEditedTarget: userEdited(),
+      requestId: null,
+      pendingComplete: null,
     };
-    const fitted = fitRequestBody(rawBody);
-    if (!fitted.fits) {
-      host.setState({ translating: false, inFlight: false, error: { reason: 'site_request_too_large' } });
-      return;
-    }
-    if (fitted.contextTrimmed) host.setState({ contextTrimmed: true });
-    const body = fitted.body;
-
-    // Progressive SSE streaming path when backend advertises `translation-stream-v1`.
-    if (known.includes(CAPABILITY_TRANSLATION_STREAM)) {
-      const streamTracker = activeStream ?? {
-        abort,
-        generation: mine,
-        epoch: startEpoch,
-        source,
-        startTargetRevision,
-        userEditedTarget: host.getState().targetRevision !== startTargetRevision,
-        receivedAnySegment: false,
-      };
-      host.rt.activeStream = streamTracker;
-      let shouldFallbackToSync = false;
-      let response: Response | null = null;
-      try {
-        response = await host.streamPost('/api/translations/stream', body, { signal: abort.signal });
-      } catch (cause) {
-        if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
-        throw cause;
-      }
-      if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
-
-      const contentType = (response.headers.get('content-type') ?? '').split(';', 1)[0]!.trim().toLowerCase();
-      if (!response.ok || contentType !== 'text/event-stream' || !response.body) {
-        let value: unknown = null;
-        try { value = await response.json(); } catch { value = null; }
-        const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
-          ? String((value as { reason: string }).reason) : '';
-        if (streamUnspent(response.status, reason)) {
-          shouldFallbackToSync = true;
-        } else {
-          throw Object.assign(new Error(), { gahReason: reason, gahDetail: failureFields(response, value) });
-        }
-      }
-
-      if (!shouldFallbackToSync && response) {
-        const segmentMap = new Map<number, TranslationStreamSegmentEvent>();
-        let streamView: TranslationStreamState = {
-          status: 'streaming',
-          source,
-          direction: effectiveDirection,
-          totalSegments: 1,
-          completedSegments: 0,
-          stage: 'connecting',
-          spans: [],
-          segments: [],
-          previewText: '',
-          userEditedTarget: streamTracker.userEditedTarget || host.getState().targetRevision !== streamTracker.startTargetRevision,
-          errorCode: null,
-          errorMessage: null,
-          retryable: false,
-          requestId: null,
-          pendingComplete: null,
-        };
-        host.setState({ translationStream: streamView });
-
-        let completedEvent: TranslationStreamCompleteEvent | null = null;
-        let errorEvent: TranslationStreamErrorEvent | null = null;
-        let streamReadError = false;
-
-        try {
-          await consumeTranslationStream(response, {
-            signal: abort.signal,
-            onEvent: event => {
-              if (
-                host.rt.disposed
-                || abort.signal.aborted
-                || host.rt.docGeneration !== mine
-                || host.rt.documentEpoch !== startEpoch
-                || host.getState().draft.source !== source
-              ) return;
-              if (event.type === 'start') {
-                streamView = {
-                  ...streamView,
-                  direction: event.direction,
-                  totalSegments: event.total_segments,
-                  completedSegments: 0,
-                  stage: 'starting',
-                  spans: event.segments,
-                  requestId: event.request_id,
-                  userEditedTarget: streamTracker.userEditedTarget,
-                };
-                host.setState({ translationStream: streamView });
-              } else if (event.type === 'progress') {
-                streamView = {
-                  ...streamView,
-                  completedSegments: event.completed_segments,
-                  totalSegments: event.total_segments,
-                  stage: event.stage,
-                  userEditedTarget: streamTracker.userEditedTarget,
-                };
-                host.setState({ translationStream: streamView });
-              } else if (event.type === 'draft') {
-                // Core trims a draft; the checked text keeps the source's leading blank lines.
-                liveDraft.write(source.slice(0, source.length - source.trimStart().length) + event.text);
-              } else if (event.type === 'segment') {
-                liveDraft.clear();
-                streamTracker.receivedAnySegment = true;
-                segmentMap.set(event.index, event);
-                const ordered = [...segmentMap.values()].sort((a, b) => a.index - b.index);
-                streamView = {
-                  ...streamView,
-                  segments: ordered,
-                  completedSegments: Math.max(streamView.completedSegments, ordered.length),
-                  previewText: assembleStreamPreview(ordered, source),
-                  userEditedTarget: streamTracker.userEditedTarget,
-                };
-                host.setState({ translationStream: streamView });
-              } else if (event.type === 'complete') {
-                completedEvent = event;
-              } else if (event.type === 'error') {
-                errorEvent = event;
-              }
-            },
-          });
-        } catch {
-          streamReadError = true;
-        }
-
-        if (
-          host.rt.disposed
-          || abort.signal.aborted
-          || host.rt.docGeneration !== mine
-          || host.rt.documentEpoch !== startEpoch
-          || host.getState().draft.source !== source
-        ) {
-          return;
-        }
-
-        const terminalComplete = completedEvent as TranslationStreamCompleteEvent | null;
-        if (terminalComplete !== null) {
-          const kind = terminalComplete.kind === 'noop'
-            || terminalComplete.kind === 'exact'
-            || terminalComplete.kind === 'fuzzy'
-            || terminalComplete.kind === 'llm'
-            ? terminalComplete.kind
-            : null;
-          const pending: PendingCompletedTranslation = {
-            source,
-            direction: terminalComplete.direction,
-            alignments,
-            promptRefsOn,
-            reply: {
-              text: terminalComplete.text,
-              kind,
-              direction: terminalComplete.direction,
-              dictionary_miss: terminalComplete.dictionary_miss === true,
-              request_id: terminalComplete.request_id || streamView.requestId,
-              prompt_references: terminalComplete.prompt_references,
-            },
-          };
-          const live = host.getState();
-          const userEdited = streamTracker.userEditedTarget || live.targetRevision !== streamTracker.startTargetRevision;
-          if (!userEdited) {
-            commitCompletedTranslation(host, pending);
-          } else {
-            // Hard invariant: never silently overwrite manual target edits made during streaming.
-            host.setState({
-              translating: false,
-              inFlight: false,
-              translationStream: {
-                ...streamView,
-                status: 'ready_unapplied',
-                stage: 'complete',
-                completedSegments: streamView.totalSegments,
-                previewText: terminalComplete.text,
-                userEditedTarget: true,
-                requestId: pending.reply.request_id,
-                pendingComplete: pending,
-              },
-            });
-          }
-          host.onPoolRefresh();
-          return;
-        }
-
-        const terminalError = errorEvent as TranslationStreamErrorEvent | null;
-        if (streamTracker.receivedAnySegment) {
-          // Hard invariant: once the first segment has arrived, NEVER auto-fallback to /api/translations.
-          host.setState({
-            translating: false,
-            inFlight: false,
-            translationStream: {
-              ...streamView,
-              status: 'incomplete',
-              stage: 'error',
-              errorCode: terminalError?.code ?? (streamReadError ? 'stream_interrupted' : 'stream_incomplete'),
-              errorMessage: terminalError?.message ?? null,
-              retryable: terminalError?.retryable ?? true,
-              requestId: terminalError?.request_id ?? streamView.requestId,
-              pendingComplete: null,
-            },
-          });
-          host.onPoolRefresh();
-          return;
-        }
-
-        if (terminalError && terminalError.code === 'translation_stream_unavailable') {
-          shouldFallbackToSync = true;
-          host.setState({ translationStream: null });
-        } else {
-          const reason = terminalError?.code ?? '';
-          host.setState({
-            translating: false,
-            translationStream: null,
-            inFlight: false,
-            error: reason
-              ? {
-                  reason,
-                  kind: 'translation',
-                  ...(terminalError?.request_id ? { requestId: terminalError.request_id } : {}),
-                  waitedSeconds: Math.max(0, Math.round((host.clock.now() - startedAt) / 1000)),
-                }
-              : { code: 'requestFailed' },
-          });
-          host.onPoolRefresh();
-          return;
-        }
-      }
-    }
-
-    const { response, value } = await host.post('/api/translations', body, { signal: abort.signal });
-    if (host.rt.disposed || abort.signal.aborted || host.rt.docGeneration !== mine || host.rt.documentEpoch !== startEpoch) return;
-    if (!response.ok || !value || typeof value !== 'object' || typeof (value as { text?: unknown }).text !== 'string') {
-      const reason = value && typeof value === 'object' && 'reason' in value && typeof (value as { reason?: unknown }).reason === 'string'
-        ? String((value as { reason: string }).reason) : '';
-      throw Object.assign(new Error(), { gahReason: reason, gahDetail: failureFields(response, value) });
-    }
-    const reply = value as {
-      text: string;
-      kind?: unknown;
-      direction?: unknown;
-      dictionary_miss?: unknown;
-      request_id?: unknown;
-      prompt_references?: unknown;
+    const show = (patch: Partial<TranslationStreamState>) => {
+      if (gone()) return;
+      view = { ...view, ...patch, userEditedTarget: userEdited() };
+      host.setState({ translationStream: view });
     };
-    const replied = reply.direction === 'en' || reply.direction === 'zh' ? reply.direction : null;
-    const kind = reply.kind === 'noop' || reply.kind === 'exact' || reply.kind === 'fuzzy' || reply.kind === 'llm' ? reply.kind : null;
-    const requestId = typeof reply.request_id === 'string' && reply.request_id ? reply.request_id : null;
+    show({});
+    const sourceChars = chars(source);
+    // Core trims a draft; the checked text keeps the source's leading blank lines.
+    const lead = source.slice(0, source.length - source.trimStart().length);
+    const result = await translateDocument(host.streamPost, body, abort.signal, {
+      start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
+      unit: () => show({ stage: 'translating' }),
+      draft: text => { if (!gone()) liveDraft.write(lead + text); },
+    });
+    if (gone()) return;
+    liveDraft.clear();
+    if (!result.ok) {
+      const reason = typeof result.body?.reason === 'string' ? result.body.reason : '';
+      throw failed(reason, failureFields(result.response, result.body));
+    }
+    const { segment, start } = result;
+    if (!segment) throw new Error();
+    const head = sourceChars.slice(0, segment.core_start).join('');
+    const text = head + segment.text + sourceChars.slice(segment.core_end).join('');
+    const at = chars(head).length;
+    const kind = segment.kind === 'noop' || segment.kind === 'exact' || segment.kind === 'fuzzy' || segment.kind === 'llm' ? segment.kind : null;
+    const known = host.getState();
     const pending: PendingCompletedTranslation = {
       source,
-      direction: replied ?? direction,
+      direction: start.direction,
       alignments,
-      promptRefsOn,
+      promptRefsOn: promptReferencesOn(known),
+      unit: { core_start: segment.core_start, core_end: segment.core_end, at: { start: at, end: at + chars(segment.text).length } },
       reply: {
-        text: reply.text,
+        text,
         kind,
-        direction: replied,
-        dictionary_miss: reply.dictionary_miss === true,
-        request_id: requestId,
-        prompt_references: reply.prompt_references,
+        direction: start.direction,
+        dictionary_miss: segment.dictionary_miss === true,
+        request_id: start.request_id || null,
+        prompt_references: segment.prompt_references,
       },
     };
-    const liveAfterSync = host.getState();
-    const userEditedDuringFallback = Boolean(
-      activeStream && (activeStream.userEditedTarget || liveAfterSync.targetRevision !== activeStream.startTargetRevision),
-    );
-    if (userEditedDuringFallback) {
+    if (userEdited()) {
+      // Never silently overwrite what the user typed into the translation meanwhile.
       host.setState({
         translating: false,
         inFlight: false,
         translationStream: {
+          ...view,
           status: 'ready_unapplied',
-          source,
-          direction: pending.direction,
-          totalSegments: 1,
-          completedSegments: 1,
           stage: 'complete',
-          spans: [{ index: 0, start: 0, end: chars(source).length }],
-          segments: [],
-          previewText: reply.text,
+          completedSegments: view.totalSegments,
+          previewText: text,
           userEditedTarget: true,
-          errorCode: null,
-          errorMessage: null,
-          retryable: false,
-          requestId,
+          requestId: pending.reply.request_id,
           pendingComplete: pending,
         },
       });

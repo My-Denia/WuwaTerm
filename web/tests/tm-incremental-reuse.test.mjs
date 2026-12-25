@@ -5,14 +5,18 @@ import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { resolveTmAutoReuseBasisFromRuntime } from '../lib/tm-live-provenance.ts';
-import { CAPABILITY_DICTIONARY_IDENTITY, CAPABILITY_TRANSLATION_CONTEXT } from '../lib/semantic-review.js';
+import { CAPABILITY_DICTIONARY_IDENTITY } from '../lib/semantic-review.js';
+import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
 import { layerTwoRows, structurePlan, structureSummary, structureViews } from '../lib/structure-layer.ts';
 import { scalarOffset } from '../lib/workbench-model.ts';
+import { documentRoute, doneTexts, plan, refusal } from './helpers/document-fake.mjs';
 
 const REV = 'd'.repeat(64);
 const GAME = '3.7.0';
 const BASIS = { currentTermsDbRevision: REV, currentGameVersion: GAME };
+const CAPS = [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_DOCUMENT_TRANSLATION];
+const sentTexts = route => route.calls.map(call => plan(call.body).text);
 
 function okStructureResponse(batch, findingsById = {}) {
   return {
@@ -73,11 +77,13 @@ async function flushMicrotasks(rounds = 12) {
 test('full context_exact + verified_fresh document reuses all 3 segments with 0 model calls, runs Layer 1 structure check, and emits non-text receipt', async () => {
   const { s1, s2, s3, entries } = buildEntries();
   const calls = [];
+  const route = documentRoute();
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
       if (path === '/api/structure-checks') {
@@ -93,7 +99,7 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.');
   assert.equal(snap.draft.alignments?.length, 3);
-  assert.equal(calls.filter(c => c.path === '/api/translations').length, 0);
+  assert.equal(route.calls.length, 0);
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 1);
 
   assert.deepEqual(snap.tmReceipt, {
@@ -120,26 +126,21 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
   }
 });
 
-test('edited third segment reuses untouched first segment, demotes second to exact reference, and sends only 2 segments to /api/translations', async () => {
+test('edited third segment reuses untouched first segment, demotes second to exact reference, and sends only the other 2 to be translated', async () => {
   const { s1, s2, entries } = buildEntries();
   const s3Edited = '第三段已修改：暴击伤害提升 40%。';
   const calls = [];
+  const route = documentRoute(text => (text === s2 ? 'Model Para 2.' : 'Model Para 3 edited.'));
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      if (path === '/api/translations') {
-        const text = body.text === s2 ? 'Model Para 2.' : 'Model Para 3 edited.';
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text, direction: 'en', dictionary_miss: false, request_id: 'req-tr' },
-        };
       }
       throw new Error(`Unexpected POST to ${path}`);
     },
@@ -154,9 +155,10 @@ test('edited third segment reuses untouched first segment, demotes second to exa
   // Segment 1 (`s2`, next changed from s3 to s3Edited) downgraded to `exact` -> referenced only, sent to model!
   // Segment 2 (`s3Edited`) -> unmatched, sent to model!
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nModel Para 2.\n\nModel Para 3 edited.');
-  const trCalls = calls.filter(c => c.path === '/api/translations');
-  assert.equal(trCalls.length, 2);
-  assert.deepEqual(trCalls.map(c => c.body.text), [s2, s3Edited]);
+  assert.deepEqual(sentTexts(route), [s2, s3Edited]);
+  // The reused paragraph goes along as the user's own translation.
+  assert.deepEqual(doneTexts(route.calls[0].body), [s1]);
+  assert.equal(route.calls[0].body.done[0].origin, 'human');
   assert.deepEqual(snap.tmReceipt, {
     reused: 1,
     referenced: 1,
@@ -177,7 +179,7 @@ test('Layer 1 structure-check-v1 finding on a reused segment demotes it to needs
   const { s1, s2, s3, entries } = buildEntries();
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -205,17 +207,16 @@ test('Layer 1 structure-check-v1 finding on a reused segment demotes it to needs
 test('auto-reuse fails closed (0 reused) when live server dictionary identity is unavailable or on unaligned partial target (P1-03)', async () => {
   const { s1, s2, s3, entries } = buildEntries();
   const calls = [];
+  const route = documentRoute(() => 'Full model output.');
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => ({ currentTermsDbRevision: null, currentGameVersion: null }),
+    streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
-      return {
-        response: new Response(null, { status: 200 }),
-        value: { kind: 'llm', text: 'Full model output.', direction: 'en', dictionary_miss: false, request_id: 'req-tr' },
-      };
+      throw new Error(`Unexpected POST to ${path}`);
     },
   });
 
@@ -226,21 +227,20 @@ test('auto-reuse fails closed (0 reused) when live server dictionary identity is
   assert.equal(doc.getSnapshot().tmReceipt?.reused, 0);
   assert.equal(doc.getSnapshot().tmReceipt?.staleOrUnknown, 3);
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 0);
-  assert.ok(calls.filter(c => c.path === '/api/translations').length > 0);
+  assert.ok(route.calls.length > 0);
 
   // P1-03: unaligned non-empty partial target (`A'/C'` against `A/B/C`, `alignments: null`) NEVER auto-reuses!
   const callsPartial = [];
+  const routePartial = documentRoute(() => 'Tail translated.');
   const docPartial = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: routePartial.streamPost,
     post: async (path, body) => {
       callsPartial.push({ path, body });
-      return {
-        response: new Response(null, { status: 200 }),
-        value: { kind: 'llm', text: 'Tail translated.', direction: 'en', dictionary_miss: false, request_id: 'req-tail' },
-      };
+      throw new Error(`Unexpected POST to ${path}`);
     },
   });
   docPartial.editText('source', `${s1}\n\n${s2}\n\n${s3}`);
@@ -265,11 +265,13 @@ test('explicit alignments with target: null reuses only the null segment with 0 
   const t3End = t3Start + Array.from('Para 3: Energy Regen +30%.').length;
 
   const calls = [];
+  const route = documentRoute();
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: route.streamPost,
     post: async (path, body) => {
       calls.push({ path, body });
       return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
@@ -289,7 +291,7 @@ test('explicit alignments with target: null reuses only the null segment with 0 
   await doc.startTranslateRun();
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.');
-  assert.equal(calls.filter(c => c.path === '/api/translations').length, 0);
+  assert.equal(route.calls.length, 0);
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.baselineRequests, 1);
   assert.equal(snap.tmReceipt?.modelCalls, 0);
@@ -310,25 +312,16 @@ test('blank draft with short reused paragraph and 1900-scalar unreused paragraph
   });
   assert.equal(confirmed.status, 'added');
 
-  const calls = [];
+  const route = documentRoute(text => `Translated(${Array.from(text).length})`);
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => confirmed.entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: route.streamPost,
     post: async (path, body) => {
-      calls.push({ path, body });
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      if (path === '/api/translations') {
-        const len = Array.from(body.text).length;
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text: `Translated(${len})`, direction: 'en', dictionary_miss: false, request_id: `req-${len}` },
-        };
-      }
-      throw new Error(`Unexpected path: ${path}`);
+      assert.equal(path, '/api/structure-checks');
+      return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
     },
   });
 
@@ -336,14 +329,10 @@ test('blank draft with short reused paragraph and 1900-scalar unreused paragraph
   await doc.startTranslateRun();
   await flushMicrotasks();
 
-  const translateCalls = calls.filter(c => c.path === '/api/translations');
-  assert.equal(translateCalls.length, 2);
-  assert.deepEqual(
-    translateCalls.map(c => Array.from(c.body.text).length),
-    [1800, 100],
-  );
+  assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 100]);
   const snap = doc.getSnapshot();
-  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)\n\nTranslated(100)');
+  // The two requests are parts of one source paragraph, so their translations stay one paragraph.
+  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(100)');
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.retranslated, 2);
   assert.equal(snap.tmReceipt?.pendingRetranslate, 0);
@@ -389,7 +378,7 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   const structBatches = [];
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -427,9 +416,10 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   // Part B: Partial reuse where segment 0 has a finding and segments 1..2 finish translating afterwards:
   // segment 0's Layer 1 finding MUST remain visible after translation finishes!
   const s3Edited = '末段已改：暴伤提高 40%。';
+  const routePartial = documentRoute(() => 'Model translated segment.');
   const docPartial = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -441,14 +431,9 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
           }),
         };
       }
-      if (path === '/api/translations') {
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text: 'Model translated segment.', direction: 'en', dictionary_miss: false, request_id: 'tr-p' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: routePartial.streamPost,
   });
   docPartial.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
   await docPartial.startTranslateRun();
@@ -479,7 +464,7 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   const batches64 = [];
   const doc64 = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries64,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -495,52 +480,39 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   assert.equal(doc64.getSnapshot().tmReceipt?.reused, 64);
 });
 
-test('Finding #5: unaligned short draft A/B/C vs A\'/C\' (including 1801..2000 scalars) never offers prefix resume or translates C skipping B', async () => {
+test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs takes them in order, translates the third and says which it took', async () => {
   const pA = `甲段：${'文'.repeat(640)}`;
   const pB = `乙段：${'文'.repeat(640)}`;
   const pC = `丙段：${'文'.repeat(600)}`;
-  const calls = [];
+  const route = documentRoute(() => 'Third.');
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    post: async (path, body) => {
-      calls.push({ path, body });
-      return {
-        response: new Response(null, { status: 200 }),
-        value: { kind: 'llm', text: 'Should never run.', direction: 'en', dictionary_miss: false, request_id: 'tr-never' },
-      };
-    },
+    streamPost: route.streamPost,
   });
   doc.editText('source', `${pA}\n\n${pB}\n\n${pC}`);
   doc.editText('target', 'Alpha translated.\n\nGamma translated.');
-  assert.equal(doc.resumableTranslate(), null);
+  assert.equal(doc.resumableTranslate(), 'guess');
   await doc.startTranslateRun();
   await flushMicrotasks();
-  assert.equal(calls.length, 0);
-  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.');
+  assert.deepEqual(sentTexts(route), [pC]);
+  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.\n\nThird.');
+  // Taking them in order can be wrong, so the lines read as already translated are named.
+  assert.deepEqual(doc.getSnapshot().handNotices?.notices.map(n => [n.kind, n.first, n.last]), [['manual', 1, 1], ['manual', 3, 3]]);
 });
 
 test('Finding #6: source-dirty update reuses untouched verified TM segments, and undo/redo/edit/editText clear tmReceipt', async () => {
   const { s1, s2, s3, entries } = buildEntries();
   const s3Edited = '末段修改：暴击伤害提升 50%。';
-  const calls = [];
+  const route = documentRoute(text => (text === s2 ? 'Model Para 2.' : 'Model Para 3 updated.'));
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
+    streamPost: route.streamPost,
     post: async (path, body) => {
-      calls.push({ path, body });
-      if (path === '/api/structure-checks') {
-        return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
-      }
-      if (path === '/api/translations') {
-        const text = body.text === s2 ? 'Model Para 2.' : 'Model Para 3 updated.';
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text, direction: 'en', dictionary_miss: false, request_id: 'tr-upd' },
-        };
-      }
-      throw new Error(`Unexpected path: ${path}`);
+      assert.equal(path, '/api/structure-checks');
+      return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
     },
   });
 
@@ -560,7 +532,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
   const afterUpdate = doc.getSnapshot();
   assert.equal(afterUpdate.sourceDirtyForTranslation, false);
   assert.equal(afterUpdate.draft.target, 'Para 1: ATK +10%.\n\nModel Para 2.\n\nModel Para 3 updated.');
-  assert.deepEqual(calls.filter(c => c.path === '/api/translations').map(c => c.body.text), [s2, s3Edited]);
+  assert.deepEqual(sentTexts(route), [s2, s3Edited]);
   assert.equal(afterUpdate.tmReceipt?.reused, 1);
   assert.equal(afterUpdate.tmReceipt?.retranslated, 2);
   assert.equal(afterUpdate.tmReceipt?.pendingRetranslate, 0);
@@ -586,21 +558,16 @@ test('Finding #7: local pool 429/503 rejection on first remaining segment keeps 
   const s3Edited = '第三段：暴击伤害提升 40%。';
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
       }
-      if (path === '/api/translations') {
-        return {
-          response: new Response(null, { status: 429 }),
-          value: { status: 'unavailable', reason: 'translation_pool_exhausted' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: documentRoute(() => refusal(429, 'translation_pool_exhausted')).streamPost,
   });
 
   doc.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
@@ -620,21 +587,16 @@ test('Item #2: sourceDirtyForTranslation incremental update keeps original 3-par
   const originalTarget = 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.';
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
       }
-      if (path === '/api/translations') {
-        return {
-          response: new Response(null, { status: 429 }),
-          value: { status: 'unavailable', reason: 'translation_pool_exhausted' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: documentRoute(() => refusal(429, 'translation_pool_exhausted')).streamPost,
   });
 
   doc.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
@@ -659,22 +621,16 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   const failGate = new Promise(resolve => { resolveFail = resolve; });
   const docEdit = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
       }
-      if (path === '/api/translations') {
-        await failGate;
-        return {
-          response: new Response(null, { status: 429 }),
-          value: { status: 'unavailable', reason: 'translation_pool_exhausted' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: documentRoute(async () => { await failGate; return refusal(429, 'translation_pool_exhausted'); }).streamPost,
   });
   docEdit.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
   docEdit.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
@@ -690,24 +646,19 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   // Scenario C: user adds an explicit alignment while first staged request is in flight -> late 200 must abort commit and preserve new alignment!
   let resolveOk;
   const okGate = new Promise(resolve => { resolveOk = resolve; });
+  const routeOk = documentRoute(async () => { await okGate; return 'Late translated Para 2.'; });
   const docAlign = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
       }
-      if (path === '/api/translations') {
-        await okGate;
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text: 'Late translated Para 2.', direction: 'en', dictionary_miss: false, request_id: 'tr-late' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: routeOk.streamPost,
   });
   docAlign.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
   docAlign.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
@@ -721,6 +672,7 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   );
   assert.equal(recorded, true);
   const alignmentsBeforeResolve = docAlign.getSnapshot().draft.alignments;
+  assert.equal(routeOk.calls.length, 1, 'the request was in flight when the alignment was added');
   resolveOk();
   await runPromiseC;
   await flushMicrotasks();
@@ -766,7 +718,7 @@ test('Item #2 (PRRT_kwDOVe07hM68zizN): 1899-scalar split para + 2 merged TM-reus
 
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -890,7 +842,7 @@ test('Item #3a & #3b: whitespace-padded TM target matches Layer 1 core key, and 
 
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => paddedEntries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
@@ -1037,23 +989,19 @@ test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse
   const s3Edited = '末段：纯词典命中。';
 
   // #5a: kind !== 'llm' (exact/fuzzy/noop) must NOT count as modelCalls
+  const routeDict = documentRoute(() => 'Exact dictionary hit.', { kind: 'exact' });
   const docDict = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
     post: async (path, body) => {
       if (path === '/api/structure-checks') {
         return { response: new Response(null, { status: 200 }), value: okStructureResponse(body) };
       }
-      if (path === '/api/translations') {
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'exact', text: 'Exact dictionary hit.', direction: 'en', dictionary_miss: false, request_id: 'tr-dict' },
-        };
-      }
       throw new Error(`Unexpected path: ${path}`);
     },
+    streamPost: routeDict.streamPost,
   });
   docDict.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
   await docDict.startTranslateRun();
@@ -1064,26 +1012,24 @@ test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse
   assert.equal(docDict.getSnapshot().tmReceipt?.modelCalls, 0, 'dictionary exact/fuzzy/noop replies must not increment modelCalls');
 
   // #5c: single-pair translatePair clears stale tmReceipt on start
+  const beforePair = routeDict.calls.length;
   await docDict.translatePair(0);
+  assert.equal(routeDict.calls.length, beforePair + 1);
   assert.equal(docDict.getSnapshot().tmReceipt, null);
 
   // #5b: zero-reuse short multi-paragraph doc falling back to merged single blank request clears pendingRetranslate to 0!
+  const routeZero = documentRoute(() => 'T1.\n\nT2.\n\nT3.');
   const docZeroReuse = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: async () => BASIS,
-    post: async (path) => {
-      assert.equal(path, '/api/translations');
-      return {
-        response: new Response(null, { status: 200 }),
-        value: { kind: 'llm', text: 'T1.\n\nT2.\n\nT3.', direction: 'en', dictionary_miss: false, request_id: 'tr-merged' },
-      };
-    },
+    streamPost: routeZero.streamPost,
   });
   docZeroReuse.editText('source', '全新第一段。\n\n全新第二段。\n\n全新第三段。');
   await docZeroReuse.startTranslateRun();
   await flushMicrotasks();
+  assert.equal(routeZero.calls.length, 1);
   const zSnap = docZeroReuse.getSnapshot();
   assert.equal(zSnap.tmReceipt?.reused, 0);
   assert.equal(zSnap.tmReceipt?.retranslated, 3);
@@ -1122,7 +1068,7 @@ test('PRRT_kwDOVe07hM68z371: oversized (3001-scalar & 2100-scalar) explicit alig
 
   const doc3001 = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       return {
@@ -1251,7 +1197,7 @@ test('PRRT_kwDOVe07hM68z371: oversized (3001-scalar & 2100-scalar) explicit alig
 
   const doc2100 = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_STRUCTURE_CHECK],
+    initialCapabilities: CAPS,
     post: async (path, body) => {
       assert.equal(path, '/api/structure-checks');
       return {
@@ -1315,7 +1261,7 @@ test('auto TM batch reuse force-refreshes cached dictionary identity within 10m 
     fetch: async (path) => {
       if (path === '/api/capabilities') {
         return new Response(JSON.stringify({
-          capabilities: [CAPABILITY_DICTIONARY_IDENTITY, CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+          capabilities: [CAPABILITY_DICTIONARY_IDENTITY, ...CAPS],
           request_id: 'cap-1',
         }), { status: 200 });
       }
@@ -1343,21 +1289,17 @@ test('auto TM batch reuse force-refreshes cached dictionary identity within 10m 
   };
 
   const calls = [];
+  const route = documentRoute(text => `Fresh(${text})`);
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
-    initialCapabilities: [CAPABILITY_DICTIONARY_IDENTITY, CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+    initialCapabilities: [CAPABILITY_DICTIONARY_IDENTITY, ...CAPS],
     getTmEntries: () => entries,
     resolveTmAutoReuseBasis: (liveLatest) => resolveTmAutoReuseBasisFromRuntime(runtime, liveLatest, { now: clock }),
     post: async (path, body) => {
       calls.push({ path, body });
-      if (path === '/api/translations') {
-        return {
-          response: new Response(null, { status: 200 }),
-          value: { kind: 'llm', text: `Fresh(${body.text})`, direction: 'en', dictionary_miss: false, request_id: 'req-fresh' },
-        };
-      }
       throw new Error(`Unexpected POST to ${path}`);
     },
+    streamPost: route.streamPost,
   });
 
   doc.editText('source', `${s1}\n\n${s2}\n\n${s3}`);
@@ -1370,7 +1312,7 @@ test('auto TM batch reuse force-refreshes cached dictionary identity within 10m 
   assert.equal(snap.tmReceipt?.staleOrUnknown, 3);
   assert.equal(snap.tmReceipt?.termsDbRevision, revV2);
   assert.equal(snap.tmReceipt?.gameVersion, '3.8.0');
-  assert.equal(calls.filter(c => c.path === '/api/translations').length, 1);
+  assert.equal(route.calls.length, 1);
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 0);
   assert.equal(snap.draft.target, `Fresh(${s1}\n\n${s2}\n\n${s3})`);
 });
@@ -1385,15 +1327,11 @@ test('replacing a translation through translation memory is one undo step, whate
   for (const [paragraphs, reused] of cases) {
     const doc = createWorkbenchController({
       initialMode: 'manuscript',
-      initialCapabilities: [CAPABILITY_STRUCTURE_CHECK, CAPABILITY_TRANSLATION_CONTEXT],
+      initialCapabilities: CAPS,
       getTmEntries: () => entries,
       resolveTmAutoReuseBasis: async () => BASIS,
-      post: async (path, body) => ({
-        response: new Response(null, { status: 200 }),
-        value: path === '/api/structure-checks'
-          ? okStructureResponse(body)
-          : { kind: 'llm', text: 'Model.', direction: 'en', dictionary_miss: false, request_id: 'req-tr' },
-      }),
+      post: async (path, body) => ({ response: new Response(null, { status: 200 }), value: okStructureResponse(body) }),
+      streamPost: documentRoute(() => 'Model.').streamPost,
     });
     const revised = 'Revised one.\n\nRevised two.\n\nRevised three.';
     doc.editText('source', paragraphs.join('\n\n'));

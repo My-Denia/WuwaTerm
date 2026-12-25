@@ -13,7 +13,7 @@ and there is no SLA.
 
 - **Repository fact:** This repository is a separately built Hosted / Cloudflare Worker
   BFF. The browser calls only same-origin `/api/pool`, `/api/terms`,
-  `/api/translations`, `/api/translations/stream`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
+  `/api/documents/translations`, `/api/reviews`, `/api/capabilities`, `/api/semantic-reviews`,
   `/api/structure-checks` and the on-demand `/api/meta`; the server-side proxy holds the device credential and
   calls the published `/v1` contract. There is no visitor account system in
   this application code.
@@ -40,7 +40,7 @@ and there is no SLA.
 
 `/api/capabilities` reports which optional features the service lists
 (`ambiguous-mention-v1`, `semantic-review-v1`, `structure-check-v1`,
-`translation-context-v1`); any other name is dropped. The probe is not charged to
+`document-translation-v1`); any other name is dropped. The probe is not charged to
 the shared pool and its result is cached for a few minutes. An old service that
 answers 404 is treated as listing nothing. `/api/semantic-reviews` sends one
 paired segment to the service's model only when the service lists
@@ -276,9 +276,8 @@ public Site does not enable it; a self-hosted Core can turn it on explicitly.
 The track appears only when `/api/capabilities` lists `semantic-review-v1`, and
 then carries an "Experimental" label. Without it the workbench shows no semantic
 panel and everything else works the same: term review (per segment for long
-manuscripts), translation with previous-segment context and precedents when
-`translation-context-v1` is listed, segment progress, manual splitting, import,
-export and re-review. A v2 manuscript imported there keeps its semantic decisions
+manuscripts), translation (Core derives its context), segment progress, manual
+splitting, import, export and re-review. A v2 manuscript imported there keeps its semantic decisions
 and writes them back unchanged. Issues are listed in two tracks: term constraints
 (literal dictionary matches, deterministic, no model) and semantic issues (model
 output, labelled as possibly wrong). They can be filtered by status, category and
@@ -513,7 +512,7 @@ another admission. This is not a time-based deletion promise.
 | Translation | 30 admissions and 12,000 raw Unicode characters / UTC day |
 | Optional meta | 60 admissions / UTC day |
 | Review | 60 admissions / UTC day; does not increment translation or character counters |
-| Inputs | query <=200 trimmed Unicode characters; translation <=2,000 raw characters; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
+| Inputs | query <=200 trimmed Unicode characters; a translation request carries the whole manuscript, at most 200,000 characters, and is charged at most 2,000 of them; review source and target each <=2,000 raw characters; streamed body <=32,768 bytes (65,536 for reviews and structure checks, 4 MiB for document translation) |
 
 Terms, translations and reviews have independent daily counters. Disabling translation,
 exhausting its count or character pool, or VPS model unavailability does not
@@ -626,17 +625,18 @@ JavaScript chunks before deploying:
 
    The public Web is a Vite/vinext build. Starting at the previous
    `vinext-client-entry-manifest.json`, the script follows quoted relative ESM
-   specifiers (static, re-export and dynamic `import()`) with a visited set,
-   and copies only the reachable `client/_next/static/chunks/<hash>.js` files
-   the new artifact lacks. A chunk the previous entry graph cannot reach is
-   left behind. It writes the bytes it already read with flag `wx`, so an
-   existing path is never overwritten; a same-named chunk with different
-   content, a symlink, a missing dependency or a path outside
-   `client/_next/static` aborts before anything is written. Non-JavaScript
-   specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are ignored, and
-   `new URL(..., import.meta.url)` references (the worker URLs) are checked but
-   not copied. Run it again after a successful merge: it is idempotent and
-   still walks the previous chunks.
+   specifiers (static, re-export and dynamic `import()`) and `new URL(...,
+   import.meta.url)` static asset references with a visited set, and copies
+   only the reachable `client/_next/static/chunks/<hash>.js` chunks and
+   `client/_next/static/workers/<name>-<hash>.js` workers the new artifact
+   lacks. An asset the previous entry graph cannot reach is left behind. It
+   writes the bytes it already read with flag `wx`, so an existing path is
+   never overwritten; a same-named chunk or worker with identical bytes is
+   skipped, while one with different content, a symlink, a missing dependency
+   or a path outside `client/_next/static` aborts before anything is written.
+   Non-JavaScript specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are
+   ignored. Run it again after a successful merge: it is idempotent and still
+   walks the previous graph.
 4. Deploy the staged directory through the existing Sites procedure, keeping
    the previous version for rollback, and read back that the retained chunk
    URLs answer 200.

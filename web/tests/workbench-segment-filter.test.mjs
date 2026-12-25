@@ -29,6 +29,7 @@ import {
   selectBatchConfirmEligible,
 } from '../lib/workbench-segment-filter.ts';
 import { directionOf } from '../lib/direction.js';
+import { documentRoute } from './helpers/document-fake.mjs';
 
 const STAMP = new Date('2026-12-14T00:00:00Z');
 
@@ -131,10 +132,8 @@ function makeMachineDoc(replyTarget) {
   const targetRef = typeof replyTarget === 'function' ? replyTarget : () => replyTarget;
   return createWorkbenchController({
     disableLocalStructureWorker: true,
-    post: async (_path, body) => ({
-      response: new Response(null, { status: 200 }),
-      value: { text: targetRef(body), kind: 'llm', direction: 'en' },
-    }),
+    // `replyTarget` is what the model writes for one unit, a string or a function of the unit's text.
+    streamPost: documentRoute(text => targetRef(text)).streamPost,
   });
 }
 
@@ -519,7 +518,7 @@ test('auto-propagate updates same-context untouched machine duplicates in one un
   ];
 
   let paraCursor = 0;
-  const doc = makeMachineDoc(body => String(body.text).split('\n\n').map(() => fullTargetList[paraCursor++] ?? 'Fallback').join('\n\n'));
+  const doc = makeMachineDoc(text => text.split('\n\n').map(() => fullTargetList[paraCursor++] ?? 'Fallback').join('\n\n'));
   doc.replaceWithText(fullSource);
   await doc.startTranslateRun();
   for (let tick = 0; tick < 80 && doc.getSnapshot().run.phase !== 'done'; tick += 1) {

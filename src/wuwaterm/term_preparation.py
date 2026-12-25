@@ -18,7 +18,10 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
 )
-from .domain_knowledge import has_query_domain_context
+from .domain_knowledge import (
+    has_query_domain_context,
+    is_lowercase_english_for_capitalized_official,
+)
 from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
@@ -719,6 +722,40 @@ def _recorded_spelling_supported(source: str, matched_text: str) -> bool:
     return False
 
 
+def split_lowercase_reference(
+    ref: TermReference,
+    occurrences: Sequence[TermOccurrence],
+    *,
+    to_chinese: bool,
+) -> tuple[TermReference, ...]:
+    """Attach ``occurrences`` to ``ref``, splitting lowercase English mentions.
+
+    When merging per-unit references into a whole-document batch on ``en->zh``,
+    a capitalized proper-noun occurrence in one segment must not merge with an
+    all-lowercase ordinary occurrence in another segment and lift it out of the
+    Extra tier.
+    """
+    occs = tuple(occurrences)
+    if not (to_chinese and occs and ref.source != ref.source.lower()):
+        return (replace(ref, occurrences=occs),)
+    low_src = ref.source.lower()
+    buckets: dict[str, list[TermOccurrence]] = {}
+    for occ in occs:
+        if is_lowercase_english_for_capitalized_official(occ.matched_text, ref.en):
+            target_src = (
+                low_src
+                if _recorded_spelling_supported(low_src, occ.matched_text)
+                else occ.matched_text
+            )
+            buckets.setdefault(target_src, []).append(occ)
+        else:
+            buckets.setdefault(ref.source, []).append(occ)
+    return tuple(
+        replace(ref, source=bucket_src, occurrences=tuple(bucket_occs))
+        for bucket_src, bucket_occs in buckets.items()
+    )
+
+
 def _snap_out_of_markup(
     text: str, pos: int, *, forward: bool, lower_bound: int, upper_bound: int
 ) -> int:
@@ -1174,6 +1211,19 @@ def _uninflected(
     )
 
 
+def _span_matches_surface_set(span: TermSpan, surfaces: frozenset[str]) -> bool:
+    """Return whether ``span`` or its canonical English surface belongs to ``surfaces``."""
+    if not surfaces:
+        return False
+    if span.source in surfaces:
+        return True
+    return (
+        span.source != span.official[0]
+        and not has_cjk(span.source)
+        and span.official[1] in surfaces
+    )
+
+
 def _paragraphs_with_official_terms(
     context_text: str,
     para_spans: Sequence[tuple[int, int]],
@@ -1215,7 +1265,7 @@ def _paragraphs_with_official_terms(
     qualifying: set[int] = {
         _paragraph_index(para_spans, span.start)
         for span in primary_spans
-        if span.source not in reference_only
+        if not _span_matches_surface_set(span, reference_only)
     }
     for source, _official in (
         _single_char_sources(lockable)
@@ -1263,7 +1313,7 @@ def _span_decision(
     )
     ambiguous = len({(pair_zh, pair_en) for pair_zh, pair_en, _c in choices}) > 1
     is_soft = span.source in soft_sources
-    if span.source in reference_only or is_soft or ambiguous:
+    if _span_matches_surface_set(span, reference_only) or is_soft or ambiguous:
         return ("keep" if to_chinese is None else "reference"), category, ambiguous, is_soft
     if to_chinese is not None and category and is_contextual_reference(
         category, to_chinese=to_chinese
@@ -1819,7 +1869,10 @@ def prepare_term_segment(
         (bool(soft_sources) and any(key in text for key in soft_sources))
         or (
             bool(context_gated_reference_only)
-            and any(span.source in context_gated_reference_only for span in selected)
+            and any(
+                _span_matches_surface_set(span, context_gated_reference_only)
+                for span in selected
+            )
         )
         or bool(soft_matches)
     )
@@ -1951,7 +2004,7 @@ def prepare_term_segment(
             parts.append(source[start:end])
             suppressed_derived = (
                 decision == "reference"
-                and span.source in context_gated_reference_only
+                and _span_matches_surface_set(span, context_gated_reference_only)
                 and _paragraph_index(para_spans, context_offset + span.start)
                 not in official_paragraphs
             )
@@ -1966,7 +2019,7 @@ def prepare_term_segment(
                     reason = "soft_casing"
                 elif ambiguous:
                     reason = "ambiguous_alternative"
-                elif span.source in reference_only:
+                elif _span_matches_surface_set(span, reference_only):
                     reason = "reference_only"
                 else:
                     reason = "contextual"
@@ -1987,13 +2040,27 @@ def prepare_term_segment(
                         else "admitted"
                     ),
                 )
+                canonical_source = (
+                    en
+                    if (
+                        soft_reference
+                        or (
+                            reason == "reference_only"
+                            and to_chinese is True
+                            and bool(en)
+                            and span.source != span.official[0]
+                            and not has_cjk(span.source)
+                        )
+                    )
+                    else span.source
+                )
                 for choice_zh, choice_en, choice_category in choices or (
                     (zh, en, category),
                 ):
                     _append_reference_occurrence(
                         references,
                         index_by_key,
-                        source=en if soft_reference else span.source,
+                        source=canonical_source,
                         zh=choice_zh,
                         en=choice_en,
                         category=choice_category,

@@ -4,6 +4,7 @@ import { msg } from '../../lib/messages.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
 import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 import { S, fillPair, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
+import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 // One document workspace: quick translation and manuscript review are two layouts of one controller. A long text, an
 // imported manuscript or an explicit switch moves to manuscript mode in place, with no handoff dialog and nothing lost;
@@ -26,12 +27,12 @@ async function open(page) {
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     calls.push(path);
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1'], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1', 'document-translation-v1'], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: POOL });
-    if (path === '/api/translations') {
+    if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
       translations.push(body);
-      return route.fulfill({ json: { kind: 'exact', text: 'Jinhsi.', direction: body.to ?? 'en', dictionary_miss: false, request_id: 'synthetic-translation' } });
+      return fulfillDocument(route, body, 'Jinhsi.', { kind: 'exact', requestId: 'synthetic-translation' });
     }
     if (path === '/api/reviews') {
       const body = route.request().postDataJSON();
@@ -69,7 +70,7 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   await source.fill('今汐。');
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
-  expect(translations).toEqual([{ text: '今汐。', context: {} }]);
+  expect(translations.map(body => [body.source, body.to])).toEqual([['今汐。', undefined]]);
   await expect(page.locator('.translation-result')).toContainText(m.translation.kindExact);
 
   // Typing on past the limit: the same editor keeps focus and caret, and the switch asks nothing.
@@ -101,7 +102,7 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   expect(await storage(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 
-test('updating a translation is the main button only while it is still the machine text', async ({ page }) => {
+test('continuing over a changed source is the main button only while the translation is still machine text', async ({ page }) => {
   await open(page);
   await page.locator('#review-source').fill('今汐。');
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
@@ -109,9 +110,12 @@ test('updating a translation is the main button only while it is still the machi
   await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
   await fillEditor(page, '#review-source', '今汐。今汐。');
   const update = page.getByRole('button', { name: m.review.translateUpdate, exact: true });
-  await expect(update).not.toHaveClass(/secondary-button/);
+  const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
+  await expect(resume).toHaveClass(/primary-button/);
+  await expect(update).toHaveClass(/secondary-button/);
   await fillEditor(page, '#review-target', 'My own wording.');
   await fillEditor(page, '#review-source', '今汐。今汐。今汐。');
+  await expect(resume).toHaveCount(0);
   await expect(update).toHaveClass(/secondary-button/);
 });
 
