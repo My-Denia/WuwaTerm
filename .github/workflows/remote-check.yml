@@ -1,17 +1,13 @@
 name: Remote check
-run-name: Remote check (${{ inputs.setup }}) ${{ inputs.ref }}
+run-name: Remote check (${{ inputs.setup }}) ${{ github.ref_name }}
 
 # Manual runner for checks that are too heavy for a development machine: a
 # selection of tests, a mutation check, a browser spec, a main-versus-branch
-# benchmark. It gates nothing. Commands and logs are public. AGENTS.md
-# "Validation" has the example call.
+# benchmark. It runs on the branch it is dispatched for and gates nothing.
+# Commands and logs are public. AGENTS.md "Validation" has the example call.
 on:
   workflow_dispatch:
     inputs:
-      ref:
-        description: Branch or full commit SHA to check out
-        required: true
-        type: string
       setup:
         description: What to install before the command
         required: true
@@ -25,10 +21,6 @@ on:
 permissions:
   contents: read
 
-# A dispatch runs in main's cache scope while executing any ref, so it may
-# restore the caches Web CI saves on main but never write one.
-cache-mode: read
-
 jobs:
   run:
     name: command ${{ strategy.job-index }}
@@ -39,11 +31,10 @@ jobs:
       matrix:
         command: ${{ fromJSON(inputs.commands) }}
     steps:
-      # Full history, so a command can put main next to the ref under test:
+      # Full history, so a command can put main or an older commit next to the branch:
       # git worktree add ../main origin/main
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.ref }}
           fetch-depth: 0
           persist-credentials: false
 
@@ -58,7 +49,7 @@ jobs:
           set -euo pipefail
           python -m pip install -U pip uv==0.11.3 "maturin==1.16.0"
           uv sync --locked --python 3.11 --extra api --extra dev
-          WUWATERM_KERNEL_SOURCE_COMMIT=$(git rev-parse HEAD) maturin build --locked --release \
+          WUWATERM_KERNEL_SOURCE_COMMIT=$GITHUB_SHA maturin build --locked --release \
             --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
             --interpreter python --out "$RUNNER_TEMP/native-wheel"
           uv pip install --python .venv/bin/python "$RUNNER_TEMP"/native-wheel/*.whl
@@ -94,9 +85,7 @@ jobs:
           COMMAND: ${{ matrix.command }}
         run: |
           set -euo pipefail
-          commit=$(git rev-parse HEAD)
           log="$RUNNER_TEMP/command.log"
-          echo "commit $commit"
           code=0
           SECONDS=0
           # A file, not a pipe: a server the command leaves running would hold the pipe open.
@@ -104,7 +93,7 @@ jobs:
           cat "$log"
           echo "exit $code after ${SECONDS}s"
           {
-            printf '### exit %s after %ss\n\nCommit %s; last 200 lines, the job log has all of them.\n\n' "$code" "$SECONDS" "$commit"
+            printf '### exit %s after %ss\n\nLast 200 lines; the job log has all of them.\n\n' "$code" "$SECONDS"
             printf '~~~~~~text\n$ %s\n' "$COMMAND"
             tail -n 200 "$log"
             printf '\n~~~~~~\n'
