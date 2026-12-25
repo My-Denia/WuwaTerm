@@ -43,6 +43,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   `/usr/local/share/wuwaterm/install-probe.json`. WuwaTerm-Telegram releases up
   to `0.19.1` build from their own pinned Core commit and are unaffected.
 
+### Fixed
+
+- Continuing a long translation after reopening or editing the manuscript keeps
+  the segments of the first run. With 1,801 to 2,000 characters left, Core used
+  to join them into one new segment, and a site quota counted text it had
+  already counted.
+
 ### Upgrade
 
 Update these older clients before or together with Core:

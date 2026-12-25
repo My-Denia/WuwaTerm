@@ -2,6 +2,10 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+  setSharedTextKernelClientOverride,
+} from '../lib/structure-worker-client.ts';
+import {
+  applyConsistencyPatchesToDraft,
   buildOfficialTermIndex,
   collectSessionOfficialTerms,
   extractConsistencySegments,
@@ -332,8 +336,25 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   load(long);
   const secondUnit = await doc.previewConsistencyFix({ ...request, segmentIndices: [1] }, index);
   assert.deepEqual(secondUnit.apply(new Set([1]), index).reviewIndices, [1]);
-  const oversized = makeDraft(Array(513).fill('秧秧：你好。').join('\n\n'), Array(513).fill('Yanyang: Hello.').join('\n\n'));
-  assert.equal((await scanConsistencyLqa(oversized, { termbaseEntries: entries })).truncated, true);
+  const longManuscript = makeDraft(
+    Array.from({ length: 600 }, (_, i) => `秧秧：第${i}句。`).join('\n\n'),
+    Array.from({ length: 600 }, (_, i) => (i === 0 ? 'Yangyang: Line 0.' : `Yanyang: Line ${i}.`)).join('\n\n'),
+  );
+  const longScan = await scanConsistencyLqa(longManuscript, { termbaseEntries: entries });
+  assert.equal(longScan.truncated, false);
+  assert.equal(longScan.scannedSegments, 600);
+  assert.deepEqual(longScan.inconsistencies[0].variants.map(v => v.segmentIndices.length), [599, 1]);
+  const longPlan = await planConsistencyPropagation(
+    longManuscript,
+    { kind: 'source_rendering_inconsistency', source: '秧秧', chosenTarget: 'Yangyang', segmentIndices: [512, 599] },
+    { termbaseEntries: entries },
+  );
+  assert.equal(longPlan.truncated, false);
+  assert.deepEqual(longPlan.appliedSegments, [512, 599]);
+  const longApplied = applyConsistencyPatchesToDraft(longManuscript, longPlan.patches);
+  assert.equal(longApplied.appliedCount, 2);
+  assert.equal(longApplied.draft.target.split('\n\n')[512], 'Yangyang: Line 512.');
+  assert.equal(longApplied.draft.target.split('\n\n')[599], 'Yangyang: Line 599.');
   doc.dispose();
 });
 
@@ -367,6 +388,44 @@ test('making a name the same everywhere leaves the confirmed paragraphs, and onl
         `${confirmed.includes(i) ? 'Yanyang' : 'Yangyang'}: Line ${i}.`)));
       opened.dispose();
     }
+  }
+});
+
+test('anchor extraction failure marks scan truncated instead of silently listing only first_segment', async () => {
+  const draft = makeDraft(
+    '心：第一句。\n\n心：第二句。\n\n心：第三句。',
+    'Heart: First.\n\nHsin: Second.\n\nHeart: Third.',
+    'en',
+  );
+  setSharedTextKernelClientOverride({
+    lqaScan: async () => ({
+      ok: true,
+      result: {
+        scan: {
+          ok: true,
+          data: {
+            direction: 'en',
+            variants: {
+              心: {
+                heart: { target: 'Heart', count: 2, first_segment: 0 },
+                hsin: { target: 'Hsin', count: 1, first_segment: 1 },
+              },
+            },
+            drifts: {},
+            collisions: [],
+            truncated: false,
+          },
+        },
+        anchors: { ok: false, error: { code: 'anchor_limit' } },
+      },
+    }),
+  });
+  try {
+    const scan = await scanConsistencyLqa(draft);
+    assert.equal(scan.truncated, true);
+    assert.equal(scan.inconsistencies.length, 1);
+  } finally {
+    setSharedTextKernelClientOverride(null);
   }
 });
 
@@ -460,4 +519,12 @@ test('ASCII source terms respect kernel word boundaries in collision previews an
   assert.deepEqual(plan.patches, []);
   assert.deepEqual(plan.skippedSegments, [{ segmentIndex: 4, reason: 'official_collision' }]);
   doc.dispose();
+});
+
+test('a manuscript over the request limit says the check is partial instead of asking for a retry', async () => {
+  const lines = (text, pad) => Array.from({ length: 3000 }, (_, i) => `${text}${i}${pad.repeat(900)}`).join('\n\n');
+  const draft = makeDraft(lines('心：第', '长'), lines('Heart: Line ', 'x'));
+  assert.equal((await scanConsistencyLqa(draft)).truncated, true);
+  const plan = await planConsistencyPropagation(draft, { kind: 'source_rendering_inconsistency', source: '心', chosenTarget: 'Hsin' });
+  assert.deepEqual([plan.truncated, plan.patches.length, plan.skippedSegments.length], [true, 0, 3000]);
 });
