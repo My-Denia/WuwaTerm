@@ -1581,7 +1581,7 @@ def _fit_candidate_to_budget(
     candidate: DomainKnowledgeCandidate, remaining: int
 ) -> tuple[DomainKnowledgeCandidate, int] | None:
     # Prompts no longer render the gloss but still charge it: uncharged, the
-    # space went to lower-ranked everyday-word entries, almost all of them wrong.
+    # space went to lower-ranked entries, almost all of them everyday words.
     base_cost = len(candidate.source_surface) + len(candidate.zh) + len(candidate.en)
     if base_cost > remaining:
         return None

@@ -47,6 +47,7 @@ from wuwaterm.knowledge_db import (
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
     decide_surface_shield,
+    kb_builder_identity_mismatches,
 )
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
@@ -3263,7 +3264,7 @@ def test_cjk_leading_stem_end_to_end_rebuilt_temp_kb(tmp_path: Path):
 
 
 def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     """Builder v2 fingerprint rejects stem-stripped or forged DBs and gates legacy DBs behind --allow-legacy-builder."""
     terms_db = tmp_path / "terms.db"
@@ -3299,6 +3300,12 @@ def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
     assert meta["kb_schema_version"] == KB_SCHEMA_VERSION
     assert meta["kb_builder_version"] == KB_BUILDER_VERSION
     assert meta["kb_feature_fingerprint"] == compute_kb_feature_fingerprint()
+    # Raising the content version alone marks this artifact as out of date.
+    with monkeypatch.context() as patch:
+        patch.setattr("wuwaterm.knowledge_db.KB_CONTENT_VERSION", "next")
+        assert [field for field, _, _ in kb_builder_identity_mismatches(meta)] == [
+            "kb_feature_fingerprint"
+        ]
 
     # Anti-forgery 1: Stripping ALL leading stems while keeping v2 metadata MUST fail
     # (even with allow_legacy_builder=True), eliminating the old self-referential heuristic.

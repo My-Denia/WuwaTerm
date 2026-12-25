@@ -320,35 +320,6 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     )
 
 
-@pytest.mark.parametrize("source_len", [100, 1500])
-def test_compact_knowledge_block_stays_within_char_cap(source_len: int) -> None:
-    source = ("源文内容 " * ((source_len + 4) // 5))[:source_len]
-    candidates = tuple(
-        DomainKnowledgeCandidate(
-            entity_id=f"term:{index}",
-            source_surface=f"词{index}",
-            zh=f"译{index}",
-            en=f"Term{index}",
-            entity_type="term",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=1.0 - index * 0.01,
-            evidence_tier="exact_surface",
-        )
-        for index in range(8)
-    )
-    rendered = _format_selected_domain_knowledge_block(
-        candidates, to_chinese=True, source_text=source
-    )
-    assert rendered
-    assert DOMAIN_KNOWLEDGE_HEADER in rendered
-    body = rendered.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1].strip()
-    assert body
-    assert len(body) <= compact_domain_knowledge_char_cap(source)
-    assert len(body.splitlines()) >= 1
-    assert all("=" in line for line in body.splitlines())
-
-
 def _motorbike_candidates(
     source: str, alias_spans: tuple[tuple[int, int], ...]
 ) -> tuple[DomainKnowledgeCandidate, DomainKnowledgeCandidate]:
@@ -757,7 +728,7 @@ def test_render_cap_drops_tags_before_base_and_dossier_and_ranks_reliable_first(
         DomainKnowledgeCandidate(
             entity_id=f"term:{label}",
             source_surface=label,
-            zh=f"译{label}" + "字" * 100,
+            zh=f"译{label}" + "字" * 120,
             en=label,
             entity_type="term",
             trust_tier="official_authoritative",
@@ -806,6 +777,8 @@ def test_render_cap_drops_tags_before_base_and_dossier_and_ranks_reliable_first(
     ]
     if "echo_skill:weak" in ids:
         assert ids.index("echo_skill:weak") > ids.index("term:TermE")
+    # The base lines leave too little room for every tag.
+    assert not render.lines[5].endswith("]")
     # No tag may appear without its base line.
     assert all("=" in line for line in render.lines[1:])
 

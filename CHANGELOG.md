@@ -13,10 +13,15 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   word, some with raw game markup, and all 6 `senses:` hints only repeated the
   name already given. Candidate names, type tags and pronoun hints are
   unchanged, and `prompt_references` items report only text that was sent.
-  `/v1/knowledge/query` and `/v1/knowledge/inspect` still return this data.
+  `/v1/knowledge/query` still returns descriptions and
+  `/v1/knowledge/inspect` still returns senses.
 - Knowledge builds no longer treat the term table's internal editor label as an
   official alias. `同行`, the label for `同排`, had turned "travelling together"
-  into `Same Row`. Takes effect after `knowledge.db` is rebuilt.
+  into `Same Row`. The fix needs a rebuilt `knowledge.db`, so run a full data
+  update after upgrading; the old database keeps working until then. On a
+  server, `--runtime-only` refuses the old database and says to run a full
+  update. A local install shows its data as out of date and offers the update;
+  running it once is enough.
 
 ## 0.40.0 - 2026-12-25
 

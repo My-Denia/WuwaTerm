@@ -79,6 +79,11 @@ KB_SCHEMA_VERSION = "1"
 # builder identity below is what tells an operator to rebuild.
 KB_BUILDER_VERSION = "6"
 
+# Bump when the builder produces different rows from the same official data.
+# It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
+# the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
+KB_CONTENT_VERSION = "1"
+
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
 # a non-CJK surface such as a CV's Latin name, which is mined even when that CV
@@ -137,6 +142,7 @@ def compute_kb_feature_fingerprint() -> str:
     payload = json.dumps(
         {
             "builder_version": KB_BUILDER_VERSION,
+            "content_version": KB_CONTENT_VERSION,
             "curated_aliases_sha256": aliases_digest,
             "schema_version": KB_SCHEMA_VERSION,
         },
@@ -155,12 +161,12 @@ def kb_builder_identity_mismatches(
 
     ``kb_builder_version`` and ``kb_feature_fingerprint`` together are the
     identity a reader binds an artifact to. The fingerprint hashes the builder
-    version, the schema version and the packaged curated-alias digest, so an
-    equal builder version alone does not prove the artifact was built by this
-    contract: a changed alias digest or schema drifts the fingerprint while
-    ``kb_builder_version`` still matches. Reporting every mismatched field, and
-    only those, keeps a diagnostic from claiming drift while printing equal
-    values.
+    version, the content version, the schema version and the packaged
+    curated-alias digest, so an equal builder version alone does not prove the
+    artifact was built by this contract: a changed content version, alias
+    digest or schema drifts the fingerprint while ``kb_builder_version`` still
+    matches. Reporting every mismatched field, and only those, keeps a
+    diagnostic from claiming drift while printing equal values.
     """
     mismatches: list[tuple[str, str, str]] = []
     actual_builder_version = metadata.get("kb_builder_version")

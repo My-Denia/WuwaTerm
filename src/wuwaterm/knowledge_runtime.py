@@ -137,7 +137,7 @@ class DomainKnowledgeCandidatesResult:
 
     candidates: tuple[DomainKnowledgeCandidate, ...] = ()
     knowledge_revision: str | None = None
-    # Bounded v6 archive/sense hints read in the same snapshot as the
+    # Bounded v6 archive hints read in the same snapshot as the
     # candidates. They never enter ``candidates`` and default to empty, so a
     # v5 artifact or an old caller is unchanged.
     structured_facts: tuple[StructuredEntityFact, ...] = ()
