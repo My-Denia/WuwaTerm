@@ -734,39 +734,8 @@ def test_errors_fallbacks_markup_and_disabled_cache_never_cache(
     assert fallback_out.kind == KIND_DICTIONARY_FALLBACK
     assert cache.stats()["entries"] == 1
 
-    # 3. markup_translator path bypasses cache completely.
+    # 3. max_entries=0 disables caching.
     _configure_llm(monkeypatch)
-    markup_calls = 0
-
-    async def fake_markup(markup: str, *, to_chinese: bool, before_llm_call=None):
-        nonlocal markup_calls
-        markup_calls += 1
-        from wuwaterm.application import MarkupTranslation
-
-        return MarkupTranslation(text="<b>Markup</b>")
-
-    markup_job = TranslationJob(text="Markup text", markup="<b>Markup text</b>")
-    asyncio.run(
-        translate_request_async(
-            translator.service,
-            translator,
-            markup_job,
-            markup_translator=fake_markup,
-            translation_cache=cache,
-        )
-    )
-    asyncio.run(
-        translate_request_async(
-            translator.service,
-            translator,
-            markup_job,
-            markup_translator=fake_markup,
-            translation_cache=cache,
-        )
-    )
-    assert markup_calls == 2
-
-    # 4. max_entries=0 disables caching.
     disabled_cache = TranslationCache(max_entries=0, ttl_seconds=60.0)
     assert not disabled_cache.enabled
     assert not disabled_cache.put("k", text="v", to_chinese=False)

@@ -4,6 +4,9 @@
 - Date: 2026-08-11
 - Amends the context of [ADR 0001](0001-telegram-as-presentation-layer.md)
   and [ADR 0003](0003-long-polling-not-webhook.md)
+- Note (2026-12-26): After standalone `WuwaTerm-Telegram` 0.20.0 moved to `/v1`
+  HTTP only, the in-process adapter-injectable `markup_translator` step in
+  `src/wuwaterm/application.py` no longer applies and has been removed.
 
 ## Context
 
