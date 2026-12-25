@@ -76,6 +76,8 @@ test('a paragraph written over by hand keeps its name after it is cut in two', a
 
 test('a paragraph confirmed in the memory panel or in the segment list keeps its name, and is not translated again unasked', async ({ page }) => {
   await openTranslated(page);
+  // Read when the memory opens, for the version its entries are kept with.
+  await page.route('**/api/meta', route => route.fulfill({ status: 503, json: { status: 'unavailable', reason: 'not_configured' } }));
   const { memory, review, segmentFilter, translation, workspace } = msg('zh');
   await setEditorSelection(page, '#review-source', 1, 1);
   await openInspectorTab(page, 'memory');
