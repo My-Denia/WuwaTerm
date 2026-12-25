@@ -847,9 +847,9 @@ export function ownershipRows(
   }));
 }
 
-// Until it is known which part translates which, translation taken for a part of two texts that merely pair, and different
-// line counts, are no news. Beside pairs already held, what was taken for a part is.
-const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept', 'mismatch']);
+// Until it is known which part translates which, translation taken for a part of two texts that merely pair is no news.
+// Beside pairs already held, it is.
+const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept']);
 
 /** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
 export function noticesToSay(draft: Draft): readonly Notice[] {

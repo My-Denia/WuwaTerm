@@ -180,3 +180,17 @@ test('a leftover translation stands for a new paragraph only once reworded, and 
   assert.deepEqual(said(), ['manual:3']);
   doc.dispose();
 });
+
+test('two pasted texts say where their paragraphs stopped lining up', () => {
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const said = () => noticesToSay(doc.getSnapshot().draft).map(({ kind, first, last }) => `${kind}:${first}-${last}`);
+  doc.editText('source', '甲地。\n\n乙地。丙山。');
+  doc.editText('target', 'A.\n\nB. Hill.');
+  doc.editText('target', 'A.\n\nB.\n\nHill.');
+  doc.editText('source', '甲地。\n\n乙地。\n\n丙山。');
+  // Every word is still there on both sides.
+  assert.deepEqual(said(), []);
+  doc.editText('target', 'A.\n\nHill.');
+  assert.deepEqual(said(), ['mismatch:3-5']);
+  doc.dispose();
+});
