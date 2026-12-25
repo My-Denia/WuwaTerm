@@ -15,9 +15,11 @@ import {
   scanConsistencyLqa,
   sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
-import { openProtection } from '../lib/workbench-protection.ts';
+import { openProtection, paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { freshSemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
+import { documentRoute } from './helpers/document-fake.mjs';
 
 function makeDraft(source, target, direction = 'en', alignments = null) {
   return { source, target, direction, alignments };
@@ -354,6 +356,39 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   assert.equal(longApplied.draft.target.split('\n\n')[512], 'Yangyang: Line 512.');
   assert.equal(longApplied.draft.target.split('\n\n')[599], 'Yangyang: Line 599.');
   doc.dispose();
+});
+
+test('making a name the same everywhere leaves the confirmed paragraphs, and only those', async () => {
+  const entries = [makeTermbaseEntry({ source: '秧秧', target: 'Yangyang' })];
+  const index = buildOfficialTermIndex([]);
+  const options = {
+    disableLocalStructureWorker: true, onPoolRefresh() {},
+    streamPost: documentRoute(text => text.replace(/秧秧：第(\d+)句[^\n]*/g, 'Yanyang: Line $1.')).streamPost,
+  };
+  // The checks take a manuscript in parts of up to 1,800 characters: one holds all four, two the fifty.
+  for (const [count, rest, confirmed] of [
+    [4, '', [2]], [4, '', [0]], [50, '，风从山谷那边吹过来，带着潮湿的气味，灯火一盏盏亮起，人们慢慢往回走', [1, 3]],
+  ]) {
+    const doc = createWorkbenchController(options);
+    doc.editText('source', Array.from({ length: count }, (_, i) => `秧秧：第${i}句${rest}。`).join('\n\n'));
+    await doc.startTranslateRun();
+    while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+    doc.recordConfirmedTargetProtection(buildSegmentStatusRows({ draft: doc.getSnapshot().draft }).filter(row => confirmed.includes(row.index)));
+    const again = createWorkbenchController(options);
+    const file = new TextEncoder().encode(doc.save().content);
+    await again.importFile({ name: 'saved.json', size: file.byteLength, arrayBuffer: async () => file.slice().buffer });
+    for (const opened of [doc, again]) {
+      const { draft, formatEnvelope } = opened.getSnapshot();
+      assert.deepEqual(paragraphProtectionOf(draft, formatEnvelope).map(entry => [entry.target_index, entry.origin]),
+        confirmed.map(at => [at, 'confirmed']));
+      opened.setTermbaseEntries(entries);
+      const preview = await opened.previewConsistencyFix((await scanConsistencyLqa(draft, { termbaseEntries: entries })).termbaseDrifts[0], index);
+      assert.equal(preview.apply(new Set(preview.plan.appliedSegments), index).applied, count - confirmed.length);
+      assert.deepEqual(opened.getSnapshot().draft.target.split('\n\n'), Array.from({ length: count }, (_, i) => (
+        `${confirmed.includes(i) ? 'Yanyang' : 'Yangyang'}: Line ${i}.`)));
+      opened.dispose();
+    }
+  }
 });
 
 test('anchor extraction failure marks scan truncated instead of silently listing only first_segment', async () => {
