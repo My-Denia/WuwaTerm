@@ -586,9 +586,8 @@ authoritative. The values shown by the live Site are a changing snapshot, not
 demonstrated sustainable throughput or an availability promise.
 
 The pool limits admitted upstream work and translation input. It does not
-guarantee a currency bill, fairness, availability, DDoS resistance, bounded
-inbound Worker/D1 requests, or a shared budget across the API and Telegram
-processes. A <=2,000-character client request uses the existing single model
+guarantee a currency bill, fairness, availability, DDoS resistance, or bounded
+inbound Worker/D1 requests. A <=2,000-character client request uses the existing single model
 attempt path, when dictionary-first processing requires it.
 
 ## Runtime configuration

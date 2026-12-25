@@ -30,9 +30,8 @@ now lives in `web/` here and the other two in their own repositories:
 - [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows): Windows
   desktop client calling `/v1` over HTTP,
 - [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram): standalone
-  Telegram bot product consuming Core's pinned wheel and protocol-neutral
-  `ProtectedText` interfaces (the legacy inline bot was retired from Core after
-  `v0.16.0`).
+  Telegram bot calling `/v1` over HTTP (the legacy inline bot was retired from
+  Core after `v0.16.0`).
 
 Terminology comes from a pinned upstream game-data repository and is built into
 a local SQLite dictionary. Wuthering Waves game data and terminology are

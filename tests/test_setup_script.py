@@ -789,7 +789,7 @@ def test_with_telegram_orchestrates_core_and_http_mode_container(install_root):
     assert f"load -i {tg_pkg / 'image.oci.tar'}" in log and "rm -f wuwaterm-telegram" not in log
     assert "run -d --name wuwaterm-telegram --restart unless-stopped --network host --label org.wuwaterm.managed-by=setup.sh" in log
     assert "--label com.docker.compose.service=wuwaterm-telegram" not in log
-    assert f"--env-file {tg_env}" in log and f"-v {install_root / 'data'}:/app/data:ro" in log
+    assert f"--env-file {tg_env}" in log and f"-v {install_root / 'data'}:" not in log
     assert f"-v {tg_root / 'state'}:/app/state:rw" in log and "--tmpfs /run/wuwaterm-telegram:" in log
     assert "exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health" in log
     assert not re.search(r"(build|pull|up -d --no-build) wuwaterm$", log, re.MULTILINE), log
@@ -802,6 +802,7 @@ def test_with_telegram_orchestrates_core_and_http_mode_container(install_root):
     assert again.returncode == 0 and "reusing the installed Telegram image" in again.stdout
     again_log = docker_log(install_root)
     assert "rm -f wuwaterm-telegram" in again_log and "device issue" not in again_log and "load -i" not in again_log
+    assert "run -d --name wuwaterm-telegram" in again_log and f"-v {install_root / 'data'}:" not in again_log
     assert "SHA256SUMS" not in (install_root / "curl.log").read_text(encoding="utf-8")
 
     token_file.unlink()
@@ -866,7 +867,7 @@ def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_versio
     assert values["WUWATERM_CORE_API_TOKEN"] == (tg_root / "device.token").read_text(encoding="utf-8").strip()
     log = docker_log(install_root)
     assert "--label org.wuwaterm.managed-by=setup.sh" in log and "--label com.docker.compose.service=wuwaterm-telegram" not in log
-    assert f"-v {install_root / 'data'}:/app/data:ro" in log and f"-v {tg_root / 'state'}:/app/state:rw" in log
+    assert f"-v {install_root / 'data'}:" not in log and f"-v {tg_root / 'state'}:/app/state:rw" in log
     assert "exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health" in log
 
     for name in ("curl.log", "docker.log"):

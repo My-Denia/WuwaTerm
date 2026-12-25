@@ -96,9 +96,8 @@ add any combination of client surfaces.
                         writes state-telegram/telegram.env (mode 0600) with
                         WUWATERM_CORE_MODE=http, WUWATERM_CORE_API_URL and
                         WUWATERM_CORE_API_TOKEN, verifies image.oci.tar against
-                        SHA256SUMS, mounts data/ read-only and
-                        state-telegram/state/ read-write, and starts/health-
-                        checks wuwaterm-telegram labeled
+                        SHA256SUMS, mounts state-telegram/state/ read-write,
+                        and starts/health-checks wuwaterm-telegram labeled
                         org.wuwaterm.managed-by=setup.sh. Requires
                         TELEGRAM_BOT_TOKEN in .env (or already in
                         state-telegram/telegram.env).
@@ -1372,8 +1371,6 @@ wait_for_telegram() {
 install_telegram() {
     [ "$with_telegram" = 1 ] || return 0
     preflight_telegram_containers
-    [ -f "$code_root/data/terms.db" ] \
-        || fail "$code_root/data/terms.db is missing; cannot start wuwaterm-telegram without the dictionary database"
     tg_root="$code_root/state-telegram"
     tg_state_dir="$tg_root/state"
     tg_env="$tg_root/telegram.env"
@@ -1430,7 +1427,6 @@ install_telegram() {
         --network host \
         --label org.wuwaterm.managed-by=setup.sh \
         --env-file "$tg_env" \
-        -v "$code_root/data:/app/data:ro" \
         -v "$tg_state_dir:/app/state:rw" \
         --tmpfs /run/wuwaterm-telegram:rw,noexec,nosuid,nodev,size=1m,mode=0700 \
         "$telegram_image" >/dev/null \
