@@ -109,7 +109,7 @@ export function buildTranslatePlan(
 }
 
 function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPlan; total: number }): void {
-  if (built.plan.kind === 'blank' || built.plan.staged) host.rt.translationNumber.startOver();
+  if (built.plan.kind === 'blank' || built.plan.staged) host.rt.translationNumber.startOver(!!built.plan.staged);
   host.startBatch('translate', TRANSLATE_RUN_ITEMS);
   host.dispatchRun({ type: 'progress', done: built.plan.received, total: built.total });
 }
@@ -1306,6 +1306,8 @@ export async function startIncrementalTmTranslateRun(
       });
     }
     if (serial !== null) built.plan.serials.push(serial);
+    // With paragraphs from the memory it is no longer blank, and still a start.
+    if (isBlankMode) host.rt.translationNumber.startOver();
     beginTranslateBatch(host, built);
     return true;
   } finally {

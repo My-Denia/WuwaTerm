@@ -1159,6 +1159,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     const sourceChars = chars(source);
     // Core trims a draft; the checked text keeps the source's leading blank lines.
     const lead = source.slice(0, source.length - source.trimStart().length);
+    host.rt.translationNumber.startOver(!!target.trim());
     const result = await translateDocument(host.streamPost, body, abort.signal, {
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),

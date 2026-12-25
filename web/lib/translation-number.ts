@@ -23,8 +23,9 @@ export function translationNumber(keep: boolean) {
   // Undefined until this page's first request, which goes on with what an earlier page left unfinished.
   let value: string | null | undefined;
   let arrived = false;
+  let made = false;
   const write = () => {
-    // Every page keeps its own number and writes it again whenever it is used, so storage has the latest one.
+    // A page goes on with its number in memory and writes it again whenever it is used, so storage has the latest one.
     try { if (keep && value) window.localStorage.setItem(KEY, value); } catch { /* as above */ }
   };
   return {
@@ -36,6 +37,7 @@ export function translationNumber(keep: boolean) {
       if (!value?.startsWith(today())) {
         value = newTranslationNumber();
         arrived = false;
+        made = true;
       }
       write();
       return value;
@@ -44,8 +46,11 @@ export function translationNumber(keep: boolean) {
       arrived = true;
       write();
     },
-    /** The next request asks for the whole text. If some of it arrived under this number, that is a new translation. */
-    startOver(): void { if (arrived) value = null; },
+    /**
+     * The next request asks for the whole text. That is a new translation if some of it arrived under this number, or if a
+     * translation there is gets replaced and an earlier page made the number: only that page knew what had arrived.
+     */
+    startOver(replacing = false): void { if (arrived || (replacing && !made)) value = null; },
     finish(): void {
       try { if (value && window.localStorage.getItem(KEY) === value) window.localStorage.removeItem(KEY); } catch { /* as above */ }
       value = null;

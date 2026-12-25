@@ -1664,11 +1664,16 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   paid.DB.close();
 });
 
-test('a translation that did not arrive is not charged again by a page opened later, and one that did is', async t => {
+function browserStorage(t) {
   const stored = new Map();
   const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
   globalThis.window = Object.assign(new EventTarget(), { localStorage });
   t.after(() => { delete globalThis.window; });
+  return stored;
+}
+
+test('a translation that did not arrive is not charged again by a page opened later, and one that did is', async t => {
+  const stored = browserStorage(t);
   const characters = Array.from(PIECES.join('')).length;
 
   // Everything is charged for, and the browser gets none of it.
@@ -1699,7 +1704,7 @@ test('a translation that did not arrive is not charged again by a page opened la
   assert.equal(lost.DB.row().character_used, 2 * characters, 'asked for anew');
   doc.dispose();
 
-  // Two tabs: finishing one translation leaves the number of the other.
+  // Two pages that each made a number, as nothing was unfinished when they first asked: finishing one leaves that of the other.
   const [one, other] = [translationNumber(true), translationNumber(true)];
   one.take();
   one.finish();
@@ -1708,6 +1713,69 @@ test('a translation that did not arrive is not charged again by a page opened la
   other.arrived();
   one.finish();
   assert.deepEqual([...stored.values()], [kept]);
+});
+
+test('translating again over a translation is charged, also on a page that finds the number of an earlier one', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const used = () => pool.DB.row().character_used;
+  // Everything asked for is charged; `arrives` is how many units reach the page before the connection is lost.
+  let arrives;
+  const site = async (_path, input, options) => {
+    pool.DB.advance(60);
+    const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
+    const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
+    if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
+    const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
+    return new Response(new ReadableStream({
+      pull(controller) {
+        if (seen.length) controller.enqueue(new TextEncoder().encode(seen.pop()));
+        else controller.error(new TypeError('terminated'));
+      },
+    }), { headers: SSE_HEADERS });
+  };
+  const open = async (source, target = '') => {
+    const { doc } = await manuscript({ site });
+    doc.editText('source', source);
+    if (target) doc.editText('target', target);
+    return doc;
+  };
+  const [one, both] = [PIECES[0], PIECES.join('')].map(text => Array.from(text).length);
+
+  // A long manuscript, saved with its first part translated and opened in a new page.
+  arrives = 1;
+  let doc = await open(PIECES.join('\n\n'));
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'stopped', 500);
+  assert.equal(doc.getSnapshot().draft.target, 'EN 第一段\n\n');
+  assert.equal(used(), both);
+  assert.equal(stored.size, 1);
+  doc.dispose();
+  arrives = Infinity;
+  doc = await open(PIECES.join('\n\n'), 'EN 第一段');
+  await doc.retranslate();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  assert.equal(used(), 2 * both);
+  doc.dispose();
+
+  // A short text. What was charged for on this page and did not arrive is still free the next time.
+  arrives = 0;
+  doc = await open(PIECES[0]);
+  await doc.translateInReview();
+  assert.equal(used(), 2 * both + one);
+  assert.equal(stored.size, 1);
+  doc.dispose();
+  doc = await open(PIECES[0], 'An older translation.');
+  await doc.retranslate();
+  assert.equal(used(), 2 * both + 2 * one);
+  assert.equal(doc.getSnapshot().draft.target, 'An older translation.');
+  arrives = Infinity;
+  await doc.retranslate();
+  assert.equal(doc.getSnapshot().draft.target, 'EN 第一段');
+  assert.equal(used(), 2 * both + 2 * one);
+  doc.dispose();
+  pool.doc.dispose();
+  pool.DB.close();
 });
 
 test('a connection lost while paused leaves the unit on its way untranslated instead of failing it', async () => {
