@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planDuring, planOf,
+  answered, changeOf, documentOf, hasWritten, insertionOf, isTaken, isUnsaid, markSaid, noteWritten, pairingKnown, planDuring, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -369,7 +369,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const sentDraft = plan.staged ? plan.staged.draft : host.getState().draft;
   const planned = planDuring(sentDraft, plan.request);
   // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
-  let hand = planned.notices.filter(notice => notice.kind === 'manual' || notice.kind === 'kept');
+  let hand = planned.notices.filter(notice => isTaken(notice) || notice.kind === 'kept');
   if (isUnsaid(sentDraft) && planned.pending.length) {
     markSaid(sentDraft);
     // Keep long-mode records aligned with the now-said ownership on the live draft even if the run is cancelled before landing.
@@ -579,7 +579,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   ): boolean => {
     if (plan.staged || latest.source !== sentDraft.source) return false;
     const latestPlan = planDuring(latest, request);
-    mergeHandNotices(host, latest.source, latestPlan.notices.filter(n => n.kind === 'manual'));
+    mergeHandNotices(host, latest.source, latestPlan.notices.filter(isTaken));
     const waiting = within(latestPlan.pending, sentDraft.source, segStart, segEnd);
     if (!waiting.length) {
       // All of it was typed: nothing to write, however the answer is cut.

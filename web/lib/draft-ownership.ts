@@ -68,6 +68,9 @@ export function planOf(draft: Draft): Plan {
   return found;
 }
 
+/** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
+export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
+
 /** `planOf` while `request` fills the draft: what is typed where its next unit goes answers the first paragraphs waiting there. */
 export function planDuring(draft: Draft, request: unknown): Plan {
   const found = planOf(draft);
@@ -83,7 +86,7 @@ export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): {
   const { document, notices } = plan(documentOf(draft), { missing });
   setDocument(next, document);
   unsaid.set(next, isUnsaid(draft));
-  return { draft: next, notices: notices.filter(({ kind }) => kind === 'manual') };
+  return { draft: next, notices: notices.filter(isTaken) };
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
@@ -848,15 +851,14 @@ export function ownershipRows(
 }
 
 // Until it is known which part translates which, translation taken for a part of two texts that merely pair is no news.
-// Beside pairs already held it is, and where the numbers agree only since paragraphs were taken out.
+// Beside pairs already held it is.
 const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept']);
 
 /** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
 export function noticesToSay(draft: Draft): readonly Notice[] {
   const { notices } = planOf(draft);
   if (pairingKnown(draft) || !notices.some(({ kind }) => NO_NEWS.has(kind))) return notices;
-  const { held, src } = documentOf(draft);
-  const beside = held || [...src].some(part => part.owners.length > 0);
+  const beside = [...documentOf(draft).src].some(part => part.owners.length > 0);
   return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
 }
 

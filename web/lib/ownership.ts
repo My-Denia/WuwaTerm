@@ -862,7 +862,7 @@ export type Slot = { start: number; end: number; at: number; replace?: [number, 
 type InnerSlot = Slot & { before: Span | null; after: Span | null };
 
 /** `kept` is raised by the run, not by `plan`: translation a reopened manuscript already holds, on its first press. */
-export type NoticeKind = 'align' | 'mixed' | 'manual' | 'order' | 'rewrite' | 'changed' | 'short' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
+export type NoticeKind = 'align' | 'mixed' | 'manual' | 'counted' | 'order' | 'rewrite' | 'changed' | 'short' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
 export type Notice = { kind: NoticeKind; first: number; last: number };
 
 export type DoneRow = {
@@ -1641,7 +1641,8 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   const pending: InnerSlot[] = [];
   const done: DoneRow[] = [];
   const short: Short[] = [];
-  const lumps = new Set<number>();
+  let lumped = false;
+  const taken: Parameters<Warn>[] = []; // what is said of the translation paired here
   const told = new Set<number>();
   let breaks: number[] | null = null;
   const warn: Warn = (a, b, kind) => {
@@ -1709,11 +1710,13 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         warn(a, b, 'ambiguous');
         continue;
       }
+      const counted = doc.held && written.length === source.length;
+      if (counted) taken.push([a, b, 'counted']);
       let rows: (readonly [Span, Span])[];
       if (written.length === source.length) rows = source.map((span, index) => [span, written[index]!]);
       else if (written.length > source.length) {
         if (rule.exact) continue;
-        lumps.add(a);
+        lumped = true;
         rows = [[[0, b - a], [0, y - x]]];
       } else {
         const { missing } = rule;
@@ -1735,7 +1738,9 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         const [first, second] = _pair(s.slice(a + u, a + v), t.slice(x + l, x + r), null, [], typed, typed);
         patches.push([a + u, a + v, first]);
         translations.push([x + l, x + r, second]);
+        if (!counted) taken.push([a + u, a + v, 'manual']);
       }
+      if (written.length > source.length) taken.push([a, b, 'mismatch']);
       continue;
     }
     let at = nxt ? Math.max(lo, rfind(t, '\n', hi) + 1, rfind(t, '\r', hi) + 1) : hi;
@@ -1768,12 +1773,9 @@ function _plan(given: Document, rule: Rule): InnerPlan {
     }
     const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations) });
     notices = [];
-    for (const [a, b] of patches) {
-      warn(a, b, 'manual');
-      if (lumps.has(a)) warn(a, b, 'mismatch');
-    }
+    for (const said of taken) warn(...said);
     const result = _checked(paired, rule);
-    return { ...result, notices: notices.concat(result.notices), lumped: lumps.size > 0 || !!result.lumped };
+    return { ...result, notices: notices.concat(result.notices), lumped: lumped || !!result.lumped };
   }
   // Translation no source here is waiting for, or whose source went, still stands in the box.
   const owned = blocks.filter(block => block.keys.size > 0);
