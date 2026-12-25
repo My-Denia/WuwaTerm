@@ -30,9 +30,8 @@ now lives in `web/` here and the other two in their own repositories:
 - [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows): Windows
   desktop client calling `/v1` over HTTP,
 - [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram): standalone
-  Telegram bot product consuming Core's pinned wheel and protocol-neutral
-  `ProtectedText` interfaces (the legacy inline bot was retired from Core after
-  `v0.16.0`).
+  Telegram bot calling `/v1` over HTTP (the legacy inline bot was retired from
+  Core after `v0.16.0`).
 
 Terminology comes from a pinned upstream game-data repository and is built into
 a local SQLite dictionary. Wuthering Waves game data and terminology are
@@ -245,17 +244,14 @@ field Core stops reading or a response field it renames fails before release.
 With that revision checked out at `WUWATERM_TELEGRAM_ROOT` (the WuwaTerm-Telegram
 checkout directory), reproduce CI in a separate disposable venv, not the
 development venv: a `uv venv` without `--seed` has no pip, so the installs
-below go through `uv pip install`, and the pinned `python-telegram-bot`
-downgrades `httpx` below the version `uv.lock` pins. Delete the venv
-when done. With a plain `python3 -m venv` venv, its
-interpreter's `python -m pip` takes the place of the three `uv pip install`
-lines. The venv also needs the native text kernel described above:
+below go through `uv pip install`. Delete the venv when done. With a plain
+`python3 -m venv` venv, its interpreter's `python -m pip` takes the place of the
+two `uv pip install` lines. The venv also needs the native text kernel
+described above:
 
 ```sh
 uv venv --python 3.11 ../wuwaterm-telegram-contract-venv
 uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python -e ".[dev]"
-telegram_version=$(grep -m1 '^python-telegram-bot==' "$WUWATERM_TELEGRAM_ROOT/requirements.lock" | cut -d= -f3 | cut -d' ' -f1)
-uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python "python-telegram-bot==$telegram_version"
 uv pip install --python ../wuwaterm-telegram-contract-venv/bin/python --no-deps -e "$WUWATERM_TELEGRAM_ROOT"
 WUWATERM_TELEGRAM_ROOT="$WUWATERM_TELEGRAM_ROOT" ../wuwaterm-telegram-contract-venv/bin/python -m pytest -m cross_component tests/test_telegram_contract.py
 ```

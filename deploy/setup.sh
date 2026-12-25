@@ -96,9 +96,8 @@ add any combination of client surfaces.
                         writes state-telegram/telegram.env (mode 0600) with
                         WUWATERM_CORE_MODE=http, WUWATERM_CORE_API_URL and
                         WUWATERM_CORE_API_TOKEN, verifies image.oci.tar against
-                        SHA256SUMS, mounts data/ read-only and
-                        state-telegram/state/ read-write, and starts/health-
-                        checks wuwaterm-telegram labeled
+                        SHA256SUMS, mounts state-telegram/state/ read-write,
+                        and starts/health-checks wuwaterm-telegram labeled
                         org.wuwaterm.managed-by=setup.sh. Requires
                         TELEGRAM_BOT_TOKEN in .env (or already in
                         state-telegram/telegram.env).
@@ -1005,12 +1004,10 @@ ensure_api_device() {
 }
 
 # WuwaTerm-Telegram is its own product: its own repository, release, OCI
-# image, Compose file, state and pinned Core wheel in core-lock.json. Its
-# production releases read the schema-3 database this install builds; Core
-# does not embed its bot implementation. --with-telegram orchestrates that
-# standalone product over the Core HTTP API (device token, telegram.env,
-# verified OCI image, labeled container) instead of rebuilding its wheels and
-# image here, which would drift from its own release pipeline.
+# image, Compose file and state; Core does not embed its bot implementation.
+# --with-telegram orchestrates that standalone product over the Core HTTP API
+# (device token, telegram.env, verified OCI image, labeled container) instead
+# of rebuilding its image here, which would drift from its own release pipeline.
 telegram_product_repo=https://github.com/My-Denia/WuwaTerm-Telegram
 # The Web product moved into this repository at 0.18.0: older releases are
 # vX.Y.Z tags in My-Denia/WuwaTerm-Web, newer ones web-vX.Y.Z tags here.
@@ -1023,7 +1020,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.19.1
+DEFAULT_TELEGRAM_VERSION=v0.20.0
 DEFAULT_WEB_VERSION=web-v0.26.0
 DEFAULT_WINDOWS_VERSION=v0.28.0
 
@@ -1265,6 +1262,17 @@ preflight_telegram_containers() {
             fail "existing wuwaterm-telegram container (state: $tg_named_state) is not managed by deploy/setup.sh; stop and remove or migrate it manually before running --with-telegram (refusing to delete unmanaged containers)"
         fi
     fi
+    # An old inline bot could keep its state beside terms.db. The container no
+    # longer sees data/, so starting over it would silently lose that state.
+    tg_unmoved=
+    for tg_file in chat_settings.json channel_replies.json channel_queue.json; do
+        if { [ -e "$code_root/data/$tg_file" ] || [ -L "$code_root/data/$tg_file" ]; } \
+            && [ ! -e "$code_root/state-telegram/state/$tg_file" ]; then
+            tg_unmoved="${tg_unmoved:+$tg_unmoved, }data/$tg_file"
+        fi
+    done
+    [ -z "$tg_unmoved" ] \
+        || fail "old bot state is still under $code_root: $tg_unmoved. The bot no longer reads data/. Copy each file to $code_root/state-telegram/state/ with mode 0600 and run setup again, or move the old files out of data/ to start empty"
 }
 
 resolve_telegram_package() {
@@ -1374,8 +1382,6 @@ wait_for_telegram() {
 install_telegram() {
     [ "$with_telegram" = 1 ] || return 0
     preflight_telegram_containers
-    [ -f "$code_root/data/terms.db" ] \
-        || fail "$code_root/data/terms.db is missing; cannot start wuwaterm-telegram without the dictionary database"
     tg_root="$code_root/state-telegram"
     tg_state_dir="$tg_root/state"
     tg_env="$tg_root/telegram.env"
@@ -1432,7 +1438,6 @@ install_telegram() {
         --network host \
         --label org.wuwaterm.managed-by=setup.sh \
         --env-file "$tg_env" \
-        -v "$code_root/data:/app/data:ro" \
         -v "$tg_state_dir:/app/state:rw" \
         --tmpfs /run/wuwaterm-telegram:rw,noexec,nosuid,nodev,size=1m,mode=0700 \
         "$telegram_image" >/dev/null \
