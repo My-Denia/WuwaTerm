@@ -36,8 +36,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     live preview. Quick translation of more than 2,000 characters reports that
     the text is longer than the service allows. This also applies when the app
     installs this Core for local use. Updating to `0.27.0` restores both.
-  - Web `0.22.0` and earlier: translation falls back from the stream to
-    `POST /v1/translations`, without the live preview.
+  - Web `0.19.0` to `0.22.0`: translation falls back from the stream to
+    `POST /v1/translations`, without the live preview. For up to five minutes
+    after the Core upgrade, these versions can show an error instead of falling
+    back, and each attempt counts against the site quota. Earlier versions do
+    not use the stream.
   - Telegram `0.17.0` and earlier: posts still translate, but as plain text
     without their formatting, because these versions send `protected_text`. With
     no model configured they report that translation is unavailable instead of

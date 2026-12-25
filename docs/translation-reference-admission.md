@@ -569,8 +569,3 @@ budget permits one JSON insertion or split, capped at 512 output tokens.
 The validator checks the resulting text. An abstention or rejection keeps
 the draft. Broken paired tags retain the separate integrity repair and
 delivery check. No correction can claim a second slot.
-
-Long streaming requests can start at a natural paragraph boundary between
-600 and 1,800 Unicode scalars. The remaining text uses the configured window
-and the document gains at most one segment. Synchronous translation keeps
-its usual segmentation. Both cache each unit separately.

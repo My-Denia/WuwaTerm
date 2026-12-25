@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import httpx
+import pytest
 
 from tests._product_test_helpers import ScriptedLlm, enable_llm_env
 from tests.conftest import build_settings, make_terms_db, post, run
@@ -188,7 +189,9 @@ def test_document_limits_count_attempts_and_reject_bad_history(tmp_path, monkeyp
         assert frames[-1][1]["reason"] == "call_limit" and not upstream.calls
         reply = post(app, PATH, {**BODY, "max_model_calls": 2}, token=token)
         events = _parse_sse(reply.text)
+        # Without include_drafts there is no draft event and no streamed call.
         assert [e for e, _ in events] == ["start", "unit", "segment", "complete"]
+        assert "stream" not in upstream.body()
         assert events[-1][1] == {
             "status": "partial",
             "reason": "call_limit",
@@ -406,6 +409,35 @@ def test_disconnect_while_drafting_closes_the_model_connection(tmp_path: Path, m
     run(_drive_stream(app, token, payload, on_body))
     assert stream.closed
     assert not stream.finished.is_set()
+
+
+def test_cancel_while_client_is_stalled_closes_the_model_connection(tmp_path, monkeypatch):
+    stream = _ModelStream("第一句。", hang=True)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200, headers={"content-type": "text/event-stream"}, stream=stream
+        )
+
+    app, token = _make_model_app(tmp_path, monkeypatch, handler)
+
+    async def scenario() -> None:
+        stalled = asyncio.Event()
+
+        async def on_body(body: bytes, disconnect: asyncio.Event) -> None:
+            if b"event: draft" in body:
+                stalled.set()
+                await asyncio.Event().wait()
+
+        payload = {"source": "First sentence.", "to": "zh", "include_drafts": True}
+        task = asyncio.create_task(_drive_stream(app, token, payload, on_body))
+        await asyncio.wait_for(stalled.wait(), 2)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert stream.closed
+
+    run(scenario())
 
 
 def test_client_that_stops_reading_does_not_hold_up_the_model(tmp_path: Path, monkeypatch):

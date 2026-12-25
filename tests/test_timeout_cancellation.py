@@ -346,18 +346,24 @@ def test_a_document_timed_out_mid_way_does_not_translate_its_next_unit(
     """A document is a LOOP of paid calls, and that loop is the fallback that hurts.
 
     Each unit is translated in turn, so a request that dies during unit one is
-    one cancellation away from spending unit two's call. The document stream has
-    its own, longer deadline, shortened here to the one under test.
+    one cancellation away from spending unit two's call. The first POST moves
+    the event loop's clock past the time this document has left, so the deadline
+    always falls inside unit one, however slow the machine is.
     """
     llm_env(monkeypatch)
     monkeypatch.setattr(
-        "wuwaterm_api.app.DEFAULT_STREAM_TIMEOUT_SECONDS", REQUEST_BUDGET_SECONDS
+        "wuwaterm_api.routes.documents.remaining_budget_seconds", lambda: 60.0
     )
-    app, store = build_app(
-        tmp_path, sample_db, request_timeout_seconds=REQUEST_BUDGET_SECONDS / 4
-    )
+    app, store = build_app(tmp_path, sample_db)
     counting = Counter()
-    app.state.translator._llm_transport = counting.transport()
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        loop = asyncio.get_running_loop()
+        now = loop.time
+        monkeypatch.setattr(loop, "time", lambda: now() + 60.0)
+        return await counting.handler(request)
+
+    app.state.translator._llm_transport = httpx.MockTransport(handler)
     source = "。".join(["这是一个需要分段翻译的很长的中文句子"] * 120) + "。"
 
     async def scenario():
@@ -374,6 +380,7 @@ def test_a_document_timed_out_mid_way_does_not_translate_its_next_unit(
     response = run(scenario())
 
     assert response.status_code == 200, response.text
+    assert response.text.count("event: unit") == 1
     assert '"reason":"time_limit"' in response.text
     assert len(counting.starts) == 1, counting.starts
     assert counting.finished == 0, "the cancelled POST ran to completion"
