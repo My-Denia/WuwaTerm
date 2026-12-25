@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
@@ -19,6 +19,7 @@ from urllib.parse import urljoin, urlsplit
 
 from .constants import (
     ARIKATSU_REQUIRED_SOURCE_FILES as ARIKATSU_REQUIRED_SOURCE_FILES,
+    HTTP_SOURCE_METADATA_FILENAME as HTTP_SOURCE_METADATA_FILENAME,
     WUTHERINGDATA_REPO,
     SourceProfile,
     get_source_profile,
@@ -27,7 +28,6 @@ from .constants import (
 if TYPE_CHECKING:
     import httpx
 
-HTTP_SOURCE_METADATA_FILENAME = ".wuwaterm-source.json"
 HTTP_SOURCE_METADATA_FORMAT_VERSION = 1
 DEFAULT_RAW_BASE_URL_PREFIX = (
     "https://raw.githubusercontent.com/Arikatsu/WutheringWaves_Data"
@@ -655,12 +655,69 @@ def refresh_data(
     return dest_path
 
 
+def _stage_reusable_seed_files(
+    seed_dir: Path,
+    staging_dir: Path,
+    profile: SourceProfile,
+    target_commit: str,
+    manifest: Sequence[str],
+) -> dict[str, str]:
+    """Verify cached HTTP source files and stage them into ``staging_dir``.
+
+    Returns ``rel_path -> sha256`` for every manifest file staged from
+    ``seed_dir``. Any mismatch in metadata, commit, profile, repo URL, or file
+    digest skips that file (or the whole seed) so it is fetched fresh over
+    HTTPS.
+    """
+    if seed_dir.is_symlink() or not seed_dir.is_dir():
+        return {}
+    metadata_path = seed_dir / HTTP_SOURCE_METADATA_FILENAME
+    if metadata_path.is_symlink() or not metadata_path.is_file():
+        return {}
+    try:
+        raw_meta = _validate_http_source_metadata_payload(metadata_path)
+    except DataSourceError:
+        return {}
+    if (
+        raw_meta["profile"] != profile.name
+        or raw_meta["repo_url"] != profile.repo_url
+        or raw_meta["commit"] != target_commit
+    ):
+        return {}
+    files_obj: dict[str, str] = raw_meta["files"]
+    root_resolved = seed_dir.resolve(strict=False)
+    staged: dict[str, str] = {}
+    for rel_path in manifest:
+        expected_sha = files_obj.get(rel_path)
+        if not expected_sha:
+            continue
+        candidate = seed_dir / rel_path
+        if candidate.is_symlink() or not candidate.is_file():
+            continue
+        if not candidate.resolve(strict=False).is_relative_to(root_resolved):
+            continue
+        try:
+            if _sha256_file(candidate) != expected_sha:
+                continue
+            dst = staging_dir / rel_path
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            try:
+                os.link(candidate, dst)
+            except OSError:
+                shutil.copyfile(candidate, dst)
+        except OSError:
+            continue
+        staged[rel_path] = expected_sha
+    return staged
+
+
 def fetch_pinned_source_http(
     dest_dir: str | Path,
     *,
     commit: str | None = None,
     profile_name: str | None = None,
     base_url_prefix: str | None = None,
+    seed_dir: str | Path | None = None,
     max_concurrency: int = 4,
     timeout_seconds: float = 60.0,
     max_file_bytes: int = DEFAULT_HTTP_MAX_FILE_BYTES,
@@ -675,10 +732,14 @@ def fetch_pinned_source_http(
     tree via :func:`inspect_data_source`, and promotes into ``dest_dir`` only
     after full verification passes (fail-closed; never deletes unmanaged dirs).
 
+    When ``seed_dir`` names an earlier HTTP-managed cache for the same profile,
+    repository URL and pinned commit, verified files already present there are
+    staged directly and only missing or unverified manifest files are fetched.
+
     When ``on_progress`` is provided, it is called serially under a lock with
     ``(completed_files, total_files, downloaded_bytes)`` starting at
-    ``(0, total_files, 0)``, after each non-empty downloaded chunk, and after
-    each file finishes writing and validation.
+    ``(seeded_files, total_files, 0)``, after each non-empty downloaded chunk,
+    and after each fetched file finishes writing and validation.
     """
     import httpx
 
@@ -923,49 +984,58 @@ def fetch_pinned_source_http(
             return rel_path, digest
 
     try:
-        own_client = client is None
-        active_client = (
-            httpx.Client(
-                trust_env=True,
-                follow_redirects=False,
-                timeout=httpx.Timeout(effective_timeout),
-                limits=httpx.Limits(
-                    max_connections=max(4, effective_concurrency),
-                    max_keepalive_connections=effective_concurrency,
-                ),
-                transport=transport,
+        file_hashes = (
+            _stage_reusable_seed_files(
+                Path(seed_dir), staging_dir, profile, target_commit, manifest
             )
-            if own_client
-            else client
+            if seed_dir is not None
+            else {}
         )
-        assert active_client is not None
-        file_hashes: dict[str, str] = {}
-        try:
-            _report_progress()
-            workers = min(effective_concurrency, len(manifest))
-            with ThreadPoolExecutor(max_workers=workers) as executor:
-                futures = {
-                    executor.submit(_fetch_one, active_client, rel_path): rel_path
-                    for rel_path in manifest
-                }
-                first_error: Exception | None = None
-                for future in as_completed(futures):
-                    try:
-                        rel_path, digest = future.result()
-                        file_hashes[rel_path] = digest
-                    except Exception as exc:
-                        if first_error is None:
-                            first_error = exc
-                            stop_event.set()
-                            for pending in futures:
-                                pending.cancel()
-                if first_error is not None:
-                    if isinstance(first_error, DataSourceError):
-                        raise first_error
-                    raise DataSourceError(str(first_error)) from first_error
-        finally:
-            if own_client:
-                active_client.close()
+        completed_files = len(file_hashes)
+        to_fetch = [rel_path for rel_path in manifest if rel_path not in file_hashes]
+        _report_progress()
+        if to_fetch:
+            own_client = client is None
+            active_client = (
+                httpx.Client(
+                    trust_env=True,
+                    follow_redirects=False,
+                    timeout=httpx.Timeout(effective_timeout),
+                    limits=httpx.Limits(
+                        max_connections=max(4, effective_concurrency),
+                        max_keepalive_connections=effective_concurrency,
+                    ),
+                    transport=transport,
+                )
+                if own_client
+                else client
+            )
+            assert active_client is not None
+            try:
+                workers = min(effective_concurrency, len(to_fetch))
+                with ThreadPoolExecutor(max_workers=workers) as executor:
+                    futures = {
+                        executor.submit(_fetch_one, active_client, rel_path): rel_path
+                        for rel_path in to_fetch
+                    }
+                    first_error: Exception | None = None
+                    for future in as_completed(futures):
+                        try:
+                            rel_path, digest = future.result()
+                            file_hashes[rel_path] = digest
+                        except Exception as exc:
+                            if first_error is None:
+                                first_error = exc
+                                stop_event.set()
+                                for pending in futures:
+                                    pending.cancel()
+                    if first_error is not None:
+                        if isinstance(first_error, DataSourceError):
+                            raise first_error
+                        raise DataSourceError(str(first_error)) from first_error
+            finally:
+                if own_client:
+                    active_client.close()
 
         metadata_payload: dict[str, Any] = {
             "format_version": HTTP_SOURCE_METADATA_FORMAT_VERSION,
