@@ -1183,7 +1183,9 @@ needs a one-time state migration; see the historical state-migration section of
 
 `./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Check
 out the new Core tag as above, then re-run the command with the origin and
-prefix the installation already uses:
+prefix the installation already uses. When a release note requires upgrading Web
+before Core, run this command from your current checkout with
+`WUWATERM_WEB_VERSION` set before checking out the new Core tag:
 
 ```bash
 WUWATERM_WEB_VERSION=vX.Y.Z ./deploy/setup.sh --with-web \
