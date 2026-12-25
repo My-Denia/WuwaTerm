@@ -210,9 +210,10 @@ Exact keys, in this order:
 For done and stale records, both cores must have 1 to 2,000 scalars, Core's request
 limit.
 
-In long mode, records cover every segment of the writer's segmentation, in order.
-Consecutive records do not overlap: each `source_start` is at least the previous
-`source_end`, and likewise for the target.
+In long mode, records cover every segment of the writer's segmentation in order when
+there are at most 512 segments; otherwise they hold up to 512 records that carry state
+(see "Writing", "Records"), in segment order. Consecutive records do not overlap: each
+`source_start` is at least the previous `source_end`, and likewise for the target.
 
 ### Compact term result
 
@@ -527,10 +528,11 @@ fixtures `valid-v3-hash-not-current.json` and `valid-v3-inputs-not-current.json`
    decisions are never dropped for size. If the file is still too large, the save fails with
    `workfile_too_large`.
 
-In long mode, the writer stores a record for every segment, up to 512 of them (see
-"Records"). A long manuscript therefore saves as v3, and old clients cannot open it. A
-reopened v3 file without segment state and without history choices is written back as
-v2 or v1 (fixture `valid-v3-from-v2.json`).
+In long mode, the writer stores a record for every segment when there are at most 512 of
+them, and otherwise only records that say something, up to 512 (see "Records"). When any
+record or history choice is written, or when the payload exceeds 1 MiB, the manuscript
+saves as v3 and old clients cannot open it. A reopened v3 file without segment state and
+without history choices is written back as v2 or v1 (fixture `valid-v3-from-v2.json`).
 
 **Records.** In long mode, at save time, the writer stores one record per segment of
 the current segmentation-v1 pairing, using the current `alignments`, in order:
@@ -745,7 +747,7 @@ localize by code.
 | `workfile_not_json` | not UTF-8, or not JSON | 无法读取 JSON 稿件文件。 |
 | `workfile_too_large` | over 44 MiB, or a non-v3 input over 1 MiB | 稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。 |
 | `workfile_too_deep` | depth over 16 | 稿件文件嵌套过深。 |
-| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；受保护的段落超过 512 段时请拆成几份保存，选择历史过多时请先移除部分记录。 |
+| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；v6 兼容副本最多保存 512 个受保护的段落，超过时请拆成几份另存；选择历史过多时请先移除部分记录。 |
 | `workfile_too_many_fields` | an object over 32 fields | 稿件文件字段过多。 |
 | `workfile_forbidden_field` | a `__proto__`, `constructor` or `prototype` key | 稿件文件含不支持的字段。 |
 | `workfile_unsupported_format` | an unknown `format`, or wrong top-level keys | 不支持此稿件格式或版本。请导入“保存稿件”生成的文件。 |

@@ -777,6 +777,8 @@ const MANY = (() => {
   const side = (first, filler) => Array.from({ length: 520 }, (_, i) => `${first}${i}${filler.repeat(1000)}`).join('\n\n');
   return { source: side('示例地', '甲'), target: side('Sample Place', 'a'), direction: 'en', alignments: null };
 })();
+/** A record of a segment with the check of `one`. */
+const checkedLike = one => r => ({ ...one, ...Object.fromEntries(Object.entries(r).filter(([key]) => /index|start|end|hash/.test(key))) });
 const manyFile = parts => canonicalV3({ ...ALL, ...MANY, choices: [], history: [], semantic_decisions: [], semantic_texts: [], semantic_history: [], ...parts });
 
 test('Writing: of more than 512 segments a file holds the records that say something, each found at its segment again', () => {
@@ -799,8 +801,7 @@ test('Writing: of more than 512 segments a file holds the records that say somet
 
 test('Writing: of more than 512 results a file holds first those with a choice and those marked finished', () => {
   let long = L.longFromWorkfile({ ...MANY });
-  const one = check(long, 0, ctx(MANY, B), RESULTS[0]).long.records[0];
-  long = { ...long, records: long.records.map(r => ({ ...one, ...Object.fromEntries(Object.entries(r).filter(([key]) => /index|start|end|hash/.test(key))) })) };
+  long = { ...long, records: long.records.map(checkedLike(check(long, 0, ctx(MANY, B), RESULTS[0]).long.records[0])) };
   long = L.chooseTerm(long, { index: 519, finding: RESULTS[0].findings[0], candidate: PLACE }, ctx(MANY, B)).long;
   long = L.setFinished(long, 518, true);
   const reopened = L.longFromWorkfile(parseWorkfile(manyFile(L.workfileParts(long, MANY, { basis: B }))));
@@ -841,9 +842,9 @@ test('every save says so when it leaves check results out', () => {
   doc.editText('source', MANY.source);
   doc.editText('target', MANY.target);
   const { semantic } = doc.getSnapshot();
-  const { result } = check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long.records[0];
+  const like = checkedLike(check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long.records[0]);
   for (const [checked, more] of [[512, ''], [513, '+someChecks']]) {
-    const records = semantic.long.records.map((record, i) => (i < checked ? { ...record, result } : record));
+    const records = semantic.long.records.map((record, i) => (i < checked ? like(record) : record));
     doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
     assert.ok(doc.save());
     assert.equal(doc.getSnapshot().notice, `saved${more}`);

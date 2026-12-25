@@ -1565,10 +1565,6 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
   return written;
 }
 
-/** The notice of a save, with a second one when more segments than a file holds have something to say. */
-export const saveNotice = (notice: string, { records, progress }: LongState): string => (records.filter((r, i) => (
-  r.result || r.choices.length || i === progress.current)).length > MAX_SEGMENTS ? `${notice}+someChecks` : notice);
-
 /**
  * The v3 parts for the writer (SPEC "Writing"), keys in SPEC order. Document mode: no segments and progress `{null, []}`, so with
  * an empty history the file stays v1/v2. Long mode: one record per pair; a record without a current result is pending (hashes of
@@ -1588,10 +1584,14 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
   const finished = new Set<number>(long.progress.completed);
   const written = items.map((item, i) => writeRecord(long.records[i] ?? null, item, i, { ...ctx, draft }, version));
   let segments = written;
+  // Not in the file: some results found no room in it.
+  let left: { checks_left_out?: true } = {};
   if (written.length > MAX_SEGMENTS) {
     const worth = (r: typeof written[number]) => (r.index === current ? 4 : r.choices.length ? 3
       : r.status === 'pending' ? 0 : finished.has(r.index) ? 2 : 1);
-    const kept = new Set(written.filter(worth).sort((a, b) => worth(b) - worth(a)).slice(0, MAX_SEGMENTS));
+    const said = written.filter(worth).sort((a, b) => worth(b) - worth(a));
+    const kept = new Set(said.slice(0, MAX_SEGMENTS));
+    if (said.length > MAX_SEGMENTS) left = { checks_left_out: true };
     segments = written.filter(r => kept.has(r));
     for (const r of written) if (!kept.has(r)) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
   }
@@ -1601,7 +1601,7 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
     completed: segments.flatMap((r, i) => (r.status !== 'pending' && finished.has(r.index) ? [i] : [])),
   };
   segments.forEach((r, i) => { r.index = segmentIndex(i); });
-  return { segments, segment_choice_history: history, progress };
+  return { segments, segment_choice_history: history, progress, ...left };
 }
 
 /**
