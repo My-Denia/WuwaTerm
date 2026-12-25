@@ -4161,22 +4161,28 @@ class SentenceTranslator:
         prefix = new_placeholder_prefix(source_text)
         units: list[_PreparedUnit] = []
         lock_offset = 0
-        for g_src in group_texts:
-            if cancel_event is not None and cancel_event.is_set():
-                raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
-            if op_budget is not None:
-                op_budget.check_can_continue()
-            unit = self._prepare_unit(
-                g_src,
-                to_chinese=to_chinese,
-                context=context,
-                retrieval_mode=retrieval_mode,
-                single_newline_paragraphs=False,
-                placeholder_prefix=prefix,
-                placeholder_offset=lock_offset,
-            )
-            lock_offset += len(unit.locked.locks)
-            units.append(unit)
+        kb_session = (
+            self._knowledge_runtime.read_session(self.service)
+            if self._knowledge_runtime is not None
+            else _nullcontext()
+        )
+        with kb_session:
+            for g_src in group_texts:
+                if cancel_event is not None and cancel_event.is_set():
+                    raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
+                if op_budget is not None:
+                    op_budget.check_can_continue()
+                unit = self._prepare_unit(
+                    g_src,
+                    to_chinese=to_chinese,
+                    context=context,
+                    retrieval_mode=retrieval_mode,
+                    single_newline_paragraphs=False,
+                    placeholder_prefix=prefix,
+                    placeholder_offset=lock_offset,
+                )
+                lock_offset += len(unit.locked.locks)
+                units.append(unit)
 
         parts: list[str] = []
         all_locks: list[tuple[str, str, str]] = []
