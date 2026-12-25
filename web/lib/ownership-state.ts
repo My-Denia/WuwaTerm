@@ -9,13 +9,14 @@
 // the machine's draft of a translation that has changed, while its pair is still whole.
 
 import {
-  _pieces, _recover, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
+  _changed, _keys, _pieces, _recover, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
 } from './ownership.ts';
 
-export const STATE_VERSION = 1;
+export const STATE_VERSION = 2;
 
 // The Core kernel's blank, not the module's own, which also counts U+001C–U+001F and U+0085.
 const INK = /[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/;
+const INK_ALL = /[^\t\n\v\f\r \u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]/gu;
 const UNCERTAIN = 1;
 const BY_LINE = 2;
 export const INFERRED = 4;
@@ -50,9 +51,21 @@ const same = (a: readonly StateText[], b: readonly StateText[]) => a.every((valu
   return Array.isArray(value) && Array.isArray(other) ? value[0] === other[0] && value[1] === other[1] : value === other;
 });
 
+function sameInkAt(text: string, body: string, from: number): boolean {
+  const words = text.match(INK_ALL);
+  if (!words) return true;
+  INK_ALL.lastIndex = from;
+  for (let i = 0; i < words.length; i += 1) {
+    const match = INK_ALL.exec(body);
+    if (!match || match[0] !== words[i]) return false;
+  }
+  return true;
+}
+
 export function encodeState(given: Document, inferred = false, draft = true): TranslationState {
   // What planning would recognise again must not be lost with its text.
   const doc = draft ? given : _recover(_recover(given, 'source'), 'target');
+  const changed = draft ? new Set<Owner>() : new Set(_changed(doc, _keys(doc.tgt)).flatMap(([, , keys]) => keys));
   const attrs: number[][] = [[0]];
   const attrIds = new Map([['0', 0]]);
   const owners: Owner[] = [];
@@ -151,13 +164,15 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
     if (text && at !== undefined) {
       const start = at - (text.length - lstrip(text).length);
       if (start >= 0 && body.startsWith(text, start)) return [where.point(start), points(text)];
+      // Every word of it is still here, only spaced otherwise.
+      if (!keep) keep = sameInkAt(text, body, Math.max(start, 0));
     }
     return keep ? text || null : null;
   }
   const texts = (
-    item: Unit | Owner, [x, y]: readonly [number | undefined, number | undefined], whole: boolean,
+    item: Unit | Owner, [x, y]: readonly [number | undefined, number | undefined], whole: boolean, says: boolean,
   ): [StateText, StateText, StateText] => [
-    held(item.source, doc.source, inSource, x, draft),
+    held(item.source, doc.source, inSource, x, draft || says),
     held(item.target, doc.target, inTarget, y, draft),
     item.baseline === null ? null : held(item.baseline, doc.target, inTarget, y, draft || whole),
   ];
@@ -166,8 +181,9 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
   const both = owners.map(owner => atSource.has(owner) && atTarget.has(owner));
   const standing = units.map(() => 0);
   owners.forEach((owner, k) => { if (both[k]) standing[unitIds.get(owner.unit)!]! += 1; });
-  const written = units.map((unit, i) => (
-    texts(unit, unitAt[i]!, standing[i]! >= (unit.lines[0] === unit.lines[1] ? unit.lines[0] : 1))));
+  const stale = new Set([...changed].map(owner => owner.unit));
+  const whole = units.map((unit, i) => standing[i]! >= (unit.lines[0] === unit.lines[1] ? unit.lines[0] : 1));
+  const written = units.map((unit, i) => texts(unit, unitAt[i]!, whole[i]!, whole[i]! && !stale.has(unit)));
 
   return {
     version: STATE_VERSION,
@@ -177,7 +193,7 @@ export function encodeState(given: Document, inferred = false, draft = true): Tr
     attrs,
     owners: owners.map((owner, k) => {
       const i = unitIds.get(owner.unit)!;
-      const mine = texts(owner, [atSource.get(owner), atTarget.get(owner)], both[k]!);
+      const mine = texts(owner, [atSource.get(owner), atTarget.get(owner)], both[k]!, both[k]! && !changed.has(owner));
       return same(mine, written[i]!) ? i : [i, ...mine];
     }),
     units: units.map((unit, i) => [
@@ -207,7 +223,11 @@ const tuple = (value: unknown, size: number): unknown[] => (list(value).length =
 export function decodeState(value: unknown, source: string, target: string): { document: Document; inferred: boolean } | null {
   try {
     const state = value as Partial<Record<keyof TranslationState, unknown>>;
-    if (count(state.version) !== STATE_VERSION || Object.keys(state).some(key => !KEYS.has(key))) return null;
+    const version = count(state.version);
+    if ((version !== 1 && version !== STATE_VERSION) || Object.keys(state).some(key => !KEYS.has(key))) return null;
+    // Version 1 wrote a non-null owner baseline even for translations of unknown origin; ignore v1 owner baselines so
+    // nothing from v1 is written over, while keeping unit.baseline for hand-edit diffs.
+    const trusted = version === STATE_VERSION;
     const flags = count(state.flags, 8);
 
     const reader = (body: string) => {
@@ -242,12 +262,15 @@ export function decodeState(value: unknown, source: string, target: string): { d
       if (!Array.isArray(entry)) {
         // An owner's texts are stripped; its unit keeps the indent.
         const unit = units[count(entry, units.length)]!;
-        return { unit, source: strip(unit.source), target: strip(unit.target), baseline: unit.baseline };
+        return { unit, source: strip(unit.source), target: strip(unit.target), baseline: trusted ? unit.baseline : null };
       }
       const [i, x, y, base] = tuple(entry, 4);
       const unit = units[count(i, units.length)]!;
       const [said, written, baseline] = [inSource(x) ?? '', inTarget(y) ?? '', inTarget(base)];
-      return { unit, source: said, target: written || (unit.human ? '' : strip(baseline ?? '')), baseline };
+      return {
+        unit, source: said, target: written || (unit.human ? '' : strip(baseline ?? '')),
+        baseline: trusted ? baseline : null,
+      };
     });
     const attrs = list(state.attrs).map(entry => {
       const [bits, ...ids] = list(entry);

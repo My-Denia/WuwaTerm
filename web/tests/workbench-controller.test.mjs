@@ -2029,8 +2029,8 @@ test('a paused translation continues with a scope once a sentence was paired by 
   doc.dispose();
 });
 
-test('receipts follow edits: a rename and a line added to a paragraph translate nothing, a removed translation goes back in place', async () => {
-  const route = documentRoute(text => `The ${text.slice(0, 1)} hall. Jinhsi returns.`);
+test('receipts follow edits: a rename translates nothing, a corrected machine paragraph retranslates (and undoes), a removed translation goes back in place', async () => {
+  const route = documentRoute(text => `The ${text.slice(0, 1)} hall.${text.includes('又一句') ? ' Again.' : ''} Jinhsi returns.`);
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
   const draft = () => doc.getSnapshot().draft;
   // What the editor hands over: the changes it made, in offsets of the text before them.
@@ -2051,24 +2051,30 @@ test('receipts follow edits: a rename and a line added to a paragraph translate 
   type('target', [...written.matchAll(/Jinhsi/g)].map(({ index }) => ({ from: index, to: index + 6, insert: 'Jin Hsi' })));
   assert.equal(doc.resumableTranslate(), null, 'renamed in three places');
   doc.undo();
-  // More typed on the line of a translated paragraph changes that paragraph.
+  // More typed on the line of a machine-translated paragraph offers to retranslate it and writes over only that paragraph.
   const lineEnd = draft().source.indexOf('\n');
   type('source', [{ from: lineEnd, to: lineEnd, insert: '又一句。' }]);
-  assert.equal(doc.resumableTranslate(), null, 'a sentence added to a paragraph');
-  assert.equal(route.calls.length, 3);
+  assert.equal(doc.resumableTranslate(), 'known', 'corrected machine paragraph can be retranslated');
+  await goOn();
+  assert.equal(draft().target.split('\n\n')[0], 'The 甲 hall. Again. Jinhsi returns.');
+  assert.equal(draft().target.split('\n\n')[1], second);
+  assert.equal(route.calls.length, 4);
+  // Undo restores the previous translation before retranslation, then restores the source edit.
+  doc.undo();
+  assert.equal(draft().target, written);
   doc.undo();
 
   type('target', [{ from: written.indexOf(second), to: written.indexOf(third), insert: '' }]);
   assert.equal(doc.resumableTranslate(), 'known');
   await goOn();
   assert.equal(draft().target, written);
-  assert.equal(route.calls.length, 4);
+  assert.equal(route.calls.length, 5);
 
   const end = draft().source.length;
   type('source', [{ from: end, to: end, insert: '\n\n新的一段。' }]);
   await goOn();
   assert.equal(draft().target, `${written}\n\nThe 新 hall. Jinhsi returns.`);
-  assert.equal(route.calls.length, 5);
+  assert.equal(route.calls.length, 6);
   doc.dispose();
 });
 
@@ -2115,4 +2121,33 @@ test('receipts follow edits: a paragraph typed inside a unit is translated alone
   assert.deepEqual(draft().target.split('\n\n').map(line => line.slice(4, 5)), ['甲', '乙', '丙']);
   assert.equal(route.calls.length, 6);
   doc.dispose();
+});
+
+test('unknown-origin and human-edited translations are never auto-replaced, and typing mid-unit keeps the typed text while landing the rest', async () => {
+  // 1. Unknown origin (two existing texts loaded side by side): editing source warns rewrite and never auto-replaces.
+  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: documentRoute().streamPost });
+  load(doc, { source: '甲地。\n\n乙地。', target: 'User A.\n\nUser B.', direction: 'en', alignments: null });
+  doc.editText('source', '甲地改。\n\n乙地。');
+  assert.equal(doc.resumableTranslate(), null);
+  doc.dispose();
+
+  // 2. Typing a translation for the first paragraph while a multi-paragraph unit is in flight keeps the typed text and
+  // lands the remaining paragraphs of that unit without stopping the run.
+  let release;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const route = documentRoute(async text => {
+    await waiting;
+    return text.split('\n\n').map(line => `Model(${line})`).join('\n\n');
+  });
+  const liveDoc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+  liveDoc.editText('source', '甲。\n\n乙。\n\n丙。');
+  await liveDoc.startTranslateRun();
+  await waitUntil(() => route.calls.length === 1, 500);
+  // User types a translation for the first paragraph while the whole 3-paragraph unit is in flight.
+  liveDoc.editText('target', 'My first.');
+  release();
+  await waitUntil(() => !isRunActive(liveDoc.getSnapshot().run), 500);
+  assert.equal(liveDoc.getSnapshot().run.phase, 'done');
+  assert.equal(liveDoc.getSnapshot().draft.target, 'My first.\n\nModel(乙。)\n\nModel(丙。)');
+  liveDoc.dispose();
 });

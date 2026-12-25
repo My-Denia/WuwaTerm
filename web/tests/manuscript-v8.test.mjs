@@ -100,7 +100,7 @@ function translatedFile(source, target) {
     });
   };
   const made = unitsOf(target);
-  const units = unitsOf(source).map(([start, end], i) => ({ start, end, left: made[i][0], right: made[i][1] }));
+  const units = unitsOf(source).map(([start, end], i) => ({ start, end, left: made[i][0], right: made[i][1], drafted: true }));
   return serializeWorkfile({
     source, target, direction: 'en', alignments: null, choices: [], history: [],
     translation_state: encodeState(Document.seed(source, target, units), false, false),
