@@ -424,66 +424,88 @@ def test_middle_done_gap_replays_in_one_offload_batch():
     assert "Paragraph 49.\n\nParagraph 50." in seen_before[1].target
 
 
-def test_document_memory_off_strips_anchor_and_precedents_while_keeping_before():
+def test_confirmed_names_from_the_request_body_reach_a_resumed_batch():
     from pydantic import ValidationError
     from wuwaterm.application import TranslationOutcome
-    from wuwaterm.document_anchor import EntityProfile
-    from wuwaterm.document_selection import Example
-    from wuwaterm.document_translation import UnitResult, translate_document
+    from wuwaterm.document_translation import (
+        BatchEnd,
+        BatchGroupResult,
+        UnitResult,
+        translate_document,
+    )
     from wuwaterm_api.schemas import DocumentTranslationRequest
 
-    p0, p1, p2 = "澜声在码头。", "雾气散开了。", "澜声穿过长廊。"
-    source = "\n\n".join((p0, p1, p2))
-    p2_start = len(p0) + 2 + len(p1) + 2
-    base = DocumentRequest(
-        source,
-        False,
-        scope=((p2_start, len(source)),),
-        done=(Done(0, len(p0), "Lanshen at dock.", "human"),),
-        choices=(Choice(0, 2, "user_rendering", "Lanshen"),),
-        profiles=(EntityProfile("澜声", "Lanshen", "she"),),
-        glossary=(UserGlossaryReference("g1", "长廊", "corridor", "en", "preferred_term"),),
-        examples=(Example(p2_start, len(source), p2, "Lanshen crosses the corridor.", "normalized"),),
-    )
+    paras = ("# 港口", "澜声和顾南听见雾钟。", "雾气散开了。", "澜声穿过长廊。", "顾南停下脚步。")
+    source = "\n\n".join(paras)
+    at = [source.index(p) for p in paras]
+    body = {
+        "source": source,
+        "to": "en",
+        "scope": [{"start": at[3], "end": at[4]}, {"start": at[4], "end": len(source)}],
+        "done": [{
+            "start": at[1], "end": at[1] + len(paras[1]), "origin": "human",
+            "target": "Lanshen and Gu Nan hear the Mist Bell.",
+            "baseline": "Lanshen and Gunnar hear the Mist Bell.",
+            "refs": [
+                {"kind": "locked_term", "source": "顾南", "target": "Gu Nan"},
+                {"kind": "locked_term", "source": "雾钟", "target": "Mist Bell"},
+            ],
+        }],
+        "choices": [
+            {"start": at[1], "end": at[1] + 2, "choice": "official_pair", "rendering": "Lanshen"},
+            {"start": at[1] + 5, "end": at[1] + 7, "choice": "not_a_term"},
+        ],
+        "profiles": [{"name": "澜声", "rendering": "Lanshen", "pronoun": "she"}],
+        "glossary": [{"id": "g1", "source": "长廊", "target": "corridor", "direction": "en", "kind": "preferred_term"}],
+        "examples": [{"start": at[3], "end": at[3] + len(paras[3]), "source": paras[3],
+                      "target": "Lanshen crosses the corridor.", "match_kind": "normalized"}],
+    }
 
-    def capture(memory_on: bool):
-        contexts = []
+    def context(job):
+        seen = []
 
-        async def translate(call):
-            contexts.append(call.context)
-            return UnitResult(TranslationOutcome("llm", "Lanshen crosses the corridor."))
+        async def batch(call):
+            seen.append(call.context)
+            for i, _ in enumerate(call.units):
+                yield BatchGroupResult(i, UnitResult(TranslationOutcome("llm", "Done.")))
+            yield BatchEnd(len(call.units), "done")
+
+        async def single(call):
+            pytest.fail("both pending paragraphs belong to one batch")
 
         async def run():
-            async for _ in translate_document(replace(base, document_memory=memory_on), translate):
+            async for _ in translate_document(job, single, translate_batch=batch):
                 pass
 
         asyncio.run(run())
-        return contexts[0]
+        (only,) = seen
+        return only
 
-    ctx_on = capture(True)
-    assert ctx_on.before is not None and ctx_on.before.source == p1 and ctx_on.before.target == ""
-    assert ctx_on.document_anchor is not None
-    assert ctx_on.document_anchor.entity_profiles == base.profiles
-    assert [(r.source, r.target) for r in ctx_on.document_anchor.established_renderings] == [("澜声", "Lanshen")]
-    assert [p.surface for p in ctx_on.precedents] == ["澜声"]
+    job = DocumentTranslationRequest.model_validate(body).to_job()
+    on = context(job)
+    assert (on.before.source, on.before.target) == (paras[2], "")
+    anchor = on.document_anchor
+    assert anchor.section_path == ("港口",)
+    assert [(p.name, p.rendering, p.pronoun) for p in anchor.entity_profiles] == [("澜声", "Lanshen", "she")]
+    assert {(r.source, r.target, r.authority) for r in anchor.established_renderings} >= {
+        ("澜声", "Lanshen", "human"), ("顾南", "Gu Nan", "human"), ("雾钟", "Mist Bell", "auto"),
+    }
+    assert [(p.surface, p.choice) for p in on.precedents] == [("澜声", "official_pair"), ("听见", "not_a_term")]
+    assert [g.source for g in on.user_glossary_references] == ["长廊"]
+    assert [m.source for m in on.memory_references] == [paras[3]]
 
-    ctx_off = capture(False)
-    assert ctx_off.document_anchor is None
-    assert ctx_off.precedents == ()
-    assert ctx_off.before == ctx_on.before
-    assert [g.source for g in ctx_off.user_glossary_references] == ["长廊"]
-    assert [m.source for m in ctx_off.memory_references] == [p2]
-
-    DocumentTranslationRequest(
-        source=source,
-        document_memory=False,
-        done=[{"start": 0, "end": len(p0), "origin": "human", "target": "Lanshen at dock."}],
-    )
+    # Without document memory the history fields are refused one by one, and only names and choices are withheld.
+    entry = {k: v for k, v in body["done"][0].items() if k not in ("baseline", "refs")}
+    plain = {k: v for k, v in body.items() if k not in ("choices", "profiles")} | {"document_memory": False, "done": [entry]}
+    off = context(DocumentTranslationRequest.model_validate(plain).to_job())
+    assert off.document_anchor is None and off.precedents == () and off.before == on.before
+    assert off.user_glossary_references == on.user_glossary_references
+    assert off.memory_references == on.memory_references
     for extra in (
-        {"choices": [{"start": 0, "end": 2, "choice": "user_rendering", "rendering": "Lanshen"}]},
-        {"profiles": [{"name": "澜声", "rendering": "Lanshen"}]},
-        {"done": [{"start": 0, "end": len(p0), "origin": "human", "target": "Lanshen.", "baseline": "Lan."}]},
-        {"done": [{"start": 0, "end": len(p0), "origin": "machine", "target": "Lanshen.", "refs": [{"kind": "locked_term", "source": "澜声", "target": "Lanshen"}]}]},
+        {"choices": body["choices"]},
+        {"profiles": body["profiles"]},
+        {"done": [entry | {"baseline": body["done"][0]["baseline"]}]},
+        {"done": [entry | {"refs": body["done"][0]["refs"]}]},
     ):
         with pytest.raises(ValidationError, match="document history requires document_memory"):
-            DocumentTranslationRequest(source=source, document_memory=False, **extra)
+            DocumentTranslationRequest.model_validate(plain | extra)

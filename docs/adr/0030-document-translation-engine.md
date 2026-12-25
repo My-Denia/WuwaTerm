@@ -104,5 +104,5 @@ and replay harness used during the switch are retired; engine and stream
 invariants live in [`tests/test_document_translation.py`](../../tests/test_document_translation.py),
 [`tests/test_document_stream.py`](../../tests/test_document_stream.py) and
 [`tests/test_whole_document_stream.py`](../../tests/test_whole_document_stream.py).
-Once older clients stop sending `allow_long_text`, remove `legacy_long` and
-route that flag through `document`.
+Released clients no longer send `allow_long_text`; a separate change removes
+`legacy_long` and routes that flag through `document`.
