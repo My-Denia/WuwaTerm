@@ -168,13 +168,16 @@ def _post_document(client, request, direction):
     return completed, payload["status"]
 
 
-def _post_document_per_unit(client, request, direction):
-    """Drive the Web 0.23.0 single-unit loop (max_units=1 per request)."""
+def _post_document_all(client, request, direction):
+    """Drive the multi-unit document loop until done or max_units is reached."""
     limit = request.max_units
     current = request
     delivered = []
     while True:
-        step, status = _post_document(client, replace(current, max_units=1), direction)
+        remaining_limit = None if limit is None else max(1, limit - len(delivered))
+        step, status = _post_document(
+            client, replace(current, max_units=remaining_limit), direction
+        )
         delivered.extend(step)
         if status == "done" or (limit is not None and len(delivered) >= limit):
             return delivered
@@ -210,7 +213,7 @@ def _replay_web(name, scenario, stack, expected, inputs, *, pause=False):
                     )
                     previous = sorted((*request.done, *first), key=lambda d: d.start)
                     request = replace(request, done=tuple(previous))
-                completed[:] = _post_document_per_unit(client, request, direction)
+                completed[:] = _post_document_all(client, request, direction)
     finally:
         stack.stop()
     return stack.upstream.calls
