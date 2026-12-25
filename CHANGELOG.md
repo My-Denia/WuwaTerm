@@ -40,7 +40,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   limits from `512` to `32,768` (`details` `4,096` → `65,536`, `raw_hits`
   `65,536` → `4,194,304`) so long dialogue manuscripts no longer truncate at
   512 segments, while keeping outputs within 512 segments byte-for-byte
-  identical. The Python native kernel wheel advances from `0.4.5` to `0.4.6`
+  identical, except inputs that previously hit the detail or raw-hit limit and
+  now complete. The Python native kernel wheel advances from `0.4.5` to `0.4.6`
   for the updated binary; the shared kernel and WebAssembly version stays
   `0.4.0`.
 - **Knowledge lookup prefilter:** `knowledge.db` readers now build an in-memory
@@ -56,30 +57,30 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   the `v0.42.0` tag and `wuwaterm-selfhost-0.42.0.tar.gz` still defaulted to
   Telegram `v0.19.1` and Windows `v0.28.0`; Core `0.43.0` (`v0.43.0` tag and
   `wuwaterm-selfhost-0.43.0.tar.gz`) is the first release where self-hosted
-  `./deploy/setup.sh` installs pick up Telegram `v0.20.2`, Windows `v0.29.0`,
-  and Web `web-v0.27.0` by default. `./deploy/setup.sh --with-telegram` also
-  no longer mounts `data/` into the bot container: if legacy bot state files
-  (`chat_settings.json`, `channel_replies.json`, or `channel_queue.json`)
-  remain in `data/` without copies in `state-telegram/state/`, the installer
-  stops before building anything and names those files so operators can copy
-  them (`0600`) or move them aside.
+  `./deploy/setup.sh` picks up Telegram `v0.20.2` and Windows `v0.29.0` by
+  default, and Web `web-v0.27.0` on a new Web install. `./deploy/setup.sh
+  --with-telegram` also no longer mounts `data/` into the bot container: if
+  legacy bot state files (`chat_settings.json`, `channel_replies.json`, or
+  `channel_queue.json`) remain in `data/` without copies in
+  `state-telegram/state/`, the installer stops before building anything and
+  names those files so operators can copy them (`0600`) or move them aside.
 - **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
   **Web 0.27.0** (see [Web 0.27.0 release notes](web/releases/0.27.0.md)):
   single line breaks inside blank-line-separated paragraphs stay in one
-  paragraph, per-paragraph quota charging avoids double-charging across
-  disconnects, restarts, and save/reopen continuations within the same UTC day
-  and browser (when no other translation runs in between), opt-in browser-local
-  draft saving protects work in progress, manual edits stay protected across
-  splits, joins, and reopens with no 512-paragraph save cap, confirming a
-  paragraph protects only that paragraph and re-translating over confirmed,
-  edited, written, pasted, or memory-filled paragraphs prompts first (aborting
-  single-segment retranslation if the manuscript changed while the dialog was
-  open), switching translation direction keeps untranslated paragraphs added
-  before the switch queued for translation, manuscripts with over 512 review
-  segments can now be saved (keeping up to 512 segment records and preserving
-  overflow choices in choice history), and long-manuscript consistency checks
-  adopt the 32,768-segment kernel with faster batch scans and clear truncation
-  guidance.
+  paragraph, opt-in browser-local draft saving protects work in progress,
+  manual edits stay protected across splits, joins, and reopens with no
+  512-paragraph save cap, confirming a paragraph protects only that paragraph
+  and re-translating over confirmed, edited, written, pasted, or memory-filled
+  paragraphs prompts first (aborting single-segment retranslation if the
+  manuscript changed while the dialog was open), switching translation direction
+  keeps untranslated paragraphs added before the switch queued for translation,
+  manuscripts with over 512 review segments can now be saved (keeping up to 512
+  segment records and preserving overflow choices in choice history), and
+  long-manuscript consistency checks adopt the 32,768-segment kernel with faster
+  batch scans and clear truncation guidance. The workbench is built from `web/`
+  at this tag: it reports Web `0.27.0` and also includes a later fix, so opening
+  a very long manuscript no longer freezes the page in one long stretch. The
+  `web-v0.27.0` packages do not include that fix.
 
 ### Removed
 
@@ -103,7 +104,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - Continuing a long translation after reopening or editing the manuscript keeps
   the segments of the first run. With 1,801 to 2,000 characters left, Core used
   to join them into one new segment, and a site quota counted text it had
-  already counted.
+  already counted. Two cases can still be cut differently and counted again: a
+  text of more than 2,000 characters edited down to 2,000 or fewer, and text
+  next to a sentence longer than 1,800 characters that is cut mid-sentence.
 
 ### Upgrade
 
@@ -115,6 +118,12 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   configuration before upgrading so rollback returns cleanly to `0.42.0`.
   Upgrading from `0.41.0` or earlier still requires the `0.42.0` full rebuild of
   `terms.db` and `knowledge.db`.
+- **Existing self-hosted Web installs:** upgrade Core to `0.43.0` first, then
+  run `WUWATERM_WEB_VERSION=web-v0.27.0 ./deploy/setup.sh --with-web` with the
+  origin and prefix the installation already uses. Without that variable,
+  setup keeps the installed Web package. Going back to Web `0.26.0` or earlier
+  needs two database columns dropped first; see the
+  [Web 0.27.0 release notes](web/releases/0.27.0.md).
 - **Legacy Telegram bot state in `data/`:** if you previously ran the retired
   inline bot without `WUWATERM_STATE_DIR`, move or copy (`0600`)
   `chat_settings.json`, `channel_replies.json`, and `channel_queue.json` from
