@@ -1845,6 +1845,14 @@ export function kept_notices(source: string, { done, pending }: Plan): Notice[] 
   return _kept(source, done.map(units), pending.map(units));
 }
 
+/** Whether some of the source sent with `request` now stands in a stretch that is asked about: its translation has no place. */
+export function asked(doc: Document, request: unknown): boolean {
+  return _checked(doc).short.some(({ paragraphs }) => {
+    const [from, to] = [paragraphs[0]![0], paragraphs.at(-1)![1]];
+    return [..._cut(_cut(doc.src, from)[1], to - from)[0]].some(p => p.request === request);
+  });
+}
+
 /** The planned document with each pending range marked, so that edits carry where it has gone. */
 export function mark(result: Plan, request: unknown): Document {
   if (request === null || request === undefined) throw new Error('missing request identity');

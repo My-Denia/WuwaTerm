@@ -11,7 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
-import { Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
+import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -355,17 +355,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     targetChanged();
     return;
   }
-  /**
-   * Stops the run when translation was put there that has to be asked about first: nothing waits then, but not because all
-   * of it is translated, and what comes next could not be written.
-   */
-  const stoppedToAsk = (): boolean => {
-    if (plan.staged || !planOf(host.getState().draft).short.length) return false;
-    targetChanged();
-    return true;
-  };
   const finishDone = () => {
-    if (stoppedToAsk()) return;
     host.dispatchRun({ type: 'progress', done: plan.received, total: plan.received });
     host.dispatchRun({ type: 'done', key: item.key });
   };
@@ -415,6 +405,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   let deliveredCount = 0;
   let handledCount = 0;
   let skipped = false;
+  /**
+   * Stops the run when translation was put where this request writes and has to be asked about first: nothing waits there
+   * then, but not because it is translated, and what comes next could not be written.
+   */
+  const stoppedToAsk = (): boolean => {
+    if (plan.staged || !asked(documentOf(host.getState().draft), request)) return false;
+    targetChanged();
+    return true;
+  };
   const sourceEdited = (latest: Draft) => !plan.staged && Boolean(latest.source.trim())
     && (latest.source !== sentDraft.source || latest.target === plan.expectedTarget);
   const commitSegment = (
@@ -689,6 +688,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     });
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
+    if (stoppedToAsk()) return;
     const remaining = planOf(host.getState().draft).pending.length;
     if (handledCount > 0 && remaining === 0) {
       finishDone();
@@ -712,6 +712,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   } catch (cause) {
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
+    if (stoppedToAsk()) return;
     if (handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
       finishDone();
       return;
