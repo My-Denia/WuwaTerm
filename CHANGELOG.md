@@ -104,9 +104,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - Continuing a long translation after reopening or editing the manuscript keeps
   the segments of the first run. With 1,801 to 2,000 characters left, Core used
   to join them into one new segment, and a site quota counted text it had
-  already counted. Two cases can still be cut differently and counted again: a
-  text of more than 2,000 characters edited down to 2,000 or fewer, and text
-  next to a sentence longer than 1,800 characters that is cut mid-sentence.
+  already counted. Some text can still be cut differently and counted again, for
+  example a text of more than 2,000 characters edited down to 2,000 or fewer, or
+  text next to a sentence longer than 1,800 characters that is cut mid-sentence.
 
 ### Upgrade
 
@@ -118,12 +118,15 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   configuration before upgrading so rollback returns cleanly to `0.42.0`.
   Upgrading from `0.41.0` or earlier still requires the `0.42.0` full rebuild of
   `terms.db` and `knowledge.db`.
-- **Existing self-hosted Web installs:** upgrade Core to `0.43.0` first, then
-  run `WUWATERM_WEB_VERSION=web-v0.27.0 ./deploy/setup.sh --with-web` with the
-  origin and prefix the installation already uses. Without that variable,
-  setup keeps the installed Web package. Going back to Web `0.26.0` or earlier
-  needs two database columns dropped first; see the
-  [Web 0.27.0 release notes](web/releases/0.27.0.md).
+- **Existing self-hosted Web installs:** move the installation's source to
+  `v0.43.0` first (for example `git checkout v0.43.0`), then run
+  `WUWATERM_WEB_VERSION=web-v0.27.0 ./deploy/setup.sh --with-web` there with the
+  origin and prefix the installation already uses; the same run brings up Core
+  `0.43.0` before it restarts Web. Do not run it from an older checkout: setup
+  starts the Core image that matches the checkout, which would put Core back on
+  that version. Without that variable, setup keeps the installed Web package.
+  Going back to Web `0.26.0` or earlier needs two database columns dropped
+  first; see the [Web 0.27.0 release notes](web/releases/0.27.0.md).
 - **Legacy Telegram bot state in `data/`:** if you previously ran the retired
   inline bot without `WUWATERM_STATE_DIR`, move or copy (`0600`)
   `chat_settings.json`, `channel_replies.json`, and `channel_queue.json` from
