@@ -1017,6 +1017,9 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
                 t_g1 = "# Chapter 2\nMiddle plain paragraph streaming visible preview text cleanly."
                 if corrupt_g2_mode == "ok":
                     t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
+                elif corrupt_g2_mode == "plain_leak":
+                    t_g1 = "# Chapter 2\nMiddle plain __WUWA_HTML_deadbeef01234567_9999__ leaked."
+                    t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
                 elif corrupt_g2_mode == "swap":
                     # Intra-group order swap in G2 only
                     t_g2 = f"# Chapter 3\n{phs[4]}Notice{phs[3]} link.{phs[5]}"
@@ -1027,9 +1030,11 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
                 chunks = [_sse_chunk(full_out[i : i + 19]) for i in range(0, len(full_out), 19)]
                 chunks.extend([_sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
                 return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_YieldStream(chunks))
-            # Single-unit retry for G2
+            # Single-unit retry (G2 protected or G1 plain)
             phs = ph_re.findall(user_msg)
-            if corrupt_g2_mode == "plain_fallback" and phs:
+            if corrupt_g2_mode == "plain_leak":
+                out = "# Chapter 2\nMiddle plain clean retry."
+            elif corrupt_g2_mode == "plain_fallback" and phs:
                 out = "# Chapter 3\nBroken retry missing placeholders."
             elif phs:
                 out = f"# Chapter 3\n{phs[0]}Notice{phs[1]} link.{phs[2]}"
@@ -1117,5 +1122,84 @@ def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_
         d_segs, d_pending = plan_document(dense_req)
         assert WHOLE_DOC_BATCH_MAX_STRUCTURES == 128
         assert _select_batch(dense_req, d_segs, d_pending, 0, remaining_unit_limit=None) == [0]
+
+        # 6. Plain group hallucinating __WUWA_HTML_...__ in a mixed batch retries ONLY that group;
+        #    a literal __WUWA_HTML_...__ already in plain source is preserved without false failure.
+        calls_pl, evs_pl = _run_case("plain_leak")
+        assert len(calls_pl) == 2
+        segs_pl = [e for e in evs_pl if isinstance(e, CompletedSegment)]
+        assert isinstance(evs_pl[-1], Complete) and evs_pl[-1].reason is None
+        assert segs_pl[1].done.target == "# Chapter 2\nMiddle plain clean retry."
+        assert "__WUWA_HTML_" not in segs_pl[1].done.target
+
+        # 7. Mixed batch evidence surface offsets, html_mode prompt, max_tokens expansion,
+        #    and group_core_offsets with non-empty structure hint.
+        from wuwaterm.protected_text import ProtectedStructure
+        from wuwaterm.translation_plan import HTML_MODE_INSTRUCTION_ZH
+
+        tr_ev = SentenceTranslator(sample_db, service=service)
+        captured_ev: list[tuple[str, object]] = []
+        orig_ass = tr_ev._assemble_request_evidence
+
+        def _spy_ass(*a, **kw):
+            res = orig_ass(*a, **kw)
+            captured_ev.append((kw["source_text"], res.ledger))
+            return res
+
+        tr_ev._assemble_request_evidence = _spy_ass  # type: ignore[method-assign]
+        try:
+            g0_plain = "Jinhsi meets the Magistrate in Jinzhou."
+            g1_segs = ("Later, ", "Jinhsi", " and ", "Rover", " inspect ", "Resonance Liberation", ".")
+            g1_structs = (
+                ProtectedStructure("<b>", ""),
+                ProtectedStructure("</b>", " "),
+                ProtectedStructure("<i>", ""),
+                ProtectedStructure("</i>", ""),
+                ProtectedStructure("<code>", ""),
+                ProtectedStructure("</code>", ""),
+            )
+            g1_core = "".join(g1_segs)
+            b_src = f"{g0_plain}\n\n{g1_core}"
+            prep_ev = tr_ev.prepare_batch_request(
+                (g0_plain, g1_core),
+                b_src,
+                to_chinese=True,
+                group_protected=(None, (g1_segs, g1_structs)),
+                group_core_offsets=(0, len(g0_plain) + 2),
+            )
+            b_vis, ledger = captured_ev[-1]
+            assert ledger.mentions and all(b_vis[m.span[0] : m.span[1]] == m.surface for m in ledger.mentions)  # type: ignore[attr-defined]
+            assert HTML_MODE_INSTRUCTION_ZH in prep_ev.spec.system_prompt
+            # Literal __WUWA_HTML_...__ in plain source must not trigger false failure.
+            lit = "Literal __WUWA_HTML_1111222233334444_0000__ stays."
+            prep_lit = tr_ev.prepare_batch_request(
+                (lit, g1_core),
+                f"{lit}\n\n{g1_core}",
+                to_chinese=False,
+                group_protected=(None, (g1_segs, g1_structs)),
+                group_core_offsets=(0, len(lit) + 2),
+            )
+            res_lit, _ = asyncio.run(
+                tr_ev.finalize_batch_group_result(
+                    prep_lit, 0, lit,
+                    to_chinese=False, context=None, execution_budget=None,
+                    before_llm_call=None, llm_config=None,
+                )
+            )
+            assert res_lit == lit
+            # max_tokens reflects placeholder-expanded length for long structured batches.
+            long_seg = ("A" * 2100, "B" * 2100)
+            long_structs = (ProtectedStructure("<b>"),)
+            long_many = tuple(["X" * 50] * 101)
+            many_structs = tuple(ProtectedStructure("<b>") for _ in range(100))
+            prep_big = tr_ev.prepare_batch_request(
+                ("".join(long_seg), "".join(long_many)),
+                f"{''.join(long_seg)}\n\n{''.join(long_many)}",
+                to_chinese=True,
+                group_protected=((long_seg, long_structs), (long_many, many_structs)),
+            )
+            assert prep_big.spec.extra_body["max_tokens"] > len(f"{''.join(long_seg)}\n\n{''.join(long_many)}")
+        finally:
+            asyncio.run(tr_ev.aclose())
     finally:
         service.close()

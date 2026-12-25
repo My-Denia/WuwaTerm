@@ -1208,7 +1208,7 @@ def document_events(
                                     llm_config=runtime.llm_config,
                                 )
                             except LLMTranslationError as exc:
-                                if g_parts and len(g_parts) > 1 and _safe_business_reason(getattr(exc, "reason", None)) in _PROTECTED_FALLBACK_REASONS:
+                                if _safe_business_reason(getattr(exc, "reason", None)) in _PROTECTED_FALLBACK_REASONS:
                                     retry_exc = exc
                                 else:
                                     references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None

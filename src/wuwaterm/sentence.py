@@ -80,6 +80,7 @@ from .protected_text import (
     ProtectedStructure,
     ProtectedText,
     ProtectedTextIntegrityError,
+    has_unexpected_structure_placeholder,
     new_structure_placeholder_prefix,
 )
 from .semantic_review_contract import PRECEDENT_WORDING
@@ -2148,7 +2149,7 @@ class SentenceTranslator:
                 allow_nfkc_spelling=True, placeholder_prefix=placeholder_prefix,
                 placeholder_offset=placeholder_offset, single_newline_paragraphs=single_nl,
             )
-            seg_offsets = ()
+            seg_offsets = (0,)
         kb_result = (
             self.retrieve_domain_knowledge_with_revision(
                 visible, locked=locked, to_chinese=to_chinese,
@@ -4070,7 +4071,6 @@ class SentenceTranslator:
 
         parts: list[str] = []
         visible_parts: list[str] = []
-        seg_offsets_list: list[int] = []
         all_locks: list[tuple[str, str, str]] = []
         ref_map: dict[tuple[tuple[str, str, str, str], str, str], TermReference] = {}
         unit_ref_keys: list[set[tuple[str, str, str, str]]] = []
@@ -4092,16 +4092,20 @@ class SentenceTranslator:
                 model_pos += len(sep)
             parts.append(unit.locked.locked_text)
             visible_parts.append(unit.source)
-            if unit.protected is not None:
-                seg_offsets_list.extend(o + vis_pos for o in _protected_segment_offsets(unit.protected))
+            u_seg_offsets = (
+                _protected_segment_offsets(unit.protected)
+                if unit.protected is not None
+                else (0,)
+            )
             all_locks.extend(unit.locked.locks)
             u_rkeys: set[tuple[str, str, str, str]] = set()
             for ref in unit.locked.references:
                 occs = tuple(
                     replace(
                         occ,
-                        start=occ.start + vis_pos,
-                        end=occ.end + vis_pos,
+                        segment_index=0,
+                        start=occ.start + vis_pos + (u_seg_offsets[occ.segment_index] if 0 <= occ.segment_index < len(u_seg_offsets) else 0),
+                        end=occ.end + vis_pos + (u_seg_offsets[occ.segment_index] if 0 <= occ.segment_index < len(u_seg_offsets) else 0),
                         model_start=(occ.model_start + model_pos if occ.model_start is not None else None),
                         model_end=(occ.model_end + model_pos if occ.model_end is not None else None),
                     )
@@ -4152,7 +4156,6 @@ class SentenceTranslator:
             source_text=batch_visible, prepared_text=batch_visible, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
             structured_facts=merged_facts, single_newline_paragraphs=False,
-            segment_offsets=tuple(seg_offsets_list),
             max_chars=min(DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS * m, 3200),
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
@@ -4240,6 +4243,18 @@ class SentenceTranslator:
         llm_config: LlmRuntimeConfig | None,
     ) -> tuple[str, ProtectedText | None]:
         """Finalize one streamed plain or protected group, returning restored structure if any."""
+        unit = prepared.units[group_index]
+        batch_html_prefix = (
+            next((u.protected._prefix for u in prepared.units if u.protected is not None), None)
+            if unit.protected is None
+            else None
+        )
+        if batch_html_prefix is not None and has_unexpected_structure_placeholder(
+            unit.source, raw_target, prefix=batch_html_prefix
+        ):
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
+            )
         op_budget = _resolve_operation_budget(execution_budget)
         seg_budget = (
             op_budget.segment_budget(
@@ -4250,8 +4265,8 @@ class SentenceTranslator:
                 max_corrective_calls=prepared.policy.max_corrective_calls
             )
         )
-        return await self._finalize_translated_text(
-            prepared.units[group_index],
+        final_text, restored_pt = await self._finalize_translated_text(
+            unit,
             raw_target,
             to_chinese=to_chinese,
             context=context,
@@ -4262,6 +4277,13 @@ class SentenceTranslator:
             execution_budget=op_budget,
             llm_config=llm_config,
         )
+        if batch_html_prefix is not None and has_unexpected_structure_placeholder(
+            unit.source, final_text, prefix=batch_html_prefix
+        ):
+            raise LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
+            )
+        return final_text, restored_pt
 
     async def run_batch_stream(
         self,
