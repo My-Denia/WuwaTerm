@@ -7,30 +7,156 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
-- Translation prompts no longer attach official descriptions or `senses:`
-  hints to knowledge candidates. Across the 12 development articles, all 5
-  descriptions explained a game meaning where the source used the ordinary
-  word, some with raw game markup, and all 6 `senses:` hints only repeated the
-  name already given. Candidate names, type tags and pronoun hints are
-  unchanged, and `prompt_references` items report only text that was sent.
-  `/v1/knowledge/query` still returns descriptions and
-  `/v1/knowledge/inspect` still returns senses.
-- Knowledge builds no longer treat the term table's internal editor label as an
-  official alias. `同行`, the label for `同排`, had turned "travelling together"
-  into `Same Row`. The fix needs a rebuilt `knowledge.db`, so run a full data
-  update after upgrading; the old database keeps working until then. On a
-  server, `--runtime-only` refuses the old database and says to run a full
-  update. In the local Web workbench shipped with this release, the status line
-  says the official dictionary has supplemental data and highlights
-  **Update data**. Windows 0.27.0 shows no notice when the data pin is
-  unchanged; use **更新本地词库** in Settings. Either way, one update is enough.
-- Whole-document streaming drafts (`POST /v1/documents/translations` with
-  `include_drafts: true`) now continue past uncommitted group boundaries
-  instead of pausing until the next alignment anchor confirms the current
-  group, preventing multi-second preview stalls on untitled long documents.
-  Drafts still stop before any internal placeholder or tag markup and remain
-  temporary until replaced by verified `segment` events. Long-stream slot
-  wait time is now included in request trace `slot_wait_ms`.
+## 0.41.0 - 2026-12-25
+
+- Whole-document streaming previews (`POST /v1/documents/translations` with
+  `include_drafts: true`) now continue past uncommitted group boundaries instead
+  of pausing until the next alignment anchor confirms the current group.
+  Drafts still stop before any internal placeholder or tag markup and stay
+  temporary until replaced by verified `segment` events; single-unit requests
+  (`max_units: 1`) are unchanged. Windows and the bundled local workbench
+  receive full cross-group drafts immediately, while metered Web deployments
+  (the public site and self-hosted Web) clamp `draft` frames to the active
+  billed unit's non-empty line count so unbilled units are never shown early.
+  In offline replay of recorded streams (no live model calls), maximum visible
+  preview pauses fell from 1.5/2.9 s to 0.3/0.5 s across 12 recorded `zh->en`
+  documents and from 0.7/1.1 s to 0.2/0.3 s across 12 recorded `en->zh`
+  documents (and from 2.6/8.4 s to 0.4/0.9 s across 24 `zh->en` and 0.8/5.6 s
+  to 0.2/0.4 s across 24 `en->zh` corpus streams), with identical committed
+  segments and commit times. Request trace `slot_wait_ms` now also includes
+  time spent waiting for a long-stream concurrency slot.
+- Cleaner knowledge-base references in translation prompts:
+  - Translation prompts no longer attach official descriptions or `senses:`
+    hints to knowledge candidates, which appeared only on ambiguous words and
+    frequently pushed ordinary prose toward unrelated game mechanics, raw game
+    markup, or repeated internal labels. Candidate names, type tags, and
+    pronoun hints are unchanged, and `prompt_references` reports only text that
+    was actually sent. `/v1/knowledge/query` still returns descriptions and
+    `/v1/knowledge/inspect` still returns senses; HTTP schemas are unchanged.
+  - Knowledge database builds no longer index the term table's internal `Term`
+    editor label as an official alias (for example, `同行`, the editor label for
+    `同排`, previously mapped ordinary "travelling together" to `Same Row`).
+    `KB_CONTENT_VERSION` (`"1"`) now enters `kb_feature_fingerprint` while
+    `KB_BUILDER_VERSION` stays `"6"` so existing Windows installs can still
+    update Core in-app.
+- Complete local knowledge base downloads and update prompt:
+  - Managed HTTP data downloads now include all 20 knowledge-archive `BinData`
+    tables (`ARIKATSU_REQUIRED_SOURCE_FILES` expanded from 46 to 61 files,
+    adding ~2.2 MB on pinned 4.0.0 data) so locally built `knowledge.db`
+    matches Git sparse-checkout builds (restoring character gender/pronoun
+    dossiers, voice-actor negative shields, official Traditional Chinese
+    archive aliases, and full entity dossiers; on 4.0.0 data: `kb_dossiers`
+    1,488 to 3,919, character pronouns 0 to 67, voice-actor shields 0 to 473,
+    `kb_entities` 3,383 to 5,051, and `official_zh_hant` aliases 1,103 to
+    2,643). Knowledge builds now fail closed if any required archive table is
+    missing instead of silently producing a partial database.
+  - `GET /v1/local/data/status` now exposes boolean `data_current`, reporting
+    `false` when installed databases or the cached HTTP source manifest are
+    behind this release even on the same game-data pin. Updating an existing
+    46-file local cache reuses verified cached files and downloads only the 15
+    missing files (~2.2 MB).
+  - In the bundled local Web workbench, when the dictionary is ready and
+    `data_current` is `false`, the status bar shows "Official dictionary has
+    supplemental data; lookup stays usable while updating"
+    (「官方词库有补充内容，更新期间仍可查词」) and highlights **Update data**
+    (**更新数据**).
+- Faster long-document preparation: skipped unused `context_gloss` full-text
+  probes during prose translation, replaced multi-branch SQL `UNION ALL` /
+  `ROW_NUMBER()` queries with a single cached query and streaming deduplication,
+  and reused one request-scoped knowledge-base read session and probe cache
+  across all units in a batch request without changing prompts or outputs.
+  Measured locally on 12 long documents (4.0.0 databases), total batch
+  preparation time fell from 7.01 s to 2.61 s (`en->zh`: 5.38 s to 1.84 s;
+  `zh->en`: 1.63 s to 0.77 s).
+- Traditional Chinese phrase matching and one-character name handling:
+  - Traditional Chinese text now matches simplified official compound phrases
+    in `kb_phrases` via 1-to-1 Traditional-to-Simplified folding while
+    preserving exact source offsets (for example, `電鋸型態` -> `chainsaw mode`,
+    `虛質反應爐` -> `void reactor`). Domain markers, canonical official surface
+    checks, and homograph-risk guards also fold Traditional text so ordinary
+    Traditional words such as `日記`, `禮物`, `專注`, and `陰影` are not
+    injected outside game context.
+  - *(Pending #778 merge before finalization)* One-character name checks now
+    evaluate both the written text and its Simplified folding (taking the lower
+    classification, and matching honorifics such as `閣下`/`老師`/`隊長` after
+    folding), stopping ordinary Traditional words (`專家`, `天氣`, `牆角`,
+    `細心`) from triggering one-character term hints in game context;
+    `review-v2` uses the same admission helper so translation and review agree
+    on Traditional one-character names; an official phrase appearing in both
+    Traditional and Simplified scripts counts once toward the candidate limit;
+    and the folding table in `name_boundary.json` is rebuilt from
+    same-pronunciation character pairs only (removing false mappings such as
+    `夯->火` and `絡->系` and covering `訊` so `飛訊` matches `飞讯`).
+    The matcher label moves from `wuwaterm-cjk-matcher-v18` to
+    `wuwaterm-cjk-matcher-v19` (`MATCHER_REVISION =
+    0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d`):
+    - **Web (hosted and bundled local workbench):** After a check on 0.41.0,
+      short documents with saved choices display "The dictionary changed;
+      confirm your choices again." (「词典已更新，请重新确认选择。」) and
+      re-check stored `review-v2` contexts; reopened long manuscripts keep
+      saved segment results as unconfirmed
+      (「来自已保存的稿件，尚未与当前服务确认」) until you run a check, when
+      the new `matcher_revision` marks them for re-check (「需重新检查」) and
+      re-checks them segment by segment (consuming review quota on metered
+      Web).
+    - **Windows (0.27.0 and earlier):** Reopening a saved long manuscript makes
+      no network call and shows segments as 「已保存，待确认」; clicking
+      「检查译文」 fetches the new `matcher_revision`, marks saved segments as
+      「需重新检查」 (keeping completion marks), and re-checks them segment by
+      segment (consuming review quota against a metered remote server).
+    - **Telegram:** Does not use `review-v2` and is unaffected, aside from
+      Core's in-memory translation cache not reusing pre-upgrade cached entries.
+- Retired the unused bounded single-gap paragraph patch path
+  (`paragraph_patch.py`); single-paragraph omissions in plain `en->zh`
+  translations now go directly through the existing post-verify retry path, and
+  retries that restore the exact source paragraph count are no longer falsely
+  rejected when the segment also contains an out-of-domain term collision.
+- Bundled local Web workbench improvements (see also
+  [Web release notes](web/releases/)):
+  - Review segment pairing now refines blocks that would otherwise trigger
+    false automatic-pairing warnings right after whole-document translation
+    using recorded document ownership, while keeping manual edits and unowned
+    pastes protected; when an oversized block still needs a proportional split,
+    missing numbers and official terms are checked across the full opposite
+    text and the structure summary notes that positions may be approximate.
+  - Shared stream proxy handling rejects orphan or mismatched `draft` frames
+    (the metered pause/disconnect quota fix applies to hosted Web 0.25.0).
+
+### Upgrade
+
+- **Upgrade order for metered Web deployments (public site and self-hosted
+  Web):** Upgrade Web to **0.25.0** before upgrading Core to **0.41.0**.
+  Upgrading Core first while an older metered Web proxy is running allows the
+  older proxy to show cross-group draft text from subsequent units before they
+  are charged.
+- **Database rebuild required:** Because knowledge-base contents changed
+  (`KB_CONTENT_VERSION = "1"` in `kb_feature_fingerprint` and 15 additional
+  archive tables in managed HTTP downloads), rebuild `knowledge.db` once after
+  upgrading. Existing 0.40.0 databases remain readable until rebuilt, but:
+  - **Servers:** Run a **full update** to rebuild both databases alongside
+    the runtime image. Running `--runtime-only` (`scripts/runtime_update.py`)
+    against a pre-0.41.0 `knowledge.db` refuses the update with
+    `knowledge_database_builder_drift` and directs you to run a full update.
+  - **Bundled local Web workbench:** Shows "Official dictionary has
+    supplemental data; lookup stays usable while updating"
+    (「官方词库有补充内容，更新期间仍可查词」) and highlights **Update data**
+    (**更新数据**); click once to update (upgrading from a 46-file HTTP cache
+    downloads only the 15 missing files, ~2.2 MB).
+  - **Windows 0.27.0:** Shows no prompt when the pinned game data commit is
+    unchanged; open **设置 → 本地词库与 Core** and click **更新本地词库** once.
+- The data pin stays at WutheringData 4.0.0 (`GameVer 4.0.0 | ResVer 4.0.8 |
+  Changelist 9981458`). `terms.db` schema stays 3, `TERMS_BUILDER_VERSION`
+  stays `"2"`, `KB_BUILDER_VERSION` stays `"6"`, and the text kernels are
+  unchanged: PyO3 0.4.5, Rust and WebAssembly crates 0.4.0.
+- **Rollback to 0.40.0:** Restore the 0.40.0 runtime image together with the
+  pre-upgrade `terms.db` and `knowledge.db` backups. Core 0.40.0 can open a
+  0.41.0 `knowledge.db` read-only with a stale-metadata warning (`/readyz`
+  returns 200), but 0.40.0's `--runtime-only` rejects its
+  `kb_feature_fingerprint` (`knowledge_database_builder_drift`) and 0.40.0's
+  `setup.sh` rebuilds it. Restoring the 0.40.0 databases together with the
+  image keeps checks clean; once #778 is included, rolling back to 0.40.0 also
+  moves `MATCHER_REVISION` back to `v18`, so saved `review-v2` results are
+  checked again.
 
 ## 0.40.0 - 2026-12-25
 
