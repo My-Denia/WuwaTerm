@@ -2296,8 +2296,7 @@ def assemble_request_evidence(
         )
 
     # Only references that are actually rendered into the prompt become
-    # mention evidence; filtered identity/scoped rows never leak. Demoted
-    # references stay optional so they never count as missing or trigger repair.
+    # mention evidence; filtered identity/scoped rows never leak.
     for reference in (
         *selections.rendered_global_refs,
         *selections.rendered_scoped_refs,
@@ -2395,7 +2394,7 @@ def assemble_request_evidence(
         )
 
     # Background facts for already locked/referenced entities are read-only
-    # context: optional obligation, no placeholder, never a missing term.
+    # context without a placeholder.
     for fact in kb_render.background_facts:
         archive_positions = archive_spans.get(fact.surface)
         if not archive_positions:

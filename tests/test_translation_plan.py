@@ -326,20 +326,20 @@ def test_paragraph_repair_passes_its_attempt_kind_and_current_template(
         body = json.loads(request.content)
         repair_calls.append(body)
         if len(repair_calls) == 1:
-            return httpx.Response(200, json={"choices": [{"message": {"content": "Para one."}}]})
+            return httpx.Response(200, json={"choices": [{"message": {"content": "一段话。"}}]})
         return httpx.Response(
-            200, json={"choices": [{"message": {"content": "<te href=1>Para one.</te>\n\nPara two."}}]}
+            200, json={"choices": [{"message": {"content": "<te href=1>第一段。</te>\n\n第二段。"}}]}
         )
 
     t_repair = SentenceTranslator(
         db_path, llm_transport=httpx.MockTransport(repair_handler)
     )
     try:
-        ctx = TranslationContext(before=ContextBefore(source="前文", target="Prev"))
+        ctx = TranslationContext(before=ContextBefore(source="Prev", target="前文"))
         out = asyncio.run(
-            t_repair.translate_async("<te href=1>第一段。</te>\n\n第二段。", to_chinese=False, context=ctx)
+            t_repair.translate_async("<te href=1>Para one.</te>\n\nPara two.", to_chinese=True, context=ctx)
         )
-        assert out == "<te href=1>Para one.</te>\n\nPara two."
+        assert out == "<te href=1>第一段。</te>\n\n第二段。"
         assert [kind for kind, _ in recorded_specs] == ["initial", "paragraph_repair"]
         assert "Do not merge them." in repair_calls[1]["messages"][0]["content"]
     finally:

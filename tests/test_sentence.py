@@ -2467,12 +2467,11 @@ def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatc
     assert not answers
 
 
-def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders(
+def test_protected_en_zh_paragraph_repair_restores_its_locked_name(
     monkeypatch, sample_db
 ):
     # The draft keeps the lock placeholder but misses a paragraph. The repair
-    # request carries no term placeholders, so its complete answer must be
-    # accepted by ProtectedText.restore alone, not rejected by locked.restore.
+    # repeats the request, placeholder included, and gets the name back.
     add_terms(sample_db, [TermRecord("item", "fixture", "77", "77", "锚锁", "Anchorlock")])
     enable_llm_env(monkeypatch)
     repairs: list[str] = []
@@ -2480,12 +2479,11 @@ def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders
     async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
         tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
         term_tokens = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", locked_text)
+        assert len(term_tokens) == len(locks) == 1
         if not prompt_suffix:
-            assert len(term_tokens) == 1
             return f"{tokens[0]}{term_tokens[0]}到了。{tokens[1]}"
         repairs.append(prompt_suffix)
-        assert term_tokens == [] and locks == ()
-        return f"{tokens[0]}锚锁到了。\n\n结束。{tokens[1]}"
+        return f"{tokens[0]}{term_tokens[0]}到了。\n\n结束。{tokens[1]}"
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
     result = _translate_protected_opt(

@@ -325,23 +325,20 @@ def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
 
     A lone angle-bracket word or phrase can be prose (e.g. <Traveler>).
     A mismatched opener may lack its own closer, but an explicit attribute
-    assignment still identifies markup (e.g. <color=Red>text</te>). A token the
-    source itself writes (a lone <br>) is markup too: how often it appears is
-    compared exactly elsewhere, so putting a lost one back changes no prose.
+    assignment still identifies markup (e.g. <color=Red>text</te>).
     """
 
     def closing_names(text: str) -> set[str]:
         return {m[2] for m in _TAG_RE.finditer(text) if m[1]}
 
     source_names = closing_names(source)
-    source_tags = frozenset(extract_tags(source))
 
     def body(text: str) -> list[str]:
         names = source_names | closing_names(text)
 
         def keep_prose(match: re.Match[str]) -> str:
             token = match[0]
-            if match[2] in names or token in source_tags or token.endswith("/>"):
+            if match[2] in names or token.endswith("/>"):
                 return ""
             rest = token[1 + len(match[2]) : -1]
             attrs = token[1:-1] if rest.startswith("=") else rest.lstrip()

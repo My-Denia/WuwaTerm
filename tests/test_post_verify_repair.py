@@ -261,10 +261,19 @@ def test_post_verify_never_delivers_placeholder_loss_on_budget_stop(
     if cancelled:
         budget.cancel()
 
+    source, draft = "Deal %s damage.", "造成伤害。"
+    policy = translator.request_policy(to_chinese=True)
+
     async def verify_draft():
         with pytest.raises(LLMTranslationError) as error:
             await translator._post_verified_translation(
-                "Deal %s damage.", "造成伤害。", to_chinese=True, before_llm_call=None,
+                source, draft,
+                request=translator._segment_request(
+                    translator._prepare_unit(source, to_chinese=True),
+                    to_chinese=True, context=None, before_llm_call=None,
+                    policy=policy, execution_budget=budget, llm_config=None,
+                ),
+                answer=draft, before_llm_call=None, policy=policy,
                 budget=budget.segment_budget(), execution_budget=budget,
             )
         assert error.value.reason == reason
