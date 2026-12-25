@@ -163,7 +163,7 @@ export default {
 };
 `;
 
-function streamUntilAndDisconnect(url, body, stopOn, beforeDestroy) {
+function streamUntilAndDisconnect(url, body, stopOn, beforeDestroy, { pause = true } = {}) {
   return new Promise((resolve, reject) => {
     const target = new URL(url);
     const payload = JSON.stringify(body);
@@ -179,7 +179,7 @@ function streamUntilAndDisconnect(url, body, stopOn, beforeDestroy) {
         received += chunk.toString('utf8');
         if (!destroying && received.includes(stopOn)) {
           destroying = true;
-          res.pause();
+          if (pause) res.pause();
           try { await beforeDestroy?.(); } catch (err) { req.destroy(); if (!done) { done = true; reject(err); } return; }
           req.once('close', finish);
           req.destroy();
@@ -241,6 +241,9 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
         write(sse('draft', { start: u1.start, text: 'UNSEEN_D1' }) + seg1 + sse('complete', { status: 'done', usage: { model_calls: 1 } }));
         res.end();
       }
+    } else if (scenario === 'fast-next') {
+      write(start + sse('unit', u1) + seg1 + sse('unit', u2) + sse('draft', { start: u2.start, text: 'UNSEEN_D2' }) + seg2 + sse('complete', { status: 'done', usage: { model_calls: 2 } }));
+      res.end();
     }
     markUpstreamDone();
   });
@@ -310,6 +313,25 @@ test('workerd + D1 multi-unit stream skips unseen unit 3 after disconnect and re
     const beforeD1Row = await db.prepare('SELECT character_used, translation_used FROM shared_pool WHERE id = 1').first();
     assert.equal(beforeD1Row.character_used, 0);
     assert.equal(beforeD1Row.translation_used, 1);
+
+    // 3. Unit 2's draft follows segment 1 immediately while the client leaves ~160 ms later:
+    // keepalives flow through the hold window and unit 2 is never leaked or charged.
+    await db.prepare('DELETE FROM shared_pool').run();
+    const seenFastNext = await streamUntilAndDisconnect(
+      `${baseUrl}/api/documents/translations?scenario=fast-next`,
+      { source, to: 'en', max_units: 10 },
+      'Tide-1',
+      () => new Promise(resolve => setTimeout(resolve, 160)),
+      { pause: false },
+    );
+    assert.ok(seenFastNext.includes('Tide-1'));
+    assert.equal(seenFastNext.includes('UNSEEN_D2'), false);
+    const keepalivesAfterSeg1 = (seenFastNext.slice(seenFastNext.indexOf('Tide-1')).match(/: keepalive/gu) ?? []).length;
+    assert.ok(keepalivesAfterSeg1 >= 2, `expected continuous keepalives during hold, got ${keepalivesAfterSeg1}`);
+    assert.equal((await fetch(`${baseUrl}/__settled`)).status, 200);
+    const fastNextRow = await db.prepare('SELECT character_used, translation_used FROM shared_pool WHERE id = 1').first();
+    assert.equal(fastNextRow.character_used, 978);
+    assert.equal(fastNextRow.translation_used, 1);
   } finally {
     await mf.dispose();
     server.closeAllConnections?.();
