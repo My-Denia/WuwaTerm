@@ -1847,7 +1847,6 @@ def _unanchored_prose(
 def assemble_domain_knowledge(
     *,
     source_text: str,
-    prepared_text: str | None = None,
     locked_text: str | None = None,
     locks: Sequence[tuple[str, str, str]] = (),
     references: Sequence[TermReference | tuple[str, str, str, str]] = (),
@@ -1871,8 +1870,7 @@ def assemble_domain_knowledge(
     source consumed by prompt bytes, ``prompt_references`` and the call's
     ``knowledge_revision``.
     """
-    prepared = source_text if prepared_text is None else prepared_text
-    locked_source = prepared if locked_text is None else locked_text
+    locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
     document = _document_scope(source_text, context)
@@ -1911,7 +1909,7 @@ def assemble_domain_knowledge(
         dict.fromkeys(
             span
             for spans in _confirmed_archive_spans(
-                prepared,
+                source_text,
                 (),
                 tuple(
                     reference
@@ -1929,7 +1927,7 @@ def assemble_domain_knowledge(
     )
     selected_kb = (
         prepare_prompt_domain_knowledge_candidates(
-            prepared,
+            source_text,
             merged_kb,
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_surfaces,
@@ -2404,7 +2402,6 @@ def build_translation_prompt(
         )
         kb_render = assemble_domain_knowledge(
             source_text=plan.source_text,
-            prepared_text=plan.prepared_text,
             locked_text=plan.locked_text,
             locks=plan.locks,
             references=plan.references,

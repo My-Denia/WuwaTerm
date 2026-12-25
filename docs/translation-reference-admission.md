@@ -402,10 +402,11 @@ unchanged.
 
 ## Automatic corrective calls
 
-Preferred terms guide the first translation. Only missing paragraphs, empty
-translations, and markup or placeholder defects can trigger correction. Line reflow, extra paragraphs and numeric spelling
-differences remain visible to manual structure review without requesting
-a rewrite.
+Preferred terms guide the first translation. Only missing paragraphs, markup
+without words (`en->zh`), and markup or placeholder defects can trigger
+correction; a completely blank answer fails at once in both directions. Line
+reflow, extra paragraphs and numeric spelling differences remain visible to
+manual structure review without requesting a rewrite.
 
 Short English queries retain disambiguation hints. An external work declaration
 or multi-sentence prose of at least 120 characters suppresses isolated dictionary

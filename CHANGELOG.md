@@ -30,7 +30,7 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   now an error, like an empty plain answer. It used to be delivered and cached
   as finished.
 - Python callers: `SentenceTranslator` no longer accepts
-  `en_zh_soft_reference_categories`, `build_translator` no longer accepts
+  `en_zh_soft_reference_categories`, neither it nor `build_translator` accepts
   `en_zh_protocol`, and the `wuwaterm.evidence` module is gone. The
   `en_zh_protocol` option had stopped changing any request.
 

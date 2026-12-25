@@ -585,9 +585,6 @@ class SentenceTranslator:
         llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
-        # Ignored. The Web 0.24.0 contract test still passes it; delete it once
-        # contracts/web-ref.txt names a newer Web.
-        en_zh_protocol: bool = False,
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -847,7 +844,6 @@ class SentenceTranslator:
         snapshot = self.service.snapshot()
         return assemble_domain_knowledge(
             source_text=source_text,
-            prepared_text=source_text,
             locked_text=locked.locked_text,
             locks=locked.locks,
             references=locked.references,
@@ -1647,7 +1643,7 @@ class SentenceTranslator:
         """What keeps an answer from being a complete delivery, by direction.
 
         Both directions report broken paired inline tags. ``en->zh`` also
-        reports an empty answer, missing paragraphs, lost ordinary placeholders
+        reports markup without words, missing paragraphs, lost ordinary placeholders
         and other lost or unbalanced markup. Wording is never a defect here.
 
         Each finding stays its own entry, carrying the span text and counts the
@@ -1743,7 +1739,7 @@ class SentenceTranslator:
             op_budget.check_can_continue()
         if not baseline:
             return None
-        # Fewer paragraphs are still a readable delivery; an empty answer, a
+        # Fewer paragraphs are still a readable delivery; markup without words, a
         # lost placeholder or broken markup is not.
         structural = any(
             item.rule_id != "paragraph_count_mismatch" for item in baseline
