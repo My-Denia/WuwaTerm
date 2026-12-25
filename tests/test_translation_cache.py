@@ -988,3 +988,48 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text="你好世界",
     )
     assert auto_key != forced_key
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_translation_short_of_paragraphs_is_delivered_but_not_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, protected: bool
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    source, short, whole = "First.\n\nSecond.", "第一段。", "第一段。\n\n第二段。"
+    # The draft and its one repair both lose the second paragraph; the next
+    # request translates again instead of replaying the gap.
+    answers = [short, short, whole]
+    translator = SentenceTranslator(
+        db_path,
+        en_zh_protocol=True,
+        llm_transport=httpx.MockTransport(lambda _request: _ok_json(answers.pop(0))),
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+
+    def run() -> str:
+        if protected:
+            outcome = translate_protected_request_async(
+                translator.service,
+                translator,
+                ProtectedTranslationJob(
+                    visible_segments=(source,), structures=(), forced_to_chinese=True
+                ),
+                translation_cache=cache,
+            )
+        else:
+            outcome = translate_request_async(
+                translator.service,
+                translator,
+                TranslationJob(text=source, forced_to_chinese=True),
+                translation_cache=cache,
+            )
+        return asyncio.run(outcome).text
+
+    assert run() == short
+    assert cache.stats()["entries"] == 0
+    assert run() == whole
+    assert cache.stats()["entries"] == 1
+    assert run() == whole
+    assert not answers

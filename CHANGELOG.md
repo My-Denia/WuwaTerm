@@ -7,6 +7,26 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- After a translation comes back, Core now asks the model again only when the
+  answer is incomplete: empty, missing paragraphs, or missing a placeholder or
+  tag. The following changes come with it:
+  - English gender switches such as `{Male=his;Female=her}` are no longer
+    written back into a Chinese translation. A changed switch, or a placeholder
+    the source does not have, no longer costs a second model call.
+  - A second answer that restores missing paragraphs is delivered; checks on
+    official names can no longer reject it. The repair for missing official
+    names and the check for a tag moved to another word were retired: neither
+    had fixed a recorded translation.
+  - The second request for missing paragraphs always repeats the official names,
+    personal terms and context of the first. Before, an `en->zh` request could
+    go out without them, so a restored paragraph could miss a personal term.
+  - A translation that is still short of paragraphs is delivered but no longer
+    cached, so translating the same text again asks the model again.
+  - Operators: the per-request log no longer writes `paragraph_repair=` and
+    `post_verify_retained=`, and the metrics snapshot no longer has
+    `strategy.paragraph_repair` and `strategy.post_verify_repair.retained`. The
+    `post_verify_repair` fields that remain cover both cases.
+
 ## 0.41.0 - 2026-12-25
 
 - Long-document previews (`POST /v1/documents/translations` with

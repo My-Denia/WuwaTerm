@@ -193,8 +193,8 @@ def summarize_lines(
     configured_thinking: Counter[str] = Counter()
     initial_thinking: Counter[str] = Counter()
     paragraph_regroup_applied = 0
-    paragraph_repair_attempts = 0
-    paragraph_repair_succeeded = 0
+    post_verify_repair_attempts = 0
+    post_verify_repair_succeeded = 0
     placeholder_repair_attempts = 0
     placeholder_repair_succeeded = 0
     html_fallback_attempts = 0
@@ -318,9 +318,9 @@ def summarize_lines(
             if init_mode != "-":
                 initial_thinking[init_mode] += 1
             paragraph_regroup_applied += _parse_int(fields.get("paragraph_regroup")) or 0
-            rp_ok, rp_att = _parse_ratio(fields.get("paragraph_repair"))
-            paragraph_repair_succeeded += rp_ok
-            paragraph_repair_attempts += rp_att
+            pv_ok, pv_att = _parse_ratio(fields.get("post_verify_repair"))
+            post_verify_repair_succeeded += pv_ok
+            post_verify_repair_attempts += pv_att
             ph_ok, ph_att = _parse_ratio(fields.get("placeholder_repair"))
             placeholder_repair_succeeded += ph_ok
             placeholder_repair_attempts += ph_att
@@ -467,11 +467,11 @@ def summarize_lines(
             "configured_thinking": dict(sorted(configured_thinking.items())),
             "initial_thinking": dict(sorted(initial_thinking.items())),
             "paragraph_regroup_applied": paragraph_regroup_applied,
-            "paragraph_repair": {
-                "attempts": paragraph_repair_attempts,
-                "succeeded": paragraph_repair_succeeded,
+            "post_verify_repair": {
+                "attempts": post_verify_repair_attempts,
+                "succeeded": post_verify_repair_succeeded,
                 "rescue_rate": _rate(
-                    paragraph_repair_succeeded, paragraph_repair_attempts
+                    post_verify_repair_succeeded, post_verify_repair_attempts
                 ),
             },
             "placeholder_repair": {
@@ -549,7 +549,7 @@ def format_markdown(summary: dict[str, Any]) -> str:
         f"| configured_thinking | {json.dumps(strat['configured_thinking'], sort_keys=True) if strat['configured_thinking'] else '-'} |",
         f"| initial_thinking | {json.dumps(strat['initial_thinking'], sort_keys=True) if strat['initial_thinking'] else '-'} |",
         f"| paragraph_regroup_applied | {strat['paragraph_regroup_applied']} |",
-        f"| paragraph_repair | {strat['paragraph_repair']['succeeded']}/{strat['paragraph_repair']['attempts']} ({_fmt_pct(strat['paragraph_repair']['rescue_rate'])}) |",
+        f"| post_verify_repair | {strat['post_verify_repair']['succeeded']}/{strat['post_verify_repair']['attempts']} ({_fmt_pct(strat['post_verify_repair']['rescue_rate'])}) |",
         f"| placeholder_repair | {strat['placeholder_repair']['succeeded']}/{strat['placeholder_repair']['attempts']} ({_fmt_pct(strat['placeholder_repair']['rescue_rate'])}) |",
         f"| html_fallback_attempts | {strat['html_fallback_attempts']} |",
         f"| budget_exhausted_count | {strat['budget_exhausted_count']} |",

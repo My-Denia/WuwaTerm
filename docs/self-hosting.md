@@ -464,7 +464,7 @@ written by `--with-telegram` — not in Core's `.env`.
 | `WUWATERM_API_STATE_DIR` | Where the device credential store (`devices.db`) lives. Default `state-api`, kept separate from any legacy or standalone Telegram `state/` directory. |
 | `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). They are per process and not shared with standalone `WuwaTerm-Telegram`; if both share one upstream LLM account, the worst case is the sum of the processes. |
 | `WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES` | How many times one model call is retried after a bounded transient failure: `502`/`503`/`504`, a `429` that is not a quota decision, or a connection or protocol drop. Range `0`–`3`, unset means `0` in the Core library and `2` in the HTTP API. A `429` that carries a quota signal is not retried; it keeps the budget notice. |
-| `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Restarting the process empties it. |
+| `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Neither is a translation with fewer paragraphs than its source, so asking again can still return a complete one. Restarting the process empties it. |
 | `WUWATERM_API_METRICS_ENABLED` | Turns on the Prometheus exposition at `GET /metrics`, off by default. When on, the endpoint answers only a loopback scraper (`127.0.0.0/8` or `::1`) that carries no proxy forwarding header, and needs no device credential; the route stays out of the published contract document. Accepted values are `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`; any other word refuses to serve rather than staying silently off. Metric vocabulary is in [deployment](deployment.md#the-metrics-endpoint). |
 
 **For sentence translation (optional):**
@@ -486,9 +486,8 @@ resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
 previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
 
-All-soft `en->zh` term guidance and the deterministic post-verify repair are
-fixed policy (the `G4` decision); their one-step rollback switches were
-retired.
+All-soft `en->zh` term guidance (the `G4` decision) and the single corrective
+call for incomplete answers are fixed policy; they have no switches.
 
 The parallel corpus is opt-in at build time: `build-kb` omits its tables
 unless it runs with `--with-corpus` (the builder entrypoint forwards it:

@@ -9,6 +9,7 @@ import json
 import time
 
 import httpx
+import pytest
 
 from tests._product_test_helpers import enable_llm_env
 from wuwaterm.application import (
@@ -371,6 +372,49 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
         asyncio.run(scenario())
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_a_batch_group_that_lost_a_tag_is_repaired_alone_or_refused(sample_db, monkeypatch, repaired):
+    enable_llm_env(monkeypatch)
+    g0 = ("## Section 1\n\n" + "First section text. " * 89).strip()
+    g1 = ("## Section 2\n\n<b>Night</b> falls. " + "Second section text. " * 80).strip()
+    doc = f"{g0}\n\n{g1}"
+    assert [doc[s.core_start : s.core_end] for s in segment_text(doc, limit=SEGMENT_LIMIT)] == [g0, g1]
+    t0, draft, fixed = "## 第一节\n\n正文。", "## 第二节\n\n夜幕降临。", "## 第二节\n\n<b>夜幕</b>降临。"
+    posts: list[str] = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        posts.append(body["messages"][-1]["content"])
+        if body.get("stream"):
+            chunks = [_sse_chunk(f"{t0}\n\n{draft}"), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
+        return httpx.Response(200, json={"choices": [{"message": {"content": fixed if repaired else draft}, "finish_reason": "stop"}]})
+
+    service = build_term_service(sample_db)
+
+    async def scenario():
+        tr = SentenceTranslator(sample_db, service=service, llm_transport=httpx.MockTransport(handler))
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        try:
+            async with aclosing(document_events(DocumentRequest(doc, to_chinese=True), acquire)) as events:
+                return [ev async for ev in events]
+        finally:
+            await tr.aclose()
+
+    try:
+        events = asyncio.run(scenario())
+    finally:
+        service.close()
+    landed = [ev.done.target for ev in events if isinstance(ev, CompletedSegment)]
+    assert landed == ([t0, fixed] if repaired else [t0])
+    assert events[-1].reason == (None if repaired else "error")
+    assert len(posts) == 2 and posts[1] == g1
 
 
 def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, monkeypatch):
@@ -930,34 +974,3 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     assert events[-1].reason == "error"
     assert events[-1].error is not None
     assert events[-1].error.error_code == "llm_unavailable"
-
-
-def test_zh_en_batch_finalize_repairs_official_name_moved_outside_paired_tag(
-    sample_db, monkeypatch
-) -> None:
-    """In ZH->EN whole-batch finalize, moving an official name outside a paired
-    inline tag must still trigger tag_binding repair."""
-    from tests._product_test_helpers import ScriptedLlm
-
-    enable_llm_env(monkeypatch)
-    service = build_term_service(sample_db)
-    g0 = "<b>今汐</b>登场了。"
-    g1 = "<i>夜色</i>渐渐降临。"
-    llm = ScriptedLlm("<b>Jinhsi</b> arrived.")
-    tr = SentenceTranslator(sample_db, service=service, llm_transport=llm.transport)
-    try:
-        prep = tr.prepare_batch_request([g0, g1], f"{g0}\n\n{g1}", to_chinese=False)
-        phs = [lk[0] for lk in prep.units[0].locked.locks]
-        raw_bad = f"{' '.join(phs)} <b>arrived</b>." if phs else "Jinhsi <b>arrived</b>."
-        finalized = asyncio.run(
-            tr.finalize_batch_group(
-                prep, 0, raw_bad,
-                to_chinese=False, context=None,
-                execution_budget=None, before_llm_call=None, llm_config=None,
-            )
-        )
-        assert llm.calls == 1
-        assert finalized == "<b>Jinhsi</b> arrived."
-    finally:
-        asyncio.run(tr.aclose())
-        service.close()
