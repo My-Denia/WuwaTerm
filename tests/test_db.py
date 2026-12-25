@@ -526,3 +526,33 @@ def test_verifier_rejects_a_schema_version_the_tables_contradict(
 
     assert result.returncode == 1
     assert "contradicts the missing term_localizations table" in result.stderr
+
+
+def test_verifier_require_current_builder_checks_terms_builder_version(
+    verified_db, tmp_path
+):
+    from wuwaterm.constants import TERMS_BUILDER_VERSION, TERMS_BUILDER_VERSION_KEY
+
+    current = _verify(verified_db, "--require-current-builder")
+    assert current.returncode == 0, current.stderr
+
+    older = _copy_db(verified_db, tmp_path, "older-builder.db")
+    with sqlite3.connect(older) as conn:
+        conn.execute(
+            "UPDATE metadata SET value = '2' WHERE key = ?",
+            (TERMS_BUILDER_VERSION_KEY,),
+        )
+    stale = _verify(older, "--require-current-builder")
+    assert stale.returncode == 1
+    assert f"{TERMS_BUILDER_VERSION_KEY} mismatch" in stale.stderr
+    assert repr(TERMS_BUILDER_VERSION) in stale.stderr
+
+    missing = _copy_db(verified_db, tmp_path, "missing-builder.db")
+    with sqlite3.connect(missing) as conn:
+        conn.execute(
+            "DELETE FROM metadata WHERE key = ?",
+            (TERMS_BUILDER_VERSION_KEY,),
+        )
+    absent = _verify(missing, "--require-current-builder")
+    assert absent.returncode == 1
+    assert f"{TERMS_BUILDER_VERSION_KEY} mismatch" in absent.stderr
