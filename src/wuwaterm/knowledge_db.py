@@ -430,6 +430,7 @@ CREATE TABLE IF NOT EXISTS kb_phrases (
 ) WITHOUT ROWID;
 """
 
+
 def parse_dossier_relations(
     raw_json: object, *, limit: int | None = None
 ) -> tuple[KnowledgeDossierRelation, ...]:
