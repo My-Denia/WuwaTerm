@@ -115,6 +115,9 @@ const DOCUMENT_STREAM_IDLE_TIMEOUT_MS = 90_000;
 // After delivering a segment on a metered multi-unit stream, wait at least one network round-trip
 // before probing and billing the next unit so a pausing client can close the stream first.
 const DOCUMENT_INTER_UNIT_WAIT_MS = 500;
+// Two spaced keepalive chunks fill vinext's default highWaterMark: 1 response wrapper and give
+// workerd/TCP time to surface a closed client socket (FIN -> RST -> EPIPE/cancel) before billing.
+const DOCUMENT_PROBE_SETTLE_MS = 25;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -982,7 +985,7 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
 
 // Passes Core's event stream on frame by frame. `project` judges each frame; `errorFrame` words the proxy's own final event when
 // the limits or the protocol break; `finish` runs when the stream ends, however it ends.
-function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {} }) {
+function relayEventStream({ opened, signal, project, errorFrame, finish = async () => {}, probeSettleMs = 0 }) {
   const { upstream, controller, cleanup, touch, hasTimedOut } = opened;
   const upstreamReader = upstream.body.getReader();
   const encoder = new TextEncoder();
@@ -1023,6 +1026,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   };
   let pendingProbe = null;
   let probedBlock = null;
+  let probesLeft = 0;
   let upstreamDone = false;
 
   const sleep = (ms) => new Promise(resolve => {
@@ -1041,6 +1045,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     if (closed) return 'stop';
     if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
     probedBlock = rawBlock;
+    probesLeft = probeSettleMs > 0 ? 1 : 0;
     streamController.enqueue(encoder.encode(': keepalive\n\n'));
     return 'pause';
   };
@@ -1108,13 +1113,18 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
           if (await probeLater(streamController, block, until) !== 'continue') return;
         }
         if (probedBlock !== null) {
-          const block = probedBlock;
-          probedBlock = null;
-          // Yield one timer turn so Cloudflare Workers flushes the keepalive probe to the client socket
-          // and delivers cancel()/signal.abort before we charge for the held unit.
-          await sleep(0);
+          // Wait for the runtime to flush the keepalive chunk to the client socket and deliver
+          // cancel()/signal.abort; a second keepalive overcomes a highWaterMark: 1 wrapper and TCP FIN->RST.
+          await sleep(probeSettleMs);
           if (closed) return;
           if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
+          if (probesLeft > 0) {
+            probesLeft -= 1;
+            streamController.enqueue(encoder.encode(': keepalive\n\n'));
+            return;
+          }
+          const block = probedBlock;
+          probedBlock = null;
           if (await emitBlock(streamController, block, true) !== 'continue') return;
         }
         while (!closed) {
@@ -1244,7 +1254,8 @@ export async function proxyDocumentTranslationRequest({
   };
 
   const effectiveIdleTimeoutMs = Math.min(idleTimeoutMs, timeoutMs);
-  const maxInterUnitWaitMs = Math.min(DOCUMENT_INTER_UNIT_WAIT_MS, Math.floor(effectiveIdleTimeoutMs / 2));
+  const probeSettleMs = Math.min(DOCUMENT_PROBE_SETTLE_MS, Math.floor(effectiveIdleTimeoutMs / 8));
+  const maxInterUnitWaitMs = Math.max(0, Math.min(DOCUMENT_INTER_UNIT_WAIT_MS, Math.floor(effectiveIdleTimeoutMs / 2)) - probeSettleMs * 2);
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
@@ -1308,6 +1319,7 @@ export async function proxyDocumentTranslationRequest({
   return relayEventStream({
     opened,
     signal,
+    probeSettleMs,
     project: async (rawBlock, { probed = false } = {}) => {
       let frame;
       try {
