@@ -1,3 +1,4 @@
+import { TRANSLATION_RUN_HEADER } from './document-wire.js';
 import { classifyFailure } from './semantic-run.js';
 import { retryAfterSeconds } from './wire-text.js';
 import { workbenchFetch } from './ui-runtime.ts';
@@ -58,7 +59,7 @@ export async function postWorkbenchStream(
     headers: {
       'content-type': 'application/json',
       accept: 'text/event-stream',
-      ...(options.run ? { 'X-WuwaTerm-Translation-Run': options.run } : {}),
+      ...(options.run ? { [TRANSLATION_RUN_HEADER]: options.run } : {}),
     },
     cache: 'no-store',
     body: JSON.stringify(body),

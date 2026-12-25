@@ -7,6 +7,8 @@ import { boundedText } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 
 export const CAPABILITY_DOCUMENT_TRANSLATION = 'document-translation-v1';
+/** The page's number for one translation (lib/translation-number.ts). For the proxy only: Core never sees it. */
+export const TRANSLATION_RUN_HEADER = 'x-wuwaterm-translation-run';
 
 // The request fields this Web sends. It never sends protected structures, dictionary fallback or a call budget.
 export const DOCUMENT_TRANSLATION_WIRE_KEYS = Object.freeze({

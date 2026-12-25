@@ -4,6 +4,7 @@ import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
   pendingScalars,
+  TRANSLATION_RUN_HEADER,
   unitIsPending,
   validDocumentRequest,
 } from './document-wire.js';
@@ -92,7 +93,6 @@ const MAX_SITE_REVIEW_REQUEST_BYTES = 65_536;
 // findings with the reason `ambiguous_mention`. A request without the header, and every review-v1 request, keeps the
 // 32/32/seven-key behaviour.
 const REVIEW_FEATURES_HEADER = 'x-wuwaterm-review-features';
-const TRANSLATION_RUN_HEADER = 'x-wuwaterm-translation-run';
 const REVIEW_FEATURE_TOKENS = Object.freeze(['dense-128', 'reason-v1', 'ambiguous-mention-v1']);
 const NO_REVIEW_FEATURES = Object.freeze({ dense: false, reason: false, ambiguous: false });
 /** @param {string} token @param {{dense: boolean, reason: boolean, ambiguous: boolean}} features */
