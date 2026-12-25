@@ -13,7 +13,11 @@ from wuwaterm import knowledge_runtime, llm_transport
 from wuwaterm.application import TranslationJob, build_translator, translate_request_async
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_db import KnowledgeBaseError
-from wuwaterm.knowledge_runtime import KnowledgeReadScope, KnowledgeRuntime
+from wuwaterm.knowledge_runtime import (
+    KnowledgeReadScope,
+    KnowledgeRuntime,
+    KnowledgeUnavailableError,
+)
 from wuwaterm.lookup import TermService
 from wuwaterm.translation_cache import TranslationCache
 
@@ -142,7 +146,13 @@ def test_read_session_reuses_fts_probes_and_clears_cache_on_exit(
                 assert first_fts
                 assert not second_fts
                 assert not any("context_gloss" in s for s in first_fts)
-                assert reader._fts_session_cache() is not None
+                fts_cache = reader._fts_session_cache()
+                assert fts_cache is not None
+                assert all(isinstance(v, tuple) for v in fts_cache.values())
+        assert reader._fts_session_cache() is None
+        with pytest.raises(KnowledgeUnavailableError, match="inner error"):
+            with runtime.read_session(service):
+                raise KnowledgeUnavailableError("inner error")
         assert reader._fts_session_cache() is None
         traced.clear()
         after = runtime.query_candidates_with_revision(

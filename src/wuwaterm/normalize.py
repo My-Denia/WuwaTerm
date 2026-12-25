@@ -57,8 +57,6 @@ def clean_source_text(value: str) -> str:
 
 
 def normalize_text(value: str) -> str:
-    if value.isascii():
-        return "".join(value.split()).lower()
     value = unicodedata.normalize("NFKC", value)
     value = SPACE_RE.sub("", value)
     return value.casefold()

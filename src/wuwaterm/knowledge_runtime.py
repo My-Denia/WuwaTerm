@@ -17,7 +17,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Collection, Iterator, Sequence
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -1105,14 +1105,14 @@ class KnowledgeRuntime:
         if self._path is None or getattr(self._thread_session, "active", None) is not None:
             yield
             return
-        try:
-            with self._query_session(service) as pair:
+        with ExitStack() as stack:
+            try:
+                pair = stack.enter_context(self._query_session(service))
+            except KnowledgeUnavailableError:
+                pair = None
+            if pair is not None:
                 self._thread_session.active = (service, pair)
-                try:
-                    yield
-                finally:
-                    self._thread_session.active = None
-        except KnowledgeUnavailableError:
+                stack.callback(setattr, self._thread_session, "active", None)
             yield
 
     @contextmanager
@@ -1194,6 +1194,9 @@ class KnowledgeRuntime:
                         scope.cacheable = False
                     with self._lock:
                         degraded = self._mark_query_failed_locked(reader)
+                    pinned = getattr(self._thread_session, "active", None)
+                    if pinned is not None and pinned[1][0] is reader:
+                        self._thread_session.active = None
                     if degraded:
                         self._logger.warning(
                             "companion knowledge database query failed; degrading to "

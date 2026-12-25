@@ -1118,7 +1118,7 @@ class KnowledgeBaseReader:
 
     def _fts_session_cache(
         self,
-    ) -> dict[tuple[str, int, frozenset[str] | None], list[tuple[float, str, int]]] | None:
+    ) -> dict[tuple[str, int, frozenset[str] | None], tuple[tuple[float, str, int], ...]] | None:
         return getattr(self._thread_handle, "fts_cache", None)
 
     @contextmanager
@@ -1828,7 +1828,7 @@ class KnowledgeBaseReader:
         *,
         per_probe_limit: int,
         categories: frozenset[str] | None = None,
-    ) -> dict[int, list[tuple[float, str, int]]]:
+    ) -> dict[int, tuple[tuple[float, str, int], ...]]:
         """Run bounded FTS5 ``(bm25, entity_id, rowid)`` queries per probe.
 
         Each probe keeps only the best-ranked row per entity and at most
@@ -1857,7 +1857,7 @@ class KnowledgeBaseReader:
             )
         fts_cache = self._fts_session_cache()
         cache = fts_cache if fts_cache is not None else {}
-        by_probe: dict[int, list[tuple[float, str, int]]] = {}
+        by_probe: dict[int, tuple[tuple[float, str, int], ...]] = {}
         with closing(self._conn.cursor()) as cursor:
             cursor.row_factory = None
             for probe_idx, fts_query in probe_queries:
@@ -1876,13 +1876,13 @@ class KnowledgeBaseReader:
                         if prev is None or score < prev[0] or (score == prev[0] and rid < prev[1]):
                             best_by_entity[entity_id] = (score, rid)
                 except sqlite3.OperationalError:
-                    cache[ckey] = []
+                    cache[ckey] = ()
                     continue
                 if not best_by_entity:
-                    cache[ckey] = []
+                    cache[ckey] = ()
                     continue
                 items = ((sc, eid, rid) for eid, (sc, rid) in best_by_entity.items())
-                top = (
+                top = tuple(
                     heapq.nsmallest(per_probe_limit, items, key=lambda item: (item[0], item[1]))
                     if len(best_by_entity) > per_probe_limit
                     else sorted(items, key=lambda item: (item[0], item[1]))
@@ -1930,7 +1930,7 @@ class KnowledgeBaseReader:
 
     @staticmethod
     def _filter_fts_tier_matches(
-        tier_matches: dict[int, list[tuple[float, str, int]]],
+        tier_matches: Mapping[int, Sequence[tuple[float, str, int]]],
         allowed_eids: set[str],
     ) -> tuple[list[tuple[int, list[tuple[float, str, int]]]], set[int]]:
         filtered: list[tuple[int, list[tuple[float, str, int]]]] = []

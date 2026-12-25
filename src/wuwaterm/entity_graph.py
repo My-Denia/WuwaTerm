@@ -30,7 +30,6 @@ from typing import Literal
 from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
-    NormalizedTextIndex,
     ORDINARY_ENGLISH_OVERLAP_WORDS,
     TrustTier,
     build_normalized_index,
@@ -124,13 +123,11 @@ def _as_trust_tier(value: str) -> TrustTier:
     return "official_derived"
 
 
-def _has_non_ordinary_single_cjk_occurrence(
-    text: str, char: str, *, index: NormalizedTextIndex | None = None
-) -> bool:
+def _has_non_ordinary_single_cjk_occurrence(text: str, char: str) -> bool:
     if not text or not is_single_cjk_char(char):
         return False
-    norm_index = build_normalized_index(text) if index is None else index
-    for start, end in find_normalized_spans(norm_index, char):
+    index = build_normalized_index(text)
+    for start, end in find_normalized_spans(index, char):
         if (
             end - start == 1
             and classify_single_character_mention(text, start, end)
@@ -157,10 +154,7 @@ def _is_high_confidence_anchor_surface(surface: str) -> bool:
 
 
 def _is_high_confidence_candidate_anchor(
-    text: str,
-    candidate: DomainKnowledgeCandidate,
-    *,
-    index: NormalizedTextIndex | None = None,
+    text: str, candidate: DomainKnowledgeCandidate
 ) -> bool:
     """Return True only when ``candidate`` is safe to self-seed as a 1-hop anchor."""
     if candidate.retrieval_channel not in _DIRECT_ANCHOR_CHANNELS:
@@ -170,7 +164,7 @@ def _is_high_confidence_candidate_anchor(
     if not _is_high_confidence_anchor_surface(candidate.source_surface):
         return False
     if is_rejected_lowercase_single_latin_candidate(
-        text, candidate, uncovered_spans=candidate.matched_source_spans, index=index
+        text, candidate, uncovered_spans=candidate.matched_source_spans
     ):
         return False
     surf = candidate.source_surface.strip()
@@ -179,9 +173,7 @@ def _is_high_confidence_candidate_anchor(
         # explicit uppercase matched span in ``text`` before seeding the graph.
         spans = candidate.matched_source_spans
         if not spans:
-            spans = find_normalized_spans(
-                build_normalized_index(text) if index is None else index, surf
-            )
+            spans = find_normalized_spans(build_normalized_index(text), surf)
         if not any(
             0 <= s < e <= len(text) and any(ch.isupper() for ch in text[s:e])
             for s, e in spans
@@ -659,11 +651,10 @@ class EntityGraph:
                 triggered_count=0,
             )
 
-        norm_index = build_normalized_index(text)
         derived_anchor_ids: set[str] = set(anchor_entity_ids)
         for candidate in candidate_list:
             if candidate.entity_id in self._id_to_idx and _is_high_confidence_candidate_anchor(
-                text, candidate, index=norm_index
+                text, candidate
             ):
                 derived_anchor_ids.add(candidate.entity_id)
 
@@ -689,12 +680,12 @@ class EntityGraph:
             if is_single_cjk_char(
                 candidate.source_surface
             ) and not _has_non_ordinary_single_cjk_occurrence(
-                text, candidate.source_surface, index=norm_index
+                text, candidate.source_surface
             ):
                 boosted.append(candidate)
                 continue
             if is_rejected_lowercase_single_latin_candidate(
-                text, candidate, uncovered_spans=candidate.matched_source_spans, index=norm_index
+                text, candidate, uncovered_spans=candidate.matched_source_spans
             ):
                 boosted.append(candidate)
                 continue

@@ -591,38 +591,14 @@ def build_normalized_index(text: str) -> NormalizedTextIndex:
     (e.g. ``Cafe\\u0301 Forge``) produce the same normalized string and span
     mapping as NFC inputs (``Café Forge``).
     """
-    if not text:
-        return NormalizedTextIndex(norm_text="", orig_spans=())
-    if text.isascii():
-        norm_chars: list[str] = []
-        orig_spans: list[tuple[int, int]] = []
-        for idx, ch in enumerate(text.lower()):
-            if not ch.isspace():
-                norm_chars.append(ch)
-                orig_spans.append((idx, idx + 1))
-        return NormalizedTextIndex(norm_text="".join(norm_chars), orig_spans=tuple(orig_spans))
-    norm_chars = []
-    orig_spans = []
+    norm_chars: list[str] = []
+    orig_spans: list[tuple[int, int]] = []
     idx = 0
     length = len(text)
-    combining = unicodedata.combining
     while idx < length:
         end = idx + 1
-        while end < length and combining(text[end]) != 0:
+        while end < length and unicodedata.combining(text[end]) != 0:
             end += 1
-        if end == idx + 1:
-            ch = text[idx]
-            if "\u4e00" <= ch <= "\u9fff" or "a" <= ch <= "z" or "0" <= ch <= "9":
-                norm_chars.append(ch)
-                orig_spans.append((idx, end))
-                idx = end
-                continue
-            if ch.isascii():
-                if not ch.isspace():
-                    norm_chars.append(ch.lower())
-                    orig_spans.append((idx, end))
-                idx = end
-                continue
         cluster = text[idx:end]
         piece = SPACE_RE.sub("", unicodedata.normalize("NFKC", cluster).casefold())
         for norm_ch in piece:
