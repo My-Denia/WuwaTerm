@@ -2,7 +2,6 @@ use super::normalize::boundary;
 use super::*;
 use crate::aho_corasick::{RawMatch, TermPattern, select_longest_non_overlapping};
 use crate::anchor::candidates;
-use crate::text_spans::count_utf8_scalars;
 use aho_corasick::AhoCorasick;
 use std::collections::{BTreeMap, HashSet};
 
@@ -42,8 +41,7 @@ pub(super) struct Analysis {
     pub report: Report,
     pub local: Vec<Vec<Pair>>,
     pub official: HashSet<String>,
-    /// Sorted, deduplicated active personal term indices per segment.
-    pub applicable: Vec<Vec<usize>>,
+    pub applicable: Vec<HashSet<usize>>,
 }
 
 // Bound raw hits before materializing overlapping suffixes. Filtering
@@ -57,7 +55,6 @@ fn hits(
     let mut matches = Vec::new();
     let mut scalar = 0;
     let mut previous = 0;
-    let bytes = text.as_bytes();
     for m in engine.find_overlapping_iter(text) {
         *budget = budget.checked_sub(1)?;
         if !boundary(text, m.start(), m.end()) {
@@ -65,7 +62,7 @@ fn hits(
         }
         let idx = m.pattern().as_usize();
         // Standard overlapping iteration emits nondecreasing byte ends.
-        scalar += count_utf8_scalars(&bytes[previous..m.end()]);
+        scalar += text[previous..m.end()].chars().count();
         previous = m.end();
         matches.push(RawMatch {
             start: scalar - patterns[idx].scalar_len,
@@ -77,26 +74,6 @@ fn hits(
     Some(matches)
 }
 
-// Target scanning only checks which rule orders are present with valid
-// boundaries, so skip scalar-offset projection and RawMatch allocation while
-// keeping identical raw-hit budget accounting.
-fn present_orders(
-    engine: &AhoCorasick,
-    patterns: &[TermPattern],
-    text: &str,
-    budget: &mut usize,
-) -> Option<HashSet<usize>> {
-    let mut present = HashSet::new();
-    for m in engine.find_overlapping_iter(text) {
-        *budget = budget.checked_sub(1)?;
-        if !boundary(text, m.start(), m.end()) {
-            continue;
-        }
-        present.insert(patterns[m.pattern().as_usize()].order);
-    }
-    Some(present)
-}
-
 pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
     let mut report = Report {
         direction: doc.direction,
@@ -104,7 +81,6 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         drifts: BTreeMap::new(),
         collisions: vec![],
         truncated: doc.truncated
-            || doc.segments.len() > SEGMENTS
             || doc.terms.len() > TERMS
             || doc.official_pairs.len() > TERMS,
         anchor_renderings: None,
@@ -151,65 +127,36 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
             sources.push(TermPattern::new(s.trim().into(), usize::MAX))
         }
     }
-    let source_ac = (!sources.is_empty())
-        .then(|| automaton(sources.iter().map(|p| &p.surface)))
-        .transpose()?;
-    let target_ac = (!targets.is_empty())
-        .then(|| automaton(targets.iter().map(|p| &p.surface)))
-        .transpose()?;
-    let seg_cap = doc.segments.len().min(SEGMENTS);
-    let mut local = Vec::with_capacity(seg_cap);
-    let mut applicable = Vec::with_capacity(seg_cap);
+    let source_ac = automaton(sources.iter().map(|p| &p.surface))?;
+    let target_ac = automaton(targets.iter().map(|p| &p.surface))?;
+    let mut local = Vec::new();
+    let mut applicable = Vec::new();
     let mut budget = RAW_HITS;
-    let mut details = 0usize;
-    let mut total_text_bytes = 0usize;
+    let mut details = 0;
     for (index, seg) in doc.segments.iter().take(SEGMENTS).enumerate() {
         if seg.ignored {
             local.push(vec![]);
-            applicable.push(vec![]);
+            applicable.push(HashSet::new());
             continue;
         }
-        let seg_bytes = seg.source.len().saturating_add(seg.target.len());
-        if seg_bytes > SEGMENT_BYTES {
-            report.truncated = true;
+        if seg.source.len() + seg.target.len() > 65536 {
             break;
         }
-        total_text_bytes = total_text_bytes.saturating_add(seg_bytes);
-        if total_text_bytes > TOTAL_TEXT_BYTES {
-            report.truncated = true;
+        let Some(src) = hits(&source_ac, &sources, &seg.source, &mut budget) else {
             break;
-        }
-        let src = match &source_ac {
-            Some(ac) => match hits(ac, &sources, &seg.source, &mut budget) {
-                Some(found) => found,
-                None => {
-                    report.truncated = true;
-                    break;
-                }
-            },
-            None => Vec::new(),
         };
-        let present = match &target_ac {
-            Some(ac) => match present_orders(ac, &targets, &seg.target, &mut budget) {
-                Some(found) => found,
-                None => {
-                    report.truncated = true;
-                    break;
-                }
-            },
-            None => HashSet::new(),
+        let Some(tgt) = hits(&target_ac, &targets, &seg.target, &mut budget) else {
+            break;
         };
-        let mut active: Vec<usize> = select_longest_non_overlapping(src, &sources)
+        let present: HashSet<_> = tgt.into_iter().map(|m| m.order).collect();
+        let active: HashSet<_> = select_longest_non_overlapping(src, &sources)
             .into_iter()
             .map(|m| m.order)
             .filter(|&i| i != usize::MAX)
             .collect();
-        active.sort_unstable();
-        active.dedup();
         let pairs = candidates(&seg.source, &seg.target);
         details += active.len() + pairs.len();
         if details > DETAILS {
-            report.truncated = true;
             break;
         }
         for &i in &active {
@@ -229,6 +176,8 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         local.push(pairs);
         applicable.push(active);
     }
+    // Every early stop leaves segments unread.
+    report.truncated |= local.len() < doc.segments.len();
     Ok(Analysis {
         report,
         local,

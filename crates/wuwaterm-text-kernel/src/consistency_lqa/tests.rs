@@ -59,7 +59,7 @@ fn established_renderings() {
 
 #[test]
 fn long_manuscript_past_512_segments_scans_and_plans_completely() {
-    let mut segments: Vec<Value> = (0..1000)
+    let mut segments: Vec<Value> = (0..10_000)
         .map(|i| {
             let target = if i == 0 {
                 "Hsin: Line 0.".to_string()
@@ -84,7 +84,7 @@ fn long_manuscript_past_512_segments_scans_and_plans_completely() {
     let scan: Value = serde_json::from_str(&lqa_scan_v1_json(&doc_json)).unwrap();
     assert_eq!(scan["ok"], true);
     assert_eq!(scan["data"]["truncated"], false);
-    assert_eq!(scan["data"]["variants"]["心"]["heart"]["count"], 998);
+    assert_eq!(scan["data"]["variants"]["心"]["heart"]["count"], 9998);
     assert_eq!(scan["data"]["variants"]["心"]["hsin"]["count"], 1);
     assert_eq!(scan["data"]["drifts"]["0"], json!([700]));
 
@@ -131,53 +131,8 @@ fn long_manuscript_past_512_segments_scans_and_plans_completely() {
     ))
     .unwrap();
     assert_eq!(anchors["ok"], true);
-    assert_eq!(anchors["data"].as_array().unwrap().len(), 1000);
+    assert_eq!(anchors["data"].as_array().unwrap().len(), 10_000);
     assert_eq!(anchors["data"][999]["renderings"], json!([["心", "Heart"]]));
-}
-
-#[test]
-fn total_text_bytes_truncates_scan_and_disables_planning() {
-    let pad_src = "a".repeat(30_000);
-    let pad_tgt = "b".repeat(33_000);
-    let mut segments = vec![
-        json!({"source": format!("心：{pad_src}"), "target": format!("Heart: {pad_tgt}")});
-        270
-    ];
-    segments[1]["target"] = json!(format!("Hsin: {pad_tgt}"));
-    let doc = json!({"direction": "en", "segments": &segments});
-
-    let scan: Value = serde_json::from_str(&lqa_scan_v1_json(&doc.to_string())).unwrap();
-    assert_eq!(scan["ok"], true);
-    assert_eq!(scan["data"]["truncated"], true);
-
-    let req = json!({
-        "snapshot": doc,
-        "source": "心",
-        "replacement": "Hsin",
-        "segment_indices": [0, 269]
-    });
-    let plan: Value = serde_json::from_str(&lqa_plan_v1_json(&req.to_string())).unwrap();
-    assert_eq!(
-        plan["data"],
-        json!({
-            "truncated": true,
-            "patches": [],
-            "skipped": [
-                {"segment_index": 0, "reason": "truncated"},
-                {"segment_index": 269, "reason": "truncated"}
-            ]
-        })
-    );
-
-    let anchor_segments: Vec<Value> = segments
-        .iter()
-        .map(|s| json!({"source_text": s["source"], "target_text": s["target"]}))
-        .collect();
-    let anchors: Value = serde_json::from_str(&anchor_extract_v1_json(
-        &json!({"segments": anchor_segments}).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(anchors, json!({"ok": false, "error": {"code": "anchor_limit"}}));
 }
 
 #[test]

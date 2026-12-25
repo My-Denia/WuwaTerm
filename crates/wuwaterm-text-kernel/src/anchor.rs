@@ -1,5 +1,5 @@
 //! Line-local evidence shared by anchor harvesting and consistency review.
-use crate::consistency_lqa::{SEGMENTS, TOTAL_TEXT_BYTES, endpoint, source_key};
+use crate::consistency_lqa::{SEGMENTS, endpoint, source_key};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{collections::HashSet, sync::LazyLock};
@@ -45,11 +45,6 @@ static ANNOTATION: LazyLock<Regex> = LazyLock::new(|| {
 });
 
 fn heading(line: &str) -> Option<(usize, &str)> {
-    let bytes = line.as_bytes();
-    let spaces = bytes.iter().take(3).take_while(|&&b| b == b' ').count();
-    if bytes.get(spaces) != Some(&b'#') {
-        return None;
-    }
     let m = HEADING.captures(line)?;
     let text = m.get(2)?.as_str().trim();
     (!text.is_empty()).then_some((m[1].len(), text))
@@ -57,12 +52,7 @@ fn heading(line: &str) -> Option<(usize, &str)> {
 
 fn unlist(line: &str) -> &str {
     let line = line.trim();
-    match line.as_bytes().first() {
-        Some(b'-' | b'*' | b'+' | b'>' | b'0'..=b'9') => {
-            LIST.find(line).map_or(line, |m| &line[m.end()..])
-        }
-        _ => line,
-    }
+    LIST.find(line).map_or(line, |m| &line[m.end()..])
 }
 
 fn speaker(line: &str) -> Option<&str> {
@@ -338,7 +328,7 @@ fn title(line: &str) -> Option<&str> {
     if text.ends_with('.') {
         return None;
     }
-    if text.chars().nth(24).is_some()
+    if text.chars().count() > 24
         || text.contains(|c: char| "，。；！？,!?;:：（）()《》「」『』“”\"".contains(c))
     {
         return None;
@@ -355,29 +345,6 @@ fn title(line: &str) -> Option<&str> {
 
 // Keep all local observations for review. Only the ledger applies first-wins.
 pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
-    if memchr::memchr2(b'\n', b'\r', source.as_bytes()).is_none()
-        && memchr::memchr2(b'\n', b'\r', target.as_bytes()).is_none()
-    {
-        if source.is_empty() || target.is_empty() {
-            return vec![];
-        }
-        let mut pairs = Vec::new();
-        if let (Some(x), Some(y)) = (speaker(source), speaker(target)) {
-            pairs.push((x.into(), y.into()));
-        }
-        if let (Some((x, p)), Some((y, q))) = (quoted(source), quoted(target)) {
-            if p || q || proper(x, 2) || proper(y, 2) {
-                pairs.push((x.into(), y.into()));
-            }
-        }
-        if let Some(pair) = brackets(source, target) {
-            pairs.push(pair);
-        }
-        if let (Some(x), Some(y)) = (title(source), title(target)) {
-            pairs.push((x.into(), y.into()));
-        }
-        return pairs;
-    }
     if source.lines().count() != target.lines().count() {
         return vec![];
     }
@@ -404,15 +371,6 @@ pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
     pairs
 }
 
-fn strip_nul_and_cr(text: String) -> String {
-    if memchr::memchr2(b'\0', b'\r', text.as_bytes()).is_none() {
-        return text;
-    }
-    text.replace('\0', "")
-        .replace("\r\n", "\n")
-        .replace('\r', "\n")
-}
-
 fn harvest(input: Input) -> Result<Harvest, &'static str> {
     let Input {
         source_text,
@@ -426,8 +384,14 @@ fn harvest(input: Input) -> Result<Harvest, &'static str> {
     {
         return Err("anchor_limit");
     }
-    let source_text = strip_nul_and_cr(source_text);
-    let target_text = strip_nul_and_cr(target_text);
+    let source_text = source_text
+        .replace('\0', "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
+    let target_text = target_text
+        .replace('\0', "")
+        .replace("\r\n", "\n")
+        .replace('\r', "\n");
     let headings = source_text
         .lines()
         .filter_map(heading)
@@ -474,14 +438,6 @@ pub fn anchor_extract_v1_json(input: &str) -> String {
     endpoint(input, |req: Request| {
         if req.segments.len() > SEGMENTS {
             return Err("anchor_limit");
-        }
-        let mut total_text_bytes = 0usize;
-        for seg in &req.segments {
-            total_text_bytes = total_text_bytes
-                .saturating_add(seg.source_text.len().saturating_add(seg.target_text.len()));
-            if total_text_bytes > TOTAL_TEXT_BYTES {
-                return Err("anchor_limit");
-            }
         }
         req.segments
             .into_iter()

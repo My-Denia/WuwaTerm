@@ -534,36 +534,6 @@ assert.equal(statelessFull.data.patches[0].expected_target, "Heart: Here.");
 lqaSession.free();
 assert.throws(() => lqaSession.scan(), WuwaTermKernelError);
 
-// 10b. Long manuscript (> 512 segments): scan, plan, and anchorExtract cover past segment 512
-const longSegments = Array.from({ length: 600 }, (_, i) => ({
-  source: `心：第${i}句。`,
-  target: i === 0 ? "Hsin: Line 0." : `Heart: Line ${i}.`,
-}));
-const longSession = kernel.openLqaSession({ direction: "en", segments: longSegments });
-const longScan = longSession.scan();
-assert.equal(longScan.ok, true);
-assert.equal(longScan.data.truncated, false);
-assert.equal(longScan.data.variants["心"].heart.count, 599);
-const longPlan = longSession.plan({
-  source: "心",
-  replacement: "Hsin",
-  segment_indices: [512, 599],
-  omit_expected_target: true,
-});
-assert.equal(longPlan.ok, true);
-assert.equal(longPlan.data.truncated, false);
-assert.deepEqual(
-  longPlan.data.patches.map(p => p.segment_index),
-  [512, 599],
-);
-longSession.free();
-const longAnchors = kernel.anchorExtract({
-  segments: longSegments.map(s => ({ source_text: s.source, target_text: s.target })),
-});
-assert.equal(longAnchors.ok, true);
-assert.equal(longAnchors.data.length, 600);
-assert.deepEqual(longAnchors.data[599].renderings, [["心", "Heart"]]);
-
 const srtRaw = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
 const formatsDoc = kernel.openFormatsDocument({ raw: srtRaw, filename: "ep01.srt" });
 assert.equal(formatsDoc.parsed.source, "今汐");
