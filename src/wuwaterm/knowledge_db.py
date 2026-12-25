@@ -1038,7 +1038,7 @@ class KnowledgeBaseReader:
                 tuple[str, ...],
                 dict[str, tuple[int, ...]],
                 dict[str, tuple[int, ...]],
-                int,
+                dict[str, int],
             ]
             | None
         ) = None
@@ -1466,7 +1466,7 @@ class KnowledgeBaseReader:
         tuple[str, ...],
         dict[str, tuple[int, ...]],
         dict[str, tuple[int, ...]],
-        int,
+        dict[str, int],
     ]:
         cached = self._phrase_index
         if cached is not None:
@@ -1505,7 +1505,7 @@ class KnowledgeBaseReader:
         folded_zh_rows = tuple(fold_hant(phrase.phrase_zh) for phrase in rows)
         zh_buckets: dict[str, list[int]] = {}
         en_index: dict[str, list[int]] = {}
-        max_en_words = 1
+        en_widths: dict[str, int] = {}
         for idx, phrase in enumerate(rows):
             folded_zh = folded_zh_rows[idx]
             if len(folded_zh) >= 2:
@@ -1514,13 +1514,14 @@ class KnowledgeBaseReader:
             en_norm = " ".join(en_tokens)
             if en_norm:
                 en_index.setdefault(en_norm, []).append(idx)
-                max_en_words = max(max_en_words, len(en_tokens))
+                first = en_tokens[0]
+                en_widths[first] = max(en_widths.get(first, 0), len(en_tokens))
         index = (
             rows,
             folded_zh_rows,
             {key: tuple(value) for key, value in zh_buckets.items()},
             {key: tuple(value) for key, value in en_index.items()},
-            max_en_words,
+            en_widths,
         )
         self._phrase_index = index
         return index
@@ -1537,7 +1538,7 @@ class KnowledgeBaseReader:
         """
         if not self._has_structured_tables or not text:
             return ()
-        rows, folded_zh_rows, zh_buckets, en_index, max_en_words = self._load_phrase_index()
+        rows, folded_zh_rows, zh_buckets, en_index, en_widths = self._load_phrase_index()
         if not rows:
             return ()
         matched: set[int] = set()
@@ -1548,8 +1549,8 @@ class KnowledgeBaseReader:
                     matched.add(idx)
         tokens = [_tok.casefold() for _tok in _EN_TOKEN_RE.findall(text)]
         if tokens:
-            for start in range(len(tokens)):
-                for width in range(1, min(max_en_words, len(tokens) - start) + 1):
+            for start, token in enumerate(tokens):
+                for width in range(1, min(en_widths.get(token, 0), len(tokens) - start) + 1):
                     matched.update(
                         en_index.get(" ".join(tokens[start : start + width]), ())
                     )

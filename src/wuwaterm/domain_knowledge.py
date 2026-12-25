@@ -978,6 +978,8 @@ def _prompt_candidate_has_domain_context(
     candidate: DomainKnowledgeCandidate,
     *,
     paragraphs: Sequence[tuple[int, int]],
+    marked_paragraphs: Sequence[bool],
+    names_game: bool,
     norm_index: NormalizedTextIndex,
     confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
@@ -996,7 +998,9 @@ def _prompt_candidate_has_domain_context(
     ``official_phrase`` candidates may relax across paragraphs when the segment
     explicitly names the game (``WUWA_GAME_TITLE_PATTERNS``). The candidate's
     own surface is blanked before marker scanning; own and weak candidate
-    surfaces never vouch for it.
+    surfaces never vouch for it. ``marked_paragraphs`` and ``names_game`` say
+    what the unblanked text holds, so text without a marker is scanned once
+    for all candidates.
     """
     own_norm = normalize_text(candidate.source_surface)
     full_spans = _full_surface_variant_spans(
@@ -1025,12 +1029,6 @@ def _prompt_candidate_has_domain_context(
                 spans_by_paragraph.setdefault(index, []).append(span)
     if not spans_by_paragraph:
         return False
-    allow_self_marker = (
-        is_canonical_official_surface(candidate)
-        and _text_has_wuwa_domain_marker(
-            candidate.source_surface, prompt_only=True
-        )
-    )
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
@@ -1049,22 +1047,27 @@ def _prompt_candidate_has_domain_context(
             for entity_id, other_norm, other_spans in reliable_evidence
         ):
             continue
-        # Scanning the paragraph costs more than the spans above, so it comes last.
-        masked = _mask_paragraph_spans(text, paragraph, valid_spans)
-        if (
-            _text_has_wuwa_domain_marker(masked, prompt_only=True)
-            or (
-                allow_self_marker
-                and _text_has_wuwa_domain_marker(
-                    text[paragraph_start:paragraph_end], prompt_only=True
+        marked = marked_paragraphs[index]
+        if marked or allow_gloss_grounded:
+            masked = _mask_paragraph_spans(text, paragraph, valid_spans)
+            if (
+                marked
+                and (
+                    _text_has_wuwa_domain_marker(masked, prompt_only=True)
+                    or (
+                        is_canonical_official_surface(candidate)
+                        and _text_has_wuwa_domain_marker(
+                            candidate.source_surface, prompt_only=True
+                        )
+                    )
                 )
-            )
-            or (
+            ) or (
                 allow_gloss_grounded
                 and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
-            )
-        ):
-            continue
+            ):
+                continue
+        if not names_game:
+            return False
         ungrounded_spans.extend(spans_by_paragraph[index])
     if not ungrounded_spans:
         return True
@@ -2198,6 +2201,11 @@ def evaluate_knowledge_admission(
             or reliable_evidence
             or _text_has_wuwa_domain_marker(text, prompt_only=True)
         )
+        marked_paragraphs = [
+            _text_has_wuwa_domain_marker(text[start:end], prompt_only=True)
+            for start, end in paragraph_spans_local
+        ]
+        names_game = _WUWA_GAME_TITLE_RE.search(text) is not None
         for candidate, is_exact_tier, candidate_spans, pair_key in validated:
             is_lowercase_official = (
                 _candidate_spans_lowercase_for_capitalized_official(
@@ -2220,6 +2228,8 @@ def evaluate_knowledge_admission(
                     text,
                     candidate,
                     paragraphs=paragraph_spans_local,
+                    marked_paragraphs=marked_paragraphs,
+                    names_game=names_game,
                     norm_index=norm_index,
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=known_evidence_spans,
