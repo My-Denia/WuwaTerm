@@ -81,7 +81,6 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         drifts: BTreeMap::new(),
         collisions: vec![],
         truncated: doc.truncated
-            || doc.segments.len() > SEGMENTS
             || doc.terms.len() > TERMS
             || doc.official_pairs.len() > TERMS,
         anchor_renderings: None,
@@ -141,15 +140,12 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
             continue;
         }
         if seg.source.len() + seg.target.len() > 65536 {
-            report.truncated = true;
             break;
         }
         let Some(src) = hits(&source_ac, &sources, &seg.source, &mut budget) else {
-            report.truncated = true;
             break;
         };
         let Some(tgt) = hits(&target_ac, &targets, &seg.target, &mut budget) else {
-            report.truncated = true;
             break;
         };
         let present: HashSet<_> = tgt.into_iter().map(|m| m.order).collect();
@@ -161,7 +157,6 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         let pairs = candidates(&seg.source, &seg.target);
         details += active.len() + pairs.len();
         if details > DETAILS {
-            report.truncated = true;
             break;
         }
         for &i in &active {
@@ -181,6 +176,8 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
         local.push(pairs);
         applicable.push(active);
     }
+    // Every early stop leaves segments unread.
+    report.truncated |= local.len() < doc.segments.len();
     Ok(Analysis {
         report,
         local,

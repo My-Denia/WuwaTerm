@@ -2,9 +2,9 @@
 /**
  * Reproducible 512-segment handle-vs-stateless benchmark for the WASM kernel.
  *
- * Builds one deterministic 512-cue SRT, one 512-row CSV and one maximum-sized
- * LQA snapshot (512 segments, 2,000 terms), verifies that the cached-handle
- * results equal the stateless results field by field, then times both paths.
+ * Builds one deterministic 512-cue SRT, one 512-row CSV and one LQA snapshot
+ * (512 segments, 2,000 terms), verifies that the cached-handle results equal
+ * the stateless results field by field, then times both paths.
  *
  * Usage (after `cargo build -p wuwaterm-text-kernel-wasm --target wasm32-unknown-unknown --release`):
  *   node crates/wuwaterm-text-kernel-wasm/js/bench_handles.mjs [path/to/kernel.wasm]

@@ -13,10 +13,10 @@ pub use session::LqaSession;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
-const SEGMENTS: usize = 512;
+pub(crate) const SEGMENTS: usize = 32_768;
 const TERMS: usize = 2000;
-const DETAILS: usize = 4096;
-const RAW_HITS: usize = 65_536;
+const DETAILS: usize = 65_536;
+const RAW_HITS: usize = 4_194_304;
 
 fn automaton<S: AsRef<[u8]>>(
     patterns: impl IntoIterator<Item = S>,

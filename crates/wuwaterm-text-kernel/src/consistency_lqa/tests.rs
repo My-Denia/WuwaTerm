@@ -58,6 +58,84 @@ fn established_renderings() {
 }
 
 #[test]
+fn long_manuscript_past_512_segments_scans_and_plans_completely() {
+    let mut segments: Vec<Value> = (0..10_000)
+        .map(|i| {
+            let target = if i == 0 {
+                "Hsin: Line 0.".to_string()
+            } else {
+                format!("Heart: Line {i}.")
+            };
+            let mut seg = json!({"source": format!("心：第{i}句。"), "target": target});
+            if i == 600 {
+                seg["protected"] = json!(true);
+            }
+            seg
+        })
+        .collect();
+    segments[700] = json!({"source": "秧秧：第700句。", "target": "Yanyang: Line 700."});
+
+    let doc = json!({
+        "direction": "en",
+        "terms": [{"direction": "en", "source": "秧秧", "target": "Yangyang", "kind": "prefer"}],
+        "segments": &segments
+    });
+    let doc_json = doc.to_string();
+    let scan: Value = serde_json::from_str(&lqa_scan_v1_json(&doc_json)).unwrap();
+    assert_eq!(scan["ok"], true);
+    assert_eq!(scan["data"]["truncated"], false);
+    assert_eq!(scan["data"]["variants"]["心"]["heart"]["count"], 9998);
+    assert_eq!(scan["data"]["variants"]["心"]["hsin"]["count"], 1);
+    assert_eq!(scan["data"]["drifts"]["0"], json!([700]));
+
+    let plan_req = json!({
+        "snapshot": &doc,
+        "source": "心",
+        "replacement": "Hsin",
+        "segment_indices": [0, 512, 600, 999]
+    });
+    let plan: Value = serde_json::from_str(&lqa_plan_v1_json(&plan_req.to_string())).unwrap();
+    assert_eq!(plan["ok"], true);
+    assert_eq!(plan["data"]["truncated"], false);
+    let patched: Vec<u64> = plan["data"]["patches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["segment_index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(patched, vec![512, 999]);
+    assert_eq!(
+        plan["data"]["skipped"],
+        json!([
+            {"segment_index": 0, "reason": "already_matches"},
+            {"segment_index": 600, "reason": "protected"}
+        ])
+    );
+
+    let session = LqaSession::open(&doc_json).expect("session opens past 512 segments");
+    let sess_plan: Value = serde_json::from_str(
+        &session.plan_json(
+            &json!({"source": "心", "replacement": "Hsin", "segment_indices": [0, 512, 600, 999]})
+                .to_string(),
+        ),
+    )
+    .unwrap();
+    assert_eq!(sess_plan, plan);
+
+    let anchor_segments: Vec<Value> = segments
+        .iter()
+        .map(|s| json!({"source_text": s["source"], "target_text": s["target"]}))
+        .collect();
+    let anchors: Value = serde_json::from_str(&anchor_extract_v1_json(
+        &json!({"segments": anchor_segments}).to_string(),
+    ))
+    .unwrap();
+    assert_eq!(anchors["ok"], true);
+    assert_eq!(anchors["data"].as_array().unwrap().len(), 10_000);
+    assert_eq!(anchors["data"][999]["renderings"], json!([["心", "Heart"]]));
+}
+
+#[test]
 fn oversized_scan_disables_planning_even_without_client_flag() {
     let segment = json!({"source":"心：来了。","target":"Heart: Here."});
     let mut doc = json!({"direction":"en","segments":vec![segment;SEGMENTS+1]});
@@ -72,14 +150,18 @@ fn oversized_scan_disables_planning_even_without_client_flag() {
 
 #[test]
 fn planner_hit_budget_is_batch_wide_and_discards_prior_patches() {
-    // Each target alone is below the cap. The two official suffixes hit
-    // inside words, so even boundary-rejected hits must consume the budget.
-    let text = format!("Heart: {}", "x".repeat(RAW_HITS / 4 + 1));
+    // Each target alone stays below RAW_HITS (~2.55M overlapping matches), while
+    // two segments together cross RAW_HITS. Official suffixes hit inside one
+    // ASCII word, so even boundary-rejected hits must consume the budget.
+    let official_pairs: Vec<Value> = (1..=128)
+        .map(|k| json!([format!("甲{k}"), "x".repeat(k)]))
+        .collect();
+    let text = format!("Heart: {}", "x".repeat(20_000));
     let segment = json!({"source":"心：你好。","target":text});
     let mut req = json!({
         "snapshot": {
             "direction": "en",
-            "official_pairs": [["甲", "x"], ["乙", "xx"]],
+            "official_pairs": official_pairs,
             "segments": [segment, segment, {"source":"心：你好。","target":"Hsin: Hi."}]
         },
         "source": "心", "replacement": "Hsin", "segment_indices": [0]
