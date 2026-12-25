@@ -112,10 +112,10 @@ Full validation runs on CI.
   review, and split output for delivery. Web, Windows and Telegram have
   migrated to the document API; do not reintroduce client-side translation
   loops. See [ADR 0030](docs/adr/0030-document-translation-engine.md).
-- Choose language and boundaries by measured bottlenecks and the cost of
-  duplicating logic across Core, Web, and Windows—not by "already Python" or
-  "already Rust" alone. Neither assume nor rule out a full rewrite; remove the
-  superseded path in the same change instead of keeping two in parallel.
+- Choose language and boundaries by measured bottlenecks and Core/Web/Windows
+  duplication—not by "already Python" or "already Rust" alone. Neither assume
+  nor rule out a full rewrite; remove the superseded path in the same change,
+  or record who still depends on it and when it goes.
 - Do not optimize without a fresh production baseline and pre-frozen success
   criteria. If WuwaTerm is not the bottleneck, close with no-change instead of
   shipping low-value diffs.
