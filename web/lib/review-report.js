@@ -6,8 +6,6 @@
  * @typedef {import('./workbench-model.ts').Utf16Offset} Utf16Offset
  */
 
-import { isBmpText } from './editor-coords.ts';
-
 const ALL_PASSED = '全部通过';
 
 /** @param {ArrayBuffer} bytes */
@@ -166,8 +164,6 @@ export function exportReview({
  */
 export function scalarToUtf16(text, scalarOffset) {
   if (typeof text !== 'string' || !Number.isInteger(scalarOffset) || scalarOffset < 0) return null;
-  // Without surrogate pairs the two counts agree; every hand-aligned row asks this on every keystroke.
-  if (isBmpText(text)) return scalarOffset <= text.length ? /** @type {Utf16Offset} */ (/** @type {number} */ (scalarOffset)) : null;
   let offset = 0;
   let seen = 0;
   while (offset < text.length) {

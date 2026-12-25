@@ -6,7 +6,6 @@
 // v6 (contracts/manuscript-v6/SPEC.md) adds `format_envelope` and `paragraph_protection`, and is written only when one is non-empty.
 // v7 (contracts/manuscript-v7/SPEC.md) adds `entity_profiles` (session character profiles), and is written only when it is non-empty.
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
-import { isBmpText } from './editor-coords.ts';
 import { highlightSegments } from './review-report.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
@@ -183,11 +182,16 @@ function text(x, max = 2000, empty = true) {
 }
 /** @param {unknown} x @returns {x is Direction} */
 function direction(x) { return x === 'en' || x === 'zh'; }
-/** @param {unknown} span @param {unknown} content @returns {span is Span} */
-export function validSpan(span, content) {
+// Without surrogate pairs scalar offsets are string offsets. A list of spans asks once: counting from the start of a long text for
+// each of them is what an edit then waits for.
+/** @param {unknown} x @returns {x is string} */
+function plainText(x) { return typeof x === 'string' && !/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(x); }
+/** @param {unknown} span @param {unknown} content @param {boolean} [plain] `plainText(content)`, when known @returns {span is Span} */
+export function validSpan(span, content, plain = false) {
   return keys(span, ['start', 'end', 'text']) && Number.isInteger(span.start) && Number.isInteger(span.end)
     && span.start >= 0 && span.end > span.start && text(span.text, MAX_SPAN_SCALARS, false)
-    && highlightSegments(content, /** @type {Span} */ (span)) !== null;
+    && (plain ? span.end <= /** @type {string} */ (content).length && /** @type {string} */ (content).slice(span.start, span.end) === span.text
+      : highlightSegments(content, /** @type {Span} */ (span)) !== null);
 }
 /** The most alignments a manuscript holds. */
 export const MAX_ALIGNMENTS = 64;
@@ -196,9 +200,10 @@ export function validAlignments(items, source, target) {
   if (items === null) return true;
   if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
   let sourceEnd = 0; let targetEnd = 0;
+  const [plainSource, plainTarget] = [plainText(source), plainText(target)];
   for (const item of items) {
-    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)
-      || (item.target !== null && !validSpan(item.target, target)) || item.source.start < sourceEnd) return false;
+    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source, plainSource)
+      || (item.target !== null && !validSpan(item.target, target, plainTarget)) || item.source.start < sourceEnd) return false;
     sourceEnd = item.source.end;
     if (item.target !== null) {
       if (item.target.start < targetEnd) return false;
@@ -375,7 +380,7 @@ function remapSplice(alignments, side, nextSource, nextTarget, start, end, lengt
   if (!alignments.length) return unchanged([]);
   const nextText = side === 'source' ? nextSource : nextTarget;
   // An array of a long text on every keystroke is dear; without surrogate pairs the string indexes alike.
-  const nextChars = isBmpText(nextText) ? nextText : Array.from(nextText);
+  const nextChars = plainText(nextText) ? nextText : Array.from(nextText);
   if (![start, end, length].every(Number.isSafeInteger) || start < 0 || end < start || length < 0 || start + length > nextChars.length) {
     return fallbackAll();
   }
