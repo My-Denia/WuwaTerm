@@ -148,20 +148,22 @@ Full validation runs on CI.
   experience, and keeping up with game versions. General language understanding
   belongs to model vendors. Do not add rules, prompt text, extra model calls or
   post-corrections to make up for a weak model; first try a stronger or newer
-  model with a short list of official terms.
+  model with a short list of official terms. Do not stack guard rules or
+  exception patches around an architectural limit; fix or replace the design.
 - Before starting or extending a translation-mechanism experiment, write down
   how often the error occurs in real text, what a user loses if it stays, and
   the most latency, tokens and upkeep a fix may cost. Before writing production
   code, schemas, flags or cross-client contracts for an uncertain
-  translation-quality idea or unproven mechanism, falsify it outside the repo:
-  zero-call checks on real data first, then 10–30 real-model calls against
-  same-model direct translation and the current default; offline scores and
-  synthetic cases cannot substitute (security, data-integrity and ordinary bug
-  fixes, and contract tests, do not need this). Classify a failure first: a run
-  spoiled by its own data, setup or implementation may be fixed and repeated
-  once; one valid falsification ends the line unless new evidence appears. A
-  fix for a rare error must not make every translation slower or longer; prefer
-  keeping the original name, a local hint or an easy user confirmation.
+  translation-quality idea, or building on an unproven translation mechanism,
+  falsify it outside the repo: zero-call checks on real data first, then 10–30
+  real-model calls against same-model direct translation and the current
+  default; offline scores and synthetic cases cannot substitute (security,
+  data-integrity and ordinary bug fixes, and contract tests, do not need this).
+  Classify a failure first: a run spoiled by its own data, setup or
+  implementation may be fixed and repeated once; one valid falsification ends
+  the line unless new evidence appears. A fix for a rare translation error must
+  not make every translation slower or longer; prefer keeping the original
+  name, a local hint or an easy user confirmation.
 - The goal is to be as correct as practical and to make the remaining errors
   easy to correct. Judge on unfamiliar text by must-fix errors per 1,000
   characters, severe errors and errors that block publication; the zero-edit
@@ -169,9 +171,16 @@ Full validation runs on CI.
   evidence, and human editing time is known only when it was measured. Never
   lower the bar, drop hard samples or hide errors to show progress.
 - Keep models replaceable: put model-specific prompts, limits and parameters in
-  configuration. Every knowledge source needs a traceable origin and measured
-  translation value. Prefer mature open-source components, and retire local
-  rules that no longer create user value.
+  configuration. Every knowledge source needs a traceable origin; one that
+  reaches translation requests also needs measured translation value. Prefer
+  mature open-source components, and retire local rules that no longer create
+  user value.
+- After the 1.0 delivery the project is in maintenance: follow game versions,
+  re-check translation when a notably better model ships, act on problems real
+  users report or real corrections show, and keep dependencies, security and
+  platform support current. Findings from audits, reviews or research go to the
+  backlog. Only data loss, privacy, wrong charging, silent message loss or a
+  severe regression starts work without a request.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
