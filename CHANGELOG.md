@@ -58,12 +58,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
     re-checks them one by one and keeps completion marks.
   - **Telegram:** `/review` uses the new rules on the next request; nothing
     needs to be confirmed again.
-- **Bundled local Web workbench:** standalone `wuwaterm-core` archives package
-  the local Web workbench built from `main` at this release commit (Web 0.25.0
-  plus two post-0.25.0 fixes: keeping a paused translation paused if its
-  connection drops, and pairing translations that land beside hand-aligned
-  paragraphs). Public and self-hosted Web stay on released `web-v0.25.0` until
-  the next Web release.
+- **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
+  **Web 0.26.0** (see [Web 0.26.0 release notes](web/releases/0.26.0.md)):
+  editing source paragraphs after pasting a matching translation no longer
+  shifts or skips later paragraphs, missing-paragraph manuscripts ask which
+  paragraphs are missing instead of guessing, newly translated segments beside
+  hand-aligned paragraphs pair cleanly during checks, and pausing as the
+  connection drops keeps the run paused so continuing resumes cleanly.
 - **Operators and Python callers:** per-request logs no longer write
   `paragraph_repair=` or `post_verify_retained=`, and metrics snapshots no
   longer include `strategy.paragraph_repair` or
@@ -74,8 +75,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ### Upgrade
 
-Web 0.25.0, Windows 0.28.0 (remote mode and in-app Core 0.42.0 install), and
-Telegram 0.19.1 all work with Core 0.42.0 without upgrading clients first.
+Web 0.25.0 and 0.26.0, Windows 0.28.0 (remote mode and in-app Core 0.42.0
+install), and Telegram 0.19.1 all work with Core 0.42.0 without upgrading
+clients first.
 
 **Rebuild both `terms.db` (`TERMS_BUILDER_VERSION = 3`) and `knowledge.db`
 (`KB_CONTENT_VERSION = 2`, `KB_BUILDER_VERSION = 6`) once.** Game data stays at
@@ -116,13 +118,13 @@ can keep looking up terms during the update.
   **设置 → 本地词库与 Core** after restarting.
 
 **Going back to 0.41.0:** restore the 0.41.0 runtime image together with both
-pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 can
-stay untouched (no Web/Core rollback order is needed between 0.42.0 and 0.41.0;
-still do not roll Web back to 0.24.0 while Core is 0.41.0 or newer). Saved term
-checks will be checked again. On Windows, click **恢复内置** and restart; the
-rebuilt databases keep working with the built-in Core. Windows 0.28.0 shows the
-supplemental-data banner again, which you can ignore. Updating there rebuilds
-the older content, so update once more after returning to 0.42.0.
+pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 and
+0.26.0 can stay untouched (no Web/Core rollback order is needed between 0.42.0
+and 0.41.0; still do not roll Web back to 0.24.0 while Core is 0.41.0 or
+newer). Saved term checks will be checked again. On Windows, click **恢复内置**
+and restart; the rebuilt databases keep working with the built-in Core. Windows
+0.28.0 shows the supplemental-data banner again, which you can ignore. Updating
+there rebuilds the older content, so update once more after returning to 0.42.0.
 
 ## 0.41.0 - 2026-12-25
 
