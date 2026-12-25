@@ -1036,6 +1036,20 @@ def _prompt_candidate_has_domain_context(
     for index in sorted(spans_by_paragraph):
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
+        if any(
+            paragraph_start <= span_start and span_end <= paragraph_end
+            for span_start, span_end in known_evidence_spans
+        ) or any(
+            entity_id != candidate.entity_id
+            and other_norm != own_norm
+            and any(
+                paragraph_start <= span_start and span_end <= paragraph_end
+                for span_start, span_end in other_spans
+            )
+            for entity_id, other_norm, other_spans in reliable_evidence
+        ):
+            continue
+        # Scanning the paragraph costs more than the spans above, so it comes last.
         masked = _mask_paragraph_spans(text, paragraph, valid_spans)
         if (
             _text_has_wuwa_domain_marker(masked, prompt_only=True)
@@ -1048,21 +1062,6 @@ def _prompt_candidate_has_domain_context(
             or (
                 allow_gloss_grounded
                 and _GAME_COMBAT_LATIN_PHRASE_RE.search(masked) is not None
-            )
-            or any(
-                paragraph_start <= span_start
-                and span_end <= paragraph_end
-                for span_start, span_end in known_evidence_spans
-            )
-            or any(
-                entity_id != candidate.entity_id
-                and other_norm != own_norm
-                and any(
-                    paragraph_start <= span_start
-                    and span_end <= paragraph_end
-                    for span_start, span_end in other_spans
-                )
-                for entity_id, other_norm, other_spans in reliable_evidence
             )
         ):
             continue
