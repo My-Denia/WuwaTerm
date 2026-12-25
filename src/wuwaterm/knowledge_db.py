@@ -1056,16 +1056,6 @@ class KnowledgeBaseReader:
         try:
             with self.session():
                 self._metadata = self._load_and_validate_metadata()
-                self._entity_count = self.entity_count()
-                # Old retrieval scales by the non-tool corpus only; tools
-                # are matched outside that pipeline and must not shift it.
-                retrieval_row = self._conn.execute(
-                    "SELECT COUNT(*) AS count FROM kb_entities "
-                    "WHERE entity_type != 'exploration_tool'"
-                ).fetchone()
-                self._retrieval_corpus_size = (
-                    int(retrieval_row["count"]) if retrieval_row is not None else 0
-                )
                 self._name_starts, self._name_trigrams = self._load_name_prefilter()
         except Exception:
             self.close()
@@ -2575,8 +2565,7 @@ class KnowledgeBaseReader:
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
             categories=category_filter, max_candidates=max_candidates,
-            max_scalars=max_scalars, corpus_size=self._retrieval_corpus_size,
-            prose_translation=prose_translation,
+            max_scalars=max_scalars, prose_translation=prose_translation,
         )
         return _RetrievalDetails(
             selected=admission.candidates, graph_outcome=graph_outcome,

@@ -325,12 +325,6 @@ def is_ordinary_cjk_word(word: str) -> bool:
     return bool(native_lexicon_gate().contains_word(word))
 
 
-def has_single_char_name_honorific(text: str, end: int) -> bool:
-    """Return True when ``text`` immediately follows ``end`` with a name honorific."""
-    tail = fold_hant(text[end : end + MAX_WORD_LEN])
-    return 0 <= end < len(text) and tail.startswith(_SINGLE_NAME_HONORIFICS)
-
-
 def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
     """Whether a one-character span sits in a bounded Chinese name context.
 

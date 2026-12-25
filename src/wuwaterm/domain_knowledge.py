@@ -7,7 +7,6 @@ never silently turn into mandatory placeholder term locks.
 
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 from collections import Counter
@@ -17,12 +16,10 @@ from functools import lru_cache
 from typing import Literal
 
 from .cjk_span import (
-    SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
     fold_hant,
-    has_single_char_name_honorific,
     is_ordinary_cjk_word,
     span_inside_known_word,
 )
@@ -710,11 +707,7 @@ def _has_uncovered_name_mention_single_cjk(
     for start, end in check_spans:
         if end - start != 1 or text[start:end] != char:
             continue
-        mention_kind = classify_single_character_mention(text, start, end)
-        if mention_kind == SINGLE_CHAR_NAME_MENTION or (
-            mention_kind == SINGLE_CHAR_AMBIGUOUS_MENTION
-            and has_single_char_name_honorific(text, end)
-        ):
+        if classify_single_character_mention(text, start, end) == SINGLE_CHAR_NAME_MENTION:
             return True
     return False
 
@@ -1059,14 +1052,6 @@ def _prompt_candidate_has_domain_context(
         return False
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
     return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None
-
-
-def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
-    """Scale the FTS5 BM25 ceiling logarithmically for tiny synthetic test DBs."""
-    if corpus_size is None or corpus_size >= 100:
-        return GLOSS_MAX_RAW_BM25
-    scale = min(1.0, math.log(max(corpus_size, 2)) / math.log(1000))
-    return GLOSS_MAX_RAW_BM25 * scale
 
 
 def _spans_are_all_lowercase_latin(
@@ -1621,7 +1606,6 @@ def _evaluate_tier_admission(
     uncovered_spans: list[tuple[int, int]],
     norm_index: NormalizedTextIndex,
     occupied: list[tuple[int, int]],
-    corpus_size: int | None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
     embedded_only_wordform_evidence: bool = False,
@@ -1731,12 +1715,11 @@ def _evaluate_tier_admission(
     if tier == "gloss":
         if prose_translation:
             return "evidence"
-        bm25_ceiling = _effective_gloss_bm25_ceiling(corpus_size)
         is_cjk_gloss = any(has_cjk(frag) for frag in in_bounds_fragments) or (
             not uncovered_spans and has_cjk(text)
         )
         min_chars = GLOSS_MIN_CJK_CHARS if is_cjk_gloss else GLOSS_MIN_LATIN_CHARS
-        bm25_ok = candidate.raw_bm25 is None or float(candidate.raw_bm25) <= bm25_ceiling
+        bm25_ok = candidate.raw_bm25 is None or float(candidate.raw_bm25) <= GLOSS_MAX_RAW_BM25
         if (
             candidate.matched_probe_count < GLOSS_MIN_PROBE_COUNT
             or candidate.matched_char_len < min_chars
@@ -1845,7 +1828,6 @@ def evaluate_knowledge_admission(
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
-    corpus_size: int | None = None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
 ) -> KnowledgeAdmissionResult:
@@ -1854,7 +1836,7 @@ def evaluate_knowledge_admission(
     Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
     prompt preparation so both paths make identical admission decisions.
     ``prompt_injection`` narrows the translation-prompt path to exact tiers and
-    applies one post-validation local gate after the original alias trimming;
+    applies one local gate after validation;
     the query endpoint never sets it.
     """
     allowed_categories = frozenset(categories) if categories is not None else None
@@ -1886,37 +1868,6 @@ def evaluate_knowledge_admission(
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
     )
-    if prompt_injection and not domain_context and confirmed_reference_spans:
-        for span in confirmed_reference_spans:
-            start, end = span
-            if (
-                0 <= start < end <= len(text)
-                and _span_has_full_boundaries(text, (start, end))
-                and _is_prompt_authorizing_surface(text[start:end])
-            ):
-                domain_context = True
-                break
-
-    def full_surface_spans(
-        candidate: DomainKnowledgeCandidate,
-        resolved_spans: tuple[tuple[int, int], ...],
-    ) -> tuple[tuple[int, int], ...]:
-        surface_norm = normalize_text(candidate.source_surface)
-        full = tuple(
-            (start, end)
-            for start, end in resolved_spans
-            if 0 <= start < end <= len(text)
-            and normalize_text(text[start:end]) == surface_norm
-        )
-        if full:
-            return full
-        # Retrieval can carry a shorter FTS probe span for an exact surface;
-        # never let that fragment stand in for the full official occurrence.
-        return tuple(
-            span
-            for span in find_normalized_spans(norm_index, candidate.source_surface)
-            if not _is_span_covered(span, occupied)
-        )
 
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
@@ -1935,8 +1886,7 @@ def evaluate_knowledge_admission(
         key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
     )
     # Resolve lock/conflict-filtered uncovered spans and evidence admission
-    # once per candidate; aliases may only be trimmed by complete surfaces
-    # that survive this same validation.
+    # once per candidate.
     validated: list[
         tuple[DomainKnowledgeCandidate, bool, tuple[tuple[int, int], ...], tuple[str, str]]
     ] = []
@@ -1987,7 +1937,6 @@ def evaluate_knowledge_admission(
             uncovered_spans=uncovered_spans,
             norm_index=norm_index,
             occupied=occupied,
-            corpus_size=corpus_size,
             prose_translation=prose_translation,
             prompt_injection=prompt_injection,
             embedded_only_wordform_evidence=embedded_only,
@@ -2000,122 +1949,6 @@ def evaluate_knowledge_admission(
         validated.append(
             (candidate, is_exact_tier, tuple(uncovered_spans), (zh_norm, en_norm))
         )
-
-    if prompt_injection:
-        reliable_complete: list[
-            tuple[DomainKnowledgeCandidate, tuple[tuple[int, int], ...]]
-        ] = []
-        for complete, _exact, spans, _pair in validated:
-            if is_reliable_complete_official_candidate(complete):
-                full_spans = full_surface_spans(complete, spans)
-                if full_spans:
-                    reliable_complete.append((complete, full_spans))
-        if reliable_complete:
-            filtered: list[
-                tuple[
-                    DomainKnowledgeCandidate,
-                    bool,
-                    tuple[tuple[int, int], ...],
-                    tuple[str, str],
-                ]
-            ] = []
-            for candidate, is_exact_tier, spans, pair_key in validated:
-                if candidate.evidence_tier == "exact_alias" and spans:
-                    alias_spans = full_surface_spans(candidate, spans)
-                    covering = [
-                        complete_spans
-                        for complete, complete_spans in reliable_complete
-                        if _TRUST_TIER_PRIORITY[candidate.trust_tier]
-                        >= _TRUST_TIER_PRIORITY[complete.trust_tier]
-                    ]
-                    if alias_spans and covering:
-                        remaining = tuple(
-                            (start, end)
-                            for start, end in alias_spans
-                            if not any(
-                                complete_start <= start
-                                and end <= complete_end
-                                and (complete_end - complete_start)
-                                > (end - start)
-                                for complete_spans in covering
-                                for complete_start, complete_end in complete_spans
-                            )
-                        )
-                        if not remaining:
-                            continue
-                        if remaining != spans:
-                            narrowed = replace(
-                                candidate, matched_source_spans=remaining
-                            )
-                            revalidation_occupied = [
-                                *occupied,
-                                *(
-                                    span
-                                    for complete_spans in covering
-                                    for span in complete_spans
-                                ),
-                            ]
-                            span_status, uncovered_spans = (
-                                _resolve_candidate_uncovered_spans(
-                                    text,
-                                    narrowed,
-                                    norm_index=norm_index,
-                                    occupied=revalidation_occupied,
-                                    surface_norm=normalize_text(
-                                        candidate.source_surface
-                                    ),
-                                )
-                            )
-                            if span_status != "ok":
-                                if span_status == "homograph":
-                                    rejected_homograph = True
-                                continue
-                            embedded_only = False
-                            if (
-                                prompt_injection
-                                and is_exact_tier
-                                and _embedded_wordform_gate_scope(narrowed)
-                            ):
-                                embedded_only = _embedded_only_wordform_evidence(
-                                    narrowed,
-                                    _capitalized_wordform_index(
-                                        text, revalidation_occupied
-                                    ),
-                                )
-                            tier_verdict = _evaluate_tier_admission(
-                                text,
-                                narrowed,
-                                has_domain_context=domain_context,
-                                uncovered_spans=uncovered_spans,
-                                norm_index=norm_index,
-                                occupied=revalidation_occupied,
-                                corpus_size=corpus_size,
-                                prose_translation=prose_translation,
-                                prompt_injection=prompt_injection,
-                                embedded_only_wordform_evidence=embedded_only,
-                                lowercase_for_capitalized_official=(
-                                    _candidate_spans_lowercase_for_capitalized_official(
-                                        text, narrowed, uncovered_spans
-                                    )
-                                ),
-                            )
-                            if tier_verdict != "admit":
-                                if tier_verdict == "homograph":
-                                    rejected_homograph = True
-                                continue
-                            candidate = replace(
-                                narrowed,
-                                matched_source_spans=tuple(uncovered_spans),
-                            )
-                            spans = tuple(uncovered_spans)
-                        elif remaining != candidate.matched_source_spans:
-                            candidate = replace(
-                                candidate, matched_source_spans=remaining
-                            )
-                filtered.append(
-                    (candidate, is_exact_tier, spans, pair_key)
-                )
-            validated = filtered
 
     if prompt_injection and validated:
         paragraph_spans_local = paragraph_spans(

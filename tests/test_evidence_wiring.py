@@ -223,39 +223,6 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     assert dropped_built.rendered_references.knowledge_revision is None
 
 
-def _motorbike_candidates(
-    source: str, alias_spans: tuple[tuple[int, int], ...]
-) -> tuple[DomainKnowledgeCandidate, DomainKnowledgeCandidate]:
-    complete_start = source.index("科考摩托")
-    weak_alias = DomainKnowledgeCandidate(
-        entity_id="echo_skill:280002",
-        source_surface="摩托",
-        zh="燎照之骑",
-        en="Inferno Rider",
-        entity_type="echo_skill",
-        trust_tier="community_curated",
-        retrieval_channel="lexical_alias",
-        score=0.99,
-        context_gloss="gloss!",
-        matched_source_spans=alias_spans,
-        evidence_tier="exact_alias",
-        requires_domain_context=True,
-    )
-    complete = DomainKnowledgeCandidate(
-        entity_id="loading_tip:201107",
-        source_surface="科考摩托",
-        zh="科考摩托",
-        en="Expedition Motorbike",
-        entity_type="lore_tip",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.95,
-        matched_source_spans=((complete_start, complete_start + 4),),
-        evidence_tier="exact_surface",
-    )
-    return weak_alias, complete
-
-
 def _kb_plan(
     source: str,
     candidates: tuple[DomainKnowledgeCandidate, ...],
@@ -271,48 +238,6 @@ def _kb_plan(
         to_chinese=to_chinese,
         domain_knowledge_candidates=candidates,
     )
-
-
-def test_prompt_admission_drops_alias_covered_by_complete_official_pair() -> None:
-    source = "漂泊者驾驶科考摩托。"
-    covered_start = source.index("摩托")
-    weak_alias, complete = _motorbike_candidates(
-        source, ((covered_start, covered_start + 2),)
-    )
-    selected = prepare_prompt_domain_knowledge_candidates(
-        source, (weak_alias, complete)
-    )
-    assert [candidate.entity_id for candidate in selected] == ["loading_tip:201107"]
-    render = render_compact_domain_knowledge(
-        selected, to_chinese=False, source_text=source
-    )
-    assert "科考摩托=Expedition Motorbike" in render.body
-    assert "摩托=Inferno Rider" not in render.body
-    assert len(render.lines) == len(render.references) == 1
-
-
-def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
-    source = "漂泊者驾驶科考摩托，后来换成摩托。"
-    covered_start = source.index("摩托")
-    independent_start = source.index("摩托", covered_start + 2)
-    weak_alias, complete = _motorbike_candidates(
-        source,
-        (
-            (covered_start, covered_start + 2),
-            (independent_start, independent_start + 2),
-        ),
-    )
-    selected = prepare_prompt_domain_knowledge_candidates(
-        source, (weak_alias, complete)
-    )
-    by_id = {candidate.entity_id: candidate for candidate in selected}
-    assert by_id["echo_skill:280002"].matched_source_spans == (
-        (independent_start, independent_start + 2),
-    )
-
-    built = build_translation_prompt(_kb_plan(source, (weak_alias, complete)))
-    assert "科考摩托=Expedition Motorbike" in built.messages[0]["content"]
-    assert "摩托=Inferno Rider" in built.messages[0]["content"]
 
 
 def test_prompt_context_gate_filters_before_render() -> None:

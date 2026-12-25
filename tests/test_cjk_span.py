@@ -29,7 +29,6 @@ from wuwaterm.cjk_span import (
     _SINGLE_NAME_PARTICLES,
     _load_words_text,
     classify_single_character_mention,
-    has_single_char_name_honorific,
     crosses_cjk_word_boundary,
     is_ordinary_cjk_word,
     native_lexicon_gate,
@@ -264,12 +263,9 @@ def test_middle_dot_closes_both_boundaries(text):
     assert single_character_name_context_ok(text, start, start + 1) is False
 
 
-def test_honorific_and_boundary_rule_share_one_admission():
-    # The translator and review ask the same helper, so what one admits the
-    # other reports. 心大人 is a name in both, while 心很重要 and 心情 are the
-    # ordinary word in both.
+def test_honorific_makes_a_one_character_name():
+    # 心大人 is a name, while 心很重要 and 心情 are the ordinary word.
     assert single_character_name_context_ok("心大人来了。", 0, 1) is True
-    assert has_single_char_name_honorific("歡迎心閣下。", 3) is True
     assert single_character_name_context_ok("心很重要。", 0, 1) is False
     assert (
         classify_single_character_mention("心情不错。", 0, 1)
