@@ -99,6 +99,7 @@ from .term_preparation import (
     prepare_protected_terms,
     prepare_term_segment,
     split_lowercase_reference,
+    with_official_casing,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
 from .text_spans import missing_paragraph_count, paragraph_ranges, segment_core
@@ -1196,7 +1197,10 @@ class SentenceTranslator:
                 bundle.soft_casing_index if to_chinese else None
             ),
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        references = prepared.references
+        if to_chinese is False:
+            references = with_official_casing(references, bundle.lowercase_english)
+        return LockedSentence(prepared.locked_text, prepared.locks, references)
 
     def _lock_protected_terms(
         self,
@@ -1252,7 +1256,10 @@ class SentenceTranslator:
             extended_matcher_factory=bundle.extended_matcher,
             soft_casing_index=bundle.soft_casing_index if to_chinese else None,
         )
-        return LockedSentence(prepared.locked_text, prepared.locks, prepared.references)
+        references = prepared.references
+        if to_chinese is False:
+            references = with_official_casing(references, bundle.lowercase_english)
+        return LockedSentence(prepared.locked_text, prepared.locks, references)
 
     @staticmethod
     def _collapse_blank_lines(answer: str) -> str:

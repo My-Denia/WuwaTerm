@@ -16,6 +16,7 @@ import re
 import httpx
 import pytest
 
+from tests._product_test_helpers import lowercase_pairs_json
 from wuwaterm.application import (
     KIND_EXACT,
     ProtectedStructure,
@@ -24,6 +25,7 @@ from wuwaterm.application import (
     lookup_exact_terms,
     translate_request_async,
 )
+from wuwaterm.constants import LOWERCASE_ENGLISH_PAIRS_KEY
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
@@ -972,6 +974,33 @@ def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path)
         ("白莲", "Baizhi"),
         ("主角", "Protagonist"),
     }
+
+
+def test_reference_uses_the_lowercase_official_sentences_use(tmp_path):
+    def pairs(name: str, value: str) -> dict[str, str]:
+        (tmp_path / name).mkdir()
+        translator = _service(
+            tmp_path / name,
+            (
+                _record("学生", "Student", category="speaker", table="speaker"),
+                _record("今汐", "Jinhsi"),
+            ),
+            metadata=((LOWERCASE_ENGLISH_PAIRS_KEY, value),),
+        )
+        zh_en = _lock(translator, "今汐问学生。", to_chinese=False)
+        # Chinese output never spells the English form, so it is left alone.
+        en_zh = _lock(translator, "Jinhsi asked the Student.", to_chinese=True)
+        assert ("学生", "Student") in {(ref.zh, ref.en) for ref in en_zh.references}
+        formatted = translator._lock_protected_terms_with_references(
+            ProtectedText(("今汐问学生。",), ()), to_chinese=False
+        )
+        assert formatted.references == zh_en.references
+        return {ref.zh: ref.en for ref in zh_en.references}
+
+    value = lowercase_pairs_json([("学生", "Student", 12, 2)])
+    assert pairs("built", value) == {"学生": "student", "今汐": "Jinhsi"}
+    # A damaged value must not stop translation.
+    assert pairs("damaged", "{}") == {"学生": "Student", "今汐": "Jinhsi"}
 
 
 def test_generic_speaker_label_is_not_a_reference_but_exact_hit_still_answers(
