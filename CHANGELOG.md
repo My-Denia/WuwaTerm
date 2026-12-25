@@ -5,60 +5,109 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 0.42.0 - 2026-12-25
 
-- Many more game terms now reach the translation prompt with their official
-  names, in both directions: `集谐` / `Tune Strain`, `偏谐值` /
+- More official game terms reach translations cleanly in both directions, and
+  broken phrase pairs are gone: `集谐` / `Tune Strain`, `偏谐值` /
   `Off-Tune Level`, `失谐` / `Mistune`, `变奏` / `Intro`, `爆裂模式` /
   `Annihilation Mode`, `数据坞` / `Data Bank`, `厄里斯` / `Eris`, and names of
-  characters, places and quests that the dictionary does not list. English
-  names keep their official capitals. Wrong pairs such as `Intro` / `放变奏技`
-  and `Crit DMG` / `暴击伤害提升` are gone. The official phrases in `knowledge.db`
-  now come from names the official text marks itself instead of from pieces cut
-  out of sentences. On 18,163 official lines new in game version 4.0, a 3.8
-  database supplies a correct name the other sources miss in 669 lines, up from
-  431. This needs a rebuilt `knowledge.db`, so run a full data update after
-  upgrading; the old database keeps working until then.
-- In guides that mention many terms, a term that does not fit the context no
-  longer pushes a fitting one out of the prompt.
-- A guide titled in Traditional Chinese (`鳴潮攻略`) now keeps official terms in
-  its later paragraphs, as one titled `鸣潮攻略` already did.
-- After a translation comes back, Core now asks the model again only when the
-  answer is incomplete: it lacks paragraphs, a placeholder or a tag, or it is
-  markup without words. The following changes come with it:
+  characters, places, and quests not listed in the dictionary. English names
+  keep their official capitals, while broken pairs such as `Intro` / `放变奏技`
+  and `Crit DMG` / `暴击伤害提升` are gone. Official phrases in `knowledge.db`
+  now come only from names marked by the official game text itself instead of
+  pieces cut out of sentences (73 broken rows out of 100 sampled in the old
+  table, 0 out of 100 in the new table). On 18,163 official lines new in game
+  version 4.0, a 3.8 database supplies a correct name missed by other sources
+  in 669 lines, up from 431. In guides mentioning many terms, out-of-context
+  terms no longer push fitting ones out of the prompt, and guides titled in
+  Traditional Chinese (`鳴潮攻略`) now keep official terms in later paragraphs,
+  as `鸣潮攻略` already did. Needs a rebuilt `knowledge.db`; see Upgrade.
+- Chinese-to-English translations no longer over-capitalize ordinary words such
+  as `士兵`, `众人`, or `雕像` mid-sentence (for example, writing "a Soldier"
+  instead of "a soldier"). When official English game sentences write a word in
+  lower case, prompts offer it in lower case (85 terms change on game data
+  4.0); proper names and terms that official text capitalizes, uses both ways,
+  or rarely quotes keep their dictionary spelling. Needs a rebuilt `terms.db`;
+  see Upgrade.
+- Post-translation retry now runs only to restore missing content (an empty
+  answer, missing paragraphs, a lost placeholder, or broken tags) instead of
+  rewriting already-valid translations:
   - English gender switches such as `{Male=his;Female=her}` are no longer
-    written back into a Chinese translation. A changed switch, or a placeholder
-    the source does not have, no longer costs a second model call.
-  - A second answer that restores missing paragraphs is delivered; checks on
-    official names can no longer reject it. The repair for missing official
-    names and the check for a tag moved to another word were retired: neither
-    had fixed a recorded translation.
-  - The second request always repeats the official names, personal terms and
-    context of the first. Before, an `en->zh` request could go out without them,
-    so a restored paragraph or tag could miss a personal term.
-  - A translation that is still short of paragraphs is delivered but no longer
-    cached, so translating the same text again asks the model again.
-  - Operators: the per-request log no longer writes `paragraph_repair=` and
-    `post_verify_retained=`, and the metrics snapshot no longer has
-    `strategy.paragraph_repair` and `strategy.post_verify_repair.retained`. The
-    `post_verify_repair` fields that remain cover both cases.
-- A translation of formatted text that came back with its markup but no words is
-  now an error, like an empty plain answer. It used to be delivered and cached
-  as finished.
-- Python callers: `SentenceTranslator` no longer accepts
+    written back into Chinese translations, and a changed switch or an extra
+    placeholder no longer triggers a second model call.
+  - A retry that restores missing paragraphs is delivered instead of being
+    rejected by official-name checks. Term-driven repair and moved-tag checks
+    were retired after replay showed they did not fix recorded translations.
+  - Every retry now uses one request path that repeats the first request's
+    official names, personal terms, and context so restored paragraphs or tags
+    do not lose them.
+  - A formatted-text answer that returns markup with no words now fails as an
+    error instead of being delivered and cached as finished. A translation that
+    is still short of paragraphs is delivered but not cached, so translating it
+    again asks the model again.
+- Checking a translation no longer flags the correct lowercase form of those
+  ordinary words. Because the matching rules advanced to
+  `wuwaterm-cjk-matcher-v20`, saved term checks are out of date and will be
+  checked again:
+  - **Web:** a short text with saved choices shows "The dictionary changed;
+    confirm your choices again." after its next check. A long manuscript keeps
+    its saved results until you check it again, then re-checks each segment (on
+    the public site and self-hosted Web this uses the daily check allowance).
+  - **Windows:** saved segments show 「已保存，待确认」. Clicking 「检查译文」
+    re-checks them one by one and keeps completion marks.
+  - **Telegram:** `/review` uses the new rules on the next request; nothing
+    needs to be confirmed again.
+- **Bundled local Web workbench:** standalone `wuwaterm-core` archives package
+  the local Web workbench built from `main` at this release commit (Web 0.25.0
+  plus two post-0.25.0 fixes: keeping a paused translation paused if its
+  connection drops, and pairing translations that land beside hand-aligned
+  paragraphs). Public and self-hosted Web stay on released `web-v0.25.0` until
+  the next Web release.
+- **Operators and Python callers:** per-request logs no longer write
+  `paragraph_repair=` or `post_verify_retained=`, and metrics snapshots no
+  longer include `strategy.paragraph_repair` or
+  `strategy.post_verify_repair.retained` (the remaining `post_verify_repair`
+  fields cover both cases). `SentenceTranslator` no longer accepts
   `en_zh_soft_reference_categories`, neither it nor `build_translator` accepts
-  `en_zh_protocol`, and the `wuwaterm.evidence` module is gone. The
-  `en_zh_protocol` option had stopped changing any request.
-- Chinese-to-English prompts no longer offer ordinary words such as `士兵`,
-  `众人` or `雕像` in title case, which the model copied into sentences as if
-  they were names ("a Soldier opened the gate"). A term is now offered in lower
-  case when the game's own English sentences write it so; 85 terms change on
-  game data 4.0. Names and terms that official text capitalizes, uses both ways
-  or rarely quotes keep their spelling. This needs a rebuilt `terms.db`; the
-  full data update above covers it.
-- Checking a translation no longer reports the correct lowercase form of these
-  words. The matching rules are now `wuwaterm-cjk-matcher-v20`, so saved term
-  checks are out of date and are checked again.
+  `en_zh_protocol`, and the unused `wuwaterm.evidence` module is removed.
+
+### Upgrade
+
+Web 0.25.0, Windows 0.28.0 (remote mode and in-app Core 0.42.0 install), and
+Telegram 0.19.1 all work with Core 0.42.0 without upgrading clients first.
+
+**Rebuild both `terms.db` (`TERMS_BUILDER_VERSION = 3`) and `knowledge.db`
+(`KB_CONTENT_VERSION = 2`, `KB_BUILDER_VERSION = 6`) once.** Game data stays at
+4.0.0. Existing 0.41.0 databases stay readable until rebuilt, so local installs
+can keep looking up terms during the update.
+
+- **Installed with `setup.sh`:** back up both databases first, because the
+  script replaces them without keeping a copy. Then check out `v0.42.0` and run
+  `./deploy/setup.sh` with the options you used before:
+
+  ```bash
+  mkdir -p backup && cp -p data/terms.db data/knowledge.db backup/
+  ```
+
+- **Managed server:** run `sh deploy/vps-update.sh`. It backs up both databases
+  and restores them if the update fails. `deploy/vps-update.sh --runtime-only`
+  refuses the old `knowledge.db`. The full update builds images on the server;
+  on a low-memory host, build both databases on another machine with
+  `ghcr.io/my-denia/wuwaterm-builder:v0.42.0` and copy them over.
+- **Bundled Web workbench:** after updating Core, click **Update data**
+  (**更新数据**) when the status line says the official dictionary has
+  supplemental data.
+- **Windows 0.28.0:** open **设置 → 本地词库与 Core**, click **检查更新**, then
+  **安装所选版本** to install Core 0.42.0, and restart. After restarting, click
+  **更新本地词库** on the top banner（「官方词库有补充内容。更新期间仍可查词。」）.
+  On Windows 0.27.0, there is no banner; click **更新本地词库** manually in
+  **设置 → 本地词库与 Core** after restarting.
+
+**Going back to 0.41.0:** restore the 0.41.0 runtime image together with both
+pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 can
+stay untouched (no Web/Core rollback order is needed between 0.42.0 and 0.41.0;
+still do not roll Web back to 0.24.0 while Core is 0.41.0 or newer). Saved term
+checks will be checked again.
 
 ## 0.41.0 - 2026-12-25
 
