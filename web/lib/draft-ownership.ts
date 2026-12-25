@@ -500,9 +500,18 @@ export function noteWritten(before: Document, after: Document): void {
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
 export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
-/** Whether part of the translation is a person's: written or chosen, or standing there with nothing to say where it is from. */
-export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
-  || [...documentOf(draft).tgt].some(part => (!part.original || !part.owners.length) && !!strip(part.text));
+/**
+ * Whether part of the translation, or of its range `target` for the range `source`, is a person's: written or chosen, or
+ * standing there with nothing to say where it is from.
+ */
+export function editedByHand(draft: Draft, source?: Range, target?: Range): boolean {
+  const over = (start: number, end: number, range?: Range) => !range || (start < range.end && range.start < end);
+  if (planOf(draft).done.some(row => row.origin === 'human' && over(row.start, row.end, source))) return true;
+  const { point } = offsets(draft.target);
+  let at = 0;
+  return [...documentOf(draft).tgt].some(({ text, original, owners }) => (
+    over(point(at), point(at += text.length), target) && (!original || !owners.length) && !!strip(text)));
+}
 
 // Block by block, up to the first: asked on every keystroke.
 const holdsWritten = (doc: Document): boolean => doc.src.runs.some(run => {

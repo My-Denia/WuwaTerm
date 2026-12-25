@@ -1147,12 +1147,15 @@ export class WorkbenchController {
     return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
   }
   /**
-   * Translating again, all or the segment of `view`, would replace what a person confirmed or changed; or, all of it, a long
-   * translation that is not just the last result.
+   * Translating again, all or the segment of `view`, would replace what a person confirmed, changed or wrote; or, all of it, a
+   * long translation that is not just the last result.
    */
   retranslationNeedsConfirm(view?: PairView): boolean {
     const { draft, lastTranslation } = this.state;
-    if (view) return this.retranslationReplaces(view) > 0;
+    if (view) {
+      const [source, target] = [view.pair.source, view.pair.target].map(side => ({ start: side.core_start, end: side.core_end }));
+      return this.retranslationReplaces(view) > 0 || editedByHand(draft, source, target);
+    }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
       || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
   }

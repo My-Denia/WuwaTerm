@@ -351,6 +351,17 @@ test('translating again asks first, and says how many, where that replaces confi
     }
     await doc.translatePair(asked, doc.getSnapshot().draft);
     assert.equal(calls.length, sent + 1, 'nothing changed');
+
+    // A translation of the person's own that no machine wrote before asks too; a machine's does not, whatever its source is now.
+    doc.editText('source', `我的。${words}\n\n第2句${words}。`);
+    doc.editText('target', '');
+    doc.editText('target', 'My own 😀😀😀.');
+    if (blocks === 3) await doc.startTranslateRun({ start: Array.from(`我的。${words}`).length + 2, count: 1 });
+    await settled();
+    const ask = () => views().map(view => doc.retranslationNeedsConfirm(view));
+    assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
+    doc.editText('source', doc.getSnapshot().draft.source.replace('第2句', '第二句'));
+    assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
     doc.dispose();
   }
 });
