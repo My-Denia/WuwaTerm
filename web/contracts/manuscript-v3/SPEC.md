@@ -544,10 +544,11 @@ the current segmentation-v1 pairing, using the current `alignments`, in order:
   written: a result, a choice, or `progress.current`. `index` is still the position in
   `segments`, and `progress` counts by it. A reader finds each record's segment by its
   ranges and hashes ("Runtime", step 2); every other segment is pending.
-- If more than 512 records say something, 512 are written: the current one and those with
-  choices first, then those the user marked as finished, then the other results. The
-  choices of the rest move to `segment_choice_history`, and the client says that some
-  results are not in the file. The number of segments never makes a save fail.
+- If more than 512 records say something, 512 are written: the current one, then those
+  with choices, then those the user marked as finished, then the other results. The
+  choices of the rest move to `segment_choice_history`, whose own cap still applies, and
+  the client says that some results are not in the file. The number of segments alone never
+  makes a save fail.
 
 **Leaving long mode.** When both sides drop to 2,000 scalars or fewer, the records go
 away. Their choices move to `segment_choice_history`, each with the hash of its
@@ -744,7 +745,7 @@ localize by code.
 | `workfile_not_json` | not UTF-8, or not JSON | 无法读取 JSON 稿件文件。 |
 | `workfile_too_large` | over 44 MiB, or a non-v3 input over 1 MiB | 稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。 |
 | `workfile_too_deep` | depth over 16 | 稿件文件嵌套过深。 |
-| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；选择历史过多时请先移除部分记录。 |
+| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；受保护的段落超过 512 段时请拆成几份保存，选择历史过多时请先移除部分记录。 |
 | `workfile_too_many_fields` | an object over 32 fields | 稿件文件字段过多。 |
 | `workfile_forbidden_field` | a `__proto__`, `constructor` or `prototype` key | 稿件文件含不支持的字段。 |
 | `workfile_unsupported_format` | an unknown `format`, or wrong top-level keys | 不支持此稿件格式或版本。请导入“保存稿件”生成的文件。 |

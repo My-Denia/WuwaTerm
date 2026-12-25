@@ -2,7 +2,7 @@
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { readTranslationState } from './draft-ownership.ts';
-import { longFromWorkfile, overfull, recordView, segmentInputs } from './long-review.ts';
+import { longFromWorkfile, recordView, saveNotice, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
   MAX_WORKFILE_BYTES,
@@ -310,7 +310,7 @@ export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
     const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
       workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: overfull(semantic.long) ? 'savedSomeChecks' : 'saved' });
+    host.setState({ downloadedCanonical: content, error: null, notice: saveNotice('saved', semantic.long) });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');
@@ -357,7 +357,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
       semantic: nextSemantic,
       downloadedCanonical: content,
       error: null,
-      notice: overfull(nextSemantic.long) ? 'savedSomeChecks' : 'resolvedConflictsSaved',
+      notice: saveNotice('resolvedConflictsSaved', nextSemantic.long),
     });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
@@ -394,7 +394,7 @@ export function saveCompatibleCopy(
     const extras = keepV6 ? { formatEnvelope, paragraphProtection } : {};
     const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
       { ...extras, translationState: null }));
-    host.setState({ error: null, notice: keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy' });
+    host.setState({ error: null, notice: saveNotice(keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy', semantic.long) });
     return {
       filename: keepV6 ? 'wuwaterm-manuscript-v6-compatible.json' : 'wuwaterm-manuscript-compatible.json',
       content,

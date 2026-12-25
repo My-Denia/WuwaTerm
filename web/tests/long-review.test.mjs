@@ -2,8 +2,10 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
+import { formatWorkspaceStatus } from '../app/components/workspace/workspace-status.ts';
 import * as L from '../lib/long-review.ts';
 import { parseWorkfile } from '../lib/manuscript.js';
+import { msg } from '../lib/messages.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { alignmentInput as generatorInput, alignmentList as generatorList, canonicalV3 } from '../scripts/build-manuscript-v3-fixtures.mjs';
 
@@ -809,6 +811,8 @@ test('Writing: of more than 512 results a file holds first those with a choice a
   const chosen = L.workfileParts({ ...long, records: long.records.map(r => ({ ...r, choices })) }, MANY, { basis: B });
   assert.equal(chosen.segments.length, 512);
   assert.deepEqual(chosen.segment_choice_history.map(c => c.source_hash), long.records.slice(512).map(r => r.source_hash));
+  const last = L.workfileParts({ ...long, progress: { current: 519, completed: [] }, records: long.records.map(r => ({ ...r, choices })) }, MANY, { basis: B });
+  assert.deepEqual([last.progress.current, last.segments[511].source_hash], [511, long.records[519].source_hash]);
 });
 
 test('a long manuscript pasted with its translation is saved and opened again, however many segments it has', async () => {
@@ -832,16 +836,21 @@ test('a long manuscript pasted with its translation is saved and opened again, h
   }
 });
 
-test('a save says so when it leaves check results out', () => {
+test('every save says so when it leaves check results out', () => {
   const doc = createWorkbenchController({ onPoolRefresh() {} });
   doc.editText('source', MANY.source);
   doc.editText('target', MANY.target);
   const { semantic } = doc.getSnapshot();
   const { result } = check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long.records[0];
-  for (const [checked, notice] of [[512, 'saved'], [513, 'savedSomeChecks']]) {
+  for (const [checked, more] of [[512, ''], [513, '+someChecks']]) {
     const records = semantic.long.records.map((record, i) => (i < checked ? { ...record, result } : record));
     doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
     assert.ok(doc.save());
-    assert.equal(doc.getSnapshot().notice, notice);
+    assert.equal(doc.getSnapshot().notice, `saved${more}`);
+    assert.ok(doc.saveCompatibleCopy());
+    assert.equal(doc.getSnapshot().notice, `savedCompatibleCopy${more}`);
   }
+  const { savedCompatibleCopy, someChecks } = msg('zh').notices;
+  const { noticeText } = formatWorkspaceStatus({ lang: 'zh', saveView: 'page-only', notice: doc.getSnapshot().notice, error: null, sourceLength: 0 });
+  assert.equal(noticeText, `${savedCompatibleCopy} ${someChecks}`);
 });

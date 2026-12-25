@@ -1565,9 +1565,9 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
   return written;
 }
 
-/** Whether more segments than a file holds have something to say. */
-export const overfull = ({ records, progress }: LongState): boolean => records.filter((r, i) => (
-  r.result || r.choices.length || i === progress.current)).length > MAX_SEGMENTS;
+/** The notice of a save, with a second one when more segments than a file holds have something to say. */
+export const saveNotice = (notice: string, { records, progress }: LongState): string => (records.filter((r, i) => (
+  r.result || r.choices.length || i === progress.current)).length > MAX_SEGMENTS ? `${notice}+someChecks` : notice);
 
 /**
  * The v3 parts for the writer (SPEC "Writing"), keys in SPEC order. Document mode: no segments and progress `{null, []}`, so with
@@ -1589,7 +1589,7 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
   const written = items.map((item, i) => writeRecord(long.records[i] ?? null, item, i, { ...ctx, draft }, version));
   let segments = written;
   if (written.length > MAX_SEGMENTS) {
-    const worth = (r: typeof written[number]) => (r.index === current || r.choices.length ? 3
+    const worth = (r: typeof written[number]) => (r.index === current ? 4 : r.choices.length ? 3
       : r.status === 'pending' ? 0 : finished.has(r.index) ? 2 : 1);
     const kept = new Set(written.filter(worth).sort((a, b) => worth(b) - worth(a)).slice(0, MAX_SEGMENTS));
     segments = written.filter(r => kept.has(r));
