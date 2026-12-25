@@ -700,11 +700,6 @@ def test_detect_register_four_classes_and_general_byte_identity():
     assert "Text register:" not in general_prompt
     announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
     assert announcement_prompt.count("Text register: announcement") == 1
-    # Explicit register still overrides derivation; explicit general appends nothing.
-    forced = _prompt(_plan("他慢慢地走进了房间。", context=TranslationContext(register="dialogue")))
-    assert "Text register: dialogue" in forced
-    suppressed = _prompt(_plan("版本更新公告：维护时间五月一日。", context=TranslationContext(register="general")))
-    assert "Text register:" not in suppressed
 
 
 def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
@@ -804,7 +799,7 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
         DomainKnowledgeCandidate,
         prepare_prompt_domain_knowledge_candidates,
     )
-    from wuwaterm.translation_plan import assemble_request_evidence, build_translation_prompt
+    from wuwaterm.translation_plan import assemble_domain_knowledge, build_translation_prompt
 
     # 1. Strict-fragment aliases (former "part of:" hits) never enter prompts,
     #    while real non-fragment aliases and leading-article matches stay.
@@ -872,8 +867,7 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
 
     # 3. Speaker/skill-only and lowercase-for-capitalized-official dictionary
     #    references move to Extra game terms without dropping, without taking
-    #    KB budget, and with optional ledger obligation; mixed-category surfaces
-    #    stay in Dictionary term references.
+    #    KB budget; mixed-category surfaces stay in Dictionary term references.
     source_en = "Jinhsi met Chase and Exiles with a tone and support and healer."
     refs = (
         TermReference("Jinhsi", "今汐", "Jinhsi", "resonator", (TermOccurrence(0, 6, "Jinhsi", 0, 0, 6),)),
@@ -883,7 +877,6 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
         TermReference("tone", "提示音", "Tone", "speaker", (TermOccurrence(35, 39, "tone", 0, 35, 39),), origin="dictionary_soft_casing", reason="soft_casing"),
         TermReference("support and healer", "生存治疗", "Support and Healer", "core_term", (TermOccurrence(44, 62, "support and healer", 0, 44, 62),), origin="dictionary_soft_casing", reason="soft_casing"),
     )
-    evidence = assemble_request_evidence(source_text=source_en, references=refs, to_chinese=True)
     plan = TranslationPlan(
         source_text=source_en,
         prepared_text=source_en,
@@ -891,8 +884,9 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
         locks=(),
         references=refs,
         to_chinese=True,
-        evidence_ledger=evidence.ledger,
-        domain_knowledge_render=evidence.domain_knowledge,
+        domain_knowledge_render=assemble_domain_knowledge(
+            source_text=source_en, references=refs, to_chinese=True
+        ),
     )
     built = build_translation_prompt(plan)
     sys_prompt = built.messages[0]["content"]
@@ -902,11 +896,6 @@ def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
     assert "Chase = 查特" not in dict_part and "Chase = 查特" in extra_part
     assert "tone = 提示音" not in dict_part and "tone = 提示音" in extra_part
     assert "support and healer = 生存治疗" not in dict_part and "support and healer = 生存治疗" in extra_part
-    # All demoted dictionary mentions carry optional obligation in the ledger.
-    demoted_mentions = [
-        m for m in evidence.ledger.mentions if m.surface in {"Chase", "tone", "support and healer"}
-    ]
-    assert demoted_mentions and all(m.obligation == "optional" for m in demoted_mentions)
     # PromptReferenceRecord still preserves all dictionary references truthfully.
     recorded_sources = {it.source for it in built.rendered_references.items if it.kind == "dictionary_reference"}
     assert {"Jinhsi", "Chase", "Exiles", "tone", "support and healer"} <= recorded_sources

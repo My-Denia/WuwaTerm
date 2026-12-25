@@ -197,7 +197,6 @@ def _mock_llm_app(
     store.initialize()
     translator = SentenceTranslator(
         terms_db,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
         knowledge_db_path=knowledge_db,
     )

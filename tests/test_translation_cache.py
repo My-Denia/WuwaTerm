@@ -144,7 +144,6 @@ def test_exact_hit_skips_upstream_llm_before_llm_call_and_budget(
 
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     service = translator.service
@@ -202,7 +201,6 @@ def test_ttl_expiration_evicts_and_triggers_retranslation(
 
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     cache = TranslationCache(max_entries=16, ttl_seconds=30.0, clock=lambda: now)
@@ -283,7 +281,6 @@ def test_prompt_references_replay_matches_initial_response(
     kb_runtime = KnowledgeRuntime(kb_path)
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
         knowledge_runtime=kb_runtime,
     )
@@ -389,10 +386,10 @@ def test_cache_key_dimensions_and_privacy_invariants(
     _create_kb_db(kb_path, terms_db_revision=rev_a)
 
     translator_a = SentenceTranslator(
-        db_path_a, en_zh_protocol=True, knowledge_runtime=KnowledgeRuntime(kb_path)
+        db_path_a, knowledge_runtime=KnowledgeRuntime(kb_path)
     )
     translator_b = SentenceTranslator(
-        db_path_b, en_zh_protocol=True, knowledge_runtime=KnowledgeRuntime(kb_path)
+        db_path_b, knowledge_runtime=KnowledgeRuntime(kb_path)
     )
 
     source = "今汐在测试缓存键唯一性。"
@@ -534,7 +531,7 @@ def test_cache_key_separates_long_doc_ledger_anchor_fields(
     _configure_llm(monkeypatch)
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
-    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    translator = SentenceTranslator(db_path)
     source = "锁暝在等。"
     prepared = translator.prepare_text(source)
 
@@ -585,7 +582,7 @@ def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(
     _configure_llm(monkeypatch)
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
-    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    translator = SentenceTranslator(db_path)
     source = "今汐在测试缓存键。"
     prepared = translator.prepare_text(source)
 
@@ -623,7 +620,7 @@ def test_cache_key_tracks_zh_hant_without_a_metadata_refresh(
     _configure_llm(monkeypatch)
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
-    translator = SentenceTranslator(db_path, en_zh_protocol=True)
+    translator = SentenceTranslator(db_path)
     source = "今汐在测试繁中缓存键。"
     prepared = translator.prepare_text(source)
 
@@ -700,7 +697,6 @@ def test_errors_fallbacks_markup_and_disabled_cache_never_cache(
 
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(flaky_handler),
     )
     cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
@@ -821,7 +817,6 @@ def test_protected_translation_and_api_end_to_end_cache_and_settings(
     _, token = issue_device(store, "cache-test-device")
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     app = create_app(settings, device_store=store, translator=translator)
@@ -903,7 +898,6 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
 
     translator = SentenceTranslator(
         db_path,
-        en_zh_protocol=True,
         llm_transport=httpx.MockTransport(handler),
     )
     cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
@@ -988,3 +982,47 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text="你好世界",
     )
     assert auto_key != forced_key
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_a_translation_short_of_paragraphs_is_delivered_but_not_cached(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, protected: bool
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    source, short, whole = "First.\n\nSecond.", "第一段。", "第一段。\n\n第二段。"
+    # The draft and its one repair both lose the second paragraph; the next
+    # request translates again instead of replaying the gap.
+    answers = [short, short, whole]
+    translator = SentenceTranslator(
+        db_path,
+        llm_transport=httpx.MockTransport(lambda _request: _ok_json(answers.pop(0))),
+    )
+    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+
+    def run() -> str:
+        if protected:
+            outcome = translate_protected_request_async(
+                translator.service,
+                translator,
+                ProtectedTranslationJob(
+                    visible_segments=(source,), structures=(), forced_to_chinese=True
+                ),
+                translation_cache=cache,
+            )
+        else:
+            outcome = translate_request_async(
+                translator.service,
+                translator,
+                TranslationJob(text=source, forced_to_chinese=True),
+                translation_cache=cache,
+            )
+        return asyncio.run(outcome).text
+
+    assert run() == short
+    assert cache.stats()["entries"] == 0
+    assert run() == whole
+    assert cache.stats()["entries"] == 1
+    assert run() == whole
+    assert not answers

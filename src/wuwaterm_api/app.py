@@ -314,11 +314,10 @@ class RequestIdMiddleware:
             try:
                 if get_route_path(scope) == DOCUMENT_TRANSLATION_PATH:
                     LOGGER.info(
-                        "document request_id=%s length=%d units=%d structures=%d result=%s",
+                        "document request_id=%s length=%d units=%d result=%s",
                         correlation_id,
                         getattr(request.state, "document_length", 0),
                         getattr(request.state, "document_units", 0),
-                        getattr(request.state, "document_structures", 0),
                         getattr(request.state, "document_result", status_code),
                     )
                 log_request_completed(
@@ -861,7 +860,6 @@ def create_app(
             timeout=resolved.llm_timeout_seconds,
             max_concurrency=resolved.llm_max_concurrency,
             max_transient_retries=resolved.llm_max_transient_retries,
-            en_zh_protocol=True,
             knowledge_runtime=app.state.knowledge_runtime,
         )
         if app.state.knowledge_runtime.path is not None:

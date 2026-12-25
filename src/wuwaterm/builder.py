@@ -11,7 +11,7 @@ import tempfile
 import threading
 import unicodedata
 from collections import defaultdict
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -38,6 +38,10 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES,
     ITEM_TIER_BASE_SOURCE_PREFIX,
     LOCALIZED_TERM_LANGS,
+    LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO,
+    LOWERCASE_ENGLISH_MIN_OCCURRENCES,
+    LOWERCASE_ENGLISH_PAIRS_KEY,
+    LOWERCASE_ENGLISH_PAIRS_VERSION,
     OFFICIAL_ANNOUNCEMENT_SOURCE_FILE,
     OFFICIAL_ANNOUNCEMENT_TERMS,
     TEXTMAP_REDIRECT_DIRS,
@@ -993,12 +997,96 @@ def measure_free_text_exclusions(
 # the English rule's Chinese side never faced.
 _ZH_ALIGNMENT_QUOTE_CHARS = "\"'“”‘’«»『』「」"
 
+# After one of these a word is capitalized by its position, which says nothing
+# about how official text writes the word itself.
+_OPENING_MARKS = "\"'“‘([«「"
+_SENTENCE_BREAKS = ".!?…:;\n\r—–•*|/"
+
+
+def _starts_sentence(text: str, index: int) -> bool:
+    head = text[:index]
+    if head[-1:] in _OPENING_MARKS:
+        return True
+    head = head.rstrip(_OPENING_MARKS + " \t\xa0-")
+    return not head or head[-1] in _SENTENCE_BREAKS
+
+
+class _OfficialCasing:
+    """Counts how official English sentences capitalize each (zh, en) pair."""
+
+    def __init__(self, dictionary: _ExclusionDictionary) -> None:
+        from .term_matching import uninflected_english_surfaces
+
+        self._uninflected = uninflected_english_surfaces(dictionary.entries)
+        self._english: dict[str, set[str]] = defaultdict(set)
+        for entry in dictionary.entries:
+            if entry.zh and entry.en != entry.en.lower():
+                self._english[entry.zh].add(entry.en)
+        self._patterns: dict[str, re.Pattern[str]] = {}
+        self._seen: set[tuple[str, str]] = set()
+        # (zh, en) -> [mid-sentence uses, capitalized ones]
+        self._counts: dict[tuple[str, str], list[int]] = defaultdict(lambda: [0, 0])
+
+    def _pattern(self, en: str) -> re.Pattern[str]:
+        pattern = self._patterns.get(en)
+        if pattern is None:
+            forms = [en] if en in self._uninflected else [en, *number_variants(en)]
+            forms.sort(key=len, reverse=True)
+            pattern = self._patterns[en] = re.compile(
+                rf"(?<![A-Za-z0-9])(?:{'|'.join(map(re.escape, forms))})(?![A-Za-z0-9])",
+                re.IGNORECASE,
+            )
+        return pattern
+
+    def observe(self, zh_text: str, en_text: str, surfaces: Iterable[str]) -> None:
+        """Count one official line pair whose Chinese selects ``surfaces``.
+
+        A quest line repeated under many keys is one piece of evidence, and a
+        line that only spells the name itself is a label, not a sentence.
+        """
+        surfaces = [zh for zh in surfaces if zh in self._english]
+        if not surfaces or (zh_text, en_text) in self._seen:
+            return
+        self._seen.add((zh_text, en_text))
+        for zh in surfaces:
+            if zh == zh_text:
+                continue
+            for en in self._english[zh]:
+                for match in self._pattern(en).finditer(en_text):
+                    lowercase = match.group() == match.group().lower()
+                    if lowercase or not _starts_sentence(en_text, match.start()):
+                        count = self._counts[zh, en]
+                        count[0] += 1
+                        count[1] += not lowercase
+
+    def metadata_value(self) -> str:
+        numerator, denominator = LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO
+        return json.dumps(
+            {
+                "version": LOWERCASE_ENGLISH_PAIRS_VERSION,
+                "min_occurrences": LOWERCASE_ENGLISH_MIN_OCCURRENCES,
+                "max_capitalized_ratio": list(LOWERCASE_ENGLISH_MAX_CAPITALIZED_RATIO),
+                "pairs": [
+                    [zh, en, occurrences, capitalized]
+                    for (zh, en), (occurrences, capitalized) in sorted(
+                        self._counts.items()
+                    )
+                    if occurrences >= LOWERCASE_ENGLISH_MIN_OCCURRENCES
+                    and capitalized * denominator < occurrences * numerator
+                ],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+            sort_keys=True,
+        )
+
 
 def measure_free_text_zh_exclusions(
     db_path: str | Path | _ExclusionDictionary,
     zh_map: dict[str, str],
     en_map: dict[str, str],
     *,
+    casing: _OfficialCasing | None = None,
     check_cancelled: Callable[[], None] | None = None,
 ) -> str:
     """Return the Chinese-surface lock exclusion metadata value for a DB.
@@ -1015,7 +1103,8 @@ def measure_free_text_zh_exclusions(
     excluded when it occurs at least FREE_TEXT_LOCK_ZH_MIN_OCCURRENCES times
     and its aligned share is below FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO. The
     value is compact, key-sorted JSON with surfaces sorted, so equal inputs
-    give equal bytes.
+    give equal bytes. ``casing`` sees every scanned line pair with its selected
+    surfaces, so the corpus is read and matched once.
     """
     from .term_matching import uninflected_english_surfaces
 
@@ -1059,14 +1148,18 @@ def measure_free_text_zh_exclusions(
         if en_text is None:
             continue
         en_folded = en_text.casefold()
+        selected: set[str] = set()
         for span in dictionary.matcher.select_spans(text, text, 0):
             surface = span.source
             if not _is_cjk_text(surface):
                 continue
+            selected.add(surface)
             count = counts[surface]
             count[0] += 1
             if any(value in en_folded for value in aligned_variants(surface, span.official[1])):
                 count[1] += 1
+        if casing is not None:
+            casing.observe(text, en_text, selected)
 
     numerator, denominator = FREE_TEXT_LOCK_ZH_MAX_ALIGNED_RATIO
     surfaces = [
@@ -1124,8 +1217,9 @@ def build_database(
     exclusions = measure_free_text_exclusions(
         dictionary, en_map, zh_map, check_cancelled=check_cancelled
     )
+    casing = _OfficialCasing(dictionary)
     zh_exclusions = measure_free_text_zh_exclusions(
-        dictionary, zh_map, en_map, check_cancelled=check_cancelled
+        dictionary, zh_map, en_map, casing=casing, check_cancelled=check_cancelled
     )
     observe_cancellation(check_cancelled)
     with closing(connect(db_path)) as conn:
@@ -1136,6 +1230,10 @@ def build_database(
         conn.execute(
             "INSERT INTO metadata(key, value) VALUES (?, ?)",
             (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, zh_exclusions),
+        )
+        conn.execute(
+            "INSERT INTO metadata(key, value) VALUES (?, ?)",
+            (LOWERCASE_ENGLISH_PAIRS_KEY, casing.metadata_value()),
         )
         conn.commit()
     return len(records)

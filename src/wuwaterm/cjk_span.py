@@ -200,6 +200,11 @@ results go stale by the existing freshness rule.
 
 wuwaterm-cjk-matcher-v19 also judges a one-character name by the Simplified
 folding of its context, learned from pairs read alike only; v18 state goes stale.
+
+wuwaterm-cjk-matcher-v20 has review-v2 treat a Chinese word whose English
+official sentences write in lower case (``lowercase_english_pairs``) as an
+ordinary word; zh->en references spell it that way. The matcher inputs are the
+v19 ones.
 """
 
 from __future__ import annotations
@@ -419,4 +424,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d"
+MATCHER_REVISION = "e615614b0269d93d9fcf6a19081720b05dc8f8f0b653f213f737119f2289df83"

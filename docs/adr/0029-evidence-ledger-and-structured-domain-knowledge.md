@@ -6,6 +6,10 @@
 - Date: 2026-12-21
 - Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
   decision 4 to the compatibility path.
+- Revised 2026-12-25: corrective calls only restore missing content. The
+  term-driven repair, the evidence ledger whose obligations it read, and the
+  `check_tag_binding` part of decision 5 were retired; see
+  [Revision 2026-12-25](#revision-2026-12-25).
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
   [ADR 0026](0026-long-document-ledger-anchor.md),
   [ADR 0027](0027-localized-official-term-surfaces.md),
@@ -101,6 +105,24 @@ that were coupled, not independent:
    verifiers and runtime admission accept both shapes. With the corpus left
    out, the default build measured 86% less build time and a 94.5% smaller
    artifact.
+
+   *Revised 2026-12-25:* `kb_phrases` no longer comes from cutting sentences
+   into n-grams and keeping the pieces that co-occur; 73 of 100 sampled rows
+   were cut in the wrong place (`放变奏技` for `Intro`). A phrase now has to be
+   delimited by the official text itself, in the same way on both sides: a
+   whole short line, a colour or link tag, brackets or quotes. The running
+   text then has to confirm the pair (at least five rows, Dice 0.60, and the
+   English capitalised inside a sentence, which button captions are not). The
+   qualifying first part of a compound name (`恒谐` of `恒谐·偏移`) is added
+   when two names share it and it reaches Dice 0.80; the generic second part
+   (`偏移`, `技能`) is not. A
+   term the official text never delimits alone, such as `伤害加成`, is
+   therefore absent, and so is `谐度` = `Tune`: standing alone, `谐度` is
+   officially `Tunability`. Splitting off every first part that several names
+   share would also recover `星炬` = `Startorch` and `深空` = `Spacetrek`, but
+   about 10 of the 38 names it adds are cut in the middle (`第二章第` =
+   `Chapter II Act`). Prompt admission checks a phrase against the whole request
+   before the 8-candidate limit applies, not after.
 
    Translation no longer puts bilingual examples into prompts. The opt-in
    `WUWATERM_TRANSLATION_PARALLEL_EXAMPLES` stayed off pending acceptance on
@@ -220,10 +242,47 @@ verified, not because a newer one exists. These stay:
   hard cuts. The 2,000-character long-text split gate and the public API
   limits are unchanged.
 
+## Revision 2026-12-25
+
+An offline replay of 2,370 recorded first drafts and their 13 corrective
+answers, 6 more corrective answers from a separate knowledge-card run, and 14
+days of production logs showed what the post-translation repairs actually did.
+
+- **Term-driven repair.** Production logged no term-driven retry. Every
+  reference a request can carry is graded `preferred` or `optional`. Locked
+  names, which only `zh->en` requests carry, are graded `required`
+  but do not need the repair: the placeholder restore puts them back and every
+  retry repeats the locks. None of the recorded retries was term-driven. The
+  repair, its position analysis and the guards that protected
+  drafts from its retries were removed. One of those guards had also rejected a
+  retry that restored two lost paragraphs.
+- **Gender switches.** `{Male=his;Female=her}` holds translatable text. Asking
+  for the source token back wrote the English values into the Chinese
+  translation in 6 of those 13 answers, 5 of them over a correct Chinese
+  switch. A changed switch, like a placeholder the source does not have, no
+  longer starts a repair.
+- **`check_tag_binding`.** It fired on one segment, in three of the
+  knowledge-card answers. The misplaced tag it found was real, and no retry
+  fixed it. The paired-tag delivery check is unchanged and still rejects lost,
+  mismatched or re-parented pairs.
+- **Evidence ledger.** With the term-driven repair gone, nothing read
+  `EvidenceLedger`, its mentions or their grades, so `evidence.py` and the code
+  that filled the ledger were removed. The requests built from 469 recorded
+  source texts are byte for byte the same without it.
+- **What stays.** One corrective call for missing paragraphs, a lost ordinary
+  placeholder, broken tags or markup without words; the lock placeholder retry;
+  and rejection of an answer whose paired tags are still broken. Both retries
+  repeat the whole first request, so a restored passage keeps its official
+  names and personal terms.
+
+Of decision 1, the single admission pass and the single
+`CompactDomainKnowledgeRender` stay, now built by
+`translation_plan.assemble_domain_knowledge`. Everything it says about the
+ledger, obligations and post-verify is history.
+
 ## Evidence
 
-- `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades.
-- `src/wuwaterm/translation_plan.py` - `assemble_request_evidence`,
+- `src/wuwaterm/translation_plan.py` - `assemble_domain_knowledge`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
   ratio, 400/800 character cap *(historical: replaced by 200/800 character cap
@@ -240,8 +299,9 @@ verified, not because a newer one exists. These stay:
   phrase admission.
 - `src/wuwaterm/lookup.py` - `zh_hant_exact_index`, `build_lockable_snapshot`,
   exclusion inheritance.
-- `src/wuwaterm/structural_checks.py` - `check_tag_binding`.
-- `src/wuwaterm/sentence.py` - post-verify acceptance, `_structure_damage`,
+- `src/wuwaterm/structural_checks.py` - `paired_tag_integrity`,
+  `same_tag_repair_body`.
+- `src/wuwaterm/sentence.py` - `_repair_is_better`, `_structure_damage`,
   `_collapse_blank_lines`.
 - `src/wuwaterm/doc_ledger.py` - confirmed-only `DocLedger` and its bounded
   anchor projection.

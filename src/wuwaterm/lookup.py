@@ -21,11 +21,13 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
     LOCALIZED_TERM_LANGS,
+    LOWERCASE_ENGLISH_PAIRS_KEY,
 )
 from .db import row_to_entry
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
+    parse_lowercase_english_pairs,
 )
 from .fuzzy_index import FuzzyIndex, source_priority as _source_priority
 from .models import (
@@ -134,6 +136,23 @@ def free_text_exclusions(
     return frozenset(surfaces)
 
 
+def lowercase_english_pairs(
+    metadata: Mapping[str, str], *, logger: logging.Logger | None = None
+) -> frozenset[tuple[str, str]]:
+    """Pairs official sentences write in lower case; none without valid data."""
+    value = metadata.get(LOWERCASE_ENGLISH_PAIRS_KEY)
+    if value is None:
+        return frozenset()
+    try:
+        return frozenset(row[:2] for row in parse_lowercase_english_pairs(value))
+    except (TypeError, ValueError):
+        (logger or LOGGER).warning(
+            "ignoring invalid %s metadata; references keep the dictionary spelling",
+            LOWERCASE_ENGLISH_PAIRS_KEY,
+        )
+        return frozenset()
+
+
 class ReviewSnapshotCache:
     """Thread-safe lazy cache for immutable derived review structures on one snapshot."""
 
@@ -153,7 +172,7 @@ class ReviewSnapshotCache:
         self.name_boundary: NameBoundary | None = None
         self.review_index: object = None
         self.auto_exclusions_entry: (
-            tuple[tuple[str | None, str | None], frozenset[str]] | None
+            tuple[tuple[str | None, ...], frozenset[str]] | None
         ) = None
         # (Hant attribution revision, composed matcher revision).
         self.matcher_revision: tuple[str, str] | None = None
@@ -285,6 +304,8 @@ class LockableSnapshot:
     uninflected_sources: frozenset[str]
     matcher: TermSpanMatcher
     soft_sources: frozenset[str]
+    # Pairs whose English a zh->en reference spells in lower case.
+    lowercase_english: frozenset[tuple[str, str]]
     _extended_matcher_lock: threading.Lock = field(
         default_factory=threading.Lock, repr=False, compare=False
     )
@@ -582,6 +603,7 @@ def build_lockable_snapshot(
         uninflected_sources=uninflected,
         matcher=matcher,
         soft_sources=soft_sources,
+        lowercase_english=lowercase_english_pairs(metadata, logger=logger),
     )
 
 

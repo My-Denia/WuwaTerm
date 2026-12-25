@@ -354,10 +354,6 @@ def _adapt_legacy_llm_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 DEFAULT_SOURCE_COMMIT = "commit-v1"
 
-# G4 makes every official en->zh term a soft reference. Mechanics tests that
-# still need a hard lock pin it through the narrowing experiment with a
-# category no fixture uses, so the whole fixture stays locked.
-HARD_LOCK_CATEGORIES = ("__hard_lock_fixture__",)
 DEFAULT_SOURCE_GAME_VERSION = "2.4"
 DEFAULT_SOURCE_CHANGELIST = "100001"
 DEFAULT_SOURCE_PROFILE = "arikatsu"
@@ -608,18 +604,6 @@ def captured_records(
         logger.setLevel(previous_level)
         for name, previous in previous_noisy.items():
             logging.getLogger(name).setLevel(previous)
-
-
-@pytest.fixture
-def required_dictionary(monkeypatch):
-    """Exercise required-term retries independently of default soft admission."""
-    from wuwaterm import translation_plan
-
-    original = translation_plan.reference_obligation
-    monkeypatch.setattr(
-        translation_plan, "reference_obligation",
-        lambda reason: "required" if original(reason) == "preferred" else original(reason),
-    )
 
 
 @pytest.fixture

@@ -1031,26 +1031,40 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(route.calls[0].body.done.find(item => item.target.endsWith('again')).origin, 'machine');
   again = '';
 
-  // 2. Fewer paragraphs in the translation than in the source offers to go on, however short the manuscript.
+  // 2. Fewer paragraphs in the translation than in the source: which are missing is asked, however short the manuscript,
+  // and nothing is sent before it is answered. Undone, the answer can be given again.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'guess');
+  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.equal(doc.retranslationNeedsConfirm(), true, 'nothing says a machine wrote it');
+  for (const [missing, sent] of [[{ start: 0, count: 1 }, '第一段。'], [{ start: 6, count: 1 }, '第二段。']]) {
+    route.calls.length = 0;
+    await doc.startTranslateRun();
+    assert.equal(route.calls.length, 0);
+    await doc.startTranslateRun(missing);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), [sent]);
+    for (let step = 0; step < 3 && doc.resumableTranslate() !== 'ask'; step += 1) doc.undo();
+    assert.deepEqual([doc.getSnapshot().draft.target, doc.resumableTranslate()], ['已有译文', 'ask']);
+  }
 
   // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
-  // row lets go of what it paired.
+  // row lets go of what it paired, so which of its paragraphs the translation lacks is asked.
   const three = '甲地。\n\n乙地。\n\n丙地。';
   const two = 'One.\n\nThree.';
   const rows = [
     { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
     { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ];
-  for (const [drop, waits] of [
-    [() => doc.clearAlignments(), '乙地。'], [() => doc.resetAlignments(), '乙地。'], [() => doc.removeAlignment(1), '丙地。'],
+  for (const [drop, left, waits] of [
+    [() => doc.clearAlignments(), 'known', '乙地。'], [() => doc.resetAlignments(), 'known', '乙地。'],
+    [() => doc.removeAlignment(1), 'ask', '丙地。'],
   ]) {
     load(doc, { source: three, target: two, direction: 'en', alignments: rows });
     assert.equal(doc.resumableTranslate(), 'known');
     drop();
+    assert.equal(doc.resumableTranslate(), left);
     route.calls.length = 0;
-    doc.startTranslateRun();
+    doc.startTranslateRun(left === 'ask' ? { start: 10, count: 1 } : undefined);
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
     assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
   }
@@ -1073,8 +1087,8 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // What is left is more than one unit holds.
   const long = paragraph => `${paragraph}${'文'.repeat(120)}`;
   load(doc, { source: [p1, long(p2), long(p3)].join('\n\n'), target: 'Prefix one.', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'guess');
-  doc.startTranslateRun();
+  assert.equal(doc.resumableTranslate(), 'ask');
+  doc.startTranslateRun({ start: Array.from(p1).length + 2, count: 2 });
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.deepEqual(route.calls.map(call => plan(call.body).text), [long(p2), long(p3)]);
   assert.deepEqual(route.calls.map(call => call.body.done.map(item => item.target)),
@@ -1453,7 +1467,7 @@ test('a manuscript run is charged, paced and refused through the Site proxy', as
     doc.startTranslateRun();
     const log = [];
     for (let step = 0; step < 3; step += 1) {
-      await waitUntil(() => !['idle', 'running'].includes(doc.getSnapshot().run.phase), 500);
+      await waitUntil(() => !['idle', 'running'].includes(doc.getSnapshot().run.phase), 2000);
       const { phase, stopCode, stopRequestId, stopRetryAfter, waitUntil: until } = doc.getSnapshot().run;
       log.push({ phase, stopCode, stopRequestId, stopRetryAfter, waitFor: until && until - clock.now(), pool: DB.row(), target: doc.getSnapshot().draft.target });
       if (phase === 'done') break;
@@ -1638,6 +1652,42 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   assert.equal(asked.length, 2);
   paid.doc.dispose();
   paid.DB.close();
+});
+
+test('a connection lost while paused leaves the unit on its way untranslated instead of failing it', async () => {
+  // An event the page cannot read is no lost connection: the pause stays, and the failure still shows.
+  const unreadable = c => c.enqueue(new TextEncoder().encode('event: bogus\ndata: {}\n\n'));
+  for (const [lose, stopCode] of [[c => c.close(), null], [c => c.error(new TypeError('network error')), null], [unreadable, 'requestFailed']]) {
+    const asked = [];
+    let line;
+    // The first stream delivers one unit and drafts the next; the second answers in full.
+    const site = async (_path, body) => {
+      asked.push(body);
+      const all = frames(body, text => `EN ${text.slice(0, 3)}`, { drafts: ['PROVISIONAL.'] });
+      if (asked.length > 1) return new Response(all.join(''), { headers: SSE_HEADERS });
+      return new Response(new ReadableStream({
+        start(controller) {
+          line = controller;
+          controller.enqueue(new TextEncoder().encode(all.slice(0, 6).join('')));
+        },
+      }), { headers: SSE_HEADERS });
+    };
+    const { doc, DB } = await manuscript({ site });
+    doc.editText('source', PIECES.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => doc.getSnapshot().run.progress?.done === 1 && doc.getSnapshot().segmentDraft, 500);
+    doc.pauseRun();
+    lose(line);
+    await waitUntil(() => doc.getSnapshot().run.items[0].status === 'queued', 500);
+    const { run, draft, segmentDraft } = doc.getSnapshot();
+    assert.deepEqual([run.phase, run.stopCode, run.progress.done, draft.target, segmentDraft], ['paused', stopCode, 1, 'EN 第一段\n\n', null]);
+    doc.resumeRun();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+    assert.equal(doc.getSnapshot().draft.target, 'EN 第一段\n\nEN 第二段');
+    assert.deepEqual(asked.map(body => body.done?.length ?? 0), [0, 1]);
+    doc.dispose();
+    DB.close();
+  }
 });
 
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {

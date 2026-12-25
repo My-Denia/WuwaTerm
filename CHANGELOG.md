@@ -7,47 +7,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
-- Translation prompts no longer attach official descriptions or `senses:`
-  hints to knowledge candidates. Across the 12 development articles, all 5
-  descriptions explained a game meaning where the source used the ordinary
-  word, some with raw game markup, and all 6 `senses:` hints only repeated the
-  name already given. Candidate names, type tags and pronoun hints are
-  unchanged, and `prompt_references` items report only text that was sent.
-  `/v1/knowledge/query` still returns descriptions and
-  `/v1/knowledge/inspect` still returns senses.
-- Knowledge builds no longer treat the term table's internal editor label as an
-  official alias. `同行`, the label for `同排`, had turned "travelling together"
-  into `Same Row`. The fix needs a rebuilt `knowledge.db`, so run a full data
-  update after upgrading; the old database keeps working until then. On a
-  server, `--runtime-only` refuses the old database and says to run a full
-  update. In the local Web workbench shipped with this release, the status line
-  says the official dictionary has supplemental data and highlights
-  **Update data**. Windows 0.27.0 shows no notice when the data pin is
-  unchanged; use **更新本地词库** in Settings. Either way, one update is enough.
-- Whole-document streaming drafts (`POST /v1/documents/translations` with
-  `include_drafts: true`) now continue past uncommitted group boundaries
-  instead of pausing until the next alignment anchor confirms the current
-  group, preventing multi-second preview stalls on untitled long documents.
-  Drafts still stop before any internal placeholder or tag markup and remain
-  temporary until replaced by verified `segment` events. Long-stream slot
-  wait time is now included in request trace `slot_wait_ms`.
-- Traditional Chinese prose no longer turns part of an ordinary word into a
-  one-character name or term (`專家` was offered as `家 = Home`), and one
-  official phrase written in both scripts takes one reference slot instead of
-  two. `review-v2` asks the target for the same Traditional one-character names
-  translation gives the model. The Traditional folding table no longer reads a
-  rewording as a spelling (`夯` was folded to `火`, `絡` to `系`) and now covers
-  `訊`, so official phrases such as `飞讯` are found in Traditional text. The
-  matcher label is now `wuwaterm-cjk-matcher-v19` (`MATCHER_REVISION =
-  0d430b11626eaa558e0ad76ddbc6edb404a60d5a13792af2fa3173036f0b897d`), so stored
-  `review-v2` resolution contexts and saved manuscript review results are
-  checked again, and cached translations are translated again.
-
 ### Contract changes
 
 - Long text now has one implementation, `POST /v1/documents/translations`. The
-  earlier path is removed. Web `0.23.0`, Windows `0.27.0`, Telegram `0.19.1` and
-  later versions do not use it.
+  earlier path is removed. The current releases, Web `0.26.0`, Windows `0.28.0`
+  and Telegram `0.19.1`, do not use it and need no change.
   - `POST /v1/translations/stream` is gone and answers HTTP `404`.
   - `POST /v1/translations` accepts at most 2,000 characters. `allow_long_text`
     and `include_drafts` are no longer part of the request; a client that still
@@ -65,22 +29,233 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   - In the Python package, `translate_request_async` loses `input_limit`,
     `on_segment`, `should_cancel`, `on_draft` and `dictionary_preparation`;
     `DocumentRequest` loses `preset`, `segment_limit`, `stream_first_window` and
-    `context`; `DocLedger` and the `TranslationStream*` models are removed.
-- What older clients see:
-  - Windows `0.24.0` to `0.26.0`: manuscripts still translate, because the
-    client cuts them into segments of at most 1,800 characters, but without the
-    live preview. Quick translation of more than 2,000 characters reports that
-    the text is longer than the service allows. This also applies when the app
-    installs this Core for local use. Updating to `0.27.0` restores both.
-  - Web `0.19.0` to `0.22.0`: translation falls back from the stream to
-    `POST /v1/translations`, without the live preview. For up to five minutes
-    after the Core upgrade, these versions can show an error instead of falling
-    back, and each attempt counts against the site quota. Earlier versions do
-    not use the stream.
-  - Telegram `0.17.0` and earlier: posts still translate, but as plain text
-    without their formatting, because these versions send `protected_text`. With
-    no model configured they report that translation is unavailable instead of
-    returning a dictionary substitution. `0.18.0` and later are unaffected.
+    `context`; `TranslationContext` loses `register`; `DocLedger` and the
+    `TranslationStream*` models are removed.
+
+### Upgrade
+
+Update these older clients before or together with Core:
+
+- **Windows `0.26.0` and earlier:** quick translation of more than 2,000
+  characters fails with a message that the text is longer than the service
+  allows. `0.24.0` to `0.26.0` could translate such text until now; earlier
+  versions already had this limit. Manuscripts still translate, but `0.24.0` to
+  `0.26.0` lose the live preview. This also applies when the app installs this
+  Core for local use. `0.27.0` and later are unaffected.
+- **Web `0.19.0` to `0.22.0`:** translation falls back from the stream to
+  `POST /v1/translations`, without the live preview. For up to five minutes
+  after the Core upgrade, these versions can show an error instead of falling
+  back, and each attempt counts against the site quota. Other versions are
+  unaffected.
+- **Telegram `0.17.0` and earlier:** posts still translate, but as plain text
+  without their formatting. With no model configured they report that
+  translation is unavailable instead of returning a dictionary substitution.
+  `0.18.0` and later are unaffected.
+
+## 0.42.0 - 2026-12-25
+
+- More official game terms reach translations cleanly in both directions, and
+  broken phrase pairs are gone: `集谐` / `Tune Strain`, `偏谐值` /
+  `Off-Tune Level`, `失谐` / `Mistune`, `变奏` / `Intro`, `爆裂模式` /
+  `Annihilation Mode`, `数据坞` / `Data Bank`, `厄里斯` / `Eris`, and names of
+  characters, places, and quests not listed in the dictionary. English names
+  keep their official capitals, while broken pairs such as `Intro` / `放变奏技`
+  and `Crit DMG` / `暴击伤害提升` are gone. Official phrases in `knowledge.db`
+  now come only from names marked by the official game text itself instead of
+  pieces cut out of sentences (73 broken rows out of 100 sampled in the old
+  table, 0 out of 100 in the new table). On 18,163 official lines new in game
+  version 4.0, a 3.8 database supplies a correct name missed by other sources
+  in 669 lines, up from 431. In guides mentioning many terms, out-of-context
+  terms no longer push fitting ones out of the prompt, and guides titled in
+  Traditional Chinese (`鳴潮攻略`) now keep official terms in later paragraphs,
+  as `鸣潮攻略` already did. Needs a rebuilt `knowledge.db`; see Upgrade.
+- Chinese-to-English translations no longer over-capitalize ordinary words such
+  as `士兵`, `众人`, or `雕像` mid-sentence (for example, writing "a Soldier"
+  instead of "a soldier"). When official English game sentences write a word in
+  lower case, prompts offer it in lower case (85 terms change on game data
+  4.0); proper names and terms that official text capitalizes, uses both ways,
+  or rarely quotes keep their dictionary spelling. Needs a rebuilt `terms.db`;
+  see Upgrade.
+- Post-translation retry now runs only to restore missing content instead of
+  rewriting already-valid translations. It covers broken paired tags in both
+  directions, and missing paragraphs or lost placeholders such as `%s` in
+  English to Chinese:
+  - English gender switches such as `{Male=his;Female=her}` are no longer
+    written back into Chinese translations, and a changed switch or an extra
+    placeholder no longer triggers a second model call.
+  - A retry that restores missing paragraphs is delivered instead of being
+    rejected by official-name checks. Term-driven repair and moved-tag checks
+    were retired after replay showed they did not fix recorded translations.
+  - Every retry now uses one request path that repeats the first request's
+    official names, personal terms, and context so restored paragraphs or tags
+    do not lose them.
+  - A formatted-text answer that returns markup with no words now fails as an
+    error instead of being delivered and cached as finished. A translation that
+    is still short of paragraphs is delivered but not cached, so translating it
+    again asks the model again.
+- Checking a translation no longer flags the correct lowercase form of those
+  ordinary words. Because the matching rules advanced to
+  `wuwaterm-cjk-matcher-v20`, saved term checks are out of date and will be
+  checked again:
+  - **Web:** a short text with saved choices shows "The dictionary changed;
+    confirm your choices again." after its next check. A long manuscript keeps
+    its saved results until you check it again, then re-checks each segment (on
+    the public site and self-hosted Web this uses the daily check allowance).
+  - **Windows:** saved segments show 「已保存，待确认」. Clicking 「检查译文」
+    re-checks them one by one and keeps completion marks.
+  - **Telegram:** `/review` uses the new rules on the next request; nothing
+    needs to be confirmed again.
+- **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
+  **Web 0.26.0** (see [Web 0.26.0 release notes](web/releases/0.26.0.md)):
+  editing source paragraphs after pasting a matching translation no longer
+  shifts or skips later paragraphs, missing-paragraph manuscripts ask which
+  paragraphs are missing instead of guessing, newly translated segments beside
+  hand-aligned paragraphs pair cleanly during checks, and pausing as the
+  connection drops keeps the run paused so continuing resumes cleanly.
+- **Operators and Python callers:** per-request logs no longer write
+  `paragraph_repair=` or `post_verify_retained=`, and metrics snapshots no
+  longer include `strategy.paragraph_repair` or
+  `strategy.post_verify_repair.retained` (the remaining `post_verify_repair`
+  fields cover both cases). `SentenceTranslator` no longer accepts
+  `en_zh_soft_reference_categories`, neither it nor `build_translator` accepts
+  `en_zh_protocol`, and the unused `wuwaterm.evidence` module is removed.
+
+### Upgrade
+
+Web 0.25.0 and 0.26.0, Windows 0.28.0 (remote mode and in-app Core 0.42.0
+install), and Telegram 0.19.1 all work with Core 0.42.0 without upgrading
+clients first.
+
+**Rebuild both `terms.db` (`TERMS_BUILDER_VERSION = 3`) and `knowledge.db`
+(`KB_CONTENT_VERSION = 2`, `KB_BUILDER_VERSION = 6`) once.** Game data stays at
+4.0.0. Existing 0.41.0 databases stay readable until rebuilt, so local installs
+can keep looking up terms during the update.
+
+- **Installed with `setup.sh`:** back up both databases first:
+
+  ```bash
+  mkdir -p backup && cp -p data/terms.db data/knowledge.db backup/
+  ```
+
+  If the knowledge database is disabled or stored elsewhere, adjust the second
+  path.
+
+  Then check out `v0.42.0` and run `./deploy/setup.sh` with the options you
+  used before. The script checks both `data/terms.db` and `data/knowledge.db`
+  against `v0.42.0`, rebuilds outdated databases into temporary candidate files
+  while the running service keeps serving lookups, verifies each candidate, and
+  replaces the live files atomically before restarting `wuwaterm-api` (a few
+  seconds of downtime). If rebuilding `terms.db` fails, both previous databases
+  stay in place. If `knowledge.db` fails afterwards, the new `terms.db` is
+  already in place and the old `knowledge.db` is kept; the running service keeps
+  working, and running the script again rebuilds only `knowledge.db`. An
+  existing 4.0.0 checkout in `data/wutheringdata` is reused with minimal
+  download; if missing, `refresh-data` fetches roughly 1 GB of official game
+  data.
+
+- **Managed server:** run `sh deploy/vps-update.sh`. It backs up both databases
+  and restores them if the update fails. `deploy/vps-update.sh --runtime-only`
+  refuses the old `knowledge.db`. The full update builds images on the server;
+  on a low-memory host, build both databases on another machine with
+  `ghcr.io/my-denia/wuwaterm-builder:v0.42.0` and copy them over.
+- **Bundled Web workbench:** after updating Core, click **Update data**
+  (**更新数据**) when the status line says the official dictionary has
+  supplemental data.
+- **Windows 0.28.0:** open **设置 → 本地词库与 Core**, click **检查更新**, then
+  **安装所选版本** to install Core 0.42.0, and restart. After restarting, click
+  **更新本地词库** on the top banner（「官方词库有补充内容。更新期间仍可查词。」）.
+  On Windows 0.27.0, there is no banner; click **更新本地词库** manually in
+  **设置 → 本地词库与 Core** after restarting.
+
+**Going back to 0.41.0:** check out `v0.41.0` first; the `v0.42.0` `setup.sh`
+cannot run 0.41.0 images. Restore the 0.41.0 runtime image together with both
+pre-upgrade database backups (`terms.db` and `knowledge.db`). Web 0.25.0 and
+0.26.0 can stay untouched (no Web/Core rollback order is needed between 0.42.0
+and 0.41.0; still do not roll Web back to 0.24.0 while Core is 0.41.0 or
+newer). Saved term checks will be checked again. On Windows, click **恢复内置**
+and restart; the rebuilt databases keep working with the built-in Core. Windows
+0.28.0 shows the supplemental-data banner again, which you can ignore. Updating
+there rebuilds the older content, so update once more after returning to 0.42.0.
+
+## 0.41.0 - 2026-12-25
+
+- Long-document previews (`POST /v1/documents/translations` with
+  `include_drafts: true`) no longer pause at internal group boundaries. A draft
+  may now run past the current segment, so never save it; verified `segment`
+  events and single-unit requests are unchanged. Web 0.25.0 still shows only
+  the segment being charged.
+- Translation prompts no longer attach official descriptions or `senses:` hints
+  to knowledge candidates. In 12 test articles, all five attached descriptions
+  explained a game meaning where the text used the ordinary word. Names, type
+  tags and pronoun hints are unchanged. `/v1/knowledge/query` still returns
+  descriptions and `/v1/knowledge/inspect` still returns senses.
+- The knowledge base no longer treats the game's internal editor labels as
+  official names. For example, `同行` ("travelling together") had been offered
+  as `Same Row`. This needs a rebuilt `knowledge.db`; see Upgrade.
+- Local installs (Windows and the Web workbench bundled with Core) now download
+  every table the knowledge base needs. Earlier local builds lacked character
+  pronouns, voice-actor filtering and many Traditional Chinese names. The update
+  downloads about 2.2 MB more. Server builds already had these tables.
+  `GET /v1/local/data/status` has a new `data_current` field, which is `false`
+  when the local data needs this update.
+- Preparing long documents is faster: 7.01 s down to 2.61 s in total for 12 long
+  documents on one machine, with unchanged prompts.
+- Traditional Chinese text now finds official phrases stored in Simplified
+  Chinese (`電鋸型態` -> `chainsaw mode`, `飛訊` -> `飞讯`). Ordinary words such
+  as `專家` and `天氣` no longer suggest one-character names (`專家` had been
+  offered as `家 = Home`). Translation checks follow the same rules.
+- Because the matching rules changed (`wuwaterm-cjk-matcher-v19`), saved term
+  checks are out of date:
+  - **Web:** a short text with saved choices shows "The dictionary changed;
+    confirm your choices again." after its next check. A long manuscript keeps
+    its saved results until you check it again, then re-checks each segment. On
+    the public site and self-hosted Web this uses the daily check allowance.
+  - **Windows:** saved segments show 「已保存，待确认」. Clicking 「检查译文」
+    re-checks them one by one and keeps completion marks.
+  - **Telegram:** `/review` uses the new rules from the next request. Nothing
+    needs to be confirmed again.
+- A retry that restores a missing paragraph is no longer rejected because the
+  text also contains a word that matches an official term by chance.
+- Bundled Web workbench: fewer false pairing warnings after translating a whole
+  document.
+
+### Upgrade
+
+1. **If you self-host Web 0.24.0, update it to 0.25.0 before Core.** With Core
+   updated first, Web 0.24.0 can show preview text from segments that have not
+   been charged yet. Run this from your current checkout, before checking out
+   `v0.41.0`:
+
+   ```bash
+   WUWATERM_WEB_VERSION=web-v0.25.0 ./deploy/setup.sh --with-web
+   ```
+
+   The origin and path prefix you already use are kept.
+2. **Update Core and rebuild the knowledge base once.** The 0.40.0 database
+   keeps working until then. Game data stays at 4.0.0.
+   - **Installed with `setup.sh`:** back up both databases first, because the
+     script replaces `knowledge.db` without keeping a copy. Then check out
+     `v0.41.0` and run `./deploy/setup.sh` with the options you used before.
+
+     ```bash
+     mkdir -p backup && cp -p data/terms.db data/knowledge.db backup/
+     ```
+
+   - **Managed server:** run `sh deploy/vps-update.sh`. It backs up both
+     databases and restores them if the update fails. `--runtime-only` refuses
+     the old database. The full update builds images on the server; on a
+     low-memory host, build both databases on another machine with
+     `ghcr.io/my-denia/wuwaterm-builder:v0.41.0` and copy them over.
+   - **Bundled Web workbench:** after updating Core, click **Update data**
+     (**更新数据**) when the status line says the dictionary has supplemental
+     data.
+   - **Windows 0.27.0:** open **设置 → 本地词库与 Core**, click **检查更新**, then
+     **安装所选版本** to install Core 0.41.0, and restart. Then click
+     **更新本地词库** once. Windows does not prompt for this.
+
+**Going back to 0.40.0:** restore the 0.40.0 image together with both database
+backups. Web 0.25.0 can stay. Do not go back to Web 0.24.0 while Core is still
+0.41.0. Saved term checks will need checking again.
 
 ## 0.40.0 - 2026-12-25
 

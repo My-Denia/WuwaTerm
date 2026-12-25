@@ -186,7 +186,11 @@ What it does, in this order:
 3. Pulls the official GHCR images for the declared version unless
    `--build-local` is given, and builds `data/terms.db` when it is missing:
    `refresh-data` → `build-db --atomic` on a candidate → `verify-db` → promote.
-   An existing `data/terms.db` is kept untouched. When `.env` sets
+   An existing `data/terms.db` is kept only when it matches this release
+   (`scripts/verify_db.py --require-current-builder`). Otherwise the script
+   builds and verifies a candidate and atomically replaces the file, including
+   a database built from other game data, so back it up first. It refuses to
+   continue while `-wal`, `-shm` or `-journal` files sit beside it. When `.env` sets
    `WUWATERM_API_KNOWLEDGE_DB_PATH` (under `/app/data/...` or `data/...`), or
    leaves it unset (absent or commented out, which now defaults to
    `data/knowledge.db`), `setup.sh` runs a second idempotent stage: if the target companion file
@@ -255,9 +259,10 @@ What it does, in this order:
    single `wuwaterm-api` container and `data/terms.db`.
 
 Re-running a command is how a surface is added later: existing `.env` values,
-the database, the credential store and the credentials in `state-web/web.env`
-are reused; its origin/prefix entries are updated when a later run asks for a
-different value, and only the missing pieces are created. The Web state a host
+databases that match the checked-out release (see step 3), the credential store
+and the credentials in `state-web/web.env` are reused; the origin/prefix
+entries in `web.env` are updated when a later run asks for a different value,
+and only the missing pieces are created. The Web state a host
 has to carry over lives in four places, all of them under `state-web/`:
 `web.env` (origin, edge secret, prefix, API address), `device.token` (the Core
 device credential the Web process presents), `web.port` (the port the last run
@@ -464,7 +469,7 @@ written by `--with-telegram` — not in Core's `.env`.
 | `WUWATERM_API_STATE_DIR` | Where the device credential store (`devices.db`) lives. Default `state-api`, kept separate from any legacy or standalone Telegram `state/` directory. |
 | `WUWATERM_API_RATE_LIMIT_PER_MINUTE`, `WUWATERM_API_LLM_CALLS_PER_MINUTE`, `WUWATERM_API_MAX_BODY_BYTES`, `WUWATERM_API_REQUEST_TIMEOUT_SECONDS` | Per-process admission and spending bounds (`WUWATERM_API_REQUEST_TIMEOUT_SECONDS` defaults to `90` s, leaving headroom above Core's `45` s LLM and `75` s semantic timeouts while Web BFF and Windows clients default to `100` s; see [timeout ladder](privacy-and-llm.md#llm-configuration)). They are per process and not shared with standalone `WuwaTerm-Telegram`; if both share one upstream LLM account, the worst case is the sum of the processes. |
 | `WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES` | How many times one model call is retried after a bounded transient failure: `502`/`503`/`504`, a `429` that is not a quota decision, or a connection or protocol drop. Range `0`–`3`, unset means `0` in the Core library and `2` in the HTTP API. A `429` that carries a quota signal is not retried; it keeps the budget notice. |
-| `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Restarting the process empties it. |
+| `WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES`, `WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS` | Bounded in-memory reuse of identical successful translations, held per process and never on disk. Entries default to `256` and range `0`–`2048` (`0` disables the cache); the TTL defaults to `1800` s and ranges `1`–`86400`. The cache also caps itself at `4 MiB` in total and `256 KiB` per entry, and a result that would exceed either cap is not cached at all. Neither is a translation with fewer paragraphs than its source, so asking again can still return a complete one. Restarting the process empties it. |
 | `WUWATERM_API_METRICS_ENABLED` | Turns on the Prometheus exposition at `GET /metrics`, off by default. When on, the endpoint answers only a loopback scraper (`127.0.0.0/8` or `::1`) that carries no proxy forwarding header, and needs no device credential; the route stays out of the published contract document. Accepted values are `1`/`true`/`yes`/`on` and `0`/`false`/`no`/`off`; any other word refuses to serve rather than staying silently off. Metric vocabulary is in [deployment](deployment.md#the-metrics-endpoint). |
 
 **For sentence translation (optional):**
@@ -486,9 +491,8 @@ resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
 previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
 
-All-soft `en->zh` term guidance and the deterministic post-verify repair are
-fixed policy (the `G4` decision); their one-step rollback switches were
-retired.
+All-soft `en->zh` term guidance (the `G4` decision) and the single corrective
+call for incomplete answers are fixed policy; they have no switches.
 
 The parallel corpus is opt-in at build time: `build-kb` omits its tables
 unless it runs with `--with-corpus` (the builder entrypoint forwards it:
@@ -1119,7 +1123,9 @@ with `--with-corpus`; the default build leaves them out. Keep raw game text
 and generated databases out of public distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
 may send selected examples to the configured provider only when enabled.
 
-Move the source first, on either path:
+Read the release notes first. If they say to upgrade Web before Core, do
+[Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web) now, before checking out the new
+tag. Then move the source, on either path:
 
 ```bash
 git fetch --tags
@@ -1181,8 +1187,10 @@ needs a one-time state migration; see the historical state-migration section of
 
 ### Upgrade WuwaTerm-Web
 
-`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Check
-out the new Core tag as above, then re-run the command with the origin and
+`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. If the
+release notes say to upgrade Web before Core, stay on your current checkout and
+set `WUWATERM_WEB_VERSION` to the Web release they name. Otherwise, check out the
+new Core tag as above first. In both cases, run the command with the origin and
 prefix the installation already uses:
 
 ```bash
@@ -1289,7 +1297,7 @@ instead of swapping by hand.
 
 ## Backup And Restore
 
-Six things are worth backing up, and one is not.
+Back up the first six. The two databases in the last row can be rebuilt from the pinned source, so they need a copy only in the cases listed there.
 
 | what | how |
 | --- | --- |
@@ -1299,7 +1307,7 @@ Six things are worth backing up, and one is not.
 | `state-api/` | The device credential store. **A SQLite database in write-ahead-log mode.** Stop the API first, or take an online backup through SQLite's own backup API. Copying the file while the process holds it open can silently lose the most recent commits. |
 | `state-web/` | The self-hosted Web workbench, installed by `--with-web`. `web.env` holds the runtime mode, the external origin, the URL prefix and the `X-WuwaTerm-Edge` secret; `device.token` is the Core API device credential the Web process presents; `web.port` is the port it was started on. Two `0600` files in a `0700` directory, so the copy needs the privileges they were written with. Carry them over or the new host loses its edge gate and has to recreate the Web device. |
 | `state-web/data/pool.sqlite3` | The Web workbench's shared quota pool — the only database under `state-web/`, also in write-ahead-log mode and written by the Web process. Same choice as the credential store: stop the Web container, or take an online backup. |
-| `data/terms.db` | **Not worth backing up.** It is regenerable from the pinned upstream source with the build commands above, and rebuilding it is the only way to be sure of what is in it. |
+| `data/terms.db`, `data/knowledge.db` | Regenerable from the pinned upstream source, so a host move does not need them. Back up both before an upgrade so you can roll back without rebuilding, or if you built them from other game data: `setup.sh` replaces databases that do not match the release. |
 
 An online backup of the credential store, without stopping anything, using
 SQLite's own backup call — here through the `sqlite3` command-line shell, which

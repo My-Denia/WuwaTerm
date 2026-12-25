@@ -26,6 +26,9 @@ export type DocumentOutcome =
   | { ok: true; start: DocumentStart; segment: DocumentSegment | null }
   | { ok: false; response: Response; body: Record<string, unknown> | null };
 
+/** The stream ended without a last event: the Site or the connection went away. */
+export class StreamCutError extends Error {}
+
 type StreamPost = (path: string, body: object, options?: { signal?: AbortSignal }) => Promise<Response>;
 
 /** A failure named as the plain translation route named it, so one table of messages and retry rules serves both. */
@@ -118,7 +121,10 @@ export async function translateDocument(
     let buffer = '';
     let pendingRead: ReturnType<NonNullable<typeof reader>['read']> | null = null;
     for (;;) {
-      pendingRead ??= reader.read();
+      // Only a read that fails is the network's failure. A TypeError thrown while handling an event is a fault of the page.
+      pendingRead ??= reader.read().catch(cause => {
+        throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
+      });
       if (draining) {
         let timer: ReturnType<typeof setTimeout> | undefined;
         const ready = await Promise.race([pendingRead, new Promise<null>(r => { timer = setTimeout(() => r(null), 0); })]);
@@ -140,7 +146,7 @@ export async function translateDocument(
   } catch (cause) {
     if (signal.aborted) throw cause;
     if (!on.segment && segment) return { ok: true, start: start!, segment };
-    throw cause instanceof TypeError ? new NetworkError(cause.message, { cause }) : cause;
+    throw cause;
   } finally {
     signal.removeEventListener('abort', onAbort);
     void reader?.cancel().catch(() => {});
@@ -148,7 +154,7 @@ export async function translateDocument(
   if (outcome) return outcome;
   if (draining && start) return { ok: true, start, segment };
   if (!on.segment && segment) return { ok: true, start: start!, segment };
-  throw new Error('document stream ended early');
+  throw new StreamCutError('document stream ended early');
 }
 
 /** Unchecked text of the segment being translated. It is shown at `at` (a scalar offset of the translation) only while

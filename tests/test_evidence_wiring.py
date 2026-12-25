@@ -1,40 +1,22 @@
-"""Permanent wiring tests for the unified evidence ledger and compact cards.
+"""Wiring tests for the knowledge lines one request carries.
 
-These pin the Wave 2 evidence invariants: single-assembly ledger and final KB
-render result shared by prompt bytes, ``prompt_references``, ``kb_revision``
-and post-verify; obligation grading that keeps optional evidence out of
-post-verify repair and keeps preferred review out of forced mixed repairs;
-mixed-script source-relative compact KB budget; and S1 ``tag_binding`` entering
-the existing bounded repair loop only with confirmed unambiguous name pairs.
+Knowledge candidates are admitted and rendered once, and that render is what the
+prompt bytes, ``prompt_references`` and ``kb_revision`` all report. Also covers
+the mixed-script source-relative compact KB budget.
 """
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
-import re
-from pathlib import Path
 
 import pytest
 
-from tests._product_test_helpers import ScriptedLlm, enable_llm_env
-from tests.conftest import make_terms_db
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
     compact_domain_knowledge_char_cap,
     prepare_prompt_domain_knowledge_candidates,
 )
-from wuwaterm.evidence import (
-    CanonicalSourceView,
-    EvidenceLedger,
-    EvidenceMention,
-    SenseCandidate,
-)
-from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
-from wuwaterm.models import TermRecord
-from wuwaterm.sentence import SentenceTranslator, _offered_expected_terms
-from wuwaterm.structural_checks import check_tag_binding
 from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
     DOMAIN_KNOWLEDGE_HEADER,
@@ -86,51 +68,7 @@ def _kb_candidate(
     )
 
 
-def _ledger_with_mention(
-    source: str,
-    surface: str,
-    *,
-    en: str,
-    obligation: str,
-    reason: str = "contextual",
-    mention_id_suffix: str = "",
-    second_en: str | None = None,
-) -> EvidenceLedger:
-    view = CanonicalSourceView.from_source(source)
-    start = source.index(surface)
-    span = (start, start + len(surface))
-
-    def _mention(index: int, target_en: str) -> EvidenceMention:
-        sense = SenseCandidate(
-            entity_id=f"dictionary:resonator:{surface}:{index}",
-            entity_type="resonator",
-            field_role="resonator",
-            zh_hans="今汐",
-            zh_hant="今汐",
-            en=target_en,
-        )
-        return EvidenceMention(
-            mention_id=(
-                f"dictionary_reference:{reason or 'explicit'}:"
-                f"{index:04d}:{start}:{start + len(surface)}{mention_id_suffix}"
-            ),
-            span=span,
-            surface=source[start : start + len(surface)],
-            script="zh-Hans" if any("\u3400" <= ch <= "\u9fff" for ch in surface) else "en",
-            candidates=(sense,),
-            linked_sense=sense,
-            decision="linked",
-            decided_by="exact_official",
-            obligation=obligation,  # type: ignore[arg-type]
-        )
-
-    mentions = [_mention(0, en)]
-    if second_en is not None:
-        mentions.append(_mention(1, second_en))
-    return EvidenceLedger(source_view=view, mentions=tuple(mentions))
-
-
-def test_evidence_ledger_single_admission_and_prompt_references_one_to_one(
+def test_single_knowledge_admission_and_prompt_references_one_to_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     source = "Jinhsi hears an echo and gives Astrite to Camellya under Glacio."
@@ -185,46 +123,22 @@ def test_evidence_ledger_single_admission_and_prompt_references_one_to_one(
 
     built = build_translation_prompt(plan)
     assert calls == 1
-    ledger = built.evidence_ledger
-    assert ledger is not None
-    assert [m.obligation for m in ledger.required_post_verify_mentions()] == ["required"]
-    assert all(
-        m.obligation == "optional"
-        for m in ledger.mentions
-        if m.surface in {"echo", "Glacio"}
-    )
-    assert all(
-        m.obligation == "preferred"
-        for m in ledger.mentions
-        if m.surface in {"Jinhsi", "Camellya"}
-    )
 
-    # Rebuilding a plan that already carries the assembly result executes no
-    # second admission pass and keeps the same prompt references.
-    with_ledger = dataclasses.replace(
-        plan,
-        evidence_ledger=ledger,
-        domain_knowledge_render=built.domain_knowledge_render,
+    # Rebuilding a plan that already carries the render executes no second
+    # admission pass and keeps the same prompt references.
+    with_render = dataclasses.replace(
+        plan, domain_knowledge_render=built.domain_knowledge_render
     )
-    rebuilt = build_translation_prompt(with_ledger)
+    rebuilt = build_translation_prompt(with_render)
     assert calls == 1
     assert rebuilt.rendered_references == built.rendered_references
 
     system = built.messages[0]["content"]
     records = built.rendered_references.items
-    admitted = [
-        mention
-        for mention in ledger.prompt_mentions()
-        if not mention.mention_id.startswith("ambiguous:")
-    ]
-    assert len(admitted) == len(records)
     assert len([r for r in records if r.kind == "locked_term"]) == 1
-    assert len([r for r in records if r.kind == "dictionary_reference"]) == 3
     assert len([r for r in records if r.kind == "domain_knowledge"]) == 1
     assert [
-        (m.surface, m.linked_sense.zh_hans)
-        for m in admitted
-        if m.mention_id.startswith("dictionary_reference:")
+        (r.source, r.zh) for r in records if r.kind == "dictionary_reference"
     ] == [
         ("Jinhsi", "今汐"),
         ("Camellya", "椿"),
@@ -240,7 +154,7 @@ def test_evidence_ledger_single_admission_and_prompt_references_one_to_one(
     assert kb_record.entity_id == "element:1" and kb_record.trust_tier == "official_authoritative"
     assert built.domain_knowledge_render is not None
     assert built.domain_knowledge_render.references == (kb_record,)
-    spec = build_translation_request_spec(with_ledger, policy=RequestPolicy(), model="m")
+    spec = build_translation_request_spec(with_render, policy=RequestPolicy(), model="m")
     assert spec.rendered_prompt_references == built.rendered_references
 
 
@@ -272,7 +186,7 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     )
     partial_built = build_translation_prompt(partial_plan)
     render = partial_built.domain_knowledge_render
-    assert render is not None and partial_built.evidence_ledger is not None
+    assert render is not None
     # The second row would exceed the 200-char short-source ceiling; only the
     # first line, candidate and reference survive together.
     assert len(render.lines) == 1
@@ -285,15 +199,9 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     assert DOMAIN_KNOWLEDGE_HEADER in system
     assert "TermA=" in system and "TermB=" not in system
     assert partial_built.rendered_references.knowledge_revision == "a" * 64
-    ledger_kb = [
-        m
-        for m in partial_built.evidence_ledger.prompt_mentions()
-        if m.mention_id.startswith("domain_knowledge:")
-    ]
-    assert [m.surface for m in ledger_kb] == ["TermA"]
 
-    # Every KB row is too expensive for the same budget: prompt, references,
-    # ledger evidence and kb_revision all drop the KB together.
+    # Every KB row is too expensive for the same budget: prompt, references and
+    # kb_revision all drop the KB together.
     candidate_a_big = _kb_candidate(
         source, "TermA", "甲" * 200, "element", entity_id="element:a-big", gloss=""
     )
@@ -305,7 +213,7 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
     )
     dropped_built = build_translation_prompt(dropped_plan)
     dropped_render = dropped_built.domain_knowledge_render
-    assert dropped_render is not None and dropped_built.evidence_ledger is not None
+    assert dropped_render is not None
     assert dropped_render.selected_candidates == ()
     assert dropped_render.lines == () and dropped_render.references == ()
     assert dropped_render.block == ""
@@ -314,10 +222,6 @@ def test_budget_trimmed_kb_render_matches_prompt_and_references_one_to_one() -> 
         item.kind == "domain_knowledge" for item in dropped_built.rendered_references.items
     )
     assert dropped_built.rendered_references.knowledge_revision is None
-    assert not any(
-        mention.mention_id.startswith("domain_knowledge:")
-        for mention in dropped_built.evidence_ledger.prompt_mentions()
-    )
 
 
 def _motorbike_candidates(
@@ -408,22 +312,11 @@ def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
     )
 
     built = build_translation_prompt(_kb_plan(source, (weak_alias, complete)))
-    render = built.domain_knowledge_render
-    assert render is not None and built.evidence_ledger is not None
     assert "科考摩托=Expedition Motorbike" in built.messages[0]["content"]
     assert "摩托=Inferno Rider" in built.messages[0]["content"]
-    weak_mentions = [
-        mention
-        for mention in built.evidence_ledger.prompt_mentions()
-        if mention.mention_id.startswith("domain_knowledge:")
-        and mention.surface == "摩托"
-    ]
-    assert [m.span for m in weak_mentions] == [
-        (independent_start, independent_start + 2)
-    ]
 
 
-def test_prompt_context_gate_filters_before_render_and_ledger() -> None:
+def test_prompt_context_gate_filters_before_render() -> None:
     source = "Resonator.\n\nSpeed and Counter are skills."
 
     def candidate(entity_id: str, surface: str, zh: str) -> DomainKnowledgeCandidate:
@@ -447,13 +340,9 @@ def test_prompt_context_gate_filters_before_render_and_ledger() -> None:
         _kb_plan(source, (speed, counter), to_chinese=True)
     )
     render = built.domain_knowledge_render
-    assert render is not None and built.evidence_ledger is not None
+    assert render is not None
     assert render.selected_candidates == ()
     assert render.block == ""
-    assert not any(
-        mention.mention_id.startswith("domain_knowledge:")
-        for mention in built.evidence_ledger.prompt_mentions()
-    )
 
 
 def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
@@ -650,50 +539,12 @@ def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
         _kb_plan(ns18_source, (heron_item, turtle_item), to_chinese=True)
     )
     assert ns18_built.domain_knowledge_render is not None
-    assert ns18_built.evidence_ledger is not None
     assert [
         item.entity_id
         for item in ns18_built.domain_knowledge_render.selected_candidates
     ] == ["monster:340000020"]
     assert "Bell Turtle=鸣钟之龟" in ns18_built.domain_knowledge_render.body
     assert "Heron=" not in ns18_built.domain_knowledge_render.body
-    assert [
-        mention.surface
-        for mention in ns18_built.evidence_ledger.prompt_mentions()
-        if mention.mention_id.startswith("domain_knowledge:")
-    ] == ["Bell Turtle"]
-
-
-def test_kb_ledger_resolves_full_surface_span_from_truncated_probe_fragment() -> None:
-    source = "甲" * 112 + "科考摩托"
-    full_start = source.index("科考摩托")
-    for spans in (
-        ((full_start, full_start + 3), (full_start, full_start + 4)),
-        ((full_start, full_start + 3),),
-    ):
-        candidate = DomainKnowledgeCandidate(
-            entity_id="loading_tip:201107",
-            source_surface="科考摩托",
-            zh="科考摩托",
-            en="Expedition Motorbike",
-            entity_type="loading_tip",
-            trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias",
-            score=0.95,
-            matched_source_spans=spans,
-            evidence_tier="exact_surface",
-        )
-        built = build_translation_prompt(_kb_plan(source, (candidate,)))
-        assert built.evidence_ledger is not None
-        kb_mentions = [
-            mention
-            for mention in built.evidence_ledger.prompt_mentions()
-            if mention.mention_id.startswith("domain_knowledge:")
-        ]
-        assert [mention.span for mention in kb_mentions] == [
-            (full_start, full_start + 4)
-        ]
-        assert kb_mentions[0].surface == "科考摩托"
 
 
 def test_render_cap_drops_tags_before_base_and_dossier_and_ranks_reliable_first() -> None:
@@ -783,7 +634,7 @@ def test_render_cap_drops_tags_before_base_and_dossier_and_ranks_reliable_first(
     assert all("=" in line for line in render.lines[1:])
 
 
-def test_entity_gloss_never_reaches_prompt_reference_or_ledger() -> None:
+def test_entity_gloss_never_reaches_prompt_or_reference() -> None:
     source = "鸣潮 Focus 在此。"
     start = source.index("Focus")
     focus = DomainKnowledgeCandidate(
@@ -802,14 +653,9 @@ def test_entity_gloss_never_reaches_prompt_reference_or_ledger() -> None:
     )
     built = build_translation_prompt(_kb_plan(source, (focus,), to_chinese=True))
     render = built.domain_knowledge_render
-    assert render is not None and built.evidence_ledger is not None
+    assert render is not None
     assert render.lines == ("Focus=专注 [skill]",)
     assert [reference.gloss for reference in render.references] == [None]
-    assert [
-        mention.semantic_note
-        for mention in built.evidence_ledger.prompt_mentions()
-        if mention.mention_id.startswith("domain_knowledge:")
-    ] == [None]
 
 
 def test_long_source_scales_the_char_cap_and_shares_it_with_unlocked_kb_entities() -> None:
@@ -925,261 +771,7 @@ def test_compact_knowledge_block_preserves_ambiguity() -> None:
     assert "[0]" not in rendered
 
 
-def test_optional_soft_references_and_kb_candidates_never_trigger_missing_term(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    source = "The Resonator hears echoes in the ruins."
-    db_path = tmp_path / "terms.db"
-    make_terms_db(
-        db_path,
-        records=(TermRecord("echo", "fixture", "1", "1", "声骸", "Echo"),),
-    )
-    candidate = _kb_candidate(source, "ruins", "遗迹", "term")
-    translator = SentenceTranslator(db_path)
-    monkeypatch.setattr(
-        translator,
-        "retrieve_domain_knowledge_with_revision",
-        lambda _text, *, locked, to_chinese, context=None, retrieval_mode=None: DomainKnowledgeCandidatesResult(
-            candidates=(candidate,), knowledge_revision="a" * 64
-        ),
-    )
-    try:
-        _exact, plan = translator.plan_translation(source, to_chinese=True)
-        assert plan is not None and plan.evidence_ledger is not None
-        ledger = plan.evidence_ledger
-        assert ledger.required_post_verify_mentions() == ()
-        assert ledger.preferred_review_mentions() == ()
-        assert {m.obligation for m in ledger.mentions} <= {"optional"}
-        assert _offered_expected_terms(source, ledger=ledger) == ()
-        draft = "共鸣者在废墟中听到回声。"
-        defects = translator._deterministic_translation_defects(
-            source,
-            draft,
-            to_chinese=True,
-            expected_terms=(),
-            evidence_ledger=ledger,
-            domain_knowledge_render=plan.domain_knowledge_render,
-        )
-        assert all(d.rule_id not in ("missing_term", "untranslated_term") for d in defects)
-        assert defects == ()
-    finally:
-        translator.close_knowledge_reader()
-
-    enable_llm_env(monkeypatch)
-    llm = ScriptedLlm("共鸣者在废墟中听到回声。")
-    wired = SentenceTranslator(db_path, llm_transport=llm.transport)
-    monkeypatch.setattr(
-        wired,
-        "retrieve_domain_knowledge_with_revision",
-        lambda _text, *, locked, to_chinese, context=None, retrieval_mode=None: DomainKnowledgeCandidatesResult(
-            candidates=(candidate,), knowledge_revision="a" * 64
-        ),
-    )
-
-    async def run() -> str:
-        try:
-            return await wired.translate_async(source, to_chinese=True)
-        finally:
-            await wired.aclose()
-
-    result = asyncio.run(run())
-    assert result == "共鸣者在废墟中听到回声。"
-    assert llm.calls == 1
-
-
-def test_tag_binding_defect_enters_the_bounded_repair_loop(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    enable_llm_env(monkeypatch)
-    db_path = tmp_path / "terms.db"
-    make_terms_db(
-        db_path,
-        records=(TermRecord("resonator", "fixture", "1", "1", "共鸣者", "Resonator"),),
-    )
-    llm = ScriptedLlm(
-        "5-Star <b>Resonator</b>",
-        "<b>5-Star</b> Resonator",
-    )
-    translator = SentenceTranslator(db_path, llm_transport=llm.transport)
-
-    baseline = translator._deterministic_translation_defects(
-        "<b>5星</b>共鸣者",
-        "5-Star <b>Resonator</b>",
-        to_chinese=False,
-        expected_terms=(),
-    )
-    assert any(defect.rule_id == "tag_binding" for defect in baseline)
-
-    async def run() -> str:
-        try:
-            return await translator.translate_async(
-                "<b>5星</b>共鸣者", to_chinese=False, propagate_errors=True
-            )
-        finally:
-            await translator.aclose()
-
-    assert asyncio.run(run()) == "<b>5-Star</b> Resonator"
-    assert llm.calls == 2
-    assert "tag_binding" in llm.system(1)
-
-
-def test_ambiguous_preferred_pairs_never_bind_tags(tmp_path: Path) -> None:
-    source = "<b>今汐</b>来了。"
-    target = "Jinhsi <b>到了</b>。"
-    # The scenario would flag if the pair were passed through.
-    assert check_tag_binding(source, target, entity_pairs=(("今汐", "Jinhsi"),))
-    db_path = tmp_path / "terms.db"
-    make_terms_db(db_path)
-    translator = SentenceTranslator(db_path)
-    try:
-        ambiguous_reason_ledger = _ledger_with_mention(
-            source,
-            "今汐",
-            en="Jinhsi",
-            obligation="preferred",
-            reason="ambiguous_alternative",
-        )
-        multi_sense_ledger = _ledger_with_mention(
-            source,
-            "今汐",
-            en="Jinhsi",
-            obligation="preferred",
-            reason="contextual",
-            second_en="Jinhsi Prime",
-        )
-        for ledger in (ambiguous_reason_ledger, multi_sense_ledger):
-            defects = translator._deterministic_translation_defects(
-                source,
-                target,
-                to_chinese=False,
-                expected_terms=(),
-                evidence_ledger=ledger,
-            )
-            assert not any(defect.rule_id == "tag_binding" for defect in defects)
-    finally:
-        translator.close_knowledge_reader()
-
-
-def test_generic_plural_inside_a_name_is_guidance_only_at_that_position() -> None:
-    source = "We saw Silver Bells. Claim Bells now. We buy Bells and Keys. Silver Bell."
-    spans = [match.span() for match in re.finditer(r"\bBells?\b", source)]
-    reference = TermReference(
-        source="Bell",
-        en="Bell",
-        zh="钟",
-        category="core_term",
-        reason="soft_reference",
-        occurrences=tuple(
-            TermOccurrence(start, end, source[start:end]) for start, end in spans
-        ),
-    )
-    evidence = tp.assemble_request_evidence(
-        source_text=source, references=(reference,), to_chinese=True
-    )
-    assert [(m.span, m.obligation) for m in evidence.ledger.prompt_mentions()] == [
-        (spans[0], "optional"),
-        (spans[1], "preferred"),
-        (spans[2], "preferred"),
-        (spans[3], "preferred"),
-    ]
-
-
-def test_preferred_reference_is_not_forced_beside_hard_defects(tmp_path: Path) -> None:
-    db_path = tmp_path / "terms.db"
-    make_terms_db(db_path)
-    translator = SentenceTranslator(db_path)
-    try:
-        mixed_source = "Jinhsi dealt %s damage."
-        preferred_ledger = _ledger_with_mention(
-            mixed_source,
-            "Jinhsi",
-            en="Jinhsi",
-            obligation="preferred",
-            reason="contextual",
-        )
-        mixed_defects = translator._deterministic_translation_defects(
-            mixed_source,
-            "她造成了伤害。",
-            to_chinese=True,
-            expected_terms=(),
-            evidence_ledger=preferred_ledger,
-        )
-        assert [d.rule_id for d in mixed_defects] == ["placeholder_missing"]
-        assert not any(
-            d.rule_id in ("missing_term", "untranslated_term", "preferred_reference")
-            for d in mixed_defects
-        )
-
-        # A preferred mention alone cannot start a corrective call.
-        pure_source = "Jinhsi appears."
-        pure_ledger = _ledger_with_mention(
-            pure_source,
-            "Jinhsi",
-            en="Jinhsi",
-            obligation="preferred",
-            reason="contextual",
-        )
-        pure_defects = translator._deterministic_translation_defects(
-            pure_source,
-            "她出现了。",
-            to_chinese=True,
-            expected_terms=(),
-            evidence_ledger=pure_ledger,
-        )
-        assert not pure_defects
-    finally:
-        translator.close_knowledge_reader()
-
-
-def test_ascii_plural_lock_span_uses_whole_word_boundary() -> None:
-    source = "Resonators stand."
-    placeholder = "__WUWA_TERM_0123456789abcdef_0000__"
-    span = _find_surface_span(source, ("Resonator", "Resonators"))
-    assert span == (0, 10)
-    view = CanonicalSourceView.from_source(source)
-    assert view.slice_source(span) == "Resonators"
-    plan = TranslationPlan(
-        source_text=source,
-        prepared_text=source,
-        locked_text=f"{placeholder} stand.",
-        locks=((placeholder, "共鸣者", "Resonator"),),
-        references=(),
-        to_chinese=True,
-    )
-    built = build_translation_prompt(plan)
-    assert built.evidence_ledger is not None
-    locks = [
-        mention
-        for mention in built.evidence_ledger.mentions
-        if mention.mention_id.startswith("locked_term:")
-    ]
-    assert len(locks) == 1
-    assert locks[0].span == (0, 10)
-    assert locks[0].surface == "Resonators"
-    assert built.evidence_ledger.source_view.slice_source(locks[0].span) == "Resonators"
-
-
-def test_hard_defect_fix_is_accepted_even_when_preferred_reappears(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    enable_llm_env(monkeypatch)
-    db_path = tmp_path / "terms.db"
-    make_terms_db(
-        db_path,
-        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
-    )
-    llm = ScriptedLlm("她造成了伤害。", "她造成了%s点伤害。")
-    translator = SentenceTranslator(db_path, llm_transport=llm.transport)
-
-    async def run() -> str:
-        try:
-            return await translator.translate_async(
-                "Jinhsi dealt %s damage.", to_chinese=True, propagate_errors=True
-            )
-        finally:
-            await translator.aclose()
-
-    result = asyncio.run(run())
-    assert result == "她造成了%s点伤害。"
-    assert llm.calls == 2
-    assert "placeholder_missing" in llm.system(1)
+def test_ascii_plural_surface_span_uses_whole_word_boundary() -> None:
+    assert _find_surface_span(
+        "Resonators stand.", ("Resonator", "Resonators")
+    ) == (0, 10)

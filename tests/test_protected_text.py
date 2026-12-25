@@ -20,7 +20,6 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.english_plural import plural_forms
-from wuwaterm.sentence import SentenceTranslator
 
 
 @pytest.fixture
@@ -91,6 +90,8 @@ def model_server(monkeypatch):
                 content += "&amp;"
             elif state.mode == "empty":
                 content = ""
+            elif state.mode == "structure only":
+                content = " ".join(tokens)
             elif state.mode == "term":
                 content = content.replace(terms[0], "", 1)
             response = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
@@ -257,17 +258,13 @@ def test_neutral_integrity_has_neutral_reason(sample_db, model_server, mode):
 @pytest.mark.parametrize("mode", ["empty", "term"])
 def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, model_server, mode):
     model_server.mode = mode
-    # This test drives the hard-lock failure path (a lost term placeholder).
-    # G4 makes every official en->zh lock a soft reference, so the narrowing
-    # experiment keeps Echo (core_term) hard-locked here.
-    translator = SentenceTranslator(
-        sample_db, en_zh_soft_reference_categories=("item",)
-    )
-    source = ProtectedText(("", "Echo", " joins."), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
+    # A one-character name beside the same character in another word is locked.
+    translator = build_translator(sample_db)
+    source = ProtectedText(("", "椿", "的红椿蕊。"), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
 
     async def run():
         try:
-            await translator.translate_protected_async(source, to_chinese=True)
+            await translator.translate_protected_async(source)
         finally:
             await translator.aclose()
 
@@ -279,6 +276,27 @@ def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, mod
     # (still fail-closed when the retry loses it too); an empty answer is
     # rejected before restore and gets no retry.
     assert len(model_server.requests) == (2 if mode == "term" else 1)
+
+
+@pytest.mark.parametrize(("to_chinese", "text"), [(False, "潮水退去。"), (True, "The tide ebbs.")])
+def test_an_answer_with_structure_but_no_text_is_not_delivered(sample_db, model_server, to_chinese, text):
+    model_server.mode = "structure only"
+    translator = build_translator(sample_db)
+
+    async def run(visible):
+        source = ProtectedText(("", visible, ""), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
+        try:
+            return await translator.translate_protected_async(source, to_chinese=to_chinese)
+        finally:
+            await translator.aclose()
+
+    with pytest.raises(LLMTranslationError) as failure:
+        asyncio.run(run(text))
+    assert failure.value.diagnostic.detail == "empty_output"
+    # Only `en->zh` asks once more when the markup came back without words.
+    assert len(model_server.requests) == (2 if to_chinese else 1)
+    # A source without text of its own has nothing to lose.
+    assert not "".join(asyncio.run(run(" ")).visible_segments).strip()
 
 
 def test_protected_input_is_immutable_and_rejects_invalid_shapes():

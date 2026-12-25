@@ -22,6 +22,7 @@ import {
   alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
+import { reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -885,7 +886,7 @@ export function clearDraft(host: WorkbenchHost): boolean {
 
 export async function checkDocument(host: WorkbenchHost, withChoices = true, options: { reviewsClosed?: boolean } = {}): Promise<void> {
   const { draft, choices, imported, reports } = host.getState();
-  const { source, target, alignments } = draft;
+  const { source, target } = draft;
   const direction = directionOf(draft);
   const validInput = !!source.trim() && !!target.trim() && chars(source).length <= 2000 && chars(target).length <= 2000;
   if (!validInput || options.reviewsClosed) return;
@@ -902,6 +903,7 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
   const submitted = draft;
   host.setState({ phase: 'loading', notice: null, inFlight: true });
 
+  const alignments = reviewAlignments(draft);
   const body = {
     source, target, direction, review_version: 'review-v2',
     ...(alignments === null ? {} : { alignments }),

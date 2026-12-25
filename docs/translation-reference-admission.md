@@ -9,9 +9,10 @@ source rows exist, which occurrences are admitted, and what request reaches the
 model.
 
 Since the 2026-12-14 `G4` decision the production `en->zh` policy supplies official
-terms as all-soft references instead of opaque locks, and the deterministic
-post-verify repair is on. Both are fixed policy; their one-step rollback
-switches were retired. The admission rules below are unchanged and still
+terms as all-soft references instead of opaque locks. This is fixed policy; its
+one-step rollback switch was retired. A missing soft reference never starts a
+corrective call: since 2026-12-25 that call only restores missing content
+([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md#revision-2026-12-25)). The admission rules below are unchanged and still
 govern which surfaces can be locked in `zh->en` and in the deterministic
 (non-translation) path.
 
@@ -174,7 +175,8 @@ system/interface subset `_GENERIC_SPEAKER_SYSTEM_LABELS` (`公告`, `终端`,
 word: offered as a reference `视界 = The Eye (speaker)` teaches the model
 `The Eye` that ordinary prose then copies (`异常视界` is not *The Eye*). A
 role label such as `主角` or `众人` can still name a person, is still a
-useful soft reference, and stays in the prompt. The union `_GENERIC_SPEAKER_LABELS` is the one fact
+useful soft reference, and stays in the prompt, spelled as the next section
+describes. The union `_GENERIC_SPEAKER_LABELS` is the one fact
 source for both subsets; `generic_speaker_label_sources` feeds
 `review._automatic_term_exclusions_for`, and
 `generic_speaker_system_label_sources` feeds
@@ -192,6 +194,39 @@ speaker-prefix rewrite is unaffected; the no-model path no longer
 substitutes the three system/interface labels locally, and an HTML label
 line such as `视界：` loses its hint. A role label keeps both its reference
 and its local substitution.
+
+## Ordinary words are spelled as official sentences spell them (`zh->en` only)
+
+The dictionary stores a speaker label or an item name in title case
+(`士兵 = Soldier`, `羽毛 = Feather`). Offered like that, the model copies the
+capital into prose ("a Soldier opened the gate"), and a reader takes the word for a
+name. Official sentences write "a soldier".
+
+`build-db` therefore counts, for every pair, how official English lines spell
+the word when their Chinese line selects it. A use at the start of a sentence,
+a line, a quotation or a bracket is skipped unless it is lowercase, because the
+position decides that capital; a line repeated under several keys counts once;
+a capitalized use inside a longer name counts as capitalized. A pair with at
+least ten uses, fewer than one in five of them capitalized, goes into the
+`lowercase_english_pairs` metadata key. On game data 4.0 that is 89 pairs, 85 of
+them among the 11,506 capitalized pairs that can reach a prompt. The rule is
+measured, so a new version's words need no hand-written list.
+
+- `zh->en` references spell a listed pair in lower case, in every reference
+  section. Which references a request gets, their order, `en->zh`, exact lookup
+  and local substitution do not change.
+- `review-v2` treats the Chinese word as an ordinary word. Demanding the
+  capitalized form had reported a correct "soldier" as `needs_review`.
+- Everything else keeps the dictionary spelling: words official text uses both
+  ways (`升级 = Upgrade`, 94 lowercase and 138 capitalized uses) and words with
+  fewer than ten uses. Most of the latter are names that official sentences
+  rarely or never quote, which the counts cannot tell from a word such as
+  `画外音 = Narrator`.
+
+This is not a rule about whether a reference is right. How often official
+translators chose the word for its Chinese is not measured here, and no
+reference is added or removed; removing them was tried and lost correct names
+([#715](https://github.com/My-Denia/WuwaTerm/pull/715)).
 
 ## A one-character name does not name every compound containing it
 
@@ -257,7 +292,9 @@ The previous matcher was `wuwaterm-cjk-matcher-v17` (`9841e27d…`). Its matcher
 
 The previous matcher was `wuwaterm-cjk-matcher-v18` (`05217de3…`). It stopped English number inflection on proper-name categories (`resonator` and speaker-only entries), in translation and in `review-v2`.
 
-`wuwaterm-cjk-matcher-v19` (`0d430b11…`) is the current label. A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
+The previous matcher was `wuwaterm-cjk-matcher-v19` (`0d430b11…`). A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
+
+`wuwaterm-cjk-matcher-v20` (`e615614b…`) is the current label. Its matcher inputs are the `v19` ones; it moved because `review-v2` no longer asserts a word official sentences write in lower case, so a database with `lowercase_english_pairs` yields a different report for the same request.
 
 ## A short name inside a longer, unrecorded name
 
@@ -375,20 +412,8 @@ The evidence authority, strongest first:
 Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
 name is marked `uncertain` instead of being upgraded to the known character;
 the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
-admitted ones, and the ledger grades them `ambiguous` with obligation
-`optional`. They are neither prompt requirements nor preferred obligations, so
-a later knowledge candidate or corrective call cannot re-demand the official
-pair there, while the exact span still feeds ADR 0017/#635 retry protection as
-a position that must keep its source name. That protection pairs anchors by
-their position in the clause (the n-th quoted run, or the word before the n-th
-continuation), never by their total, and different quote characters are
-equivalent. Inside one paired range it compares source-name loss and
-official-name addition, so an already transliterated name still catches the
-official name in the retry. When the anchor can no longer be identified, a
-term retry is rejected. Structure repairs keep their
-existing protection. An uncertain position also cannot authorize a
-`structured_background` archive fact on its own; the same surface elsewhere in
-the text still can.
+admitted ones. An uncertain position also cannot authorize a background
+archive fact on its own; the same surface elsewhere in the text still can.
 
 When any uncertain position renders, the scoped instruction is replaced by one
 consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
@@ -411,30 +436,13 @@ evidence.
 Deterministic locking, official `zh->en` references and the no-model path are
 unchanged.
 
-## Generic plurals inside English names
-
-For English-to-Chinese review, a generic dictionary soft reference matched
-only through plural expansion stays in the prompt but becomes optional
-when an unknown title-case modifier directly precedes it in running prose
-(`we heard Silver Bells`). The modifier must follow a lowercase word across
-spaces or tabs. A sentence-initial command (`Claim Bells`), a connector
-(`Bells and Keys`) or an already matched modifier provides no such evidence.
-The KB's broader phrase rules remain separate.
-
-The review checks use the shared English number variants for ordinary words
-and game context. Exact names, standalone plurals and context-sensitive
-game terms keep their own checks. A heading may still trigger review, and a
-title-cased command inside prose can resemble a modifier. Other repairs can
-still rewrite the segment. This rule does not align individual translated
-words with their source positions.
-
 ## Automatic corrective calls
 
-Preferred terms guide the first translation. Only required term omissions,
-missing paragraphs, empty translations, and markup or placeholder defects
-can trigger correction. Line reflow, extra paragraphs and numeric spelling
-differences remain visible to manual structure review without requesting
-a rewrite.
+Preferred terms guide the first translation. Only missing paragraphs, markup
+without words (`en->zh`), and markup or placeholder defects can trigger
+correction; a completely blank answer fails at once in both directions. Line
+reflow, extra paragraphs and numeric spelling differences remain visible to
+manual structure review without requesting a rewrite.
 
 Short English queries retain disambiguation hints. An external work declaration
 or multi-sentence prose of at least 120 characters suppresses isolated dictionary
@@ -560,13 +568,6 @@ the document switches back. The planner checks source offsets, including
 earlier sections and read-only source context. A background line applies to
 the whole request, so every confirmed occurrence must qualify.
 
-An unlisted name close to a dictionary character suppresses the competing
-soft reference and dossier. Only those requests receive a name-specific
-instruction. Before placeholder restoration, an answer using the absent
-character's rendering can spend the segment's one correction on the flagged
-spans. Only original source spellings are accepted there. Unresolved
-substitution fails closed.
-
-Missing paragraphs share the same post-verify correction budget and retry
-path as other deterministic defects. Broken paired tags retain the separate
-integrity repair and delivery check. No correction can claim a second slot.
+Missing paragraphs, a lost ordinary placeholder and broken tags share one
+corrective call. Broken paired tags also face the delivery check. No
+correction can claim a second slot.

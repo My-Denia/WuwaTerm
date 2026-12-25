@@ -34,7 +34,7 @@ records are intentionally absent.
 | [0026](0026-long-document-ledger-anchor.md) | Long-document anchor: heading breadcrumb, graded renderings, character profiles (`long-doc-ledger-v1`) | Partly superseded by 0030 (wire contract unchanged) |
 | [0027](0027-localized-official-term-surfaces.md) | Official JA/KO term surfaces and exact cross-language lookup (`localized-terms-v1`) | Accepted (schema, builder, lookup and HTTP contract) |
 | [0028](0028-localized-term-candidates.md) | On-demand localized term candidates (`localized-terms-candidates-v1`) | Accepted (lookup and HTTP contract) |
-| [0029](0029-evidence-ledger-and-structured-domain-knowledge.md) | Evidence ledger and structured domain knowledge | Accepted (engine, data contracts and HTTP behavior) |
+| [0029](0029-evidence-ledger-and-structured-domain-knowledge.md) | Evidence ledger and structured domain knowledge | Accepted (engine, data contracts and HTTP behavior; revised 2026-12-25: evidence ledger and term-driven repair retired) |
 | [0030](0030-document-translation-engine.md) | One Core engine for document translation | Accepted (Core engine, document API, and Web/Windows/Telegram clients migrated; amended 2026-12-25 for whole-document streaming batches and the retired compatibility path) |
 
 Maintainer map: [Architecture](../architecture.md).

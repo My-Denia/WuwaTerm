@@ -2,8 +2,8 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import { directionOf } from './direction.js';
 import {
-  Document, Parts, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
-  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
+  Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
+  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
@@ -66,6 +66,27 @@ export function planOf(draft: Draft): Plan {
   let found = plans.get(doc);
   if (!found) plans.set(doc, found = plan(doc));
   return found;
+}
+
+/** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
+export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
+
+/** `planOf` while `request` fills the draft: what is typed where its next unit goes answers the first paragraphs waiting there. */
+export function planDuring(draft: Draft, request: unknown): Plan {
+  const found = planOf(draft);
+  return request !== undefined && found.short.length ? plan(documentOf(draft), { request }) : found;
+}
+
+/**
+ * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
+ * own: undone, it is asked again.
+ */
+export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): { draft: Draft; notices: Notice[] } {
+  const next = { ...draft };
+  const { document, notices } = plan(documentOf(draft), { missing });
+  setDocument(next, document);
+  unsaid.set(next, isUnsaid(draft));
+  return { draft: next, notices: notices.filter(isTaken) };
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
@@ -478,11 +499,15 @@ export function noteWritten(before: Document, after: Document): void {
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
 export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
-/** Whether a person wrote or chose part of the translation. */
+/** Whether part of the translation is a person's: written or chosen, or standing there with nothing to say where it is from. */
 export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
-  || [...documentOf(draft).tgt].some(part => !part.original && !!strip(part.text));
+  || [...documentOf(draft).tgt].some(part => (!part.original || !part.owners.length) && !!strip(part.text));
 
-const holdsWritten = (doc: Document): boolean => ownerLists(doc.src).some(owners => owners.some(owner => written.has(owner.unit)));
+// Block by block, up to the first: asked on every keystroke.
+const holdsWritten = (doc: Document): boolean => doc.src.runs.some(run => {
+  for (const owner of run.keys) if (written.has(owner.unit)) return true;
+  return false;
+});
 
 /** Whether this page's translations wrote part of the box. A draft without a recorded Document cannot hold written units. */
 const wroteHere = (draft: DraftLike): boolean => {
@@ -656,14 +681,51 @@ export function sameOwnershipForPairing(before: Draft, after: Draft): boolean {
   return !a || documentOf(before) === documentOf(after);
 }
 
+// [start, end, hasOriginal, firstInk, lastInk, inkCount]
+type SideSpan = [number, number, boolean, number, number, number];
+type SideScan = { spans: ReadonlyMap<Owner, SideSpan>; tainted: ReadonlySet<Owner>; hasInk: boolean; hasOriginal: boolean };
+/** Kept per text: a keystroke leaves the other side as it was. */
+const scans = new WeakMap<Parts, SideScan>();
+
+/** Where each owner of one side stands, and the owners that cannot be told apart from what is around them. */
+function scanSide(parts: Parts): SideScan {
+  const known = scans.get(parts);
+  if (known) return known;
+  const spans = new Map<Owner, SideSpan>();
+  const tainted = new Set<Owner>();
+  // Many lines may share one list of thousands: read it once.
+  const mixed = new Set<readonly Owner[]>();
+  let ink = 0;
+  let hasOriginal = false;
+  for (const [pos, end, p] of _ranges(parts)) {
+    if (p.mixed) {
+      if (!mixed.has(p.owners)) for (const o of p.owners) tainted.add(o);
+      mixed.add(p.owners);
+    } else if (p.owners.length) {
+      if (p.original) hasOriginal = true;
+      for (const o of p.owners) {
+        const cur = spans.get(o);
+        if (cur) { cur[1] = end; cur[2] ||= p.original; cur[4] = ink; cur[5] += 1; }
+        else spans.set(o, [pos, end, p.original, ink, ink, 1]);
+      }
+    }
+    ink += 1;
+  }
+  for (const [o, s] of spans) if (s[4] - s[3] + 1 !== s[5]) tainted.add(o);
+  const scan = { spans, tainted, hasInk: ink > 0, hasOriginal };
+  scans.set(parts, scan);
+  return scan;
+}
+
 /**
  * Known correspondence rows read from the draft's ownership Document, or null when the draft has no trustworthy ownership
- * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments`:
+ * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments` / `pairSegmentsWithGaps`:
  * - Excludes `mixed` (multi-line paste/rewrite) owners and any owner whose span sandwiches unowned visible text or
  *   another owner on either side (preventing silent overwrite of user-inserted paragraphs).
  * - Merges target-order-crossing spans into `crossed: true` rows.
  * - Drops non-original multi-paragraph rewrites to gaps, and returns null when no trustworthy rows survive.
- * - Groups adjacent same-paragraph rows when `groupParagraphs` is true (or within one unit when false).
+ * - Groups adjacent same-paragraph rows when `groupParagraphs` is true (or within one unit when false), never across the ends
+ *   of a hand-aligned row.
  */
 export function ownershipRows(
   draft: DraftLike,
@@ -674,41 +736,8 @@ export function ownershipRows(
   if (doc.uncertain) return null;
 
   const groupParagraphs = options.groupParagraphs !== false;
-  const tainted = new Set<Owner>();
-  const seenTainted = new Set<readonly Owner[]>();
-  // [start, end, hasOriginal, firstInk, lastInk, inkCount]
-  type SideSpan = [number, number, boolean, number, number, number];
-  const scanSide = (parts: Parts, keep?: ReadonlyMap<Owner, SideSpan>) => {
-    const spans = new Map<Owner, SideSpan>();
-    let pos = 0;
-    let ink = 0;
-    let hasOriginal = false;
-    for (const p of parts) {
-      const end = pos + p.text.length;
-      if (p.text.length && !SPACE.test(p.text[0]!)) {
-        if (p.mixed) {
-          if (!seenTainted.has(p.owners)) {
-            seenTainted.add(p.owners);
-            for (const o of p.owners) tainted.add(o);
-          }
-        } else if (p.owners.length) {
-          if (p.original) hasOriginal = true;
-          for (const o of p.owners) {
-            if (keep && (tainted.has(o) || !keep.has(o))) continue;
-            const cur = spans.get(o);
-            if (cur) { cur[1] = end; cur[2] ||= p.original; cur[4] = ink; cur[5] += 1; }
-            else spans.set(o, [pos, end, p.original, ink, ink, 1]);
-          }
-        }
-        ink += 1;
-      }
-      pos = end;
-    }
-    for (const [o, s] of spans) if (s[4] - s[3] + 1 !== s[5]) tainted.add(o);
-    return { spans, hasInk: ink > 0, hasOriginal };
-  };
   const tgt = scanSide(doc.tgt);
-  const src = scanSide(doc.src, tgt.spans);
+  const src = scanSide(doc.src);
   if (tgt.hasInk && !tgt.hasOriginal) return null;
   const tgtSpans = tgt.spans;
   const srcSpans = src.spans;
@@ -723,7 +752,7 @@ export function ownershipRows(
   };
   const raw: Row[] = [];
   for (const [o, [a, b, sOrig]] of srcSpans) {
-    if (tainted.has(o)) continue;
+    if (src.tainted.has(o) || tgt.tainted.has(o)) continue;
     const t = tgtSpans.get(o);
     if (!t) continue;
     raw.push({
@@ -752,7 +781,7 @@ export function ownershipRows(
       prev.hasTgtOriginal ||= r.hasTgtOriginal;
       if (prev.unit !== r.unit) prev.unit = null;
     } else {
-      bySource.push({ ...r });
+      bySource.push(r);
     }
   }
 
@@ -789,11 +818,16 @@ export function ownershipRows(
   });
   if (hasSourceInk && hasTargetInk && !kept.length) return null;
 
-  // Group adjacent lines inside the same blank-line paragraph (or within one unit when unmerged).
+  // Group adjacent lines inside the same blank-line paragraph (or within one unit when unmerged). A row aligned by hand
+  // that starts or ends between two lines keeps them apart.
   const grouped: Row[] = [];
+  const ends = (draft.alignments ?? []).flatMap(a => [a.source.start, a.source.end]);
+  let next = 0;
   for (const row of kept) {
     const prev = grouped.at(-1);
-    const allow = groupParagraphs || (prev !== undefined && prev.unit !== null && prev.unit === row.unit);
+    while (prev && next < ends.length && ends[next]! < prev.sEnd) next += 1;
+    const allow = (groupParagraphs || (prev !== undefined && prev.unit !== null && prev.unit === row.unit))
+      && !(next < ends.length && ends[next]! <= row.sStart);
     if (prev && allow
       && sameParagraphGap(doc.source, from.unit(prev.sEnd), from.unit(row.sStart))
       && sameParagraphGap(doc.target, to.unit(prev.tEnd), to.unit(row.tStart))) {
@@ -804,7 +838,7 @@ export function ownershipRows(
       prev.crossed ||= row.crossed;
       if (prev.unit !== row.unit) prev.unit = null;
     } else {
-      grouped.push({ ...row });
+      grouped.push(row);
     }
   }
 
@@ -816,22 +850,16 @@ export function ownershipRows(
   }));
 }
 
-// What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
-// over was taken for a part, or nobody can tell which part it belongs to.
-const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite', 'changed']);
-const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
+// Until it is known which part translates which, translation taken for a part of two texts that merely pair is no news.
+// Beside pairs already held it is.
+const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept']);
 
-/**
- * The plan's notices the page says. All of them where it is known which part translates which; else two texts that
- * merely differ are the mismatch notice's business, and only the lines that will not be translated are named: without
- * them nothing on the page tells.
- */
+/** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
 export function noticesToSay(draft: Draft): readonly Notice[] {
   const { notices } = planOf(draft);
-  if (pairingKnown(draft)) return notices;
-  const held = notices.some(({ kind }) => LEFT_BESIDE_PAIRS.has(kind))
-    && [...documentOf(draft).src].some(part => part.owners.length > 0);
-  return notices.filter(({ kind }) => LEFT_BY_EDITS.has(kind) || (held && LEFT_BESIDE_PAIRS.has(kind)));
+  if (pairingKnown(draft) || !notices.some(({ kind }) => NO_NEWS.has(kind))) return notices;
+  const beside = [...documentOf(draft).src].some(part => part.owners.length > 0);
+  return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
 }
 
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */

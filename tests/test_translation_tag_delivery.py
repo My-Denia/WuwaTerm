@@ -3,8 +3,9 @@
 The shared Rust kernel decides whether a source's paired tags survive in the
 answer (``paired_tag_integrity``); these tests pin the Python policy around it
 with the real kernel: a broken pair is never delivered, one corrective call may
-fix it in either direction, and a valid draft is still returned when the repair
-finds only term or number defects. Kernel-level tree semantics (sibling
+fix it in either direction, and in ``zh->en`` that call may move markup but not
+rewrite a word unless the draft also lost paragraphs. A draft that lost
+paragraphs gets its whole request again. Kernel-level tree semantics (sibling
 reorder, duplicates, re-parenting, attributes) are tested in
 ``crates/wuwaterm-text-kernel/src/structure_check/tag_integrity.rs`` and are
 not repeated here.
@@ -19,10 +20,12 @@ import pytest
 
 from tests._product_test_helpers import ScriptedLlm, enable_llm_env
 from tests.conftest import make_terms_db
+from wuwaterm.application import TranslationContext
 from wuwaterm.llm_transport import LLMTranslationError
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.termbase import UserGlossaryReference
 from wuwaterm.translation_plan import (
     ANO_READING_INSTRUCTION,
     INLINE_TAG_INSTRUCTION,
@@ -63,13 +66,22 @@ def _translate(translator, text, *, to_chinese, context=None):
 
 def _repair(translator, source: str, draft: str):
     async def run():
+        policy = translator.request_policy(to_chinese=False)
         try:
             return await translator._post_verified_translation(
                 source,
                 draft,
-                to_chinese=False,
-                before_llm_call=None,
-                expected_terms=(),
+                request=translator._segment_request(
+                    translator._prepare_unit(source, to_chinese=False),
+                    to_chinese=False,
+                    context=None,
+                    before_llm_call=None,
+                    policy=policy,
+                    execution_budget=None,
+                    llm_config=None,
+                ),
+                answer=draft,
+                policy=policy,
             )
         finally:
             await translator.aclose()
@@ -77,11 +89,11 @@ def _repair(translator, source: str, draft: str):
     return asyncio.run(run())
 
 
-def _run_protected(translator, protected):
+def _run_protected(translator, protected, *, context=None):
     async def run():
         try:
             return await translator.translate_protected_async(
-                protected, to_chinese=False
+                protected, to_chinese=False, context=context
             )
         finally:
             await translator.aclose()
@@ -296,7 +308,7 @@ def test_zh_en_tag_retry_that_damages_paragraphs_is_rejected(tmp_path):
     assert _repair(translator, SOURCE_PARAGRAPHS, "At dusk, the old lighthouse is lit.\n\nThe sea wind is cold.") is None
 
 
-def test_paragraph_repair_keeps_a_tag_fix_when_layout_is_not_worse(tmp_path):
+def test_a_tag_fix_is_kept_when_the_layout_is_not_worse(tmp_path):
     from wuwaterm.application import TranslationContext
 
     translator, _llm = _translator(
@@ -345,7 +357,7 @@ def test_en_zh_line_mismatch_after_fixed_paragraphs_is_not_aggravated(tmp_path):
     assert _translate(translator, source, to_chinese=True) == retry
 
 
-def test_zh_en_tag_repair_explains_an_existing_layout_defect(tmp_path):
+def test_zh_en_tag_repair_may_also_restore_a_missing_paragraph(tmp_path):
     translator, llm = _translator(
         tmp_path,
         (
@@ -356,13 +368,69 @@ def test_zh_en_tag_repair_explains_an_existing_layout_defect(tmp_path):
     assert _repair(
         translator,
         SOURCE_PARAGRAPHS,
-        "At dusk, the old lighthouse is lit. The sea wind is cold.",
+        "At dusk, the old lighthouse is lit.",
     ) == "<te href=1>At dusk, the old lighthouse is lit.</te>\n\nThe sea wind is cold."
     assert "exactly 2 paragraphs" in llm.system(0)
 
 
+@pytest.mark.parametrize("html", [False, True], ids=["plain", "html"])
+@pytest.mark.parametrize("short", [False, True], ids=["tag", "paragraph"])
+def test_a_retry_repeats_the_whole_request_and_keeps_names(tmp_path, short, html):
+    source = "暮色里，<te href=1>旧灯塔</te>亮着。\n\n心说：“拿好潮心石。”"
+    context = TranslationContext(
+        user_glossary_references=(
+            UserGlossaryReference(
+                id="g1", source="潮心石", target="Tideheart",
+                direction="en", kind="preferred_term",
+            ),
+        )
+    )
+
+    def answer(_request, body, index):
+        user = body["messages"][-1]["content"]
+        (name,) = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", user)
+        edges = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", user) or ["", ""]
+        text = (
+            "At dusk, <te href=1>the old lighthouse</te> is lit.\n\n"
+            f'{name} said, "Keep the Tideheart."'
+        )
+        if index == 0:
+            text = re.sub(r"</?te[^>]*>", "", text)
+            if short:
+                text = f"At dusk, the old lighthouse is lit, says {name}."
+        return edges[0] + text + edges[1]
+
+    translator, llm = _translator(
+        tmp_path,
+        (),
+        records=(TermRecord("resonator", "fixture", "1", "1", "心", "Hsin"),),
+        responder=answer,
+    )
+    if html:
+        protected = ProtectedText(
+            ("", source, ""), (ProtectedStructure("<b>"), ProtectedStructure("</b>"))
+        )
+        result = _run_protected(translator, protected, context=context).visible_segments[1]
+    else:
+        result = _translate(translator, source, to_chinese=False, context=context)
+
+    assert result == (
+        "At dusk, <te href=1>the old lighthouse</te> is lit.\n\n"
+        'Hsin said, "Keep the Tideheart."'
+    )
+    first, second = llm.bodies
+    assert "Tideheart" in first["messages"][0]["content"]
+    assert second["messages"][0]["content"].startswith(first["messages"][0]["content"])
+    assert second["messages"][1:] == first["messages"][1:]
+    # The draft is shown as the model wrote it, token included, or the model
+    # copies the restored name and the token goes missing.
+    draft = second["messages"][0]["content"].rpartition("\nDraft: ")[2]
+    assert "__WUWA_TERM_" in draft
+    assert ("exactly 2 paragraphs" in draft) is short
+
+
 # --------------------------------------------------------------------------
-# A tag retry may not trade tags for numbers, placeholders or a known name
+# A tag retry may not trade tags for numbers or placeholders
 # --------------------------------------------------------------------------
 
 
@@ -390,47 +458,31 @@ def test_zh_en_tag_retry_that_loses_a_number_or_placeholder_is_rejected(
     assert llm.calls == 1
 
 
-def test_zh_en_tag_retry_keeps_a_confirmed_official_name(tmp_path):
-    source = "暮色里，<te href=1>今汐</te>来了。"
-    retry = "<te href=1>At dusk</te>, Jinhsi arrived."
-    translator, _llm = _translator(
-        tmp_path,
-        (retry,),
-        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
-    )
-
-    assert _repair(translator, source, "At dusk, Jinhsi arrived.") == retry
-
-
-def test_zh_en_tag_retry_that_loses_a_confirmed_name_is_rejected(tmp_path):
-    translator, _llm = _translator(
-        tmp_path,
-        ("<te href=1>At dusk</te>, Jinxi arrived.",),
-        records=(TermRecord("resonator", "fixture", "1", "1", "今汐", "Jinhsi"),),
-    )
-
-    assert _repair(
-        translator, "暮色里，<te href=1>今汐</te>来了。", "At dusk, Jinhsi arrived."
-    ) is None
-
-
 # --------------------------------------------------------------------------
 # en->zh: the existing post-verify call carries the tag criterion too
 # --------------------------------------------------------------------------
 
 
-def test_en_zh_tag_damage_joins_the_post_verify_repair(tmp_path):
-    translator, llm = _translator(
-        tmp_path,
+@pytest.mark.parametrize(
+    ("source", "draft", "retry"),
+    [
         (
-            "暮色里，<color=Red>灯亮着。",
+            "At dusk, the <color=Red>lighthouse</color> is lit.",
+            "暮色里，<color=Red>灯塔亮着。",
             "暮色里，<color=Red>灯塔</color>闪烁着。",
         ),
-    )
+        ("Line one.<br>Line two.", "第一行。", "第一行。<br>第二行。"),
+        (
+            "Use the <color=Red>Echo</color> now.",
+            "现在就使用。",
+            "现在就使用<color=Red>声骸</color>。",
+        ),
+    ],
+)
+def test_en_zh_lost_tag_comes_back_with_the_words_it_enclosed(tmp_path, source, draft, retry):
+    translator, llm = _translator(tmp_path, (draft, retry))
 
-    assert _translate(
-        translator, "暮色里，<color=Red>灯塔</color>亮着。", to_chinese=True
-    ) == "暮色里，<color=Red>灯塔</color>闪烁着。"
+    assert _translate(translator, source, to_chinese=True) == retry
     assert llm.calls == 2
 
 

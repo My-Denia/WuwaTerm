@@ -16,6 +16,7 @@ import re
 import httpx
 import pytest
 
+from tests._product_test_helpers import lowercase_pairs_json
 from wuwaterm.application import (
     KIND_EXACT,
     ProtectedStructure,
@@ -24,6 +25,7 @@ from wuwaterm.application import (
     lookup_exact_terms,
     translate_request_async,
 )
+from wuwaterm.constants import LOWERCASE_ENGLISH_PAIRS_KEY
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.sentence import (
@@ -974,6 +976,33 @@ def test_named_speaker_label_keeps_its_reference_beside_generic_labels(tmp_path)
     }
 
 
+def test_reference_uses_the_lowercase_official_sentences_use(tmp_path):
+    def pairs(name: str, value: str) -> dict[str, str]:
+        (tmp_path / name).mkdir()
+        translator = _service(
+            tmp_path / name,
+            (
+                _record("学生", "Student", category="speaker", table="speaker"),
+                _record("今汐", "Jinhsi"),
+            ),
+            metadata=((LOWERCASE_ENGLISH_PAIRS_KEY, value),),
+        )
+        zh_en = _lock(translator, "今汐问学生。", to_chinese=False)
+        # Chinese output never spells the English form, so it is left alone.
+        en_zh = _lock(translator, "Jinhsi asked the Student.", to_chinese=True)
+        assert ("学生", "Student") in {(ref.zh, ref.en) for ref in en_zh.references}
+        formatted = translator._lock_protected_terms_with_references(
+            ProtectedText(("今汐问学生。",), ()), to_chinese=False
+        )
+        assert formatted.references == zh_en.references
+        return {ref.zh: ref.en for ref in zh_en.references}
+
+    value = lowercase_pairs_json([("学生", "Student", 12, 2)])
+    assert pairs("built", value) == {"学生": "student", "今汐": "Jinhsi"}
+    # A damaged value must not stop translation.
+    assert pairs("damaged", "{}") == {"学生": "Student", "今汐": "Jinhsi"}
+
+
 def test_generic_speaker_label_is_not_a_reference_but_exact_hit_still_answers(
     tmp_path, monkeypatch
 ):
@@ -1050,9 +1079,8 @@ def test_protected_text_uses_the_nfkc_middle_dot_spelling(tmp_path):
 
 def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
     # A quoted spelling and a one-word name continued by an unknown capitalized
-    # word are only formal evidence. They keep their exact spans, are graded
-    # ambiguous/optional instead of preferred, and render as POSSIBLY at, never
-    # as a hard NOT at. The #635 retry check still sees them.
+    # word are only formal evidence. They keep their exact spans and render as
+    # POSSIBLY at, never as a hard NOT at.
     translator = _service(
         tmp_path,
         (_record("阿尔法", "Alpha"), _record("贝塔", "Beta")),
@@ -1073,22 +1101,6 @@ def test_position_uncertain_name_is_not_preferred_and_keeps_its_span(tmp_path):
     assert by_surface == {
         "Alpha": ["admitted", "uncertain", "uncertain", "admitted"],
     }
-
-    ledger = plan.evidence_ledger
-    assert ledger is not None
-    graded = [
-        (mention.decision, mention.obligation)
-        for mention in ledger.mentions
-        if mention.surface == "Alpha"
-    ]
-    assert sorted(graded) == sorted(
-        [
-            ("linked", "preferred"),
-            ("linked", "preferred"),
-            ("ambiguous", "optional"),
-            ("ambiguous", "optional"),
-        ]
-    )
 
     prompt = _prompt(plan, to_chinese=True)
     assert "Scoped term references:\n" in prompt

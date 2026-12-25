@@ -312,15 +312,12 @@ def extract_tags(text: str) -> tuple[str, ...]:
     return tuple(match.group() for match in _TAG_RE.finditer(text))
 
 
-def tag_spans(text: str) -> tuple[tuple[int, int], ...]:
-    """Half-open spans of inline tag tokens, from the shared markup scanner.
+def is_gender_switch(text: str) -> bool:
+    """Whether ``text`` is one ``{Male=...;Female=...}`` switch.
 
-    Each span is exactly one token of :func:`extract_tags`: the tag name, its
-    attributes and values (including ``<ano=...>`` annotation values), and the
-    closing bracket. Callers that must tell markup from body prose use this
-    instead of re-deriving tag boundaries with a second pattern.
+    A Chinese answer may separate the values with a fullwidth semicolon.
     """
-    return tuple(match.span() for match in _TAG_RE.finditer(text))
+    return _GENDER_SWITCH_RE.fullmatch(text.replace("；", ";")) is not None
 
 
 def same_tag_repair_body(source: str, draft: str, retry: str) -> bool:
@@ -424,6 +421,9 @@ _MARKUP_RE = re.compile(
     r"|(?<![A-Za-z0-9])%(?:\d+\$)?[+\-#]*0*(?:[1-9]\d*)?(?:\.\d+)?"
     r"[diouxXeEfFgGcrs](?![A-Za-z0-9])"
 )
+_ATTR_PAIR_RE = re.compile(
+    r"""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
+)
 CUS_TEMPLATE_RE = re.compile(r"\{Cus:[A-Za-z]{1,16},[^{}<>\n]{0,160}\}")
 SAP_TAG_RE = re.compile(r"</?SapTag(?:[ =/][^<>\n]{0,96})?>")
 BUILD_RE = re.compile(
@@ -462,11 +462,6 @@ class StructureLayout:
 class SegmentStructureReport:
     findings: tuple[StructureFinding, ...]
     layout: StructureLayout
-
-
-def is_blank(text: str) -> bool:
-    """No visible scalar: only WHITESPACE and invisible format characters."""
-    return all(char in WHITESPACE or unicodedata.category(char) == "Cf" for char in text)
 
 
 def _materialize_structure_report(
@@ -512,597 +507,10 @@ def check_segments_batch(
 
 
 # --------------------------------------------------------------------------
-# Layer-1 semantic tag-binding check & shadow-mode integrity severity
-# (kept outside STRUCTURE_RULES / structure-check-v1 to preserve the wire
-# contract locked by OpenAPI, Web BFF and the WASM kernel)
-# --------------------------------------------------------------------------
-
-TAG_BINDING_RULE_ID: Literal["tag_binding"] = "tag_binding"
-TagIntegritySeverity = Literal["fatal_corruption", "display_only"]
-TAG_SEVERITY_FATAL: Literal["fatal_corruption"] = "fatal_corruption"
-TAG_SEVERITY_DISPLAY_ONLY: Literal["display_only"] = "display_only"
-
-_TAG_MASK_RE = re.compile(
-    rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
-    rf"|{CUS_TEMPLATE_RE.pattern}"
-    rf"|{_TAG_RE.pattern}"
-)
-# Numeric anchors: integers, comma-grouped thousands, decimals, dotted versions
-# (e.g. `3.7.8`), optional percent sign, and optional bare unit suffix so
-# `<b>20秒</b>` and `<b>20s</b>` share the same numeric anchor `20`.
-# Full-width characters are normalized per token via NFKC.
-_ANCHOR_NUMBER_RE = re.compile(
-    r"(?<![A-Za-z0-9_.])"
-    r"(?:[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+(?![0-9０-９])|[0-9０-９]+)"
-    r"(?:[.．][0-9０-９]+)*"
-    r"[%％]?"
-    r"(?![0-9０-９_]|(?!(?:ms|cm|km|sec|min|[smxX])(?![A-Za-z0-9_]))[A-Za-z])"
-)
-# Latin / code token anchors: model/build codes containing digits (`S0R1`,
-# `SOL-3`, `T-G0NG`), underscore/colon identifiers (`foo_bar`, `ns::id`), or
-# uppercase abbreviations of length >= 2 (`HP`, `ATK`, `DEF`, `CRIT`).
-_ANCHOR_CODE_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z0-9_])[A-Za-z][A-Za-z0-9_]*"
-    r"(?:-(?!\d+(?:\.\d+)?[%％])[A-Za-z0-9_]+|::[A-Za-z0-9_]+)*"
-    r"(?![A-Za-z0-9_])"
-)
-# Left-hand uppercase acronym prefix in `<ACR>-<digits>` forms (`HP-100`,
-# `HP-1.5`, `SOL-3`), emitted alongside the full code token so target-side
-# matching never hides an acronym inside a stat formula.
-_HYPHEN_ACRONYM_PREFIX_RE = re.compile(r"^([A-Z]{2,})(?=-\d)")
-_GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
-# Loose HTML/game tag scanner for shadow-mode classification so long `<a href=...>`
-# URLs (> 96 chars) and unclosed angle-bracket tags are still inspected.
-_ANY_TAG_OPEN_CLOSE_RE = re.compile(r"<(/?)([A-Za-z][A-Za-z0-9_-]*)([^<>]*)>")
-_UNCLOSED_TAG_RE = re.compile(
-    r"<(?:/[A-Za-z]|[A-Za-z][A-Za-z0-9_-]*)(?:[^<>]*)(?=<|$)"
-)
-_ATTR_PAIR_RE = re.compile(
-    r"""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))"""
-)
-_DISPLAY_ONLY_TAGS: frozenset[str] = frozenset(
-    {
-        "b",
-        "strong",
-        "i",
-        "em",
-        "u",
-        "ins",
-        "s",
-        "strike",
-        "del",
-        "sub",
-        "sup",
-        "span",
-        "small",
-        "mark",
-        "code",
-        "pre",
-        "color",
-        "size",
-        "br",
-    }
-)
-_SENSITIVE_ATTR_NAMES: frozenset[str] = frozenset(
-    {"href", "src", "url", "emoji-id", "data-href", "target"}
-)
-
-
-@dataclass(frozen=True)
-class _ParsedTagPair:
-    signature: tuple[str, str]
-    open_end: int
-    close_start: int
-
-
-@dataclass(frozen=True)
-class _TagPairScan:
-    pairs: tuple[_ParsedTagPair, ...]
-    has_unbalanced: bool
-
-
-@dataclass(frozen=True)
-class _AnchorHit:
-    key: str
-    start: int
-    end: int
-    text: str
-
-
-def _scan_paired_tags(text: str) -> _TagPairScan:
-    """Scan inline tags using the same stack-pairing discipline as the kernel."""
-    open_stack: list[tuple[str, str, int]] = []
-    open_by_name: dict[str, list[int]] = {}
-    pairs: list[_ParsedTagPair] = []
-    has_unbalanced = False
-
-    for match in _TAG_RE.finditer(text):
-        token = match.group(0)
-        is_closing = bool(match.group(1))
-        name = match.group(2)
-        if token.endswith("/>"):
-            continue
-        if not is_closing:
-            rest = token[1 + len(name) : -1]
-            sig = attribute_signature(name, rest)
-            open_by_name.setdefault(name, []).append(len(open_stack))
-            open_stack.append((name, sig, match.end()))
-            continue
-        positions = open_by_name.get(name)
-        if not positions:
-            has_unbalanced = True
-            continue
-        target_pos = positions[-1]
-        while len(open_stack) > target_pos + 1:
-            dangling_name, _dangling_sig, _dangling_end = open_stack.pop()
-            open_by_name[dangling_name].pop()
-            has_unbalanced = True
-        opener_name, opener_sig, opener_end = open_stack.pop()
-        open_by_name[opener_name].pop()
-        pairs.append(
-            _ParsedTagPair(
-                signature=(opener_name, opener_sig),
-                open_end=opener_end,
-                close_start=match.start(),
-            )
-        )
-
-    if open_stack:
-        has_unbalanced = True
-    return _TagPairScan(pairs=tuple(pairs), has_unbalanced=has_unbalanced)
-
-
-def _mask_markup_preserving_offsets(text: str) -> str:
-    """Replace tags, `{Cus:...}` directives and internal tokens with spaces."""
-    return _TAG_MASK_RE.sub(lambda m: " " * len(m.group(0)), text)
-
-
-def _normalize_numeric_anchor(raw: str) -> str:
-    """Normalize width, thousands separators, and single-dot decimal zeros."""
-    norm = unicodedata.normalize("NFKC", raw)
-    has_percent = norm.endswith("%")
-    body = norm[:-1] if has_percent else norm
-    body = _GROUP_COMMA_RE.sub("", body)
-    if body.count(".") == 1:
-        body = body.rstrip("0").rstrip(".") or "0"
-    return f"num:{body}%" if has_percent else f"num:{body}"
-
-
-def _classify_code_token(raw: str) -> str | None:
-    """Return a normalized anchor key for Latin/code tokens, or None for prose."""
-    token = raw.rstrip(".")
-    if not token:
-        return None
-    has_digit = any(ch.isdigit() for ch in token)
-    has_code_punct = "_" in token or "::" in token
-    if has_digit or has_code_punct:
-        return f"tok:{token.casefold()}"
-    if len(token) >= 2 and token.isalpha() and token.isupper():
-        # Exact uppercase match avoids colliding `IN`/`ON`/`AT` with prose words.
-        return f"acr:{token}"
-    return None
-
-
-def _extract_anchor_occurrences(
-    text: str,
-    *,
-    atomic_tok_keys: frozenset[str] | None = None,
-) -> list[_AnchorHit]:
-    """Extract code tokens and standalone numeric anchors.
-
-    When ``atomic_tok_keys`` is ``None`` (source side), every recognized ``tok:``
-    code token stays atomic so its inner digits and acronym prefix never pollute
-    independent anchors (e.g. ``SOL-3`` never interferes with a standalone ``3``).
-    When ``atomic_tok_keys`` is provided (target side), tokens present in the
-    source stay atomic while newly merged tokens (e.g. ``HP-100`` formed by
-    stripping a tag between ``HP-`` and ``100``) expand their inner numeric and
-    ``<ACR>-<digits>`` acronym-prefix anchors.
-    """
-    masked = _mask_markup_preserving_offsets(text)
-    hits: list[_AnchorHit] = []
-    atomic_spans: list[tuple[int, int]] = []
-    for match in _ANCHOR_CODE_TOKEN_RE.finditer(masked):
-        raw = match.group(0)
-        key = _classify_code_token(raw)
-        if key is None:
-            continue
-        start, end = match.start(), match.end()
-        hits.append(_AnchorHit(key=key, start=start, end=end, text=text[start:end]))
-        if not key.startswith("tok:"):
-            continue
-        if atomic_tok_keys is None or key in atomic_tok_keys:
-            atomic_spans.append((start, end))
-            continue
-        prefix_match = _HYPHEN_ACRONYM_PREFIX_RE.match(raw)
-        if prefix_match is not None:
-            prefix = prefix_match.group(1)
-            prefix_end = start + len(prefix)
-            hits.append(
-                _AnchorHit(
-                    key=f"acr:{prefix}",
-                    start=start,
-                    end=prefix_end,
-                    text=text[start:prefix_end],
-                )
-            )
-    span_idx = 0
-    for match in _ANCHOR_NUMBER_RE.finditer(masked):
-        start, end = match.start(), match.end()
-        while span_idx < len(atomic_spans) and atomic_spans[span_idx][1] <= start:
-            span_idx += 1
-        if (
-            span_idx < len(atomic_spans)
-            and atomic_spans[span_idx][0] <= start
-            and end <= atomic_spans[span_idx][1]
-        ):
-            continue
-        raw = match.group(0)
-        hits.append(
-            _AnchorHit(
-                key=_normalize_numeric_anchor(raw),
-                start=start,
-                end=end,
-                text=text[start:end],
-            )
-        )
-    hits.sort(key=lambda hit: (hit.start, hit.end))
-    return hits
-
-
-def _span_position_for_pairs(
-    start: int, end: int, pairs: Sequence[_ParsedTagPair]
-) -> Literal["inside", "outside", "straddles"]:
-    """Whether ``[start, end)`` lies inside any pair, outside all, or crosses one."""
-    for pair in pairs:
-        if start >= pair.open_end and end <= pair.close_start:
-            return "inside"
-    for pair in pairs:
-        if not (end <= pair.open_end or start >= pair.close_start):
-            return "straddles"
-    return "outside"
-
-
-def _find_entity_spans(masked: str, term: str) -> list[tuple[int, int]]:
-    """Find occurrences of ``term`` in masked text with ASCII word boundaries."""
-    if not term:
-        return []
-    is_ascii_word = term.isascii() and any(ch.isalnum() for ch in term)
-    if is_ascii_word:
-        pattern = re.compile(
-            rf"(?<![A-Za-z0-9_]){re.escape(term)}(?![A-Za-z0-9_])",
-            re.IGNORECASE,
-        )
-        return [(m.start(), m.end()) for m in pattern.finditer(masked)]
-    spans: list[tuple[int, int]] = []
-    start = 0
-    while True:
-        idx = masked.find(term, start)
-        if idx < 0:
-            break
-        spans.append((idx, idx + len(term)))
-        start = idx + len(term)
-    return spans
-
-
-def check_tag_binding(
-    source: str,
-    target: str,
-    *,
-    entity_pairs: Sequence[tuple[str, str]] = (),
-) -> tuple[StructureFinding, ...]:
-    """Check whether objective anchors stay inside their source inline tags.
-
-    Detects cases where a paired inline tag in ``source`` exclusively holds an
-    objective anchor (numeric value/percentage/star count, Latin/code token,
-    or caller-supplied official entity mapping), the matching ``(name, attrs)``
-    tag pair still exists in ``target``, yet the anchor appears exclusively
-    *outside* that tag in ``target`` (for example,
-    ``<b>5星</b>共鸣者`` -> ``5-Star <b>Resonator</b>``).
-
-    Legal bilingual reordering (``<b>5星</b><i>共鸣者</i>`` ->
-    ``<i>Resonator</i> of <b>5-Star</b>``), prose-only modifiers without
-    anchors, anchors that already appear both inside and outside the tag on
-    either side, and completely dropped tags (handled by
-    ``placeholder_missing`` / ``paired_tag_integrity``) yield no finding.
-
-    This rule is intentionally separate from ``check_segment_structure`` so
-    ``structure-check-v1`` wire contracts remain unchanged.
-    """
-    source_scan = _scan_paired_tags(source)
-    if not source_scan.pairs:
-        return ()
-    target_scan = _scan_paired_tags(target)
-    if not target_scan.pairs:
-        return ()
-
-    source_by_sig: dict[tuple[str, str], list[_ParsedTagPair]] = {}
-    for pair in source_scan.pairs:
-        source_by_sig.setdefault(pair.signature, []).append(pair)
-    target_by_sig: dict[tuple[str, str], list[_ParsedTagPair]] = {}
-    for pair in target_scan.pairs:
-        target_by_sig.setdefault(pair.signature, []).append(pair)
-
-    shared_sigs = [sig for sig in source_by_sig if sig in target_by_sig]
-    if not shared_sigs:
-        return ()
-
-    source_hits = _extract_anchor_occurrences(source)
-    source_tok_keys = frozenset(
-        hit.key for hit in source_hits if hit.key.startswith("tok:")
-    )
-    target_hits = _extract_anchor_occurrences(target, atomic_tok_keys=source_tok_keys)
-    source_masked = _mask_markup_preserving_offsets(source) if entity_pairs else ""
-    target_masked = _mask_markup_preserving_offsets(target) if entity_pairs else ""
-
-    findings: list[StructureFinding] = []
-    seen_spans: set[tuple[tuple[int, int], tuple[int, int]]] = set()
-
-    for sig in shared_sigs:
-        src_pairs = source_by_sig[sig]
-        tgt_pairs = target_by_sig[sig]
-
-        src_inside: dict[str, _AnchorHit] = {}
-        src_outside: set[str] = set()
-        for hit in source_hits:
-            pos = _span_position_for_pairs(hit.start, hit.end, src_pairs)
-            if pos == "inside":
-                src_inside.setdefault(hit.key, hit)
-            elif pos == "outside":
-                src_outside.add(hit.key)
-
-        exclusive_src = {
-            key: hit for key, hit in src_inside.items() if key not in src_outside
-        }
-        if exclusive_src:
-            tgt_inside: set[str] = set()
-            tgt_outside: dict[str, _AnchorHit] = {}
-            for hit in target_hits:
-                if hit.key not in exclusive_src:
-                    continue
-                pos = _span_position_for_pairs(hit.start, hit.end, tgt_pairs)
-                if pos == "inside":
-                    tgt_inside.add(hit.key)
-                elif pos == "outside":
-                    tgt_outside.setdefault(hit.key, hit)
-
-            for key, src_hit in exclusive_src.items():
-                if key in tgt_inside or key not in tgt_outside:
-                    continue
-                tgt_hit = tgt_outside[key]
-                span_key = ((src_hit.start, src_hit.end), (tgt_hit.start, tgt_hit.end))
-                if span_key in seen_spans:
-                    continue
-                seen_spans.add(span_key)
-                findings.append(
-                    StructureFinding(
-                        rule_id=TAG_BINDING_RULE_ID,
-                        source_span=StructureSpan(
-                            src_hit.start, src_hit.end, src_hit.text
-                        ),
-                        target_span=StructureSpan(
-                            tgt_hit.start, tgt_hit.end, tgt_hit.text
-                        ),
-                    )
-                )
-
-        if not entity_pairs:
-            continue
-        for src_name, tgt_name in entity_pairs:
-            if not src_name or not tgt_name:
-                continue
-            src_spans = _find_entity_spans(source_masked, src_name)
-            if not src_spans:
-                continue
-            src_ent_inside: tuple[int, int] | None = None
-            src_ent_outside = False
-            for start, end in src_spans:
-                pos = _span_position_for_pairs(start, end, src_pairs)
-                if pos == "inside" and src_ent_inside is None:
-                    src_ent_inside = (start, end)
-                elif pos == "outside":
-                    src_ent_outside = True
-            if src_ent_inside is None or src_ent_outside:
-                continue
-
-            tgt_candidates: list[tuple[int, int]] = []
-            tgt_candidates.extend(_find_entity_spans(target_masked, tgt_name))
-            if src_name != tgt_name:
-                tgt_candidates.extend(_find_entity_spans(target_masked, src_name))
-            if not tgt_candidates:
-                continue
-            tgt_ent_inside = False
-            tgt_ent_outside: tuple[int, int] | None = None
-            for start, end in sorted(set(tgt_candidates)):
-                pos = _span_position_for_pairs(start, end, tgt_pairs)
-                if pos == "inside":
-                    tgt_ent_inside = True
-                elif pos == "outside" and tgt_ent_outside is None:
-                    tgt_ent_outside = (start, end)
-            if tgt_ent_inside or tgt_ent_outside is None:
-                continue
-            span_key = (src_ent_inside, tgt_ent_outside)
-            if span_key in seen_spans:
-                continue
-            seen_spans.add(span_key)
-            findings.append(
-                StructureFinding(
-                    rule_id=TAG_BINDING_RULE_ID,
-                    source_span=StructureSpan(
-                        src_ent_inside[0],
-                        src_ent_inside[1],
-                        source[src_ent_inside[0] : src_ent_inside[1]],
-                    ),
-                    target_span=StructureSpan(
-                        tgt_ent_outside[0],
-                        tgt_ent_outside[1],
-                        target[tgt_ent_outside[0] : tgt_ent_outside[1]],
-                    ),
-                )
-            )
-
-    return tuple(findings)
-
-
-def _gender_switch_signature(token: str) -> str:
-    """Normalize a `{Male=...;Female=...}` switch to its branch keys."""
-    if not _GENDER_SWITCH_RE.fullmatch(token):
-        return token
-    parts = [part.split("=", 1)[0] + "=" for part in token[1:-1].split(";")]
-    return "{" + ";".join(parts) + "}"
-
-
-def _non_tag_placeholder_counts(text: str) -> Counter[str]:
-    """Multiset of non-tag placeholders/template params in ``text``."""
-    counts: Counter[str] = Counter()
-    for token in extract_placeholders(text):
-        if _TAG_RE.fullmatch(token):
-            continue
-        counts[_gender_switch_signature(token)] += 1
-    return counts
-
-
-def _sensitive_tag_attr_counts(text: str) -> Counter[tuple[str, str, str]]:
-    """Multiset of ``(tag_name, attr_name, attr_value)`` for links and media IDs."""
-    counts: Counter[tuple[str, str, str]] = Counter()
-    for match in _ANY_TAG_OPEN_CLOSE_RE.finditer(text):
-        if match.group(1):
-            continue
-        name = match.group(2).lower()
-        raw_attrs = match.group(3)
-        if not raw_attrs:
-            continue
-        for attr_match in _ATTR_PAIR_RE.finditer(raw_attrs):
-            attr_name = attr_match.group(1).lower()
-            if attr_name not in _SENSITIVE_ATTR_NAMES:
-                continue
-            attr_val = attr_match.group(2) or attr_match.group(3) or attr_match.group(4) or ""
-            counts[(name, attr_name, attr_val)] += 1
-    return counts
-
-
-def _link_opener_counts(text: str) -> Counter[str]:
-    """Multiset of exact normalized ``<a ...>`` opener payloads in ``text``."""
-    counts: Counter[str] = Counter()
-    for match in _ANY_TAG_OPEN_CLOSE_RE.finditer(text):
-        if match.group(1) or match.group(2).lower() != "a":
-            continue
-        raw_attrs = " ".join(match.group(3).split())
-        counts[raw_attrs] += 1
-    return counts
-
-
-def _visible_prose_text(text: str) -> str:
-    """Strip inline HTML/game tags while preserving placeholders and visible prose."""
-    return _ANY_TAG_OPEN_CLOSE_RE.sub("", _TAG_RE.sub("", text))
-
-
-def classify_tag_integrity_failure(
-    source: str,
-    target: str,
-    findings: Sequence[StructureFinding] | None = None,
-) -> TagIntegritySeverity:
-    """Shadow-mode classifier: ``fatal_corruption`` vs ``display_only``.
-
-    Pure helper for offline replay and telemetry only; it does not alter
-    current delivery gating. Fails closed toward ``fatal_corruption`` whenever
-    an output is empty, loses/duplicates/invents a non-tag placeholder or
-    template parameter, breaks tag balance/parsing, drops or alters link or
-    sensitive attributes (e.g. ``<a href=...>``), drops a display tag
-    completely, introduces a tag signature absent from ``source``, or carries
-    ``number_missing`` / ``number_unexpected`` / ``tag_binding`` findings.
-
-    Returns ``display_only`` only when the divergence is limited to legal
-    splitting or re-nesting of balanced pure display formatting tags already
-    present in ``source`` with all semantic anchors and links intact.
-    """
-    if not is_blank(source) and is_blank(target):
-        return TAG_SEVERITY_FATAL
-    if not is_blank(_visible_prose_text(source)) and is_blank(
-        _visible_prose_text(target)
-    ):
-        return TAG_SEVERITY_FATAL
-
-    active_findings = (
-        check_segment_structure(source, target).findings
-        if findings is None
-        else tuple(findings)
-    )
-    finding_rules = {finding.rule_id for finding in active_findings}
-    if finding_rules & {
-        "empty_target",
-        "tag_unbalanced",
-        "number_missing",
-        "number_unexpected",
-        TAG_BINDING_RULE_ID,
-    }:
-        return TAG_SEVERITY_FATAL
-
-    for finding in active_findings:
-        if finding.rule_id not in ("placeholder_missing", "placeholder_unexpected"):
-            continue
-        span = finding.source_span or finding.target_span
-        if span is None or not _TAG_RE.fullmatch(span.text):
-            return TAG_SEVERITY_FATAL
-
-    if _non_tag_placeholder_counts(source) != _non_tag_placeholder_counts(target):
-        return TAG_SEVERITY_FATAL
-
-    if len(_UNCLOSED_TAG_RE.findall(target)) > len(_UNCLOSED_TAG_RE.findall(source)):
-        return TAG_SEVERITY_FATAL
-
-    if check_tag_binding(source, target):
-        return TAG_SEVERITY_FATAL
-
-    if _link_opener_counts(source) != _link_opener_counts(target):
-        return TAG_SEVERITY_FATAL
-    if _sensitive_tag_attr_counts(source) != _sensitive_tag_attr_counts(target):
-        return TAG_SEVERITY_FATAL
-
-    source_scan = _scan_paired_tags(source)
-    target_scan = _scan_paired_tags(target)
-    if target_scan.has_unbalanced:
-        return TAG_SEVERITY_FATAL
-
-    source_sig_counts = Counter(pair.signature for pair in source_scan.pairs)
-    target_sig_counts = Counter(pair.signature for pair in target_scan.pairs)
-
-    # Every tag signature appearing in target must exist in source, and every
-    # non-display tag must keep its exact pair count.
-    for sig, tgt_count in target_sig_counts.items():
-        if sig not in source_sig_counts:
-            return TAG_SEVERITY_FATAL
-        if sig[0].lower() not in _DISPLAY_ONLY_TAGS and tgt_count != source_sig_counts[sig]:
-            return TAG_SEVERITY_FATAL
-
-    # No source tag pair may be completely dropped, and non-display tags may
-    # not change count. Display tags may split (tgt_count >= src_count) or
-    # re-nest as long as they remain balanced and preserve attributes.
-    for sig, src_count in source_sig_counts.items():
-        tgt_count = target_sig_counts.get(sig, 0)
-        if sig[0].lower() not in _DISPLAY_ONLY_TAGS:
-            if tgt_count != src_count:
-                return TAG_SEVERITY_FATAL
-        elif tgt_count < src_count:
-            return TAG_SEVERITY_FATAL
-
-    # Self-closing tags (including `<br/>`) cannot be legally split or
-    # re-nested; any loss or invention is fatal corruption.
-    source_self_closing_tokens = Counter(
-        t for t in extract_tags(source) if t.endswith("/>")
-    )
-    target_self_closing_tokens = Counter(
-        t for t in extract_tags(target) if t.endswith("/>")
-    )
-    if source_self_closing_tokens != target_self_closing_tokens:
-        return TAG_SEVERITY_FATAL
-
-    return TAG_SEVERITY_DISPLAY_ONLY
-
-
-# --------------------------------------------------------------------------
 # Streaming whole-document group splitter and alignment validator
 # --------------------------------------------------------------------------
 
+_GROUP_COMMA_RE = re.compile(r"(?<=\d),(?=\d{3}(?!\d))")
 _STREAM_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+\S")
 _STREAM_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
 _STREAM_UL_RE = re.compile(r"^[ \t]*[-*+•][ \t]+\S")
@@ -1207,37 +615,17 @@ def _strong_anchor_confirms(
     return False
 
 
-_HTML_PLACEHOLDER_RE = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
-
-
-def _html_placeholders(text: str) -> list[str]:
-    return _HTML_PLACEHOLDER_RE.findall(text)
-
-
-def _is_html_ph_only(line: str) -> bool:
-    return bool(_HTML_PLACEHOLDER_RE.search(line)) and not has_text(_HTML_PLACEHOLDER_RE.sub("", line))
-
-
 def _stream_token_shifted(
-    src_sigs: Sequence[LineSignature],
-    tgt_sigs: Sequence[LineSignature],
-    k: int,
-    line_group: Sequence[int] | None = None,
+    src_sigs: Sequence[LineSignature], tgt_sigs: Sequence[LineSignature], k: int
 ) -> bool:
-    """True only when a locally-unique token moved to an adjacent line (intra-group HTML moves allowed)."""
+    """True only when a locally-unique token moved to an adjacent line (a shift)."""
     missing = src_sigs[k].tokens - tgt_sigs[k].tokens
     return any(
-        (
-            k > 0
-            and tok in tgt_sigs[k - 1].tokens
-            and tok not in src_sigs[k - 1].tokens
-            and not (tok.startswith("ph:__WUWA_HTML_") and line_group and line_group[k - 1] == line_group[k])
-        )
+        (k > 0 and tok in tgt_sigs[k - 1].tokens and tok not in src_sigs[k - 1].tokens)
         or (
             k + 1 < len(tgt_sigs)
             and tok in tgt_sigs[k + 1].tokens
             and (k + 1 >= len(src_sigs) or tok not in src_sigs[k + 1].tokens)
-            and not (tok.startswith("ph:__WUWA_HTML_") and line_group and line_group[k + 1] == line_group[k])
         )
         for tok in missing
     )
@@ -1263,26 +651,18 @@ class StreamingGroupSplitter:
     def __init__(self, group_sources: Sequence[str]) -> None:
         self.group_sources = tuple(group_sources)
         self.group_bounds: list[tuple[int, int]] = []
-        self._group_term_ph_counts: list[Counter[str]] = []
-        self._html_ph_owner: dict[str, int] = {}
-        self._line_group: list[int] = []
-        self._src_html_only: list[bool] = []
+        self._group_ph_counts: list[Counter[str]] = []
         self._src_sigs: list[LineSignature] = []
         offset = 0
-        for g_idx, src in enumerate(self.group_sources):
+        for src in self.group_sources:
             lines = [line for line in src.split("\n") if has_text(line)]
             self.group_bounds.append((offset, offset + len(lines)))
-            self._group_term_ph_counts.append(internal_placeholder_counts(src, term_only=True))
-            for tok in _html_placeholders(src):
-                self._html_ph_owner[tok] = g_idx
-            self._line_group.extend([g_idx] * len(lines))
-            self._src_html_only.extend(_is_html_ph_only(line) for line in lines)
+            self._group_ph_counts.append(internal_placeholder_counts(src))
             self._src_sigs.extend(line_signature(line) for line in lines)
             offset += len(lines)
         self.total_expected = offset
         self._raw_lines: list[str] = []
         self._tgt_raw_indices: list[int] = []
-        self._group_extra_raw: dict[int, list[int]] = {}
         self._tgt_sigs: list[LineSignature] = []
         self._pending_tail = ""
         self.committed_count = 0
@@ -1293,12 +673,7 @@ class StreamingGroupSplitter:
         lo, hi = self.group_bounds[g_idx]
         if lo >= hi:
             return ""
-        raw_lo = self._tgt_raw_indices[lo]
-        raw_hi = self._tgt_raw_indices[hi - 1]
-        if extra := self._group_extra_raw.get(g_idx):
-            raw_lo = min(raw_lo, extra[0])
-            raw_hi = max(raw_hi, extra[-1])
-        return "\n".join(self._raw_lines[raw_lo : raw_hi + 1])
+        return "\n".join(self._raw_lines[self._tgt_raw_indices[lo] : self._tgt_raw_indices[hi - 1] + 1])
 
     def _commit_up_to(self, max_group_exclusive: int, cutoff: int | None) -> list[tuple[int, str]]:
         ready: list[tuple[int, str]] = []
@@ -1307,7 +682,7 @@ class StreamingGroupSplitter:
             if cutoff is not None and self.group_bounds[g_idx][1] > cutoff:
                 break
             sliced = self._slice_group(g_idx)
-            if internal_placeholder_counts(sliced, term_only=True) != self._group_term_ph_counts[g_idx]:
+            if internal_placeholder_counts(sliced) != self._group_ph_counts[g_idx]:
                 self.aborted = True
                 self.abort_reason = f"placeholder_mismatch@{g_idx}"
                 break
@@ -1328,36 +703,17 @@ class StreamingGroupSplitter:
         if not has_text(line):
             return None
         k = len(self._tgt_sigs)
-        html_phs = _html_placeholders(line)
-        if html_phs and _is_html_ph_only(line) and not (k < self.total_expected and self._src_html_only[k]):
-            owners = {self._html_ph_owner.get(tok) for tok in html_phs}
-            known = {o for o in owners if o is not None}
-            if len(known) > 1:
-                return f"html_cross_group@{k}"
-            if len(owners) == 1 and known:
-                owner = next(iter(known))
-                cur_g = self._line_group[k] if k < self.total_expected else len(self.group_bounds) - 1
-                valid = (owner == cur_g and owner >= self.committed_count) or (
-                    k < self.total_expected and k == self.group_bounds[cur_g][0]
-                    and owner == cur_g - 1 >= self.committed_count and cur_g not in self._group_extra_raw
-                )
-                if not valid:
-                    return f"html_cross_group@{k}"
-                self._group_extra_raw.setdefault(owner, []).append(raw_idx)
-                return None
         if k >= self.total_expected:
             return "line_count_exceeded"
-        if any((o := self._html_ph_owner.get(t)) is not None and o != self._line_group[k] for t in html_phs):
-            return f"html_cross_group@{k}"
         sig = line_signature(line)
         self._tgt_raw_indices.append(raw_idx)
         self._tgt_sigs.append(sig)
         neighbors = tuple(self._src_sigs[j] for j in (k - 1, k + 1) if 0 <= j < self.total_expected)
         if not _stream_struct_compatible(self._src_sigs[k], sig, neighbors):
             return f"struct_mismatch@{k}"
-        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k, self._line_group):
+        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
             return f"token_shift@{k}"
-        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1, self._line_group):
+        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
             return f"token_shift@{k - 1}"
         return None
 

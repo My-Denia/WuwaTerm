@@ -3,15 +3,15 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
+  answered, changeOf, documentOf, hasWritten, insertionOf, isTaken, isUnsaid, markSaid, noteWritten, pairingKnown, planDuring, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
-import { draftSlot, translateDocument } from './document-stream.ts';
+import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments, type AlignmentRemap } from './manuscript.js';
-import { Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan } from './ownership.ts';
+import { Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Plan, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -124,7 +124,7 @@ function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
     return draft.source === plan.source && draft.target === plan.expectedTarget
       && sameAlignments(draft.alignments, plan.staged.baseAlignments);
   }
-  return !draft.target.trim() || planOf(draft).pending.length > 0;
+  return !draft.target.trim() || planDuring(draft, plan.request).pending.length > 0;
 }
 
 /** Whether the run in memory can go on where it paused or stopped. The same test `sendTranslate` makes before each unit. */
@@ -155,24 +155,24 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 }
 
 /**
- * How a new run could go on from the boxes, if at all. 'known' when something says which part is missing: the manuscript
- * has alignments, or this page's translations wrote part of it. 'guess' when that is only inferred from the paragraphs,
- * which a finished translation that lost its blank lines matches just as well, so it is never the main action.
+ * How a new run could go on from the boxes, if at all. 'ask' when there are fewer paragraphs of translation than of source
+ * and nothing says which are missing: the person has to, and nothing is sent before. 'known' when the rest is.
  */
 export function resumableTranslate(
   host: WorkbenchHost,
   d: Draft = host.getState().draft,
   last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
-): 'known' | 'guess' | null {
+): 'known' | 'ask' | null {
   if (!d.source.trim() || !d.target.trim()) return null;
   // Where something says which part translates which, what waits says whether this translation is finished.
   if (!hasWritten(d) && holdsFinishedTranslation(host, d)) return null;
-  if (!buildTranslatePlan(host, d)) return null;
-  if (pairingKnown(d)) return 'known';
+  const { short, done } = planOf(d);
+  const asks = short.length > 0;
+  // With none of the source translated, and nothing saying which part is, what stands in the box is another text's.
+  if (!asks && ((!done.length && !pairingKnown(d)) || !buildTranslatePlan(host, d))) return null;
   // A quick result left over from another source is not the start of this one.
   if (!hasWritten(d) && last && last.text === d.target && last.source !== d.source) return null;
-  // The offer speaks in paragraphs, so with nothing else to go by the translation has to have fewer of them.
-  return isUnsaid(d) || paragraphCount(d.target) < paragraphCount(d.source) ? 'guess' : null;
+  return asks ? 'ask' : 'known';
 }
 
 /**
@@ -184,7 +184,7 @@ export function pendingTranslateSources(host: WorkbenchHost, run: RunState): { s
   // A staged run has written nothing yet: the boxes still hold the previous translation.
   if (run.kind !== 'translate' || !plan || plan.staged) return [];
   if (!isRunActive(run) && !canResumeTranslateRun(host)) return [];
-  return planOf(host.getState().draft).pending.map(({ start, end }) => ({ start, end }));
+  return planDuring(host.getState().draft, plan.request).pending.map(({ start, end }) => ({ start, end }));
 }
 
 function cachedTmSimilarIndex(host: WorkbenchHost, entries: readonly TmEntry[]): TmSimilarIndex {
@@ -367,9 +367,9 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   await composed(host, live);
   if (!live()) return;
   const sentDraft = plan.staged ? plan.staged.draft : host.getState().draft;
-  const planned = planOf(sentDraft);
+  const planned = planDuring(sentDraft, plan.request);
   // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
-  let hand = planned.notices.filter(notice => notice.kind === 'manual' || notice.kind === 'kept');
+  let hand = planned.notices.filter(notice => isTaken(notice) || notice.kind === 'kept');
   if (isUnsaid(sentDraft) && planned.pending.length) {
     markSaid(sentDraft);
     // Keep long-mode records aligned with the now-said ownership on the live draft even if the run is cancelled before landing.
@@ -388,7 +388,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   // texts it left. After an edit, or a pairing made or dropped by hand, they need not be.
   const asLeft = !planned.done.length || (!plan.edited && sentDraft.source === plan.source
     && sentDraft.target === plan.expectedTarget && doneRanges(planned) === plan.leftDone);
-  const request = ++requests;
+  const request = plan.request = ++requests;
   setDocument(sentDraft, mark(planned, request));
   const body = documentBody(host, {
     draft: sentDraft,
@@ -485,12 +485,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     plan.expectedTarget = nextTarget;
-    plan.leftDone = 'scope' in body ? undefined : doneRanges(planOf(nextDraft));
+    const left = planDuring(nextDraft, request);
+    plan.leftDone = 'scope' in body ? undefined : doneRanges(left);
     plan.received += 1;
     deliveredCount += 1;
     handledCount += 1;
     // Text added or a translation removed while the stream was open still waits.
-    const done = planOf(nextDraft).pending.length === 0;
+    const done = left.pending.length === 0;
     const lostAlignments = fillRemap ? alignmentNotice(workingDraft.alignments, fillRemap) : null;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
@@ -577,8 +578,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     segPromptRefs: unknown, requestId: string,
   ): boolean => {
     if (plan.staged || latest.source !== sentDraft.source) return false;
-    const latestPlan = planOf(latest);
-    mergeHandNotices(host, latest.source, latestPlan.notices.filter(n => n.kind === 'manual'));
+    const latestPlan = planDuring(latest, request);
+    mergeHandNotices(host, latest.source, latestPlan.notices.filter(isTaken));
     const waiting = within(latestPlan.pending, sentDraft.source, segStart, segEnd);
     if (!waiting.length) {
       // All of it was typed: nothing to write, however the answer is cut.
@@ -642,7 +643,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         const latest = host.getState().draft;
         const at = plan.staged ? 0
           : latest.source === sentDraft.source
-            ? planOf(latest).pending.find(slot => slot.start <= unit.core_start && unit.core_end <= slot.end)?.at
+            ? planDuring(latest, request).pending.find(slot => slot.start <= unit.core_start && unit.core_end <= slot.end)?.at
             : undefined;
         if (at !== undefined) liveDraft = draftSlot(host, at);
       },
@@ -678,7 +679,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     });
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
-    const remaining = planOf(host.getState().draft).pending.length;
+    const remaining = planDuring(host.getState().draft, request).pending.length;
     if (handledCount > 0 && remaining === 0) {
       finishDone();
       return;
@@ -701,8 +702,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   } catch (cause) {
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
-    if (handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
+    if (handledCount > 0 && planDuring(host.getState().draft, request).pending.length === 0) {
       finishDone();
+      return;
+    }
+    // Paused, the run was only waiting for the unit on its way. If the connection is lost then, that unit just stays
+    // untranslated, as if the pause had come before it; only an answer that refuses it is a failure to show.
+    if (host.getState().run.phase === 'paused' && (cause instanceof NetworkError || cause instanceof StreamCutError)) {
+      host.rt.inflight = null;
+      host.dispatchRun({ type: 'requeue', key: item.key });
       return;
     }
     fail(thrownCode(cause));
@@ -733,12 +741,14 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   beginTranslateBatch(host, built);
 }
 
-export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
+/** `missing`: which paragraphs the translation lacks, as the person answered where `resumableTranslate` asks. */
+export async function startTranslateRun(host: WorkbenchHost, missing?: Rule['missing']): Promise<void> {
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
-  const d = state.draft;
+  const answer = missing && answered(state.draft, missing);
+  const d = answer ? answer.draft : state.draft;
   if (!d.source.trim()) return;
-  if (state.handNotices) host.setState({ handNotices: null });
+  if (state.handNotices || answer) host.setState({ handNotices: answer ? { source: d.source, notices: answer.notices } : null });
   const tmEntries = host.currentTmEntries();
   const hasExplicitAlignments = d.alignments !== null && d.alignments.length > 0;
   const blankMultiParagraph = !d.target.trim() && d.alignments === null && segmentParagraphs(d.source).length > 1;
@@ -747,16 +757,16 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
     && !alignmentsLeaveGaps(d.source, d.target, d.alignments)
     && d.alignments!.some(item => item.target === null);
 
-  if (tmEntries.length > 0 && (blankMultiParagraph || explicitUntranslatedEligible)) {
+  if (!answer && tmEntries.length > 0 && (blankMultiParagraph || explicitUntranslatedEligible)) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph);
     if (handled) return;
   }
 
-  const built = buildTranslatePlan(host, host.getState().draft);
+  const built = buildTranslatePlan(host, answer ? d : host.getState().draft);
   if (!built) return;
   host.rt.translateRun = built.plan;
   const serial = host.commit({
-    ...(built.plan.kind === 'blank' ? { draft: { ...host.getState().draft, target: '' } } : {}),
+    ...(answer ? { draft: d } : built.plan.kind === 'blank' ? { draft: { ...host.getState().draft, target: '' } } : {}),
     remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
   });
   if (serial !== null) built.plan.serials.push(serial);

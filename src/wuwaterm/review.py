@@ -30,6 +30,7 @@ from .constants import (
     CATEGORY_ORDER,
     FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
+    LOWERCASE_ENGLISH_PAIRS_KEY,
 )
 from .english_plural import (
     NAME_CATEGORIES,
@@ -40,6 +41,7 @@ from .english_plural import (
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions,
     parse_free_text_zh_lock_exclusions,
+    parse_lowercase_english_pairs,
 )
 from .lookup import (
     ReviewSnapshot,
@@ -837,10 +839,10 @@ def _hant_exclusions_for(
 
 
 def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
-    # Census exclusions plus every curated generic speaker label: review-v2
-    # withholds all twelve, while translation references withhold only the
-    # system/interface labels (lookup.build_lockable_snapshot), so a surface
-    # is withheld from the prompt and from review together where both agree.
+    # Census exclusions, words official prose writes in lower case, and every
+    # curated generic speaker label. Translation still offers the last two as
+    # references (all but the system/interface labels), so a surface is withheld
+    # from the prompt and from review together only where both agree.
     cache = snapshot.derived_cache
     if cache is None:
         parsed = _automatic_term_exclusions(snapshot.metadata)[0]
@@ -848,6 +850,7 @@ def _automatic_term_exclusions_for(snapshot: ReviewSnapshot) -> frozenset[str]:
     key = (
         snapshot.metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY),
         snapshot.metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY),
+        snapshot.metadata.get(LOWERCASE_ENGLISH_PAIRS_KEY),
     )
     entry = cache.auto_exclusions_entry
     if entry is not None and entry[0] == key:
@@ -883,7 +886,11 @@ def _automatic_term_exclusions(
     evidence — a surface locked at least ten times whose official parallel
     line carried the official form in under one fifth of those lines — so
     automatic term discovery treats such a surface as an ordinary word
-    unless the user says otherwise. Each metadata key is read independently: a
+    unless the user says otherwise. A Chinese surface whose English official
+    sentences write in lower case (士兵, "a soldier") is one as well: the
+    prompt offers that lowercase form, and demanding the capitalized
+    dictionary spelling would report the correct translation. Each metadata
+    key is read independently: a
     missing key is the normal state of a database built without it and
     contributes nothing; an invalid
     value is warned about and contributes nothing from that key while the
@@ -897,6 +904,7 @@ def _automatic_term_exclusions(
     for key, parser in (
         (FREE_TEXT_LOCK_EXCLUSIONS_KEY, parse_free_text_lock_exclusions),
         (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, parse_free_text_zh_lock_exclusions),
+        (LOWERCASE_ENGLISH_PAIRS_KEY, parse_lowercase_english_pairs),
     ):
         value = metadata.get(key)
         if value is None:
@@ -911,7 +919,7 @@ def _automatic_term_exclusions(
                 key,
             )
             continue
-        surfaces.update(surface for surface, _occurrences, _aligned in rows)
+        surfaces.update(row[0] for row in rows)
     return frozenset(surfaces), had_invalid
 
 

@@ -23,7 +23,6 @@ from .domain_knowledge import (
     is_lowercase_english_for_capitalized_official,
 )
 from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
-from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
 from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
@@ -116,8 +115,7 @@ class TermOccurrence:
     means only formal shape (quotation, or a one-word name continued by an
     unknown capitalized word) suggests another use, with no local context
     that keeps it. An uncertain occurrence keeps its exact coordinates and the
-    dictionary pair, so the prompt can mark it ``POSSIBLY at:`` and later
-    position checks can protect the preserved source name; it is never a
+    dictionary pair, so the prompt can mark it ``POSSIBLY at:``; it is never a
     hard ``NOT at:``.
     """
 
@@ -177,6 +175,16 @@ class TermReference:
 Reference = TermReference
 
 
+def with_official_casing(
+    references: Sequence[TermReference], lowercase_english: frozenset[tuple[str, str]]
+) -> tuple[TermReference, ...]:
+    """Spell each English form the way official sentences do (士兵 = soldier)."""
+    return tuple(
+        replace(ref, en=ref.en.lower()) if (ref.zh, ref.en) in lowercase_english else ref
+        for ref in references
+    )
+
+
 @dataclass(frozen=True)
 class PreparedTerms:
     locked_text: str
@@ -195,8 +203,9 @@ def is_contextual_reference(category: str, *, to_chinese: bool) -> bool:
     """Return whether a category reaches the model as a reference.
 
     English needs number and articles, so every category is a reference in
-    that direction. In Chinese, names remain references because the same
-    English surface can be an ordinary word; other categories are locked.
+    that direction. Into Chinese, a name keeps every candidate because the same
+    English surface can be an ordinary word; the caller hands any other term
+    over as a reference to its one official pair.
     """
     if not to_chinese:
         return True
@@ -336,52 +345,6 @@ def _states_explicit_alias(text: str, quote_start: int) -> bool:
     return any(prefix.endswith(marker) for marker in _EXPLICIT_ALIAS_MARKERS)
 
 
-def name_position_anchor(
-    text: str, start: int, end: int
-) -> tuple[tuple[str, str] | None, str | None]:
-    """Local anchor that keeps a doubtful name occurrence identifiable.
-
-    Returns ``(quote_pair, continuation)``: the occurrence is enclosed in a
-    quote pair, or a capitalized word follows it through spaces. A retry that
-    keeps the anchor but replaces the source spelling before it with the
-    official translation has overwritten the preserved name; one that
-    translates an unrelated occurrence of the same surface has not.
-    """
-    quote = _enclosing_quote(text, start, end)
-    if quote is not None:
-        return (text[quote[0]], text[quote[1]]), None
-    match = re.match(r"[ \t]+([A-Z][A-Za-z'\u2019\-]*)", text[end:])
-    return None, match.group(1) if match is not None else None
-
-
-def modified_title_spans(
-    text: str, known_ends: set[int]
-) -> set[tuple[int, int]]:
-    """Index title words after an unknown modifier in running prose.
-
-    Require a lowercase lead-in so sentence-initial commands and headings
-    cannot vouch for a compound. Never cross punctuation or a connector
-    between the modifier and the matched word.
-    """
-    tokens = iter_latin_token_spans(text)
-    spans: set[tuple[int, int]] = set()
-    for index in range(2, len(tokens)):
-        word, start, end = tokens[index]
-        modifier, left, right = tokens[index - 1]
-        lead, _, before = tokens[index - 2]
-        if (
-            word.istitle()
-            and modifier.istitle()
-            and modifier.casefold() not in _CAPITALIZED_FUNCTION_WORDS
-            and right not in known_ends
-            and lead.islower()
-            and text[before:left].strip(" \t") == ""
-            and text[right:start].strip(" \t") == ""
-        ):
-            spans.add((start, end))
-    return spans
-
-
 def _following_capitalized_tokens(
     text: str, start: int, *, limit: int = 2
 ) -> tuple[tuple[int, int, str], ...]:
@@ -435,8 +398,8 @@ def _uncertain_latin_name_spans(
     here produces the hard ``NOT at:`` exclusion.
 
     The authority order is: official full name and explicit alias first;
-    then local domain context; then formal shape, which can only lower the
-    obligation to uncertain. A multi-word capitalized continuation and a
+    then local domain context; then formal shape, which can only mark the
+    mention uncertain. A multi-word capitalized continuation and a
     left-hand compound (``Voss Aster``) are deliberately not judged.
     """
     if not selected:
@@ -1784,7 +1747,6 @@ def prepare_term_segment(
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
     placeholder_prefix: str,
-    en_zh_soft_categories: Sequence[str] = (),
     placeholder_offset: int = 0,
     segment_index: int = 0,
     reference_candidates: ReferenceCandidates | None = None,
@@ -1980,14 +1942,10 @@ def prepare_term_segment(
             choices=choices,
             soft_sources=soft_sources,
         )
-        # Choose guidance before emitting any placeholder. The dictionary
-        # spelling names the pair, while each occurrence keeps its inflection.
-        soft_reference = (
-            decision == "lock"
-            and to_chinese is True
-            and bool(en)
-            and (not en_zh_soft_categories or category in en_zh_soft_categories)
-        )
+        # An ``en->zh`` request guides the model instead of locking. The
+        # dictionary spelling names the pair, while each occurrence keeps its
+        # inflection.
+        soft_reference = decision == "lock" and to_chinese is True
         if soft_reference:
             decision = "reference"
             # A single pair may occur in multiple tables. Preserve the exact
@@ -2149,8 +2107,6 @@ def prepare_protected_terms(
     to_chinese: bool | None,
     allow_plural_inflection: bool,
     placeholder_prefix: str,
-    placeholder_offset: int = 0,
-    en_zh_soft_categories: Sequence[str] = (),
     reference_candidates: ReferenceCandidates | None = None,
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
@@ -2322,8 +2278,7 @@ def prepare_protected_terms(
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix,
-            en_zh_soft_categories=en_zh_soft_categories,
-            placeholder_offset=placeholder_offset + len(locks),
+            placeholder_offset=len(locks),
             segment_index=segment_index,
             reference_candidates=candidates,
             soft_sources=resolved_soft_sources,

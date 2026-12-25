@@ -168,7 +168,6 @@ async def translate_document_stream(
     req_id = request_id(request)
     request.state.document_length = len(job.source)
     request.state.document_units = units
-    request.state.document_structures = len(job.structures)
     request.state.document_result = "disconnected"
 
     def complete(reason: str | None = None, *, retry_after: float = 0) -> str:

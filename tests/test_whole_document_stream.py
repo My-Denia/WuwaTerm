@@ -9,6 +9,7 @@ import json
 import time
 
 import httpx
+import pytest
 
 from tests._product_test_helpers import enable_llm_env
 from wuwaterm.application import (
@@ -371,6 +372,49 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
         asyncio.run(scenario())
     finally:
         service.close()
+
+
+@pytest.mark.parametrize("repaired", [True, False])
+def test_a_batch_group_that_lost_a_tag_is_repaired_alone_or_refused(sample_db, monkeypatch, repaired):
+    enable_llm_env(monkeypatch)
+    g0 = ("## Section 1\n\n" + "First section text. " * 89).strip()
+    g1 = ("## Section 2\n\n<b>Night</b> falls. " + "Second section text. " * 80).strip()
+    doc = f"{g0}\n\n{g1}"
+    assert [doc[s.core_start : s.core_end] for s in segment_text(doc, limit=SEGMENT_LIMIT)] == [g0, g1]
+    t0, draft, fixed = "## 第一节\n\n正文。", "## 第二节\n\n夜幕降临。", "## 第二节\n\n<b>夜幕</b>降临。"
+    posts: list[str] = []
+
+    def handler(req):
+        body = json.loads(req.content)
+        posts.append(body["messages"][-1]["content"])
+        if body.get("stream"):
+            chunks = [_sse_chunk(f"{t0}\n\n{draft}"), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"]
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_Stream(chunks))
+        return httpx.Response(200, json={"choices": [{"message": {"content": fixed if repaired else draft}, "finish_reason": "stop"}]})
+
+    service = build_term_service(sample_db)
+
+    async def scenario():
+        tr = SentenceTranslator(sample_db, service=service, llm_transport=httpx.MockTransport(handler))
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr)
+
+        try:
+            async with aclosing(document_events(DocumentRequest(doc, to_chinese=True), acquire)) as events:
+                return [ev async for ev in events]
+        finally:
+            await tr.aclose()
+
+    try:
+        events = asyncio.run(scenario())
+    finally:
+        service.close()
+    landed = [ev.done.target for ev in events if isinstance(ev, CompletedSegment)]
+    assert landed == ([t0, fixed] if repaired else [t0])
+    assert events[-1].reason == (None if repaired else "error")
+    assert len(posts) == 2 and posts[1] == g1
 
 
 def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, monkeypatch):
@@ -821,8 +865,6 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
     from wuwaterm.term_preparation import TermOccurrence, TermReference
 
     enable_llm_env(monkeypatch)
-    import wuwaterm.translation_draft as _td
-    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     tr = SentenceTranslator(sample_db, service=service)
     try:
@@ -853,9 +895,8 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
         def fake_prepare_unit(text, **kwargs):
             refs = (r0,) if text == g0 else ((r1,) if text == g1 else ())
             locked = LockedSentence(text, (), refs)
-            ev = tr._assemble_request_evidence(
+            knowledge = tr._assemble_domain_knowledge(
                 source_text=text,
-                prepared_text=text,
                 locked=locked,
                 to_chinese=True,
                 context=None,
@@ -863,7 +904,7 @@ def test_batch_keeps_lowercase_ordinary_word_demoted_when_other_group_is_capital
                 structured_facts=(),
                 single_newline_paragraphs=False,
             )
-            return _PreparedUnit(text, locked, empty_kb, ev)
+            return _PreparedUnit(text, locked, empty_kb, knowledge)
 
         monkeypatch.setattr(tr, "_prepare_unit", fake_prepare_unit)
         prep = tr.prepare_batch_request((g0, g1, g2), full, to_chinese=True)
@@ -887,8 +928,6 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     """When whole-batch output misaligns and single-unit fallback also fails,
     Core must emit Complete(reason='error') with error_code, never silent done."""
     enable_llm_env(monkeypatch)
-    import wuwaterm.translation_draft as _td
-    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
     service = build_term_service(sample_db)
     doc = ("# 第一章\n" + "潮水拍打着石阶。" * 180) + "\n\n" + ("# 第二章\n" + "灯塔亮起微光。" * 180)
     calls = 0
@@ -934,306 +973,3 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     assert events[-1].reason == "error"
     assert events[-1].error is not None
     assert events[-1].error.error_code == "llm_unavailable"
-
-
-def test_zh_en_batch_finalize_repairs_official_name_moved_outside_paired_tag(
-    sample_db, monkeypatch
-) -> None:
-    """In ZH->EN whole-batch finalize, moving an official name outside a paired
-    inline tag must still trigger tag_binding repair."""
-    from tests._product_test_helpers import ScriptedLlm
-
-    enable_llm_env(monkeypatch)
-    import wuwaterm.translation_draft as _td
-    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
-    service = build_term_service(sample_db)
-    g0 = "<b>今汐</b>登场了。"
-    g1 = "<i>夜色</i>渐渐降临。"
-    llm = ScriptedLlm("<b>Jinhsi</b> arrived.")
-    tr = SentenceTranslator(sample_db, service=service, llm_transport=llm.transport)
-    try:
-        prep = tr.prepare_batch_request([g0, g1], f"{g0}\n\n{g1}", to_chinese=False)
-        phs = [lk[0] for lk in prep.units[0].locked.locks]
-        raw_bad = f"{' '.join(phs)} <b>arrived</b>." if phs else "Jinhsi <b>arrived</b>."
-        finalized = asyncio.run(
-            tr.finalize_batch_group(
-                prep, 0, raw_bad,
-                to_chinese=False, context=None,
-                execution_budget=None, before_llm_call=None, llm_config=None,
-            )
-        )
-        assert llm.calls == 1
-        assert finalized == "<b>Jinhsi</b> arrived."
-    finally:
-        asyncio.run(tr.aclose())
-        service.close()
-
-
-def test_structured_batch_streams_mixed_groups_no_draft_leak_and_isolates_group_retry(
-    sample_db, monkeypatch
-) -> None:
-    """Structured long documents batch in one stream, never leak internal placeholders
-    in Draft events, tolerate intra-group tag newlines/moves, restore cross-group tags,
-    and retry/fallback only a group whose structure broke."""
-    import json as _json
-    import re as _re
-    from wuwaterm.document_translation import (
-        DocumentStructure,
-        WHOLE_DOC_BATCH_MAX_STRUCTURES,
-        _select_batch,
-        plan_document,
-    )
-
-    enable_llm_env(monkeypatch)
-    import wuwaterm.translation_draft as _td
-    monkeypatch.setattr(_td, "DRAFT_INTERVAL_SECONDS", 0.0)
-    service = build_term_service(sample_db)
-    # 3 groups (~1850 chars each):
-    # G0: opening <b> + two lines with inline <i>...</i> (2+ structures)
-    # G1: plain text (0 structures, inside cross-group <b>...</b>)
-    # G2: inline <a>...</a> + closing </b> (3 structures)
-    g0_a, g0_b = "第一章说明。" + "潮水拍打石阶。" * 100, "斜体提示。" + "微风拂过海岸。" * 100
-    g1 = "# 第二章\n中间纯文本段落。" + "远处的灯塔持续闪耀。" * 140
-    g2 = "# 第三章\n详情见公告链接。" + "群山在夜幕中静立。" * 140
-    source = f"{g0_a}\n{g0_b}\n\n{g1}\n\n{g2}"
-    g0_end = len(g0_a) + 1 + len(g0_b)
-    g2_start = g0_end + 2 + len(g1) + 2 + len("# 第三章\n")
-    # Structures: <b> at 0, <i> at len(g0_a)+1, </i> at len(g0_a)+6, <a> at g2_start, </a> at g2_start+4, </b> at end
-    tags = ("<b>", "<i>", "</i>", '<a href="https://example.invalid">', "</a>", "</b>")
-    structs = (
-        DocumentStructure(0),
-        DocumentStructure(len(g0_a) + 1),
-        DocumentStructure(len(g0_a) + 6),
-        DocumentStructure(g2_start),
-        DocumentStructure(g2_start + 4),
-        DocumentStructure(len(source)),
-    )
-    ph_re = _re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
-
-    class _YieldStream(httpx.AsyncByteStream):
-        def __init__(self, chunks: list[bytes]) -> None:
-            self._chunks = chunks
-
-        async def __aiter__(self):
-            for chunk in self._chunks:
-                yield chunk
-                await asyncio.sleep(0)
-
-    def _run_case(corrupt_g2_mode: str, *, fallback_to_plain: bool = False):
-        calls: list[dict[str, object]] = []
-
-        def handler(request: httpx.Request) -> httpx.Response:
-            body = _json.loads(request.content.decode("utf-8"))
-            calls.append(body)
-            user_msg = body["messages"][-1]["content"]
-            if len(calls) == 1:
-                phs = ph_re.findall(user_msg)
-                assert len(phs) == 6 and len(set(phs)) == 6
-                # G0: tag on its own newline + inline tag moved to adjacent line inside G0
-                if corrupt_g2_mode == "lower_draft":
-                    t_g0 = f"Chapter 1 lead. {phs[1].lower()} note.\n{phs[0]}Italic{phs[2]} tip."
-                    t_g1 = f"# Chapter 2\nMiddle plain {phs[3].lower()} leaked."
-                    t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
-                else:
-                    t_g0 = f"{phs[0]}\nChapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
-                    t_g1 = "# Chapter 2\nMiddle plain paragraph streaming visible preview text cleanly."
-                    if corrupt_g2_mode == "ok":
-                        t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
-                    elif corrupt_g2_mode == "plain_leak":
-                        t_g1 = "# Chapter 2\nMiddle plain __WUWA_HTML_deadbeef01234567_9999__ leaked."
-                        t_g2 = f"# Chapter 3\n{phs[3]}Notice{phs[4]} link.{phs[5]}"
-                    elif corrupt_g2_mode == "swap":
-                        # Intra-group order swap in G2 only
-                        t_g2 = f"# Chapter 3\n{phs[4]}Notice{phs[3]} link.{phs[5]}"
-                    else:
-                        # Missing one placeholder in G2 only
-                        t_g2 = f"# Chapter 3\n{phs[3]}Notice link.{phs[5]}"
-                full_out = f"{t_g0}\n\n{t_g1}\n\n{t_g2}"
-                chunks = [_sse_chunk(full_out[i : i + 19]) for i in range(0, len(full_out), 19)]
-                chunks.extend([_sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
-                return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=_YieldStream(chunks))
-            # Single-unit retry (G2 protected, G0 protected, or G1 plain)
-            phs = ph_re.findall(user_msg)
-            if corrupt_g2_mode in ("plain_leak", "lower_draft") and not phs:
-                out = "# Chapter 2\nMiddle plain clean retry."
-            elif corrupt_g2_mode == "lower_draft" and phs:
-                out = f"{phs[0]}Chapter 1 {phs[1]}note.\nItalic{phs[2]} tip."
-            elif corrupt_g2_mode == "plain_fallback" and phs:
-                out = "# Chapter 3\nBroken retry missing placeholders."
-            elif phs:
-                out = f"# Chapter 3\n{phs[0]}Notice{phs[1]} link.{phs[2]}"
-            else:
-                out = "# Chapter 3\nNotice link plain."
-            return httpx.Response(200, json={"choices": [{"message": {"content": out}}]})
-
-        async def drive():
-            tr = SentenceTranslator(
-                sample_db, service=service, llm_transport=httpx.MockTransport(handler), llm_max_concurrency=2
-            )
-
-            @asynccontextmanager
-            async def acquire():
-                yield DocumentRuntime(service, tr)
-
-            evs: list[object] = []
-            req = DocumentRequest(
-                source, False, structures=structs, include_drafts=True, fallback_to_plain=fallback_to_plain
-            )
-            try:
-                async with aclosing(document_events(req, acquire)) as stream:
-                    async for ev in stream:
-                        evs.append(ev)
-            finally:
-                await tr.aclose()
-            return evs
-
-        return calls, asyncio.run(drive())
-
-    try:
-        # 1. Mixed batch happy path + tag newline + intra-group move + no draft leak + exact cross-group restore
-        calls_ok, evs_ok = _run_case("ok")
-        assert len(calls_ok) == 1
-        drafts = [e for e in evs_ok if isinstance(e, Draft)]
-        segs = [e for e in evs_ok if isinstance(e, CompletedSegment)]
-        assert isinstance(evs_ok[-1], Complete) and evs_ok[-1].reason is None
-        assert len(segs) == 3
-        assert drafts and all("__WUWA_" not in d.text for d in drafts)
-        assert all(d.unit.index == 1 for d in drafts)
-        visible = [""] * (len(tags) + 1)
-        for seg in segs:
-            assert seg.result.parts is not None
-            for part in seg.result.parts:
-                visible[part.index] = part.text
-        rebuilt = visible[0] + "".join(t + v for t, v in zip(tags, visible[1:], strict=True))
-        assert rebuilt.startswith("<b>") and rebuilt.endswith("</b>")
-        assert "<i>" in rebuilt and "</i>" in rebuilt
-        assert '<a href="https://example.invalid">Notice</a>' in rebuilt
-
-        # 2. Intra-group order swap in G2 -> G0 & G1 stay from batch, ONLY G2 retries (2 calls total)
-        calls_sw, evs_sw = _run_case("swap")
-        assert len(calls_sw) == 2
-        segs_sw = [e for e in evs_sw if isinstance(e, CompletedSegment)]
-        assert isinstance(evs_sw[-1], Complete) and evs_sw[-1].reason is None
-        assert len(segs_sw) == 3 and all(s.result.parts is not None for s in segs_sw)
-
-        # 3. Missing tag in G2 + retry still broken + fallback_to_plain=True -> G0/G1 keep parts, G2 degrades to plain
-        calls_fb, evs_fb = _run_case("plain_fallback", fallback_to_plain=True)
-        assert len(calls_fb) == 3  # 1 batch + 1 protected retry + 1 plain fallback for G2 only
-        segs_fb = [e for e in evs_fb if isinstance(e, CompletedSegment)]
-        assert isinstance(evs_fb[-1], Complete) and evs_fb[-1].reason is None
-        assert segs_fb[0].result.parts is not None and segs_fb[1].result.parts is not None
-        assert segs_fb[2].result.parts is None and segs_fb[2].done.target == "# Chapter 3\nNotice link plain."
-
-        # 4. Cross-group HTML leak aborts immediately; term-lock shift still aborts;
-        #    structured batch drafts continue across group boundaries up to first HTML placeholder.
-        h0 = "__WUWA_HTML_0123456789abcdef_0000__"
-        h1 = "__WUWA_HTML_0123456789abcdef_0001__"
-        sp_leak = StreamingGroupSplitter([f"{h0}甲", f"{h1}乙"])
-        assert sp_leak.feed(f"A\n{h0}{h1}B\n") == [] and sp_leak.aborted
-        t0 = "__WUWA_TERM_0123456789abcdef_0000__"
-        sp_term = StreamingGroupSplitter([f"{t0}甲\n乙", "丙"])
-        assert sp_term.feed(f"A\n{t0}B\n\nC\n") == [] and sp_term.aborted
-        sp_cross = StreamingGroupSplitter(["第一行。\n第二行。", f"第三行。\n{h0}第四行。"])
-        assert sp_cross.feed("Line 1.\nLine 2.\nLine 3.\n" + h0[:6]) == []
-        assert finished_sentences(sp_cross.current_group_draft()[1]) == "Line 1.\nLine 2.\nLine 3."
-
-        # 5. Batch cumulative structure cap (128) splits dense structured groups
-        p1, p2 = "甲" * 1600, "乙" * 1600
-        dense_req = DocumentRequest(
-            f"{p1}\n\n{p2}",
-            False,
-            structures=(
-                *(DocumentStructure(i + 1) for i in range(70)),
-                *(DocumentStructure(len(p1) + 2 + i + 1) for i in range(70)),
-            ),
-        )
-        d_segs, d_pending = plan_document(dense_req)
-        assert WHOLE_DOC_BATCH_MAX_STRUCTURES == 128
-        assert _select_batch(dense_req, d_segs, d_pending, 0, remaining_unit_limit=None) == [0]
-
-        # 6. Plain group hallucinating __WUWA_HTML_...__ in a mixed batch retries ONLY that group;
-        #    lowercase corrupted placeholders in formatted or plain groups never leak in Draft events.
-        calls_pl, evs_pl = _run_case("plain_leak")
-        assert len(calls_pl) == 2
-        segs_pl = [e for e in evs_pl if isinstance(e, CompletedSegment)]
-        assert isinstance(evs_pl[-1], Complete) and evs_pl[-1].reason is None
-        assert segs_pl[1].done.target == "# Chapter 2\nMiddle plain clean retry."
-        assert "__WUWA_HTML_" not in segs_pl[1].done.target
-        assert all("wuwa" not in e.text.lower() for e in evs_pl if isinstance(e, Draft))
-
-        _calls_ld, evs_ld = _run_case("lower_draft")
-        assert isinstance(evs_ld[-1], Complete) and evs_ld[-1].reason is None
-        assert all("wuwa" not in e.text.lower() for e in evs_ld if isinstance(e, Draft))
-        assert all(e.unit.index == 1 for e in evs_ld if isinstance(e, Draft))
-
-        # 7. Mixed batch evidence surface offsets, html_mode prompt, max_tokens expansion,
-        #    and group_core_offsets with non-empty structure hint.
-        from wuwaterm.protected_text import ProtectedStructure
-        from wuwaterm.translation_plan import HTML_MODE_INSTRUCTION_ZH
-
-        tr_ev = SentenceTranslator(sample_db, service=service)
-        captured_ev: list[tuple[str, object]] = []
-        orig_ass = tr_ev._assemble_request_evidence
-
-        def _spy_ass(*a, **kw):
-            res = orig_ass(*a, **kw)
-            captured_ev.append((kw["source_text"], res.ledger))
-            return res
-
-        tr_ev._assemble_request_evidence = _spy_ass  # type: ignore[method-assign]
-        try:
-            g0_plain = "Jinhsi meets the Magistrate in Jinzhou."
-            g1_segs = ("Later, ", "Jinhsi", " and ", "Rover", " inspect ", "Resonance Liberation", ".")
-            g1_structs = (
-                ProtectedStructure("<b>", ""),
-                ProtectedStructure("</b>", " "),
-                ProtectedStructure("<i>", ""),
-                ProtectedStructure("</i>", ""),
-                ProtectedStructure("<code>", ""),
-                ProtectedStructure("</code>", ""),
-            )
-            g1_core = "".join(g1_segs)
-            b_src = f"{g0_plain}\n\n{g1_core}"
-            prep_ev = tr_ev.prepare_batch_request(
-                (g0_plain, g1_core),
-                b_src,
-                to_chinese=True,
-                group_protected=(None, (g1_segs, g1_structs)),
-                group_core_offsets=(0, len(g0_plain) + 2),
-            )
-            b_vis, ledger = captured_ev[-1]
-            assert ledger.mentions and all(b_vis[m.span[0] : m.span[1]] == m.surface for m in ledger.mentions)  # type: ignore[attr-defined]
-            assert HTML_MODE_INSTRUCTION_ZH in prep_ev.spec.system_prompt
-            # Literal __WUWA_HTML_...__ in plain source must not trigger false failure.
-            lit = "Literal __WUWA_HTML_1111222233334444_0000__ stays."
-            prep_lit = tr_ev.prepare_batch_request(
-                (lit, g1_core),
-                f"{lit}\n\n{g1_core}",
-                to_chinese=False,
-                group_protected=(None, (g1_segs, g1_structs)),
-                group_core_offsets=(0, len(lit) + 2),
-            )
-            res_lit, _ = asyncio.run(
-                tr_ev.finalize_batch_group_result(
-                    prep_lit, 0, lit,
-                    to_chinese=False, context=None, execution_budget=None,
-                    before_llm_call=None, llm_config=None,
-                )
-            )
-            assert res_lit == lit
-            # max_tokens reflects placeholder-expanded length for long structured batches.
-            long_seg = ("A" * 2100, "B" * 2100)
-            long_structs = (ProtectedStructure("<b>"),)
-            long_many = tuple(["X" * 50] * 101)
-            many_structs = tuple(ProtectedStructure("<b>") for _ in range(100))
-            prep_big = tr_ev.prepare_batch_request(
-                ("".join(long_seg), "".join(long_many)),
-                f"{''.join(long_seg)}\n\n{''.join(long_many)}",
-                to_chinese=True,
-                group_protected=((long_seg, long_structs), (long_many, many_structs)),
-            )
-            assert prep_big.spec.extra_body["max_tokens"] > len(f"{''.join(long_seg)}\n\n{''.join(long_many)}")
-        finally:
-            asyncio.run(tr_ev.aclose())
-    finally:
-        service.close()

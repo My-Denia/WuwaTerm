@@ -71,7 +71,6 @@ from .normalize import normalize_text as normalize_text
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
 from .protected_text import ProtectedTextIntegrityError as ProtectedTextIntegrityError
-from .protected_text import has_unexpected_structure_placeholder
 from .review import (
     MAX_SIDE_SCALARS,
     REASON_AMBIGUOUS_MENTION,
@@ -99,6 +98,7 @@ from .semantic_review import (
     term_effect as _term_effect,
 )
 from . import structural_checks as _structural_checks
+from .text_spans import missing_paragraph_count
 from .document_anchor import (
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS as MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES as MAX_DOCUMENT_ANCHOR_ENTITIES,
@@ -736,13 +736,18 @@ def _cache_store(
     collector: PromptReferenceCollector | None,
     text: str,
     *,
+    source: str,
     translated_segments: tuple[str, ...] = (),
     to_chinese: bool,
     dictionary_miss: bool,
     protected_used: bool = False,
 ) -> None:
-    """Cache one publishable LLM outcome, when this request has a cache key."""
-    if cache is None or key is None:
+    """Cache one publishable LLM outcome, when this request has a cache key.
+
+    An answer still short of paragraphs is delivered but not stored: a replay
+    would repeat the gap, while translating again may fill it.
+    """
+    if cache is None or key is None or missing_paragraph_count(source, text):
         return
     cache.put(
         key,
@@ -852,6 +857,7 @@ def _is_llm_configured(llm_config: LlmRuntimeConfig | None = None) -> bool:
 def _finalize_plain_outcome(
     outcome: TranslationOutcome,
     *,
+    source: str,
     allow_dictionary_fallback: bool,
     translation_cache: TranslationCache | None,
     cache_key: str | None,
@@ -870,6 +876,7 @@ def _finalize_plain_outcome(
             cache_key,
             collector,
             outcome.text,
+            source=source,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
         )
@@ -879,6 +886,7 @@ def _finalize_plain_outcome(
 def _store_protected_outcome(
     outcome: ProtectedTranslationOutcome,
     *,
+    source: str,
     translation_cache: TranslationCache | None,
     cache_key: str | None,
     collector: PromptReferenceCollector | None,
@@ -889,6 +897,7 @@ def _store_protected_outcome(
             cache_key,
             collector,
             outcome.text,
+            source=source,
             translated_segments=outcome.translated_segments,
             to_chinese=outcome.to_chinese,
             dictionary_miss=outcome.dictionary_miss,
@@ -1002,13 +1011,6 @@ def document_events(
             if request.examples
             else None
         )
-        group_parts_all = tuple(document_parts(request, u.segment) for u in call.units) if request.structures else None
-        group_protected = tuple(
-            (tuple(p.text for p in parts), tuple(ProtectedStructure("", request.structures[p.index].hint) for p in parts[:-1]))
-            if len(parts) > 1 else None
-            for parts in group_parts_all
-        ) if group_parts_all is not None else None
-        group_core_offsets = tuple(u.segment.core_start - call.units[0].segment.core_start for u in call.units)
 
         def _push_group(g_idx: int, raw_slice: str) -> None:
             nonlocal latest_draft, max_pushed_group
@@ -1055,8 +1057,6 @@ def document_events(
                         cancel_event=prepare_cancelled,
                         execution_budget=call.budget,
                         group_memory_references=group_mems,
-                        group_protected=group_protected,
-                        group_core_offsets=group_core_offsets,
                     )
                 except LLMTranslationError as exc:
                     end_event = BatchEnd(
@@ -1090,10 +1090,7 @@ def document_events(
                     if latest_draft is not None and latest_draft[0] <= g_idx:
                         latest_draft = None
                     assert prepared_ref is not None
-                    g_parts = group_parts_all[g_idx] if group_parts_all is not None else None
-                    g_ctx = replace(call.context, memory_references=group_mems[g_idx]) if group_mems is not None else call.context
                     failed_result: UnitResult | None = None
-                    retry_exc: LLMTranslationError | None = None
                     async with acquire() as runtime:
                         with collect_prompt_references() if request.include_prompt_references else nullcontext() as group_collector:
                             if group_collector is not None:
@@ -1103,25 +1100,23 @@ def document_events(
                                 )
                                 initial_handle.mark_response_received()
                             try:
-                                finalized, restored_pt = await runtime.translator.finalize_batch_group_result(
+                                finalized = await runtime.translator.finalize_batch_group(
                                     prepared_ref, g_idx, raw_slice,
-                                    to_chinese=request.to_chinese, context=g_ctx,
+                                    to_chinese=request.to_chinese,
+                                    context=(
+                                        replace(call.context, memory_references=group_mems[g_idx])
+                                        if group_mems is not None
+                                        else call.context
+                                    ),
                                     execution_budget=call.budget, before_llm_call=before_llm_call,
                                     llm_config=runtime.llm_config,
                                 )
                             except LLMTranslationError as exc:
-                                reason = _safe_business_reason(getattr(exc, "reason", None))
-                                is_prot = bool(g_parts and len(g_parts) > 1)
-                                batch_has_prot = any(u.protected is not None for u in prepared_ref.units)
-                                if batch_has_prot and (
-                                    (is_prot and reason in _PROTECTED_FALLBACK_REASONS)
-                                    or (not is_prot and reason == "protected_text_integrity")
-                                ):
-                                    retry_exc = exc
-                                else:
-                                    references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                    failed_result = UnitResult(_llm_failure_outcome(exc, request.to_chinese), prompt_references=references)
+                                outcome = _llm_failure_outcome(exc, request.to_chinese)
+                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
+                                failed_result = UnitResult(outcome, prompt_references=references)
                             else:
+                                g_parts = document_parts(request, call.units[g_idx].segment) if request.structures else None
                                 outcome = TranslationOutcome(
                                     kind=KIND_LLM, text=finalized, to_chinese=request.to_chinese,
                                     dictionary_miss=_should_append_dict_miss(
@@ -1129,31 +1124,8 @@ def document_events(
                                     ),
                                 )
                                 references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                if restored_pt is not None and g_parts and len(g_parts) > 1:
-                                    g_parts = tuple(replace(p, text=t) for p, t in zip(g_parts, restored_pt.visible_segments, strict=True))
-                                elif g_parts:
+                                if g_parts:
                                     g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
-                    if retry_exc is not None:
-                        log_llm_failure(safe_llm_failure_diagnostic(retry_exc))
-                        retry_res = await translate(UnitCall(call.units[g_idx], call.cores[g_idx], g_ctx, call.budget, None))
-                        if (
-                            not (g_parts and len(g_parts) > 1)
-                            and not retry_res.outcome.failed
-                            and has_unexpected_structure_placeholder(call.cores[g_idx], retry_res.outcome.text)
-                        ):
-                            retry_res = UnitResult(
-                                _llm_failure_outcome(
-                                    LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"),
-                                    request.to_chinese,
-                                ),
-                                prompt_references=retry_res.prompt_references,
-                            )
-                        if retry_res.outcome.failed:
-                            await _stop_producer()
-                            yield BatchGroupResult(g_idx, retry_res)
-                            return
-                        yield BatchGroupResult(g_idx, retry_res)
-                        continue
                     if failed_result is not None:
                         await _stop_producer()
                         yield BatchGroupResult(g_idx, failed_result)
@@ -1374,6 +1346,7 @@ async def _translate_prepared(
         )
         return _finalize_plain_outcome(
             outcome,
+            source=request.text,
             allow_dictionary_fallback=allow_dictionary_fallback,
             translation_cache=translation_cache,
             cache_key=cache_key if scope.cacheable else None,
@@ -1558,6 +1531,7 @@ async def translate_protected_request_async(
             ),
             protected_used=True,
         ),
+        source=combined_visible,
         translation_cache=translation_cache,
         cache_key=cache_key if scope.cacheable else None,
         collector=collector,
@@ -1593,7 +1567,6 @@ def build_translator(
     timeout: float | None = None,
     max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY,
     max_transient_retries: int = 0,
-    en_zh_protocol: bool = False,
     provider_profile: ProviderProfile | None = None,
     knowledge_db_path: str | Path | None = None,
     knowledge_runtime: KnowledgeRuntime | None = None,
@@ -1620,7 +1593,6 @@ def build_translator(
         llm_timeout_seconds=timeout,
         llm_max_concurrency=max_concurrency,
         llm_max_transient_retries=max_transient_retries,
-        en_zh_protocol=en_zh_protocol,
         provider_profile=resolved_profile,
         knowledge_db_path=knowledge_db_path,
         knowledge_runtime=knowledge_runtime,

@@ -14,19 +14,6 @@ import secrets
 # Every internal placeholder starts with this, for a term lock or a structure.
 PLACEHOLDER_PREFIX = "__WUWA_"
 _RESERVED_PLACEHOLDER = re.compile(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__")
-
-
-def new_structure_placeholder_prefix(source: str) -> str:
-    """Return a fresh structural placeholder prefix absent from ``source``."""
-    while True:
-        prefix = f"{PLACEHOLDER_PREFIX}HTML_{secrets.token_hex(8)}_"
-        if prefix not in source:
-            return prefix
-
-
-def has_unexpected_structure_placeholder(source: str, target: str) -> bool:
-    """Whether ``target`` introduces more ``wuwa_html`` markers than ``source``."""
-    return target.lower().count("wuwa_html") > source.lower().count("wuwa_html")
 # English word separation across an opaque structure. The structure is never
 # inspected: only an ASCII word character on the right, and on the left either
 # one or an English closing bracket, can need a space. Sentence punctuation
@@ -61,8 +48,6 @@ class ProtectedText:
 
     visible_segments: tuple[str, ...]
     structures: tuple[ProtectedStructure, ...] = ()
-    placeholder_prefix: str | None = field(default=None, repr=False, compare=False)
-    placeholder_offset: int = field(default=0, repr=False, compare=False)
     _prefix: str = field(init=False, repr=False, compare=False)
     _placeholders: tuple[str, ...] = field(init=False, repr=False, compare=False)
 
@@ -77,18 +62,18 @@ class ProtectedText:
             raise TypeError("structures must be a tuple of ProtectedStructure")
         if len(self.visible_segments) != len(self.structures) + 1:
             raise ValueError("one more visible segment than structures is required")
-        prefix = self.placeholder_prefix
-        if prefix is None:
-            source = "".join(self.visible_segments) + "".join(
-                item.original + item.visible_context for item in self.structures
-            )
-            # Retain the existing token spelling during the Telegram compatibility
-            # period; its contents and interpretation are protocol-neutral.
-            prefix = new_structure_placeholder_prefix(source)
+        source = "".join(self.visible_segments) + "".join(
+            item.original + item.visible_context for item in self.structures
+        )
+        # Retain the existing token spelling during the Telegram compatibility
+        # period; its contents and interpretation are protocol-neutral.
+        while True:
+            prefix = f"{PLACEHOLDER_PREFIX}HTML_{secrets.token_hex(8)}_"
+            if prefix not in source:
+                break
         object.__setattr__(self, "_prefix", prefix)
         object.__setattr__(self, "_placeholders", tuple(
-            f"{prefix}{self.placeholder_offset + index:04d}__"
-            for index in range(len(self.structures))
+            f"{prefix}{index:04d}__" for index in range(len(self.structures))
         ))
 
     @property

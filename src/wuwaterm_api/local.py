@@ -546,7 +546,6 @@ class LocalRuntime:
             ),
             max_concurrency=self.settings.llm_max_concurrency,
             max_transient_retries=self.settings.llm_max_transient_retries,
-            en_zh_protocol=True,
             provider_profile=profile,
             knowledge_runtime=knowledge_runtime,
             llm_config=llm_config,
