@@ -16,5 +16,5 @@ export function runtimeEnvironment() { return environment; }
 // WeakMap caches in the shared adapter must never span a generation change.
 let environment;
 export function changeGeneration(ready) {
-  environment = ready ? {} : undefined;
+  environment = ready ? { WUWATERM_RUNTIME_MODE: 'local' } : undefined;
 }

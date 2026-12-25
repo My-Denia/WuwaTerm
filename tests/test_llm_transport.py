@@ -802,6 +802,8 @@ def test_stream_that_breaks_off_is_retried_and_never_delivered(ending):
     with pytest.raises(lt.LLMTranslationError) as error:
         _post(serve([cut]), purpose="t", on_content=seen.append)
     assert error.value.reason == "request"
+    expected = "connection_failed" if ending.get("done") is False else "upstream_error"
+    assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == expected
     with pytest.raises(lt.LLMTranslationError) as error:
         _post(
             serve([_sse(["第一"], finish_reason="length")]),

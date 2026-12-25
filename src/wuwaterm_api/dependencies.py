@@ -41,12 +41,14 @@ from wuwaterm.application import (
     ERROR_FORBIDDEN,
     ERROR_INTERNAL,
     ERROR_INVALID_REQUEST,
+    ERROR_LLM_UNAVAILABLE,
     ERROR_UNAUTHORIZED,
     LLMFailureDiagnostic,
     LLMTranslationError,
     LlmCallGuard,
     REVIEW_FEATURE_AMBIGUOUS_MENTION,
     SlidingWindowRateLimiter,
+    llm_failure_detail_for_wire,
     service_capabilities,
 )
 from wuwaterm.logging_utils import redact_id
@@ -620,4 +622,11 @@ def raise_if_llm_error(
     request: Request, outcome: object, error_code: str | None
 ) -> None:
     log_llm_failure_diagnostic(request, outcome)
-    raise ApiError(error_code or ERROR_INTERNAL)
+    code = error_code or ERROR_INTERNAL
+    detail: str | None = None
+    if code == ERROR_LLM_UNAVAILABLE:
+        try:
+            detail = llm_failure_detail_for_wire(getattr(outcome, "llm_failure", None))
+        except Exception:
+            detail = None
+    raise ApiError(code, detail=detail)
