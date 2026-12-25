@@ -1013,8 +1013,6 @@ function relayEventStream({ opened, signal, project, errorFrame }) {
   const rejectOversizeFrame = streamController => fail(streamController, 'Upstream stream frame exceeded size limit.');
 
   const emitBlock = async (streamController, rawBlock) => {
-    // What Core still sent before it heard that the caller left is not worth charging.
-    if (signal?.aborted) throw new Error('aborted');
     const projected = await project(rawBlock);
     if (closed) return 'stop';
     if (!projected.ok) {
