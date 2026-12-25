@@ -198,7 +198,9 @@ When `include_prompt_references` is `true`, the response includes:
   - `kind`: `"locked_term" | "dictionary_reference" | "domain_knowledge" | "user_glossary" | "memory_reference"`.
   - `source`, `zh`, `en`, plus `category` (for `dictionary_reference`),
     `entity_id`, `entity_type`, `trust_tier`, `retrieval_channel`, and rendered
-    `gloss` (for `domain_knowledge`). Glossary entries use `category` for the
+    `gloss` (for `domain_knowledge`; since 2026-12-25 only a pronoun hint, see
+    [ADR 0029](0029-evidence-ledger-and-structured-domain-knowledge.md)
+    decision 1). Glossary entries use `category` for the
     kind, `entity_id` for the entry ID and `gloss` for the optional note.
     Memory entries use `category` for the match kind. Inapplicable fields
     are `null`.

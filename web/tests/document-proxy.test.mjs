@@ -97,10 +97,20 @@ test('two concurrent long streams share the pool without false exhaustion, and a
   db.advance(61);
   const tailUp = core();
   const tail = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: tailUp.fetchImpl });
-  tailUp.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), sse('draft', { start: UNIT_TWO.start, text: 'secret-draft' }), SEGMENT_TWO);
+  tailUp.stream().push(
+    START,
+    sse('unit', UNIT),
+    sse('draft', { start: UNIT.start, text: 'tide-draft\n\nunpaid-unit-two-draft' }),
+    SEGMENT,
+    sse('unit', UNIT_TWO),
+    sse('draft', { start: UNIT_TWO.start, text: 'secret-draft' }),
+    SEGMENT_TWO,
+  );
   const text = await tail.text();
   assert.equal([...text.matchAll(/event: segment/gu)].length, 1);
   assert.match(text, /"code":"translation_pool_exhausted"/u);
+  assert.equal(text.includes('tide-draft'), true, 'paid unit 1 draft reaches client');
+  assert.equal(text.includes('unpaid-unit-two-draft'), false, 'metered unit 1 draft never leaks unit 2 text');
   assert.equal(text.includes('secret-draft'), false, 'exhausted unit draft never reaches client');
   assert.equal(text.includes('lamp'), false, 'exhausted unit segment never reaches client');
   assert.equal(used(), POOL_LIMITS.charactersPerDay - 500);
