@@ -112,8 +112,10 @@ Full validation runs on CI.
   review, and split output for delivery. Web, Windows and Telegram have
   migrated to the document API; do not reintroduce client-side translation
   loops. See [ADR 0030](docs/adr/0030-document-translation-engine.md).
-- Stay on Python; no full Go/Rust rewrite. A narrow native extract needs
-  profiling evidence.
+- Choose language and boundaries by measured bottlenecks and the cost of
+  duplicating logic across Core, Web, and Windows—not by "already Python" or
+  "already Rust" alone. Neither assume nor rule out a full rewrite; remove the
+  superseded path in the same change instead of keeping two in parallel.
 - Do not optimize without a fresh production baseline and pre-frozen success
   criteria. If WuwaTerm is not the bottleneck, close with no-change instead of
   shipping low-value diffs.
@@ -141,15 +143,11 @@ Full validation runs on CI.
   internal technical noise. Do not add speculative UI infrastructure: no
   custom UI compiler, model-generated JSX/HTML runtime, separate UI DSL, or
   extra LLM calls solely for UI generation.
-- Stop layering guard rules and exception patches around existing
-  architectural limits. Redesign the translation engine, domain semantics, and
-  product around future product capability, grounded in professional
-  machine-translation research, verifiable open-source implementations, and
-  mature product practice: re-evaluate the existing technology and data
-  assets, keep or restructure what creates real user value, and retire what
-  does not. Judge the result by real translation quality on unfamiliar text
-  and by user experience, not by the number of local rules or an isolated
-  offline metric.
+- Redesign the translation engine, domain semantics, and product around future
+  capability—grounded in MT research, verifiable open-source work, and mature
+  product practice: re-evaluate existing tech and data assets, retire what
+  adds no user value, and judge by real translation quality on unfamiliar text
+  and user experience.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
@@ -160,6 +158,15 @@ Full validation runs on CI.
   an OOM cushion, not a way to hide resident-memory problems.
 - This repo squash-merges with `(#NN)`. Do not force-push main or use admin
   bypass. Codex PR review is auto-triggered; do not comment `@codex review`.
+- Falsify uncertain ideas outside the repo before writing production code,
+  schemas, flags, or cross-client contracts: run zero-call checks on real data
+  first, then 10–30 real-model calls against same-model direct translation and
+  the current default; offline scores and synthetic cases cannot substitute.
+- Do not stack layers, guard rules, or patches on unverified mechanisms or
+  architectural limits without measured live translation gain.
+- Classify any failure (principle, data, experiment, model, architectural fit,
+  or implementation) before deciding whether to abandon or retry a technique.
+- Keep one-off research scripts out of `scripts/`, `tests/`, and CI.
 
 ## Project Facts
 
