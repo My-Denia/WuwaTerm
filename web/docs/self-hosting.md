@@ -361,7 +361,7 @@ self-hosted modes, browser `localStorage` and `IndexedDB` hold at most three ite
 - **Unfinished translation run number** (`localStorage`, a random number held while a translation has not fully arrived so retries are not counted twice; deleted once everything arrives, expires with the UTC day, contains no user text).
 - **Auto-save draft in this browser** (off by default): only after you enable it does the browser store the opt-in flag in `localStorage` and manuscripts from manuscript mode (the same `.wuwaterm` payload as “Save manuscript”, never standalone My terms or Translation memory) in `IndexedDB` on the user's device only, saving about 1 second after pausing and every 5 seconds while typing continuously (so an abrupt close or crash can still lose up to about 5 seconds of recent edits), with one-click restore on reload and replaced manuscripts kept as recoverable drafts. Turning the switch off clears all stored drafts and the preference immediately; “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
 
-Versions after `0.26.0` add the columns `receipts` and `resends_used` to the
+`0.27.0` and later add the columns `receipts` and `resends_used` to the
 admission database the first time they start. They remember which parts of a
 translation were counted that day, so that a part lost on the way is not counted
 twice; they hold digests, never text. `0.26.0` and earlier refuse to start with
