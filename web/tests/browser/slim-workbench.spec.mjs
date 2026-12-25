@@ -180,11 +180,25 @@ test('a reopened half translation goes on from the next paragraph, and only when
   expect(rec.translations).toHaveLength(2);
 });
 
-test('a run that ends with parts that do not pair says why beside the texts', async ({ page }) => {
-  // One reply carries an extra paragraph, so the finished translation no longer pairs with the source.
+test('a run whose reply adds a blank line still pairs via ownership, while pasting without ownership shows paragraph counts', async ({ page }) => {
+  // One reply carries an extra paragraph: ownership knows which source paragraph it came from, so 0 mismatch warnings appear.
   await open(page, SIZES[0], { translate: (_, n) => (n === 1 ? 'Extra.\n\nParagraph.' : `Translated ${n}.`) });
   await openManuscript(page, { review: false });
-  await fillEditor(page, '#review-source', longPair(3).source);
+  const { source } = longPair(3);
+  await fillEditor(page, '#review-source', source);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
-  await expect(page.locator('.manual-split-notice')).toContainText('对不上', { timeout: 30_000 });
+  await expectEditorValue(page, '#review-target', 'Extra.\n\nParagraph.\n\nTranslated 2.\n\nTranslated 3.', { timeout: 30_000 });
+  await expect(page.locator('.manual-split-notice')).toHaveCount(0);
+  await toggle(page).click();
+  await expect(page.locator('.mismatch-banner')).toHaveCount(0);
+
+  // Pasting the same mismatched paragraph counts into a fresh manuscript (no ownership record) still warns with paragraph counts.
+  await open(page, SIZES[0]);
+  await openManuscript(page, { review: false });
+  await fillEditor(page, '#review-source', source);
+  await fillEditor(page, '#review-target', 'Extra.\n\nParagraph.\n\nTranslated 2.\n\nTranslated 3.');
+  await toggle(page).click();
+  await expect(page.locator('.mismatch-banner .mismatch-title')).toContainText('原文 3 段、译文 4 段');
+  await toggle(page).click();
+  await expect(page.locator('.manual-split-notice')).toContainText('原文 3 段、译文 4 段');
 });

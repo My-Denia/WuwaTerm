@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
+import { alignmentsForCopy, hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
@@ -637,9 +637,12 @@ export function manuscriptBody(
   extras: WorkfileExtras = {},
 ) {
   const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
+  // Off-thread callers (canonical.worker.ts) pass a structuredClone Draft without the main thread's WeakMap entry;
+  // restore the encoded translationState so workfileParts computes the exact same pairing.
+  if (state && !hasDocument(nextDraft)) readTranslationState(nextDraft, state);
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
-  const long = draft.alignments === nextDraft.alignments ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
+  const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
   const base = {
     ...draft,

@@ -5,6 +5,7 @@ import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
+import type { ManualAttentionDetail } from '../semantic-workbench';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
@@ -116,6 +117,7 @@ type Props = {
   reviewCount: number;
   /** Parts that have to be split by hand; said next to the texts while the panel is closed. */
   manualSplits: number;
+  manualDetail?: ManualAttentionDetail;
   onToggleReview: () => void;
   onOpenPanel: (tab: 'review' | 'terms' | 'memory') => void;
   hasPersonalEntries: boolean;
@@ -186,6 +188,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   reviewOpen,
   reviewCount,
   manualSplits,
+  manualDetail = null,
   onToggleReview,
   onOpenPanel,
   hasPersonalEntries,
@@ -358,9 +361,14 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       banner?.querySelector('button')?.focus({ preventScroll: true });
     });
   };
+  const sm = semanticMsg(lang);
   const mismatchNotice = !reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
-    {fill(semanticMsg(lang).mismatchInEditor, { n: manualSplits })}{' '}
-    <button type="button" className="text-button" onClick={showManualSplits}>{semanticMsg(lang).mismatchOpen}</button>
+    {manualDetail?.kind === 'order'
+      ? fill(sm.mismatchOrderInEditor, { n: manualDetail.n })
+      : manualDetail?.kind === 'counts'
+        ? fill(sm.mismatchCountsInEditor, { sp: manualDetail.sp, tp: manualDetail.tp })
+        : fill(sm.mismatchInEditor, { n: manualSplits })}{' '}
+    <button type="button" className="text-button" onClick={showManualSplits}>{sm.mismatchOpen}</button>
   </p>;
   const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied}
     onCopy={onCopyTranslation} translate={longSource && translateButton} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;

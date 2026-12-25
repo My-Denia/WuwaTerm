@@ -94,6 +94,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
     return {
       pair, sCore, tCore, key, itemKey: `${key}#${ordinal}`, termKey: termSegmentKey(index, item),
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
+      ...(item.manualReason ? { manualReason: item.manualReason } : {}),
     };
   });
   return { long: inputs.long, pairs: items.map(item => item.pair), items };

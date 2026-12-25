@@ -63,6 +63,11 @@ type TermFinding = { id: string; verdict: string; source_span: Span; target_span
 type TermGroup = import('../../lib/long-review.ts').TermGroup;
 type Occurrence = import('../../lib/long-review.ts').Occurrence;
 type ContextSnippet = import('../../lib/long-review.ts').Snippet;
+export type ManualAttentionDetail =
+  | { kind: 'counts'; sp: number; tp: number }
+  | { kind: 'order'; n: number }
+  | null;
+
 type Props = {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
@@ -78,7 +83,7 @@ type Props = {
   /** Set while the panel is closed: the review keys open it first. */
   onReveal?: () => void;
   /** What waits in the panel: parts to split by hand, and long-document places still to handle. */
-  onAttentionChange: (manualSplits: number, openPlaces: number) => void;
+  onAttentionChange: (manualSplits: number, openPlaces: number, manualDetail?: ManualAttentionDetail) => void;
   termbaseEntries: readonly TermbaseEntry[];
   onPromoteToTermbase: (item: { source: string; target: string; direction?: TermbaseDirection }) => void;
   onActiveSemanticChange?: (placedId: string | null) => void;
@@ -614,7 +619,21 @@ export function SemanticWorkbench(props: Props) {
   const openPlaces = useMemo(() => termGroups.reduce((n, g) => n + g.occurrences.filter(o => o.attention !== 'ok' && o.attention !== 'settled'
     && (o.verdict !== 'verified_constraint' || o.choice)).length, 0), [termGroups]);
   const manualSplits = translationUnfinished ? 0 : manualViews.length;
-  useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(manualSplits, openPlaces); }, [panelActive, isDeferred, manualSplits, openPlaces, onAttentionChange]);
+  const manualDetail = useMemo<ManualAttentionDetail>(() => {
+    if (manualSplits === 0) return null;
+    const orderCrossedCount = manualViews.filter(v => v.manualReason === 'order_crossed').length;
+    if (orderCrossedCount > 0 && orderCrossedCount === manualViews.length) {
+      return { kind: 'order', n: orderCrossedCount };
+    }
+    if (manualViews.length === 1) {
+      const sh = pairShape(deferredSource, deferredTarget, manualViews[0]!.pair);
+      if (sh.sourceParagraphs !== sh.targetParagraphs) {
+        return { kind: 'counts', sp: sh.sourceParagraphs, tp: sh.targetParagraphs };
+      }
+    }
+    return null;
+  }, [manualSplits, manualViews, deferredSource, deferredTarget]);
+  useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(manualSplits, openPlaces, manualDetail); }, [panelActive, isDeferred, manualSplits, openPlaces, manualDetail, onAttentionChange]);
   const placeCount = filteredGroups.reduce((n, g) => n + g.occurrences.length, 0);
   const collapsedCount = filteredGroups.reduce((n, g) => n + (openGroups.has(g.key) ? 0 : g.hidden), 0);
   let budget = selectedSegment === null ? LONG_ROWS : Infinity;
@@ -870,8 +889,12 @@ export function SemanticWorkbench(props: Props) {
     {choicesWaiting && longChoicesList}
     {showSegments && <>
       {manualViews.length > 0 && !translationUnfinished && <div className="mismatch-banner" role="status" aria-live="polite" data-mismatch-count={manualViews.length}>
-        <p className="mismatch-title"><strong>{fill(s.mismatchTitle, { n: manualViews.length })}</strong></p>
-        <p>{s.mismatchBody}</p>
+        <p className="mismatch-title"><strong>{manualDetail?.kind === 'order'
+          ? fill(s.mismatchOrderTitle, { n: manualDetail.n })
+          : manualDetail?.kind === 'counts'
+            ? fill(s.mismatchCountsTitle, { sp: manualDetail.sp, tp: manualDetail.tp })
+            : fill(s.mismatchTitle, { n: manualViews.length })}</strong></p>
+        <p>{manualDetail?.kind === 'order' ? s.mismatchOrderBody : s.mismatchBody}</p>
         <p className="track-note">{fill(s.mismatchList, { list: numberList(manualViews.map(v => v.pair.index + 1)) })}</p>
         <button type="button" className="secondary-button" onClick={jumpToManual}>{s.mismatchJump}</button>
       </div>}
@@ -1165,7 +1188,9 @@ const SegmentChips = memo(function SegmentChips({
         {view.pair.hard_cut && <p className="segment-hint">{s.hardCutHint}</p>}
         {view.pair.status === 'untranslated' && <p className="segment-hint">{s.untranslatedHint}</p>}
         {view.pair.status === 'unpaired_target' && <p className="segment-hint">{s.unpairedHint}</p>}
-        {view.pair.status === 'needs_manual_split' && (() => { const sh = pairShape(deferredSource, deferredTarget, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })()}
+        {view.pair.status === 'needs_manual_split' && (view.manualReason === 'order_crossed'
+          ? <p className="segment-hint" data-manual-reason="order_crossed">{s.manualOrderHint}</p>
+          : (() => { const sh = pairShape(deferredSource, deferredTarget, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })())}
         {segRef && (
           <PromptReferencesPanel
             enabled={promptRefsOn}

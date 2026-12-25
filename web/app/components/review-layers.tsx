@@ -378,6 +378,7 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
     [compute, deferred.draft, deferred.structure],
   );
   const summary = useMemo(() => structureSummary(views), [views]);
+  const hardCuts = useMemo(() => views.filter(v => v.result !== null && v.hardCut).length, [views]);
   const flagged = useMemo(
     () => views.filter(v => v.result && (v.result.findings.length > 0 || v.result.omitted > 0)),
     [views],
@@ -435,8 +436,10 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
       <div className="structure-status" role="status" aria-live="polite">
         {structure.phase === 'failed' && <p className="review-stale">{fill(l.l1Failed, { reason })}{details.length ? ` ${details.join(' ')}` : ''}</p>}
         {summary.checked > 0 && (summary.findings === 0 && summary.omitted === 0
-          ? <p className="review-current">{fill(l.l1Clean, { checked: summary.checked })}</p>
-          : <p>{fill(l.l1Summary, { checked: summary.checked, segments: summary.withFindings, n: issueTotal })}</p>)}
+          ? hardCuts > 0
+            ? <p className="review-stale">{fill(l.l1CleanHardCut, { checked: summary.checked, hardCuts })}</p>
+            : <p className="review-current">{fill(l.l1Clean, { checked: summary.checked })}</p>
+          : <p>{fill(l.l1Summary, { checked: summary.checked, segments: summary.withFindings, n: issueTotal })}{hardCuts > 0 ? ` ${fill(l.l1HardCutNote, { n: hardCuts })}` : ''}</p>)}
         {summary.checked > 0 && summary.unchecked > 0 && <p className="track-note">{fill(l.l1Unchecked, { n: summary.unchecked })}</p>}
         {plan.skipped.length > 0 && <p className="track-note">{fill(l.l1Skipped, { n: plan.skipped.length })}</p>}
       </div>

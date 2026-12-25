@@ -626,6 +626,9 @@ export async function previewConsistencyFix(
         if (cursor < paragraphs.length) touched.add(paragraphs[cursor].index);
       }
     }
+    followDraft(draft, applied.draft, () => ({
+      target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
+    }));
     const review = new Set<number>();
     if (!isLong(applied.draft)) {
       // The short-document endpoint reviews the whole draft even when local pairing splits it.
@@ -644,9 +647,6 @@ export async function previewConsistencyFix(
         }
       }
     }
-    followDraft(draft, applied.draft, () => ({
-      target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
-    }));
     host.commit({
       draft: applied.draft,
       invalidated: applied.invalidated,
