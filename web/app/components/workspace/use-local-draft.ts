@@ -264,13 +264,16 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     const runtime = runtimeRef.current;
     let cancelled = false;
 
-    if (!localDraftSupported()) {
-      setView(prev => ({ ...prev, supported: false }));
-    } else if (isLocalDraftEnabled()) {
-      runtime.enabled = true;
-      setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
-      void loadRecoverable(runtime, setView, () => !cancelled && runtime.enabled);
-    }
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (!localDraftSupported()) {
+        setView(prev => ({ ...prev, supported: false }));
+      } else if (isLocalDraftEnabled()) {
+        runtime.enabled = true;
+        setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
+        void loadRecoverable(runtime, setView, () => !cancelled && runtime.enabled);
+      }
+    });
 
     const onStorage = (event: StorageEvent) => {
       if (event.key !== null && event.key !== LOCAL_DRAFT_KEY) return;
