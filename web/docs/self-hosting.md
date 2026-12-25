@@ -368,8 +368,9 @@ sqlite3 /var/lib/wuwaterm-web/pool.sqlite3 \
   'ALTER TABLE shared_pool DROP COLUMN receipts; ALTER TABLE shared_pool DROP COLUMN resends_used;'
 ~~~
 
-Without the `sqlite3` tool, move that one file away instead: a new one is created,
-and the day's counts start again from zero.
+Without the `sqlite3` tool, move that file away instead, with `pool.sqlite3-wal` and
+`pool.sqlite3-shm` if they are there: a new one is created, and the day's counts
+start again from zero.
 
 For a consistent quota backup, stop the Web process before
 copying its SQLite databases, and restore them only while the process is stopped;
