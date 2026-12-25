@@ -133,9 +133,10 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` owns the delivery side: capacity and transient
   failures go to its bounded recovery queue, and unknown deliveries stay
   owner-visible through `/status` instead of being silently dropped.
-- Web (`web/`), Windows, Telegram, and Core UI/UX optimization is an active
-  parallel workstream alongside translation quality, domain semantics, and
-  long-document performance. Prioritize low-friction defaults, content-driven
+- Until the 1.0 delivery, Web (`web/`), Windows, Telegram, and Core UI/UX
+  optimization is an active parallel workstream alongside translation quality,
+  domain semantics, and long-document performance.
+- In all UI/UX work, prioritize low-friction defaults, content-driven
   contextual interaction, progressive long-document usability that preserves
   user edits across updates, a clear distinction between official knowledge,
   retrieval candidates, model guesses, and user confirmations,
@@ -175,12 +176,15 @@ Full validation runs on CI.
   reaches translation requests also needs measured translation value. Prefer
   mature open-source components, and retire local rules that no longer create
   user value.
-- After the 1.0 delivery the project is in maintenance: follow game versions,
-  re-check translation when a notably better model ships, act on problems real
-  users report or real corrections show, and keep dependencies, security and
-  platform support current. Findings from audits, reviews or research go to the
-  backlog. Only data loss, privacy, wrong charging, silent message loss or a
-  severe regression starts work without a request.
+- After the 1.0 delivery the project is in maintenance. These need no further
+  request: following game versions; re-checking translation when a notably
+  better model ships; fixing what real users, real translation failures or real
+  corrections show; keeping dependencies, security, platform support and
+  service reliability current; red CI; and major defects, including data loss,
+  a privacy leak, wrong charging, silent message loss or a severe regression.
+  Other research, refactors, optimizations and features wait for a real need,
+  and ideas from audits or reviews go to the backlog. A finding that blocks an
+  open pull request is still fixed there.
 - CI and tests should catch real defects, not grow for volume. When CI is
   already red, fix it immediately.
 - After an authorized review-fix commit is on the PR, resolve the GitHub review
