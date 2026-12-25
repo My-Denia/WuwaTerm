@@ -307,10 +307,9 @@ and it opens the connection through an explicitly empty proxy handler: this
 service inherits the operator's `.env`, and a host that sets `HTTP_PROXY` would
 otherwise send a loopback probe through the proxy and fail it.
 
-`deploy/Dockerfile` must not gain a `HEALTHCHECK` line. The image-configuration
-gate in `scripts/component_artifact.py` refuses an image whose config declares a
-`Healthcheck`, and an image-level probe would also apply to the builder and to
-every `device` one-shot container that legitimately exits immediately. The
+`deploy/Dockerfile` must not gain a `HEALTHCHECK` line: an image-level probe
+would also apply to the builder and to every `device` one-shot container that
+legitimately exits immediately. The
 probe therefore belongs to the service, which is the only thing with a port.
 
 Logging is bounded rotation:
@@ -1000,9 +999,7 @@ rollback journal cannot be replayed over a later full deployment.
 The updater and its Python write helpers refuse leftover retired component
 deployment markers (`.deploy_current`, `.deployments/.component-*`, or non-empty
 component staging/attempt directories), including malformed or symlinked
-records, as well as unresolved completed-artifact acquisition attempts under
-`.deployments/artifacts/attempts/`. Clean up or resolve those records before
-running deployment; do not run an older raw updater to bypass this boundary.
+records. Clean up or resolve those records before running deployment; do not run an older raw updater to bypass this boundary.
 
 Manifest CLI write commands require the same inherited FD 9 and confine their
 write paths to the physical deployment root: the directory above `releases/`.

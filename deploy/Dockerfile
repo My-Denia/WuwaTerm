@@ -31,14 +31,12 @@ RUN pip install --no-cache-dir "maturin==1.16.0" \
         --manifest-path crates/wuwaterm-text-kernel-py/Cargo.toml \
         --interpreter python --out /kernel/dist
 
-# Only the wheel leaves this stage: the delivery chain builds it as a
-# temporary image, copies the wheel out with `docker cp`, and seals it beside
-# the runtime image. The release workflow may override this stage with a
-# prebuilt wheel build context (`--build-context kernel-wheel=...`, the wheel
-# built once from this same stage by the native-wheels job and sha256
-# verified) so image builds do not compile Rust again; without the override
-# this stage always builds the wheel from source above, which is the default
-# for every plain source, compose and delivery build.
+# Only the wheel leaves this stage. The release workflow may override this
+# stage with a prebuilt wheel build context (`--build-context kernel-wheel=...`,
+# the wheel built once from this same stage by the native-wheels job and sha256
+# verified) so image builds do not compile Rust again; without the override this
+# stage always builds the wheel from source above, which is the default for
+# every plain source and compose build.
 FROM scratch AS kernel-wheel
 COPY --from=kernel-build /kernel/dist/*.whl /wheels/
 
@@ -83,15 +81,9 @@ RUN apt-get update \
 COPY deploy/entrypoint.sh /entrypoint.sh
 RUN chmod +x /entrypoint.sh
 
-# The installed-file probe must stay the last filesystem-changing step: its
-# layer may add only the report below. Acquisition rebuilds the image
-# filesystem offline and recomputes every value instead of trusting it.
 # The extension must import and carry the source commit being built: the
 # delivered image proves which Rust tree it loads.
-RUN python -c "import os, _wuwaterm_text_kernel as kernel; expected = os.environ.get('SOURCE_COMMIT', ''); assert expected, 'SOURCE_COMMIT is required'; assert kernel.SOURCE_COMMIT == expected, (kernel.SOURCE_COMMIT, expected)" \
-    && python -I -B /app/scripts/install_probe.py --product core --dist wuwaterm \
-        --dist wuwaterm-text-kernel --extra-file /entrypoint.sh \
-        --out /usr/local/share/wuwaterm/install-probe.json
+RUN python -c "import os, _wuwaterm_text_kernel as kernel; expected = os.environ.get('SOURCE_COMMIT', ''); assert expected, 'SOURCE_COMMIT is required'; assert kernel.SOURCE_COMMIT == expected, (kernel.SOURCE_COMMIT, expected)"
 
 ENTRYPOINT ["/entrypoint.sh"]
 CMD ["api"]

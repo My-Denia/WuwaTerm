@@ -151,9 +151,6 @@ ALL_CLASSIFIED = (
 
 SCRIPTS_ONE_WAY: dict[str, frozenset[str]] = {}
 KNOWN_SCRIPTS_CYCLES: frozenset[frozenset[str]] = frozenset()
-ADMISSION_FORBIDDEN_DYNAMIC_TOOLS = frozenset(
-    {"deployment_admission", "check_architecture_boundaries"}
-)
 # Same-layer edges the layer sets cannot express: the importer names a module
 # that sits in its own layer, but the dependency would leak state across a
 # boundary. review runs its own request-local evaluation; it must never consume
@@ -462,177 +459,6 @@ def check_scripts_import_cycles() -> list[str]:
     return failures
 
 
-def _extract_declared_tool_deps(tree: ast.Module) -> tuple[set[str] | None, list[str]]:
-    rhs: ast.AST | None = None
-    count = 0
-    for stmt in tree.body:
-        if isinstance(stmt, ast.Assign):
-            for target in stmt.targets:
-                if isinstance(target, ast.Name) and target.id == "DECLARED_DYNAMIC_TOOL_DEPS":
-                    rhs = stmt.value
-                    count += 1
-        elif (
-            isinstance(stmt, ast.AnnAssign)
-            and isinstance(stmt.target, ast.Name)
-            and stmt.target.id == "DECLARED_DYNAMIC_TOOL_DEPS"
-            and stmt.value is not None
-        ):
-            rhs = stmt.value
-            count += 1
-    if count != 1 or rhs is None:
-        return None, [
-            "scripts/deployment_admission.py: must define a single top-level DECLARED_DYNAMIC_TOOL_DEPS manifest"
-        ]
-    inner = (
-        rhs.args[0]
-        if (
-            isinstance(rhs, ast.Call)
-            and isinstance(rhs.func, ast.Name)
-            and rhs.func.id in {"frozenset", "set", "tuple", "list"}
-            and len(rhs.args) == 1
-            and not rhs.keywords
-        )
-        else rhs
-    )
-    if not isinstance(inner, (ast.Set, ast.Tuple, ast.List)) or not all(
-        isinstance(el, ast.Constant) and isinstance(el.value, str) for el in inner.elts
-    ):
-        return None, [
-            "scripts/deployment_admission.py: DECLARED_DYNAMIC_TOOL_DEPS must be a literal collection of strings"
-        ]
-    items = [el.value for el in inner.elts if isinstance(el, ast.Constant)]
-    if len(items) != len(set(items)):
-        return set(items), [
-            "scripts/deployment_admission.py: DECLARED_DYNAMIC_TOOL_DEPS contains duplicate entries"
-        ]
-    return set(items), []
-
-
-def check_deployment_admission_manifest() -> list[str]:
-    """Verify ``DECLARED_DYNAMIC_TOOL_DEPS`` and dynamic tool calls in ``deployment_admission.py``."""
-    admission_path = SCRIPTS / "deployment_admission.py"
-    if not admission_path.is_file():
-        return ["scripts/deployment_admission.py is missing"]
-
-    tree = ast.parse(admission_path.read_text(encoding="utf-8"), filename=str(admission_path))
-    declared, failures = _extract_declared_tool_deps(tree)
-
-    importlib_aliases = {"importlib"}
-    import_module_aliases: set[str] = set()
-    discovered: list[tuple[str, int]] = []
-
-    def walk_scope(node: ast.AST, func_name: str | None) -> None:
-        if isinstance(node, ast.Import):
-            for entry in node.names:
-                if entry.name == "importlib" and entry.asname:
-                    importlib_aliases.add(entry.asname)
-        elif isinstance(node, ast.ImportFrom) and node.level == 0 and node.module == "importlib":
-            for entry in node.names:
-                if entry.name == "*":
-                    failures.append(
-                        f"scripts/deployment_admission.py:{node.lineno}: wildcard 'from importlib import *' is forbidden"
-                    )
-                elif entry.name == "import_module":
-                    import_module_aliases.add(entry.asname or "import_module")
-        elif isinstance(node, ast.Assign) and len(node.targets) == 1 and isinstance(node.targets[0], ast.Name):
-            val = node.value
-            if (
-                isinstance(val, ast.Attribute)
-                and val.attr == "import_module"
-                and isinstance(val.value, ast.Name)
-                and val.value.id in importlib_aliases
-            ):
-                import_module_aliases.add(node.targets[0].id)
-            elif isinstance(val, ast.Name) and val.id in importlib_aliases:
-                importlib_aliases.add(node.targets[0].id)
-        elif isinstance(node, ast.Call):
-            is_raw_import = (
-                (isinstance(node.func, ast.Name) and node.func.id in import_module_aliases)
-                or (
-                    isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "import_module"
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id in importlib_aliases
-                )
-            )
-            if is_raw_import:
-                allowed_wrapper = (
-                    func_name == "_tool_modules"
-                    and isinstance(node.func, ast.Attribute)
-                    and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "importlib"
-                    and len(node.args) == 1
-                    and not node.keywords
-                    and isinstance(node.args[0], ast.Name)
-                    and node.args[0].id == "name"
-                )
-                if not allowed_wrapper:
-                    failures.append(
-                        f"scripts/deployment_admission.py:{node.lineno}: raw import_module call bypasses _tool_module/_tool_modules"
-                    )
-            elif isinstance(node.func, ast.Name) and node.func.id in {"_tool_module", "_tool_modules"}:
-                is_wrapper = (
-                    func_name == "_tool_module"
-                    and node.func.id == "_tool_modules"
-                    and len(node.args) == 1
-                    and isinstance(node.args[0], ast.Name)
-                    and node.args[0].id == "name"
-                )
-                if not is_wrapper:
-                    name_exprs = list(node.args)
-                    if node.func.id == "_tool_module":
-                        name_exprs.extend(kw.value for kw in node.keywords if kw.arg == "name")
-                    if not name_exprs:
-                        failures.append(
-                            f"scripts/deployment_admission.py:{node.lineno}: {node.func.id}() missing tool name argument"
-                        )
-                    for arg_expr in name_exprs:
-                        if isinstance(arg_expr, ast.Constant) and isinstance(arg_expr.value, str):
-                            discovered.append((arg_expr.value, node.lineno))
-                        else:
-                            failures.append(
-                                f"scripts/deployment_admission.py:{node.lineno}: dynamic tool argument "
-                                f"{ast.unparse(arg_expr)!r} in {node.func.id}() is not statically discoverable"
-                            )
-        for child in ast.iter_child_nodes(node):
-            next_func = child.name if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)) else func_name
-            walk_scope(child, next_func)
-
-    walk_scope(tree, None)
-
-    if declared is None:
-        return failures
-
-    discovered_lines: dict[str, list[int]] = {}
-    for name, lineno in discovered:
-        discovered_lines.setdefault(name, []).append(lineno)
-    discovered_names = set(discovered_lines)
-
-    for name in sorted(discovered_names - declared):
-        lines = ", ".join(str(ln) for ln in sorted(set(discovered_lines[name])))
-        failures.append(
-            f"scripts/deployment_admission.py:{lines}: dynamic tool {name!r} "
-            f"is not listed in DECLARED_DYNAMIC_TOOL_DEPS"
-        )
-    for name in sorted(declared - discovered_names):
-        failures.append(
-            f"scripts/deployment_admission.py: stale entry {name!r} in "
-            f"DECLARED_DYNAMIC_TOOL_DEPS is never loaded via _tool_module/_tool_modules"
-        )
-    modules = _scripts_modules()
-    for name in sorted(declared | discovered_names):
-        if name in ADMISSION_FORBIDDEN_DYNAMIC_TOOLS:
-            failures.append(
-                f"scripts/deployment_admission.py: forbidden higher-layer dynamic tool dependency {name!r}"
-            )
-    for name in sorted(declared):
-        if name not in modules:
-            failures.append(
-                f"scripts/deployment_admission.py: declared dynamic tool {name!r} does not exist in scripts/"
-            )
-    return failures
-
-
 def _is_private_symbol_name(name: str) -> bool:
     return name.startswith("_") and not (name.startswith("__") and name.endswith("__"))
 
@@ -664,7 +490,6 @@ def check() -> list[str]:
     failures: list[str] = list(collisions)
     failures.extend(check_api_package())
     failures.extend(check_scripts_import_cycles())
-    failures.extend(check_deployment_admission_manifest())
 
     unclassified = sorted(set(modules) - ALL_CLASSIFIED)
     if unclassified:

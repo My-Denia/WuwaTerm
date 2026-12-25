@@ -461,20 +461,11 @@ outer `OperationExecutionBudget` caps.
 are a second graph, and the same script checks it for cycles over real AST
 imports — a reverse edge written inside a function body counts, so keeping it
 lazy does not hide it. `deployment_admission.py` is the read-only layer every
-deployment tool calls, so it resolves dynamic tools by name and proves their
-source instead of forming static import cycles.
+deployment tool calls, so it imports none of them back.
 
 The check walks strongly connected components rather than mutual pairs, so any
 cycle of two or more scripts fails unless recorded in `KNOWN_SCRIPTS_CYCLES`
 (currently empty), and any stale entry fails until it is deleted.
-
-Because `deployment_admission.py` loads verified tools dynamically via
-`_tool_module` / `_tool_modules`, those dynamic edges are pinned by
-`DECLARED_DYNAMIC_TOOL_DEPS` in `scripts/deployment_admission.py`.
-`scripts/check_architecture_boundaries.py` parses `_tool_module` /
-`_tool_modules` via AST and rejects any undeclared or non-discoverable dynamic
-load, any stale manifest entry, any declared tool missing from `scripts/`, and
-any forbidden higher-layer dynamic dependency.
 
 The application layer holds the shared API/CLI/library pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked
