@@ -1650,3 +1650,41 @@ def test_multiple_missing_paragraphs_still_trigger_repair(tmp_path):
     assert _translate(translator, source) == retry
     assert len(calls) == 2
     assert "paragraph_count_mismatch" in calls[1]["messages"][0]["content"]
+
+
+@pytest.mark.parametrize(
+    ("case", "draft", "retry", "accept"),
+    [
+        (
+            "missing-non-colliding-paragraph",
+            "玩家可以通过“超频”该模块来使用技能。",
+            "玩家可以通过“超频”该模块来使用技能。\n\n设定",
+            True,
+        ),
+        (
+            "missing-colliding-paragraph",
+            "设定",
+            "玩家可以通过“超频”该模块来使用技能。\n\n设定",
+            True,
+        ),
+        (
+            "overwrites-preserved-latin",
+            "玩家可以通过“Overclocking”该模块来使用技能。",
+            "玩家可以通过“超频”该模块来使用技能。\n\n设定",
+            False,
+        ),
+    ],
+)
+def test_paragraph_restoration_with_out_of_domain_collision(
+    tmp_path, case, draft, retry, accept
+):
+    overclocking = _record("超频", "Overclocking")
+    source = 'The player can use a skill by "Overclocking" the module.\n\nSetting'
+    translator, calls = _translator(
+        tmp_path,
+        (overclocking,),
+        (draft, retry),
+        name=f"paragraph-restore-{case}.db",
+    )
+    assert _translate(translator, source) == (retry if accept else draft)
+    assert len(calls) == 2
