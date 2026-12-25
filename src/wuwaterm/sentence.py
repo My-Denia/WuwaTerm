@@ -71,7 +71,6 @@ from .lookup import (
     build_lockable_snapshot,
     preferred_exact_entry,
 )
-from .paragraph_patch import ParagraphPatchRequest, build_patch_instruction, decide_patch, paragraphs
 from .evidence import EvidenceLedger
 from .models import TermEntry
 from .normalize import layout_text, normalize_prose_text, normalize_text
@@ -573,7 +572,7 @@ def _structure_defects(
         if finding.rule_id in ("number_missing", "number_unexpected", "line_count_mismatch"):
             continue
         if finding.rule_id == "paragraph_count_mismatch" and (
-            len(paragraphs(target)) >= len(paragraphs(source))
+            len(paragraph_ranges(target)) >= len(paragraph_ranges(source))
         ):
             continue
         defects.append(_AnswerDefect(finding.rule_id, _structure_message(finding), True))
@@ -1753,7 +1752,21 @@ def _unaligned_out_of_domain_regressed(
     With no alignment a protected position cannot be checked item by item, so
     only a change that is provably limited to numbers, structure and quote
     style is allowed; any other change falls back to #635's whole-group check.
+    When the retry restores missing paragraph(s) back to the source count,
+    the added prose necessarily changes the skeleton and may legitimately
+    introduce an ordinary translation that collides with an official term, so
+    only dropping a Latin surface already preserved in the draft counts as a
+    regression.
     """
+    restored = (
+        len(_paragraph_units(draft))
+        < len(analysis.source_paragraphs)
+        == len(_paragraph_units(retry))
+    )
+    if restored:
+        return _count_latin_word_occurrences(
+            retry, group.surfaces
+        ) < _count_latin_word_occurrences(draft, group.surfaces)
     protected = [
         index
         for index in group.out_of_domain_indices
@@ -2800,7 +2813,6 @@ class SentenceTranslator:
         verified = await self._post_verified_translation(
             source_text, regrouped, to_chinese=to_chinese, before_llm_call=before_llm_call,
             policy=policy, budget=budget, execution_budget=execution_budget,
-            plain_unlocked=not locked.locks and locked.locked_text == source_text,
             offered_names=domain_knowledge_candidates, expected_terms=expected_terms,
             evidence_ledger=evidence_ledger, domain_knowledge_render=domain_knowledge_render,
             **request_cfg_kwargs,
@@ -2946,8 +2958,8 @@ class SentenceTranslator:
         target_layout = layout_text(target)
         if not target_layout.strip():
             return "\nThe draft is empty; translate the whole source."
-        count = len(paragraphs(layout_text(source)))
-        if len(paragraphs(target_layout)) < count:
+        count = len(paragraph_ranges(layout_text(source)))
+        if len(paragraph_ranges(target_layout)) < count:
             return current_prompt_templates().format_paragraph_repair_instruction(count)
         return ""
 
@@ -3112,7 +3124,6 @@ class SentenceTranslator:
         defect_target: str | None = None,
         offered_names: Sequence[DomainKnowledgeCandidate] = (),
         expected_terms: Sequence[_ExpectedTerm],
-        plain_unlocked: bool = False,
         split_names: _FullTextTermEvidence | None = None,
         evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
@@ -3163,31 +3174,6 @@ class SentenceTranslator:
             op_budget.check_can_continue()
         if not baseline:
             return None
-        # Only a pure gap enters the patch protocol. Other defects retain
-        # their own checks, including tag binding and required terminology.
-        gap = 0
-        if not html_mode and ("\n" in prepared or "\r" in prepared):
-            gap = len(paragraphs(prepared)) - len(paragraphs(regrouped))
-        if (
-            gap == 1 and plain_unlocked and budget is not None and policy is not None
-            and PLACEHOLDER_PREFIX not in prepared
-            and all(
-                item.rule_id == "paragraph_count_mismatch"
-                for item in baseline
-            )
-        ):
-            raw = await self._bounded_edit(
-                build_patch_instruction(prepared, regrouped, to_chinese=to_chinese),
-                to_chinese=to_chinese, policy=policy, budget=budget,
-                execution_budget=op_budget, before_llm_call=before_llm_call,
-                llm_config=llm_config,
-            )
-            if raw is None:
-                return None
-            patch = ParagraphPatchRequest(prepared, regrouped, to_chinese)
-            output = decide_patch(patch, raw).output
-            request_trace.note_paragraph_repair(succeeded=output is not None)
-            return output
         # Empty text ranks as layout damage for repair comparisons, but
         # unlike reflow it cannot be delivered as a complete translation.
         structural = any(
@@ -3481,7 +3467,6 @@ class SentenceTranslator:
         evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         html_mode: bool = False,
-        bounded_edit: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str | None:
         """Run the one corrective call both lock repairs share, or ``None``.
@@ -3530,8 +3515,6 @@ class SentenceTranslator:
         if not allowed:
             return None
         constraint = build_constraint()
-        if bounded_edit:
-            request_cfg_kwargs["bounded_edit"] = True
         if budget is not None:
             budget.consume_corrective_call()
         try:
@@ -3543,7 +3526,7 @@ class SentenceTranslator:
                 references=locked.references,
                 before_llm_call=before_llm_call,
                 context=context,
-                thinking_mode="disabled" if bounded_edit else thinking_mode,
+                thinking_mode=thinking_mode,
                 prompt_suffix=constraint,
                 timeout_seconds=timeout_seconds,
                 attempt_kind=attempt_kind,
@@ -3564,21 +3547,6 @@ class SentenceTranslator:
             note_repair(succeeded=False)
             return None
         return restored
-
-    async def _bounded_edit(
-        self, instruction: str, *, to_chinese: bool, policy: RequestPolicy,
-        budget: SegmentExecutionBudget, execution_budget: OperationExecutionBudget | None,
-        before_llm_call: LlmCallGuard | None, llm_config: LlmRuntimeConfig | None,
-    ) -> str | None:
-        """Use the segment's shared retry slot, deadline, and admission guard."""
-        return await self._execute_lock_repair(
-            LockedSentence(instruction, ()), to_chinese=to_chinese, context=None,
-            before_llm_call=before_llm_call, thinking_mode="disabled",
-            should_repair=lambda: True, build_constraint=lambda: "",
-            attempt_kind="paragraph_repair", note_repair=request_trace.note_paragraph_repair,
-            policy=policy, budget=budget, execution_budget=execution_budget,
-            llm_config=llm_config, bounded_edit=True,
-        )
 
     async def _repaired_paragraph_translation(
         self,
@@ -3787,14 +3755,13 @@ class SentenceTranslator:
         knowledge_revision: str | None = None,
         evidence_ledger: EvidenceLedger | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        bounded_edit: bool = False,
         llm_config: LlmRuntimeConfig | None = None,
         on_content: Callable[[str], None] | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
         ``thinking_mode`` and ``timeout_seconds`` are the two knobs a corrective
-        call needs: the bounded edit that turns thinking off, and the retry that
+        call needs: the post-verify repair that turns thinking off, and the retry that
         has to fit inside what is left of the request's budget. Corrective calls with a
         document deadline include the queue and admission guard in that window.
         """
@@ -3869,8 +3836,6 @@ class SentenceTranslator:
                     ),
                 )
             extra_kb_kwargs: dict[str, Any] = {}
-            if bounded_edit:
-                extra_kb_kwargs["bounded_edit"] = True
             if domain_knowledge_candidates:
                 extra_kb_kwargs["domain_knowledge_candidates"] = tuple(
                     domain_knowledge_candidates
@@ -4613,7 +4578,6 @@ async def _call_llm_async(
     evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
-    bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
     on_content: Callable[[str], None] | None = None,
 ) -> str:
@@ -4656,7 +4620,6 @@ async def _call_llm_async(
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
-            bounded_edit=bounded_edit,
             on_content=on_content,
             **cfg_kwargs,
         )
@@ -4690,7 +4653,6 @@ async def _call_llm_async(
             evidence_ledger=evidence_ledger,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
-            bounded_edit=bounded_edit,
             on_content=on_content,
             **cfg_kwargs,
         )
@@ -4716,7 +4678,6 @@ async def _call_llm_async_with_client(
     evidence_ledger: EvidenceLedger | None = None,
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
-    bounded_edit: bool = False,
     llm_config: LlmRuntimeConfig | None = None,
     on_content: Callable[[str], None] | None = None,
 ) -> str:
@@ -4795,7 +4756,6 @@ async def _call_llm_async_with_client(
         prompt_suffix=prompt_suffix,
         timeout_override=timeout_seconds,
         attempt_kind=attempt_kind,
-        bounded_edit=bounded_edit,
         **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
