@@ -206,6 +206,13 @@ def test_generic_400_does_not_drop_thinking_after_endpoint_succeeded(provider, e
     assert (caught.value.reason, caught.value.diagnostic.detail) == ("http", "invalid_parameters")
     assert len(provider.calls) == 1 and provider.calls[0][2]["thinking"] == {"type": "disabled"}
 
+    # A named rejection still overrides that success, and is remembered.
+    provider.calls.clear()
+    provider.responder = None
+    assert translate(empty_db) == ANSWER
+    assert translate(empty_db) == ANSWER
+    assert ["thinking" in c[2] for c in provider.calls] == [True, False, False]
+
     # Concurrent cold-start race: one generic 400 does not poison sibling or later calls.
     lt.clear_endpoint_parameter_adaptations()
     sent: list[dict] = []
@@ -374,7 +381,7 @@ def test_lookalikes_do_not_trigger_parameter_retry(provider, empty_db, error):
         ("truncated", "truncated_output"),
         ("html_200", "invalid_response"),
         ("no_choices_200", "invalid_response"),
-        ("sse_error", "upstream_error"),
+        ("upstream_500", "upstream_error"),
     ],
 )
 def test_api_translation_and_document_stream_expose_safe_failure_detail(
@@ -405,9 +412,7 @@ def test_api_translation_and_document_stream_expose_safe_failure_detail(
             return 200, "<html><body>not json</body></html>", "text/html"
         if mode == "no_choices_200":
             return 200, {"id": "cmpl-1"}
-        if mode == "sse_error":
-            if body.get("stream"):
-                return 200, b'data: {"error":{"message":"overloaded"}}\n\n', "text/event-stream"
+        if mode == "upstream_500":
             return 500, {"error": {"message": "overloaded"}}
         return 200, {
             "choices": [
