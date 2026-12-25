@@ -638,7 +638,9 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
-  const first = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
+  const source = splices.filter(splice => splice.side === 'source');
+  const first = _stays(doc.source, source) || splices.some(splice => splice.side === 'target' && _moves_lines(doc, splice))
+    ? _settled(doc) : doc;
   let now = first;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
@@ -675,6 +677,17 @@ function _line_at(text: string, at: number, end = at): Span {
 function _gain(text: string, start: number, end: number, inserted: string): number {
   const [a, b] = _line_at(text, start, end);
   return _rows(text.slice(a, start) + inserted + text.slice(end, b)).length - _rows(text.slice(a, b)).length;
+}
+
+/** Whether `splices` leave some of the source they edit. What comes in place of all of it is another text: nothing moves. */
+function _stays(source: string, splices: readonly Splice[]): boolean {
+  const at = offsets(source);
+  let before = at.length;
+  for (const { start, end } of splices) {
+    if (end > before || hasInk(source.slice(at.unit(end), at.unit(before)))) return true;
+    before = start;
+  }
+  return splices.length > 0 && hasInk(source.slice(0, at.unit(before)));
 }
 
 /**
