@@ -706,8 +706,7 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
   if (gained.source || gained.target) {
-    const chance = _loose(before.src) && _loose(before.tgt)
-      && (before.chance || splices.length > 1 || !_below(now, splices[0]!));
+    const chance = _loose(before.src) && _loose(before.tgt) && (before.chance || !_below(now, splices[0]!));
     now = now.with({ held: gained.source <= 0 && gained.target <= 0, chance });
   }
   if (splices.every(splice => splice.side === 'source')) return now;
@@ -715,11 +714,10 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
   return typed === now.typed ? now : now.with({ typed });
 }
 
-/** Whether the one splice `doc` is left by put its paragraphs below all others of that side, or all the translation there is. */
+/** Whether the splice that left `doc` put its paragraphs below all others of that side, or in the place of them all. */
 function _below(doc: Document, { side, start, end, text }: Splice): boolean {
   const at = offsets(doc[side]).unit(start);
-  return hasInk(text) && !hasInk(doc[side].slice(at + text.length))
-    && (start === end || (side === 'target' && !hasInk(doc.target.slice(0, at))));
+  return !hasInk(doc[side].slice(at + text.length)) && (start === end || !hasInk(doc[side].slice(0, at)));
 }
 
 /** `typed` of `doc` after its one splice, which added `gained` paragraphs; it still says what it said before. */
