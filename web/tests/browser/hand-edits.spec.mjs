@@ -79,6 +79,8 @@ test('a paragraph confirmed in the memory panel or in the segment list keeps its
   const { memory, review, segmentFilter, translation, workspace } = msg('zh');
   await setEditorSelection(page, '#review-source', 1, 1);
   await openInspectorTab(page, 'memory');
+  // Whether equal paragraphs get the same translation is another matter.
+  await page.locator('.my-memory').getByRole('checkbox', { name: segmentFilter.autoPropagateToggle }).uncheck();
   await page.locator('.my-memory').getByRole('button', { name: memory.confirmSegmentButton, exact: true }).click();
   await expect(page.locator('.my-memory .my-terms-feedback')).toHaveText(memory.notices.confirmedAdded);
 
