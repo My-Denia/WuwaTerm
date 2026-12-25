@@ -27,6 +27,7 @@ from wuwaterm.domain_knowledge import (
     StructuredEntityFact,
     compact_domain_knowledge_char_cap,
     has_query_domain_context,
+    prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.knowledge_builder import build_knowledge_database
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
@@ -736,5 +737,14 @@ def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
             assert all(
                 mixed_text[s:e] == cand.source_surface for s, e in cand.matched_source_spans
             )
+
+        # Both spellings of one phrase take a single candidate slot.
+        both_text = "鳴潮的集諧、集谐與偏諧值。"
+        found = translator._knowledge_runtime.query_candidates_with_revision(
+            translator.service, both_text, source_to_chinese=False
+        ).candidates
+        assert {"集諧", "集谐", "偏諧值"} <= {cand.source_surface for cand in found}
+        capped = prepare_prompt_domain_knowledge_candidates(both_text, found, max_candidates=2)
+        assert {cand.en for cand in capped} == {"tune strain", "off-tune"}
     finally:
         translator.close_knowledge_reader()

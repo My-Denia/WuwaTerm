@@ -23,6 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from .cjk_span import fold_hant
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
@@ -51,7 +52,6 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
-from .name_boundary import fold_hant
 from .term_preparation import without_cut_names
 
 
