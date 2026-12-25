@@ -115,8 +115,7 @@ class TermOccurrence:
     means only formal shape (quotation, or a one-word name continued by an
     unknown capitalized word) suggests another use, with no local context
     that keeps it. An uncertain occurrence keeps its exact coordinates and the
-    dictionary pair, so the prompt can mark it ``POSSIBLY at:`` and later
-    position checks can protect the preserved source name; it is never a
+    dictionary pair, so the prompt can mark it ``POSSIBLY at:``; it is never a
     hard ``NOT at:``.
     """
 

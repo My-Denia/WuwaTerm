@@ -375,15 +375,7 @@ the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
 admitted ones, and the ledger grades them `ambiguous` with obligation
 `optional`. They are neither prompt requirements nor preferred obligations, so
 a later knowledge candidate or corrective call cannot re-demand the official
-pair there, while the exact span still feeds ADR 0017/#635 retry protection as
-a position that must keep its source name. That protection pairs anchors by
-their position in the clause (the n-th quoted run, or the word before the n-th
-continuation), never by their total, and different quote characters are
-equivalent. Inside one paired range it compares source-name loss and
-official-name addition, so an already transliterated name still catches the
-official name in the retry. When the anchor can no longer be identified, a
-term retry is rejected. Structure repairs keep their
-existing protection. An uncertain position also cannot authorize a
+pair there. An uncertain position also cannot authorize a
 `structured_background` archive fact on its own; the same surface elsewhere in
 the text still can.
 
@@ -555,13 +547,6 @@ entry. A chapter that switches to another work withholds these facts until
 the document switches back. The planner checks source offsets, including
 earlier sections and read-only source context. A background line applies to
 the whole request, so every confirmed occurrence must qualify.
-
-An unlisted name close to a dictionary character suppresses the competing
-soft reference and dossier. Only those requests receive a name-specific
-instruction. Before placeholder restoration, an answer using the absent
-character's rendering can spend the segment's one correction on the flagged
-spans. Only original source spellings are accepted there. Unresolved
-substitution fails closed.
 
 Missing paragraphs, a lost ordinary placeholder and broken tags share one
 corrective call. Broken paired tags also face the delivery check. No
