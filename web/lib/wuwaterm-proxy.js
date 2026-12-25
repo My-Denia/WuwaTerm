@@ -112,6 +112,9 @@ const MAX_SSE_FRAME_BYTES = 131_072;
 const MAX_SSE_TOTAL_BYTES = 8 * 1024 * 1024;
 const DOCUMENT_STREAM_TIMEOUT_MS = 600_000;
 const DOCUMENT_STREAM_IDLE_TIMEOUT_MS = 90_000;
+// After delivering a segment on a metered multi-unit stream, wait at least one network round-trip
+// before probing and billing the next unit so a pausing client can close the stream first.
+const DOCUMENT_INTER_UNIT_WAIT_MS = 500;
 
 const ERROR_STATUSES = Object.freeze({
   site_not_configured: 503,
@@ -1018,10 +1021,31 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     await finish();
     streamController.close();
   };
+  let pendingProbe = null;
   let probedBlock = null;
   let upstreamDone = false;
 
-  const emitBlock = async (streamController, rawBlock, probed) => {
+  const sleep = (ms) => new Promise(resolve => {
+    if (closed || controller.signal.aborted || signal?.aborted) { resolve(); return; }
+    const onAbort = () => { clearTimeout(timer); resolve(); };
+    const timer = setTimeout(() => {
+      controller.signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+  });
+
+  const probeLater = async (streamController, rawBlock, probeAt) => {
+    const remaining = probeAt - performance.now();
+    if (remaining > 0) await sleep(remaining);
+    if (closed) return 'stop';
+    if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
+    probedBlock = rawBlock;
+    streamController.enqueue(encoder.encode(': keepalive\n\n'));
+    return 'pause';
+  };
+
+  const emitBlock = async (streamController, rawBlock, probed, flushed = false) => {
     const projected = await project(rawBlock, { probed });
     if (closed) return 'stop';
     if (!projected.ok) {
@@ -1029,9 +1053,12 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       return 'stop';
     }
     if (projected.probe) {
-      probedBlock = rawBlock;
-      streamController.enqueue(encoder.encode(': keepalive\n\n'));
-      return 'pause';
+      const probeAt = projected.probeAt ?? 0;
+      if (flushed && probeAt > performance.now()) {
+        pendingProbe = { block: rawBlock, until: probeAt };
+        return 'pause';
+      }
+      return probeLater(streamController, rawBlock, probeAt);
     }
     // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
     if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
@@ -1066,7 +1093,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
         return 'stop';
       }
       if (!rawBlock.trim()) continue;
-      const step = await emitBlock(streamController, rawBlock, false);
+      const step = await emitBlock(streamController, rawBlock, false, emitted);
       if (step === 'stop' || step === 'pause') return step;
       if (step === 'emitted') emitted = true;
     }
@@ -1075,12 +1102,17 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   const stream = new ReadableStream({
     async pull(streamController) {
       try {
+        if (pendingProbe !== null) {
+          const { block, until } = pendingProbe;
+          pendingProbe = null;
+          if (await probeLater(streamController, block, until) !== 'continue') return;
+        }
         if (probedBlock !== null) {
           const block = probedBlock;
           probedBlock = null;
           // Yield one timer turn so Cloudflare Workers flushes the keepalive probe to the client socket
           // and delivers cancel()/signal.abort before we charge for the held unit.
-          await new Promise(resolve => setTimeout(resolve, 0));
+          await sleep(0);
           if (closed) return;
           if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
           if (await emitBlock(streamController, block, true) !== 'continue') return;
@@ -1211,13 +1243,15 @@ export async function proxyDocumentTranslationRequest({
     if (metered && refund > 0) await refundCharacters(environment, chargeDay, refund);
   };
 
+  const effectiveIdleTimeoutMs = Math.min(idleTimeoutMs, timeoutMs);
+  const maxInterUnitWaitMs = Math.min(DOCUMENT_INTER_UNIT_WAIT_MS, Math.floor(effectiveIdleTimeoutMs / 2));
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
     body: input.max_units === undefined ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
-    idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
+    idleTimeoutMs: effectiveIdleTimeoutMs,
     signal,
   });
   if (opened.response) {
@@ -1229,6 +1263,7 @@ export async function proxyDocumentTranslationRequest({
   let requestId = 'proxy';
   const seenUnits = [];
   let modelCalls = 0;
+  let lastSegmentAt = null;
   const chargeActiveUnit = async () => {
     const unitChars = activeUnit.core_end - activeUnit.core_start;
     const delta = credit > 0 ? unitChars - credit : unitChars;
@@ -1304,7 +1339,13 @@ export async function proxyDocumentTranslationRequest({
         ));
         if (!valid) return { ok: false };
         if (metered && !activeCharged) {
-          if (!probed) return { ok: true, probe: true };
+          if (!probed) {
+            return {
+              ok: true,
+              probe: true,
+              probeAt: lastSegmentAt === null ? 0 : lastSegmentAt + maxInterUnitWaitMs,
+            };
+          }
           const billed = await chargeActiveUnit();
           if (!billed.ok || billed.terminal) return billed;
         }
@@ -1317,6 +1358,7 @@ export async function proxyDocumentTranslationRequest({
           activeUnit = null;
           activeCharged = false;
           activeUnitLines = null;
+          lastSegmentAt = performance.now();
         }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };

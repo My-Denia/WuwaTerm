@@ -299,6 +299,46 @@ test('a caller that leaves is settled once: untranslated units never charge, dra
   abort.abort();
   await reader.cancel();
   assert.equal(used(), 1500, 'cancelling on probe prevents charging unseen unit 2');
+
+  // Unit 2's draft arrives right after unit 1's segment, and the client disconnects one network round-trip later:
+  // the inter-unit wait holds unit 2's probe and charge until the cancel lands, while unit 1 streams immediately.
+  db.advance(86400);
+  const fastUp = core();
+  const fastAbort = new AbortController();
+  const startedAt = performance.now();
+  const fastRes = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: fastUp.fetchImpl, signal: fastAbort.signal });
+  const fastReader = fastRes.body.getReader();
+  fastUp.stream().push(
+    START,
+    sse('unit', UNIT),
+    sse('draft', { start: UNIT.start, text: 'first-draft' }),
+    SEGMENT,
+    sse('unit', UNIT_TWO),
+    sse('draft', { start: UNIT_TWO.start, text: 'unseen-next-draft' }),
+    SEGMENT_TWO,
+  );
+  let seen = '';
+  let firstDraftMs = null;
+  let cancelTimer = null;
+  try {
+    while (true) {
+      const { done, value } = await fastReader.read();
+      if (done) break;
+      seen += dec.decode(value, { stream: true });
+      if (firstDraftMs === null && seen.includes('first-draft')) firstDraftMs = performance.now() - startedAt;
+      if (cancelTimer === null && seen.includes('"text":"tide"')) {
+        cancelTimer = setTimeout(() => {
+          fastAbort.abort();
+          void fastReader.cancel().catch(() => {});
+        }, 150);
+      }
+    }
+  } finally {
+    if (cancelTimer !== null) clearTimeout(cancelTimer);
+  }
+  assert.ok(firstDraftMs !== null && firstDraftMs < 250, `unit 1 draft was delayed (${firstDraftMs}ms)`);
+  assert.equal(seen.includes('unseen-next-draft'), false, 'unit 2 draft must not reach a pausing client');
+  assert.equal(used(), 1500, 'delayed cancel after segment 1 must not charge unit 2');
 });
 
 test('the upstream token never reaches the browser, and a request with nothing left to translate is not charged', async () => {
