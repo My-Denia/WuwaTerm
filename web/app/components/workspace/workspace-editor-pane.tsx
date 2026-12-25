@@ -299,7 +299,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // it: an edited one must not be one click on the main button from being replaced. Where the run can go on from what is
   // there, that is the main action and translating everything again is not.
   const movedOn = lastTranslation?.text === target && lastTranslation.source !== source;
-  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && doc.resumableTranslate() !== 'known'));
+  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && !doc.resumableTranslate()));
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind
@@ -598,7 +598,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
-          {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
+          {checkSubmit && <button type="submit" className={doc.resumableTranslate() === 'ask' ? 'secondary-button' : undefined} disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}

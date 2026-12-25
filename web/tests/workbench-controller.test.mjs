@@ -1031,26 +1031,40 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(route.calls[0].body.done.find(item => item.target.endsWith('again')).origin, 'machine');
   again = '';
 
-  // 2. Fewer paragraphs in the translation than in the source offers to go on, however short the manuscript.
+  // 2. Fewer paragraphs in the translation than in the source: which are missing is asked, however short the manuscript,
+  // and nothing is sent before it is answered. Undone, the answer can be given again.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'guess');
+  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.equal(doc.retranslationNeedsConfirm(), true, 'nothing says a machine wrote it');
+  for (const [missing, sent] of [[{ start: 0, count: 1 }, '第一段。'], [{ start: 6, count: 1 }, '第二段。']]) {
+    route.calls.length = 0;
+    await doc.startTranslateRun();
+    assert.equal(route.calls.length, 0);
+    await doc.startTranslateRun(missing);
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    assert.deepEqual(route.calls.map(call => plan(call.body).text), [sent]);
+    for (let step = 0; step < 3 && doc.resumableTranslate() !== 'ask'; step += 1) doc.undo();
+    assert.deepEqual([doc.getSnapshot().draft.target, doc.resumableTranslate()], ['已有译文', 'ask']);
+  }
 
   // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
-  // row lets go of what it paired.
+  // row lets go of what it paired, so which of its paragraphs the translation lacks is asked.
   const three = '甲地。\n\n乙地。\n\n丙地。';
   const two = 'One.\n\nThree.';
   const rows = [
     { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
     { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ];
-  for (const [drop, waits] of [
-    [() => doc.clearAlignments(), '乙地。'], [() => doc.resetAlignments(), '乙地。'], [() => doc.removeAlignment(1), '丙地。'],
+  for (const [drop, left, waits] of [
+    [() => doc.clearAlignments(), 'known', '乙地。'], [() => doc.resetAlignments(), 'known', '乙地。'],
+    [() => doc.removeAlignment(1), 'ask', '丙地。'],
   ]) {
     load(doc, { source: three, target: two, direction: 'en', alignments: rows });
     assert.equal(doc.resumableTranslate(), 'known');
     drop();
+    assert.equal(doc.resumableTranslate(), left);
     route.calls.length = 0;
-    doc.startTranslateRun();
+    doc.startTranslateRun(left === 'ask' ? { start: 10, count: 1 } : undefined);
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
     assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
   }
@@ -1073,8 +1087,8 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // What is left is more than one unit holds.
   const long = paragraph => `${paragraph}${'文'.repeat(120)}`;
   load(doc, { source: [p1, long(p2), long(p3)].join('\n\n'), target: 'Prefix one.', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'guess');
-  doc.startTranslateRun();
+  assert.equal(doc.resumableTranslate(), 'ask');
+  doc.startTranslateRun({ start: Array.from(p1).length + 2, count: 2 });
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.deepEqual(route.calls.map(call => plan(call.body).text), [long(p2), long(p3)]);
   assert.deepEqual(route.calls.map(call => call.body.done.map(item => item.target)),

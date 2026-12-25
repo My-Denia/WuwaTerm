@@ -32,7 +32,7 @@ export function played(item) {
       assert.equal(result === null, step.expect_none ?? false);
       if (result === null) break;
       doc = result;
-    } else if (op === 'plan') doc = plan(doc).document;
+    } else if (op === 'plan') doc = plan(doc, step.missing ? { missing: step.missing } : undefined).document;
     else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text }]);
     else if (op === 'edit') doc = edit(doc, step.changes);
     else if (op === 'replace_pair') doc = replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);

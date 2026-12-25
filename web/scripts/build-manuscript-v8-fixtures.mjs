@@ -85,7 +85,8 @@ export function buildFixtures() {
     'target', 'sets out', 'departs'), 'source', '声骸出现。\n\n', '');
   files.set('valid-v8-deleted-source.json', fileOf(deleted));
   // Read from its paragraphs when it was opened, and no press has said so yet.
-  files.set('valid-v8-inferred.json', fileOf(basic, {}, encodeState(Document.reopen(basic.source, basic.target, null), true, false)));
+  const paragraphs = [[0, 5, 0, 16], [7, 12, 18, 35]].map(([start, end, left, right]) => ({ start, end, left, right }));
+  files.set('valid-v8-inferred.json', fileOf(basic, {}, encodeState(Document.seed(basic.source, basic.target, paragraphs), true, false)));
   // Lengths and offsets are Unicode scalars; the run blanks are the text kernel's, so U+0085, U+FEFF and U+001C are not.
   const wide = typed(translated([
     ['🌊𠀀今汐。', '🌊 Jinhsi.'],

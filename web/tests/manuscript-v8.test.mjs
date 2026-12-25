@@ -121,14 +121,13 @@ test('a source paragraph deleted on one side and a translation on the other leav
 test('an unsure pairing stays unsure in a new page instead of being paired in order', async () => {
   const controller = createWorkbenchController({ initialMode: 'manuscript' });
   const source = '甲地很远。\n\n乙地很近。\n\n丙地下雨。';
-  const target = 'Far.\n\nNear.\n\nRain.';
+  const target = 'Far.\n\nRain.';
   await controller.importFile(fileOf(serializeWorkfile({
     source, target, direction: 'en', choices: [], history: [],
     alignments: [{ source: { start: 0, end: 5, text: '甲地很远。' }, target: { start: 0, end: 4, text: 'Far.' } }],
   })));
-  controller.editText('target', 'Near.\n\nRain.');
   const held = await reopened(controller);
-  assert.deepEqual([held.notices.map(notice => notice.kind), held.done], [['ambiguous'], []]);
+  assert.deepEqual([held.notices.map(notice => notice.kind), held.done.map(row => row.target), held.resume], [['short'], ['Far.'], 'ask']);
   controller.dispose();
 });
 
@@ -140,10 +139,10 @@ test('right after a translation, a paragraph left waiting by hand is offered lik
   // The third paragraph's translation is given to the second by hand.
   assert.equal(controller.recordAlignment({ start: 5, end: 8, text: '乙地。' }, { start: 16, end: 22, text: 'T(丙地。)' }), true);
   assert.equal((await reopened(controller)).resume, 'known');
-  // Paired by sentence order again, the pairing is a guess; a paragraph added since the translation does not hide it.
+  // Paired by sentence order again, one to one, a paragraph added since is all that waits.
   controller.resetAlignments();
   controller.editText('source', '甲地。\n\n乙地。\n\n丙地。\n\n丁地。');
-  assert.equal((await reopened(controller)).resume, 'guess');
+  assert.equal((await reopened(controller)).resume, 'known');
   controller.dispose();
 });
 
@@ -157,7 +156,7 @@ test('a file read from its paragraphs is saved as not yet said, and a new page s
   controller.dispose();
 });
 
-test('a leftover translation taken for a new paragraph is named although the pairing is no longer known', async () => {
+test('a leftover translation stands for a new paragraph only once reworded, and is then named although the pairing is no longer known', async () => {
   const route = documentRoute(text => text.split('\n\n').map(line => `T(${line})`).join('\n\n'));
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
   const draft = () => doc.getSnapshot().draft;
@@ -174,8 +173,24 @@ test('a leftover translation taken for a new paragraph is named although the pai
   doc.resetAlignments();
   doc.editText('source', '甲地。');
   doc.editText('source', '甲地。\n\n丁村有塔。');
-  // The new paragraph will not be translated: the second translation stands for it.
+  assert.equal(planOf(draft()).pending.length, 1);
+  // Reworded since its paragraph went, it is a translation of the new one, which will not be translated.
+  doc.editText('target', `${draft().target} 又改`);
   assert.deepEqual(planOf(draft()).pending, []);
   assert.deepEqual(said(), ['manual:3']);
+  doc.dispose();
+});
+
+test('two pasted texts say where their paragraphs stopped lining up', () => {
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const said = () => noticesToSay(doc.getSnapshot().draft).map(({ kind, first, last }) => `${kind}:${first}-${last}`);
+  doc.editText('source', '甲地。\n\n乙地。丙山。');
+  doc.editText('target', 'A.\n\nB. Hill.');
+  doc.editText('target', 'A.\n\nB.\n\nHill.');
+  doc.editText('source', '甲地。\n\n乙地。\n\n丙山。');
+  // Every word is still there on both sides.
+  assert.deepEqual(said(), []);
+  doc.editText('target', 'A.\n\nHill.');
+  assert.deepEqual(said(), ['mismatch:3-5']);
   doc.dispose();
 });

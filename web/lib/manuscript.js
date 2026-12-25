@@ -215,9 +215,9 @@ export function validAlignments(items, source, target) {
 /**
  * Minimal Unicode-scalar splice `{ start, oldEnd, newEnd, replacementLength }` turning `before` into `after`, or null if equal.
  * Scans UTF-16 boundaries without allocating whole-document scalar arrays so 500-segment edits stay fast.
- * When a raw UTF-16 `range` hint `{ fromUtf16, oldToUtf16, newToUtf16 }` is supplied, confirms text outside the range
- * is identical before expanding common prefix/suffix inward, falling back to full scan on any mismatch so the result
- * is always value-identical to the unhinted UTF-16 scan.
+ * The raw UTF-16 `range` an editor reports `{ fromUtf16, oldToUtf16, newToUtf16 }` is only narrowed: a paragraph pasted
+ * before one that begins alike stays outside it, where the texts alone would place it one character in. One that does not
+ * describe this change is ignored.
  * @param {string} before
  * @param {string} after
  * @param {{ fromUtf16: number, oldToUtf16: number, newToUtf16: number } | null} [range]
@@ -245,7 +245,7 @@ export function computeMinimalScalarSplice(before, after, range = null) {
     prefixU = range.fromUtf16;
     initSuffixU = before.length - range.oldToUtf16;
   }
-  while (prefixU < minU && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU++;
+  while (prefixU < minU - initSuffixU && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU++;
   if (prefixU > 0) {
     const prev = before.charCodeAt(prefixU - 1);
     if (prev >= 0xD800 && prev <= 0xDBFF) prefixU--;
