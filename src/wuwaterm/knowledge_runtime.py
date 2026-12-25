@@ -320,7 +320,6 @@ def _file_sha256_and_stat(
 # Bounded structured-knowledge enrichment. The v6 archive/mined tables are an
 # optional layer on top of the lexical candidates; these caps keep one
 # translation segment's enrichment to a fixed number of indexed reads.
-_MAX_STRUCTURED_ENRICH_CANDIDATES = 6
 # Only the candidate's own card is consumed. Its L3 relation targets arrive as
 # short labels on that card, so expanding further would read rows no hint uses.
 _MAX_DOSSIER_HOPS = 0
@@ -655,7 +654,7 @@ def _enrich_with_structured_evidence(
         and not candidate.entity_id.startswith("official_phrase:")
     )
     if to_chinese is not None:
-        for candidate in exact[:_MAX_STRUCTURED_ENRICH_CANDIDATES]:
+        for candidate in exact:
             dossiers = reader.query_dossiers_for_entities(
                 (candidate.entity_id,),
                 max_hops=_MAX_DOSSIER_HOPS,

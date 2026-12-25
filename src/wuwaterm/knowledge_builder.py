@@ -1944,11 +1944,6 @@ def read_terms_db_surfaces_bilingual(
         ) from exc
 
 
-def read_terms_db_surfaces(terms_db_path: str | Path) -> frozenset[str]:
-    """Read normalized Chinese surfaces strictly read-only from ``terms.db``."""
-    return read_terms_db_surfaces_bilingual(terms_db_path)[0]
-
-
 def read_terms_db_source_commit(terms_db_path: str | Path) -> str:
     """Read ``metadata.source_commit`` strictly read-only from ``terms.db``."""
     path = Path(terms_db_path)

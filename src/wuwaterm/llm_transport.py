@@ -726,8 +726,6 @@ class LlmRuntimeConfig:
     semantic_review_thinking: str | None = None
     semantic_review_timeout_seconds: float | None = None
     semantic_review_json_mode: bool = True
-    semantic_review_attribution_hints: bool = False
-    semantic_review_targeted_triggers: bool = False
 
     def normalized_base_url(self) -> str:
         return self.base_url.strip().rstrip("/")

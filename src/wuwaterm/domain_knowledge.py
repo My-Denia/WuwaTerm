@@ -7,7 +7,6 @@ never silently turn into mandatory placeholder term locks.
 
 from __future__ import annotations
 
-import math
 import re
 import unicodedata
 from collections import Counter
@@ -76,29 +75,6 @@ KnowledgeDecisionReason = Literal[
 
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
-
-# Compact prompt knowledge block character ceilings. Short sources (<= 120
-# chars) cap at 200 chars so one sentence never pulls in a long gloss block;
-# longer segments use a uniform 800-char ceiling. Upstream admission still
-# bounds candidate count (8) and scalar budget (400).
-DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS = 120
-DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS = 200
-DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = 800
-
-
-def compact_domain_knowledge_char_cap(
-    source_text: str, *, max_chars: int | None = None
-) -> int:
-    """Character ceiling for the compact KB block at this source length.
-
-    A caller-supplied ``max_chars`` is authoritative. Otherwise short sources
-    (<= 120 chars) cap at 200 chars and longer sources cap at 800 chars.
-    """
-    if max_chars is not None:
-        return max_chars
-    if source_text and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS:
-        return DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS
-    return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
 
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
@@ -481,10 +457,6 @@ def _candidate_spans_lowercase_for_capitalized_official(
         return False
     if not any(ch.isupper() for ch in candidate.en):
         return False
-    if not text:
-        return is_lowercase_english_for_capitalized_official(
-            candidate.source_surface, candidate.en
-        )
     return _spans_are_all_lowercase_latin(text, spans)
 
 
@@ -505,11 +477,11 @@ def is_rejected_lowercase_single_latin_candidate(
     phrases.
     """
     surf = candidate.source_surface.strip()
-    en = candidate.en.strip()
-    surf_is_single_latin = is_single_latin_word(surf)
-    en_is_single_latin = is_single_latin_word(en)
-    if not surf_is_single_latin and not en_is_single_latin:
+    if not is_single_latin_word(surf):
+        # A Chinese surface or a multi-word alias, even for an entity whose
+        # English name happens to be one word.
         return False
+    en = candidate.en.strip()
 
     surf_cf = surf.casefold()
     en_cf = en.casefold()
@@ -520,21 +492,6 @@ def is_rejected_lowercase_single_latin_candidate(
     canonical_has_upper = any(ch.isupper() for ch in surf) or any(
         ch.isupper() for ch in en
     )
-    # Without source text (e.g. direct render_context_instruction call), reject
-    # any lowercase single Latin surface that is an ordinary-overlap word or
-    # differs in casing from a capitalized official name.
-    if not text:
-        return bool(
-            surf_is_single_latin
-            and surf.islower()
-            and (is_overlap_word or canonical_has_upper)
-        )
-
-    if not surf_is_single_latin:
-        # Candidate matched a non-single-Latin surface (e.g. Chinese surface or
-        # multi-word alias) for an entity whose English name happens to be one word.
-        return False
-
     if not (is_overlap_word or canonical_has_upper):
         return False
 
@@ -1078,14 +1035,6 @@ def _prompt_candidate_has_domain_context(
         return False
     masked_segment = _mask_paragraph_spans(text, (0, len(text)), valid_spans)
     return _WUWA_GAME_TITLE_RE.search(masked_segment) is not None
-
-
-def _effective_gloss_bm25_ceiling(corpus_size: int | None) -> float:
-    """Scale the FTS5 BM25 ceiling logarithmically for tiny synthetic test DBs."""
-    if corpus_size is None or corpus_size >= 100:
-        return GLOSS_MAX_RAW_BM25
-    scale = min(1.0, math.log(max(corpus_size, 2)) / math.log(1000))
-    return GLOSS_MAX_RAW_BM25 * scale
 
 
 def _spans_are_all_lowercase_latin(
@@ -1640,7 +1589,6 @@ def _evaluate_tier_admission(
     uncovered_spans: list[tuple[int, int]],
     norm_index: NormalizedTextIndex,
     occupied: list[tuple[int, int]],
-    corpus_size: int | None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
     embedded_only_wordform_evidence: bool = False,
@@ -1750,12 +1698,11 @@ def _evaluate_tier_admission(
     if tier == "gloss":
         if prose_translation:
             return "evidence"
-        bm25_ceiling = _effective_gloss_bm25_ceiling(corpus_size)
         is_cjk_gloss = any(has_cjk(frag) for frag in in_bounds_fragments) or (
             not uncovered_spans and has_cjk(text)
         )
         min_chars = GLOSS_MIN_CJK_CHARS if is_cjk_gloss else GLOSS_MIN_LATIN_CHARS
-        bm25_ok = candidate.raw_bm25 is None or float(candidate.raw_bm25) <= bm25_ceiling
+        bm25_ok = candidate.raw_bm25 is None or float(candidate.raw_bm25) <= GLOSS_MAX_RAW_BM25
         if (
             candidate.matched_probe_count < GLOSS_MIN_PROBE_COUNT
             or candidate.matched_char_len < min_chars
@@ -1864,7 +1811,6 @@ def evaluate_knowledge_admission(
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
-    corpus_size: int | None = None,
     prose_translation: bool = False,
     prompt_injection: bool = False,
 ) -> KnowledgeAdmissionResult:
@@ -1905,16 +1851,6 @@ def evaluate_knowledge_admission(
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
     )
-    if prompt_injection and not domain_context and confirmed_reference_spans:
-        for span in confirmed_reference_spans:
-            start, end = span
-            if (
-                0 <= start < end <= len(text)
-                and _span_has_full_boundaries(text, (start, end))
-                and _is_prompt_authorizing_surface(text[start:end])
-            ):
-                domain_context = True
-                break
 
     def full_surface_spans(
         candidate: DomainKnowledgeCandidate,
@@ -2006,7 +1942,6 @@ def evaluate_knowledge_admission(
             uncovered_spans=uncovered_spans,
             norm_index=norm_index,
             occupied=occupied,
-            corpus_size=corpus_size,
             prose_translation=prose_translation,
             prompt_injection=prompt_injection,
             embedded_only_wordform_evidence=embedded_only,
@@ -2108,7 +2043,6 @@ def evaluate_knowledge_admission(
                                 uncovered_spans=uncovered_spans,
                                 norm_index=norm_index,
                                 occupied=revalidation_occupied,
-                                corpus_size=corpus_size,
                                 prose_translation=prose_translation,
                                 prompt_injection=prompt_injection,
                                 embedded_only_wordform_evidence=embedded_only,
@@ -2587,72 +2521,15 @@ def prepare_prompt_domain_knowledge_candidates(
         for item in candidates
         if isinstance(item, DomainKnowledgeCandidate) and item.lock_eligible is False
     ]
-    if not valid or max_candidates <= 0 or max_scalars <= 0:
-        return ()
-
-    if text:
-        return evaluate_knowledge_admission(
-            text,
-            valid,
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            confirmed_reference_spans=confirmed_reference_spans,
-            single_newline_paragraphs=single_newline_paragraphs,
-            max_candidates=max_candidates,
-            max_scalars=max_scalars,
-            prose_translation=True,
-            prompt_injection=True,
-        ).candidates
-
-    # Fallback when rendered without segment text: still enforce lock/reference
-    # collision checks, deduplication, and strict scalar/count budgets.
-    blocked_norm = {
-        norm
-        for surface in (*locked_surfaces, *reference_surfaces)
-        if surface and (norm := normalize_text(surface))
-    }
-    selected: list[DomainKnowledgeCandidate] = []
-    seen_entities: set[str] = set()
-    seen_pairs: set[tuple[str, str]] = set()
-    used_scalars = 0
-    for candidate in sorted(
+    return evaluate_knowledge_admission(
+        text,
         valid,
-        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
-    ):
-        if len(selected) >= max_candidates or used_scalars >= max_scalars:
-            break
-        if candidate.entity_id in seen_entities:
-            continue
-        if is_rejected_lowercase_single_latin_candidate("", candidate):
-            continue
-        # Same exact-only rule as the text path: a soft prompt candidate that is
-        # not an exact surface/alias hit (or is a strict-fragment alias) is noise
-        # even without segment text.
-        if (
-            candidate.evidence_tier not in ("exact_surface", "exact_alias")
-            or is_fragment_alias_candidate(candidate)
-        ):
-            continue
-        # Without source text there is no location to verify independent
-        # context; only context-free official complete pairs survive here.
-        if candidate_needs_domain_context(
-            candidate
-        ) or _candidate_spans_lowercase_for_capitalized_official("", candidate, ()):
-            continue
-        surface_norm = normalize_text(candidate.source_surface)
-        zh_norm = normalize_text(candidate.zh)
-        en_norm = normalize_text(candidate.en)
-        if any(n and n in blocked_norm for n in (surface_norm, zh_norm, en_norm)):
-            continue
-        pair_key = (zh_norm, en_norm)
-        if pair_key in seen_pairs:
-            continue
-        fitted = _fit_candidate_to_budget(candidate, max_scalars - used_scalars)
-        if fitted is None:
-            continue
-        candidate, full_cost = fitted
-        selected.append(candidate)
-        seen_entities.add(candidate.entity_id)
-        seen_pairs.add(pair_key)
-        used_scalars += full_cost
-    return tuple(selected)
+        locked_surfaces=locked_surfaces,
+        reference_surfaces=reference_surfaces,
+        confirmed_reference_spans=confirmed_reference_spans,
+        single_newline_paragraphs=single_newline_paragraphs,
+        max_candidates=max_candidates,
+        max_scalars=max_scalars,
+        prose_translation=True,
+        prompt_injection=True,
+    ).candidates
