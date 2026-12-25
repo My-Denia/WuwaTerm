@@ -1119,7 +1119,9 @@ with `--with-corpus`; the default build leaves them out. Keep raw game text
 and generated databases out of public distributions. [Model translation](privacy-and-llm.md#dictionary-first-boundary)
 may send selected examples to the configured provider only when enabled.
 
-Move the source first, on either path:
+Read the release notes first. If they say to upgrade Web before Core, do
+[Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web) now, before checking out the new
+tag. Then move the source, on either path:
 
 ```bash
 git fetch --tags
@@ -1181,8 +1183,10 @@ needs a one-time state migration; see the historical state-migration section of
 
 ### Upgrade WuwaTerm-Web
 
-`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Check
-out the new Core tag as above, then re-run the command with the origin and
+`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. If the
+release notes say to upgrade Web before Core, stay on your current checkout and
+set `WUWATERM_WEB_VERSION` to the Web release they name. Otherwise, check out the
+new Core tag as above first. In both cases, run the command with the origin and
 prefix the installation already uses:
 
 ```bash
