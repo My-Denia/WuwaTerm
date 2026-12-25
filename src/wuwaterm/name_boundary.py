@@ -22,7 +22,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
-from .cjk_span import MAX_WORD_LEN, is_ordinary_cjk_word
+from .cjk_span import MAX_WORD_LEN, hant_fold_table, is_ordinary_cjk_word, resource_text
 from .models import TermEntry
 
 TABLE_RESOURCE = "name_boundary.json"
@@ -95,16 +95,10 @@ class NameBoundaryTable:
 
 @lru_cache(maxsize=1)
 def load_name_boundary_table() -> NameBoundaryTable:
-    import importlib.resources
-
-    raw = json.loads(
-        importlib.resources.files(__package__ or "wuwaterm")
-        .joinpath(TABLE_RESOURCE)
-        .read_text(encoding="utf-8")
-    )
+    raw = json.loads(resource_text(TABLE_RESOURCE))
     return NameBoundaryTable(
         source_commit=str(raw["source_commit"]),
-        fold=str.maketrans(raw["fold"]),
+        fold=hant_fold_table(),
         right=frozenset(raw["right"]),
         left=frozenset(raw["left"]),
         right_strong=frozenset(raw["right_strong"]),
@@ -113,11 +107,6 @@ def load_name_boundary_table() -> NameBoundaryTable:
         word_chars=frozenset(raw["word_chars"]),
         name_chars=frozenset(raw["name_chars"]),
     )
-
-
-def fold_hant(text: str) -> str:
-    """Fold Traditional Chinese characters 1-to-1 to Simplified without shifting offsets."""
-    return text if text.isascii() else text.translate(load_name_boundary_table().fold)
 
 
 class NameBoundary:
