@@ -1,6 +1,7 @@
 // Which text of each state of the manuscript is translated (lib/ownership.ts). It is kept beside the draft objects, so
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import { directionOf } from './direction.js';
+import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
   type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
@@ -16,9 +17,13 @@ type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Side = 'source' | 'target';
 type Range = { start: number; end: number };
 
-/** One replaced stretch of a text: what `inserted` took the place of, in the text before the edit. */
-/** `compared`: read from the lines of the translation a replacement wrote over. */
-export type TextChange = { start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean };
+/**
+ * One replaced stretch of a text: what `inserted` took the place of, in the text before the edit. `compared`: read from the
+ * lines of the translation a replacement wrote over. `hand`: as in `Splice`.
+ */
+export type TextChange = {
+  start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean; hand?: boolean;
+};
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
@@ -71,11 +76,11 @@ export function planOf(draft: Draft): Plan {
 /** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
 export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
 
-/** `planOf` while `request` fills the draft: what is typed where its next unit goes answers the first paragraphs waiting there. */
-export function planDuring(draft: Draft, request: unknown): Plan {
-  const found = planOf(draft);
-  return request !== undefined && found.short.length ? plan(documentOf(draft), { request }) : found;
-}
+/** Whether nothing of the source is left to translate or to ask about. */
+export const isTranslated = (draft: Draft): boolean => {
+  const { pending, short } = planOf(draft);
+  return !pending.length && !short.length;
+};
 
 /**
  * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
@@ -90,9 +95,9 @@ export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): {
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
-export function changesFromEditor(base: string, ranges: readonly { from: number; to: number; insert: string }[]): TextChange[] {
+export function changesFromEditor({ base, ranges, hand }: TypedChanges): TextChange[] {
   const at = offsets(base);
-  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert }));
+  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert, hand }));
 }
 
 /** The change a splice of a writer made, read from the text it produced. */
@@ -313,7 +318,7 @@ function apply(doc: Document, side: Side, changes: readonly TextChange[]): Docum
   return edit(doc, [
     ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite })),
     ...[...rest].reverse().map(c => (
-      { side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite })),
+      { side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite, hand: c.hand })),
   ]);
 }
 

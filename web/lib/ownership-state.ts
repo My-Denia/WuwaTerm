@@ -9,7 +9,7 @@
 // the machine's draft of a translation that has changed, while its pair is still whole.
 
 import {
-  _changed, _keys, _pieces, _recover, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
+  _changed, _keys, _pieces, _recover, _settled, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
 } from './ownership.ts';
 
 export const STATE_VERSION = 2;
@@ -63,6 +63,7 @@ function sameInkAt(text: string, body: string, from: number): boolean {
 }
 
 export function encodeState(given: Document, inferred = false, draft = true): TranslationState {
+  if (given.typed) given = _settled(given); // only this page knows how it was written
   // What planning would recognise again must not be lost with its text.
   const doc = draft ? given : _recover(_recover(given, 'source'), 'target');
   const changed = draft ? new Set<Owner>() : new Set(_changed(doc, _keys(doc.tgt)).flatMap(([, , keys]) => keys));

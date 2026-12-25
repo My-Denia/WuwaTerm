@@ -206,7 +206,7 @@ type Selected = { value: string; start: number; end: number };
 const selectionOf = (el: HTMLTextAreaElement): Selected => ({ value: el.value, start: el.selectionStart, end: el.selectionEnd });
 
 /** What an edit of the box replaced, given the selection before it and the caret after; undefined when they do not say. */
-function typedIn(before: Selected | null, el: HTMLTextAreaElement): TypedChanges | undefined {
+function typedIn(before: Selected | null, el: HTMLTextAreaElement, hand: boolean): TypedChanges | undefined {
   if (!before) return undefined;
   const { value: base, start, end } = before;
   const { value, selectionEnd: caret } = el;
@@ -215,7 +215,7 @@ function typedIn(before: Selected | null, el: HTMLTextAreaElement): TypedChanges
   const to = base.length - kept;
   const insert = value.slice(from, value.length - kept);
   return from <= to && base.slice(0, from) + insert + base.slice(to) === value
-    ? { base, ranges: [{ from, to, insert }] }
+    ? { base, ranges: [{ from, to, insert }], hand }
     : undefined;
 }
 
@@ -352,7 +352,7 @@ function TextareaPane({
       onCompositionEnd={event => {
         composingRef.current = false;
         submittedRef.current = event.currentTarget.value;
-        const typed = typedIn(composedRef.current, event.currentTarget);
+        const typed = typedIn(composedRef.current, event.currentTarget, true);
         composedRef.current = null;
         onEdit(event.currentTarget.value, { composing: false, ...(typed ? { typed } : {}) });
         onCursorEl(event.currentTarget, event.currentTarget.value);
@@ -360,7 +360,8 @@ function TextareaPane({
       onChange={event => {
         const open = composingRef.current || (event.nativeEvent as InputEvent).isComposing === true;
         submittedRef.current = event.target.value;
-        const typed = typedIn(composedRef.current ?? selectedRef.current, event.target);
+        const hand = open || (event.nativeEvent as InputEvent).inputType === 'insertText';
+        const typed = typedIn(composedRef.current ?? selectedRef.current, event.target, hand);
         selectedRef.current = null;
         onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}) });
         onCursorEl(event.target, event.target.value);

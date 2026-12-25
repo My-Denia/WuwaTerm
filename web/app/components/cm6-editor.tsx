@@ -442,7 +442,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         edits.push({ fromA, toA, inserted: inserted.toString() });
       });
       const ranges = applyDomChangesToRawWithRange(base, edits)?.ranges;
-      return ranges ? { base, ranges } : undefined;
+      return ranges ? { base, ranges, hand: true } : undefined;
     };
     const composition = createCompositionTracker({
       scheduleFallback(onFire) {
@@ -586,7 +586,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             }
             const typed = composed
               ? typedBy(composed.base, composed.changes)
-              : applied?.ranges ? { base: prevRaw, ranges: applied.ranges } : undefined;
+              : applied?.ranges
+                ? { base: prevRaw, ranges: applied.ranges, hand: update.transactions.some(tr => tr.isUserEvent('input.type')) }
+                : undefined;
             if (!isComposing) composed = null;
             const edit: EditorEdit = {
               composing: isComposing,
