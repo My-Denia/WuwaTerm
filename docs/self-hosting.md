@@ -186,7 +186,11 @@ What it does, in this order:
 3. Pulls the official GHCR images for the declared version unless
    `--build-local` is given, and builds `data/terms.db` when it is missing:
    `refresh-data` → `build-db --atomic` on a candidate → `verify-db` → promote.
-   An existing `data/terms.db` is kept untouched. When `.env` sets
+   An existing `data/terms.db` is kept only when it matches this release
+   (`scripts/verify_db.py --require-current-builder`). Otherwise the script
+   builds and verifies a candidate and atomically replaces the file, including
+   a database built from other game data, so back it up first. It refuses to
+   continue while `-wal`, `-shm` or `-journal` files sit beside it. When `.env` sets
    `WUWATERM_API_KNOWLEDGE_DB_PATH` (under `/app/data/...` or `data/...`), or
    leaves it unset (absent or commented out, which now defaults to
    `data/knowledge.db`), `setup.sh` runs a second idempotent stage: if the target companion file

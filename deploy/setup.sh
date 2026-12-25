@@ -11,9 +11,10 @@
 #   ./deploy/setup.sh --status | --check   report what is installed and healthy
 #
 # Re-running the same command is the supported way to add a surface to an
-# existing installation: the .env, the data build, the credential store, the
-# Web/Telegram secrets and the Compose services are only created when they are
-# missing. Nothing here prints a secret; the operator receives file paths instead.
+# existing installation: the .env, the credential store, the Web/Telegram
+# secrets and the Compose services are only created when they are missing, and
+# a database is rebuilt only when it does not match this release. Nothing here
+# prints a secret; the operator receives file paths instead.
 #
 # Core (wuwaterm-api + data/terms.db) is the single shared base. Web, Windows
 # and Telegram each receive an independent device token and state directory
@@ -793,72 +794,29 @@ ensure_builder_image() {
     builder_ready=1
 }
 
-cleanup_kb_candidate() {
-    [ -n "${kb_candidate_host:-}" ] || return 0
-    rm -f \
-        "$kb_candidate_host" \
-        "${kb_candidate_host}-wal" \
-        "${kb_candidate_host}-shm" \
-        "${kb_candidate_host}-journal"
+cleanup_candidate() {
+    rm -f "$1" "$1-wal" "$1-shm" "$1-journal"
 }
 
-reject_kb_destination_sidecars() {
-    kb_found_sidecars=
-    for kb_sc_suffix in -wal -shm -journal; do
-        kb_sc_path="${kb_host_path}${kb_sc_suffix}"
-        if [ -e "$kb_sc_path" ] || [ -L "$kb_sc_path" ]; then
-            if [ -n "$kb_found_sidecars" ]; then
-                kb_found_sidecars="${kb_found_sidecars}, ${kb_relpath}${kb_sc_suffix}"
-            else
-                kb_found_sidecars="${kb_relpath}${kb_sc_suffix}"
-            fi
+# Usage: reject_sidecars HOST_PATH SHOWN_PATH CANDIDATE_PATH
+reject_sidecars() {
+    sidecars=
+    for suffix in -wal -shm -journal; do
+        if [ -e "$1$suffix" ] || [ -L "$1$suffix" ]; then
+            sidecars="${sidecars:+$sidecars, }$2$suffix"
         fi
     done
-    if [ -n "$kb_found_sidecars" ]; then
-        cleanup_kb_candidate
-        if [ -e "$kb_host_path" ] || [ -L "$kb_host_path" ]; then
-            fail "refusing to reuse or promote $kb_relpath while leftover SQLite sidecar file(s) exist ($kb_found_sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
-        fi
-        fail "refusing to build or promote $kb_relpath while orphaned SQLite sidecar file(s) exist without the main database ($kb_found_sidecars); inspect and manually remove or recover these orphaned files before retrying"
+    [ -n "$sidecars" ] || return 0
+    cleanup_candidate "$3"
+    if [ -e "$1" ] || [ -L "$1" ]; then
+        fail "refusing to reuse or promote $2 while leftover SQLite sidecar file(s) exist ($sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
     fi
+    fail "refusing to build or promote $2 while orphaned SQLite sidecar file(s) exist without the main database ($sidecars); inspect and manually remove or recover these orphaned files before retrying"
 }
 
-cleanup_terms_candidate() {
-    [ -n "${terms_candidate_host:-}" ] || return 0
-    rm -f \
-        "$terms_candidate_host" \
-        "${terms_candidate_host}-wal" \
-        "${terms_candidate_host}-shm" \
-        "${terms_candidate_host}-journal"
-}
-
-reject_terms_destination_sidecars() {
-    terms_found_sidecars=
-    for terms_sc_suffix in -wal -shm -journal; do
-        terms_sc_path="${terms_host_path}${terms_sc_suffix}"
-        if [ -e "$terms_sc_path" ] || [ -L "$terms_sc_path" ]; then
-            if [ -n "$terms_found_sidecars" ]; then
-                terms_found_sidecars="${terms_found_sidecars}, data/terms.db${terms_sc_suffix}"
-            else
-                terms_found_sidecars="data/terms.db${terms_sc_suffix}"
-            fi
-        fi
-    done
-    if [ -n "$terms_found_sidecars" ]; then
-        cleanup_terms_candidate
-        if [ -e "$terms_host_path" ] || [ -L "$terms_host_path" ]; then
-            fail "refusing to reuse or promote data/terms.db while leftover SQLite sidecar file(s) exist ($terms_found_sidecars); stop any writer process and safely checkpoint or recover the database before retrying"
-        fi
-        fail "refusing to build or promote data/terms.db while orphaned SQLite sidecar file(s) exist without the main database ($terms_found_sidecars); inspect and manually remove or recover these orphaned files before retrying"
-    fi
-}
-
-# Verify an existing data/terms.db via wuwaterm-builder.
-# Callers must run ensure_builder_image beforehand (outside any `if` condition
-# so POSIX `set -e` cannot be masked).
-verify_existing_terms_via_builder() {
-    compose run --rm -T --no-deps --entrypoint python wuwaterm-builder \
-        scripts/verify_db.py /app/data/terms.db --require-current-builder
+terms_fail() {
+    cleanup_candidate "$terms_candidate"
+    fail "$1$terms_kept"
 }
 
 # Verify an existing companion knowledge.db via wuwaterm-builder.
@@ -874,97 +832,58 @@ build_data() {
     builder_ready=0
     data_refreshed=0
     # Stage 1: terminology database (terms.db).
-    terms_host_path="$code_root/data/terms.db"
-    terms_candidate_host="$code_root/data/terms.candidate.db"
-    terms_needs_build=0
-    terms_was_present=0
-    if [ -L "$terms_host_path" ] || { [ -e "$terms_host_path" ] && [ ! -f "$terms_host_path" ]; }; then
+    terms_host="$code_root/data/terms.db"
+    terms_candidate="$code_root/data/terms.candidate.db"
+    terms_kept=
+    terms_current=0
+    terms_profile=$(env_value WUWATERM_SOURCE_PROFILE || true)
+    if [ -L "$terms_host" ] || { [ -e "$terms_host" ] && [ ! -f "$terms_host" ]; }; then
         fail "refusing to use unsafe target for data/terms.db (must be a regular file, not a symlink)"
     fi
-    reject_terms_destination_sidecars
-    if [ -f "$terms_host_path" ]; then
-        terms_was_present=1
+    reject_sidecars "$terms_host" data/terms.db "$terms_candidate"
+    if [ ! -f "$terms_host" ]; then
+        printf 'setup: data/terms.db is missing; building it from the pinned upstream source.\n'
+    else
         ensure_api_image
         if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
-            scripts/verify_db.py /app/data/terms.db --require-current-builder; then
+            scripts/verify_db.py /app/data/terms.db --profile "${terms_profile:-arikatsu}" \
+            --require-current-builder; then
             printf 'setup: data/terms.db already present and verified; keeping it.\n'
+            terms_current=1
         else
-            printf 'setup: data/terms.db was not verified by the API image; falling back to builder verification.\n'
-            ensure_builder_image
-            if verify_existing_terms_via_builder; then
-                printf 'setup: data/terms.db already present and verified; keeping it.\n'
-            else
-                printf 'setup: data/terms.db is outdated or failed verification against this release; rebuilding into a temporary file while keeping the current database in place.\n'
-                terms_needs_build=1
-            fi
+            printf 'setup: data/terms.db does not match this release; rebuilding it while the current one stays in place.\n'
+            terms_kept="; the previous data/terms.db was kept untouched"
         fi
-    else
-        printf 'setup: data/terms.db is missing; building it from the pinned upstream source.\n'
-        printf 'setup: this fetches roughly a gigabyte and can fail part-way; re-running resumes it.\n'
-        ensure_builder_image
-        terms_needs_build=1
     fi
-
-    if [ "$terms_needs_build" = 1 ]; then
-        cleanup_terms_candidate
-        if [ "$terms_was_present" = 1 ]; then
-            printf 'setup: refreshing pinned upstream source (reuses data/wutheringdata if present; downloads roughly a gigabyte if missing).\n'
-        fi
-        if ! compose run --rm wuwaterm-builder refresh-data; then
-            cleanup_terms_candidate
-            if [ "$terms_was_present" = 1 ]; then
-                fail "could not refresh upstream source; data/terms.db was NOT updated and the previous database was kept"
-            fi
-            fail "could not refresh upstream source for data/terms.db"
-        fi
+    if [ "$terms_current" = 0 ]; then
+        printf 'setup: this fetches roughly a gigabyte unless data/wutheringdata is already there, and can fail part-way; re-running resumes it.\n'
+        ensure_builder_image
+        cleanup_candidate "$terms_candidate"
+        compose run --rm wuwaterm-builder refresh-data \
+            || terms_fail "could not refresh the upstream source for data/terms.db"
         data_refreshed=1
-        if ! compose run --rm -e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder build-db --atomic; then
-            cleanup_terms_candidate
-            if [ "$terms_was_present" = 1 ]; then
-                fail "the builder failed to rebuild data/terms.db; the previous database was kept untouched"
-            fi
-            fail "the builder failed to build data/terms.db"
+        compose run --rm -e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder build-db --atomic \
+            || terms_fail "the builder failed to build data/terms.db"
+        compose run --rm -e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder verify-db --require-current-builder \
+            || terms_fail "the built candidate for data/terms.db failed verify-db"
+        if [ -L "$terms_candidate" ] || [ ! -f "$terms_candidate" ]; then
+            terms_fail "the builder did not produce a regular file at data/terms.candidate.db"
         fi
-        if ! compose run --rm -e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder verify-db --require-current-builder; then
-            cleanup_terms_candidate
-            if [ "$terms_was_present" = 1 ]; then
-                fail "the rebuilt candidate for data/terms.db failed verify-db; the previous database was kept untouched"
-            fi
-            fail "the built candidate for data/terms.db failed verify-db"
+        if [ -L "$terms_host" ] || { [ -e "$terms_host" ] && { [ -z "$terms_kept" ] || [ ! -f "$terms_host" ]; }; }; then
+            terms_fail "data/terms.db appeared or changed while building; refusing to overwrite it"
         fi
-        if [ -L "$terms_candidate_host" ] || [ ! -f "$terms_candidate_host" ]; then
-            cleanup_terms_candidate
-            if [ "$terms_was_present" = 1 ]; then
-                fail "the builder did not produce a regular file at data/terms.candidate.db; the previous data/terms.db was kept untouched"
-            fi
-            fail "the builder did not produce a regular file at data/terms.candidate.db"
-        fi
-        if [ "$terms_was_present" = 0 ]; then
-            if [ -L "$terms_host_path" ] || [ -e "$terms_host_path" ]; then
-                cleanup_terms_candidate
-                fail "data/terms.db appeared while building; refusing to overwrite it"
-            fi
-        elif [ -L "$terms_host_path" ] || { [ -e "$terms_host_path" ] && [ ! -f "$terms_host_path" ]; }; then
-            cleanup_terms_candidate
-            fail "refusing to promote data/terms.db across unsafe target"
-        fi
-        reject_terms_destination_sidecars
-        if ! mv -f "$terms_candidate_host" "$terms_host_path"; then
-            cleanup_terms_candidate
-            if [ "$terms_was_present" = 1 ]; then
-                fail "could not promote data/terms.candidate.db to data/terms.db; the previous database was kept untouched"
-            fi
-            fail "could not promote data/terms.candidate.db to data/terms.db"
-        fi
+        reject_sidecars "$terms_host" data/terms.db "$terms_candidate"
+        mv -f "$terms_candidate" "$terms_host" \
+            || terms_fail "could not promote data/terms.candidate.db to data/terms.db"
         printf 'setup: data/terms.db is in place.\n'
     fi
 
     # Stage 2: companion knowledge database (on by default; an explicit
     # off/none/disabled or empty value in .env is the only opt-out).
-    kb_candidate_host=
+    kb_candidate_host="$code_root/data/knowledge.candidate.db"
     resolve_knowledge_db_path || fail "$kb_path_error"
     [ "$kb_configured" = 1 ] || return 0
-    reject_kb_destination_sidecars
+    reject_sidecars "$kb_host_path" "$kb_relpath" "$kb_candidate_host"
     if [ -f "$kb_host_path" ]; then
         ensure_api_image
         if compose run --rm -T --no-deps --entrypoint python wuwaterm-api \
@@ -998,39 +917,38 @@ build_data() {
         compose run --rm wuwaterm-builder refresh-data
         data_refreshed=1
     fi
-    kb_candidate_host="$code_root/data/knowledge.candidate.db"
-    cleanup_kb_candidate
+    cleanup_candidate "$kb_candidate_host"
     if ! compose run --rm \
         -e WUWATERM_DB_PATH=/app/data/terms.db \
         -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
         wuwaterm-builder build-kb --atomic; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "the builder failed to build $kb_relpath"
     fi
     if ! compose run --rm \
         -e WUWATERM_DB_PATH=/app/data/terms.db \
         -e WUWATERM_KNOWLEDGE_DB_PATH=/app/data/knowledge.candidate.db \
         wuwaterm-builder verify-kb; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "the built candidate for $kb_relpath failed verify-kb against data/terms.db"
     fi
     if [ -L "$kb_candidate_host" ] || [ ! -f "$kb_candidate_host" ]; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "the builder did not produce a regular file at data/knowledge.candidate.db"
     fi
     if ! resolve_knowledge_db_path; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "$kb_path_error"
     fi
     kb_parent=$(dirname -- "$kb_host_path")
     mkdir -p "$kb_parent"
     if [ -L "$kb_parent" ] || [ -L "$kb_host_path" ] || { [ -e "$kb_host_path" ] && [ ! -f "$kb_host_path" ]; }; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "refusing to promote companion knowledge database across unsafe target: $kb_relpath"
     fi
-    reject_kb_destination_sidecars
+    reject_sidecars "$kb_host_path" "$kb_relpath" "$kb_candidate_host"
     if ! mv -f "$kb_candidate_host" "$kb_host_path"; then
-        cleanup_kb_candidate
+        cleanup_candidate "$kb_candidate_host"
         fail "could not promote data/knowledge.candidate.db to $kb_relpath"
     fi
     printf 'setup: %s is in place.\n' "$kb_relpath"

@@ -2426,7 +2426,10 @@ def test_existing_terms_db_with_matching_builder_is_not_rebuilt(install_root):
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
-    assert "run --rm -T --no-deps --entrypoint python wuwaterm-api scripts/verify_db.py /app/data/terms.db --require-current-builder" in log
+    assert (
+        "run --rm -T --no-deps --entrypoint python wuwaterm-api "
+        "scripts/verify_db.py /app/data/terms.db --profile arikatsu --require-current-builder"
+    ) in log
     assert "wuwaterm-builder" not in log
     assert "refresh-data" not in log and "build-db" not in log
     assert terms_path.read_text(encoding="utf-8") == "current-terms"
@@ -2450,9 +2453,9 @@ def test_outdated_terms_db_rebuilds_atomically_via_candidate(install_root):
 
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
-    verify_cmd = "scripts/verify_db.py /app/data/terms.db --require-current-builder"
+    verify_cmd = "scripts/verify_db.py /app/data/terms.db --profile arikatsu --require-current-builder"
     assert f"run --rm -T --no-deps --entrypoint python wuwaterm-api {verify_cmd}" in log
-    assert f"run --rm -T --no-deps --entrypoint python wuwaterm-builder {verify_cmd}" in log
+    assert f"wuwaterm-builder {verify_cmd}" not in log
     assert log.count("wuwaterm-builder refresh-data") == 1
     assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder build-db --atomic" in log
     assert "-e WUWATERM_DB_PATH=/app/data/terms.candidate.db wuwaterm-builder verify-db --require-current-builder" in log
@@ -2462,7 +2465,7 @@ def test_outdated_terms_db_rebuilds_atomically_via_candidate(install_root):
 
 
 @pytest.mark.parametrize(("failure_env", "expected_msg"), [
-    ({"STUB_TERMS_BUILD_FAIL": "1"}, "failed to rebuild data/terms.db"),
+    ({"STUB_TERMS_BUILD_FAIL": "1"}, "failed to build data/terms.db"),
     ({"STUB_TERMS_CANDIDATE_VERIFY_FAIL": "1"}, "failed verify-db"),
     ({"STUB_TERMS_BUILD_SYMLINK": "1"}, "regular file"),
 ])
@@ -2482,7 +2485,7 @@ def test_terms_db_rebuild_failure_keeps_existing_database_untouched(install_root
 
     assert result.returncode == 1
     assert expected_msg in result.stderr
-    assert "kept untouched" in result.stderr
+    assert "the previous data/terms.db was kept untouched" in result.stderr
     assert terms_path.read_text(encoding="utf-8") == "previous-terms"
     assert terms_path.stat().st_ino == orig_ino
     assert (data / "knowledge.db").read_text(encoding="utf-8") == "previous-kb"

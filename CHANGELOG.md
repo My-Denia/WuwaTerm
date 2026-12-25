@@ -93,10 +93,13 @@ can keep looking up terms during the update.
   against `v0.42.0`, rebuilds outdated databases into temporary candidate files
   while the running service keeps serving lookups, verifies each candidate, and
   replaces the live files atomically before restarting `wuwaterm-api` (a few
-  seconds of downtime). If a rebuild fails, the previous databases stay
-  untouched and the script reports the failure. An existing 4.0.0 checkout in
-  `data/wutheringdata` is reused with minimal download; if missing,
-  `refresh-data` fetches roughly 1 GB of official game data.
+  seconds of downtime). If rebuilding `terms.db` fails, both previous databases
+  stay in place. If `knowledge.db` fails afterwards, the new `terms.db` is
+  already in place and the old `knowledge.db` is kept; the running service keeps
+  working, and running the script again rebuilds only `knowledge.db`. An
+  existing 4.0.0 checkout in `data/wutheringdata` is reused with minimal
+  download; if missing, `refresh-data` fetches roughly 1 GB of official game
+  data.
 
 - **Managed server:** run `sh deploy/vps-update.sh`. It backs up both databases
   and restores them if the update fails. `deploy/vps-update.sh --runtime-only`
