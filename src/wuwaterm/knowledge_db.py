@@ -460,11 +460,9 @@ def parse_dossier_relations(
     return tuple(relations)
 
 
-# Prefilter bounds for Tier-0 FTS5 queries against ``kb_fts_trigram`` names.
-# ASCII word-start lookup stores up to 48 casefolded chars per word start;
+# Prefilter patterns for Tier-0 FTS5 queries against ``kb_fts_trigram`` names.
 # SQLite's FTS5 ``trigram case_sensitive 0`` folds only ASCII letters plus
 # U+017F (ſ -> s) and U+212A (K -> k) to ASCII alphanumerics.
-_NAME_START_CHARS = 48
 _ASCII_ALNUM_RUN_RE = re.compile(r"[A-Za-z0-9\u017f\u212a]+")
 _CJK_TRIGRAM_RUN_RE = re.compile(f"{CJK_RE.pattern}{{3,}}")
 
@@ -1823,7 +1821,7 @@ class KnowledgeBaseReader:
 
         Each probe keeps only the best-ranked row per entity and at most
         ``per_probe_limit`` entities, with ``categories`` filtered in SQL before
-        truncation. Uses one simple prepared statement so empty probes (~90%)
+        truncation. Uses one simple prepared statement so empty probes
         avoid window-function setup and ``UNION ALL`` recompilation, and reuses
         a request-scoped cache across probes and batch units.
         """
@@ -1933,7 +1931,7 @@ class KnowledgeBaseReader:
         return filtered, rowids
 
     def _load_name_prefilter(self) -> tuple[tuple[str, ...], frozenset[str]]:
-        """Build sorted Latin word-start slices and CJK name trigrams in one pass."""
+        """Build sorted Latin word-start suffixes and CJK name trigrams in one pass."""
         seen: set[str] = set()
         starts: set[str] = set()
         trigrams: set[str] = set()
@@ -1950,7 +1948,7 @@ class KnowledgeBaseReader:
                     for match in _ASCII_ALNUM_RUN_RE.finditer(name):
                         pos = match.start()
                         if pos == 0 or not is_latin_word_char(name[pos - 1]):
-                            starts.add(name[pos : pos + _NAME_START_CHARS].casefold())
+                            starts.add(name[pos:].casefold())
                     for run in _CJK_TRIGRAM_RUN_RE.findall(name):
                         for i in range(len(run) - 2):
                             trigrams.add(run[i : i + 3])
@@ -1961,9 +1959,9 @@ class KnowledgeBaseReader:
 
         Latin probes are later dropped by ``classify_latin_probe_spans`` unless
         they start at a word boundary, so an ASCII probe starting with an
-        alphanumeric of length <= ``_NAME_START_CHARS`` needs no FTS5 query when
-        no word-start slice begins with it. Pure CJK probes need every 3-gram
-        present in ``kb_fts_trigram``. All other probes fall through to SQLite.
+        alphanumeric needs no FTS5 query when no word-start suffix begins with
+        it. Pure CJK probes need every 3-gram present in ``kb_fts_trigram``.
+        All other probes fall through to SQLite.
         """
         starts = self._name_starts
         trigrams = self._name_trigrams
@@ -1971,11 +1969,7 @@ class KnowledgeBaseReader:
             return True
         if _CJK_TRIGRAM_RUN_RE.fullmatch(probe):
             return all(probe[i : i + 3] in trigrams for i in range(len(probe) - 2))
-        if (
-            not probe
-            or not (probe.isascii() and probe[0].isalnum())
-            or len(probe) > _NAME_START_CHARS
-        ):
+        if not probe or not (probe.isascii() and probe[0].isalnum()):
             return True
         folded = probe.casefold()
         idx = bisect_left(starts, folded)

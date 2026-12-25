@@ -3638,11 +3638,12 @@ def test_fts_name_prefilter_matches_unfiltered_mixed_script_retrieval(
             _ent("weapon:4", "weapon", "\U00020000Starfall", "落星刃", sid="4"),
             _ent("item:5", "item", "潮汐回响装置", "Tidal Resonator", sid="5"),
         ],
+        aliases=[AliasSpec("item:5", "Old Tidecaller", "en", "nickname")],
         rev="9" * 64,
     )
     text = (
         "无关旁白提到 act 与 Frostbound、Aetherblade、"
-        "Starfall，以及潮汐回响。"
+        "Starfall，以及潮汐回响装置、Tidecaller。"
     )
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert reader._names_can_match("act") is False
