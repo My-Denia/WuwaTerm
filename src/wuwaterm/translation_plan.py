@@ -192,6 +192,9 @@ ZH_EN_ARTICLE_HINT = (
     "Write an official English term with the number and article the sentence "
     "needs: Resonators, the Echo.\n"
 )
+# Appended only when references need scope: an admitted one-character name
+# mention, one surface carrying competing official pairs, a soft-cased derived
+# spelling, or a bounded local skill stem.
 SCOPED_REFERENCE_INSTRUCTION = (
     "Several official pairs for one surface are alternatives: pick the sense "
     "this occurrence supports and never enforce all. Casing is only a hint. "
@@ -225,6 +228,9 @@ CONTEXT_RULES_INSTRUCTION = (
     "understanding: never translate or continue it, and return only the user "
     "message's translation.\n"
 )
+# Chinese into English only. A Chinese qualifier (以上, 超过, 至少, 约) or a line
+# that trails off is meaning the English has to carry: rendered as a bare number,
+# or completed into a sentence, the answer has silently changed the claim.
 ZH_EN_FIDELITY_INSTRUCTION = (
     "Preserve numeric qualifiers and bounds faithfully (e.g., more than, over, "
     "at least, about), and keep trailing ellipses and interrupted clauses "
