@@ -16,10 +16,12 @@ from functools import lru_cache
 from typing import Literal
 
 from .cjk_span import (
+    SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
     classify_single_character_mention,
     fold_hant,
+    has_single_char_name_honorific,
     is_ordinary_cjk_word,
     span_inside_known_word,
 )
@@ -707,7 +709,11 @@ def _has_uncovered_name_mention_single_cjk(
     for start, end in check_spans:
         if end - start != 1 or text[start:end] != char:
             continue
-        if classify_single_character_mention(text, start, end) == SINGLE_CHAR_NAME_MENTION:
+        mention_kind = classify_single_character_mention(text, start, end)
+        if mention_kind == SINGLE_CHAR_NAME_MENTION or (
+            mention_kind == SINGLE_CHAR_AMBIGUOUS_MENTION
+            and has_single_char_name_honorific(text, end)
+        ):
             return True
     return False
 
@@ -1950,6 +1956,28 @@ def evaluate_knowledge_admission(
             (candidate, is_exact_tier, tuple(uncovered_spans), (zh_norm, en_norm))
         )
 
+    if prompt_injection:
+        # An alias under another entity's complete official name (摩托 inside
+        # 科考摩托, or an ability name that is also a character's alias) adds
+        # nothing beside that name.
+        named = [
+            *occupied,
+            *(
+                span
+                for item, *_ in validated
+                if is_reliable_complete_official_candidate(item)
+                for span in find_normalized_spans(norm_index, item.source_surface)
+            ),
+        ]
+        validated = [
+            row
+            for row in validated
+            if row[0].evidence_tier != "exact_alias"
+            or any(
+                not _is_span_covered(span, named)
+                for span in find_normalized_spans(norm_index, row[0].source_surface)
+            )
+        ]
     if prompt_injection and validated:
         paragraph_spans_local = paragraph_spans(
             text, single_newline_paragraphs=single_newline_paragraphs
