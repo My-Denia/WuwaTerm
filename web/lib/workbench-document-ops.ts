@@ -27,10 +27,9 @@ import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
-import { formatEnvelopeOf, paragraphProtectionNeeded, remapParagraphProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, protectedLines, sameProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
-import { remapUntouchedMachineTargetParagraphs } from './workbench-segment-filter.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -88,9 +87,6 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docGeneration += 1;
   followDraft(before, next);
   const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
-  const nextUntouchedMachine = next.target !== before.target
-    ? remapUntouchedMachineTargetParagraphs(before.target, next.target, state.untouchedMachineTargetSegments)
-    : state.untouchedMachineTargetSegments;
   host.setState({
     history,
     phase: 'idle',
@@ -101,7 +97,6 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    untouchedMachineTargetSegments: nextUntouchedMachine,
     alignmentInvalidations: [],
     notice: message,
     contextTrimmed: false,
@@ -162,14 +157,10 @@ export function editText(
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
       ? changesFromEditor(typed) : undefined),
   }));
+  if (options.changes) sameProtection(before, next, state.formatEnvelope);
   const touched = remap.invalidated.length > 0 || remap.emptiedTargets.length > 0 || remap.fallbackAll;
   const message = alignmentNotice(base.alignments, remap) ?? (latest ? 'editedText' : '');
   const now = host.clock.now();
-  // Protection is only maintained when the document needs it (a skeleton, existing protection, or a mixed session);
-  // ordinary typing therefore never turns a manifest into v6.
-  const nextProtection = side === 'target'
-    ? remapParagraphProtection(before.target, next.target, state.paragraphProtection, { splice, protectTouched: paragraphProtectionNeeded(state) })
-    : state.paragraphProtection;
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
   const typing = host.rt.activeTypingTx;
@@ -213,11 +204,6 @@ export function editText(
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, invalidations: baseInvalidations, semantic: state.semantic, mapped: nextSemantic })
     : null;
-  const nextUntouchedMachine = side === 'target'
-    ? remapUntouchedMachineTargetParagraphs(before.target, next.target, state.untouchedMachineTargetSegments, {
-        splice,
-      })
-    : state.untouchedMachineTargetSegments;
   const nextStreamState: TranslationStreamState | null = side === 'source'
     ? null
     : preserveTargetStream && state.translationStream
@@ -233,8 +219,6 @@ export function editText(
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
     semantic: nextSemantic,
-    untouchedMachineTargetSegments: nextUntouchedMachine,
-    paragraphProtection: nextProtection,
     alignmentInvalidations: appendInvalidations(baseInvalidations, remap.invalidated),
     sourceDirtyForTranslation,
     notice: message,
@@ -332,9 +316,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
     notice: message,
     remember: true,
     extraPatch: () => {
-      const paragraphProtection = remapParagraphProtection(draft.target, nextDraft.target, state.paragraphProtection,
-        { splice: outcome.splice, protectTouched: paragraphProtectionNeeded(state) });
-      if (!recordPromptRef) return { tmReceipt: null, paragraphProtection };
+      if (!recordPromptRef) return { tmReceipt: null };
       const segRecord: PromptReferenceRecord = {
         scope: 'segment',
         segmentIndex: activeIndex,
@@ -349,7 +331,6 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
       };
       const patch: Partial<WorkbenchSnapshot> = {
         tmReceipt: null,
-        paragraphProtection,
         segmentPromptReferences: {
           ...host.getState().segmentPromptReferences,
           [activeIndex]: segRecord,
@@ -492,9 +473,6 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
     target: targetSplice,
   }) as SemanticState;
-  const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(draft.target, next.target, state.untouchedMachineTargetSegments, {
-    splice: targetSplice,
-  });
   host.setState({
     history,
     phase: 'idle',
@@ -504,9 +482,6 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    untouchedMachineTargetSegments: nextUntouchedMachine,
-    paragraphProtection: remapParagraphProtection(draft.target, next.target, state.paragraphProtection,
-      { splice: targetSplice, protectTouched: paragraphProtectionNeeded(state) }),
     alignmentInvalidations: appendInvalidations(state.alignmentInvalidations, remap.invalidated),
     sourceDirtyForTranslation: false,
     notice: message,
@@ -607,12 +582,11 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft, choices, imported, reports, semantic, alignmentInvalidations, structuredFormat, formatEnvelope, paragraphProtection, entityProfiles, untouchedMachineTargetSegments, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
+  const { draft, choices, imported, reports, semantic, alignmentInvalidations, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
   const redoEntry: UndoEntry = {
     draft, choices, imported, semantic, serial: last.serial, invalidations: alignmentInvalidations,
-    formatEnvelope: formatEnvelope ?? null, paragraphProtection: paragraphProtection ? [...paragraphProtection] : [],
+    formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
     sourceDirtyForTranslation,
     ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
     ...(clearCheckpoint && cp ? { checkpoint: cp } : {}),
@@ -627,9 +601,7 @@ export function undoStep(host: WorkbenchHost): void {
     history: nextHistory,
     alignmentInvalidations: invalidationsOf(last),
     formatEnvelope: last.formatEnvelope ?? null,
-    paragraphProtection: last.paragraphProtection ? [...last.paragraphProtection] : [],
     entityProfiles: last.entityProfiles ? last.entityProfiles.map(profile => ({ ...profile })) : [],
-    untouchedMachineTargetSegments: last.untouchedMachineTargetSegments ? [...last.untouchedMachineTargetSegments] : [],
     sourceDirtyForTranslation: restoredSourceDirty,
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
     ...(last.reports ? { reports: last.reports } : {}),
@@ -651,12 +623,11 @@ export function redoStep(host: WorkbenchHost): boolean {
   const step = host.rt.future.at(-1);
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
-  const { draft, choices, imported, reports, semantic, history, alignmentInvalidations, structuredFormat, formatEnvelope, paragraphProtection, entityProfiles, untouchedMachineTargetSegments, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
+  const { draft, choices, imported, reports, semantic, history, alignmentInvalidations, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
   const back: UndoEntry = {
     draft, choices, imported, semantic, serial: step.serial, invalidations: alignmentInvalidations,
-    formatEnvelope: formatEnvelope ?? null, paragraphProtection: paragraphProtection ? [...paragraphProtection] : [],
+    formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    untouchedMachineTargetSegments: [...untouchedMachineTargetSegments],
     sourceDirtyForTranslation,
     ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
@@ -669,9 +640,7 @@ export function redoStep(host: WorkbenchHost): boolean {
     history: [...history.slice(-(MAX_UNDO - 1)), back],
     alignmentInvalidations: invalidationsOf(step),
     formatEnvelope: step.formatEnvelope ?? null,
-    paragraphProtection: step.paragraphProtection ? [...step.paragraphProtection] : [],
     entityProfiles: step.entityProfiles ? step.entityProfiles.map(profile => ({ ...profile })) : [],
-    untouchedMachineTargetSegments: step.untouchedMachineTargetSegments ? [...step.untouchedMachineTargetSegments] : [],
     sourceDirtyForTranslation: restoredSourceDirty,
     ...(step.reports ? { reports: step.reports } : {}),
     ...(step.replacedDocument ? {
@@ -697,10 +666,8 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
     ...(restored.reports ? { reports: restored.reports } : {}),
     structuredFormat: restored.structuredFormat ?? null,
     formatEnvelope: restored.formatEnvelope ?? null,
-    paragraphProtection: restored.paragraphProtection ? [...restored.paragraphProtection] : [],
     entityProfiles: restored.entityProfiles ? restored.entityProfiles.map(profile => ({ ...profile })) : [],
     alignmentInvalidations: invalidationsOf(restored),
-    untouchedMachineTargetSegments: restored.untouchedMachineTargetSegments ? [...restored.untouchedMachineTargetSegments] : [],
     history,
     documentCheckpoint: null,
     importedCanonical: restored.importedCanonical ?? null,
@@ -746,7 +713,6 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     importedCanonical: null,
     structuredFormat: pending.envelope,
     formatEnvelope: pending.formatEnvelope,
-    paragraphProtection: [],
     sourceDirtyForTranslation: false,
     notice: pending.notice,
     workspaceMode: 'manuscript',
@@ -793,7 +759,7 @@ export async function setStructuredCsvColumns(
     const hasUnsavedColumnEdits = !options.force && (
       live.draft.source !== current.initialSource
       || live.draft.target !== current.initialTarget
-      || live.paragraphProtection.length > 0
+      || protectedLines(live.draft, live.formatEnvelope).length > 0
       || live.entityProfiles.length > 0
       || live.choices.length > 0
       || live.reports.length > 0
@@ -821,7 +787,6 @@ export async function setStructuredCsvColumns(
       importedCanonical: null,
       structuredFormat: pendingStructured.envelope,
       formatEnvelope: pendingStructured.formatEnvelope,
-      paragraphProtection: [],
       sourceDirtyForTranslation: false,
       notice: pendingStructured.notice,
       workspaceMode: 'manuscript',
@@ -856,7 +821,6 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     importedCanonical: pending.importedBody,
     structuredFormat: pending.structuredFormat ?? null,
     formatEnvelope: pending.formatEnvelope ?? null,
-    paragraphProtection: pending.paragraphProtection ? [...pending.paragraphProtection] : [],
     entityProfiles: pending.entityProfiles ? pending.entityProfiles.map(profile => ({ ...profile })) : [],
     notice: pending.notice ?? 'imported',
     workspaceMode: 'manuscript',
@@ -864,8 +828,8 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
 }
 
 export function clearDraft(host: WorkbenchHost): boolean {
-  const { draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles } = host.getState();
-  if (!workPresent(draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles)) return false;
+  const { draft, choices, reports, semantic, formatEnvelope, entityProfiles } = host.getState();
+  if (!workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)) return false;
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('clear');
   host.replaceDocumentState({
     draft: EMPTY_DRAFT,
@@ -876,7 +840,6 @@ export function clearDraft(host: WorkbenchHost): boolean {
     documentCheckpoint: checkpoint,
     structuredFormat: null,
     formatEnvelope: null,
-    paragraphProtection: [],
     entityProfiles: [],
     sourceDirtyForTranslation: false,
     notice: 'clearedDraft',
@@ -1004,8 +967,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     history,
     draft: translatedDraft,
     semantic: nextSemantic,
-    paragraphProtection: [],
-    untouchedMachineTargetSegments: Array.from({ length: tgtParas.length }, (_, i) => i),
     translating: false,
     translationStream: null,
     inFlight: false,

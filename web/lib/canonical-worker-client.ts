@@ -7,8 +7,9 @@
 // Zero React imports.
 import type { EntityProfile } from './entity-profiles.ts';
 import { translationStateFor } from './draft-ownership.ts';
+import { paragraphProtectionOf } from './workbench-protection.ts';
 import { canonicalOf } from './workbench-store.ts';
-import type { Choice, Draft, FormatEnvelopeV6, ParagraphProtectionEntry, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
+import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
 export const WORKER_OFFLOAD_CHAR_THRESHOLD = 4000;
 
@@ -18,9 +19,8 @@ export type CanonicalInput = {
   reports: Snapshot[];
   semantic: SemanticState;
   basis: SessionBasis;
-  /** The v6 skeleton/protection and v7 character profiles, when the document holds them. */
+  /** The v6 skeleton and v7 character profiles, when the document holds them. */
   formatEnvelope?: FormatEnvelopeV6 | null;
-  paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
 };
 
@@ -60,7 +60,6 @@ export function shouldOffloadCanonicalToWorker(
 function runSync(input: CanonicalInput): string | null {
   return canonicalOf(input.draft, input.choices, input.reports, input.semantic, input.basis, {
     formatEnvelope: input.formatEnvelope ?? null,
-    paragraphProtection: input.paragraphProtection ?? [],
     entityProfiles: input.entityProfiles ?? [],
   });
 }
@@ -135,17 +134,19 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       return new Promise<string | null>(resolve => {
         pending.set(id, { input, resolve });
         try {
+          // What the page knows about the translated parts does not cross to the worker: it is encoded here.
+          const translationState = translationStateFor(input.draft);
+          const formatEnvelope = input.formatEnvelope ?? null;
           instance.postMessage({
             id,
-            // What the page knows about the translated parts does not cross to the worker: it is encoded here.
-            translationState: translationStateFor(input.draft),
+            translationState,
             draft: input.draft,
             choices: input.choices,
             reports: input.reports,
             semantic: input.semantic,
             basis: input.basis,
-            formatEnvelope: input.formatEnvelope ?? null,
-            paragraphProtection: input.paragraphProtection ?? [],
+            formatEnvelope,
+            paragraphProtection: paragraphProtectionOf(input.draft, formatEnvelope, translationState),
             entityProfiles: input.entityProfiles ?? [],
           });
         } catch {

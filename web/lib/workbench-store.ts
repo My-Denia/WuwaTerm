@@ -20,7 +20,7 @@ import {
   type InvalidatedAlignment,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { paragraphProtectionForSave } from './workbench-protection.ts';
+import { paragraphProtectionOf } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -349,10 +349,8 @@ export type WorkbenchSnapshot = {
    * skeleton was imported or its columns changed, never per keystroke. Session state; written only to a saved v6 file.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
-  /** Target paragraphs a person edited or confirmed; automatic propagation never overwrites them (v6 paragraph protection). */
-  paragraphProtection: ParagraphProtectionEntry[];
-  /** Session-only 0-based target paragraph indices written by machine translation and still untouched (whitelist; carried in undo/redo, never persisted). */
-  untouchedMachineTargetSegments: readonly number[];
+  /** How many times a translation was confirmed: that changes what a file says and leaves the draft the same object. */
+  confirmations: number;
   /** Session-only toggle: auto-propagate confirmed segment translations to untouched same-context identical segments (default ON). */
   autoPropagateOnConfirm: boolean;
   /** Session-only feedback for the most recent auto-propagation check/batch, carrying its optional single-step undo serial. */
@@ -616,6 +614,7 @@ export function cleanSnapshot(snapshot: Snapshot) {
 
 export type WorkfileExtras = {
   formatEnvelope?: FormatEnvelopeV6 | null;
+  /** Which paragraphs a person edited or confirmed. Left out, it is taken from the draft. */
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
   /** Who translated what. Left out, it is taken from the draft; null writes a copy without it, for older clients. */
@@ -644,6 +643,7 @@ export function manuscriptBody(
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
+  const protection = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null, state);
   const base = {
     ...draft,
     direction: directionOf(nextDraft),
@@ -652,8 +652,7 @@ export function manuscriptBody(
     ...parts,
     // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
     ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    // Anchored the same way for the leave guard and for a save, so the two can never disagree.
-    ...(extras.paragraphProtection?.length ? { paragraph_protection: paragraphProtectionForSave(extras.paragraphProtection, nextDraft.target) } : {}),
+    ...(protection.length ? { paragraph_protection: protection } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
     ...(state ? { translation_state: state } : {}),
@@ -663,7 +662,7 @@ export function manuscriptBody(
 
 /**
  * Whether the workbench holds work that replacing the manuscript would lose: the texts, alignments, choices and reports,
- * semantic decisions and results, v6 envelope/protection, v7 character profiles, and the long-mode records, choices and
+ * semantic decisions and results, v6 envelope, v7 character profiles, and the long-mode records, choices and
  * choice history. One predicate for the save state, clearing and a received draft, so they cannot disagree.
  */
 export function workPresent(
@@ -671,14 +670,12 @@ export function workPresent(
   choices: Choice[],
   reports: Snapshot[],
   semantic: SemanticState,
-  protection: readonly ParagraphProtectionEntry[] = [],
   envelope: FormatEnvelopeV6 | null = null,
   entityProfiles: readonly EntityProfile[] = [],
 ): boolean {
   return recoverableWorkPresent({ ...draft, choices, reports })
     || semantic.decisions.length > 0
     || semantic.results.length > 0
-    || protection.length > 0
     || envelope !== null
     || entityProfiles.length > 0
     || longHoldsWork(semantic.long);

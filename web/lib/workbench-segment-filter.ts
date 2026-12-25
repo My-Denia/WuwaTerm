@@ -5,9 +5,9 @@ import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { scalarLength } from './editor-coords.ts';
 import { isAmbiguousMention, sameAlignments, segmentInputs } from './long-review.ts';
 import { validAlignments, type InvalidatedAlignment } from './manuscript.js';
-import { addParagraphProtection, protectedParagraphIndices, remapParagraphProtection } from './workbench-protection.ts';
+import { target_lines } from './ownership.ts';
+import { holding } from './workbench-protection.ts';
 import { core } from './segmentation.ts';
-import { diffSplice } from './semantic-run.js';
 import { judgedReport, type StructureView } from './structure-layer.ts';
 import { applySegmentSuggestionResult, segmentParagraphs, type TmSegment } from './tm-segment.ts';
 import {
@@ -34,7 +34,6 @@ import {
   type Direction,
   type Draft,
   type PairView,
-  type ParagraphProtectionEntry,
   type ScalarOffset,
   type SemanticState,
   type Snapshot,
@@ -42,7 +41,7 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { changeOf, followDraft, type TextChange } from './draft-ownership.ts';
+import { changeOf, documentOf, followDraft, type TextChange } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -122,9 +121,6 @@ export type AutoPropagateDraftResult = {
   skippedDifferentContext: number;
   skippedUnaligned: number;
   skippedSegments: AutoPropagateSkippedSegment[];
-  nextUntouchedMachineTargetSegments: number[];
-  /** Protection after the propagation: every written paragraph is now protected. */
-  paragraphProtection: ParagraphProtectionEntry[];
 };
 
 export type BatchConfirmTmResult = {
@@ -169,12 +165,6 @@ function buildTmConfirmedSet(entries: readonly TmEntry[] | null | undefined): Se
     set.add(tmExactKey(entry.direction, entry.source_text, entry.target_text));
   }
   return set;
-}
-
-function toIndexSet(input: readonly number[] | ReadonlySet<number> | null | undefined): ReadonlySet<number> {
-  if (!input) return new Set<number>();
-  if (input instanceof Set) return input;
-  return new Set<number>(input);
 }
 
 /**
@@ -456,26 +446,6 @@ function buildSortedTargetSlotIndex(slots: readonly AlignedParagraphSlot[]): { i
   }
   list.sort((a, b) => a.start - b.start || a.end - b.end);
   return list;
-}
-
-/**
- * Whitelist check: returns true ONLY when a non-empty slot's target span maps cleanly to one or
- * more target paragraphs that ALL belong to `untouchedMachineSet` (produced by machine translation
- * in the current session and never touched by a user or non-machine operation).
- * Fail-closed: any unmappable, reopened, imported, or human-edited target returns false (protected).
- */
-function isSlotUntouchedMachine(
-  slot: AlignedParagraphSlot,
-  targetParagraphs: readonly TmSegment[],
-  untouchedMachineSet: ReadonlySet<number>,
-): boolean {
-  if (!slot.targetSpan || untouchedMachineSet.size === 0) return false;
-  const hitTargetParas = overlappingParagraphIndices(targetParagraphs, slot.targetSpan.start, slot.targetSpan.end);
-  if (hitTargetParas.length === 0) return false;
-  for (const tpIdx of hitTargetParas) {
-    if (!untouchedMachineSet.has(tpIdx)) return false;
-  }
-  return true;
 }
 
 /**
@@ -1008,98 +978,6 @@ export function batchConfirmSegmentsToTm(
   };
 }
 
-// ---- Session Machine-Output Whitelist Provenance ----
-
-/**
- * Remaps the session whitelist of untouched machine-translated target paragraphs across a target
- * edit. Fail-closed by construction:
- * - Paragraphs strictly before/after the splice keep their whitelist membership ONLY when their
- *   mapped core coordinates and text match a whitelisted paragraph in `beforeTarget` 1-to-1.
- * - Paragraphs touched by any edit are dropped from the whitelist unless `markTouchedAsMachine`
- *   is explicitly true (set ONLY by machine translation commits).
- */
-export function remapUntouchedMachineTargetParagraphs(
-  beforeTarget: string,
-  afterTarget: string,
-  priorUntouchedMachineIndices: readonly number[],
-  options: {
-    splice?: Splice | null;
-    markTouchedAsMachine?: boolean;
-  } = {},
-): number[] {
-  const markTouchedAsMachine = options.markTouchedAsMachine === true;
-  if (priorUntouchedMachineIndices.length === 0 && !markTouchedAsMachine) {
-    return [];
-  }
-  const afterParas = segmentParagraphs(afterTarget);
-  if (afterParas.length === 0) return [];
-
-  if (beforeTarget === afterTarget && !markTouchedAsMachine) {
-    const kept: number[] = [];
-    const seen = new Set<number>();
-    for (const idx of priorUntouchedMachineIndices) {
-      if (Number.isInteger(idx) && idx >= 0 && idx < afterParas.length && !seen.has(idx)) {
-        seen.add(idx);
-        kept.push(idx);
-      }
-    }
-    return kept.sort((a, b) => a - b);
-  }
-
-  const priorSet = new Set<number>(priorUntouchedMachineIndices);
-  const beforeParas = segmentParagraphs(beforeTarget);
-  const splice = options.splice !== undefined && options.splice !== null
-    ? options.splice
-    : diffSplice(beforeTarget, afterTarget);
-
-  if (!splice) {
-    const next: number[] = [];
-    for (let i = 0; i < afterParas.length; i += 1) {
-      const bp = beforeParas[i];
-      if (bp && bp.text === afterParas[i]!.text) {
-        if (priorSet.has(i)) next.push(i);
-      } else if (markTouchedAsMachine) {
-        next.push(i);
-      }
-    }
-    return next;
-  }
-
-  const beforeByCore = new Map<string, { index: number; text: string }>();
-  for (let i = 0; i < beforeParas.length; i += 1) {
-    const bp = beforeParas[i]!;
-    beforeByCore.set(`${bp.coreStart}:${bp.coreEnd}`, { index: i, text: bp.text });
-  }
-
-  const delta = splice.newEnd - splice.oldEnd;
-  const pureInsert = splice.oldEnd === splice.start;
-  const nextUntouched: number[] = [];
-
-  for (let i = 0; i < afterParas.length; i += 1) {
-    const ap = afterParas[i]!;
-    const strictlyBefore = pureInsert
-      ? ap.coreEnd <= splice.start && ap.coreStart < splice.start
-      : ap.coreEnd < splice.start;
-    const strictlyAfter = pureInsert
-      ? ap.coreStart >= splice.newEnd && ap.coreEnd > splice.newEnd
-      : ap.coreStart > splice.newEnd;
-
-    if (strictlyBefore || strictlyAfter) {
-      const shift = strictlyBefore ? 0 : delta;
-      const matched = beforeByCore.get(`${ap.coreStart - shift}:${ap.coreEnd - shift}`);
-      if (matched && matched.text === ap.text && priorSet.has(matched.index)) {
-        nextUntouched.push(i);
-      }
-    } else if (markTouchedAsMachine && splice.start <= ap.coreStart && splice.newEnd >= ap.coreEnd) {
-      // Only whitelist a target paragraph when the machine write completely covers its core;
-      // partial sub-span overwrites inside a shared target paragraph stay conservatively protected.
-      nextUntouched.push(i);
-    }
-  }
-
-  return nextUntouched;
-}
-
 // ---- Safe Auto-Propagate ----
 
 function collectLockedSemanticSegments(
@@ -1141,49 +1019,12 @@ function collectLockedSemanticSegments(
 }
 
 /**
- * Remaps `priorUntouchedMachineSet` across an auto-propagation update: untouched machine slots not
- * written by this propagation keep their shifted target-paragraph indices, while newly propagated
- * slots leave the machine whitelist (they now hold a human-confirmed translation).
- */
-function remapUntouchedMachineAcrossAutoPropagate(
-  beforeSlots: readonly AlignedParagraphSlot[],
-  beforeTargetParagraphs: readonly TmSegment[],
-  afterDraft: Draft,
-  appliedSegmentSet: ReadonlySet<number>,
-  priorUntouchedMachineSet: ReadonlySet<number>,
-): number[] {
-  if (priorUntouchedMachineSet.size === 0) return [];
-  const afterSlots = extractAlignedParagraphSlots(afterDraft);
-  const afterTargetParagraphs = segmentParagraphs(afterDraft.target);
-  if (afterTargetParagraphs.length === 0) return [];
-
-  const nextUntouched = new Set<number>();
-  for (let sIdx = 0; sIdx < afterSlots.length; sIdx += 1) {
-    if (appliedSegmentSet.has(sIdx)) continue;
-    const afterSlot = afterSlots[sIdx]!;
-    const beforeSlot = beforeSlots[sIdx];
-    if (!afterSlot.targetSpan || !beforeSlot) continue;
-    if (!isSlotUntouchedMachine(beforeSlot, beforeTargetParagraphs, priorUntouchedMachineSet)) continue;
-    for (const tpIdx of overlappingParagraphIndices(
-      afterTargetParagraphs,
-      afterSlot.targetSpan.start,
-      afterSlot.targetSpan.end,
-    )) {
-      nextUntouched.add(tpIdx);
-    }
-  }
-
-  return [...nextUntouched].sort((a, b) => a - b);
-}
-
-/**
  * Safely propagates a confirmed segment translation to other identical-source segments in `draft`
  * ONLY when:
  * 1. Both adjacent source contexts (`prevSource` and `nextSource`, empty string at document
  *    boundaries) match the confirmed segment (`context_exact` semantics), AND
- * 2. The candidate's target is either completely empty OR in the current session's untouched
- *    machine-translation whitelist (never confirmed, finished, semantic-decided, human-edited,
- *    or loaded from a previous session/file).
+ * 2. The candidate's target is either completely empty OR wholly as this page's machine translation
+ *    wrote it (never confirmed, finished, semantic-decided, human-edited, or loaded from a file).
  */
 export function applyAutoPropagateToDraft(options: {
   draft: Draft;
@@ -1191,18 +1032,9 @@ export function applyAutoPropagateToDraft(options: {
   sourceText: string;
   targetText: string;
   tmEntries?: readonly TmEntry[] | null;
-  untouchedMachineTargetSegments?: readonly number[] | ReadonlySet<number> | null;
-  paragraphProtection?: readonly ParagraphProtectionEntry[] | null;
   semantic?: Pick<SemanticState, 'decisions' | 'long'> | null;
 }): AutoPropagateDraftResult {
   const { draft, sourceSegmentIndex, sourceText, targetText } = options;
-  const untouchedMachineSet = toIndexSet(options.untouchedMachineTargetSegments);
-  const preservedUntouched = [...untouchedMachineSet].sort((a, b) => a - b);
-  const protectedSet = protectedParagraphIndices(options.paragraphProtection, draft.target);
-  const targetParagraphsBefore = segmentParagraphs(draft.target);
-  /** Whether a slot's target paragraph is one a person edited or confirmed. */
-  const slotIsProtected = (slot: AlignedParagraphSlot): boolean => slot.targetSpan !== null
-    && overlappingParagraphIndices(targetParagraphsBefore, slot.targetSpan.start, slot.targetSpan.end).some(i => protectedSet.has(i));
   const emptyResult: AutoPropagateDraftResult = {
     draft,
     invalidated: [],
@@ -1214,8 +1046,6 @@ export function applyAutoPropagateToDraft(options: {
     skippedDifferentContext: 0,
     skippedUnaligned: 0,
     skippedSegments: [],
-    nextUntouchedMachineTargetSegments: preservedUntouched,
-    paragraphProtection: [...(options.paragraphProtection ?? [])],
   };
 
   if (!sourceText.trim() || !targetText.trim()) return emptyResult;
@@ -1246,6 +1076,11 @@ export function applyAutoPropagateToDraft(options: {
     slots,
     options.semantic,
   );
+
+  // Nothing taken as it stood is this page's own machine translation, and neither is a line a person changed.
+  const others = target_lines(documentOf(draft)).filter(line => line.by !== 'machine' || line.stood);
+  const filled = slots.flatMap(slot => (slot.targetSpan ? [{ ...slot.targetSpan, index: slot.index }] : []));
+  const machineOnly = new Set(holding(others, filled).flatMap((line, i) => (line ? [] : [filled[i]!.index])));
 
   const eligibleSlots: AlignedParagraphSlot[] = [];
   const skippedSegments: AutoPropagateSkippedSegment[] = [];
@@ -1278,11 +1113,6 @@ export function applyAutoPropagateToDraft(options: {
     }
 
     const hasExistingTarget = slot.targetText.trim().length > 0;
-    if (hasExistingTarget && slotIsProtected(slot)) {
-      skippedProtected += 1;
-      skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
-      continue;
-    }
     if (hasExistingTarget && tmConfirmedSet.has(tmExactKey(directionOf(draft), slot.sourceText, slot.targetText))) {
       skippedConfirmed += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'already_confirmed' });
@@ -1298,7 +1128,7 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason: 'semantic_decided' });
       continue;
     }
-    if (hasExistingTarget && !isSlotUntouchedMachine(slot, beforeTargetParagraphs, untouchedMachineSet)) {
+    if (hasExistingTarget && !machineOnly.has(slot.index)) {
       skippedProtected += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
       continue;
@@ -1327,13 +1157,6 @@ export function applyAutoPropagateToDraft(options: {
     singleSplice: Splice | null,
   ): AutoPropagateDraftResult => {
     followDraft(draft, nextDraft, () => ({ target: changes }));
-    const afterSlots = extractAlignedParagraphSlots(nextDraft);
-    const afterTargetParagraphs = segmentParagraphs(nextDraft.target);
-    const appliedTargetIndices = new Set<number>();
-    for (const index of appliedSegments) {
-      const span = afterSlots[index]?.targetSpan;
-      if (span) for (const paragraph of overlappingParagraphIndices(afterTargetParagraphs, span.start, span.end)) appliedTargetIndices.add(paragraph);
-    }
     return {
       draft: nextDraft,
       invalidated,
@@ -1345,19 +1168,6 @@ export function applyAutoPropagateToDraft(options: {
       skippedDifferentContext,
       skippedUnaligned,
       skippedSegments,
-      nextUntouchedMachineTargetSegments: remapUntouchedMachineAcrossAutoPropagate(
-        slots,
-        beforeTargetParagraphs,
-        nextDraft,
-        new Set(appliedSegments),
-        untouchedMachineSet,
-      ),
-      paragraphProtection: addParagraphProtection(
-        remapParagraphProtection(draft.target, nextDraft.target, options.paragraphProtection ?? [], { protectTouched: false }),
-        nextDraft.target,
-        [...appliedTargetIndices],
-        'manual',
-      ),
     };
   };
 

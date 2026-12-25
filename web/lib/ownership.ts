@@ -26,6 +26,12 @@ export type Unit = Readonly<{
 
 export type Owner = Readonly<{ unit: Unit; source: string; target: string; baseline: string | null }>;
 
+/**
+ * How a line of the translation read when it was taken as it is, as when the manuscript was opened: `kept` is what a person's
+ * approval of it says, or nothing. Its characters carry it through every edit, and it holds while the line still reads so.
+ */
+export type Stood = Readonly<{ text: string; kept: unknown }>;
+
 export type Piece = Readonly<{
   text: string;
   owners: readonly Owner[];
@@ -33,6 +39,7 @@ export type Piece = Readonly<{
   mixed: boolean;
   request: unknown;
   offset: number;
+  stood: Stood | null;
 }>;
 
 /** A line that lost its translated unit, and the pieces it was made of. */
@@ -115,7 +122,7 @@ const append = <T,>(into: T[], more: readonly T[]) => {
 };
 
 const piece = (text: string, owners: readonly Owner[] = NONE, original = false, mixed = false): Piece => (
-  { text, owners, original, mixed, request: null, offset: 0 });
+  { text, owners, original, mixed, request: null, offset: 0, stood: null });
 
 function _rows(text: string): Span[] {
   return Array.from(text.matchAll(ROWS), match => [match.index, match.index + match[0].length]);
@@ -464,10 +471,26 @@ function _ranges(parts: Parts): [number, number, Piece][] {
   return found;
 }
 
+/** `added` written over `old`: what it says of the same characters is how their line stood. */
+function _standing(old: Iterable<Piece>, added: readonly Piece[]): readonly Piece[] {
+  const marks = [...old];
+  if (!marks.some(p => p.stood)) return added;
+  let i = 0;
+  let left = 0;
+  return added.map(p => {
+    while (i < marks.length && left >= marks[i]!.text.length) left -= marks[i++]!.text.length;
+    left += p.text.length;
+    return { ...p, stood: marks[i]?.stood ?? null };
+  });
+}
+
 function _bind(parts: Parts, patches: readonly Patch[]): Parts {
   if (patches.length <= 8) { // cheaper than rebuilding every block
-    return [...patches].sort((x, y) => y[0] - x[0])
-      .reduce((now, [a, b, added]) => _cut(now, a)[0].concat(added).concat(_cut(now, b)[1]), parts);
+    return [...patches].sort((x, y) => y[0] - x[0]).reduce((now, [a, b, added]) => {
+      const [head, rest] = _cut(now, a);
+      const [old, tail] = _cut(rest, b - a);
+      return head.concat(_standing(old, added)).concat(tail);
+    }, parts);
   }
   // Batch adoptions have endpoints at existing piece boundaries.
   const flat = [...parts];
@@ -475,12 +498,13 @@ function _bind(parts: Parts, patches: readonly Patch[]): Parts {
   let pos = 0;
   let i = 0;
   for (const [a, b, added] of [...patches].sort((x, y) => x[0] - y[0])) {
+    const old: Piece[] = [];
     while (pos < b) {
-      if (pos < a) output.push(flat[i]!);
+      (pos < a ? output : old).push(flat[i]!);
       pos += flat[i]!.text.length;
       i += 1;
     }
-    append(output, added);
+    append(output, _standing(old, added));
   }
   return Parts.of(append(output, flat.slice(i)));
 }
@@ -580,7 +604,7 @@ function _match(
     if ((i && patches[i - 1]![1] > x) || (i < starts.length && starts[i]! < y)) continue;
     if (!arrived.has(`${x}:${y}`) && [..._cut(_cut(parts, x)[1], y - x)[0]].some(p => p.owners.length)) continue;
     starts.splice(i, 0, x);
-    patches.splice(i, 0, [x, y, cuts.take(value)[1].map(p => piece(p.text, p.owners, p.original, p.mixed))]);
+    patches.splice(i, 0, [x, y, cuts.take(value)[1].map(p => ({ ...p, request: null, offset: 0 }))]);
   }
   return patches;
 }
@@ -2082,6 +2106,109 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
   }
   // The user has said what belongs to what: stop re-inferring it on every press.
   return alignments.length ? now.with({ uncertain: false }) : now;
+}
+
+/**
+ * A line of the translation that says something, and who wrote it: `machine`, nothing changed since; `edited`, a person
+ * changed what a machine wrote; `hand`, the person's own, or read from a file that does not say. `stood`: how it was taken,
+ * while it still reads so.
+ */
+export type Line = Readonly<{ start: number; end: number; by: 'machine' | 'edited' | 'hand'; stood: Stood | null }>;
+
+const found_lines = new WeakMap<Document, readonly Line[]>();
+
+export function target_lines(doc: Document): readonly Line[] {
+  let found = found_lines.get(doc);
+  if (!found) found_lines.set(doc, found = _target_lines(doc));
+  return found;
+}
+
+function _target_lines(doc: Document): Line[] {
+  const at = offsets(doc.target);
+  const pieces = [...doc.tgt];
+  // Of a long list many pieces share, and of the source, only what is asked for is read, once.
+  const drafts = new Map<readonly Owner[], boolean>();
+  const drafted = (list: readonly Owner[]) => {
+    let any = drafts.get(list);
+    if (any === undefined) drafts.set(list, any = list.some(k => k.baseline !== null));
+    return any;
+  };
+  let homes: Map<Owner, Span> | null = null;
+  const home = (k: Owner) => (homes ??= _homes(doc)).get(k);
+  const lines = new Map<Owner, Set<string>>();
+  /** Whether `text` is a line of `k` as the machine wrote it. */
+  const reads = (k: Owner, text: string) => {
+    if (k.unit.human || k.baseline === null || (k.baseline !== k.target && _words(k.baseline) !== _words(k.target))) return false;
+    if (text === k.target || !_break(k.target)) return text === k.target;
+    let all = lines.get(k);
+    if (!all) lines.set(k, all = new Set(k.target.split(_NEWLINE).map(strip)));
+    return all.has(text);
+  };
+  let i = 0;
+  let pos = 0;
+  return _rows(doc.target).map(([a, b]) => {
+    const text = doc.target.slice(a, b);
+    const held: [Owner, number, number][] = [];
+    let [touched, machine]: [boolean, boolean] = [false, false];
+    let stood: Stood | null = null;
+    for (; pos < b; pos += pieces[i]!.text.length, i += 1) {
+      const p = pieces[i]!;
+      if (!hasInk(p.text)) continue;
+      touched ||= !p.original || p.mixed || p.owners.length !== 1;
+      machine ||= drafted(p.owners);
+      if (p.stood?.text === text) stood = p.stood;
+      const last = held.at(-1);
+      if (last && last[0] === p.owners[0]) last[2] = pos + p.text.length;
+      else if (p.owners.length) held.push([p.owners[0]!, pos, pos + p.text.length]);
+    }
+    // Several translations on one line are as they were written only where their sources share one too.
+    const whole = !touched && held.every(([k, x, y], n) => reads(k, doc.target.slice(x, y))
+      && (!n || (home(k) !== undefined && home(held[n - 1]![0])?.[1] === home(k)![0])));
+    return { start: at.point(a), end: at.point(b), by: whole ? 'machine' : machine ? 'edited' : 'hand', stood };
+  });
+}
+
+/** The first and the last line of the source each owner stands on. */
+function _homes(doc: Document): Map<Owner, Span> {
+  const lists = new Map<readonly Owner[], Span>();
+  const rows = _rows(doc.source);
+  let line = 0;
+  let pos = 0;
+  for (const p of doc.src) {
+    while (line < rows.length && rows[line]![1] <= pos) line += 1;
+    const span = lists.get(p.owners);
+    if (span) span[1] = line;
+    else lists.set(p.owners, [line, line]);
+    pos += p.text.length;
+  }
+  const found = new Map<Owner, Span>();
+  for (const [list, [first, last]] of lists) {
+    for (const k of list) {
+      const span = found.get(k);
+      if (span) span[1] = last;
+      else found.set(k, [first, last]);
+    }
+  }
+  return found;
+}
+
+/** Take each line of the translation as it stands, `kept` giving its approval; undefined leaves one as it is. */
+export function stand(doc: Document, kept: (line: Line, index: number) => unknown): Document {
+  const to = offsets(doc.target);
+  const lines = target_lines(doc).flatMap((line, index) => {
+    const said = kept(line, index);
+    const [a, b] = [to.unit(line.start), to.unit(line.end)];
+    return said === undefined ? [] : [{ a, b, stood: { text: doc.target.slice(a, b), kept: said } }];
+  });
+  if (!lines.length) return doc;
+  let i = 0;
+  let pos = 0;
+  return doc.with({ tgt: Parts.of(Array.from(doc.tgt, p => {
+    const at = pos;
+    pos += p.text.length;
+    while (i < lines.length && lines[i]!.b <= at) i += 1;
+    return i < lines.length && lines[i]!.a <= at && hasInk(p.text) ? { ...p, stood: lines[i]!.stood } : p;
+  })) });
 }
 
 /** Source ranges that have no translation, in UTF-16. */

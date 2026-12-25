@@ -42,7 +42,7 @@ import {
 import { warmupTextKernel } from './structure-worker-client.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
-import { formatEnvelopeOf, restoreFormatEnvelope, restoreParagraphProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, openProtection, restoreFormatEnvelope, restoreParagraphProtection } from './workbench-protection.ts';
 import type { EntityProfile } from './entity-profiles.ts';
 import type {
   CompatibleCopyTarget, Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
@@ -67,20 +67,11 @@ import {
 import { directionOf } from './direction.js';
 
 export function shouldConfirmImport(host: WorkbenchHost): boolean {
-  const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, paragraphProtection, entityProfiles } = host.getState();
-  const canonical = canonicalOf(draft, choices, reports, semantic, basis, workfileExtras(formatEnvelope, paragraphProtection, entityProfiles));
-  const holdsWork = workPresent(draft, choices, reports, semantic, paragraphProtection, formatEnvelope, entityProfiles);
+  const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
+  const canonical = canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+  const holdsWork = workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles);
   const saveView = manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
   return leaveGuardActive({ view: saveView });
-}
-
-/** The v6/v7 fields the canonical payload carries; manuscriptBody anchors protection and trims profiles. */
-function workfileExtras(
-  formatEnvelope: import('./workbench-model.ts').FormatEnvelopeV6 | null,
-  paragraphProtection: readonly import('./workbench-model.ts').ParagraphProtectionEntry[],
-  entityProfiles: readonly EntityProfile[],
-) {
-  return { formatEnvelope, paragraphProtection, entityProfiles };
 }
 
 const PLAIN_TEXT_EXT = /\.(txt|md)$/iu;
@@ -265,9 +256,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
         v6Notice = 'manuscriptSkeletonRejected';
       }
     }
-    const paragraphProtection = hasV6Fields
-      ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target)
-      : [];
+    openProtection(nextDraft, hasV6Fields ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target) : []);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({
@@ -277,8 +266,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
           address: profile.address,
         }))
       : [];
-    const importedBody = canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null,
-      workfileExtras(formatEnvelope, paragraphProtection, entityProfiles));
+    const importedBody = canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles });
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
       choices: nextChoices,
@@ -287,7 +275,6 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       importedBody,
       structuredFormat,
       formatEnvelope,
-      paragraphProtection,
       entityProfiles,
       notice: stateNotice ?? v6Notice,
     };
@@ -305,10 +292,9 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
 }
 
 export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
-  const { draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles } = host.getState();
+  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
-      workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
+    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
     host.rt.activeTypingTx = null;
     host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
@@ -323,7 +309,7 @@ export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
 
 export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArtifact | null {
   const state = host.getState();
-  const { draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection, entityProfiles } = state;
+  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = state;
   const cleaned = sanitizeDuplicateChoices({
     source: draft.source,
     direction: directionOf(draft),
@@ -344,8 +330,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis,
-      workfileExtras(formatEnvelope, paragraphProtection, entityProfiles)));
+    const content = serializeWorkfile(manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles }));
     host.setState({
       history,
       phase: 'idle',
@@ -388,10 +373,10 @@ export function saveCompatibleCopy(
   host: WorkbenchHost,
   options: { target?: CompatibleCopyTarget } = {},
 ): ExportArtifact | null {
-  const { draft, choices, reports, semantic, basis, formatEnvelope, paragraphProtection } = host.getState();
+  const { draft, choices, reports, semantic, basis, formatEnvelope } = host.getState();
   const keepV6 = options.target === 'v6';
   try {
-    const extras = keepV6 ? { formatEnvelope, paragraphProtection } : {};
+    const extras = keepV6 ? { formatEnvelope } : { paragraphProtection: [] };
     const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
       { ...extras, translationState: null }));
     host.setState({ error: null, notice: keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy' });

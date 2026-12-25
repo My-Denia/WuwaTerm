@@ -3,7 +3,7 @@
 import { directionOf } from './direction.js';
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
+  Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, stand, strip, untranslatedSpans,
   type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
   type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -44,7 +44,7 @@ export const ownershipRevision = (draft: DraftLike): number => revisions.get(dra
 export function documentOf(draft: DraftLike): Document {
   let doc = documents.get(draft);
   if (!doc) {
-    doc = Document.reopen(draft.source, draft.target, draft.alignments);
+    doc = stand(Document.reopen(draft.source, draft.target, draft.alignments), () => null);
     documents.set(draft, doc);
   }
   return doc;
@@ -334,8 +334,7 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
     unsaid.set(after, isUnsaid(before));
     touch(after);
   }
-  // Turned to the other direction, the texts are read afresh.
-  if (documents.has(after) || directionOf(before) !== directionOf(after)) return;
+  if (documents.has(after)) return;
   let doc = documentOf(before);
   const changes = before.source === after.source && before.target === after.target ? undefined : known?.();
   for (const side of ['source', 'target'] as const) {
