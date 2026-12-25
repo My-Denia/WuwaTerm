@@ -114,9 +114,9 @@ def test_the_adapter_reads_translations_from_this_core(
                 await client.lookup_exact("今汐"),
                 await client.term_review("今汐登场。", "Jinhsi appears.", "en"),
                 await client.term_review("今汐登场。", "Someone appears.", "en"),
-                # Two official names, then a sentence the target does not have.
+                # Two official names, then a paragraph the target does not have.
                 await client.term_review(
-                    "巧手烹调很好。今汐登场。", "Life Skill or Skillful Cooking.", "en"),
+                    "巧手烹调很好。\n\n今汐登场。", "Life Skill or Skillful Cooking.", "en"),
             )
         finally:
             await client.aclose()
@@ -134,9 +134,9 @@ def test_the_adapter_reads_translations_from_this_core(
     (missing,) = untranslated.findings
     assert missing.source_span.text == "今汐"
     assert ("今汐", "Jinhsi") in missing.candidates
-    two_names, no_sentence = unsettled.findings
+    two_names, unpaired = unsettled.findings
     assert two_names.target_span.text in ("Life Skill", "Skillful Cooking")
-    assert no_sentence.reason == "no_target_region"
+    assert unpaired.reason == "no_target_region"
 
 
 def test_the_adapter_gets_a_dictionary_answer_without_a_model(
