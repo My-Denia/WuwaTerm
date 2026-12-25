@@ -45,7 +45,6 @@ from wuwaterm.translation_plan import (
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
-    _format_selected_domain_knowledge_block,
     build_translation_request_spec,
     canonical_json,
     detect_document_register,
@@ -53,6 +52,7 @@ from wuwaterm.translation_plan import (
     non_official_renderings,
     official_collision_surfaces,
     official_source_surfaces,
+    render_compact_domain_knowledge,
     render_context_instruction,
     resolve_request_policy_from_env,
 )
@@ -790,54 +790,54 @@ def test_domain_knowledge_block_tags_only_ambiguous_candidates():
             retrieval_channel="lexical_alias", score=0.9, **kw,
         )
 
-    plain = _format_selected_domain_knowledge_block(
+    plain = render_compact_domain_knowledge(
         (cand("resonator:1304", "今汐", "今汐", "Jinhsi", "resonator"),), to_chinese=False
-    )
+    ).block
     assert "今汐=Jinhsi\n" in plain and "[" not in plain.split("今汐=Jinhsi", 1)[1].splitlines()[0]
-    ambiguous = _format_selected_domain_knowledge_block(
+    ambiguous = render_compact_domain_knowledge(
         (
             cand("skill:1", "Forte", "共鸣能力", "Forte", "skill"),
             cand("term:2", "Forte", "旋律", "Forte", "lore"),
         ),
         to_chinese=True,
-    )
+    ).block
     assert "Forte=共鸣能力 / 旋律 [skill/lore]" in ambiguous
-    contested = _format_selected_domain_knowledge_block(
+    contested = render_compact_domain_knowledge(
         (cand("element:1", "冷凝", "冷凝", "Glacio", "element", requires_domain_context=True),),
         to_chinese=False,
-    )
+    ).block
     assert "冷凝=Glacio [element]" in contested
-    long_tag = _format_selected_domain_knowledge_block(
+    long_tag = render_compact_domain_knowledge(
         (
             cand("sonata_fetter:1", "Wide", "宽", "Wide", "sonata_fetter"),
             cand("resonator:1", "Wide", "广", "Wide", "resonator"),
         ),
         to_chinese=True,
-    )
+    ).block
     tag = long_tag.split("[", 1)[1].split("]", 1)[0]
     assert len(tag) <= 24
     # Tags join whole-or-not at all: no mid-word truncation like sonata_fe.
-    cut_tag = _format_selected_domain_knowledge_block(
+    cut_tag = render_compact_domain_knowledge(
         (
             cand("weapon_passive:1", "Wide", "宽", "Wide", "weapon_passive"),
             cand("sonata_fetter:1", "Wide", "广", "Wide", "sonata_fetter"),
             cand("resonator:1", "Wide", "阔", "Wide", "resonator"),
         ),
         to_chinese=True,
-    )
+    ).block
     # sonata_fetter is skipped whole (it would overflow), and the next
     # complete tag joins instead: weapon_passive/resonator is exactly 24.
     assert "[weapon_passive/resonator]" in cut_tag
     assert "sonata_fetter" not in cut_tag.split("[", 1)[1]
     # A sole over-long first tag is skipped whole, never cut mid-word; a
     # later short tag can still render.
-    overlong = _format_selected_domain_knowledge_block(
+    overlong = render_compact_domain_knowledge(
         (
             cand("very_long_entity_type_name:1", "Wide", "宽", "Wide", "a_very_long_entity_type_name"),
             cand("term:2", "Wide", "广", "Wide", "term"),
         ),
         to_chinese=True,
-    )
+    ).block
     assert "Wide=宽 / 广 [term]" in overlong
 
 

@@ -1429,54 +1429,6 @@ def render_compact_domain_knowledge(
     )
 
 
-def _format_selected_domain_knowledge_block(
-    selected: Sequence[DomainKnowledgeCandidate],
-    *,
-    to_chinese: bool,
-    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-    source_text: str = "",
-    max_chars: int | None = None,
-) -> str:
-    """Return the final compact KB block text (see render_compact_domain_knowledge)."""
-    return render_compact_domain_knowledge(
-        selected,
-        to_chinese=to_chinese,
-        templates=templates,
-        source_text=source_text,
-        max_chars=max_chars,
-    ).block
-
-def _render_domain_knowledge_block(
-    candidates: Sequence[object],
-    *,
-    source_text: str,
-    to_chinese: bool,
-    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
-    locked_surfaces: Sequence[str] = (),
-    reference_surfaces: Sequence[str] = (),
-) -> str:
-    """Render soft read-only domain knowledge candidates as a compact section.
-
-    Always re-validates ``lock_eligible is False``, lock/reference isolation,
-    single-character ordinary-word gating, and scalar caps before rendering.
-    Returns ``""`` when empty or when no candidates survive the secondary gate.
-    """
-    if not candidates:
-        return ""
-    selected = prepare_prompt_domain_knowledge_candidates(
-        source_text,
-        candidates,
-        locked_surfaces=locked_surfaces,
-        reference_surfaces=reference_surfaces,
-    )
-    return _format_selected_domain_knowledge_block(
-        selected,
-        to_chinese=to_chinese,
-        templates=templates,
-        source_text=source_text,
-    )
-
-
 def non_official_renderings(
     renderings: Sequence[EstablishedRendering], official_surfaces: Sequence[str]
 ) -> tuple[EstablishedRendering, ...]:
@@ -1964,11 +1916,7 @@ def render_context_instruction(
     to_chinese: bool,
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     official_surfaces: Sequence[str] = (),
-    source_text: str = "",
-    locked_surfaces: Sequence[str] = (),
-    extra_domain_knowledge_candidates: Sequence[object] = (),
-    preselected_domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] | None = None,
-    preselected_domain_knowledge_block: str | None = None,
+    domain_knowledge_block: str = "",
     preselected_user_glossary_references: Sequence[UserGlossaryReference] | None = None,
     preselected_memory_references: Sequence[MemoryReference] | None = None,
 ) -> str:
@@ -2100,28 +2048,7 @@ def render_context_instruction(
             )
             + "\n"
         )
-    if preselected_domain_knowledge_block is not None:
-        text += preselected_domain_knowledge_block
-    elif preselected_domain_knowledge_candidates is not None:
-        text += _format_selected_domain_knowledge_block(
-            preselected_domain_knowledge_candidates,
-            to_chinese=to_chinese,
-            templates=templates,
-            source_text=source_text,
-        )
-    else:
-        context_kb = tuple(getattr(context, "domain_knowledge_candidates", ()) or ())
-        if context_kb or extra_domain_knowledge_candidates:
-            merged_kb = (*context_kb, *extra_domain_knowledge_candidates)
-            text += _render_domain_knowledge_block(
-                merged_kb,
-                source_text=source_text,
-                to_chinese=to_chinese,
-                templates=templates,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=official_surfaces,
-            )
-    return text
+    return text + domain_knowledge_block
 
 
 def official_source_surfaces(
@@ -2540,11 +2467,6 @@ def build_translation_prompt(
     if register_instruction:
         system_content += register_instruction
     lock_source_index = 2 if plan.to_chinese else 1
-    locked_source_surfaces = tuple(
-        lock[lock_source_index]
-        for lock in plan.locks
-        if len(lock) > lock_source_index and lock[lock_source_index]
-    )
     official_surfaces = official_collision_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
     )
@@ -2565,9 +2487,7 @@ def build_translation_prompt(
             to_chinese=plan.to_chinese,
             templates=templates,
             official_surfaces=official_surfaces,
-            source_text=plan.prepared_text,
-            locked_surfaces=locked_source_surfaces,
-            preselected_domain_knowledge_block=extra_block,
+            domain_knowledge_block=extra_block,
             preselected_user_glossary_references=selected_user_glossary,
             preselected_memory_references=selected_memory_refs,
         )
