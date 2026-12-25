@@ -278,6 +278,26 @@ test('more hand edits than a file lists are saved, and all are protected when it
   const reopened = createWorkbenchController({ onPoolRefresh() {} });
   await reopened.importFile(fileOf('many.json', content));
   assert.deepEqual(protection(reopened), protection(doc));
+  reopened.editText('target', [...edited, 'My own note, longer.', 'And one more.'].join('\n\n'));
+  assert.equal(protection(reopened).length, 521);
+  const again = createWorkbenchController({ onPoolRefresh() {} });
+  await again.importFile(fileOf('many.json', reopened.save().content));
+  assert.deepEqual(protection(again), protection(reopened));
+});
+
+test('hundreds of own paragraphs beside one a machine wrote are saved and stay protected', async () => {
+  const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
+  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
+  doc.editText('source', '第1句。');
+  await doc.startTranslateRun();
+  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  const numbers = Array.from({ length: 600 }, (_, i) => i + 2);
+  doc.editText('source', ['第1句。', ...numbers.map(n => `第${n}句。`)].join('\n\n'));
+  doc.editText('target', ['Line 1.', ...numbers.map(n => `Mine ${n}.`)].join('\n\n'));
+  assert.equal(protection(doc).length, 600);
+  const reopened = createWorkbenchController({ onPoolRefresh() {} });
+  await reopened.importFile(fileOf('many.json', doc.save().content));
+  assert.deepEqual(protection(reopened), protection(doc));
 });
 
 test('an older file that lists 512 paragraphs says nothing of its others', async () => {

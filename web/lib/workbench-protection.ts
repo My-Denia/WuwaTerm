@@ -217,31 +217,35 @@ export function holding<T extends Range>(spans: readonly T[], ranges: readonly R
   });
 }
 
-/** The protection entries of a manuscript: each paragraph with a protected line, `confirmed` while it reads as it was confirmed. */
+/**
+ * The protection entries of a manuscript: each paragraph with a protected line. One is `confirmed` while it reads as it was
+ * confirmed; a `manual` one that says of which source was confirmed and then changed in part.
+ */
 export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 | null): ParagraphProtectionEntry[] {
   const lines = protectedLines(draft, envelope);
   if (!lines.length) return [];
   const paragraphs = segmentParagraphs(draft.target);
   const found = new Map<number, ParagraphProtectionEntry>();
   holding(paragraphs, lines).forEach((paragraph, i) => {
-    if (!paragraph || found.has(paragraph.index)) return;
-    const target_hash = textSha256(paragraph.text);
     const kept = lines[i]!.stood?.kept as ParagraphProtectionEntry | undefined;
+    if (!paragraph || (found.has(paragraph.index) && !kept?.source_hash)) return;
+    const target_hash = found.get(paragraph.index)?.target_hash ?? textSha256(paragraph.text);
     found.set(paragraph.index, {
-      ...(kept?.origin === 'confirmed' && kept.target_hash === target_hash ? kept : MANUAL), target_index: paragraph.index, target_hash,
+      ...(kept?.source_hash ? kept : MANUAL), ...(kept?.target_hash === target_hash ? {} : { origin: 'manual' }),
+      target_index: paragraph.index, target_hash,
     });
   });
   return [...found.values()];
 }
 
 /**
- * The entry that protects each of `lines`: that of its paragraph, or, where a person edited it and the file tells whose each line
- * is, only for the lines that are not a machine's.
+ * The entry that protects each of `lines`: that of its paragraph, or, where a person edited one never confirmed and the file tells
+ * whose each line is, only for the lines that are not a machine's.
  */
 function heldBy(entries: readonly ParagraphProtectionEntry[], target: string, lines: readonly Line[]) {
   const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
   const named = holding(segmentParagraphs(target), lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
-  const told = new Set(named.filter((entry, i) => entry?.origin === 'manual' && lines[i]!.by !== 'machine'));
+  const told = new Set(named.filter((entry, i) => entry && !entry.source_hash && lines[i]!.by !== 'machine'));
   return named.map((entry, i) => (entry && told.has(entry) && lines[i]!.by === 'machine' ? undefined : entry));
 }
 

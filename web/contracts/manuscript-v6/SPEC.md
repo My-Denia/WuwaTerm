@@ -92,7 +92,8 @@ automatic upload; it is user data kept in the user's own file.
 - `source_hash` and `direction` may be `null` for `manual`. A `confirmed` entry
   requires both: the SHA-256 of its source paragraph core, and the language pair,
   written `source-target` from the app's Direction (which names the target language),
-  so `zh-en` for Direction `en` and `en-zh` for Direction `zh`.
+  so `zh-en` for Direction `en` and `en-zh` for Direction `zh`. A `manual` entry that has
+  them says that the paragraph was confirmed and then changed in part.
 
 Protection restricts automatic propagation only. It never writes a translation-memory
 record, never makes a review report trusted, and never bypasses review: a segment

@@ -155,8 +155,8 @@ A reader follows v7 "Reading" with these differences: a `format` of
 keys (otherwise `workfile_unsupported_format`); the duplicate-key scan and the
 dangerous-name check cover a text that names the v8 label too.
 
-Where a `manual` entry names a paragraph of several lines and the state shows which of
-them a person wrote or changed, only those are protected. With exactly 512 entries, every
+Where a `manual` entry with a `null` `source_hash` names a paragraph of several lines and
+the state shows which of them a person wrote or changed, only those are protected. With exactly 512 entries, every
 line the state does not show as a machine's is protected too, named or not: the list may
 have left it out.
 

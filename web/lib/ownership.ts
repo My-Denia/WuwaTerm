@@ -669,7 +669,7 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
-  return keeping(doc, now => _edit(now, splices));
+  return keeping(doc, _edit(doc, splices));
 }
 
 function _edit(doc: Document, splices: readonly Splice[]): Document {
@@ -2223,14 +2223,11 @@ export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...
   || run.items.some(part => part.stood && part.stood.kept !== null));
 
 /**
- * `doc` after `change`. When the last that called for protection goes with it, what was protected until then stays so, and
- * what a person changes in the rest still will be.
+ * `next`, made of `doc` by an edit. When the last that called for protection went with it, what a person had written or
+ * changed stays protected, and so will what is changed in the rest.
  */
-export function keeping(doc: Document, change: (doc: Document) => Document): Document {
-  const next = change(doc);
-  return !guarded(doc) || guarded(next) ? next
-    : change(stand(doc, ({ stood }) => (stood ? stood.kept ?? false : MANUAL)));
-}
+export const keeping = (doc: Document, next: Document): Document => (
+  !guarded(doc) || guarded(next) ? next : stand(next, ({ stood }) => (stood ? false : MANUAL)));
 
 /** Source ranges that have no translation, in UTF-16. */
 export const untranslatedSpans = (doc: Document): Span[] => (
