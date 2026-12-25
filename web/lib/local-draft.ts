@@ -198,20 +198,10 @@ export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftRe
       heldIds.add(item.name.slice(LOCK_PREFIX.length));
     }
   }
-  const unlocked = (rows ?? [])
+  return (rows ?? [])
     .filter(isLocalDraftRecord)
     .filter(row => row.id !== ownId && !heldIds.has(row.id))
     .sort((a, b) => b.savedAt - a.savedAt);
-  const kept = unlocked.slice(0, MAX_UNCLAIMED_DRAFTS);
-  const stale = unlocked.slice(MAX_UNCLAIMED_DRAFTS);
-  if (stale.length > 0) {
-    await withStore<void>('readwrite', store => {
-      for (const entry of stale) {
-        store.delete(entry.id);
-      }
-    }).catch(() => {});
-  }
-  return kept;
 }
 
 export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteResult> {
@@ -234,10 +224,17 @@ export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteRe
   return { ok: true, savedAt: record.savedAt };
 }
 
-export function deleteDraft(id: string): Promise<void> {
+export function deleteDrafts(ids: readonly string[]): Promise<void> {
+  if (ids.length === 0) return Promise.resolve();
   return withStore<void>('readwrite', store => {
-    store.delete(id);
+    for (const id of ids) {
+      store.delete(id);
+    }
   }).catch(() => {});
+}
+
+export function deleteDraft(id: string): Promise<void> {
+  return deleteDrafts([id]);
 }
 
 export function clearAllDrafts(): Promise<void> {

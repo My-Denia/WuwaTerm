@@ -4,9 +4,11 @@ import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 
 import {
   LOCAL_DRAFT_DEBOUNCE_MS,
   LOCAL_DRAFT_KEY,
+  MAX_UNCLAIMED_DRAFTS,
   acquireDraftLock,
   clearAllDrafts,
   deleteDraft,
+  deleteDrafts,
   isLocalDraftEnabled,
   localDraftSupported,
   makeDraftFile,
@@ -98,6 +100,15 @@ function resetToOff(runtime: DraftRuntime, setView: SetView): void {
     recoverable: [],
   }));
   runtime.onSavedCanonicalChange(null);
+}
+
+async function readAndPruneRecoverable(ownId: string): Promise<LocalDraftRecord[]> {
+  const unlocked = await readRecoverableDrafts(ownId);
+  const staleIds = unlocked.slice(MAX_UNCLAIMED_DRAFTS).map(item => item.id);
+  if (staleIds.length > 0) {
+    void deleteDrafts(staleIds);
+  }
+  return unlocked.slice(0, MAX_UNCLAIMED_DRAFTS);
 }
 
 function commitWrite(
@@ -192,7 +203,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       runtime.enabled = true;
       setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
       try {
-        const list = await readRecoverableDrafts(id);
+        const list = await readAndPruneRecoverable(id);
         if (!cancelled) {
           setView(prev => ({ ...prev, recoverable: list }));
         }
@@ -313,7 +324,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       runtime.cleared = null;
       setView(prev => ({ ...prev, enabled: true, status: 'idle' }));
       void ensureLock(runtime)
-        .then(readRecoverableDrafts)
+        .then(readAndPruneRecoverable)
         .then(list => {
           if (runtime.enabled) {
             setView(prev => ({ ...prev, recoverable: list }));
@@ -330,14 +341,13 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       runtime.wroteOwn = false;
       runtime.onSavedCanonicalChange(null);
       setView(prev => {
-        for (const item of prev.recoverable) {
-          void deleteDraft(item.id);
-        }
+        const idsToDelete = [
+          ...prev.recoverable.map(item => item.id),
+          ...(runtime.tabId ? [runtime.tabId] : []),
+        ];
+        void deleteDrafts(idsToDelete);
         return { ...prev, savedAt: null, status: 'cleared', recoverable: [] };
       });
-      if (runtime.tabId) {
-        void deleteDraft(runtime.tabId);
-      }
     },
     restoreDraft(record) {
       void doc.importFile(makeDraftFile(record.text), { localDraft: true }).then(outcome => {
