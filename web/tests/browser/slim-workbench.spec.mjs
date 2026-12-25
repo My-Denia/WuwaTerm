@@ -149,7 +149,7 @@ test('missing paragraphs that are not the last ones are chosen, and only they ar
   const { source } = longPair(3);
   await fillEditor(page, '#review-source', source);
   await fillEditor(page, '#review-target', 'Kept.');
-  await page.getByRole('button', { name: fill(S.translateNotLast, { unit }), exact: true }).click();
+  await page.getByRole('button', { name: fill(S.translateNotLast[1], { unit }), exact: true }).click();
   await page.getByLabel(fill(S.translateMissingStart, { unit }), { exact: true }).selectOption('0');
   await page.getByLabel(fill(S.translateMissingCount, { unit }), { exact: true }).selectOption('2');
   expect(rec.translations).toHaveLength(0);

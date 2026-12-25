@@ -638,10 +638,7 @@ export function edit(doc: Document, side: Side, start: number, end: number, text
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
-  const source = splices.filter(splice => splice.side === 'source');
-  const first = _stays(doc.source, source) || splices.some(splice => splice.side === 'target' && _moves_lines(doc, splice))
-    ? _settled(doc) : doc;
-  let now = first;
+  let now = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
   const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
     const name = splices[i]!.side;
@@ -662,7 +659,6 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
     }
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
-  if (splices.some(splice => splice.side === 'target' && splice.rewrite)) now = _accepted(first, now);
   const grown = gained.source > 0 || gained.target > 0;
   return grown || gained.source < 0 || gained.target < 0 ? now.with({ held: !grown }) : now;
 }
@@ -673,21 +669,13 @@ function _line_at(text: string, at: number, end = at): Span {
   return [Math.max(rfind(text, '\n', at), rfind(text, '\r', at)) + 1, after < 0 ? text.length : end + after];
 }
 
-/** How many lines with words a replacement adds. */
+/** How many paragraphs a replacement adds: the lines beside it say whether what it touches stands alone. */
 function _gain(text: string, start: number, end: number, inserted: string): number {
-  const [a, b] = _line_at(text, start, end);
-  return _rows(text.slice(a, start) + inserted + text.slice(end, b)).length - _rows(text.slice(a, b)).length;
-}
-
-/** Whether `splices` leave some of the source they edit. What comes in place of all of it is another text: nothing moves. */
-function _stays(source: string, splices: readonly Splice[]): boolean {
-  const at = offsets(source);
-  let before = at.length;
-  for (const { start, end } of splices) {
-    if (end > before || hasInk(source.slice(at.unit(end), at.unit(before)))) return true;
-    before = start;
-  }
-  return splices.length > 0 && hasInk(source.slice(0, at.unit(before)));
+  const [a] = _line_at(text, Math.max(_line_at(text, start)[0] - 1, 0));
+  const b = _line_at(text, Math.min(_line_at(text, end)[1] + 1, text.length))[1];
+  const [was, now] = [text.slice(a, b), text.slice(a, start) + inserted + text.slice(end, b)];
+  const count = (part: string) => (BLANK_LINE.test(text) ? (part.match(PARAGRAPH) ?? []) : _rows(part)).length;
+  return count(now) - count(was);
 }
 
 /**
@@ -712,47 +700,6 @@ function _settled(doc: Document): Document {
   if (doc.held || !_loose(doc.src) || !_loose(doc.tgt)) return doc;
   const { document } = _checked(doc, { exact: true });
   return document.with({ by_line: doc.by_line, held: _loose(document.src) && _loose(document.tgt) });
-}
-
-/** From the first to the last word of each owner on one side, and whether any still is as it was written. */
-function _reaches(parts: Parts): Map<Owner, [number, number, boolean]> {
-  const lists = new Map<readonly Owner[], [number, number, boolean]>();
-  for (const [a, b, p] of _ranges(parts)) {
-    const seen = lists.get(p.owners);
-    if (!seen) lists.set(p.owners, [a, b, p.original]);
-    else [seen[1], seen[2]] = [b, seen[2] || p.original];
-  }
-  const found = new Map<Owner, [number, number, boolean]>();
-  for (const [owners, [a, b, original]] of lists) {
-    for (const k of owners) {
-      const seen = found.get(k);
-      found.set(k, seen ? [Math.min(seen[0], a), Math.max(seen[1], b), seen[2] || original] : [a, b, original]);
-    }
-  }
-  return found;
-}
-
-/** Lines of translation just written anew answer the source as it stands: that it had changed before is no news any more. */
-function _accepted(before: Document, now: Document): Document {
-  const changed = _changed(now, _keys(now.tgt));
-  if (!changed.length) return now;
-  const [was, is, source] = [_reaches(before.tgt), _reaches(now.tgt), _reaches(now.src)];
-  const taken = new Map<Owner, Owner>();
-  for (const k of new Set(changed.flatMap(([, , owners]) => owners))) {
-    const [from, to, original] = is.get(k)!;
-    const old = was.get(k);
-    if (original || (old && now.target.slice(from, to) === before.target.slice(old[0], old[1]))) continue;
-    const [a, b] = source.get(k)!;
-    taken.set(k, { ...k, source: now.source.slice(a, b) });
-  }
-  if (!taken.size) return now;
-  const lists = new Map<readonly Owner[], readonly Owner[]>();
-  const swap = (parts: Parts) => Parts.of([...parts].map(p => {
-    let list = lists.get(p.owners);
-    if (!list) lists.set(p.owners, list = p.owners.some(k => taken.has(k)) ? p.owners.map(k => taken.get(k) ?? k) : p.owners);
-    return list === p.owners ? p : { ...p, owners: list };
-  }));
-  return now.with({ src: swap(now.src), tgt: swap(now.tgt) });
 }
 
 /** Whether one of the next few `pieces` holds `list` itself. */
@@ -934,10 +881,10 @@ type InnerPlan = Plan & { pending: InnerSlot[]; lumped?: boolean };
 /**
  * How translation nobody has given a source is paired with the paragraphs waiting beside it. As many as those: in order.
  * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless the person said which are
- * `missing` ('last': the last ones of every such stretch; else `count` of them from the paragraph starting at `start`), or
- * the run `request` is filling the stretch: what is typed there meanwhile answers its first paragraphs.
+ * `missing` (`count` of them from the paragraph starting at `start`, in the stretch that has it), or the run `request` is
+ * filling the stretch: what is typed there meanwhile answers its first paragraphs.
  */
-export type Rule = { exact?: true; missing?: 'last' | { start: number; count: number }; request?: unknown };
+export type Rule = { exact?: true; missing?: { start: number; count: number }; request?: unknown };
 
 /**
  * What the paragraphs of a `Short` are called: `numbers` from 1 in the whole source, by paragraph, or by line where they are
@@ -952,14 +899,14 @@ export function numbered(source: string, { paragraphs }: Short): { unit: 'paragr
   return { unit: 'line', numbers: paragraphs.map(([a]) => bisect(breaks, a) + 1) };
 }
 
-/** `[source, written]` index pairs of a stretch with fewer paragraphs of translation, or null when nobody has said. */
-function _named(source: readonly Span[], written: number, missing: Rule['missing'], from: number): [number, number][] | null {
-  if (!missing) return null;
-  if (missing === 'last') return source.slice(0, written).map((_, i) => [i, i]);
-  const first = source.findIndex(([a]) => from + a === missing.start);
+/**
+ * `[source, written]` index pairs of a stretch with more paragraphs of source than are `written`, `count` of them missing
+ * from the `first` on; null when nobody has said.
+ */
+function _named(source: number, written: number, first: number, count: number): [number, number][] | null {
   if (first < 0 || first > written) return null;
-  const all = source.length - written;
-  const count = first === written ? all : Math.min(missing.count, all);
+  const all = source - written;
+  count = first === written ? all : Math.min(count, all);
   // With more missing further on, only the paragraph after these is known.
   return Array.from({ length: count === all ? written : first + 1 }, (_, i) => [i < first ? i : i + count, i]);
 }
@@ -1330,11 +1277,12 @@ type Manual = [number, number, boolean];
 function _blocks(
   doc: Document, warn: Warn, replaced: readonly [number, number, Owner[], Span][] = [],
   srcRanges: readonly [number, number, Piece][] = _ranges(doc.src),
-): [_Block[], Map<Owner, Target>, Manual[]] {
+): [_Block[], Map<Owner, Target>, Manual[], number[]] {
   const layout = doc.source.replaceAll('\r', '\n');
   const live = _keys(doc.src);
   const targets = new Map<Owner, Target>();
   const manual: Manual[] = [];
+  const idle: number[] = []; // where translation without live source starts
   const blocks: _Block[] = [];
   const starts: number[] = [];
   const ends: number[] = [];
@@ -1357,6 +1305,7 @@ function _blocks(
   for (const [x, y, p] of written) {
     if (!p.owners.length) {
       manual.push([x, y, !p.original]);
+      idle.push(x);
       continue;
     }
     starts.push(x);
@@ -1374,12 +1323,14 @@ function _blocks(
       else if (!last.includes(key)) split.add(key);
     }
     if (p.owners.some(key => live.has(key))) last = p.owners;
+    else idle.push(x);
   }
   settle();
   const revised = new Set<Owner>();
-  // Words of the person that read as they did when paired are the translation of a source since deleted, not a new one.
+  // Words of the person that read as they did when paired are the translation of a source since deleted, not a new one; with
+  // nothing left of that source there is another text, and which translation answers it is asked of the numbers again.
   for (const [key, [x, y, original]] of targets) {
-    if (!original && !live.has(key) && _words(doc.target.slice(x, y)) !== _words(key.target)) revised.add(key);
+    if (!original && !live.has(key) && (!live.size || _words(doc.target.slice(x, y)) !== _words(key.target))) revised.add(key);
   }
   if (revised.size) {
     for (const [x, y, p] of written) {
@@ -1488,7 +1439,7 @@ function _blocks(
     }
   }
   _find_others(blocks, starts, ends, holders, live);
-  return [blocks, targets, manual];
+  return [blocks, targets, manual, idle];
 }
 
 /** A block's translation runs from the first to the last word of its owners'. Note what lies between that translates live source of other blocks. */
@@ -1634,8 +1585,7 @@ function _break(text: string, fallback = ''): string {
 export function plan(doc: Document, rule: Rule = PRESS): Plan {
   const from = offsets(doc.source);
   const { missing } = rule;
-  const result = _checked(doc, missing && missing !== 'last'
-    ? { ...rule, missing: { ...missing, start: from.unit(missing.start) } } : rule);
+  const result = _checked(doc, missing ? { ...rule, missing: { ...missing, start: from.unit(missing.start) } } : rule);
   const to = offsets(result.document.target);
   return {
     document: result.document,
@@ -1691,7 +1641,8 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   const pending: InnerSlot[] = [];
   const done: DoneRow[] = [];
   const short: Short[] = [];
-  let lumped = false;
+  const lumps = new Set<number>();
+  const told = new Set<number>();
   let breaks: number[] | null = null;
   const warn: Warn = (a, b, kind) => {
     breaks ??= Array.from(s.matchAll(_NEWLINE), m => m.index);
@@ -1706,7 +1657,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   const srcRanges = _ranges(doc.src);
   const changed = _changed(doc, _keys(doc.tgt), srcRanges);
   const replaced = _replaceable(doc, changed);
-  const [blocks, targets, manual] = _blocks(doc, warn, replaced, srcRanges);
+  const [blocks, targets, manual, idle] = _blocks(doc, warn, replaced, srcRanges);
   const redone = new Set(replaced.map(([a]) => a));
   for (const [a, b] of changed) warn(a, b, redone.has(a) ? 'changed' : 'rewrite');
   const used = new Set<Owner>();
@@ -1750,6 +1701,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
     }
     const fills = manual.slice(bisect(starts, lo), bisect(starts, hi));
     if (fills.length) {
+      for (const [l] of fills) told.add(l);
       const x = fills[0]![0];
       const y = fills.at(-1)![1];
       const [source, written] = _paired(s.slice(a, b), t.slice(x, y));
@@ -1761,11 +1713,13 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       if (written.length === source.length) rows = source.map((span, index) => [span, written[index]!]);
       else if (written.length > source.length) {
         if (rule.exact) continue;
-        lumped = true;
+        lumps.add(a);
         rows = [[[0, b - a], [0, y - x]]];
       } else {
-        const missing = rule.request !== undefined && _asked(doc, a, b, rule.request) ? 'last' : rule.missing;
-        const named = _named(source, written.length, missing, a);
+        const { missing } = rule;
+        const first = rule.request !== undefined && _asked(doc, a, b, rule.request) ? written.length
+          : source.findIndex(([u]) => a + u === missing?.start);
+        const named = _named(source.length, written.length, first, missing?.count ?? 0);
         if (!named) {
           warn(a, b, 'short');
           short.push({ paragraphs: source.map(([u, v]): Span => [a + u, a + v]), translated: written.length });
@@ -1814,9 +1768,22 @@ function _plan(given: Document, rule: Rule): InnerPlan {
     }
     const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations) });
     notices = [];
-    for (const [a, b] of patches) warn(a, b, 'manual');
-    const result = _checked(paired, rule.missing && rule.missing !== 'last' ? PRESS : rule);
-    return { ...result, notices: notices.concat(result.notices), lumped };
+    for (const [a, b] of patches) {
+      warn(a, b, 'manual');
+      if (lumps.has(a)) warn(a, b, 'mismatch');
+    }
+    const result = _checked(paired, rule);
+    return { ...result, notices: notices.concat(result.notices), lumped: lumps.size > 0 || !!result.lumped };
+  }
+  // Translation no source here is waiting for, or whose source went, still stands in the box.
+  const owned = blocks.filter(block => block.keys.size > 0);
+  const rights = owned.map(block => block.right);
+  let near: _Block | undefined;
+  for (const x of idle) {
+    if (told.has(x)) continue;
+    const beside = owned[Math.max(bisectRight(rights, x) - 1, 0)];
+    if (beside && beside !== near) warn(beside.start, beside.end, 'mismatch');
+    near = beside;
   }
   // Said once: the adopted document no longer carries it.
   if (doc.by_line) return { document: doc.with({ by_line: false }), pending, notices: notices.concat(_kept(s, done, pending)), done, short };

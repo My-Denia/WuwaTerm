@@ -496,9 +496,9 @@ export function noteWritten(before: Document, after: Document): void {
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
 export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
-/** Whether a person wrote or chose part of the translation. */
+/** Whether part of the translation is a person's: written or chosen, or standing there with nothing to say where it is from. */
 export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
-  || [...documentOf(draft).tgt].some(part => !part.original && !!strip(part.text));
+  || [...documentOf(draft).tgt].some(part => (!part.original || !part.owners.length) && !!strip(part.text));
 
 // Block by block, up to the first: asked on every keystroke.
 const holdsWritten = (doc: Document): boolean => doc.src.runs.some(run => {
@@ -848,14 +848,15 @@ export function ownershipRows(
 }
 
 // Until it is known which part translates which, translation taken for a part of two texts that merely pair is no news.
-// Beside pairs already held, it is.
+// Beside pairs already held it is, and where the numbers agree only since paragraphs were taken out.
 const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept']);
 
 /** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
 export function noticesToSay(draft: Draft): readonly Notice[] {
   const { notices } = planOf(draft);
   if (pairingKnown(draft) || !notices.some(({ kind }) => NO_NEWS.has(kind))) return notices;
-  const beside = [...documentOf(draft).src].some(part => part.owners.length > 0);
+  const { held, src } = documentOf(draft);
+  const beside = held || [...src].some(part => part.owners.length > 0);
   return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
 }
 

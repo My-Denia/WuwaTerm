@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, planDuring, planOf,
+  answered, changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planDuring, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -166,8 +166,10 @@ export function resumableTranslate(
   if (!d.source.trim() || !d.target.trim()) return null;
   // Where something says which part translates which, what waits says whether this translation is finished.
   if (!hasWritten(d) && holdsFinishedTranslation(host, d)) return null;
-  const asks = planOf(d).short.length > 0;
-  if (!asks && !buildTranslatePlan(host, d)) return null;
+  const { short, done } = planOf(d);
+  const asks = short.length > 0;
+  // With none of the source translated, and nothing saying which part is, what stands in the box is another text's.
+  if (!asks && ((!done.length && !pairingKnown(d)) || !buildTranslatePlan(host, d))) return null;
   // A quick result left over from another source is not the start of this one.
   if (!hasWritten(d) && last && last.text === d.target && last.source !== d.source) return null;
   return asks ? 'ask' : 'known';

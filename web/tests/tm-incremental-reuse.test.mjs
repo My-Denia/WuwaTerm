@@ -492,7 +492,7 @@ test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs asks,
   doc.editText('source', `${pA}\n\n${pB}\n\n${pC}`);
   doc.editText('target', 'Alpha translated.\n\nGamma translated.');
   assert.equal(doc.resumableTranslate(), 'ask');
-  await doc.startTranslateRun('last');
+  await doc.startTranslateRun({ start: pA.length + pB.length + 4, count: 1 });
   await flushMicrotasks();
   assert.deepEqual(sentTexts(route), [pC]);
   assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.\n\nThird.');

@@ -16,13 +16,19 @@ import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '.
 import { RunActions, RunProgress } from '../run-status';
 
 /** One line per kind of notice, naming the source lines it is about. */
-function noticeLines(notices: readonly Notice[], texts: Record<NoticeKind, string>, separator: string): string[] {
-  const found = new Map<NoticeKind, Set<string>>();
-  for (const { kind, first, last } of notices) {
-    const lines = found.get(kind) ?? new Set<string>();
-    found.set(kind, lines.add(first === last ? `${first}` : `${first}–${last}`));
+function noticeLines(source: string, notices: readonly Notice[], texts: Record<NoticeKind, string>, separator: string): string[] {
+  const text = source.split(/\r\n|\r|\n/);
+  const found = new Map<NoticeKind, Notice[]>();
+  for (const notice of [...notices].sort((a, b) => a.first - b.first)) {
+    const stretches = found.get(notice.kind) ?? [];
+    found.set(notice.kind, stretches);
+    const above = stretches.at(-1);
+    if (above && text.slice(above.last, notice.first - 1).every(line => !line.trim())) above.last = Math.max(above.last, notice.last);
+    else stretches.push({ ...notice });
   }
-  return [...found].map(([kind, lines]) => fill(texts[kind], { lines: [...lines].join(separator) }));
+  return [...found].map(([kind, stretches]) => fill(texts[kind], {
+    lines: stretches.map(({ first, last }) => (first === last ? `${first}` : `${first}–${last}`)).join(separator),
+  }));
 }
 
 /**
@@ -43,17 +49,18 @@ function AskMissing({ source, short, lang, disabled, onAnswer, children }: {
   const [count, setCount] = useState(1);
   const { unit: kind, numbers } = useMemo(() => numbered(source, short), [source, short]);
   const { paragraphs, translated } = short;
+  const lacks = paragraphs.length - translated;
   const unit = s.translateUnits[kind];
   const at = useMemo(() => offsets(source), [source]);
   const controls: Record<string, ReactNode> = {
     start: <select key="start" aria-label={fill(s.translateMissingStart, { unit })} value={start} onChange={e => setStart(Number(e.target.value))}>
       {paragraphs.slice(0, translated).map(([a, b], i) => <option key={a} value={i}>
-        {numbers[i]} {source.slice(at.unit(a), at.unit(b)).slice(0, 16)}
+        {numbers[i]} {source.slice(at.unit(a), at.unit(Math.min(b, a + 16)))}
       </option>)}
     </select>,
-    count: paragraphs.length - translated > 1
+    count: lacks > 1
       ? <select key="count" aria-label={fill(s.translateMissingCount, { unit })} value={count} onChange={e => setCount(Number(e.target.value))}>
-          {Array.from({ length: paragraphs.length - translated }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
+          {Array.from({ length: lacks }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
         </select>
       : '1',
     unit,
@@ -61,10 +68,10 @@ function AskMissing({ source, short, lang, disabled, onAnswer, children }: {
   return <div className="long-translate" data-testid="ask-missing">
     <p>{fill(s.translateShort, { from: numbers[0]!, to: numbers.at(-1)!, unit, target: translated })}</p>
     <div className="actions">
-      <button type="button" className="primary-button" disabled={disabled} onClick={() => onAnswer('last')}>
+      <button type="button" className="primary-button" disabled={disabled} onClick={() => onAnswer({ start: paragraphs[translated]![0], count: lacks })}>
         {fill(s.translateFrom, { n: numbers[translated]!, unit })}
       </button>
-      <button type="button" className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{fill(s.translateNotLast, { unit })}</button>
+      <button type="button" className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{fill(s.translateNotLast[lacks > 1 ? 1 : 0]!, { unit })}</button>
       {children}
     </div>
     {open && <div className="ask-missing">
@@ -175,7 +182,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
       disabled={tmPreparing || translationClosed} onAnswer={missing => void doc.startTranslateRun(missing)}>{translate}{copyControls}{children}</AskMissing> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {notices.length > 0 && <div className="long-translate">
-      {noticeLines(notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}
+      {noticeLines(deferred.draft.source, notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}
     </div>}
     {offer && <div className="long-translate">
       <p>{resumeHint}</p>

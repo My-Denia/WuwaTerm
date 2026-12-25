@@ -1035,7 +1035,8 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // and nothing is sent before it is answered. Undone, the answer can be given again.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
   assert.equal(doc.resumableTranslate(), 'ask');
-  for (const [missing, sent] of [[{ start: 0, count: 1 }, '第一段。'], ['last', '第二段。']]) {
+  assert.equal(doc.retranslationNeedsConfirm(), true, 'nothing says a machine wrote it');
+  for (const [missing, sent] of [[{ start: 0, count: 1 }, '第一段。'], [{ start: 6, count: 1 }, '第二段。']]) {
     route.calls.length = 0;
     await doc.startTranslateRun();
     assert.equal(route.calls.length, 0);
@@ -1063,7 +1064,7 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
     drop();
     assert.equal(doc.resumableTranslate(), left);
     route.calls.length = 0;
-    doc.startTranslateRun(left === 'ask' ? 'last' : undefined);
+    doc.startTranslateRun(left === 'ask' ? { start: 10, count: 1 } : undefined);
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
     assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
   }
@@ -1087,7 +1088,7 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   const long = paragraph => `${paragraph}${'文'.repeat(120)}`;
   load(doc, { source: [p1, long(p2), long(p3)].join('\n\n'), target: 'Prefix one.', direction: 'en', alignments: null });
   assert.equal(doc.resumableTranslate(), 'ask');
-  doc.startTranslateRun('last');
+  doc.startTranslateRun({ start: Array.from(p1).length + 2, count: 2 });
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.deepEqual(route.calls.map(call => plan(call.body).text), [long(p2), long(p3)]);
   assert.deepEqual(route.calls.map(call => call.body.done.map(item => item.target)),
