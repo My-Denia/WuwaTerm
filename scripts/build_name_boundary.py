@@ -9,7 +9,8 @@ For each character the measurement compares how many official names carry it fro
 their third character on with how many complete names it directly follows in the
 official text (and the mirror image on the left). ``word_chars`` are those of
 them (切, 加) that official text uses as a word of its own more often than names
-carry them.
+carry them. Curated shorthand (深塔) joins the two-character pieces: players
+write it beside a name, so counting official text cannot find it.
 """
 
 from __future__ import annotations
@@ -177,6 +178,22 @@ def carries_english(line: str, english: str) -> bool:
     ) is not None
 
 
+def player_shorthand() -> set[str]:
+    """Curated two-character names for things that are not people.
+
+    A character's nickname stays out: it would vouch for the very fragment under
+    question.
+    """
+    curated = load_json(ROOT / "src" / "wuwaterm" / "curated_aliases.json")["entries"]
+    return {
+        entry["alias_surface"]
+        for entry in curated
+        if len(entry["alias_surface"]) == 2
+        and is_cjk_text(entry["alias_surface"])
+        and not entry["entity_id"].startswith("resonator:")
+    }
+
+
 def measure(
     db_path: Path, texts: Mapping[str, Mapping[str, str]]
 ) -> dict[str, Any]:
@@ -298,19 +315,26 @@ def measure(
 
     right = pick(inside_right, after_names, THRESHOLD)
     left = pick(inside_left, before_names, THRESHOLD)
+    shorthand = player_shorthand()
+
+    def set_apart(found: Mapping[str, int]) -> set[str]:
+        return shorthand | {
+            piece for piece, count in found.items() if count >= MIN_PIECE_NEIGHBOURS
+        }
+
     return {
         "right": "".join(right),
         "left": "".join(left),
         "right_strong": "".join(pick(inside_right, after_names, STRONG_THRESHOLD)),
         "right_pieces": sorted(
             piece
-            for piece, count in right_pieces.items()
-            if count >= MIN_PIECE_NEIGHBOURS and piece[0] in right and piece not in words
+            for piece in set_apart(right_pieces)
+            if piece[0] in right and piece not in words
         ),
         "left_pieces": sorted(
             piece
-            for piece, count in left_pieces.items()
-            if count >= MIN_PIECE_NEIGHBOURS and piece[1] in left and piece not in words
+            for piece in set_apart(left_pieces)
+            if piece[1] in left and piece not in words
         ),
         "word_chars": "".join(
             char

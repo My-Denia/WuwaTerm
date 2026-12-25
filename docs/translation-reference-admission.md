@@ -294,7 +294,7 @@ The previous matcher was `wuwaterm-cjk-matcher-v18` (`05217de3…`). It stopped 
 
 The previous matcher was `wuwaterm-cjk-matcher-v19` (`0d430b11…`). A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
 
-`wuwaterm-cjk-matcher-v20` (`e615614b…`) is the current label. Its matcher inputs are the `v19` ones; it moved because `review-v2` no longer asserts a word official sentences write in lower case, so a database with `lowercase_english_pairs` yields a different report for the same request.
+`wuwaterm-cjk-matcher-v20` is the current label; `MATCHER_REVISION` in `cjk_span.py` is its hash, which also moves when `name_boundary.json` is re-measured. Its matcher inputs are the `v19` ones; it moved because `review-v2` no longer asserts a word official sentences write in lower case, so a database with `lowercase_english_pairs` yields a different report for the same request.
 
 ## A short name inside a longer, unrecorded name
 

@@ -46,6 +46,8 @@ ZH_HANT = ((2, "塞維", "塞維"),)
         ("切莉莉加一层盾。", {1: "莉莉"}),
         ("莉莉娅来了。", {}),
         ("夏空拉响了警报。", {0: "夏空"}),
+        # So does player shorthand for a place: 深塔 is curated, not official.
+        ("深塔莉莉来了。", {2: "莉莉"}),
     ],
 )
 def test_every_channel_drops_only_the_cut_occurrence(text, names):

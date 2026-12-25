@@ -44,8 +44,8 @@ SOURCE_PROFILES = {
         expected_game_version="4.0.0",
         expected_resource_version="4.0.8",
         expected_changelist="9981458",
-        # Re-measured on the built 4.0.0 candidate: 景燃 -> Jingran remains
-        # single-valued in both directions.
+        # verify_db.py requires this pair to stay single-valued in both
+        # directions; after a data move that breaks it, measure another one.
         representative_exact_hits=(("景燃", "Jingran"),),
     ),
     "dimbreath_legacy": SourceProfile(

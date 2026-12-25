@@ -48,10 +48,9 @@ REQUIRED_CATEGORIES = (
 )
 
 # Share of term rows that must carry a Japanese and a Korean surface when the
-# localized checks are required. The pinned upstream snapshot localizes about
-# 99.85% of rows in both Japanese and Korean in 4.0.0 (3.8.0
-# measured 99.85% / 99.73%), so 0.99 fails an empty or half-written side table
-# while ordinary upstream gaps pass.
+# localized checks are required. Upstream releases have localized over 99.7% of
+# rows in both, so 0.99 fails an empty or half-written side table while ordinary
+# upstream gaps pass.
 LOCALIZED_TERMS_MIN_COVERAGE = 0.99
 
 EXPECTED_COLUMNS = {

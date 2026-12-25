@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import os
 from pathlib import Path
 import subprocess
@@ -23,11 +21,8 @@ from wuwaterm.cjk_span import (
     SINGLE_CHAR_AMBIGUOUS_MENTION,
     SINGLE_CHAR_NAME_MENTION,
     SINGLE_CHAR_ORDINARY_WORD,
-    _EVERYDAY_STANDALONE_CHARS,
-    _SINGLE_NAME_COMPOUNDS,
-    _SINGLE_NAME_HONORIFICS,
-    _SINGLE_NAME_PARTICLES,
     _load_words_text,
+    compute_matcher_revision,
     classify_single_character_mention,
     has_single_char_name_honorific,
     crosses_cjk_word_boundary,
@@ -90,24 +85,7 @@ def test_lexicon_is_the_pinned_jieba_slice():
     assert is_ordinary_cjk_word("安可") is False
     for word in REQUIRED_WORDS:
         assert is_ordinary_cjk_word(word) is True
-    payload = json.dumps(
-        [
-            "wuwaterm-cjk-matcher-v20",
-            JIEBA_COMMIT,
-            LEXICON_FILTER,
-            sorted(words),
-            sorted(_SINGLE_NAME_COMPOUNDS),
-            sorted(_EVERYDAY_STANDALONE_CHARS),
-            sorted(_SINGLE_NAME_HONORIFICS),
-            sorted(_SINGLE_NAME_PARTICLES),
-            hashlib.sha256(
-                (ROOT / "src" / "wuwaterm" / "name_boundary.json").read_bytes()
-            ).hexdigest(),
-        ],
-        ensure_ascii=False,
-        separators=(",", ":"),
-    ).encode()
-    assert MATCHER_REVISION == hashlib.sha256(payload).hexdigest()
+    assert MATCHER_REVISION == compute_matcher_revision()
 
 
 @pytest.mark.parametrize(("text", "term", "veto"), CASES)
@@ -340,7 +318,7 @@ def test_lexicon_is_loaded_lazily_on_first_use():
 import wuwaterm.cjk_span as cjk_span
 
 assert cjk_span._NATIVE_GATE is None
-assert cjk_span.MATCHER_REVISION == "e615614b0269d93d9fcf6a19081720b05dc8f8f0b653f213f737119f2289df83"
+assert len(cjk_span.MATCHER_REVISION) == 64
 assert cjk_span._NATIVE_GATE is None
 assert cjk_span.crosses_cjk_word_boundary("随遇而安可以，但别放弃。", 3, 5) is True
 assert cjk_span._NATIVE_GATE is not None

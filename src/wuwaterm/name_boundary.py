@@ -10,8 +10,8 @@ nothing there, and neither does anything beside a name such as 夏空, whose
 characters hardly any other name is built from.
 
 ``name_boundary.json`` holds only those measured characters, two-character
-pieces and a traditional-to-simplified character map; no official sentence. It
-is measured on the pinned game data by ``scripts/build_name_boundary.py`` and
+pieces (plus the curated shorthand players write beside names) and a
+traditional-to-simplified character map; no official sentence. It is measured on the pinned game data by ``scripts/build_name_boundary.py`` and
 records that commit, which ``scripts/verify_db.py`` compares with the pin.
 """
 

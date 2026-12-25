@@ -139,7 +139,8 @@ docker compose -f deploy/docker-compose.yml run --rm \
 ```
 
 Do not move this candidate over `data/terms.db` manually. The transactional
-updater is the production promotion boundary.
+updater is the production promotion boundary. The one exception, a host too
+small to build, is in [Data Refresh](data-refresh.md#4-update-production).
 
 The Compose stack runs `wuwaterm-api` (`command: ["api"]`) with
 `restart: unless-stopped`. The legacy inline `wuwaterm` (`wuwaterm-bot`)
