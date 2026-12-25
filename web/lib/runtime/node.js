@@ -1,5 +1,5 @@
 // This module is imported only by the Node startup hook, never by the public
-// Cloudflare runtime. The database contains aggregate admission counters only.
+// Cloudflare runtime. The database contains aggregate admission counters and the day's receipts only.
 import { closeSync, constants, lstatSync, openSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -13,7 +13,7 @@ const BUSY_TIMEOUT_MS = 250;
 const COLUMNS = [
   'id', 'second_key', 'minute_key', 'day_key', 'upstream_used',
   'translation_minute_used', 'terms_used', 'translation_used',
-  'character_used', 'meta_used', 'review_used',
+  'character_used', 'meta_used', 'review_used', 'receipts', 'resends_used',
 ];
 const SCHEMA = `CREATE TABLE shared_pool (
   id INTEGER PRIMARY KEY NOT NULL CHECK(id=1),
@@ -28,6 +28,8 @@ const SCHEMA = `CREATE TABLE shared_pool (
   meta_used INTEGER NOT NULL CHECK(meta_used>=0),
   review_used INTEGER NOT NULL CHECK(review_used>=0)
 )`;
+// Added after the first release: a file without them gets them at startup.
+const ADDED_COLUMNS = { receipts: "TEXT NOT NULL DEFAULT '{}'", resends_used: 'INTEGER NOT NULL DEFAULT 0 CHECK(resends_used>=0)' };
 
 const LIMIT_NAMES = Object.freeze({
   upstreamPerMinute: 'WUWATERM_LOCAL_LIMIT_UPSTREAM_PER_MINUTE',
@@ -109,7 +111,10 @@ function openPool(filename) {
       const version = sqlite.prepare('PRAGMA user_version').get();
       if (app.application_id !== APPLICATION_ID || version.user_version !== SCHEMA_VERSION) throw invalidConfiguration();
     }
-    const columns = sqlite.prepare('PRAGMA table_info(shared_pool)').all().map(column => column.name);
+    const readColumns = () => sqlite.prepare('PRAGMA table_info(shared_pool)').all().map(column => column.name);
+    const found = readColumns();
+    for (const [name, type] of Object.entries(ADDED_COLUMNS)) if (!found.includes(name)) sqlite.exec(`ALTER TABLE shared_pool ADD COLUMN ${name} ${type}`);
+    const columns = readColumns();
     if (columns.length !== COLUMNS.length || columns.some((name, i) => name !== COLUMNS[i])) throw invalidConfiguration();
     if (sqlite.prepare('PRAGMA quick_check(1)').get().quick_check !== 'ok') throw invalidConfiguration();
     sqlite.exec('PRAGMA journal_mode=WAL');

@@ -29,7 +29,7 @@ export type DocumentOutcome =
 /** The stream ended without a last event: the Site or the connection went away. */
 export class StreamCutError extends Error {}
 
-type StreamPost = (path: string, body: object, options?: { signal?: AbortSignal }) => Promise<Response>;
+type StreamPost = (path: string, body: object, options?: { signal?: AbortSignal; run?: string }) => Promise<Response>;
 
 /** A failure named as the plain translation route named it, so one table of messages and retry rules serves both. */
 function refused(code: string, retryAfter: number | undefined, requestId: string): DocumentOutcome {
@@ -52,6 +52,8 @@ export async function translateDocument(
     draft?: (text: string) => void;
     segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | 'pause' | Promise<void | boolean | 'pause'>;
   } = {},
+  /** The number of the translation this request belongs to (lib/translation-number.ts). */
+  run?: string,
 ): Promise<DocumentOutcome> {
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   const streamAbort = new AbortController();
@@ -111,7 +113,7 @@ export async function translateDocument(
   };
 
   try {
-    const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal });
+    const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal, run });
     if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
       const value = await response.json().catch(() => null) as Record<string, unknown> | null;
       return { ok: false, response, body: value };

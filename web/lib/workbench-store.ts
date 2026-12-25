@@ -34,6 +34,7 @@ import type { LocalStructureChecker, StructureKernelClient } from './structure-w
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
+import type { translationNumber } from './translation-number.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
@@ -166,7 +167,7 @@ export type WorkbenchPost = (
 export type WorkbenchStreamPost = (
   path: string,
   body: object,
-  options?: { signal?: AbortSignal },
+  options?: { signal?: AbortSignal; run?: string },
 ) => Promise<Response>;
 
 export type PendingCompletedTranslation = {
@@ -454,6 +455,9 @@ export type WorkbenchRuntimeState = {
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
+  translationNumber: ReturnType<typeof translationNumber>;
+  /** The number of each single segment that was asked for and has not arrived, by its source text. */
+  pairNumbers: Map<string, string>;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;

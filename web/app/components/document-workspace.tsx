@@ -333,7 +333,8 @@ export function DocumentWorkspace() {
   );
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
   const longDocument = useMemo(() => isLong(draft), [draft]);
-  const translationClosed = pool.kind === 'success' && (!pool.data.translation_enabled || pool.data.translations.remaining === 0 || pool.data.characters.remaining === 0);
+  const translationClosed = pool.kind === 'success' && (!pool.data.translation_enabled
+    || ((pool.data.translations.remaining === 0 || pool.data.characters.remaining === 0) && !doc.translationPending()));
   const sourceCompatible = !!latest?.trusted && latest.source === source && latest.direction === direction;
   const comparison = useMemo(() => (latest && previous ? compareReports(previous, latest) : null), [previous, latest]);
   const basisChanged = useMemo(

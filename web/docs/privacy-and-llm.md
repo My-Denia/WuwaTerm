@@ -22,7 +22,7 @@ send optional context when the service supports it.
 translation context and `user-memory-context-v1`, opting in allows each
 translation request to send up to 16 matching personal terms with their notes
 and up to three similar confirmed translation pairs to the connected backend
-and model. The browser stores only the opt-in flag for this feature in
+and model. For this feature, the browser stores only the opt-in flag in
 `localStorage`. Turning it off removes that flag and stops sharing on the next
 request, including during a long translation. Document anchors and text already
 inserted into the manuscript remain subject to the usual document controls.
@@ -32,9 +32,12 @@ not read, parse, store or infer visitor IP addresses. Its shared-pool row stores
 aggregate time windows, admitted request counts and translation input-character
 totals — not input, output, request IDs, browser identifiers or per-person
 allowances. So that a part translated again after a lost connection is not
-charged twice, the Web server keeps the SHA-256 digest of the last 512 charged
-parts and how often each may still be sent without a charge, in process memory
-only: never the text, never in the database, cleared on restart. Results remain in the current page. The review workbench asks before
+charged twice, the row also holds a truncated SHA-256 digest of each part charged
+that day and how often it may still be sent without a charge. The digest covers
+the text and a random number the page gave the translation; neither is stored, and
+the digests are cleared by the first request of the next UTC day. The browser keeps
+that number in `localStorage` until the whole translation has arrived; it contains
+no user content. Results remain in the current page. The review workbench asks before
 link navigation when that page cannot restore the work from the manuscript
 imported in the visit. Cross-page links load full documents, so Back, Forward
 and reload request the browser's own warning; cancelling keeps the current work.

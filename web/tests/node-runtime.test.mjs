@@ -25,7 +25,7 @@ function config(name, overrides = {}) {
   };
 }
 
-test('local admission persists across restart and handles a lowered character limit', async () => {
+test('local admission persists across restart and an upgrade, and handles a lowered character limit', async () => {
   const source = config('persistence', { WUWATERM_LOCAL_LIMIT_CHARACTERS_PER_DAY: '3' });
   let environment = createNodeEnvironment(source);
   const first = await admitRequest(environment, 'translations', 4);
@@ -39,6 +39,8 @@ test('local admission persists across restart and handles a lowered character li
   environment.DB.close();
   const recorded = new DatabaseSync(source.WUWATERM_LOCAL_DB_PATH);
   recorded.exec('UPDATE shared_pool SET terms_used=2');
+  // What a file of an earlier version looks like, and what docs/self-hosting.md tells to do before going back to one.
+  for (const column of ['receipts', 'resends_used']) recorded.exec(`ALTER TABLE shared_pool DROP COLUMN ${column}`);
   recorded.close();
   environment = createNodeEnvironment({ ...source, WUWATERM_LOCAL_LIMIT_TERMS_PER_DAY: '1' });
   const restored = await (await poolStatus(environment)).json();
