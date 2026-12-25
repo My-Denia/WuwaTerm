@@ -711,15 +711,20 @@ function homes(doc: Document, side: Side, ranges: readonly Range[]): Homes {
   const found: Homes = new Map();
   let i = 0;
   for (const [from, to, { owners, mixed }] of _ranges(side === 'source' ? doc.src : doc.tgt)) {
-    const [start, end] = [point(from), point(to)];
+    const words = strip(text.slice(from, to));
+    const start = point(text.indexOf(words, from));
+    const end = point(text.indexOf(words, from) + words.length);
     while (i < ranges.length && ranges[i]!.end <= start) i += 1;
     // Text written over several lines at once may be of any of them.
-    if (mixed) continue;
-    const at = i < ranges.length && ranges[i]!.start < end ? i : -1;
+    if (mixed || !words) continue;
+    const range = ranges[i];
+    const at = range && range.start < end ? [i] : [];
+    // A line that a range ends within stands on both sides of its end.
+    if (!range || start < range.start || range.end < end) at.push(-1);
     for (const owner of owners) {
       let home = found.get(owner);
       if (!home) found.set(owner, home = { kept: new Set(), typed: new Set() });
-      home[owner[side].includes(text.slice(from, to)) ? 'kept' : 'typed'].add(at);
+      for (const place of at) home[owner[side].includes(words) ? 'kept' : 'typed'].add(place);
     }
   }
   return found;
@@ -799,7 +804,8 @@ function overlapping(paragraphs: readonly { coreStart: number; coreEnd: number }
 
 /** Whether writing `pair` anew would take the place of the translation of other text, or leave a part of its own elsewhere. */
 export function isBrokenPair(draft: Draft, pair: PairRanges): boolean {
-  return pairDoubts(draft).apart.size > 0 && brokenPairs(documentOf(draft), [pair], false).size > 0;
+  const doc = documentOf(draft);
+  return !doc.uncertain && brokenPairs(doc, [pair], false).size > 0;
 }
 
 export function usesOwnershipForPairing(draft: DraftLike): boolean {

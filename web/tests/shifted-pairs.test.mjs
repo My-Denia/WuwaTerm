@@ -62,6 +62,7 @@ const cases = [
   ['a line cut over two paragraphs, two others joined', [target('D. Dee.', 'D.\n\nDee.'), target('B.\n\nC.', 'B. C.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
   ['a line deleted from the source only', [source('甲二。\n', '')], [APART, 'B.', 'C.', 'D. Dee.']],
   ['one source paragraph left of four', [source('\n\n乙。\n\n丙。\n\n丁。', '')], [APART]],
+  ['one source paragraph, and a paragraph that translates nothing', [source('\n\n乙。\n\n丙。\n\n丁。', ''), target('\n\nB.\n\nC.\n\nD. Dee.', ''), target('A3.', 'A3.\n\nA note.')], [APART]],
   ['a line of the translation in the next paragraph', [target('A3.\n\n', ''), target('B.', '\nA3.\nB.')], [APART, APART, 'C.', 'D. Dee.']],
   ['a line that waits for its translation', [source('乙。', '乙。\n乙二。')], ['A1.\nA2.\nA3.', PARTLY, 'C.', 'D. Dee.']],
 
@@ -69,9 +70,11 @@ const cases = [
   ['… and that pair dropped again', [...firstToEnd, align(0, 3), reset], [APART, APART, APART, APART]],
   ['a waiting line said to be translated, and the pair dropped', [source('乙。', '乙。\n乙二。'), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
   ['a wrong pair by hand, then the right ones, dropped again', [align(0, 1), reset, align(0, 0), align(1, 1), reset], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
-  ['paired by hand with a line of another among its own', [pasted, source('甲二。\n', ''), source('乙。', '乙。\n甲二。'), align(0, 0)],
-    ['A1.\nA2.\nA3.', APART, APART, APART]],
-  ['another translation moved into a pair made by hand, then another pair made', [align(0, 0), target('\n\nD. Dee.', ''), target('A1.', 'A1.\n\nD. Dee.\n'), align(2, 4)],
+  ['paired by hand with the translation of another among its own', [pasted, target('\n\nD. Dee.', ''), target('A2.', 'A2.\nD. Dee.'), align(0, 0)],
+    ['A1.\nA2.\nD. Dee.\nA3.', APART, APART, APART]],
+  ['another translation moved into a pair made by hand', [align(0, 0), target('\n\nD. Dee.', ''), target('A1.', 'A1.\n\nD. Dee.\n')], [APART, APART, APART, APART]],
+  ['joined with the next one after it was paired by hand', [align(0, 0), target('A3.\n\nB.', 'A3. B.')], ['A1.\nA2.\nA3.', APART, APART, APART]],
+  ['a line moved out of a pair made by hand, then another pair made', [align(0, 0), target('A1.\n', ''), target('B.', 'B.\nA1.'), align(2, 2)],
     [APART, APART, 'C.', APART]],
 ];
 
@@ -114,18 +117,20 @@ test('one part is translated again only in place of its own translation', async 
   const [text, translation] = [S.join('\n\n'), T.join('\n\n')];
   const toEnd = [target(`${T[0]}\n\n`, ''), target(T[2], `${T[2]}\n\n${T[0]}`)];
   for (const [name, edits, part, result] of [
-    ['untouched', [], 1, [T[0], 'Anew.', T[2]]],
-    ['a line of its source deleted', [source('乙一。\n', '')], 1, [T[0], 'Anew.', T[2]]],
-    ['a translation moved', toEnd, 0, null],
-    ['a moved translation, paired by hand', [...toEnd, align(0, 2)], 0, [T[1], T[2], 'Anew.']],
-    ['a line of another translation moved into a pair made by hand', [align(1, 1), target('C1.\n', ''), target('B1.', 'Bee.\nC1.')], 1, null],
+    ['untouched', [], '乙一。', [T[0], 'Anew.', T[2]]],
+    ['a line of its source deleted', [source('乙一。\n', '')], '乙的', [T[0], 'Anew.', T[2]]],
+    ['a translation moved', toEnd, '甲一。', null],
+    ['a moved translation, paired by hand', [...toEnd, align(0, 2)], '甲一。', [T[1], T[2], 'Anew.']],
+    ['a long paragraph cut into parts, a line of its translation joined and another cut', [
+      source('\n\n乙一。', '\n乙一。'), target('\n\nB1.', '\nB1.'), target('B1.\n', 'B1. '), target('A and more', 'A and more\nand more'),
+    ], '乙的', null],
+    ['a line of another translation moved into a pair made by hand', [align(1, 1), target('C1.\n', ''), target('B1.', 'Bee.\nC1.')], '乙一。', null],
   ]) {
     const { doc, calls } = await translated(text, translation);
     for (const edit of edits) edit(doc);
     const before = draftOf(doc).target;
     const sent = calls.length;
-    const { coreStart } = segmentParagraphs(draftOf(doc).source)[part];
-    const view = doc.host.viewsFor().items.find(({ pair }) => pair.status === 'ready' && pair.source.core_start === coreStart);
+    const view = doc.host.viewsFor().items.find(({ pair, sCore }) => pair.status === 'ready' && sCore.startsWith(part));
     if (!result) assert.equal(doc.retranslationNeedsConfirm(view), false, `${name}: no question before a refusal`);
     await doc.translatePair(view);
     assert.equal(short(draftOf(doc).target), short(result?.join('\n\n') ?? before), name);
