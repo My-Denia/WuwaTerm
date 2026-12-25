@@ -2149,13 +2149,16 @@ test('a translation typed from the top is gone on with unasked, and the text is 
     return route.calls.map(call => plan(call.body).text).join('|');
   };
   typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
-  for (const word of 'A.\n\nB.') typing.editText('target', typing.getSnapshot().draft.target + word);
+  for (const insert of 'A.') {
+    const base = typing.getSnapshot().draft.target;
+    typing.editText('target', base + insert, { typed: { base, ranges: [{ from: base.length, to: base.length, insert }], hand: true } });
+  }
   assert.equal(typing.resumableTranslate(), 'known');
-  // The file holds which paragraphs those are, not how they were written.
+  // The file holds which paragraph that is, not how it was written.
   await doc.importFile(fileFromText('typed.json', typing.save().content));
   assert.equal(doc.resumableTranslate(), 'known');
-  assert.equal(await finish(), '丙。\n\n丁。');
-  assert.equal(doc.getSnapshot().draft.target, 'A.\n\nB.\n\n[丙。\n\n丁。]');
+  assert.equal(await finish(), '乙。\n\n丙。\n\n丁。');
+  assert.equal(doc.getSnapshot().draft.target, 'A.\n\n[乙。\n\n丙。\n\n丁。]');
   assert.equal(doc.getSnapshot().notice, 'sem:translateRunDone');
 
   load(doc, {

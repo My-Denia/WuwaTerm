@@ -292,6 +292,12 @@ export type SeedUnit = {
 
 export type AlignmentRow = { source: { start: number; end: number }; target: { start: number; end: number } | null };
 
+/**
+ * `typed`: by hand, or a paragraph at a time, each after the last; it answers the first paragraphs waiting there. `lone`: one
+ * paragraph put there at once, which may be the whole text or any part of it, until another follows.
+ */
+type Came = 'typed' | 'lone' | null;
+
 export class Document {
   readonly source: string;
   readonly target: string;
@@ -307,15 +313,12 @@ export class Document {
    * out, as between a cut and its paste. A page's own knowledge, never stored.
    */
   readonly held: boolean;
-  /**
-   * The translation nobody has given a source came a paragraph at a time, each after the last: it answers the first
-   * paragraphs waiting there. Never stored either: a file holds the pairs.
-   */
-  readonly typed: boolean;
+  /** How the translation nobody has given a source came. Never stored either: a file holds the pairs. */
+  readonly came: Came;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
-    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, typed = false,
+    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, came: Came = null,
   ) {
     this.source = source;
     this.target = target;
@@ -326,15 +329,15 @@ export class Document {
     this.removed_src = removedSrc;
     this.removed_tgt = removedTgt;
     this.held = held;
-    this.typed = typed;
+    this.came = came;
   }
 
   with(patch: Partial<Pick<Document,
-    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed'>>): Document {
+    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'came'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
       next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
-      next.held, next.typed);
+      next.held, next.came);
   }
 
   /**
@@ -633,7 +636,8 @@ function _recover(doc: Document, side: Side): Document {
  * with every owner of the old, also one that stands on a neighbouring line too.
  */
 export type Rewrite = 'line' | 'run';
-export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite };
+/** `hand`: the keyboard or an input method wrote it; it was not pasted. */
+export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite; hand?: boolean };
 
 /**
  * One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left.
@@ -668,24 +672,27 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
   const grown = gained.source > 0 || gained.target > 0;
   if (grown || gained.source < 0 || gained.target < 0) now = now.with({ held: !grown });
   if (splices.every(splice => splice.side === 'source')) return now;
-  const typed = splices.length === 1 && _written_on(now, splices[0]!, gained.target);
-  return typed === now.typed ? now : now.with({ typed });
+  const came = splices.length === 1 ? _came(now, splices[0]!, gained.target) : null;
+  return came === now.came ? now : now.with({ came });
 }
 
 /** Whether a replacement says no more than one paragraph, cut as the source is. */
 const _single = (doc: Document, text: string): boolean => _rows(text).length < 2 || _paired(doc.source, text)[1].length < 2;
 
-/** `typed` of `doc` after its one splice, which added `gained` paragraphs; it still has the mark it had before. */
-function _written_on(doc: Document, { start, text, rewrite }: Splice, gained: number): boolean {
-  if (rewrite || gained < 0 || !_single(doc, text)) return false;
-  if (!hasInk(text)) return doc.typed;
+/** `came` of `doc` after its one splice, which added `gained` paragraphs; it still says what it said before. */
+function _came(doc: Document, { start, text, rewrite, hand }: Splice, gained: number): Came {
+  if (rewrite || gained < 0 || !_single(doc, text)) return null;
+  if (!hasInk(text)) return doc.came;
   const from = offsets(doc.target).unit(start);
   const [a, b] = _line_at(doc.target, from + text.length - lstrip(text).length, from + rstrip(text).length);
   const [above, rest] = _cut(doc.tgt, a);
   const [line, below] = _cut(rest, b - a);
   const after = _loose(below);
-  if (!after && !_loose(above) && _loose(line) && strip(doc.target.slice(a, b)) === strip(text)) return true;
-  return doc.typed && (!gained || !after);
+  if (!after && !_loose(above) && _loose(line) && strip(doc.target.slice(a, b)) === strip(text)) return hand ? 'typed' : 'lone';
+  if (!gained) return doc.came;
+  if (after || !doc.came) return null;
+  for (const p of above.reversed()) if (hasInk(p.text)) return !p.owners.length || (hand && doc.came === 'typed') ? 'typed' : null;
+  return null;
 }
 
 /** The line `at` stands on, `[start, end)`. */
@@ -717,7 +724,7 @@ function _moves_lines(doc: Document, { start, end, text }: Splice): boolean {
   const [from, to] = _line_at(doc.target, a, b);
   const below = _loose(_cut(doc.tgt, b)[1]);
   if (!_break(text)) return below && hasInk(text) && !hasInk(doc.target.slice(from, to));
-  if (hasInk(text)) return below || !doc.typed || !_single(doc, text);
+  if (hasInk(text)) return below || !doc.came || !_single(doc, text);
   return hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to));
 }
 
@@ -908,9 +915,8 @@ type InnerPlan = Plan & { pending: InnerSlot[]; lumped?: boolean };
 
 /**
  * How translation nobody has given a source is paired with the paragraphs waiting beside it. As many as those: in order.
- * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless it was written a paragraph at a
- * time (`Document.typed`) or the person said which are `missing`: `count` of them from the paragraph starting at `start`, in
- * the stretch that has it.
+ * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless it was `typed` (`Came`) or the
+ * person said which are `missing`: `count` of them from the paragraph starting at `start`, in the stretch that has it.
  */
 export type Rule = { exact?: true; missing?: { start: number; count: number } };
 
@@ -1748,7 +1754,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         rows = [[[0, b - a], [0, y - x]]];
       } else {
         const { missing } = rule;
-        const first = doc.typed && !_skipped(doc, a, b, prev, x) ? written.length
+        const first = doc.came === 'typed' && !_skipped(doc, a, b, prev, x) ? written.length
           : source.findIndex(([u]) => a + u === missing?.start);
         const named = _named(source.length, written.length, first, missing?.count ?? 0);
         if (!named) {
@@ -1799,7 +1805,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
       warn(0, s.length, 'ambiguous');
       return { document: doc, pending: [], notices, done, short };
     }
-    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations), typed: false });
+    const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations), came: null });
     notices = [];
     for (const said of taken) warn(...said);
     const result = _checked(paired, rule);
