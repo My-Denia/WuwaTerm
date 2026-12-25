@@ -3,8 +3,8 @@
 import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, Parts, _line_at, _ranges, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
-  untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
-  type SeedUnit, type Unit,
+  target_lines, untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
+  type Rule, type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
 import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
@@ -500,9 +500,21 @@ export function noteWritten(before: Document, after: Document): void {
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
 export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
-/** Whether part of the translation is a person's: written or chosen, or standing there with nothing to say where it is from. */
-export const editedByHand = (draft: Draft): boolean => planOf(draft).done.some(row => row.origin === 'human')
-  || [...documentOf(draft).tgt].some(part => (!part.original || !part.owners.length) && !!strip(part.text));
+/**
+ * Whether part of the translation, or of its range `target` for the range `source`, is a person's: written or chosen, or
+ * standing there with nothing to say where it is from.
+ */
+export function editedByHand(draft: Draft, source?: Range, target?: Range): boolean {
+  const over = (start: number, end: number, range?: Range) => !range || (start < range.end && range.start < end);
+  // A translation is a person's as a whole once a word of it is, also in a range that still reads as a machine wrote it.
+  const doc = documentOf(draft);
+  if (target && target_lines(doc).every(line => line.by === 'machine' || !over(line.start, line.end, target))) return false;
+  if (planOf(draft).done.some(row => row.origin === 'human' && over(row.start, row.end, source))) return true;
+  const { point } = offsets(draft.target);
+  let at = 0;
+  return [...doc.tgt].some(({ text, original, owners }) => (
+    over(point(at), point(at += text.length), target) && (!original || !owners.length) && !!strip(text)));
+}
 
 // Block by block, up to the first: asked on every keystroke.
 const holdsWritten = (doc: Document): boolean => doc.src.runs.some(run => {

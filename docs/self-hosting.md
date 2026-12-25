@@ -1227,7 +1227,13 @@ have updated `state-web/web.env`. Restore the previous package and
 configuration explicitly, using the exact path printed after
 `the previous Web package is kept at` rather than the newest directory (a
 move keeps the original package directory's timestamp, so an older copy can
-look newer):
+look newer). If Web `0.27.0` or later has already started against
+`state-web/data/pool.sqlite3` and the restored package is `0.26.0` or earlier,
+first stop `wuwaterm-web` and drop the `receipts` and `resends_used` columns as
+described in
+[Limits, sessions and data](../web/docs/self-hosting.md#limits-sessions-and-data),
+because the script below starts the restored package itself. Then find the kept
+backup and restore it:
 
 ```bash
 # List the kept backups with the release and path prefix each one records.

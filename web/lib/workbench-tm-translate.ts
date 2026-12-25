@@ -1301,7 +1301,8 @@ export async function startIncrementalTmTranslateRun(
   }
 }
 
-export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView | number): Promise<void> {
+/** `d`: the draft the segment was read from. Nothing is sent, nor placed, once the manuscript is no longer that. */
+export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView | number, d = host.getState().draft): Promise<void> {
   const state = host.getState();
   if (host.rt.disposed || state.pairTranslating !== null) return;
   const view = typeof viewOrIndex === 'number'
@@ -1310,7 +1311,6 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   if (!view || !view.sCore.trim() || chars(view.sCore).length > SEGMENT_LIMIT) return;
   const isRetranslate = view.pair.status === 'ready';
   if (view.pair.status !== 'untranslated' && (!isRetranslate || view.pair.hard_cut)) return;
-  const d = state.draft;
   const epoch = host.rt.documentEpoch;
   const range = { start: view.pair.source.core_start, end: view.pair.source.core_end };
   const abort = new AbortController();
