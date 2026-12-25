@@ -76,29 +76,6 @@ KnowledgeDecisionReason = Literal[
 DEFAULT_MAX_CANDIDATES = 8
 DEFAULT_MAX_SCALARS = 400
 
-# Compact prompt knowledge block character ceilings. Short sources (<= 120
-# chars) cap at 200 chars so one sentence never pulls in a long gloss block;
-# longer segments use a uniform 800-char ceiling. Upstream admission still
-# bounds candidate count (8) and scalar budget (400).
-DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS = 120
-DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS = 200
-DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS = 800
-
-
-def compact_domain_knowledge_char_cap(
-    source_text: str, *, max_chars: int | None = None
-) -> int:
-    """Character ceiling for the compact KB block at this source length.
-
-    A caller-supplied ``max_chars`` is authoritative. Otherwise short sources
-    (<= 120 chars) cap at 200 chars and longer sources cap at 800 chars.
-    """
-    if max_chars is not None:
-        return max_chars
-    if source_text and len(source_text) <= DEFAULT_PROMPT_KNOWLEDGE_SHORT_SOURCE_CHARS:
-        return DEFAULT_PROMPT_KNOWLEDGE_SHORT_MAX_CHARS
-    return DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS
-
 PARTIAL_SURFACE_MIN_CJK_CHARS = 3
 PARTIAL_SURFACE_MIN_LATIN_CHARS = 4
 PARTIAL_SURFACE_MIN_COVERAGE = 0.45

@@ -25,7 +25,6 @@ from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
-    compact_domain_knowledge_char_cap,
     has_query_domain_context,
     prepare_prompt_domain_knowledge_candidates,
 )
@@ -35,8 +34,6 @@ from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_plan import (
-    TranslationPlan,
-    assemble_domain_knowledge,
     build_translation_prompt,
     render_compact_domain_knowledge,
 )
@@ -109,11 +106,6 @@ def _add_outfit_dossier(kb_path: Path) -> None:
             ),
         )
         conn.commit()
-
-
-def _within_compact_budget(body: str, source: str) -> bool:
-    """The documented render ceiling: 200 chars for short sources, 800 otherwise."""
-    return len(body) <= compact_domain_knowledge_char_cap(source)
 
 
 def test_runtime_projects_v6_dossiers_and_phrases(v6_artifact) -> None:
@@ -394,32 +386,6 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         translator.close_knowledge_reader()
 
 
-def test_completely_evicted_background_leaves_no_kb_revision() -> None:
-    source = "TermA " + "a" * 1494
-    anchored = StructuredEntityFact(
-        entity_id="resonator:1001",
-        surface="TermA",
-        hint="ability: " + "长" * 200,
-        anchored=True,
-    )
-    render = assemble_domain_knowledge(
-        source_text=source, to_chinese=True, structured_facts=(anchored,)
-    )
-    assert render.background_facts == ()
-    plan = TranslationPlan(
-        source_text=source,
-        prepared_text=source,
-        locked_text=source,
-        locks=(),
-        references=(),
-        to_chinese=True,
-        domain_knowledge_render=render,
-        knowledge_revision="a" * 64,
-    )
-    built = build_translation_prompt(plan)
-    assert built.rendered_references.knowledge_revision is None
-
-
 def test_hard_negative_shield_stays_out_of_prompt_and_references(
     v6_artifact,
 ) -> None:
@@ -453,14 +419,11 @@ def test_hard_negative_shield_stays_out_of_prompt_and_references(
         translator.close_knowledge_reader()
 
 
-def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> None:
-    source = "TermA " + "a" * 80
-    char_cap = compact_domain_knowledge_char_cap(source)
-    assert char_cap == 200
+def test_a_candidate_hint_renders_on_its_line_and_in_its_reference() -> None:
     candidate = DomainKnowledgeCandidate(
         entity_id="term:a",
         source_surface="TermA",
-        zh="甲" * 130,
+        zh="甲",
         en="TermA",
         entity_type="term",
         trust_tier="official_authoritative",
@@ -469,53 +432,12 @@ def test_hints_obey_the_compact_budget_and_never_leave_stale_references() -> Non
         evidence_tier="exact_surface",
         matched_source_spans=((0, 5),),
     )
-    oversized_hint = StructuredEntityFact(
-        entity_id="term:a",
-        surface="TermA",
-        hint="ability: " + "长" * 80,
-    )
+    hint = StructuredEntityFact(entity_id="term:a", surface="TermA", hint="ability: X")
     render = render_compact_domain_knowledge(
-        (candidate,),
-        to_chinese=True,
-        source_text=source,
-        structured_facts=(oversized_hint,),
+        (candidate,), to_chinese=True, source_text="TermA", structured_facts=(hint,)
     )
-    assert "TermA=" in render.body
-    assert "ability:" not in render.body
-    assert len(render.body) <= char_cap
-    assert len(render.references) == 1
-    # The trimmed hint is absent from the reference gloss too.
-    assert render.references[0].gloss is None
-
-    kept_hint = StructuredEntityFact(
-        entity_id="term:a", surface="TermA", hint="ability: X"
-    )
-    kept = render_compact_domain_knowledge(
-        (candidate,),
-        to_chinese=True,
-        source_text=source,
-        structured_facts=(kept_hint,),
-    )
-    assert "ability: X" in kept.body
-    assert kept.references[0].gloss == "ability: X"
-
-    # Nothing fits: no reference and no revision may survive.
-    oversized = DomainKnowledgeCandidate(
-        entity_id="term:b",
-        source_surface="TermB",
-        zh="乙" * 200,
-        en="TermB",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=1.0,
-        evidence_tier="exact_surface",
-        matched_source_spans=((0, 5),),
-    )
-    dropped = render_compact_domain_knowledge(
-        (oversized,), to_chinese=True, source_text=source
-    )
-    assert dropped.lines == () and dropped.references == () and dropped.block == ""
+    assert "ability: X" in render.body
+    assert render.references[0].gloss == "ability: X"
 
 
 def test_v5_artifact_without_structured_tables_degrades_to_base_lines(

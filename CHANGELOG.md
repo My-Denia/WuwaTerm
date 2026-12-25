@@ -5,6 +5,14 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+### Changed
+
+- Short text that lists many official names now gives the model more of those
+  names, with their type labels and pronouns. A second length limit used to cut
+  some of them.
+
 ## 0.43.0 - 2026-12-26
 
 ### Contract changes

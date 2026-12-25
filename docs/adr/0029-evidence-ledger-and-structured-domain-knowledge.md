@@ -68,8 +68,8 @@ that were coupled, not independent:
    tokens, with a 120-character floor for a short source, a 400-character
    ceiling up to 1,500 source scalars that scales smoothly to 800 beyond, and
    the token ratio as the hard limit *(historical decision: superseded by the
-   200/800-character ceiling and dossier → base → tag → gloss priority order
-   in PR #751)*.
+   200/800-character ceiling in PR #751, and since 2026-12-26 by admission's
+   8-candidate / 400-scalar bound alone)*.
 
    *Revised 2026-12-25:* official descriptions and `senses:` hints no longer
    render. A description only appeared on a contested surface, where game
@@ -285,8 +285,8 @@ ledger, obligations and post-verify is history.
 - `src/wuwaterm/translation_plan.py` - `assemble_domain_knowledge`,
   `CompactDomainKnowledgeRender`, `build_translation_prompt` single render.
 - `src/wuwaterm/domain_knowledge.py` - mixed-script token estimate, 15%
-  ratio, 400/800 character cap *(historical: replaced by 200/800 character cap
-  in PR #751)*, homograph gate.
+  ratio, 400/800 character cap *(historical: admission's candidate and scalar
+  bound is the only budget now)*, homograph gate.
 - `src/wuwaterm/knowledge_db.py` - `KB_BUILDER_VERSION`,
   `KB_CONTENT_VERSION`, structured schema, `decide_surface_shield`,
   `kb_builder_identity_mismatches`,
