@@ -107,7 +107,6 @@ from .routes import system as system_routes
 from .routes import translate as translate_routes
 from .routes import workbench as workbench_routes
 from .routes.system import AUTH_STATUS_PATH
-from .settings import DEFAULT_LONG_TEXT_INPUT_LIMIT
 from .workbench import (
     LocalWorkbench,
     WorkbenchMiddleware,
@@ -135,11 +134,10 @@ REQUEST_ID_HEADER = "X-Request-Id"
 # any client receives: it is what the record says instead of the seeded 500.
 CLIENT_GONE_STATUS = 499
 
-# Hard wall-clock ceiling for the SSE streaming translation endpoint. Heartbeat
-# keepalives run inside this cancel scope and never extend this deadline.
-TRANSLATION_STREAM_PATH = f"/{API_VERSION}/translations/stream"
 DOCUMENT_TRANSLATION_PATH = f"/{API_VERSION}/documents/translations"
 DOCUMENT_BODY_LIMIT = 4 * 1024 * 1024
+# Hard wall-clock ceiling for the document SSE stream. Heartbeat keepalives run
+# inside this cancel scope and never extend this deadline.
 DEFAULT_STREAM_TIMEOUT_SECONDS = 300.0
 MAX_STREAM_TIMEOUT_SECONDS = 600.0
 
@@ -589,7 +587,7 @@ class TimeoutMiddleware:
         effective_timeout = (
             self.stream_timeout_seconds
             if scope.get("method") == "POST"
-            and get_route_path(scope) in (TRANSLATION_STREAM_PATH, DOCUMENT_TRANSLATION_PATH)
+            and get_route_path(scope) == DOCUMENT_TRANSLATION_PATH
             else self.timeout_seconds
         )
         # The guard the transport reads: from here on, no model POST for THIS
@@ -673,14 +671,9 @@ registration endpoint: tokens are created out of band and can be revoked.
 """
 
 
-def _apply_openapi_client_limits(
-    document: dict[str, Any],
-    *,
-    long_text_input_limit: int = DEFAULT_LONG_TEXT_INPUT_LIMIT,
-) -> dict[str, Any]:
+def _apply_openapi_client_limits(document: dict[str, Any]) -> dict[str, Any]:
     """Publish schema-only limits after either Pydantic generation path."""
-    translation_schema = document["components"]["schemas"]["TranslationRequestBody"]
-    text_schema = translation_schema["properties"]["text"]
+    text_schema = document["components"]["schemas"]["TranslationRequestBody"]["properties"]["text"]
     review_properties = document["components"]["schemas"]["ReviewRequestBody"]["properties"]
     # None is an internal omitted-field sentinel, not an accepted wire value.
     for schema in (
@@ -711,7 +704,7 @@ def _apply_openapi_client_limits(
     )
 
     limits = [
-        (text_schema, long_text_input_limit),
+        (text_schema, LLM_INPUT_CHAR_LIMIT),
         (query_schema, TERM_QUERY_MAX_LENGTH),
         (review_properties["source"], REVIEW_MAX_SIDE_SCALARS),
         (review_properties["target"], REVIEW_MAX_SIDE_SCALARS),
@@ -728,12 +721,6 @@ def _apply_openapi_client_limits(
             else:
                 schema.pop("json_schema_extra")
         schema["maxLength"] = limit
-    translation_schema["if"] = {
-        "properties": {"allow_long_text": {"const": True}},
-        "required": ["allow_long_text"],
-    }
-    translation_schema["then"] = {"properties": {"text": {"maxLength": long_text_input_limit}}}
-    translation_schema["else"] = {"properties": {"text": {"maxLength": LLM_INPUT_CHAR_LIMIT}}}
     return document
 
 
@@ -745,10 +732,7 @@ def _install_openapi_client_limits(app: FastAPI) -> None:
 
     def openapi() -> dict[str, Any]:
         if app.openapi_schema is None:
-            app.openapi_schema = _apply_openapi_client_limits(
-                render_openapi(),
-                long_text_input_limit=app.state.settings.long_text_input_limit,
-            )
+            app.openapi_schema = _apply_openapi_client_limits(render_openapi())
             # A stream has several JSON payloads behind one response type.
             # Advertise each event by name, sharing the usual component refs.
             refs, definitions = models_json_schema(

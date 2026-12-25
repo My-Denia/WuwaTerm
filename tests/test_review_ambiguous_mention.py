@@ -371,7 +371,6 @@ def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeyp
         "structure-check-v1",
         "targeted-repair-v1",
         "targeted-review-v1",
-        "translation-stream-v1",
     ]
     assert list(service_capabilities()) == expected
     app, store = build_client_app(tmp_path, sample_db)

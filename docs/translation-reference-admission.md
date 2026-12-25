@@ -567,8 +567,3 @@ official name supplies it only from a confirmed position.
 Missing paragraphs, a lost ordinary placeholder and broken tags share one
 corrective call. Broken paired tags also face the delivery check. No
 correction can claim a second slot.
-
-Long streaming requests can start at a natural paragraph boundary between
-600 and 1,800 Unicode scalars. The remaining text uses the configured window
-and the document gains at most one segment. Synchronous translation keeps
-its usual segmentation. Both cache each unit separately.
