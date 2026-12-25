@@ -14,8 +14,9 @@ from typing import Any, Literal
 from .cjk_span import MATCHER_REVISION
 from .knowledge_runtime import KnowledgeReadScope
 from .prompt_references import PromptReferencesSnapshot
-from .sentence import SentenceTranslator, current_prompt_templates
+from .sentence import SentenceTranslator
 from .translation_plan import (
+    DEFAULT_PROMPT_TEMPLATES,
     POSTPROCESS_POLICY_VERSION,
     canonical_json,
     sha256_bytes,
@@ -303,7 +304,7 @@ def build_translation_cache_key(
     ).to_identity_dict(to_chinese=to_chinese)
     provider_identity = translator.provider_profile.to_identity_dict()
     prompt_templates_digest = sha256_bytes(
-        canonical_json(dataclasses.asdict(current_prompt_templates()))
+        canonical_json(dataclasses.asdict(DEFAULT_PROMPT_TEMPLATES))
     )
 
     if request_kind == "protected":

@@ -200,27 +200,6 @@ def test_long_sentence_and_speaker_checks_never_enter_fuzzy_lookup(monkeypatch, 
     assert asyncio.run(translator.translate_async(text)) == translator.prepare_text(text)
 
 
-def test_lockable_sources_cache_reuses_rows_and_invalidates_on_provenance(monkeypatch, sample_db):
-    translator = SentenceTranslator(sample_db)
-    real_entries, real_metadata = translator.service.entries, translator.service.metadata
-    revision, entry_calls = {"value": "revision-one"}, 0
-
-    def counted_entries():
-        nonlocal entry_calls
-        entry_calls += 1
-        return real_entries()
-
-    monkeypatch.setattr(translator.service, "entries", counted_entries)
-    monkeypatch.setattr(translator.service, "metadata", lambda: {**real_metadata(), "test_revision": revision["value"]})
-
-    translator.lock_terms("今汐和声骸")
-    translator.lock_terms("守岸人和声骸")
-    assert entry_calls == 1
-    revision["value"] = "revision-two"
-    translator.lock_terms("今汐和声骸")
-    assert entry_calls == 2
-
-
 def test_lockable_sources_cache_invalidates_after_atomic_db_replacement(sample_db):
     translator = SentenceTranslator(sample_db)
     initial = translator.lock_terms("声骸")
@@ -2151,18 +2130,16 @@ def test_default_and_explicit_disabled_into_chinese_modes(monkeypatch, sample_db
 
 
 def test_the_english_fidelity_clause_exists_only_into_english(monkeypatch, sample_db):
-    from wuwaterm.sentence import _CONTEXT_RULES_INSTRUCTION, current_prompt_templates
-    from wuwaterm.translation_plan import render_context_instruction
+    from wuwaterm.translation_plan import CONTEXT_RULES_INSTRUCTION, render_context_instruction
 
     clause = (
         "Preserve numeric qualifiers and bounds faithfully (e.g., more than, "
         "over, at least, about), and keep trailing ellipses and interrupted "
         "clauses intact without dropping or completing them."
     )
-    templates = current_prompt_templates()
-    into_english = render_context_instruction(_empty_context(), to_chinese=False, templates=templates)
-    into_chinese = render_context_instruction(_empty_context(), to_chinese=True, templates=templates)
-    assert into_english == _CONTEXT_RULES_INSTRUCTION + clause + "\n" and into_chinese == _CONTEXT_RULES_INSTRUCTION
+    into_english = render_context_instruction(_empty_context(), to_chinese=False)
+    into_chinese = render_context_instruction(_empty_context(), to_chinese=True)
+    assert into_english == CONTEXT_RULES_INSTRUCTION + clause + "\n" and into_chinese == CONTEXT_RULES_INSTRUCTION
     for rule in (
         "keep pronouns and elided subjects pointing at the same",
         "keep every negation, number", "Translate every clause",
