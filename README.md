@@ -119,7 +119,7 @@ Download the portable package from [WuwaTerm-Windows](https://github.com/My-Deni
 
 ### Telegram bot
 
-There is no shared public bot. The bot is its own product in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram): it runs on your server with your own BotFather token, installs from that repository's verified release artifacts, and reads a terminology database this repository builds. Its README is the install authority; [self-hosting](docs/self-hosting.md) explains how the two fit together and what `--with-telegram` prepares. Then authorize the groups it may serve.
+There is no shared public bot. The bot is its own product in [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram): it runs on your server with your own BotFather token, installs from that repository's verified release artifacts, and gets lookups and translations from this repository's HTTP API. Its README is the install authority; [self-hosting](docs/self-hosting.md) explains how the two fit together and what `--with-telegram` prepares. Then authorize the groups it may serve.
 
 | You send | The bot replies with |
 | --- | --- |
