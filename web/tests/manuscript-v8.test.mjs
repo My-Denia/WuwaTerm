@@ -108,20 +108,24 @@ function translatedFile(source, target) {
 }
 
 test('what is typed while a file is being worked through stays, and the file is not opened over it', async () => {
-  const controller = createWorkbenchController({ initialMode: 'manuscript' });
-  const file = fileOf(serializeWorkfile({
-    source: '第一段原文。', target: 'First paragraph.', direction: 'en', alignments: null, choices: [], history: [],
-  }));
-  const read = file.arrayBuffer.bind(file);
-  file.arrayBuffer = async () => {
-    const bytes = await read();
-    setTimeout(() => controller.editText('source', '我刚写的。'));
-    return bytes;
-  };
-  assert.deepEqual(await controller.importFile(file), { status: 'ignored' });
-  assert.equal(controller.getSnapshot().draft.source, '我刚写的。');
-  assert.equal(controller.getSnapshot().notice, 'importChangedDuringRead');
-  controller.dispose();
+  // Opening a file lets the page answer twice before it takes the place of what is there.
+  for (const pauses of [1, 2]) {
+    const controller = createWorkbenchController({ initialMode: 'manuscript' });
+    const file = fileOf(serializeWorkfile({
+      source: '第一段原文。', target: 'First paragraph.', direction: 'en', alignments: null, choices: [], history: [],
+    }));
+    const read = file.arrayBuffer.bind(file);
+    const typeAfter = left => setTimeout(() => (left > 1 ? typeAfter(left - 1) : controller.editText('source', '我刚写的。')));
+    file.arrayBuffer = async () => {
+      const bytes = await read();
+      typeAfter(pauses);
+      return bytes;
+    };
+    assert.deepEqual(await controller.importFile(file), { status: 'ignored' });
+    assert.equal(controller.getSnapshot().draft.source, '我刚写的。');
+    assert.equal(controller.getSnapshot().notice, 'importChangedDuringRead');
+    controller.dispose();
+  }
 });
 
 test('a source paragraph deleted on one side and a translation on the other leaves what waited waiting in a new page', async () => {
