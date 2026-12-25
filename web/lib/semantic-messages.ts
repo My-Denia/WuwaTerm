@@ -191,6 +191,8 @@ const zh = {
   translateLong: '翻译全文',
   translateLongHint: '会分段翻译，可以随时暂停。',
   translateResumeHint: '还有部分没翻译，已翻译的保留。',
+  translateRetranslateChangedHint: '改过原文的段落会重译，其余已译部分保留。',
+  translateResumeAndChangedHint: '未译和改过原文的段落会翻译，其余已译部分保留。',
   translateNotices: {
     align: '第 {lines} 行：认不出哪段对哪段，没有自动翻译。请让译文段数不多于原文（用空行分段）或手工对齐后，再继续翻译。',
     mixed: '第 {lines} 行：改过的内容里混着没翻译的部分，没有自动翻译。删掉对应译文再继续翻译。',
@@ -198,6 +200,7 @@ const zh = {
     kept: '第 {lines} 行：按现有译文处理，请核对。',
     order: '第 {lines} 行：译文顺序和原文不一样，请按原文顺序调整译文。',
     rewrite: '第 {lines} 行：原文改过了，译文还是旧的。要重译请删掉对应译文再继续翻译。',
+    changed: '第 {lines} 行：原文改过了，继续翻译会重译。',
     ambiguous: '第 {lines} 行：认不出现有译文对应哪里，没有自动翻译。请补全或删掉对应译文。',
     mismatch: '第 {lines} 行：原文和译文段数不一样，请核对。要重译请删掉对应译文再继续翻译。',
     blocked: '第 {lines} 行：没有地方放译文，没有翻译。删掉相邻段落的译文再继续翻译。',
@@ -567,6 +570,8 @@ const en: SemanticMessages = {
   translateLong: 'Translate all',
   translateLongHint: 'It is translated in parts, and you can pause at any time.',
   translateResumeHint: 'Some text is untranslated; the rest is kept.',
+  translateRetranslateChangedHint: 'Paragraphs with changed source will be retranslated; the rest is kept.',
+  translateResumeAndChangedHint: 'Untranslated and changed-source paragraphs will be translated; the rest is kept.',
   translateNotices: {
     align: 'Lines {lines}: it is unclear which paragraph goes with which, so nothing was translated. Give the translation no more paragraphs than the source (separated by blank lines), or align them by hand, then continue.',
     mixed: 'Lines {lines}: the edited text includes parts that were never translated, so nothing was translated. Delete that translation and continue.',
@@ -574,6 +579,7 @@ const en: SemanticMessages = {
     kept: 'Lines {lines}: the existing translation was kept. Please check it.',
     order: 'Lines {lines}: the translation is in a different order from the source. Put it in the order of the source.',
     rewrite: 'Lines {lines}: the source changed, but the translation is the old one. To redo it, delete that translation and continue.',
+    changed: 'Lines {lines}: the source changed; continuing translation will retranslate them.',
     ambiguous: 'Lines {lines}: it is unclear what the existing translation belongs to, so nothing was translated. Complete it, or delete it.',
     mismatch: 'Lines {lines}: source and translation have different numbers of paragraphs. To redo them, delete that translation and continue.',
     blocked: 'Lines {lines}: there is no place for the translation, so nothing was translated. Delete the translation next to it and continue.',

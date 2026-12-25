@@ -601,7 +601,7 @@ export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null
 
 // What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
 // over was taken for a part, or nobody can tell which part it belongs to.
-const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite']);
+const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite', 'changed']);
 const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
 
 /**

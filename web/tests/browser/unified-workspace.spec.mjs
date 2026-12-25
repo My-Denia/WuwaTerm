@@ -102,7 +102,7 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   expect(await storage(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 
-test('updating a translation is the main button only while it is still the machine text', async ({ page }) => {
+test('continuing over a changed source is the main button only while the translation is still machine text', async ({ page }) => {
   await open(page);
   await page.locator('#review-source').fill('今汐。');
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
@@ -110,9 +110,12 @@ test('updating a translation is the main button only while it is still the machi
   await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
   await fillEditor(page, '#review-source', '今汐。今汐。');
   const update = page.getByRole('button', { name: m.review.translateUpdate, exact: true });
-  await expect(update).not.toHaveClass(/secondary-button/);
+  const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
+  await expect(resume).toHaveClass(/primary-button/);
+  await expect(update).toHaveClass(/secondary-button/);
   await fillEditor(page, '#review-target', 'My own wording.');
   await fillEditor(page, '#review-source', '今汐。今汐。今汐。');
+  await expect(resume).toHaveCount(0);
   await expect(update).toHaveClass(/secondary-button/);
 });
 

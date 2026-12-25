@@ -982,7 +982,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
   noteReplaced(translatedDraft, [{
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
-    refs: refsFrom(resolvedReferences?.items, translatedTo),
+    refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
     scope: 'document',

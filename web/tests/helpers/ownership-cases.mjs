@@ -12,7 +12,7 @@ export function consistent(doc) {
 /** The document the scenario ends with. */
 export function played(item) {
   let doc = item.reopen ? Document.reopen(item.source, item.target, item.alignments, item.confirmed)
-    : Document.seed(item.source, item.target, item.units);
+    : Document.seed(item.source, item.target, item.units.map(unit => ({ drafted: true, ...unit })));
   const undo = [];
   const redo = [];
   let request = 0;

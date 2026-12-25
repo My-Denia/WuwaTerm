@@ -102,6 +102,13 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const showRun = translating && !guess && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && resumeText === 'known')));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
+  const resumeHint = useMemo(() => {
+    if (!offer) return s.translateResumeHint;
+    const { pending } = planOf(deferred.draft);
+    const hasReplace = pending.some(slot => !!slot.replace);
+    if (!hasReplace) return s.translateResumeHint;
+    return pending.every(slot => !!slot.replace) ? s.translateRetranslateChangedHint : s.translateResumeAndChangedHint;
+  }, [offer, deferred.draft, s]);
   const inBlock = !!guess || offer;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
@@ -135,7 +142,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
       {noticeLines(notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}
     </div>}
     {offer && <div className="long-translate">
-      <p>{s.translateResumeHint}</p>
+      <p>{resumeHint}</p>
       <div className="actions">{translate}{continueButton}{children}</div>
     </div>}
     {showRun && <div className="translate-run" data-testid="translate-run">

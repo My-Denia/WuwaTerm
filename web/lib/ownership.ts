@@ -7,8 +7,8 @@
 // translate, adopt `plan(doc).document` and then `mark(plan, newRequestId)` without an undo step, send `done` and the
 // pending ranges, and `land` each reply (`segment.text` as Core sent it) on the latest snapshot; null ends that request.
 // Never reuse an id. A file carries a Document as `encodeState` (lib/ownership-state.ts) writes it; `Document.reopen`
-// reads the texts of a file without one and treats its pairs as the machine's: pass the translation ranges a person
-// approved as `confirmed`.
+// reads the texts of a file without one and leaves its owners without a machine draft so nothing of unknown origin is
+// written over: pass the translation ranges a person approved as `confirmed`.
 //
 // Every position taken or returned is in Unicode code points, as in the Core API. Inside, positions are UTF-16.
 
@@ -46,6 +46,7 @@ type Patch = [number, number, readonly Piece[]];
 const OTHER = '\\t\\v\\f\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const WHITE = `${OTHER}\\r\\n`;
 const SPACE = new RegExp(`[${WHITE}]`);
+const ALL_WHITE = new RegExp(`[${WHITE}]+`, 'g');
 const INK = new RegExp(`[^${WHITE}]`);
 const ROWS = new RegExp(`[^${WHITE}](?:[^\\r\\n]*[^${WHITE}])?`, 'g');
 const TOKENS = new RegExp(`[^${WHITE}]+|[${OTHER}]+|[\\r\\n]+`, 'g');
@@ -85,6 +86,17 @@ function bisect(list: readonly number[], value: number): number {
   return low;
 }
 
+function bisectRight(list: readonly number[], value: number): number {
+  let low = 0;
+  let high = list.length;
+  while (low < high) {
+    const middle = (low + high) >> 1;
+    if (list[middle]! <= value) low = middle + 1;
+    else high = middle;
+  }
+  return low;
+}
+
 /** Code point ↔ UTF-16 positions of one text. */
 export function offsets(text: string) {
   const pairs: number[] = [];
@@ -113,14 +125,19 @@ function _pieces(text: string, keys: readonly Owner[] = NONE, original = false, 
   return (text.match(TOKENS) ?? []).map(token => (SPACE.test(token[0]!) ? piece(token) : piece(token, keys, original, mixed)));
 }
 
-/** Pieces of one new unit. Only hand-written translation is not original. */
+/**
+ * Pieces of one new unit. Only hand-written translation is not original.
+ * `drafted`: the caller knows a model wrote `baseline` (`target` when none is given). Without that the owners carry no
+ * draft to be written over.
+ */
 function _pair(
-  source: string, target: string, baseline: string | null = null, refs: readonly Ref[] = [], human = false, typed = false,
+  source: string, target: string, baseline: string | null = null, refs: readonly Ref[] = [],
+  human = false, typed = false, drafted = false,
 ): [Piece[], Piece[]] {
   const kept = baseline === null && !human ? target : baseline;
   if (hasInk(source) && hasInk(target) && !/[\r\n]/.test(source + target)) {
     const unit: Unit = { source, target, baseline: kept, refs: [...refs], human, lines: [1, 1] };
-    const key = [{ unit, source: strip(source), target: strip(target), baseline: kept }];
+    const key = [{ unit, source: strip(source), target: strip(target), baseline: drafted ? kept : null }];
     if (!SPACE.test(source + target)) return [[piece(source, key, true)], [piece(target, key, !typed)]];
     return [_pieces(source, key, true), _pieces(target, key, !typed)];
   }
@@ -130,7 +147,7 @@ function _pair(
   const unit: Unit = { source, target, baseline: kept, refs: [...refs], human, lines: [src.length, tgt.length] };
   if (!src.length || !tgt.length) throw new RangeError('a pair needs text on both sides');
   if (src.length !== tgt.length) {
-    const key = [{ unit, source: strip(source), target: strip(target), baseline: kept }];
+    const key = [{ unit, source: strip(source), target: strip(target), baseline: drafted ? kept : null }];
     return [_pieces(source, key, true), _pieces(target, key, !typed)];
   }
   const first: Piece[] = [];
@@ -141,7 +158,7 @@ function _pair(
       unit,
       source: source.slice(a, b),
       target: target.slice(x, y),
-      baseline: base.length === src.length ? kept!.slice(...base[i]!) : null,
+      baseline: drafted && base.length === src.length ? kept!.slice(...base[i]!) : null,
     }];
     append(first, _pieces(source.slice(i ? src[i - 1]![1] : 0, b), key, true));
     append(second, _pieces(target.slice(i ? tgt[i - 1]![1] : 0, y), key, !typed));
@@ -269,7 +286,8 @@ export class Parts {
 
 /** A translated part of a manuscript being opened or written: source `start:end` and translation `left:right`. */
 export type SeedUnit = {
-  start: number; end: number; left: number; right: number; baseline?: string | null; refs?: readonly Ref[]; human?: boolean;
+  start: number; end: number; left: number; right: number; baseline?: string | null; refs?: readonly Ref[];
+  human?: boolean; drafted?: boolean;
 };
 
 export type AlignmentRow = { source: { start: number; end: number }; target: { start: number; end: number } | null };
@@ -352,7 +370,10 @@ export class Document {
       append(tgt, _pieces(target.slice(x, y), NONE, true));
       a = end;
       x = right;
-      const [first, second] = _pair(source.slice(b, a), target.slice(y, x), unit.baseline ?? null, unit.refs ?? [], unit.human ?? false);
+      const [first, second] = _pair(
+        source.slice(b, a), target.slice(y, x), unit.baseline ?? null, unit.refs ?? [],
+        unit.human ?? false, false, unit.drafted ?? false,
+      );
       append(src, first);
       append(tgt, second);
     }
@@ -457,6 +478,15 @@ function _line_span(pieces: Iterable<Piece>): number {
     total += p.text.length;
   }
   return total;
+}
+
+/** The first words met in `pieces` when at most one line break leads to them, counting those already in `gap`. */
+function _beside(pieces: Iterable<Piece>, gap = ''): Piece | null {
+  for (const p of pieces) {
+    if (hasInk(p.text)) return _newlines(gap).length <= 1 ? p : null;
+    gap += p.text;
+  }
+  return null;
 }
 
 /** The owners found on one side. */
@@ -660,10 +690,10 @@ function _splice(
   let b = end;
   while (b < old.length && old[b] !== '\n' && old[b] !== '\r') b += 1;
   // Whose owners, and marks, the new text takes on: the list itself when there is one, so that lines go on sharing it.
-  const taken: readonly Owner[] = !rewrite ? [...lost] : lists.length === 1 ? lists[0]! : [...new Set(lists.flat())];
-  const mixed = taken.length > 0 && (side === 'source'
+  let taken: readonly Owner[] = !rewrite ? [...lost] : lists.length === 1 ? lists[0]! : [...new Set(lists.flat())];
+  let mixed = taken.length > 0 && (side === 'source'
     ? [...deleted].some(p => (!p.owners.length || p.mixed) && hasInk(p.text))
-    : (rewrite === 'run' && text.split(/\r\n|\r|\n/).filter(hasInk).length > 1)
+    : (rewrite === 'run' && text.split(_NEWLINE).filter(hasInk).length > 1)
       || [...deleted].some(p => p.mixed && hasInk(p.text)));
   // Separate the touched line from untouched pieces on both sides.
   const [left, before_line] = _cut(head, head.size - _line_span(head.reversed()));
@@ -672,6 +702,25 @@ function _splice(
   const rhs = [...after_line];
   const l = lhs.findLast(p => hasInk(p.text)) ?? null;
   const r = rhs.find(p => hasInk(p.text)) ?? null;
+  // Translation written where a line of a longer translation stood stays that translation's: without an owner, the next
+  // paragraph waiting would take it as its own and never be translated.
+  if (side === 'target' && !taken.length && l === null && r === null && hasInk(text)) {
+    if (lists.length) { // over whole lines, in one step
+      taken = lists.length === 1 ? lists[0]! : [...new Set(lists.flat())];
+      mixed ||= [...deleted].some(p => p.mixed && hasInk(p.text));
+    } else if (!rewrite && ![...deleted].some(p => hasInk(p.text)) && !BLANK_LINE.test(strip(text))) {
+      // On a line emptied before: the records say whose line went. Several paragraphs arriving there are more than that
+      // line was.
+      const gone = new Set<Owner>();
+      for (const [, pieces] of cuts.held.values()) for (const list of ownerLists(pieces)) for (const k of list) gone.add(k);
+      const lead = text.slice(0, text.length - lstrip(text).length);
+      const tail = text.slice(rstrip(text).length);
+      for (const near of [_beside(left.reversed(), lead), _beside(right, tail)]) {
+        if (near && !taken.length) taken = near.owners.filter(k => gone.has(k));
+      }
+    }
+    if (taken.length && text.split(_NEWLINE).filter(hasInk).length > 1) mixed = true;
+  }
   const added: Piece[] = [];
   const moved: Span[] = [];
   let at = start;
@@ -752,12 +801,12 @@ function _splice(
   return next.with({ [name]: _bind(parts, patches) });
 }
 
-export type Slot = { start: number; end: number; at: number };
+export type Slot = { start: number; end: number; at: number; replace?: [number, number] };
 /** A slot with what `land` needs: where the translated part before it ends and the one after it starts, on both sides. */
 type InnerSlot = Slot & { before: Span | null; after: Span | null };
 
 /** `kept` is raised by the run, not by `plan`: translation a reopened manuscript already holds, on its first press. */
-export type NoticeKind = 'align' | 'mixed' | 'manual' | 'order' | 'rewrite' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
+export type NoticeKind = 'align' | 'mixed' | 'manual' | 'order' | 'rewrite' | 'changed' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
 export type Notice = { kind: NoticeKind; first: number; last: number };
 
 export type DoneRow = {
@@ -787,11 +836,337 @@ function _paired(gap: string, written: string): [Span[], Span[]] {
 
 type _Block = {
   start: number; end: number; keys: Map<Owner, Span>; left: number; right: number;
-  changed: boolean; vacant: boolean; cleared: boolean;
+  changed: boolean; vacant: boolean; cleared: boolean; stale: Span | null; others: readonly Span[];
 };
 
-const _block = (start: number, end: number, keys: Map<Owner, Span>, left = 0, right = 0, changed = false): _Block => (
-  { start, end, keys, left, right, changed, vacant: false, cleared: false });
+const _block = (
+  start: number, end: number, keys: Map<Owner, Span>, left = 0, right = 0, changed = false, stale: Span | null = null,
+): _Block => ({ start, end, keys, left, right, changed, vacant: false, cleared: false, stale, others: [] });
+
+/** What a text says, spacing and line breaks aside. */
+const _words = (text: string): string => text.replace(ALL_WHITE, '');
+
+/** Whether `words` read from `at` on (`step` 1) or up to it (-1). */
+function _stands(text: string, at: number, words: string, step: 1 | -1): boolean {
+  const back = step < 0 ? 1 : 0;
+  for (let i = step > 0 ? 0 : words.length - 1; i >= 0 && i < words.length; i += step) {
+    while (at - back >= 0 && at - back < text.length && SPACE.test(text[at - back]!)) at += step;
+    if (at - back < 0 || at - back >= text.length || text[at - back] !== words[i]) return false;
+    at += step;
+  }
+  return true;
+}
+
+/**
+ * `[a, b, owners]` of each stretch of source that no longer says what its translation was written from, in order. Owners
+ * whose text interleaves or is shared are one stretch. `translated`: the owners found on the target.
+ */
+function _changed(
+  doc: Document, translated: ReadonlySet<Owner>, srcRanges: readonly [number, number, Piece][] = _ranges(doc.src),
+): [number, number, Owner[]][] {
+  const lists = new Map<readonly Owner[], number[]>();
+  let held: readonly Owner[] | null = null;
+  let spans: number[] | null = null;
+  for (const [a, b, p] of srcRanges) {
+    if (p.owners !== held) {
+      held = p.owners;
+      if (held.length) {
+        spans = lists.get(held) ?? null;
+        if (!spans) lists.set(held, spans = []);
+      } else spans = null;
+    }
+    if (spans !== null) spans.push(a, b);
+  }
+  const s = doc.source;
+  // Most owners stand on a single list; keep extras separately to avoid a wrapper array per owner.
+  const firstOn = new Map<Owner, number[]>();
+  const extraOn = new Map<Owner, number[][]>();
+  for (const [owners, stretches] of lists) {
+    for (const k of owners) {
+      if (!translated.has(k)) continue;
+      const first = firstOn.get(k);
+      if (!first) firstOn.set(k, stretches);
+      else {
+        let more = extraOn.get(k);
+        if (!more) extraOn.set(k, more = [first]);
+        more.push(stretches);
+      }
+    }
+  }
+  const read = new Map<number[], string>();
+  const odd = new Set<Owner>();
+  for (const [k, first] of firstOn) {
+    const on = extraOn.get(k);
+    let a: number;
+    let b: number;
+    if (!on && first.length === 2) {
+      a = first[0]!;
+      b = first[1]!;
+      if (b - a === k.source.length && s.startsWith(k.source, a)) continue;
+    } else if (!on) {
+      a = first[0]!;
+      b = first[first.length - 1]!;
+    } else {
+      a = Infinity;
+      b = -Infinity;
+      for (const x of on) {
+        if (x[0]! < a) a = x[0]!;
+        const end = x[x.length - 1]!;
+        if (end > b) b = end;
+      }
+    }
+    const listOf = on ?? [first];
+    let size = 0;
+    for (const x of listOf) {
+      let cached = read.get(x);
+      if (cached === undefined) {
+        let out = '';
+        for (let i = 0; i < x.length; i += 2) out += _words(s.slice(x[i]!, x[i + 1]!));
+        read.set(x, cached = out);
+      }
+      size += cached.length;
+    }
+    const then = _words(k.source);
+    if (size === then.length) {
+      // One owner's words may be on several lists: joined as they stand.
+      let now: string;
+      if (!on) now = read.get(first)!;
+      else {
+        const flat: Span[] = [];
+        for (const x of on) for (let i = 0; i < x.length; i += 2) flat.push([x[i]!, x[i + 1]!]);
+        flat.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+        now = flat.map(([u, v]) => _words(s.slice(u, v))).join('');
+      }
+      if (now === then) continue;
+      // Whole lines moved elsewhere say what they said.
+      const nowLines: string[] = [];
+      for (const x of listOf) for (let i = 0; i < x.length; i += 2) nowLines.push(_words(s.slice(x[i]!, x[i + 1]!)));
+      nowLines.sort();
+      const thenLines = k.source.split(_NEWLINE).map(_words).filter(Boolean).sort();
+      if (nowLines.length === thenLines.length && nowLines.every((v, i) => v === thenLines[i])) continue;
+    } else if (size < then.length && (_stands(s, a, then, 1) || _stands(s, b, then, -1))) {
+      // Another translation took over part of it, which is still beside this one.
+      continue;
+    }
+    odd.add(k);
+  }
+  if (!odd.size) return [];
+  const groups: [number, number, Owner][] = [];
+  for (const [k, first] of firstOn) {
+    const on = extraOn.get(k);
+    if (!on) {
+      groups.push([first[0]!, first[first.length - 1]!, k]);
+      continue;
+    }
+    let a = Infinity;
+    let b = -Infinity;
+    for (const x of on) {
+      if (x[0]! < a) a = x[0]!;
+      const end = x[x.length - 1]!;
+      if (end > b) b = end;
+    }
+    groups.push([a, b, k]);
+  }
+  groups.sort((p, q) => p[0] - q[0] || p[1] - q[1]);
+  const out: [number, number, Owner[]][] = [];
+  let curA = 0;
+  let curB = -1;
+  let curFirst: Owner | null = null;
+  let curRest: Owner[] | null = null;
+  let curOdd = false;
+  const flush = () => {
+    if (!curOdd || !curFirst) return;
+    const keys = curRest ?? [curFirst];
+    if (!keys.every(k => k.source) || _words(s.slice(curA, curB)) !== keys.map(k => _words(k.source)).join('')) {
+      out.push([curA, curB, keys]);
+    }
+  };
+  for (const [a, b, k] of groups) {
+    if (curFirst && a < curB) {
+      if (b > curB) curB = b;
+      if (!curRest) curRest = [curFirst];
+      curRest.push(k);
+      curOdd ||= odd.has(k);
+    } else {
+      flush();
+      curA = a;
+      curB = b;
+      curFirst = k;
+      curRest = null;
+      curOdd = odd.has(k);
+    }
+  }
+  flush();
+  return out;
+}
+
+/** Whether `a` and `b` share any element, iterating the smaller set. */
+function _intersects<T>(a: ReadonlySet<T>, b: ReadonlySet<T>): boolean {
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  for (const x of small) if (big.has(x)) return true;
+  return false;
+}
+
+/** Whether a model wrote all their translation and a person chose none of it. */
+const _drafted = (owners: readonly Owner[]): boolean => owners.every(k => k.baseline !== null && !k.unit.human);
+
+/**
+ * For each non-overlapping `[a, b)` of source (ascending, UTF-16): the target range translating all and only it, `[]`
+ * when it has none, or `null` when `[a, b)` cuts a pair or other text shares that translation. Only blocks holding an
+ * owner found in a span are read through.
+ */
+function _translations_of(doc: Document, spans: readonly Span[]): (Span | [] | null)[] {
+  const starts = spans.map(([a]) => a);
+  const ends = spans.map(([, b]) => b);
+  const wanted = new Set<Owner>();
+  let pos = 0;
+  for (const run of doc.src.runs) {
+    if (bisectRight(ends, pos) < bisect(starts, pos + run.size)) for (const k of run.keys) wanted.add(k);
+    pos += run.size;
+  }
+  const home = new Map<Owner, number>();
+  const inside = spans.map(() => new Set<Owner>());
+  const doneInside = new Map<readonly Owner[], Set<number>>();
+  const doneHome = new Map<readonly Owner[], Set<number>>();
+  pos = 0;
+  for (const run of doc.src.runs) {
+    if (!_intersects(run.keys, wanted)) {
+      pos += run.size;
+      continue;
+    }
+    for (const p of run.items) {
+      const end = pos + p.text.length;
+      const first = bisectRight(ends, pos);
+      const last = bisect(starts, end);
+      let at = -1;
+      if (last - first === 1) {
+        const [a, b] = spans[first]!;
+        if (!hasInk(p.text.slice(0, Math.max(0, a - pos))) && !hasInk(p.text.slice(b - pos))) at = first;
+      }
+      if (p.owners.length) {
+        for (let i = first; i < last; i += 1) {
+          let seen = doneInside.get(p.owners);
+          if (!seen) doneInside.set(p.owners, seen = new Set());
+          if (!seen.has(i)) {
+            seen.add(i);
+            for (const k of p.owners) inside[i]!.add(k);
+          }
+        }
+        let seen = doneHome.get(p.owners);
+        if (!seen) doneHome.set(p.owners, seen = new Set());
+        if (!seen.has(at)) {
+          seen.add(at);
+          for (const k of p.owners) {
+            const held = home.get(k);
+            if (held === undefined) home.set(k, at);
+            else if (held !== at) home.set(k, -1);
+          }
+        }
+      }
+      pos = end;
+    }
+  }
+  const clean = inside.map((keys, i) => {
+    for (const k of keys) if (home.get(k) !== i) return false;
+    return true;
+  });
+  // Per span: `[firstCount, lastCount, pieceCount, firstPos, lastEnd]`, avoiding per-piece array allocations.
+  const firstCount = new Int32Array(spans.length);
+  const lastCount = new Int32Array(spans.length);
+  const pieceCount = new Int32Array(spans.length);
+  const firstPos = new Int32Array(spans.length);
+  const lastEnd = new Int32Array(spans.length);
+  const homes = new Map<readonly Owner[], readonly number[]>();
+  const sole = new Map<readonly Owner[], Unit | false>();
+  const heads = new Map<number, Map<Unit, number>>();
+  const beside = new Set<number>();
+  const written = _keys(doc.src);
+  let count = 0;
+  pos = 0;
+  for (const run of doc.tgt.runs) {
+    if (!_intersects(run.keys, wanted)) {
+      if (run.ranges[0].length) count += 1;
+      pos += run.size;
+      continue;
+    }
+    for (const p of run.items) {
+      const end = pos + p.text.length;
+      if (p.text.length && !SPACE.test(p.text[0]!)) {
+        let found = homes.get(p.owners);
+        if (!found) {
+          const set = new Set<number>();
+          for (const k of p.owners) if (written.has(k)) set.add(home.get(k) ?? -1);
+          homes.set(p.owners, found = [...set]);
+        }
+        for (let f = 0; f < found.length; f += 1) {
+          const i = found[f]!;
+          if (i < 0) continue;
+          if (found.length !== 1) clean[i] = false;
+          if (!pieceCount[i]) {
+            firstCount[i] = count;
+            firstPos[i] = pos;
+          }
+          lastCount[i] = count;
+          lastEnd[i] = end;
+          pieceCount[i] = (pieceCount[i] ?? 0) + 1;
+          if (!p.mixed) continue;
+          let unit = sole.get(p.owners);
+          if (unit === undefined) {
+            const units = new Set(p.owners.map(k => k.unit));
+            unit = units.size === 1 ? units.values().next().value! : false;
+            sole.set(p.owners, unit);
+          }
+          if (unit) {
+            let ofSpan = heads.get(i);
+            if (!ofSpan) heads.set(i, ofSpan = new Map());
+            let head = ofSpan.get(unit);
+            if (head === undefined) ofSpan.set(unit, head = pos);
+            if (/[\r\n]/.test(doc.target.slice(head, end))) beside.add(i);
+          }
+        }
+        count += 1;
+      }
+      pos = end;
+    }
+  }
+  return clean.map((ok, i) => {
+    const n = pieceCount[i]!;
+    if (!ok || beside.has(i) || (n && lastCount[i]! - firstCount[i]! + 1 !== n)) return null;
+    return n ? [firstPos[i]!, lastEnd[i]!] : [];
+  });
+}
+
+/**
+ * The target range (code points) translating all and only `[a, b)` of source, `[]` when it has none, or `null` when
+ * `[a, b)` cuts a pair or other text shares that translation.
+ */
+export function translation_of(doc: Document, a: number, b: number): [number, number] | [] | null {
+  const from = offsets(doc.source);
+  const found = _translations_of(doc, [[from.unit(a), from.unit(b)]])[0]!;
+  if (!found || !found.length) return found;
+  const to = offsets(doc.target);
+  return [to.point(found[0]), to.point(found[1])];
+}
+
+/**
+ * `[a, b, owners, [x, y]]` for those of `changed` whose translation still is what a model wrote: only there may a new
+ * one be written over it.
+ */
+function _replaceable(
+  doc: Document, changed: readonly [number, number, Owner[]][],
+): [number, number, Owner[], Span][] {
+  if (!changed.length) return [];
+  const spans = _translations_of(doc, changed.map(([a, b]): Span => [a, b]));
+  const out: [number, number, Owner[], Span][] = [];
+  changed.forEach(([a, b, owners], i) => {
+    const span = spans[i];
+    if (span && span.length === 2 && _drafted(owners)
+        && _words(doc.target.slice(span[0], span[1])) === owners.map(k => _words(k.baseline!)).join('')) {
+      out.push([a, b, owners, span]);
+    }
+  });
+  return out;
+}
 
 /** Add the owners of a later block; an owner in both now reaches from its first piece to its last. */
 function _join(into: Map<Owner, Span>, more: Map<Owner, Span>) {
@@ -804,12 +1179,18 @@ type Target = [number, number, boolean];
 /** A stretch of translation with no live source: where it is, and whether it was typed. */
 type Manual = [number, number, boolean];
 
-function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manual[]] {
+function _blocks(
+  doc: Document, warn: Warn, replaced: readonly [number, number, Owner[], Span][] = [],
+  srcRanges: readonly [number, number, Piece][] = _ranges(doc.src),
+): [_Block[], Map<Owner, Target>, Manual[]] {
   const layout = doc.source.replaceAll('\r', '\n');
   const live = _keys(doc.src);
   const targets = new Map<Owner, Target>();
   const manual: Manual[] = [];
   const blocks: _Block[] = [];
+  const starts: number[] = [];
+  const ends: number[] = [];
+  const holders: (readonly Owner[])[] = [];
   const written = _ranges(doc.tgt);
   // Owners whose translation is read again after another's: part of it moved.
   let last: readonly Owner[] = NONE;
@@ -830,6 +1211,9 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
       manual.push([x, y, !p.original]);
       continue;
     }
+    starts.push(x);
+    ends.push(y);
+    holders.push(p.owners);
     if (p.owners === held) {
       reach = y;
       kept &&= p.original;
@@ -855,8 +1239,7 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
   let high = -1;
   const seen = new Set<Owner>();
   let before = new Map<Owner, Span>();
-  const originals = new Set<number>();
-  const rewritten = new Map<number, number>();
+  let redoIndex = 0;
   // As above: the list of the stretch before, and where it now ends.
   let above: readonly Owner[] | null = null;
   let further: number | null = null;
@@ -866,7 +1249,21 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
     for (const key of before.keys()) spans.set(key, [spans.get(key)![0], further]);
     further = null;
   };
-  for (const [a, b, p] of _ranges(doc.src)) {
+  for (const [a, b, p] of srcRanges) {
+    while (redoIndex < replaced.length && a >= replaced[redoIndex]![1]) redoIndex += 1;
+    const redo = redoIndex < replaced.length ? replaced[redoIndex]! : null;
+    if (redo && a >= redo[0]) {
+      const [lo, hi, owners, over] = redo;
+      if (blocks.at(-1)?.stale !== over) {
+        stretch();
+        above = null;
+        before = new Map();
+        for (const k of owners) seen.add(k);
+        high = Math.max(high, over[0]);
+        blocks.push(_block(lo, hi, new Map(owners.map(k => [k, [lo, hi] as Span])), over[0], over[1], true, over));
+      }
+      continue;
+    }
     const again = p.owners === above;
     if (!again) stretch();
     let keys = before;
@@ -886,9 +1283,6 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
       prev.vacant ||= !p.owners.length;
       continue;
     }
-    const line = rfind(layout, '\n', a) + 1;
-    if (p.original) originals.add(line);
-    else rewritten.set(line, b);
     let changed = !p.original || p.mixed;
     for (const key of again ? NONE : keys.keys()) {
       const [from] = targets.get(key)!;
@@ -920,7 +1314,7 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
         y = Math.max(y, targets.get(other)![1]);
       }
     }
-    if (prev && prev.keys.size && (key.unit === prev.keys.keys().next().value!.unit || (x < prev.right && y > prev.left)
+    if (prev && prev.keys.size && !prev.stale && (key.unit === prev.keys.keys().next().value!.unit || (x < prev.right && y > prev.left)
         || (x >= prev.right && layout.slice(prev.end, a).includes('\n') && !_break(doc.target.slice(prev.right, x))))) {
       prev.end = b;
       prev.left = Math.min(x, prev.left);
@@ -932,19 +1326,83 @@ function _blocks(doc: Document, warn: Warn): [_Block[], Map<Owner, Target>, Manu
     }
   }
   stretch();
-  for (const [a, b] of rewritten) if (!originals.has(a)) warn(a, b, 'rewrite');
   // A single translation spanning a gap belongs to its first block.
   for (let i = 1; i < blocks.length - 1; i += 1) {
     if (blocks[i]!.keys.size) continue;
-    const before = blocks[i - 1]!;
-    const after = blocks[i + 1]!;
-    if (before.right === after.left && layout.slice(before.end, after.start).includes('\n')) {
-      before.right = after.right;
-      before.changed = true;
-      _join(before.keys, after.keys);
+    const beforeBlock = blocks[i - 1]!;
+    const afterBlock = blocks[i + 1]!;
+    if (beforeBlock.right === afterBlock.left && layout.slice(beforeBlock.end, afterBlock.start).includes('\n')
+        && !(beforeBlock.stale || afterBlock.stale)) {
+      beforeBlock.right = afterBlock.right;
+      beforeBlock.changed = true;
+      _join(beforeBlock.keys, afterBlock.keys);
     }
   }
+  _find_others(blocks, starts, ends, holders, live);
   return [blocks, targets, manual];
+}
+
+/** A block's translation runs from the first to the last word of its owners'. Note what lies between that translates live source of other blocks. */
+function _find_others(
+  blocks: readonly _Block[], starts: readonly number[], ends: readonly number[],
+  holders: readonly (readonly Owner[])[], live: ReadonlySet<Owner>,
+): void {
+  const other = new Map<readonly Owner[], boolean>();
+  for (const block of blocks) {
+    if (!block.keys.size || block.stale) continue;
+    const first = bisect(starts, block.left);
+    // In the usual case the block's translation is one range: nothing lies between its ends.
+    if (first + 1 >= starts.length || starts[first + 1]! >= block.right) continue;
+    const others: Span[] = [];
+    other.clear();
+    const stop = bisect(starts, block.right);
+    for (let i = first; i < stop; i += 1) {
+      const owners = holders[i]!;
+      let found = other.get(owners);
+      if (found === undefined) {
+        found = owners.every(k => !block.keys.has(k)) && owners.some(k => live.has(k));
+        other.set(owners, found);
+      }
+      if (found) others.push([starts[i]!, ends[i]!]);
+    }
+    if (others.length) block.others = others;
+  }
+}
+
+/**
+ * `[left, right)` of `t` less the other blocks' stretches. Of the blanks around and between those taken out together one
+ * run stays: the first that breaks the line, else the first there is.
+ */
+function _own_text(t: string, block: _Block): string {
+  if (!block.others.length) return t.slice(block.left, block.right);
+  const parts: string[] = [];
+  let before = '';
+  let pos = block.left;
+  for (const [x, y] of [...block.others, [block.right, block.right] as Span]) {
+    const chunk = t.slice(pos, x);
+    pos = y;
+    const words = strip(chunk);
+    const head = chunk.slice(0, chunk.length - lstrip(chunk).length);
+    if (head && (!before || (/[\r\n]/.test(head) && !/[\r\n]/.test(before)))) before = head;
+    if (words) {
+      if (parts.length) parts.push(before);
+      parts.push(words);
+      before = chunk.slice(rstrip(chunk).length);
+    }
+  }
+  return parts.join('');
+}
+
+/** Lines `[first, last)` of `then` that `now` no longer says. */
+function _differing(nowText: string, thenText: string): [number, number] {
+  const now = _rows(nowText).map(([a, b]) => _words(nowText.slice(a, b)));
+  const then = _rows(thenText).map(([a, b]) => _words(thenText.slice(a, b)));
+  let head = 0;
+  let tail = 0;
+  const limit = Math.min(now.length, then.length);
+  while (head < limit && now[head] === then[head]) head += 1;
+  while (tail < limit - head && now[now.length - 1 - tail] === then[then.length - 1 - tail]) tail += 1;
+  return [head, then.length - tail];
 }
 
 /** Whether only blanks share the lines of `s[a:b]`. Looks no further than them: it is asked for every changed row. */
@@ -964,7 +1422,7 @@ function _done(
   const raw = unit.source;
   const lo = a - (raw.length - lstrip(raw).length);
   if (lo >= floor && strip(raw) === s.slice(a, b) && s.startsWith(raw, lo)) [a, b] = [lo, lo + raw.length];
-  const text = t.slice(block.left, block.right);
+  const text = _own_text(t, block);
   const full = s.slice(a, b) === raw;
   const row: DoneRow = { start: a, end: b, origin: 'machine', target: text };
   if (full && !block.changed && !unit.human && text === strip(unit.target)
@@ -973,9 +1431,23 @@ function _done(
     return row;
   }
   const units = [...new Set(keys.map(key => key.unit))];
-  const counts = [_rows(s.slice(a, b)).length, _rows(text).length];
+  const rows = _rows(s.slice(a, b));
+  const counts = [rows.length, _rows(text).length];
   if ((counts[0] !== unit.lines[0] || counts[1] !== unit.lines[1])
-      && (counts[0] !== counts[1] || unit.lines[0] !== unit.lines[1])) warn(a, b, 'mismatch');
+      && (counts[0] !== counts[1] || unit.lines[0] !== unit.lines[1])) {
+    // Lines only split or run together, every word kept, differ in nothing.
+    const same = _words(s.slice(a, b)) === units.map(u => _words(u.source)).join('');
+    if (!(same && _words(text) === units.map(u => _words(u.target)).join(''))) {
+      // Each line had its own translation: name those whose translation differs.
+      if (same && units.length === 1 && unit.lines[0] === rows.length && unit.lines[1] === rows.length) {
+        const [firstLine, rawLast] = _differing(text, unit.target);
+        const lastLine = Math.min(Math.max(rawLast, firstLine + 1), rows.length);
+        warn(a + rows[Math.min(firstLine, rows.length - 1)]![0], a + rows[lastLine - 1]![1], 'mismatch');
+      } else {
+        warn(a, b, 'mismatch');
+      }
+    }
+  }
   // The whole unit is still here, its source rewritten or not. A row sharing a source line may be only a part of its
   // unit, so units run together on one line are compared only while their source is unchanged.
   const whole = full || (units.length === 1 && keys.length === unit.lines[0] && _alone(s, a, b));
@@ -1015,7 +1487,12 @@ export function plan(doc: Document): Plan {
   const to = offsets(result.document.target);
   return {
     document: result.document,
-    pending: result.pending.map(slot => ({ start: from.point(slot.start), end: from.point(slot.end), at: to.point(slot.at) })),
+    pending: result.pending.map(slot => ({
+      start: from.point(slot.start),
+      end: from.point(slot.end),
+      at: to.point(slot.at),
+      ...(slot.replace ? { replace: [to.point(slot.replace[0]), to.point(slot.replace[1])] as [number, number] } : {}),
+    })),
     notices: result.notices,
     done: result.done.map(row => ({ ...row, start: from.point(row.start), end: from.point(row.end) })),
   };
@@ -1052,12 +1529,19 @@ function _plan(given: Document): InnerPlan {
   const warn: Warn = (a, b, kind) => {
     breaks ??= Array.from(s.matchAll(_NEWLINE), m => m.index);
     let first = bisect(breaks, a) + 1;
-    if (kind === 'rewrite' && notices.at(-1)?.kind === kind && notices.at(-1)!.last + 1 === first) first = notices.pop()!.first;
+    if ((kind === 'rewrite' || kind === 'changed') && notices.at(-1)?.kind === kind && notices.at(-1)!.last + 1 === first) {
+      first = notices.pop()!.first;
+    }
     notices.push({ kind, first, last: bisect(breaks, Math.max(a, b - 1)) + 1 });
   };
 
   doc = _recover(_recover(doc, 'source'), 'target');
-  const [blocks, targets, manual] = _blocks(doc, warn);
+  const srcRanges = _ranges(doc.src);
+  const changed = _changed(doc, _keys(doc.tgt), srcRanges);
+  const replaced = _replaceable(doc, changed);
+  const [blocks, targets, manual] = _blocks(doc, warn, replaced, srcRanges);
+  const redone = new Set(replaced.map(([a]) => a));
+  for (const [a, b] of changed) warn(a, b, redone.has(a) ? 'changed' : 'rewrite');
   const used = new Set<Owner>();
   const patches: Patch[] = [];
   const translations: Patch[] = [];
@@ -1067,6 +1551,23 @@ function _plan(given: Document): InnerPlan {
     const { start: a, end: b } = block;
     const prev = i ? blocks[i - 1]! : null;
     const nxt = blocks[i + 1] ?? null;
+    const opening = () => {
+      if (!prev) return 0;
+      const line = Math.max(rfind(s, '\n', a), rfind(s, '\r', a)) + 1;
+      return Math.max(line, done.length ? done.at(-1)!.end : prev.end, pending.length ? pending.at(-1)!.end : 0);
+    };
+    if (block.stale) {
+      for (const key of block.keys.keys()) used.add(key);
+      pending.push({
+        start: opening(),
+        end: nxt ? b : s.length,
+        at: block.stale[0],
+        before: prev ? [prev.end, prev.right] : null,
+        after: nxt ? [nxt.start, nxt.left] : null,
+        replace: block.stale,
+      });
+      continue;
+    }
     if (block.keys.size) {
       if ([...block.keys.keys()].every(key => !used.has(key))) {
         done.push(_done(block, targets, s, t, warn, Math.max(done.at(-1)?.end ?? 0, pending.at(-1)?.end ?? 0)));
@@ -1109,9 +1610,8 @@ function _plan(given: Document): InnerPlan {
       const sep = _break(s.slice(b, nxt.start));
       if (t.slice(lo, at).endsWith(sep) && (!prev || _break(t.slice(lo, at - sep.length)))) at -= sep.length;
     } else if (hasInk(t.slice(at, hi))) at = hi;
-    const line = Math.max(rfind(s, '\n', a), rfind(s, '\r', a)) + 1;
     pending.push({
-      start: prev ? Math.max(line, done.length ? done.at(-1)!.end : prev.end) : 0,
+      start: opening(),
       end: nxt ? b : s.length,
       at,
       before: prev ? [prev.end, prev.right] : null,
@@ -1119,12 +1619,13 @@ function _plan(given: Document): InnerPlan {
     });
   }
   // Lines already called rewritten need no second sentence about their counts.
-  const covered = notices.filter(n => n.kind === 'rewrite').map((n): Span => [n.first, n.last]).sort((p, q) => p[0] - q[0]);
+  const covered = notices.filter(n => n.kind === 'rewrite' || n.kind === 'changed')
+    .map((n): Span => [n.first, n.last]).sort((p, q) => p[0] - q[0] || p[1] - q[1]);
   const firsts = covered.map(([first]) => first);
   notices = notices.filter(n => {
     if (n.kind !== 'mismatch') return true;
-    const i = bisect(firsts, n.first + 1) - 1;
-    return !(i >= 0 && n.last <= covered[i]![1]);
+    const i = bisect(firsts, n.last + 1) - 1;
+    return !(i >= 0 && n.first <= covered[i]![1]);
   });
   if (patches.length) {
     const spans = translations.map(([a, b]): Span => [a, b]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
@@ -1205,6 +1706,13 @@ export function mark(result: Plan, request: unknown): Document {
 export function land(
   doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
 ): Document | null {
+  return land_over(doc, request, sent, start, end, text, refs)?.[0] ?? null;
+}
+
+/** `land`: `[the document, the translation range (code points) written over or null]`. */
+export function land_over(
+  doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
+): [Document, [number, number] | null] | null {
   const from = offsets(sent);
   if (request === null || request === undefined || !(0 <= start && start < end && end <= from.length)) return null;
   const first = from.unit(start);
@@ -1232,6 +1740,13 @@ export function land(
   if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
   for (const slot of _checked(doc).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
+    if (slot.replace) {
+      const to = offsets(doc.target);
+      return [
+        _replace_pair(doc, a, b, slot.replace[0], slot.replace[1], text, refs, false),
+        [to.point(slot.replace[0]), to.point(slot.replace[1])],
+      ];
+    }
     const raw = doc.source.slice(a, b);
     let x = slot.at;
     const before = slot.before ? doc.source.slice(slot.before[0], a) : '';
@@ -1275,13 +1790,13 @@ export function land(
       spaced = !!suffix || SPACE.test(doc.source.slice(b - 1, b + 1));
       suffix = spaced && !SPACE.test(rest.slice(0, 1)) ? _seam(core, rest) : '';
     }
-    const [source, written] = _pair(raw, core, null, refs);
+    const [source, written] = _pair(raw, core, null, refs, false, false, true);
     const added = _pieces(prefix).concat(written, _pieces(suffix));
-    return doc.with({
+    return [doc.with({
       src: _bind(doc.src, [[a, b, source]]),
       target: doc.target.slice(0, x) + prefix + core + suffix + doc.target.slice(x),
       tgt: _bind(doc.tgt, [[x, x, added]]),
-    });
+    }), null];
   }
   return null;
 }
@@ -1303,6 +1818,18 @@ export function spacing(before: string, text: string): [string, string] {
   return [!before || !hasInk(before) ? '' : _seam(before, core), core];
 }
 
+function _replace_pair(
+  doc: Document, start: number, end: number, left: number, right: number, text: string, refs: readonly Ref[], human: boolean,
+): Document {
+  const [lead, core] = spacing(doc.target.slice(Math.max(left - 1, 0), left), text);
+  const [source, written] = _pair(doc.source.slice(start, end), core, null, refs, human, false, !human);
+  return doc.with({
+    src: _bind(doc.src, [[start, end, source]]),
+    target: doc.target.slice(0, left) + lead + core + doc.target.slice(right),
+    tgt: _bind(doc.tgt, [[left, right, _pieces(lead).concat(written)]]),
+  });
+}
+
 /**
  * Write `text` over `x:y` of the translation as the translation of `a:b` of the source: a segment translated again, or
  * one a person chose from memory or the panel (`human`).
@@ -1312,14 +1839,7 @@ export function replace_pair(
 ): Document {
   const from = offsets(doc.source);
   const to = offsets(doc.target);
-  const [start, end, left, right] = [from.unit(a), from.unit(b), to.unit(x), to.unit(y)];
-  const [lead, core] = spacing(doc.target.slice(Math.max(left - 1, 0), left), text);
-  const [source, written] = _pair(doc.source.slice(start, end), core, null, refs, human);
-  return doc.with({
-    src: _bind(doc.src, [[start, end, source]]),
-    target: doc.target.slice(0, left) + lead + core + doc.target.slice(right),
-    tgt: _bind(doc.tgt, [[left, right, _pieces(lead).concat(written)]]),
-  });
+  return _replace_pair(doc, from.unit(a), from.unit(b), to.unit(x), to.unit(y), text, refs, human);
 }
 
 /**
@@ -1370,9 +1890,11 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
     const typed = hand.some(([l, r]) => l < y && x < r);
     const human = typed || rows.some(done => done.origin === 'human');
     // What the machine had, so that only what the user changed stays claimed.
+    const had = old.filter(([block]) => block.left < y && x < block.right).flatMap(([block]) => [...block.keys.keys()]);
+    const drafted = had.length > 0 && had.every(k => k.baseline !== null);
     const before = rows.map(done => (done.origin === 'human' ? done.baseline : done.target)).filter(Boolean).join('\n');
     const refs = new Map(rows.flatMap(done => done.refs ?? []).map(ref => [JSON.stringify([ref.kind, ref.source, ref.target]), ref]));
-    const [first, second] = _pair(doc.source.slice(a, b), doc.target.slice(x, y), before || null, [...refs.values()], human, typed);
+    const [first, second] = _pair(doc.source.slice(a, b), doc.target.slice(x, y), before || null, [...refs.values()], human, typed, drafted);
     now = now.with({ src: _bind(now.src, [[a, b, first]]), tgt: _bind(now.tgt, [[x, y, second]]) });
   }
   // The user has said what belongs to what: stop re-inferring it on every press.
@@ -1383,4 +1905,4 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
 export const untranslatedSpans = (doc: Document): Span[] => (
   _blocks(doc, () => {})[0].filter(block => !block.keys.size).map((block): Span => [block.start, block.end]));
 
-export { SPACE, _pieces, _recover };
+export { SPACE, _changed, _keys, _pieces, _recover, _rows };

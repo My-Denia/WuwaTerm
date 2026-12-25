@@ -2135,7 +2135,7 @@
       "additionalProperties": false,
       "required": ["version", "flags", "source", "target", "attrs", "owners", "units", "removed_source", "removed_target"],
       "properties": {
-        "version": { "const": 1 },
+        "version": { "enum": [1, 2] },
         "flags": { "type": "integer", "minimum": 0, "maximum": 7 },
         "source": { "$ref": "#/$defs/StateRuns" },
         "target": { "$ref": "#/$defs/StateRuns" },

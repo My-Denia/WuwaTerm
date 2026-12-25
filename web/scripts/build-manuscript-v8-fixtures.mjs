@@ -30,7 +30,7 @@ function translated(rows) {
     if (made === null) continue;
     const left = to;
     to += [...made].length + 2;
-    units.push({ start, end: start + [...given].length, left, right: left + [...made].length });
+    units.push({ start, end: start + [...given].length, left, right: left + [...made].length, drafted: true });
   }
   return Document.seed(source, target, units);
 }
@@ -115,7 +115,7 @@ export function buildFixtures() {
   files.set('invalid-v8-format-v7.json', JSON.stringify({ ...x(), format: WORKFILE_FORMAT_V7 }));
   files.set('invalid-v8-unknown-top-level.json', JSON.stringify({ ...x(), future_field: 1 }));
   files.set('invalid-v8-forbidden-key.json', base.replace('"translation_state":{', '"translation_state":{"__proto__":{"polluted":true},'));
-  files.set('invalid-v8-duplicate-key.json', base.replace('"translation_state":{', '"translation_state":{"version":1,'));
+  files.set('invalid-v8-duplicate-key.json', base.replace('"translation_state":{', '"translation_state":{"version":2,'));
   // The v8 label spelled `\u0038` before a real v5 one: JSON.parse keeps the last, so only a scan of the text sees both.
   files.set('invalid-escaped-v8-format-duplicate.json', `{"format":"wuwaterm-manuscript-v\\u0038",${readFileSync(V5_FILE, 'utf8').slice(1)}`);
 
@@ -125,7 +125,7 @@ export function buildFixtures() {
   const invalid = (file, error, schema) => ({ file, error, ...(schema ? { schema } : {}) });
   const cases = {
     format: WORKFILE_FORMAT_V8,
-    limits: { max_workfile_bytes: MAX_V8_BYTES, state_version: 1 },
+    limits: { max_workfile_bytes: MAX_V8_BYTES, state_version: 2 },
     valid: [
       valid('valid-v8-basic.json', 'read', 'One paragraph as translated, one reworded by hand (its machine wording stays), one waiting.'),
       valid('valid-v8-deleted-source.json', 'read', 'A deleted source paragraph leaves no text behind.'),

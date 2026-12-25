@@ -2,7 +2,7 @@
   "format": "wuwaterm-manuscript-v8",
   "limits": {
     "max_workfile_bytes": 46137344,
-    "state_version": 1
+    "state_version": 2
   },
   "valid": [
     {
