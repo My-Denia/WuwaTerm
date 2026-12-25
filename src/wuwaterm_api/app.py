@@ -379,7 +379,9 @@ def _error_response(exc: ApiError, request: Request) -> JSONResponse:
     """
     return JSONResponse(
         status_code=exc.status_code,
-        content=error_body(exc.code, exc.message, request_id(request)),
+        content=error_body(
+            exc.code, exc.message, request_id(request), detail=exc.detail
+        ),
         headers=exc.headers or None,
     )
 

@@ -173,7 +173,12 @@ from .knowledge_runtime import (
     KnowledgeUnavailableError as KnowledgeUnavailableError,
     project_knowledge_query_result as project_knowledge_query_result,
 )
-from .llm_transport import warm_model_tls as warm_model_tls
+from .llm_transport import (
+    LLM_FAILURE_DETAIL_CODES as LLM_FAILURE_DETAIL_CODES,
+    LlmFailureDetail as LlmFailureDetail,
+    llm_failure_detail_for_wire as llm_failure_detail_for_wire,
+    warm_model_tls as warm_model_tls,
+)
 from .prompt_references import (
     PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES as PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES,
     PROMPT_REFERENCES_MAX_CALLS as PROMPT_REFERENCES_MAX_CALLS,
@@ -184,7 +189,10 @@ from .prompt_references import (
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
 )
-from .provider_capabilities import DEFAULT_PROVIDER_PROFILE
+from .provider_capabilities import (
+    DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
+    default_provider_profile_for_endpoint,
+)
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
@@ -916,6 +924,9 @@ def document_events(
                     return UnitResult(TranslationOutcome(
                         KIND_ERROR, TRANSLATION_UNAVAILABLE_NOTICE, request.to_chinese,
                         error_code=ERROR_LLM_UNAVAILABLE,
+                        llm_failure=LLMFailureDiagnostic(
+                            "translation_unavailable", detail="not_configured"
+                        ),
                     ))
                 outcome = stage.outcome or await _translate_prepared(
                     runtime.translator, job, stage.prepared, request.to_chinese, request.retrieval_mode,
@@ -1476,7 +1487,10 @@ def build_translator(
     if provider_profile is not None:
         resolved_profile = provider_profile
     elif llm_config is not None:
-        resolved_profile = DEFAULT_PROVIDER_PROFILE
+        resolved_profile = default_provider_profile_for_endpoint(
+            llm_config.normalized_base_url(),
+            llm_config.normalized_model(),
+        )
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
     return SentenceTranslator(

@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import { failureDetails, fill, msg, summaryHeadline, summarySentence } from '../lib/messages.ts';
+import { failureDetails, fill, llmFailureDetailMessage, msg, summaryHeadline, summarySentence } from '../lib/messages.ts';
+import { installLocalCore } from '../lib/ui-runtime.ts';
 import { htmlLang, numberLocale, ogLocale, uiLanguageOrZh } from '../lib/ui-language.ts';
 import { summarizeReview, summarizeReviewParts } from '../lib/review-report.js';
 import { compareReports, parseWorkfile } from '../lib/manuscript.js';
@@ -155,5 +156,26 @@ test('failure lines: a long wait is stated, a short text is not told to split, a
       [f.causeUnavailable, f.adviceTranslation]);
     // A term check calls no model: no wait line, the plain retry advice.
     assert.deepEqual(failureDetails(lang, { kind: 'review', reason: 'llm_unavailable', waitedSeconds: 60 }), [f.causeUnavailable, f.adviceReview]);
+  }
+});
+
+test('llm failure detail messages are hidden on the public site and shown in self-hosted/local runtimes', () => {
+  const prev = process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;
+  try {
+    delete process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;
+    installLocalCore(undefined);
+    assert.equal(llmFailureDetailMessage('zh', 'auth_failed'), null);
+    assert.equal(llmFailureDetailMessage('en', 'model_not_found'), null);
+
+    process.env.NEXT_PUBLIC_WUWATERM_SELFHOST = '1';
+    assert.match(llmFailureDetailMessage('zh', 'auth_failed') ?? '', /401\/403/u);
+    assert.match(llmFailureDetailMessage('zh', 'model_not_found') ?? '', /404/u);
+    assert.match(llmFailureDetailMessage('zh', 'invalid_parameters') ?? '', /400/u);
+    assert.match(llmFailureDetailMessage('zh', 'timeout') ?? '', /WUWATERM_API_LLM_TIMEOUT_SECONDS/u);
+    assert.match(llmFailureDetailMessage('zh', 'truncated_output') ?? '', /截断/u);
+    assert.equal(llmFailureDetailMessage('zh', 'unknown_code'), null);
+  } finally {
+    if (prev === undefined) delete process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;
+    else process.env.NEXT_PUBLIC_WUWATERM_SELFHOST = prev;
   }
 });

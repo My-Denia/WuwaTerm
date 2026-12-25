@@ -9,6 +9,7 @@ import {
   DOCUMENT_PARTIAL_REASONS,
   DOCUMENT_SEGMENT_KINDS,
   DOCUMENT_TRANSLATION_WIRE_KEYS,
+  LLM_FAILURE_DETAILS,
 } from '../../lib/document-wire.js';
 import {
   DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS,
@@ -175,6 +176,8 @@ test('every Web wire key is published by Core OpenAPI; Core may add fields the B
     assert.deepEqual([...DOCUMENT_SEGMENT_KINDS], schemas.DocumentSegmentEventBody.properties.kind.enum);
     const reasons = schemas.DocumentCompleteEventBody.properties.reason.anyOf.find(s => Array.isArray(s.enum)).enum;
     assert.deepEqual([...DOCUMENT_PARTIAL_REASONS], reasons);
+    const detailEnum = schemas.DocumentErrorEventBody.properties.detail.anyOf.find(s => Array.isArray(s.enum)).enum;
+    assert.deepEqual([...LLM_FAILURE_DETAILS], detailEnum);
   }
   if (hasKnowledgeInspect) {
     const dirEnum = schemas.KnowledgeInspectRequestBody.properties.direction.anyOf.find(s => Array.isArray(s.enum)).enum;

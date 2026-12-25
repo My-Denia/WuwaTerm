@@ -29,6 +29,7 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 LOGGER = logging.getLogger(__name__)
 
@@ -680,6 +681,41 @@ def provider_profile_from_config(config: Mapping[str, Any]) -> ProviderProfile:
     )
 
 
+def is_deepseek_endpoint(base_url: str, model: str = "") -> bool:
+    """Return True when the configured URL or model targets DeepSeek."""
+    cleaned_url = (base_url or "").strip()
+    if cleaned_url:
+        host = (urlsplit(cleaned_url).hostname or "").strip().lower()
+        if host == "deepseek.com" or host.endswith(".deepseek.com"):
+            return True
+    cleaned_model = (model or "").strip().lower()
+    if cleaned_model and (
+        cleaned_model.startswith("deepseek") or "/deepseek" in cleaned_model
+    ):
+        return True
+    return False
+
+
+def default_provider_profile_for_endpoint(
+    base_url: str, model: str = ""
+) -> ProviderProfile:
+    """Pick the default profile when no explicit profile is configured.
+
+    DeepSeek endpoints (including proxies targeting a DeepSeek model) and
+    unconfigured environments keep ``DEFAULT_PROVIDER_PROFILE`` so existing
+    DeepSeek deployments stay byte-for-byte unchanged. Any other configured
+    OpenAI-compatible endpoint defaults to ``OPENAI_REASONING_PROVIDER_PROFILE``,
+    which omits DeepSeek-specific ``thinking`` fields when thinking is disabled.
+    """
+    cleaned_url = (base_url or "").strip()
+    cleaned_model = (model or "").strip()
+    if not cleaned_url and not cleaned_model:
+        return DEFAULT_PROVIDER_PROFILE
+    if is_deepseek_endpoint(cleaned_url, cleaned_model):
+        return DEFAULT_PROVIDER_PROFILE
+    return OPENAI_REASONING_PROVIDER_PROFILE
+
+
 def resolve_provider_profile_from_env(
     *,
     logger: logging.Logger | None = None,
@@ -689,7 +725,9 @@ def resolve_provider_profile_from_env(
     Precedence:
     1. ``WUWATERM_PROVIDER_CAPABILITIES_JSON`` (declarative JSON object).
     2. ``WUWATERM_PROVIDER_PROFILE`` (named built-in profile).
-    3. ``DEFAULT_PROVIDER_PROFILE`` (DeepSeek OpenAI-compatible default).
+    3. Endpoint-aware default: ``DEFAULT_PROVIDER_PROFILE`` for DeepSeek or
+       unconfigured environments, and ``OPENAI_REASONING_PROVIDER_PROFILE`` for
+       other configured OpenAI-compatible endpoints.
 
     Invalid configuration logs a redacted warning (never echoing raw values)
     and falls back to ``DEFAULT_PROVIDER_PROFILE``.
@@ -715,7 +753,13 @@ def resolve_provider_profile_from_env(
 
     raw_name = os.getenv(PROVIDER_PROFILE_ENV, "").strip()
     if not raw_name:
-        return DEFAULT_PROVIDER_PROFILE
+        base_url = (
+            os.getenv("WUWATERM_OPENAI_BASE_URL")
+            or os.getenv("OPENAI_BASE_URL")
+            or ""
+        ).strip()
+        model = os.getenv("WUWATERM_OPENAI_MODEL", "").strip()
+        return default_provider_profile_for_endpoint(base_url, model)
     profile = BUILTIN_PROVIDER_PROFILES.get(raw_name)
     if profile is not None:
         return profile

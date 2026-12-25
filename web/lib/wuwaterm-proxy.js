@@ -3,6 +3,7 @@ import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAut
 import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
+  LLM_FAILURE_DETAILS,
   merged,
   pendingScalars,
   TRANSLATION_RUN_HEADER,
@@ -190,9 +191,14 @@ function honoredReviewFeatures(headerValue, asked) {
   return honored.length ? honored.join(',') : null;
 }
 
-function errorResponse(reason, requestId) {
+function exposeLlmDetail(environment) {
+  return environment?.WUWATERM_RUNTIME_MODE === 'selfhost' || environment?.WUWATERM_RUNTIME_MODE === 'local';
+}
+
+function errorResponse(reason, requestId, detail) {
   const body = { status: 'unavailable', reason };
   if (boundedText(requestId)) body.request_id = requestId;
+  if (typeof detail === 'string' && LLM_FAILURE_DETAILS.includes(detail)) body.detail = detail;
   return jsonResponse(ERROR_STATUSES[reason] ?? 502, body);
 }
 
@@ -405,13 +411,14 @@ function validReviewInput(value, features = NO_REVIEW_FEATURES) {
   return Array.isArray(value.resolutions) && value.resolutions.every(validReviewResolution);
 }
 
-const ERROR_SHAPE = wireShape(['error', 'request_id'], { error: wireShape(['code', 'message']) });
+const ERROR_SHAPE = wireShape(['error', 'request_id'], { error: wireShape(['code', 'message', 'detail']) });
 
 function validErrorBody(value) {
   return plainObject(value)
     && plainObject(value.error)
     && API_ERROR_CODES.has(value.error.code)
     && boundedText(value.error.message, 2_000)
+    && (value.error.detail === undefined || value.error.detail === null || LLM_FAILURE_DETAILS.includes(value.error.detail))
     && boundedText(value.request_id);
 }
 
@@ -563,7 +570,7 @@ function compatibleErrorStatus(code, status) {
   return allowed[status]?.includes(code) === true;
 }
 
-async function projectApiError(upstream, controller, configured, upstreamUrl, endpoint = null) {
+async function projectApiError(upstream, controller, configured, upstreamUrl, endpoint = null, environment = null) {
   const raw = await readBoundedBody(upstream, controller.signal);
   if (!raw.ok) return errorResponse(raw.reason);
   let body;
@@ -576,10 +583,16 @@ async function projectApiError(upstream, controller, configured, upstreamUrl, en
     return errorResponse('upstream_schema_mismatch');
   }
   const projectedReason = projectedErrorReason(body.error.code, upstream.status);
+  const projectedDetail = exposeLlmDetail(environment)
+    && projectedReason === 'llm_unavailable'
+    && typeof body.error.detail === 'string'
+    && LLM_FAILURE_DETAILS.includes(body.error.detail)
+    ? body.error.detail
+    : undefined;
   if (sensitiveToUpstream({ status: 'unavailable', reason: projectedReason, request_id: body.request_id }, configured, upstreamUrl)) {
     return errorResponse('upstream_schema_mismatch');
   }
-  const response = errorResponse(projectedReason, body.request_id);
+  const response = errorResponse(projectedReason, body.request_id, projectedDetail);
   if (endpoint === 'v1/documents/translations' && projectedReason === 'upstream_rate_limited') {
     const seconds = retryAfterSeconds(upstream.headers.get('retry-after'));
     if (seconds !== undefined && !sensitiveToUpstream({ seconds }, configured, upstreamUrl)) {
@@ -652,7 +665,7 @@ async function proxyRequest({
  */
 async function upstreamJsonCall({
   fetchImpl, configured, endpoint, method = 'POST', body, headers = {}, timeoutMs, projectErrors = true,
-  responseLimit = MAX_UPSTREAM_BYTES, settle,
+  responseLimit = MAX_UPSTREAM_BYTES, settle, environment = null,
 }) {
   const upstreamUrl = new URL(endpoint, configured.baseUrl);
   const auth = coreAuth(configured);
@@ -680,7 +693,7 @@ async function upstreamJsonCall({
       if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
         return rejectUpstream(upstream, 'upstream_invalid_content_type');
       }
-      return await projectApiError(upstream, controller, configured, upstreamUrl, endpoint);
+      return await projectApiError(upstream, controller, configured, upstreamUrl, endpoint, environment);
     }
     if (upstream.status === 401) return rejectUpstream(upstream, 'upstream_unauthorized');
     if (upstream.status === 403) return rejectUpstream(upstream, 'upstream_forbidden');
@@ -899,7 +912,7 @@ function formatProjectedSseFrame(eventName, payload) {
 
 // Opens one of Core's event streams. `response` is the refusal to hand on as it is; otherwise `upstream` is a 200 event stream
 // whose total deadline, idle deadline (reset via `touch` on each received chunk) and caller cancellation stay armed until `cleanup`.
-async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, idleTimeoutMs = timeoutMs, signal }) {
+async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, idleTimeoutMs = timeoutMs, signal, environment = null }) {
   const upstreamUrl = new URL(path, configured.baseUrl);
   const auth = coreAuth(configured);
   const controller = new AbortController();
@@ -963,7 +976,7 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
       if (!strictJsonContentType(upstream.headers.get('content-type') ?? '')) {
         return { response: rejectUpstream(upstream, 'upstream_invalid_content_type') };
       }
-      return { response: await projectApiError(upstream, controller, configured, upstreamUrl, path) };
+      return { response: await projectApiError(upstream, controller, configured, upstreamUrl, path, environment) };
     } finally {
       cleanup();
     }
@@ -1186,6 +1199,7 @@ export async function proxyDocumentTranslationRequest({
     timeoutMs,
     idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
     signal,
+    environment,
   });
   if (opened.response) return opened.response;
 
@@ -1257,6 +1271,15 @@ export async function proxyDocumentTranslationRequest({
         }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };
+      } else if (eventName === 'error') {
+        if (
+          !exposeLlmDetail(environment)
+          || value.code !== 'llm_unavailable'
+          || typeof value.detail !== 'string'
+          || !LLM_FAILURE_DETAILS.includes(value.detail)
+        ) {
+          delete value.detail;
+        }
       }
       if (input.include_prompt_references !== true) delete value.prompt_references;
       const terminal = eventName === 'complete' || eventName === 'error';
@@ -1544,6 +1567,7 @@ export async function proxySemanticReviewRequest({
     endpoint: 'v1/semantic-reviews',
     body: JSON.stringify(input),
     timeoutMs,
+    environment,
     settle: settleWith(configured, SEMANTIC_REVIEW_SHAPE, async (body) => validSemanticReviewResponse(body, input.source, input.target)
       && verifySemanticReviewIdentity(body, input.source, input.target), async (body) => {
       const charged = await chargeCharacters(environment, characters);

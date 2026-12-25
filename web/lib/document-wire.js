@@ -30,7 +30,7 @@ export const DOCUMENT_TRANSLATION_WIRE_KEYS = Object.freeze({
   ]),
   DocumentUsageBody: Object.freeze(['model_calls']),
   DocumentCompleteEventBody: Object.freeze(['status', 'reason', 'retry_after', 'usage']),
-  DocumentErrorEventBody: Object.freeze(['request_id', 'code', 'message', 'retryable', 'retry_after', 'usage']),
+  DocumentErrorEventBody: Object.freeze(['request_id', 'code', 'message', 'detail', 'retryable', 'retry_after', 'usage']),
 });
 const W = DOCUMENT_TRANSLATION_WIRE_KEYS;
 const usage = { usage: wireShape(W.DocumentUsageBody) };
@@ -45,6 +45,16 @@ const SHAPES = Object.freeze({
 
 export const DOCUMENT_SEGMENT_KINDS = Object.freeze(['noop', 'exact', 'fuzzy', 'llm', 'dictionary_fallback']);
 export const DOCUMENT_PARTIAL_REASONS = Object.freeze(['unit_limit', 'time_limit', 'rate_limited', 'call_limit']);
+export const LLM_FAILURE_DETAILS = Object.freeze([
+  'not_configured',
+  'auth_failed',
+  'model_not_found',
+  'invalid_parameters',
+  'timeout',
+  'truncated_output',
+  'upstream_error',
+  'connection_failed',
+]);
 
 /** @param {unknown} value @returns {value is Record<string, any>} */
 const plain = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -72,6 +82,7 @@ const VALID = {
     && (value.reason === undefined || value.reason === null || DOCUMENT_PARTIAL_REASONS.includes(value.reason))
     && delay(value.retry_after) && plain(value.usage) && count(value.usage.model_calls),
   error: value => boundedText(value.request_id) && boundedText(value.code, 128) && boundedText(value.message, 1_000)
+    && (value.detail === undefined || value.detail === null || LLM_FAILURE_DETAILS.includes(value.detail))
     && typeof value.retryable === 'boolean' && delay(value.retry_after) && plain(value.usage) && count(value.usage.model_calls),
 };
 

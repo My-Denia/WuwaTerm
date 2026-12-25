@@ -13,16 +13,19 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import contextvars
+import hashlib
 import json
 import logging
 import math
 import os
 import random
+import re
 import ssl
 import threading
 import time
+from collections import OrderedDict
 from concurrent.futures import Future, ThreadPoolExecutor
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -79,7 +82,43 @@ _LLM_FAILURE_DETAILS = frozenset(
         "duplicate_placeholder",
         "unsupported_thinking",
         "unsupported_reasoning_effort",
+        "unsupported_temperature",
+        "unsupported_max_tokens",
+        "unsupported_max_completion_tokens",
+        "not_configured",
+        "auth_failed",
+        "model_not_found",
+        "invalid_parameters",
         "unspecified",
+    }
+)
+LLM_FAILURE_DETAIL_CODES: tuple[str, ...] = (
+    "not_configured",
+    "auth_failed",
+    "model_not_found",
+    "invalid_parameters",
+    "timeout",
+    "truncated_output",
+    "upstream_error",
+    "connection_failed",
+)
+LlmFailureDetail = Literal[
+    "not_configured",
+    "auth_failed",
+    "model_not_found",
+    "invalid_parameters",
+    "timeout",
+    "truncated_output",
+    "upstream_error",
+    "connection_failed",
+]
+_UNSUPPORTED_PARAMETER_DETAILS = frozenset(
+    {
+        "unsupported_thinking",
+        "unsupported_reasoning_effort",
+        "unsupported_temperature",
+        "unsupported_max_tokens",
+        "unsupported_max_completion_tokens",
     }
 )
 _MAX_LLM_DIAGNOSTIC_COUNT = 2_147_483_647
@@ -301,6 +340,42 @@ def safe_llm_failure_diagnostic(exc: object) -> LLMFailureDiagnostic:
 _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
 
 
+def llm_failure_detail_for_wire(
+    diagnostic: LLMFailureDiagnostic | None,
+) -> LlmFailureDetail | None:
+    """Project an internal failure diagnostic onto the closed API detail enum.
+
+    Never returns raw upstream text, URLs, or secrets; returns ``None`` for
+    failure classes that keep the generic ``llm_unavailable`` envelope.
+    """
+    if type(diagnostic) is not LLMFailureDiagnostic:
+        return None
+    if diagnostic.detail == "not_configured":
+        return "not_configured"
+    if diagnostic.reason == "timeout":
+        return "timeout"
+    if diagnostic.reason == "upstream":
+        return "upstream_error"
+    if diagnostic.reason in ("connect", "request"):
+        return "connection_failed"
+    if (
+        diagnostic.reason == "invalid_response"
+        and diagnostic.detail == "truncated_output"
+    ):
+        return "truncated_output"
+    if diagnostic.reason == "http":
+        if diagnostic.detail == "auth_failed":
+            return "auth_failed"
+        if diagnostic.detail == "model_not_found":
+            return "model_not_found"
+        if (
+            diagnostic.detail == "invalid_parameters"
+            or diagnostic.detail in _UNSUPPORTED_PARAMETER_DETAILS
+        ):
+            return "invalid_parameters"
+    return None
+
+
 def log_llm_failure(diagnostic: LLMFailureDiagnostic) -> None:
     """Log one swallowed LLM failure with its fixed-vocabulary detail.
 
@@ -377,7 +452,237 @@ def extract_llm_content(data: Any) -> str:
     return require_nonblank_llm_output(content)
 
 
-def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
+_ADAPTABLE_PARAMETERS = (
+    "thinking",
+    "reasoning_effort",
+    "temperature",
+    "max_tokens",
+    "max_completion_tokens",
+)
+_EXPLICIT_UNSUPPORTED_ERROR_CODES = frozenset(
+    {
+        "unsupported_parameter",
+        "unsupported_value",
+        "unknown_parameter",
+        "invalid_value",
+    }
+)
+_MODEL_NOT_FOUND_ERROR_CODES = frozenset({"model_not_found", "1211"})
+_CONTEXT_LENGTH_MARKERS = (
+    "context length",
+    "context window",
+    "maximum context",
+    "too many tokens",
+    "context_length_exceeded",
+)
+_PARAMETER_REJECTION_PHRASES = (
+    "unsupported",
+    "not supported",
+    "does not support",
+    "not allowed",
+    "disallowed",
+    "unknown parameter",
+    "unknown field",
+    "unrecognized request argument",
+    "unrecognized parameter",
+    "unexpected keyword",
+    "unexpected parameter",
+    "extra inputs are not permitted",
+    "not permitted",
+    "only 1 is allowed",
+    "only the default",
+    "must be 1",
+    "cannot be set",
+    "below 1",
+    "invalid parameter",
+    "invalid value",
+    "invalid_value",
+    "unsupported_parameter",
+    "unsupported_value",
+    "use 'max_completion_tokens'",
+    'use "max_completion_tokens"',
+    "use max_completion_tokens",
+    "不支持关闭思考",
+)
+_PARAM_WORD_PATTERNS: dict[str, re.Pattern[str]] = {
+    name: re.compile(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])", re.IGNORECASE)
+    for name in _ADAPTABLE_PARAMETERS
+}
+_ENDPOINT_ADAPTATIONS_MAX_ENTRIES = 128
+_ENDPOINT_ADAPTATIONS_LOCK = threading.Lock()
+_ENDPOINT_ADAPTATIONS: OrderedDict[str, frozenset[str]] = OrderedDict()
+
+
+def clear_endpoint_parameter_adaptations() -> None:
+    """Clear remembered per-endpoint optional-parameter adaptations (for tests)."""
+    with _ENDPOINT_ADAPTATIONS_LOCK:
+        _ENDPOINT_ADAPTATIONS.clear()
+
+
+def _endpoint_adaptation_key(base_url: str, model: str) -> str:
+    raw = f"{base_url.strip().rstrip('/')}\0{model.strip()}"
+    return hashlib.sha256(raw.encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def _get_endpoint_adaptations(endpoint_key: str) -> frozenset[str]:
+    with _ENDPOINT_ADAPTATIONS_LOCK:
+        value = _ENDPOINT_ADAPTATIONS.get(endpoint_key)
+        if value is not None:
+            _ENDPOINT_ADAPTATIONS.move_to_end(endpoint_key)
+            return value
+        return frozenset()
+
+
+def _record_endpoint_adaptation(endpoint_key: str, adaptation: str) -> None:
+    with _ENDPOINT_ADAPTATIONS_LOCK:
+        current = _ENDPOINT_ADAPTATIONS.get(endpoint_key, frozenset())
+        updated = current | {adaptation}
+        _ENDPOINT_ADAPTATIONS[endpoint_key] = updated
+        _ENDPOINT_ADAPTATIONS.move_to_end(endpoint_key)
+        while len(_ENDPOINT_ADAPTATIONS) > _ENDPOINT_ADAPTATIONS_MAX_ENTRIES:
+            _ENDPOINT_ADAPTATIONS.popitem(last=False)
+
+
+def _apply_endpoint_adaptations(
+    payload: dict[str, Any], adaptations: frozenset[str]
+) -> None:
+    """Mutate ``payload`` in place according to remembered endpoint adaptations."""
+    if not adaptations:
+        return
+    if "drop_thinking" in adaptations:
+        payload.pop("thinking", None)
+    if "drop_reasoning_effort" in adaptations:
+        payload.pop("reasoning_effort", None)
+    if "drop_temperature" in adaptations:
+        payload.pop("temperature", None)
+    if "drop_max_tokens" in adaptations:
+        payload.pop("max_tokens", None)
+    elif "use_max_completion_tokens" in adaptations and "max_tokens" in payload:
+        payload["max_completion_tokens"] = payload.pop("max_tokens")
+    if "drop_max_completion_tokens" in adaptations:
+        payload.pop("max_completion_tokens", None)
+
+
+def _extract_error_object(response: httpx.Response) -> dict[str, Any] | None:
+    """Extract the structured JSON ``error`` dict (supports object and Gemini list)."""
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if isinstance(data, list) and data and isinstance(data[0], dict):
+        data = data[0]
+    if not isinstance(data, dict):
+        return None
+    error = data.get("error")
+    return error if isinstance(error, dict) else None
+
+
+def _is_model_not_found_error(error: dict[str, Any] | None) -> bool:
+    if error is None:
+        return False
+    raw_code = error.get("code")
+    if isinstance(raw_code, (str, int)) and str(raw_code).strip().lower() in _MODEL_NOT_FOUND_ERROR_CODES:
+        return True
+    message = error.get("message")
+    if type(message) is not str:
+        return False
+    msg_lower = message.casefold()
+    if any(
+        phrase in msg_lower
+        for phrase in ("model not found", "unknown model", "model_not_found", "no such model")
+    ):
+        return True
+    if "model" in msg_lower and "does not exist" in msg_lower:
+        return True
+    return False
+
+
+def _is_context_length_error(error: dict[str, Any]) -> bool:
+    raw_code = error.get("code")
+    if isinstance(raw_code, str) and raw_code.strip().lower() == "context_length_exceeded":
+        return True
+    message = error.get("message")
+    if type(message) is str:
+        msg_lower = message.casefold()
+        if any(marker in msg_lower for marker in _CONTEXT_LENGTH_MARKERS):
+            return True
+    return False
+
+
+def _message_has_rejection_signal(msg_lower: str, param: str) -> bool:
+    if any(phrase in msg_lower for phrase in _PARAMETER_REJECTION_PHRASES):
+        return True
+    if f"invalid {param}" in msg_lower or f"invalid '{param}'" in msg_lower or f'invalid "{param}"' in msg_lower:
+        return True
+    if f"parameter {param}" in msg_lower or f"parameter '{param}'" in msg_lower or f'parameter "{param}"' in msg_lower:
+        return True
+    return False
+
+
+def _adaptation_for_rejected_parameter(param: str, msg_lower: str) -> str:
+    if param == "max_tokens" and "max_completion_tokens" in msg_lower:
+        return "use_max_completion_tokens"
+    return f"drop_{param}"
+
+
+def _detect_rejected_optional_parameter(
+    response: httpx.Response,
+    sent_payload: Mapping[str, Any],
+) -> tuple[str, str] | None:
+    """Identify one explicitly rejected optional parameter in a 400 response.
+
+    Returns ``(parameter_name, adaptation_token)`` only when the provider
+    unambiguously rejects an optional parameter that was actually sent in
+    ``sent_payload``. Never triggers on quota, context-length, model-not-found,
+    or ambiguous errors.
+    """
+    if response.status_code != 400:
+        return None
+    present = tuple(p for p in _ADAPTABLE_PARAMETERS if p in sent_payload)
+    if not present:
+        return None
+    if has_structured_quota_exhaustion_signal(response):
+        return None
+    error = _extract_error_object(response)
+    if error is None or _is_model_not_found_error(error) or _is_context_length_error(error):
+        return None
+
+    raw_code = error.get("code")
+    code = raw_code.strip().lower() if type(raw_code) is str else ""
+    raw_msg = error.get("message")
+    msg_lower = raw_msg.casefold() if type(raw_msg) is str else ""
+
+    # 1. Structured ``error.param`` (OpenAI, Anthropic, LiteLLM, etc.)
+    param = error.get("param")
+    if type(param) is str and param in present:
+        if code in _EXPLICIT_UNSUPPORTED_ERROR_CODES or (
+            msg_lower and _message_has_rejection_signal(msg_lower, param)
+        ):
+            return param, _adaptation_for_rejected_parameter(param, msg_lower)
+        return None
+
+    # 2. Message-based single-parameter match when ``param`` is absent/null
+    #    (Anthropic, Gemini, Kimi, DashScope, Zhipu).
+    if param is not None or not msg_lower:
+        return None
+    matched: list[str] = []
+    for candidate in present:
+        named = bool(_PARAM_WORD_PATTERNS[candidate].search(msg_lower)) or (
+            candidate == "thinking" and "不支持关闭思考" in msg_lower
+        )
+        if named and _message_has_rejection_signal(msg_lower, candidate):
+            matched.append(candidate)
+    if len(matched) == 1:
+        chosen = matched[0]
+        return chosen, _adaptation_for_rejected_parameter(chosen, msg_lower)
+    return None
+
+
+def llm_error_from_response(
+    response: httpx.Response,
+    *,
+    sent_payload: Mapping[str, Any] | None = None,
+) -> LLMTranslationError:
     if response.status_code >= 500:
         return LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE, reason="upstream"
@@ -389,25 +694,55 @@ def llm_error_from_response(response: httpx.Response) -> LLMTranslationError:
             else "rate_limit"
         )
         return LLMTranslationError(BUDGET_EXHAUSTED_NOTICE, reason=reason)
-    parameter = _unsupported_reasoning_parameter(response)
-    if parameter is not None:
-        LOGGER.warning(
-            "llm provider rejected parameter=%s; for translation set "
-            "WUWATERM_TRANSLATION_THINKING_ZH_EN=omit (Chinese to English) or "
-            "WUWATERM_TRANSLATION_THINKING_EN_ZH=omit (English to Chinese) "
-            "for the affected direction, or choose a provider supporting this parameter; "
-            "omit uses the provider default and does not disable thinking",
-            parameter,
-        )
-        # Keep the notice and reason so callers receive both the safe
-        # diagnostic and the user-facing notice.
+    if response.status_code in (401, 403):
         return LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="http",
-            detail=f"unsupported_{parameter}",
+            detail="auth_failed",
+        )
+    if response.status_code == 404:
+        return LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE,
+            reason="http",
+            detail="model_not_found",
         )
     if has_structured_quota_exhaustion_signal(response):
         return LLMTranslationError(BUDGET_EXHAUSTED_NOTICE, reason="budget")
+    if response.status_code in (400, 422):
+        error = _extract_error_object(response)
+        if _is_model_not_found_error(error):
+            return LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE,
+                reason="http",
+                detail="model_not_found",
+            )
+        parameter = _unsupported_reasoning_parameter(response)
+        if parameter is None and sent_payload is not None:
+            detected = _detect_rejected_optional_parameter(response, sent_payload)
+            if detected is not None:
+                parameter = detected[0]
+        if parameter is not None:
+            if parameter in {"thinking", "reasoning_effort"}:
+                LOGGER.warning(
+                    "llm provider rejected parameter=%s; for translation set "
+                    "WUWATERM_TRANSLATION_THINKING_ZH_EN=omit (Chinese to English) or "
+                    "WUWATERM_TRANSLATION_THINKING_EN_ZH=omit (English to Chinese) "
+                    "for the affected direction, or choose a provider supporting this parameter; "
+                    "omit uses the provider default and does not disable thinking",
+                    parameter,
+                )
+            else:
+                LOGGER.warning("llm provider rejected parameter=%s", parameter)
+            return LLMTranslationError(
+                TRANSLATION_UNAVAILABLE_NOTICE,
+                reason="http",
+                detail=f"unsupported_{parameter}",
+            )
+        return LLMTranslationError(
+            TRANSLATION_UNAVAILABLE_NOTICE,
+            reason="http",
+            detail="invalid_parameters",
+        )
     return LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="http")
 
 
@@ -415,14 +750,8 @@ def _unsupported_reasoning_parameter(response: httpx.Response) -> str | None:
     """Recognize a structured parameter rejection without reading its message."""
     if response.status_code != 400:
         return None
-    try:
-        data = response.json()
-    except ValueError:
-        return None
-    if not isinstance(data, dict):
-        return None
-    error = data.get("error")
-    if not isinstance(error, dict) or error.get("code") != "unsupported_parameter":
+    error = _extract_error_object(response)
+    if error is None or error.get("code") != "unsupported_parameter":
         return None
     parameter = error.get("param")
     if type(parameter) is str and parameter in {"thinking", "reasoning_effort"}:
@@ -1110,7 +1439,9 @@ async def _post_chat_completion_once(
                     TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
                 ) from exc
             outcome = "http_error"
-            raise llm_error_from_response(exc.response) from exc
+            raise llm_error_from_response(
+                exc.response, sent_payload=payload
+            ) from exc
         outcome = "invalid_api_response"
         data = response.json()
         completion_tokens, reasoning_tokens, output_chars = _output_accounting(data)
@@ -1282,8 +1613,9 @@ async def post_chat_completion(
         )
     else:
         base_url, api_key, resolved_model = resolve_llm_config(model_env)
+    effective_model = model if model is not None else resolved_model
     payload: dict[str, Any] = {
-        "model": model if model is not None else resolved_model,
+        "model": effective_model,
         "messages": messages,
         "temperature": temperature,
     }
@@ -1297,6 +1629,8 @@ async def post_chat_completion(
         if key in payload:
             raise ValueError(f"extra_body may not replace {key}")
         payload[key] = value
+    endpoint_key = _endpoint_adaptation_key(base_url, effective_model)
+    _apply_endpoint_adaptations(payload, _get_endpoint_adaptations(endpoint_key))
     meta = call_metadata if call_metadata is not None else current_call_metadata()
     requested_effort = (
         _safe_requested_effort(meta.requested_effort) if meta is not None else None
@@ -1351,28 +1685,10 @@ async def post_chat_completion(
     max_retries = max(0, int(max_transient_retries))
     immediate_reconnect_used = False
     attempt_timeout_seconds = timeout_seconds
-    last_error: LLMTranslationError | None = None
+    transient_retry_count = 0
+    applied_adaptations: set[str] = set()
 
-    for attempt_index in range(max_retries + 1):
-        if attempt_index > 0:
-            assert last_error is not None
-            if active_budget is not None and active_budget.is_cancelled:
-                request_trace.note_cancelled()
-                raise LLMTranslationError(
-                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
-                ) from last_error
-            if request_trace.deadline_expired():
-                raise last_error
-            remaining = _remaining_budget_seconds(active_budget)
-            if remaining is not None:
-                if remaining < _MIN_RETRY_REMAINING_SECONDS:
-                    raise last_error
-                tightened = max(0.05, remaining - 1.0)
-                attempt_timeout_seconds = (
-                    min(base_timeout, tightened)
-                    if base_timeout is not None
-                    else tightened
-                )
+    while True:
         try:
             content = await _post_chat_completion_once(
                 client,
@@ -1391,15 +1707,44 @@ async def post_chat_completion(
                 on_content=on_content,
             )
         except LLMTranslationError as exc:
-            if attempt_index > 0:
+            cause = exc.__cause__
+            if (
+                isinstance(cause, httpx.HTTPStatusError)
+                and cause.response.status_code == 400
+                and not (active_budget is not None and active_budget.is_cancelled)
+                and not request_trace.deadline_expired()
+            ):
+                detected = _detect_rejected_optional_parameter(cause.response, payload)
+                if detected is not None:
+                    param_name, adaptation = detected
+                    if adaptation not in applied_adaptations:
+                        remaining = _remaining_budget_seconds(active_budget)
+                        if remaining is None or remaining >= 1.0:
+                            applied_adaptations.add(adaptation)
+                            _apply_endpoint_adaptations(payload, frozenset({adaptation}))
+                            LOGGER.warning(
+                                "llm provider rejected optional parameter=%s; "
+                                "retrying with adaptation=%s",
+                                param_name,
+                                adaptation,
+                            )
+                            if remaining is not None:
+                                tightened = max(0.05, remaining - 0.5)
+                                attempt_timeout_seconds = (
+                                    min(base_timeout, tightened)
+                                    if base_timeout is not None
+                                    else tightened
+                                )
+                            continue
+            if transient_retry_count > 0:
                 request_trace.note_transient_retry(succeeded=False)
-            if attempt_index >= max_retries:
+            if transient_retry_count >= max_retries:
                 raise
             if active_budget is not None and active_budget.is_cancelled:
                 raise
             decision = _transient_retry_delay(
                 exc,
-                retry_number=attempt_index + 1,
+                retry_number=transient_retry_count + 1,
                 immediate_reconnect_used=immediate_reconnect_used,
             )
             if decision is None:
@@ -1415,16 +1760,33 @@ async def post_chat_completion(
                 or delay > remaining - _MIN_RETRY_REMAINING_SECONDS
             ):
                 raise
-            last_error = exc
+            transient_retry_count += 1
             await _sleep_with_cancel(delay, active_budget)
+            if active_budget is not None and active_budget.is_cancelled:
+                request_trace.note_cancelled()
+                raise LLMTranslationError(
+                    TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
+                ) from exc
+            if request_trace.deadline_expired():
+                raise
+            remaining = _remaining_budget_seconds(active_budget)
+            if remaining is not None:
+                if remaining < _MIN_RETRY_REMAINING_SECONDS:
+                    raise
+                tightened = max(0.05, remaining - 1.0)
+                attempt_timeout_seconds = (
+                    min(base_timeout, tightened)
+                    if base_timeout is not None
+                    else tightened
+                )
         except BaseException:
-            if attempt_index > 0:
+            if transient_retry_count > 0:
                 request_trace.note_transient_retry(succeeded=False)
             raise
         else:
-            if attempt_index > 0:
+            for adaptation in applied_adaptations:
+                _record_endpoint_adaptation(endpoint_key, adaptation)
+            if transient_retry_count > 0:
                 request_trace.note_transient_retry(succeeded=True)
             return content
-
-    raise AssertionError("unreachable")  # pragma: no cover
 

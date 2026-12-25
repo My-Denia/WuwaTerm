@@ -1356,8 +1356,10 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const segment = result.ok ? result.segment : null;
     if (!result.ok || !segment) {
       const failure = result.ok ? null : result.body;
+      const reason = typeof failure?.reason === 'string' ? failure.reason : 'fallback';
+      const detail = typeof failure?.detail === 'string' && failure.detail ? `@${failure.detail}` : '';
       const id = typeof failure?.request_id === 'string' && failure.request_id ? `#${failure.request_id}` : '';
-      host.commit({ semantic: x => x, notice: `t:${typeof failure?.reason === 'string' ? failure.reason : 'fallback'}${id}`, remember: false });
+      host.commit({ semantic: x => x, notice: `t:${reason}${detail}${id}`, remember: false });
       return;
     }
     if (changed()) return;
