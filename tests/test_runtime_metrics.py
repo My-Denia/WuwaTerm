@@ -88,7 +88,7 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     script: list[str | Exception] = [
         "你好世界。",
         MERGED_PARAGRAPH_ANSWER,
-        '["insert","The title line.","标题行"]',
+        REPAIRED_PARAGRAPH_ANSWER,
         REGROUP_EN_UNGROUPED,
     ]
     call_idx = 0
@@ -122,7 +122,7 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
             assert r2.status_code == 200
             assert r2.json()["text"] == "你好世界。"
 
-            # 3. Context paragraph repair rescued (merged -> repaired)
+            # 3. Post-verify paragraph repair rescued (merged -> repaired)
             r3 = client.post(
                 "/v1/translations",
                 json={"text": SMALL_PARAGRAPH_SOURCE, "to": "zh", "context": {}},
@@ -197,9 +197,15 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     assert snap["strategy"]["initial_thinking"] == {"low": 2, "disabled": 1}
     assert snap["strategy"]["paragraph_regroup_applied"] == 1
     assert snap["strategy"]["paragraph_repair"] == {
+        "attempts": 0,
+        "succeeded": 0,
+        "rescue_rate": None,
+    }
+    assert snap["strategy"]["post_verify_repair"] == {
         "attempts": 1,
         "succeeded": 1,
         "rescue_rate": 1.0,
+        "retained": 0,
     }
     assert snap["strategy"]["html_fallback_attempts"] == 0
     assert snap["strategy"]["budget_exhausted_count"] == 0

@@ -582,7 +582,8 @@ incrementally before committing each group, and reserves at least one LLM
 concurrency slot for short requests when `llm_max_concurrency >= 2`.
 [ADR 0030](adr/0030-document-translation-engine.md) describes the policy
 and the migration boundary. The [document endpoint](api/document-translation-v1.md)
-exposes both plain and protected units and is the only long-text entry:
+exposes both plain and protected units. Released Web, Windows and Telegram
+clients use it, and it is the only long-text entry:
 `POST /v1/translations` refuses text over 2,000 scalars.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the

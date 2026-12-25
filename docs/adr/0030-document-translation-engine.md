@@ -97,11 +97,17 @@ remain on the client because a zero-length unit cannot be resumed by range.
 Consecutive completed spans form a history block while both sides fit
 1,800 scalars. Replay and live translation apply this same rule.
 
-The document API and protected structures must ship together before clients
-migrate. Remove each client's translation loop as it migrates.
+The document API and protected structures shipped first, and released Web
+(`web-v0.24.0`), Windows (`v0.27.0`) and Telegram (`v0.19.1`) clients have
+all migrated off client translation loops onto
+`POST /v1/documents/translations`. The migration parity baseline fixtures
+and replay harness used during the switch are retired; engine and stream
+invariants live in [`tests/test_document_translation.py`](../../tests/test_document_translation.py),
+[`tests/test_document_stream.py`](../../tests/test_document_stream.py) and
+[`tests/test_whole_document_stream.py`](../../tests/test_whole_document_stream.py).
 
-Released Web, Windows and Telegram versions no longer send `allow_long_text`,
-so on 2026-12-25 `legacy_long`, its confirmed-only `DocLedger` and
+Released clients no longer send `allow_long_text`, so on 2026-12-25
+`legacy_long`, its confirmed-only `DocLedger` and
 `POST /v1/translations/stream` were removed. The earlier plan was to route the
 flag through `document`. That would keep a second long-text entry for no
 released caller, one that cannot resume and has to finish the whole text within

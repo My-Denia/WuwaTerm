@@ -420,6 +420,8 @@ test('each request reads current consent for glossary and similar TM without cha
   // Examples are tied to the paragraph they were found for.
   const example = calls[1].examples[0];
   assert.match(Array.from(calls[1].source).slice(example.start, example.end).join(''), /乙/u);
+  // While shared, what Core reported for segment 2 goes back with it.
+  assert.deepEqual(calls[2].done.flatMap(item => item.refs ?? []).map(ref => ref.kind), ['user_glossary', 'memory_reference']);
   // Opted out: the glossary hit Core reported for segment 2 is not sent back either.
   assert.equal(calls[3].done.flatMap(item => item.refs ?? []).some(ref => ref.kind === 'user_glossary'), false);
   // References Core echoed are recorded on the segment they came with.
