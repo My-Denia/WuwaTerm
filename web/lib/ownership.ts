@@ -712,8 +712,8 @@ function _moves_lines(doc: Document, { start, end, text, hand }: Splice): boolea
   if (hasInk(taken)) return !hasInk(text) && _rows(taken).some(([x, y]) => _alone(doc.target, a + x, a + y));
   const [from, to] = _line_at(doc.target, a, b);
   const below = _loose(_cut(doc.tgt, b)[1]);
-  if (hasInk(text)) return (below || !hand) && (_break(text) || !hasInk(doc.target.slice(from, to)));
-  return _break(text) && hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to));
+  if (!_break(text)) return hasInk(text) && (below || !hand) && !hasInk(doc.target.slice(from, to));
+  return hasInk(text) ? below || !hand : hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to));
 }
 
 const _loose = (parts: Parts): boolean => parts.runs.some(run => run.loose);
