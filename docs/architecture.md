@@ -268,9 +268,9 @@ translation logic of its own.
 | Managed runtime | Desktop-managed mode: the synthetic session device, one dictionary/LLM generation per request with hot swaps that wait for none, and the background data update; the `wuwaterm-core` entry point adds the handshake and the parent/stdin watch | `src/wuwaterm_api/local.py`, `src/wuwaterm/local_data.py`, `src/wuwaterm/core_cli.py` |
 
 The contract is published at `docs/api/openapi.json` and drift-gated by
-`scripts/check_api_contract.py`. Answers are plain text: the adapter injects
-no markup translator, so chat markup cannot reach this contract even by
-accident.
+`scripts/check_api_contract.py`. Plain-text requests return plain text, and
+structured content travels explicitly through `/v1/translations` protected
+segments or `/v1/documents/translations`.
 
 ## Component map and dependency direction
 
@@ -457,26 +457,19 @@ The check walks strongly connected components rather than mutual pairs, so any
 cycle of two or more scripts fails unless recorded in `KNOWN_SCRIPTS_CYCLES`
 (currently empty), and any stale entry fails until it is deleted.
 
-The application layer holds the shared API/CLI/library pipeline (prepare →
+The application layer holds the shared API/CLI pipeline (prepare →
 direction → exact hit → trusted fuzzy hit → length gate → chunked
-LLM call with contextual term references) and knows nothing about Telegram or HTTP. Its adapter-shaped steps
-are injected by the caller: library callers can inject a markup translator;
-the HTTP API injects none, which is why its answers are
-plain text by construction. Callers receive a `TranslationOutcome` and
-own their wording.
+LLM call with contextual term references) and knows nothing about Telegram or HTTP.
+Callers receive a `TranslationOutcome` and own their wording.
 
-Adapters can construct `ProtectedText` and `ProtectedStructure` through
-`application` and call the translator's `translate_protected_async`. Each opaque structure carries its own visible
+Structured callers build a `ProtectedTranslationJob` from visible segments and `ProtectedStructure` values: the `/v1/translations` adapter calls `translate_protected_request_async` with it, and document translation (`document_events`) builds the same job inside Core. Each opaque structure carries its own visible
 context; Core uses that context for term boundaries, keeps dictionary terms as
 contextual references within each visible segment, validates structural
 placeholders and returns translated segments with their original structures. For
 an English target the restored segments also get one space where an ASCII word
 (or an English closing bracket) meets an ASCII word across a structure; the
 structure itself is never inspected and no space is added before punctuation
-or after CJK text. The adapter owns parsing and output validation.
-A guarded markup hook must
-forward `before_llm_call` to the translator; the guard runs after acquiring the
-shared model slot. Unguarded legacy hooks remain supported.
+or after CJK text. The caller owns parsing and output validation.
 
 **Inline-tag delivery check.** A visible inline tag (`<te href=...>`,
 `<color=...>`, ...) is not a structural placeholder, so `ProtectedText` does not
@@ -674,7 +667,7 @@ the HTTP API. See
 | Path | Why |
 |------|-----|
 | Exact dictionary hit (`lookup_exact` + early returns in the shared pipeline) | Official string from SQLite |
-| Fuzzy dictionary short answers (`_fuzzy_dictionary_answer`) | DB-only |
+| Fuzzy dictionary short answers (`fuzzy_dictionary_answer`) | DB-only |
 | `GET /v1/terms`, `GET /v1/terms/localized`, `GET /v1/meta`, `GET /v1/dictionary`, `GET /v1/capabilities`, `POST /v1/knowledge/query`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/structure-checks`, `/healthz`, `/readyz` | Dictionary reads, read-only companion knowledge retrieval with provenance and bilingual evidence (`knowledge-retrieval-v1`, [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)), deterministic pair review and structure checks ([ADR 0022](adr/0022-deterministic-structure-checks.md)), deterministic review targeting and repair preview ([ADR 0024](adr/0024-diagnose-then-repair-targeted-review.md)), and probes only |
 | Unauthorized / rate-limited / malformed HTTP requests | Rejected before translation work |
 | LLM env incomplete | Core HTTP API refuses with `llm_unavailable` (`503`); offline `SentenceTranslator` library/CLI callers fall back to deterministic term substitution without inventing terms |

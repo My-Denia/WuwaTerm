@@ -9,8 +9,9 @@ on in :mod:`wuwaterm_api.dependencies`, the published wire models in
 
 Design constraints that show up all over this module:
 
-* Plain text only. This adapter injects no markup translator, so rich-text
-  markup can never leak into the HTTP contract.
+* Explicit structure only. Plain-text translation returns plain text, and
+  structured content crosses the contract only through protected segments
+  or document structures.
 * Every failure renders the same envelope with an enumerated code
   (see :mod:`wuwaterm_api.errors`), so a client can branch on ``code`` and
   never on prose.

@@ -36,7 +36,6 @@ from wuwaterm.application import (
     KIND_NOOP,
     TRANSLATION_ERROR_CODES,
     DictionaryIdentity,
-    MarkupTranslation,
     ServiceMetadata,
     SlidingWindowRateLimiter,
     TranslationJob,
@@ -47,7 +46,6 @@ from wuwaterm.application import (
     error_code_for_llm_reason,
     fuzzy_dictionary_answer,
     input_too_long_message,
-    lookup_exact_terms,
     lookup_terms,
     probe_database,
     review_pair,
@@ -327,57 +325,15 @@ def test_error_code_for_llm_reason():
 
 
 # --------------------------------------------------------------------------
-# Markup hook injection
-# --------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(
-    ("hook_result", "expected_kind", "expected_markup_used", "expected_text", "expected_error", "expected_calls"),
-    [
-        (MarkupTranslation(text="<b>rich</b>"), KIND_LLM, True, "<b>rich</b>", None, 0),
-        (None, KIND_LLM, False, "plain answer", None, 1),
-        (MarkupTranslation(fallback_to_plain=True), KIND_LLM, False, "plain answer", None, 1),
-        (MarkupTranslation(message="upstream refused", error_code=ERROR_LLM_UNAVAILABLE), KIND_ERROR, False, "upstream refused", ERROR_LLM_UNAVAILABLE, 0),
-        (MarkupTranslation(message="odd", error_code="teapot"), KIND_ERROR, False, "odd", ERROR_LLM_UNAVAILABLE, 0),
-    ],
-    ids=("hook-used", "no-hook", "fallback-to-plain", "hard-failure", "unknown-error-code"),
-)
-def test_markup_hook_contract(
-    monkeypatch, sample_db, hook_result, expected_kind, expected_markup_used, expected_text, expected_error, expected_calls
-):
-    service, translator = build_pair(sample_db)
-    calls: list[tuple[str, object]] = []
-    enable_mock_llm(monkeypatch, calls, lambda _lt, _locks: "plain answer")
-    seen: list[tuple[str, bool]] = []
-
-    async def markup_translator(markup: str, *, to_chinese: bool) -> MarkupTranslation:
-        seen.append((markup, to_chinese))
-        assert hook_result is not None
-        return hook_result
-
-    outcome = _run_job(
-        service, translator, "需要翻译的句子",
-        job_kwargs={"markup": "<b>需要翻译的句子</b>"},
-        markup_translator=None if hook_result is None else markup_translator,
-    )
-    assert outcome.kind == expected_kind and outcome.markup_used is expected_markup_used and outcome.text == expected_text
-    assert outcome.error_code == expected_error and len(calls) == expected_calls
-    if expected_error is not None:
-        assert outcome.error_code in TRANSLATION_ERROR_CODES
-    if hook_result is not None and hook_result.text == "<b>rich</b>":
-        assert seen == [("<b>需要翻译的句子</b>", False)]
-
-
-# --------------------------------------------------------------------------
 # Lookup, metadata, budgets
 # --------------------------------------------------------------------------
 
 
 def test_lookup_terms_exact_fuzzy_and_category_order(sample_db):
     service = build_term_service(sample_db)
-    matches = lookup_exact_terms(service, "声骸")
-    assert matches and (matches[0].zh, matches[0].en, matches[0].score) == ("声骸", "Echo", 100.0)
-    assert lookup_exact_terms(service, "not-a-term") == []
+    matches = lookup_terms(service, "声骸")
+    assert matches and (matches[0].zh, matches[0].en, matches[0].score, matches[0].reason) == ("声骸", "Echo", 100.0, "exact")
+    assert lookup_terms(service, "not-a-term") == []
     assert [(m.zh, m.en, m.category, m.score, m.reason) for m in lookup_terms(service, "jinxi")] == [("今汐", "Jinhsi", "resonator", 100.0, "pinyin")]
 
     rows = [
