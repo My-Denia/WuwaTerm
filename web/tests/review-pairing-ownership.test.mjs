@@ -389,8 +389,8 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
 });
 
 test('translating around hand-aligned paragraphs pairs and checks the manuscript as translating it at once does, and a paragraph moved elsewhere still prompts', async () => {
-  const paras = ['甲段原文。', '乙段原文。', '丙段原文。', '丁段原文。', '戊段原文。'];
-  const trans = ['Alpha.', 'Beta.', 'Gamma.', 'Delta.', 'Epsilon.'];
+  const paras = ['甲段原文。', '乙段原文。', '丙段原文。', '丁段原文。', '戊段原文。', '己段原文。'];
+  const trans = ['Alpha.', 'Beta.', 'Gamma.', 'Delta.', 'Epsilon.', 'Zeta.'];
   const reviews = [];
   const open = () => createWorkbenchController({
     initialMode: 'manuscript',
@@ -420,18 +420,45 @@ test('translating around hand-aligned paragraphs pairs and checks the manuscript
   assert.equal(draft.target, trans.join('\n\n'));
   assert.deepEqual(pairsOf(doc), pairsOf(atOnce));
 
-  // Core judges no term outside the rows it is given.
+  // Core judges no term outside the rows it is given, in a check of the whole text or of one segment.
+  const rows = paras.map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) }));
   await doc.check();
-  assert.deepEqual(reviews.at(-1).alignments, paras.map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) })));
+  assert.deepEqual(reviews.at(-1).alignments, rows);
+  assert.deepEqual(segmentInputs(draft).items[0].alignments, rows);
 
-  // "Gamma." moved past the aligned "Delta.": its own paragraph has nothing beside it, and "Epsilon." no longer stands alone.
-  const without = [trans[0], trans[1], trans[3], trans[4]].join('\n\n');
+  // Two translations changed places: which answers which is asked, not claimed in a request.
+  doc.editText('target', [...trans.slice(0, 4), trans[5], trans[4]].join('\n\n'), { coalesce: false });
+  assert.deepEqual(segmentInputs(doc.getSnapshot().draft).items.map(it => it.manualReason), [undefined, 'order_crossed']);
+  await doc.check();
+  assert.deepEqual(reviews.at(-1).alignments, rows.slice(0, 4));
+  doc.undo();
+
+  // "Gamma." moved past the aligned "Delta.": its own paragraph has nothing beside it, and the end has one too many.
+  const without = trans.filter((_, i) => i !== 2).join('\n\n');
   doc.editText('target', without, { coalesce: false });
   doc.editText('target', `${without}\n\n${trans[2]}`, { coalesce: false });
   assert.equal(doc.getSnapshot().draft.alignments.length, 2);
   assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'needs_manual_split']);
   atOnce.dispose();
   doc.dispose();
+});
+
+test('lines around a hand-aligned line of the same paragraph stay paired, and a segment with more rows than a request takes leaves the pairing to Core', () => {
+  // One paragraph of three lines, its middle line aligned by hand, then more short paragraphs than a request has rows for.
+  const paras = ['甲一。\n甲二。\n甲三。', ...Array.from({ length: 65 }, (_, i) => `第${i}段。`)];
+  const trans = ['One.\nTwo.\nThree.', ...paras.slice(1).map((_, i) => `No. ${i}.`)];
+  const [source, target] = [paras.join('\n\n'), trans.join('\n\n')];
+  const starts = texts => texts.map((_, i) => texts.slice(0, i).join('').length + 2 * i);
+  const [from, to] = [starts(paras), starts(trans)];
+  const draft = { source, target, direction: 'en', alignments: [{ source: { start: 4, end: 7, text: '甲二。' }, target: { start: 5, end: 9, text: 'Two.' } }] };
+  const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
+  noteWritten(Document.seed(source), owned);
+  setDocument(draft, owned);
+  markSaid(draft);
+
+  const { items } = segmentInputs(draft);
+  assert.deepEqual(items.map(it => it.pair.status), ['ready']);
+  assert.deepEqual([items[0].alignments, items[0].alignmentInput], [null, 'automatic']);
 });
 
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {

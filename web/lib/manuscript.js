@@ -6,6 +6,7 @@
 // v6 (contracts/manuscript-v6/SPEC.md) adds `format_envelope` and `paragraph_protection`, and is written only when one is non-empty.
 // v7 (contracts/manuscript-v7/SPEC.md) adds `entity_profiles` (session character profiles), and is written only when it is non-empty.
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
+import { isBmpText } from './editor-coords.ts';
 import { highlightSegments } from './review-report.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
@@ -288,11 +289,11 @@ export const INVALIDATION_REASONS = Object.freeze(/** @type {const} */ (['crosse
 const copySpan = span => ({ start: span.start, end: span.end, text: span.text });
 /** @param {Alignment} entry @returns {Alignment} */
 const copyEntry = entry => ({ source: copySpan(entry.source), target: entry.target === null ? null : copySpan(entry.target) });
-/** @param {readonly string[]} list @param {number} start @param {number} end @returns {Span} */
+/** @param {string | readonly string[]} list @param {number} start @param {number} end @returns {Span} */
 const sliceSpan = (list, start, end) => ({
   start: /** @type {ScalarOffset} */ (start),
   end: /** @type {ScalarOffset} */ (end),
-  text: list.slice(start, end).join(''),
+  text: typeof list === 'string' ? list.slice(start, end) : list.slice(start, end).join(''),
 });
 /** @param {Alignment[] | null} alignments @returns {AlignmentRemap} */
 const unchanged = alignments => ({ alignments, invalidated: [], emptiedTargets: [], fallbackAll: false });
@@ -309,7 +310,7 @@ const fallbackAll = (invalidated = []) => ({ alignments: [], invalidated, emptie
  * when the splice lies inside it and leaves text (R2), `emptied` when its text is deleted (an edit inside it that leaves nothing,
  * or a pure deletion that covers it) and `crossed` otherwise (R3).
  * @param {Span} span
- * @param {readonly string[]} nextChars
+ * @param {string | readonly string[]} nextChars
  * @param {number} start
  * @param {number} end
  * @param {number} length
@@ -372,7 +373,9 @@ function settle(alignments, kept, invalidated, emptiedTargets, nextSource, nextT
 function remapSplice(alignments, side, nextSource, nextTarget, start, end, length, fill = null, ambiguous = []) {
   if (alignments === null) return unchanged(null);
   if (!alignments.length) return unchanged([]);
-  const nextChars = Array.from(side === 'source' ? nextSource : nextTarget);
+  const nextText = side === 'source' ? nextSource : nextTarget;
+  // An array of a long text on every keystroke is dear; without surrogate pairs the string indexes alike.
+  const nextChars = isBmpText(nextText) ? nextText : Array.from(nextText);
   if (![start, end, length].every(Number.isSafeInteger) || start < 0 || end < start || length < 0 || start + length > nextChars.length) {
     return fallbackAll();
   }

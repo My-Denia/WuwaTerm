@@ -311,18 +311,28 @@ const shiftRegion = (r: Pair['source'], off: number) => ({
 const explicitRow = (a: Alignment): KnownRow => (
   { source: [a.source.start, a.source.end], target: a.target ? [a.target.start, a.target.end] : null, trusted: false });
 
-/** The known rows of a block, or null when one of them also lies outside it: how the block pairs is then unknown. */
-function rowsOfBlock(rows: readonly KnownRow[], block: Pair): KnownRow[] | null {
-  const { source, target } = block;
-  const overlapping = rows.filter(r =>
-    (r.source[0] < source.end && r.source[1] > source.start)
-    || (r.target !== null && r.target[0] < target.end && r.target[1] > target.start),
-  );
-  const contained = overlapping.length > 0 && overlapping.every(r =>
-    r.source[0] >= source.start && r.source[1] <= source.end
-    && (r.target === null || (r.target[0] >= target.start && r.target[1] <= target.end)),
-  );
-  return contained ? overlapping : null;
+/**
+ * The rows of a block, or null when one of them also lies outside it: how the block pairs is then unknown. `rows` come from the
+ * ownership record: ascending and apart on both sides.
+ */
+function rowsOfBlock(rows: readonly KnownRow[], { source, target }: Pair): KnownRow[] | null {
+  const first = firstRow(rows, r => r.source[1] > source.start || r.target![1] > target.start);
+  const last = firstRow(rows, r => r.source[0] >= source.end && r.target![0] >= target.end) - 1;
+  if (last < first) return null;
+  const [a, b] = [rows[first]!, rows[last]!];
+  const inside = a.source[0] >= source.start && a.target![0] >= target.start && b.source[1] <= source.end && b.target![1] <= target.end;
+  return inside ? rows.slice(first, last + 1) : null;
+}
+
+/** Index of the first row from which on `holds` is true, or the length. */
+function firstRow(rows: readonly KnownRow[], holds: (row: KnownRow) => boolean): number {
+  let [low, high] = [0, rows.length];
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (holds(rows[mid]!)) high = mid;
+    else low = mid + 1;
+  }
+  return low;
 }
 
 /**
@@ -330,12 +340,10 @@ function rowsOfBlock(rows: readonly KnownRow[], block: Pair): KnownRow[] | null 
  * beside hand alignments adds no row for itself. Null when it knows no more than they do.
  */
 function completedRows(draft: Pick<Draft, 'source' | 'target' | 'alignments'>, pairs: readonly Pair[]): KnownRow[] | null {
-  const blocks = pairs.filter(p => p.status === 'needs_manual_split');
-  // Lines of one paragraph stay apart, or a translated one would join the explicit row beside it and reach out of its block.
-  const owned = ownershipRows(draft, { groupParagraphs: false });
+  const owned = ownershipRows(draft);
   if (!owned) return null;
-  const found = blocks.flatMap(block => {
-    const rows = rowsOfBlock(owned, block);
+  const found = pairs.flatMap(block => {
+    const rows = block.status === 'needs_manual_split' ? rowsOfBlock(owned, block) : null;
     return rows ? [{ block, rows }] : [];
   });
   if (!found.length) return null;
@@ -355,11 +363,11 @@ export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
   options: { limit?: number; merge?: boolean } = {},
 ): {
-  pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[]; rows: readonly AlignmentRow[] | null;
+  pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[]; rows: readonly KnownRow[] | null;
 } {
   const { alignments } = draft;
   const asRead = (pairs: Pair[], version: string) => (
-    { pairs, version, reasons: pairs.map(() => undefined), proportionalCuts: pairs.map(() => false), rows: alignments });
+    { pairs, version, reasons: pairs.map(() => undefined), proportionalCuts: pairs.map(() => false), rows: alignments && alignments.map(explicitRow) });
   if (!draft.source.trim() && !draft.target.trim()) return asRead([], SEGMENTATION_VERSION);
   try {
     const limit = options.limit ?? SEGMENT_LIMIT;
@@ -392,8 +400,8 @@ export function labelledPairs(
         ...out,
         pairs: out.pairs.map(p => guardPairForRequest(p, limit)),
         version,
-        rows: known.map(({ source: [a, b], target }) => (
-          { source: { start: a, end: b }, target: target && { start: target[0], end: target[1] } })),
+        // Which text of a crossed stretch answers which is what the person is asked: no request may claim it.
+        rows: known.filter(row => !row.crossed),
       };
     }
 
@@ -432,7 +440,7 @@ export function labelledPairs(
         outCuts.push(!!refined.proportionalCuts[idx]);
       });
     }
-    return { pairs: outPairs, version, reasons: outReasons, proportionalCuts: outCuts, rows: alignments };
+    return { pairs: outPairs, version, reasons: outReasons, proportionalCuts: outCuts, rows: alignments && alignments.map(explicitRow) };
   } catch { return asRead([], SEGMENTATION_VERSION); }
 }
 
@@ -560,22 +568,28 @@ export function alignmentInput(
 }
 
 /**
- * What a request about `range` says of which text answers which: the rows the pairs were read from, or the draft's own where
- * those are more than one request takes.
+ * What a request about `range` says of which text answers which: `rows`, clipped to it. Null, and Core pairs by itself, also
+ * where they are more than a request takes.
  */
-function requestAlignments(
-  draft: Draft, rows: readonly AlignmentRow[] | null, source: string | readonly string[], target: string | readonly string[], range: SegmentRange,
-): Alignment[] | null {
-  const list = alignmentList(rows, source, target, range);
-  return list !== null && list.length > MAX_ALIGNMENTS ? alignmentList(draft.alignments, source, target, range) : list;
+function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange, sourceCore: string, targetCore: string): Alignment[] | null {
+  if (rows === null || rows.length > MAX_ALIGNMENTS) return null;
+  const from = range.source_start;
+  const to = range.target_start;
+  return alignmentList(
+    rows.map(({ source, target }) => ({
+      source: { start: source[0] - from, end: source[1] - from }, target: target && { start: target[0] - to, end: target[1] - to },
+    })),
+    sourceCore, targetCore,
+    { source_start: scalarOffset(0), source_end: scalarOffset(range.source_end - from), target_start: scalarOffset(0), target_end: scalarOffset(range.target_end - to) },
+  );
 }
 
-/** The `alignments` a review of the whole draft sends, as `requestAlignments` reads them for one segment. */
+/** The `alignments` a review of the whole draft sends, as `segmentInputs` reads them for one segment. */
 export function reviewAlignments(draft: Draft): Alignment[] | null {
-  return requestAlignments(draft, labelledPairs(draft).rows, draft.source, draft.target, {
+  return requestAlignments(labelledPairs(draft).rows, {
     source_start: scalarOffset(0), source_end: scalarOffset(scalarLength(draft.source)),
     target_start: scalarOffset(0), target_end: scalarOffset(scalarLength(draft.target)),
-  });
+  }, draft.source, draft.target);
 }
 
 type DraftInfo = {
@@ -596,12 +610,24 @@ export function segmentInputs(
   const cached = infoCache.get(draft);
   if (cached && cached.rev === rev) return cached.value;
   const labelled = labelledPairs(draft);
-  const { sArr, tArr, cores } = extractPairCores(draft, labelled.pairs);
+  const { cores } = extractPairCores(draft, labelled.pairs);
+  const { rows } = labelled;
+  let first = 0;
   const items: SegmentInput[] = labelled.pairs.map((pair, idx) => {
     const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[idx]!;
-    const alignments = requestAlignments(draft, labelled.rows, sArr ?? draft.source, tArr ?? draft.target, range);
+    // Rows and segments both ascend: each search goes on from the last.
+    let within: readonly KnownRow[] | null = null;
+    if (rows) {
+      while (first < rows.length && rows[first]!.source[1] <= range.source_start) first += 1;
+      let last = first;
+      while (last < rows.length && rows[last]!.source[0] < range.source_end) last += 1;
+      within = rows.slice(first, last);
+    }
     const manualReason = labelled.reasons[idx];
     const proportionalCut = labelled.proportionalCuts[idx];
+    // Only a check and a save ask for these two, and this runs on every keystroke.
+    let alignments: Alignment[] | null | undefined;
+    let input: string | undefined;
     return {
       pair,
       range,
@@ -609,8 +635,8 @@ export function segmentInputs(
       targetCore,
       sourceHash,
       targetHash,
-      alignments,
-      alignmentInput: alignments === null ? 'automatic' : contentHash(JSON.stringify(alignments)),
+      get alignments() { return alignments === undefined ? alignments = requestAlignments(within, range, sourceCore, targetCore) : alignments; },
+      get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
       ...(manualReason ? { manualReason } : {}),
       ...(proportionalCut ? { proportionalCut: true } : {}),
     };
