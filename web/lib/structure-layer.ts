@@ -2,11 +2,13 @@
 // browser-safe. A result is kept per segment by the content hashes of its two cores, so it describes exactly the texts it was
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
-import { contentHash, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { ownershipRevision } from './draft-ownership.ts';
+import { scalarLength } from './editor-coords.ts';
+import { contentHash, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
-import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, guardPairForRequest, pairSegments } from './segmentation.ts';
 import { STRUCTURE_LIMITS, structureCheckBatches, structureFindingCovers } from './structure-check.js';
-import type { Alignment, Decision, Draft, PairStatus, PairView, Placed, Region, Report, ScalarOffset, SegmentInput, SemanticState, Span } from './workbench-model.ts';
+import type { Decision, Draft, PairStatus, PairView, Placed, Region, Report, ScalarOffset, SemanticState, Span } from './workbench-model.ts';
 import { scalarOffset } from './workbench-model.ts';
 
 export type StructureRule =
@@ -45,120 +47,62 @@ type StructureUnit = {
   checkable: boolean;
 };
 
-function splitOversizedAlignmentUnit(
-  unit: Omit<StructureUnit, 'index'>,
-  sc: readonly string[],
-  tc: readonly string[],
-): Omit<StructureUnit, 'index'>[] {
-  const sLen = unit.sourceEnd - unit.sourceStart;
-  const tLen = unit.targetEnd - unit.targetStart;
-  if (sLen <= STRUCTURE_LIMITS.side && tLen <= STRUCTURE_LIMITS.side) return [unit];
-  if (sLen === 0 || tLen === 0) return [unit];
-  try {
-    const unitAlignment: Alignment = {
-      source: { start: scalarOffset(0), end: scalarOffset(sLen), text: unit.source },
-      target: { start: scalarOffset(0), end: scalarOffset(tLen), text: unit.target },
-    };
-    const subPairs = pairSegments(unit.source, unit.target, SEGMENT_LIMIT, [unitAlignment]).map(p => guardPairForRequest(p));
-    if (!subPairs.length) return [unit];
-    return subPairs.map(pair => {
-      const sourceStart = scalarOffset(unit.sourceStart + pair.source.core_start);
-      const sourceEnd = scalarOffset(unit.sourceStart + pair.source.core_end);
-      const targetStart = scalarOffset(unit.targetStart + pair.target.core_start);
-      const targetEnd = scalarOffset(unit.targetStart + pair.target.core_end);
-      const source = sc.slice(sourceStart, sourceEnd).join('');
-      const target = tc.slice(targetStart, targetEnd).join('');
-      return {
-        key: keyOf(contentHash(source), contentHash(target)),
-        source,
-        target,
-        sourceStart,
-        sourceEnd,
-        targetStart,
-        targetEnd,
-        checkable: CHECKED.includes(pair.status) && !!source.trim(),
-      };
-    });
-  } catch {
-    return [unit];
-  }
-}
-
-const unitCache = new WeakMap<Draft, readonly StructureUnit[]>();
-const unitBaseCache = new WeakMap<SegmentInput, Omit<StructureUnit, 'index'>>();
+const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUnit[] }>();
 
 /**
- * Layer 1 units of a draft. When complete explicit alignments exist (> 1 entry, no uncovered gaps), each alignment is
- * projected independently: alignments within Core's per-side limit stay separate (so short TM-reused segments are never
- * merged and keep per-segment keys/findings), while any alignment exceeding STRUCTURE_LIMITS.side is split in isolation
- * via pairSegments so oversized paragraphs keep bounded checkable sub-units without swallowing neighboring alignments.
+ * Layer 1 units of a draft, derived from the single pairing source (`labelledPairs` / `segmentInputs`).
+ * When complete explicit alignments exist (> 1 entry, no uncovered gaps), pairs are read unmerged at Core's
+ * per-side structure limit so short TM-reused segments keep per-segment keys and findings.
  */
 function computeStructureUnits(draft: Draft): StructureUnit[] {
   const alignments = draft.alignments;
   if (alignments && alignments.length > 1) {
-    let hasGaps = true;
-    try {
-      hasGaps = alignmentsLeaveGaps(draft.source, draft.target, alignments);
-    } catch {
-      hasGaps = true;
-    }
-    if (!hasGaps) {
-      const sc = Array.from(draft.source);
-      const tc = Array.from(draft.target);
-      const units: Omit<StructureUnit, 'index'>[] = [];
-      for (const entry of alignments) {
-        const [sCs, sCe] = core(sc, entry.source.start, entry.source.end);
-        const sourceText = sc.slice(sCs, sCe).join('');
-        let tCs = 0;
-        let tCe = 0;
-        let targetText = '';
-        if (entry.target !== null) {
-          const [cs, ce] = core(tc, entry.target.start, entry.target.end);
-          tCs = cs;
-          tCe = ce;
-          targetText = tc.slice(cs, ce).join('');
-        }
-        const unit: Omit<StructureUnit, 'index'> = {
-          key: keyOf(contentHash(sourceText), contentHash(targetText)),
-          source: sourceText,
-          target: targetText,
-          sourceStart: scalarOffset(sCs),
-          sourceEnd: scalarOffset(sCe),
-          targetStart: scalarOffset(tCs),
-          targetEnd: scalarOffset(tCe),
-          checkable: !!sourceText.trim(),
+    const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false, alignments });
+    if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
+      const sBmp = scalarLength(draft.source) === draft.source.length;
+      const tBmp = scalarLength(draft.target) === draft.target.length;
+      const s = sBmp ? null : Array.from(draft.source);
+      const t = tBmp ? null : Array.from(draft.target);
+      return labelled.pairs.map((pair, index) => {
+        const sourceStart = pair.source.core_start;
+        const sourceEnd = pair.source.core_end;
+        const targetStart = pair.target.core_start;
+        const targetEnd = pair.target.core_end;
+        const source = s ? s.slice(sourceStart, sourceEnd).join('') : draft.source.slice(sourceStart, sourceEnd);
+        const target = t ? t.slice(targetStart, targetEnd).join('') : draft.target.slice(targetStart, targetEnd);
+        return {
+          index,
+          key: keyOf(contentHash(source), contentHash(target)),
+          source,
+          target,
+          sourceStart,
+          sourceEnd,
+          targetStart,
+          targetEnd,
+          checkable: CHECKED.includes(pair.status) && !!source.trim(),
         };
-        units.push(...splitOversizedAlignmentUnit(unit, sc, tc));
-      }
-      return units.map((unit, index) => ({ ...unit, index }));
+      });
     }
   }
-  return segmentInputs(draft).items.map((item, index) => {
-    // The unit fields are the item's own; caching them per item object lets an incremental pairing reuse the untouched segments'
-    // units instead of rebuilding (and re-trimming) them on every keystroke.
-    let base = unitBaseCache.get(item);
-    if (!base) {
-      base = {
-        key: keyOf(item.sourceHash, item.targetHash),
-        source: item.sourceCore,
-        target: item.targetCore,
-        sourceStart: item.range.source_start,
-        sourceEnd: item.range.source_end,
-        targetStart: item.range.target_start,
-        targetEnd: item.range.target_end,
-        checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
-      };
-      unitBaseCache.set(item, base);
-    }
-    return { ...base, index };
-  });
+  return segmentInputs(draft).items.map((item, index) => ({
+    index,
+    key: keyOf(item.sourceHash, item.targetHash),
+    source: item.sourceCore,
+    target: item.targetCore,
+    sourceStart: item.range.source_start,
+    sourceEnd: item.range.source_end,
+    targetStart: item.range.target_start,
+    targetEnd: item.range.target_end,
+    checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
+  }));
 }
 
 function structureUnits(draft: Draft): readonly StructureUnit[] {
+  const rev = ownershipRevision(draft);
   const cached = unitCache.get(draft);
-  if (cached) return cached;
+  if (cached && cached.rev === rev) return cached.units;
   const units = computeStructureUnits(draft);
-  unitCache.set(draft, units);
+  unitCache.set(draft, { rev, units });
   return units;
 }
 

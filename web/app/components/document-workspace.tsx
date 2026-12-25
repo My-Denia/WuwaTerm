@@ -39,6 +39,7 @@ import { isSelfHosted } from '../../lib/ui-runtime';
 import { resolveTmAutoReuseBasisFromRuntime, tmDisplayMatchBasis } from '../../lib/tm-live-provenance';
 import { semanticSegmentViews } from '../../lib/semantic-state.js';
 import { semanticMsg } from '../../lib/semantic-messages';
+import type { ManualAttentionDetail } from './semantic-workbench';
 import {
   createWorkbenchController,
   currentSubtitleQaView,
@@ -185,8 +186,8 @@ export function DocumentWorkspace() {
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
   const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
-  const [panelAttention, setPanelAttention] = useState({ manualSplits: 0, openPlaces: 0 });
-  const reportAttention = useCallback((manualSplits: number, openPlaces: number) => setPanelAttention({ manualSplits, openPlaces }), []);
+  const [panelAttention, setPanelAttention] = useState<{ manualSplits: number; openPlaces: number; manualDetail: ManualAttentionDetail }>({ manualSplits: 0, openPlaces: 0, manualDetail: null });
+  const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => setPanelAttention({ manualSplits, openPlaces, manualDetail }), []);
   // The two texts as they were when the user last asked to check them.
   const [askedToCheck, setAskedToCheck] = useState<{ source: string; target: string } | null>(null);
   if (inspectorOpen.epoch !== documentEpoch) {
@@ -1158,6 +1159,7 @@ export function DocumentWorkspace() {
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
           // Just pasted or being typed, two texts that do not pair yet are no news: say why only once translated or asked.
           manualSplits={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualSplits : 0}
+          manualDetail={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualDetail : null}
           onToggleReview={() => {
             if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
             setAskedToCheck({ source, target });

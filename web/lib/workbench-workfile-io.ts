@@ -232,7 +232,7 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
       || value.format === WORKFILE_FORMAT_V8;
     const nextSemantic: SemanticState = {
       ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
-      long: longFromWorkfile(value),
+      long: longFromWorkfile(value, nextDraft),
     };
     if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
     if (host.rt.docGeneration !== mine) {

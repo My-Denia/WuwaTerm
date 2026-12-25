@@ -118,7 +118,8 @@ export type Basis = { rule_version: string; dictionary: { schema_version: string
 export type SessionBasis = Basis | null | false;
 export type LongState = import('./long-review.ts').LongState;
 export type SegmentRange = { source_start: ScalarOffset; source_end: ScalarOffset; target_start: ScalarOffset; target_end: ScalarOffset };
-export type SegmentInput = { pair: Pair; range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string; alignments: Alignment[] | null; alignmentInput: string };
+export type ManualReason = 'order_crossed';
+export type SegmentInput = { pair: Pair; range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string; alignments: Alignment[] | null; alignmentInput: string; manualReason?: ManualReason };
 export type RecordView = { state: RecordState; ready: boolean; needsCheck: boolean; finished: boolean; choices: (import('./long-review.ts').Choice & { view: ChoiceView })[] };
 export type LongCtx = { draft: Draft; basis: SessionBasis; features?: readonly string[] | null };
 export type Decision = {
@@ -140,7 +141,7 @@ export type Commit = (next: {
 }) => number | null;
 export type PairView = {
   pair: Pair; sCore: string; tCore: string; key: string; itemKey: string; termKey: string;
-  result: SegResult | null; edited: boolean; record: RecordView | null;
+  result: SegResult | null; edited: boolean; record: RecordView | null; manualReason?: ManualReason;
 };
 
 export type RunKind = 'term' | 'semantic' | 'translate';

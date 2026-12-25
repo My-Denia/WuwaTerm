@@ -5,11 +5,12 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { scalarLength, scalarToRawUtf16 } from './editor-coords.ts';
+import { ownershipRevision, ownershipRows, sameOwnershipForPairing } from './draft-ownership.ts';
+import { scalarLength } from './editor-coords.ts';
 import { REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
 import { diffSplice, mapRegion, shiftSpan } from './semantic-run.js';
-import { GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, WHITESPACE, guardPairForRequest, pairSegments, pairSegmentsWithGaps, paragraphRanges } from './segmentation.ts';
+import { GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, guardPairForRequest, pairKnownRegions, pairSegments } from './segmentation.ts';
 import { sha256Hex } from './sha256.js';
 import {
   CAPABILITY_TARGETED_REPAIR,
@@ -21,9 +22,9 @@ import {
   targetedReviewBatches,
 } from './targeted-review.js';
 import type {
-  Alignment, Basis, ChoiceKind, ChoiceView, Direction, Draft, DraftEditSplices, Pair,
+  Alignment, Basis, ChoiceKind, ChoiceView, Direction, Draft, DraftEditSplices, ManualReason, Pair,
   ReasonValue, RecordStatus, RecordView, Report, Resolution, ScalarOffset, SegmentIndex,
-  SegmentInput, SegmentRange, SessionBasis, Span, Splice, Verdict,
+  SegmentInput, SegmentRange, SessionBasis, Span, Verdict,
 } from './workbench-model.ts';
 import { scalarOffset, segmentIndex } from './workbench-model.ts';
 import { directionOf } from './direction.js';
@@ -300,16 +301,25 @@ export function isLong(draft: Pick<Draft, 'source' | 'target'>): boolean {
 
 /**
  * The one pairing of records, requests and the writer (the workbench's safePairs) with its label: blank texts and a pairing that throws
- * give []; guardPairForRequest only downgrades a ready pair that could not be sent. Explicit alignments that leave text uncovered
- * pair with gap regions (GAP_SEGMENTATION_VERSION) instead of one whole-document manual pair.
+ * give []; guardPairForRequest only downgrades a ready pair that could not be sent. Drafts with explicit alignments or a known
+ * ownership record (translated on this page or read from a non-inferred v8 state) pair from ownership; all others use pairSegments.
  */
-export function labelledPairs({ source, target, alignments }: Pick<Draft, 'source' | 'target' | 'alignments'>): { pairs: Pair[]; version: string } {
-  if (!source.trim() && !target.trim()) return { pairs: [], version: SEGMENTATION_VERSION };
+export function labelledPairs(
+  draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
+  options: { limit?: number; merge?: boolean; alignments?: Draft['alignments'] } = {},
+): { pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[] } {
+  if (!draft.source.trim() && !draft.target.trim()) return { pairs: [], version: SEGMENTATION_VERSION, reasons: [] };
   try {
-    const explicit = alignments && alignments.length ? alignments : null;
-    const { pairs, version } = pairSegmentsWithGaps(source, target, SEGMENT_LIMIT, explicit);
-    return { pairs: pairs.map(p => guardPairForRequest(p)), version };
-  } catch { return { pairs: [], version: SEGMENTATION_VERSION }; }
+    const limit = options.limit ?? SEGMENT_LIMIT;
+    const merge = options.merge !== false;
+    const rows = ownershipRows(draft, { limit, groupParagraphs: merge, alignments: options.alignments });
+    if (rows !== null) {
+      const out = pairKnownRegions(draft.source, draft.target, rows, limit, { merge });
+      return { pairs: out.pairs.map(p => guardPairForRequest(p, limit)), version: out.version, reasons: out.reasons };
+    }
+    const pairs = pairSegments(draft.source, draft.target, limit, null).map(p => guardPairForRequest(p, limit));
+    return { pairs, version: SEGMENTATION_VERSION, reasons: pairs.map(() => undefined) };
+  } catch { return { pairs: [], version: SEGMENTATION_VERSION, reasons: [] }; }
 }
 
 /** The pairs of labelledPairs. */
@@ -405,120 +415,28 @@ export function alignmentInput(
 }
 
 type DraftInfo = {
-  draft: Draft;
+  rev: number;
   value: { long: boolean; items: SegmentInput[]; version: string };
-  paraSource: readonly [ScalarOffset, ScalarOffset][] | null;
-  paraTarget: readonly [ScalarOffset, ScalarOffset][] | null;
-  inc?: {
-    prevDraft: Draft;
-    side: 'source' | 'target';
-    splice: Splice;
-    delta: number;
-    windowItemStart: number;
-    poolPrevStart: number;
-    poolPrevEnd: number;
-    poolNewEnd: number;
-  };
 };
 const infoCache = new WeakMap<Draft, DraftInfo>();
-const lastInfos: DraftInfo[] = [];
-const storeInfo = (draft: Draft, info: DraftInfo): void => {
-  infoCache.set(draft, info);
-  const at = lastInfos.findIndex(x => x.draft === draft);
-  if (at >= 0) lastInfos.splice(at, 1);
-  lastInfos.unshift(info);
-  if (lastInfos.length > 2) lastInfos.length = 2;
-};
-
-const WS_CODES = new Set<number>(WHITESPACE);
-const scalarSlice = (text: string, start: number, end: number): string | null => {
-  const a = scalarToRawUtf16(text, start);
-  const b = a === null ? null : scalarToRawUtf16(text, end);
-  return a === null || b === null || b < a ? null : text.slice(a, b);
-};
 
 /**
- * Whether `[start, end)` in scalar offsets is exactly one paragraph of `text`: it holds a core, no internal paragraph cut, and a
- * paragraph boundary (or a text edge) at both ends. Checked on UTF-16 units: whitespace scalars are single units, so maximal
- * whitespace runs and their newline counts are the same ones the scalar walk sees.
- */
-const paraWindowOk = (text: string, start: number, end: number): boolean => {
-  const u0 = scalarToRawUtf16(text, start);
-  const u1 = u0 === null ? null : scalarToRawUtf16(text, end);
-  if (u0 === null || u1 === null || u1 < u0) return false;
-  let hasCore = false;
-  let runStart = -1;
-  let newlines = 0;
-  for (let i = u0; i < u1; i++) {
-    const code = text.charCodeAt(i);
-    if (WS_CODES.has(code)) {
-      if (runStart < 0) { runStart = i; newlines = 0; }
-      if (code === 10) newlines += 1;
-    } else {
-      hasCore = true;
-      if (runStart >= 0 && newlines >= 2 && runStart > u0) return false;
-      runStart = -1;
-    }
-  }
-  if (!hasCore) return false;
-  const runBefore = (u: number): { newlines: number; start: number } => {
-    let i = u;
-    let n = 0;
-    while (i > 0 && WS_CODES.has(text.charCodeAt(i - 1))) {
-      if (text.charCodeAt(i - 1) === 10) n += 1;
-      i -= 1;
-    }
-    return { newlines: n, start: i };
-  };
-  if (u0 > 0) {
-    if (u0 >= text.length || WS_CODES.has(text.charCodeAt(u0))) return false;
-    const before = runBefore(u0);
-    if (before.newlines < 2 || before.start === 0) return false;
-  }
-  if (u1 < text.length) {
-    if (WS_CODES.has(text.charCodeAt(u1))) return false;
-    const before = runBefore(u1);
-    if (before.newlines < 2 || before.start === 0) return false;
-  }
-  return true;
-};
-
-const itemIndexBySourceStart = (items: readonly SegmentInput[], sourceStart: number): number => {
-  let lo = 0;
-  let hi = items.length - 1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const at = items[mid]?.pair.source.start;
-    if (at === undefined) return -1;
-    if (at === sourceStart) return mid;
-    if (at < sourceStart) lo = mid + 1;
-    else hi = mid - 1;
-  }
-  return -1;
-};
-
-/**
- * Per-pair inputs of a draft, cached per draft object (drafts are treated as immutable): `long`, the pairing label `version`, and for
+ * Per-pair inputs of a draft, cached per draft object and ownership revision: `long`, the pairing label `version`, and for
  * each pair of corePairs `{pair, range, sourceCore, targetCore, sourceHash, targetHash, alignments, alignmentInput}`, where
  * `alignments` is the list a request sends now (null: omitted) and `range` the core range in record field names.
  */
 export function segmentInputs(
   draft: Draft,
-  hint?: { before?: Draft; splices?: DraftEditSplices },
 ): { long: boolean; items: SegmentInput[]; version: string } {
+  const rev = ownershipRevision(draft);
   const cached = infoCache.get(draft);
-  if (cached) return cached.value;
-  const inc = tryIncrementalInputs(draft, hint?.before, hint?.splices);
-  if (inc) {
-    storeInfo(draft, inc);
-    return inc.value;
-  }
+  if (cached && cached.rev === rev) return cached.value;
   const sBmp = scalarLength(draft.source) === draft.source.length;
   const tBmp = scalarLength(draft.target) === draft.target.length;
   const s = sBmp ? null : scalars(draft.source);
   const t = tBmp ? null : scalars(draft.target);
   const labelled = labelledPairs(draft);
-  const items: SegmentInput[] = labelled.pairs.map(pair => {
+  const items: SegmentInput[] = labelled.pairs.map((pair, idx) => {
     const range: SegmentRange = {
       source_start: pair.source.core_start,
       source_end: pair.source.core_end,
@@ -528,6 +446,7 @@ export function segmentInputs(
     const sourceCore = s ? sliceOf(s, range.source_start, range.source_end) : draft.source.slice(range.source_start, range.source_end);
     const targetCore = t ? sliceOf(t, range.target_start, range.target_end) : draft.target.slice(range.target_start, range.target_end);
     const alignments = draft.alignments === null ? null : alignmentList(draft.alignments, s ?? draft.source, t ?? draft.target, range);
+    const manualReason = labelled.reasons[idx];
     return {
       pair,
       range,
@@ -537,277 +456,12 @@ export function segmentInputs(
       targetHash: contentHash(targetCore),
       alignments,
       alignmentInput: alignments === null ? 'automatic' : contentHash(JSON.stringify(alignments)),
+      ...(manualReason ? { manualReason } : {}),
     };
   });
   const value = { long: isLong(draft), items, version: labelled.version };
-  storeInfo(draft, { draft, value, paraSource: null, paraTarget: null });
+  infoCache.set(draft, { rev, value });
   return value;
-}
-
-function tryIncrementalInputs(
-  draft: Draft,
-  beforeHint: Draft | undefined,
-  splicesHint: DraftEditSplices | undefined,
-): DraftInfo | null {
-  const candidates: DraftInfo[] = [];
-  const seen = new Set<Draft>();
-  const push = (d: Draft | undefined): void => {
-    if (!d || d === draft || seen.has(d)) return;
-    seen.add(d);
-    const info = infoCache.get(d);
-    if (info) candidates.push(info);
-  };
-  push(beforeHint);
-  for (const entry of lastInfos) push(entry.draft);
-  for (const candidate of candidates) {
-    // The caller's splice describes beforeHint -> draft only; applying it to an unrelated cached draft could splice its texts
-    // into a pairing that is not this draft's. Other candidates must derive their own splice.
-    const inc = incrementalFrom(candidate, draft, candidate.draft === beforeHint ? splicesHint : undefined);
-    if (inc) return inc;
-  }
-  return null;
-}
-
-/**
- * `segmentInputs` of `draft` incrementally from a previous draft's pairing, or null to fall back to the full pairing. Only a
- * single-side text edit under unchanged direction and automatic (null or empty) alignments, in a manuscript whose paragraphs pair
- * one to one, can take this path: the edited paragraph must stay one paragraph with the same boundaries (`paraWindowOk`), the
- * window starts at a finished-pair boundary that is also a paragraph boundary (one boundary further back when the previous pair
- * could merge rightward into the edited paragraph), and it ends only where the re-pairing and the old pairing agree on a finished
- * boundary, or at the end of the text. Windows are re-paired with `pairSegments` on
- * their own paragraph slice, which is the same classification the whole-text pairing applies there because both counts are equal
- * and the merge state at a finished boundary is fresh. Everything else returns null and the caller pairs in full.
- */
-function incrementalFrom(prevInfo: DraftInfo, draft: Draft, splicesHint: DraftEditSplices | undefined): DraftInfo | null {
-  const prev = prevInfo.draft;
-  if (prev === draft || directionOf(draft) !== directionOf(prev)) return null;
-  const kindOf = (d: Draft): number => (d.alignments === null ? 0 : d.alignments.length === 0 ? 1 : 2);
-  const kind = kindOf(draft);
-  if (kind === 2 || kindOf(prev) !== kind) return null;
-  const sourceChanged = prev.source !== draft.source;
-  if (sourceChanged === (prev.target !== draft.target)) return null;
-  const side: 'source' | 'target' = sourceChanged ? 'source' : 'target';
-  const prevText = side === 'source' ? prev.source : prev.target;
-  const nextText = side === 'source' ? draft.source : draft.target;
-  if (splicesHint && (side === 'source' ? splicesHint.target : splicesHint.source) != null) return null;
-  let splice: Splice | null | undefined;
-  if (splicesHint && side in splicesHint) splice = splicesHint[side] ?? null;
-  else splice = diffSplice(prevText, nextText) as Splice | null;
-  if (!splice) return null;
-  if (!Number.isSafeInteger(splice.start) || !Number.isSafeInteger(splice.oldEnd) || !Number.isSafeInteger(splice.newEnd)) return null;
-  const prevLen = scalarLength(prevText);
-  const nextLen = scalarLength(nextText);
-  if (splice.start < 0 || splice.oldEnd < splice.start || splice.newEnd < splice.start || splice.oldEnd > prevLen || splice.newEnd > nextLen) return null;
-  if (prevLen - (splice.oldEnd - splice.start) !== nextLen - (splice.newEnd - splice.start)) return null;
-  const prevItems = prevInfo.value.items;
-  if (!prevItems.length || prevInfo.value.version !== SEGMENTATION_VERSION) return null;
-  if (prevInfo.paraSource === null || prevInfo.paraTarget === null) {
-    try {
-      prevInfo.paraSource = paragraphRanges(Array.from(prev.source));
-      prevInfo.paraTarget = paragraphRanges(Array.from(prev.target));
-    } catch { return null; }
-  }
-  const pSrc = prevInfo.paraSource;
-  const pTgt = prevInfo.paraTarget;
-  if (!pSrc || !pTgt || pSrc.length !== pTgt.length || pSrc.length === 0) return null;
-  const parasPrev = side === 'source' ? pSrc : pTgt;
-  const delta = splice.newEnd - splice.oldEnd;
-  let ap = parasPrev.findIndex(([s, e]) => splice.start >= s && splice.start < e);
-  if (ap < 0 && parasPrev.length && splice.start === parasPrev[parasPrev.length - 1][1]) ap = parasPrev.length - 1;
-  if (ap < 0) return null;
-  const apRange = parasPrev[ap];
-  if (!apRange || splice.start < apRange[0] || splice.oldEnd > apRange[1]) return null;
-  const deleted = scalarSlice(prevText, splice.start, splice.oldEnd);
-  const inserted = scalarSlice(nextText, splice.start, splice.newEnd);
-  if (deleted === null || inserted === null || deleted.includes('\n') || inserted.includes('\n')) return null;
-  if (!paraWindowOk(nextText, apRange[0], apRange[1] + delta)) return null;
-  const parasNextEdited: [ScalarOffset, ScalarOffset][] = parasPrev.map(([s, e], i): [ScalarOffset, ScalarOffset] =>
-    i < ap ? [s, e] : i === ap ? [s, scalarOffset(e + delta)] : [scalarOffset(s + delta), scalarOffset(e + delta)]);
-  const paraSrcNext = side === 'source' ? parasNextEdited : pSrc;
-  const paraTgtNext = side === 'target' ? parasNextEdited : pTgt;
-  const paraBoundaryItem = (k: number): number => {
-    const range = pSrc[k];
-    const tRange = pTgt[k];
-    if (!range || !tRange) return -1;
-    const j = itemIndexBySourceStart(prevItems, range[0]);
-    return j >= 0 && prevItems[j]?.pair.target.start === tRange[0] ? j : -1;
-  };
-  let wStart = ap;
-  while (wStart > 0 && paraBoundaryItem(wStart) < 0) wStart -= 1;
-  let fs = paraBoundaryItem(wStart);
-  if (fs < 0) return null;
-  // The edit can also make the first re-paired raw merge left into the previous finished pair (a shrink back under the merge
-  // limit, or a new first sentence joining it), which a window starting at `ap` would miss. When that pair could merge rightward
-  // at all, widen the window one paragraph boundary further back; unchanged head items are trimmed off again below.
-  if (wStart > 0 && fs > 0) {
-    const prevPair = prevItems[fs - 1]?.pair;
-    if (prevPair && prevPair.status === 'ready' && !prevPair.hard_cut) {
-      wStart -= 1;
-      while (wStart > 0 && paraBoundaryItem(wStart) < 0) wStart -= 1;
-      fs = paraBoundaryItem(wStart);
-      if (fs < 0) return null;
-    }
-  }
-  if (ap - wStart > 128) return null;
-  const winStartSrc = paraSrcNext[wStart]?.[0];
-  const winStartTgt = paraTgtNext[wStart]?.[0];
-  if (winStartSrc === undefined || winStartTgt === undefined) return null;
-  const winStartSrcU = scalarToRawUtf16(draft.source, winStartSrc);
-  const winStartTgtU = scalarToRawUtf16(draft.target, winStartTgt);
-  if (winStartSrcU === null || winStartTgtU === null) return null;
-  const computeWindow = (wEnd: number): { pairs: Pair[]; items: SegmentInput[] } | null => {
-    const srcRange = paraSrcNext[wEnd];
-    const tgtRange = paraTgtNext[wEnd];
-    if (!srcRange || !tgtRange) return null;
-    const srcEndU = scalarToRawUtf16(draft.source, srcRange[1]);
-    const tgtEndU = scalarToRawUtf16(draft.target, tgtRange[1]);
-    if (srcEndU === null || tgtEndU === null) return null;
-    const winSrc = draft.source.slice(winStartSrcU, srcEndU);
-    const winTgt = draft.target.slice(winStartTgtU, tgtEndU);
-    let localPairs: Pair[];
-    try {
-      localPairs = pairSegments(winSrc, winTgt, SEGMENT_LIMIT, draft.alignments).map(p => guardPairForRequest(p));
-    } catch { return null; }
-    const srcScalars = Array.from(winSrc);
-    const tgtScalars = Array.from(winTgt);
-    const pairs: Pair[] = [];
-    const items: SegmentInput[] = [];
-    for (const lp of localPairs) {
-      const pair: Pair = {
-        index: segmentIndex(fs + lp.index),
-        status: lp.status,
-        hard_cut: lp.hard_cut,
-        source: {
-          start: scalarOffset(winStartSrc + lp.source.start),
-          end: scalarOffset(winStartSrc + lp.source.end),
-          core_start: scalarOffset(winStartSrc + lp.source.core_start),
-          core_end: scalarOffset(winStartSrc + lp.source.core_end),
-        },
-        target: {
-          start: scalarOffset(winStartTgt + lp.target.start),
-          end: scalarOffset(winStartTgt + lp.target.end),
-          core_start: scalarOffset(winStartTgt + lp.target.core_start),
-          core_end: scalarOffset(winStartTgt + lp.target.core_end),
-        },
-      };
-      const range: SegmentRange = {
-        source_start: pair.source.core_start,
-        source_end: pair.source.core_end,
-        target_start: pair.target.core_start,
-        target_end: pair.target.core_end,
-      };
-      const sourceCore = sliceOf(srcScalars, lp.source.core_start, lp.source.core_end);
-      const targetCore = sliceOf(tgtScalars, lp.target.core_start, lp.target.core_end);
-      const alignments: Alignment[] | null = draft.alignments === null ? null : [];
-      pairs.push(pair);
-      items.push({
-        pair, range, sourceCore, targetCore,
-        sourceHash: contentHash(sourceCore),
-        targetHash: contentHash(targetCore),
-        alignments,
-        alignmentInput: alignments === null ? 'automatic' : contentHash('[]'),
-      });
-    }
-    return { pairs, items };
-  };
-  const lastPara = pSrc.length - 1;
-  let wEnd = Math.min(ap + 1, lastPara);
-  let step = 1;
-  let windowItems: SegmentInput[] | null = null;
-  let prevResyncIdx = -1;
-  let newResyncIdx = -1;
-  // The window grows with doubling steps and each re-pairing is scanned for the first resynchronisation point (a paragraph
-  // start that is a finished-pair boundary in both pairings; pair counts may differ there, the tail items are re-indexed).
-  // A regrouping that flips merge parity at every following paragraph never resynchronises: growing one paragraph at a time
-  // would re-pair an ever-larger window quadratically, so past the cap the full pairing takes over.
-  for (;;) {
-    if (wEnd - wStart > 128) return null;
-    const win = computeWindow(wEnd);
-    if (!win) return null;
-    const pairStartAt = new Map<string, number>();
-    win.pairs.forEach((p, idx) => {
-      const key = `${p.source.start}:${p.target.start}`;
-      if (!pairStartAt.has(key)) pairStartAt.set(key, idx);
-    });
-    let resynced = false;
-    for (let k = ap + 1; k <= wEnd; k++) {
-      const oldIdx = paraBoundaryItem(k);
-      if (oldIdx < 0) continue;
-      const bSrc = paraSrcNext[k]?.[0];
-      const bTgt = paraTgtNext[k]?.[0];
-      if (bSrc === undefined || bTgt === undefined) continue;
-      const localIdx = pairStartAt.get(`${bSrc}:${bTgt}`) ?? -1;
-      if (localIdx < 0) continue;
-      windowItems = win.items.slice(0, localIdx);
-      prevResyncIdx = oldIdx;
-      newResyncIdx = fs + localIdx;
-      resynced = true;
-      break;
-    }
-    if (resynced) break;
-    if (wEnd === lastPara) {
-      windowItems = win.items;
-      prevResyncIdx = prevItems.length;
-      newResyncIdx = fs + win.items.length;
-      break;
-    }
-    wEnd = Math.min(lastPara, wEnd + step);
-    step *= 2;
-  }
-  if (!windowItems || prevResyncIdx < 0) return null;
-  // When the widened-back head re-paired to exactly the old items (no left merge happened), drop that deep-equal prefix so the
-  // untouched segments keep their old objects instead of the window's copies.
-  const sameRegion = (x: Pair['source'], y: Pair['source']): boolean =>
-    x.start === y.start && x.end === y.end && x.core_start === y.core_start && x.core_end === y.core_end;
-  const sameSpan = (x: Span, y: Span): boolean => x.start === y.start && x.end === y.end && x.text === y.text;
-  const sameInput = (a: SegmentInput, b: SegmentInput): boolean =>
-    a.pair.index === b.pair.index && a.pair.status === b.pair.status && a.pair.hard_cut === b.pair.hard_cut
-    && sameRegion(a.pair.source, b.pair.source) && sameRegion(a.pair.target, b.pair.target)
-    && a.range.source_start === b.range.source_start && a.range.source_end === b.range.source_end
-    && a.range.target_start === b.range.target_start && a.range.target_end === b.range.target_end
-    && a.sourceCore === b.sourceCore && a.targetCore === b.targetCore
-    && a.sourceHash === b.sourceHash && a.targetHash === b.targetHash && a.alignmentInput === b.alignmentInput
-    && ((a.alignments === null && b.alignments === null)
-      || (a.alignments !== null && b.alignments !== null && a.alignments.length === b.alignments.length
-        && a.alignments.every((entry, i) => {
-          const other = b.alignments![i];
-          return !!other && sameSpan(entry.source, other.source)
-            && ((entry.target === null && other.target === null)
-              || (entry.target !== null && other.target !== null && sameSpan(entry.target, other.target)));
-        })));
-  let trim = 0;
-  while (trim < windowItems.length && fs + trim < prevResyncIdx) {
-    const fresh = windowItems[trim];
-    const old = prevItems[fs + trim];
-    if (!fresh || !old || !sameInput(fresh, old)) break;
-    trim += 1;
-  }
-  if (trim > 0) {
-    windowItems = windowItems.slice(trim);
-    fs += trim;
-  }
-  const shiftRegion = (r: Pair['source']): Pair['source'] => ({
-    start: scalarOffset(r.start + delta),
-    end: scalarOffset(r.end + delta),
-    core_start: scalarOffset(r.core_start + delta),
-    core_end: scalarOffset(r.core_end + delta),
-  });
-  const afterItems = prevItems.slice(prevResyncIdx).map((item, i) => {
-    const newIndex = newResyncIdx + i;
-    const pair: Pair = side === 'source'
-      ? { ...item.pair, index: segmentIndex(newIndex), source: shiftRegion(item.pair.source) }
-      : { ...item.pair, index: segmentIndex(newIndex), target: shiftRegion(item.pair.target) };
-    const range: SegmentRange = side === 'source'
-      ? { ...item.range, source_start: scalarOffset(item.range.source_start + delta), source_end: scalarOffset(item.range.source_end + delta) }
-      : { ...item.range, target_start: scalarOffset(item.range.target_start + delta), target_end: scalarOffset(item.range.target_end + delta) };
-    return { ...item, pair, range };
-  });
-  const items = [...prevItems.slice(0, fs), ...windowItems, ...afterItems];
-  const value = { long: isLong(draft), items, version: SEGMENTATION_VERSION };
-  return {
-    draft, value, paraSource: paraSrcNext, paraTarget: paraTgtNext,
-    inc: { prevDraft: prev, side, splice, delta, windowItemStart: fs, poolPrevStart: fs, poolPrevEnd: prevResyncIdx, poolNewEnd: newResyncIdx },
-  };
 }
 
 // ---- basis and results ----
@@ -1176,9 +830,9 @@ export function longFromWorkfile(parsed: {
   segment_choice_history?: readonly HistoryEntry[];
   progress?: { current: number | null; completed: number[] };
   review_features?: readonly string[];
-}): LongState {
+}, givenDraft?: Draft): LongState {
   const fileFeatures = reviewFeatureSet(parsed.review_features);
-  const draft: Draft = { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
+  const draft: Draft = givenDraft ?? { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
   const saved = (parsed.segments ?? []) as RuntimeRecord[];
   const history = (parsed.segment_choice_history ?? []).map(e => historyEntry(e, e.source_hash));
   const { long, items } = segmentInputs(draft);
@@ -1269,126 +923,6 @@ const firstItemAfterSourcePos = (items: readonly SegmentInput[], pos: number): n
 };
 
 /**
- * The incremental `reconcileLong` for an edit whose `segmentInputs` came from `incrementalFrom` (its `inc` entry): records
- * outside the re-paired window keep their occurrence and object (before the window) or only shift their edited-side range (after
- * it), and only the window's records go through `matchRecords`, restricted to the window pool. That restriction is the whole-text
- * matching when every old source core is non-empty: pass 1 (exact mapped source range and hash) already pairs every outside item
- * with its own record, so no outside record can be taken by a window item or the other way round. Null (the full path) whenever
- * the records do not line up with the `before` pairing or anything else does not fit.
- */
-function reconcileLongFast(
-  long: LongState,
-  before: Draft,
-  after: Draft,
-  splice: Splice | null,
-  targetSplice: Splice | null,
-  items: readonly SegmentInput[],
-): LongState | null {
-  const inc = infoCache.get(after)?.inc;
-  if (!inc || inc.prevDraft !== before || directionOf(before) !== directionOf(after)) return null;
-  if (inc.side === 'source' ? targetSplice !== null : splice !== null) return null;
-  const activeSplice = inc.side === 'source' ? splice : targetSplice;
-  if (!activeSplice) return null;
-  if (activeSplice.start !== inc.splice.start || activeSplice.oldEnd !== inc.splice.oldEnd || activeSplice.newEnd !== inc.splice.newEnd) return null;
-  const sourceSplice: Splice | null = inc.side === 'source' ? activeSplice : null;
-  const targetSpliceActive: Splice | null = inc.side === 'target' ? activeSplice : null;
-  if (inc.poolNewEnd - inc.windowItemStart !== inc.poolPrevEnd - inc.poolPrevStart) return null;
-  const beforeItems = segmentInputs(before).items;
-  const old = long.records;
-  if (old.length !== beforeItems.length) return null;
-  for (let i = 0; i < old.length; i++) {
-    const r = old[i];
-    const it = beforeItems[i];
-    if (!r || !it || r.index !== i || r.source_start !== it.range.source_start || r.source_end !== it.range.source_end
-      || r.target_start !== it.range.target_start || r.target_end !== it.range.target_end
-      || r.source_hash !== it.sourceHash || r.target_hash !== it.targetHash
-      || it.range.source_start === it.range.source_end) return null;
-  }
-  const owner = new Array<number>(items.length);
-  for (let j = 0; j < inc.windowItemStart; j++) owner[j] = j;
-  for (let j = inc.poolNewEnd; j < items.length; j++) owner[j] = j;
-  const oldPool = old.slice(inc.poolPrevStart, inc.poolPrevEnd);
-  const newPool = items.slice(inc.windowItemStart, inc.poolNewEnd);
-  const mappedPool = oldPool.map(r => ({
-    source: mapRegion({ start: r.source_start, end: r.source_end }, sourceSplice),
-    target: mapRegion({ start: r.target_start, end: r.target_end }, targetSpliceActive),
-  }));
-  const poolOwner = matchRecords(oldPool, newPool, (_r, k) => ({
-    source_start: scalarOffset(mappedPool[k].source.start),
-    source_end: scalarOffset(mappedPool[k].source.end),
-    target_start: scalarOffset(mappedPool[k].target.start),
-    target_end: scalarOffset(mappedPool[k].target.end),
-  }));
-  for (let j = 0; j < newPool.length; j++) owner[inc.windowItemStart + j] = poolOwner[j] >= 0 ? poolOwner[j] + inc.poolPrevStart : -1;
-  const records: RuntimeRecord[] = new Array<RuntimeRecord>(items.length);
-  for (let j = 0; j < inc.windowItemStart; j++) {
-    const r = old[j];
-    const item = items[j];
-    if (!r || !item || r.target_hash !== item.targetHash || r.source_start !== item.range.source_start
-      || r.source_end !== item.range.source_end || r.target_start !== item.range.target_start || r.target_end !== item.range.target_end) return null;
-    records[j] = r;
-  }
-  for (let j = inc.poolNewEnd; j < items.length; j++) {
-    const r = old[j];
-    const item = items[j];
-    if (!r || !item || r.target_hash !== item.targetHash) return null;
-    records[j] = { ...r, index: segmentIndex(j), ...item.range };
-  }
-  for (let pj = 0; pj < newPool.length; pj++) {
-    const j = inc.windowItemStart + pj;
-    const item = items[j];
-    if (!item) return null;
-    const k = poolOwner[pj];
-    const r = k >= 0 ? oldPool[k] : undefined;
-    if (!r) {
-      records[j] = pendingRecord(j, item);
-      continue;
-    }
-    const moved: RuntimeRecord = { ...r, index: segmentIndex(j), ...item.range };
-    if (r.target_hash === item.targetHash) {
-      records[j] = moved;
-      continue;
-    }
-    const prior: Prior | null = r.result
-      ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis }
-      : r.prior;
-    records[j] = { ...moved, ...BLANK, target_hash: item.targetHash, prior };
-  }
-  const history = [...long.history];
-  const usedPool = new Set(poolOwner.filter(k => k >= 0));
-  oldPool.forEach((r, k) => {
-    if (usedPool.has(k)) return;
-    for (const c of r.choices) {
-      const span = shiftSpan(
-        { start: r.source_start + c.source_span.start, end: r.source_start + c.source_span.end, text: c.source_span.text },
-        sourceSplice,
-      );
-      const j = span ? items.findIndex(item => item.range.source_start <= span.start && span.end <= item.range.source_end) : -1;
-      const into = j >= 0 ? records[j] : undefined;
-      const relative: Span | null = span && into ? {
-        start: scalarOffset(span.start - into.source_start),
-        end: scalarOffset(span.end - into.source_start),
-        text: span.text,
-      } : null;
-      if (!into || !relative || !readsIn(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
-        || into.choices.some(x => sameSpan(x.source_span, relative))) {
-        history.push(historyEntry(c, r.source_hash));
-        continue;
-      }
-      records[j] = { ...into, choices: [...into.choices, { ...orderChoice(c), source_span: relative, confirmed: false }] };
-    }
-  });
-  const near = (k: number): number | null => {
-    const rec = old[k];
-    if (!rec || !items.length) return null;
-    const pos = mapRegion({ start: rec.source_start, end: rec.source_end }, sourceSplice).start;
-    const j = firstItemAfterSourcePos(items, pos);
-    return j >= 0 ? j : items.length - 1;
-  };
-  return { records, history, progress: followProgress(long.progress, owner, records, near) };
-}
-
-/**
  * Long state after an edit from `before` to `after` (drafts). Not long after it: every choice moves to history with its record's
  * source hash. Otherwise a record whose mapped source core is the new pair's, with the same source content, stays with that pair
  * (its occurrence); the rest are matched by content. Both cores equal keeps everything (a changed alignment input then derives
@@ -1403,16 +937,12 @@ export function reconcileLong(
   after: Draft,
   splices?: DraftEditSplices,
 ): LongState {
-  if (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
-    && sameAlignments(before.alignments, after.alignments)) return long;
+  if (before === after || (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
+    && sameAlignments(before.alignments, after.alignments) && sameOwnershipForPairing(before, after))) return long;
   const history = [...long.history];
   const splice = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const targetSplice = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
-  segmentInputs(before);
-  const { long: isLongNow, items } = segmentInputs(after, {
-    before,
-    splices: { source: splice as Splice | null, target: targetSplice as Splice | null },
-  });
+  const { long: isLongNow, items } = segmentInputs(after);
   if (!isLongNow) {
     if (long.records.length === 0 && long.progress.current === null && long.progress.completed.length === 0) {
       return long;
@@ -1420,8 +950,6 @@ export function reconcileLong(
     for (const r of long.records) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }
-  const fast = reconcileLongFast(long, before, after, splice as Splice | null, targetSplice as Splice | null, items);
-  if (fast) return fast;
   const old = long.records;
   const mapped = old.map(r => mapRegion({ start: r.source_start, end: r.source_end }, splice));
   const mappedTargets = old.map(r => mapRegion({ start: r.target_start, end: r.target_end }, targetSplice));

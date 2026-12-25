@@ -19,8 +19,9 @@ import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import {
-  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, type TextChange, unalignDraft,
+  alignDraft, changeOf, changesFromEditor, followDraft, noteChosen, noteReplaced, setDocument, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
+import { Document } from './ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
@@ -85,6 +86,11 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
+  if (next.alignments?.length && next.alignments !== before.alignments && (next.source !== before.source || next.target !== before.target)) {
+    setDocument(next, Document.reopen(next.source, next.target, next.alignments));
+  } else {
+    followDraft(before, next);
+  }
   const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
   const nextUntouchedMachine = next.target !== before.target
     ? remapUntouchedMachineTargetParagraphs(before.target, next.target, state.untouchedMachineTargetSegments)
@@ -486,10 +492,10 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
     oldEnd: scalarOffset(spliceEnd),
     newEnd: scalarOffset(spliceStart + replacementLength),
   };
+  followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
   const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
     target: targetSplice,
   }) as SemanticState;
-  followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
   const nextUntouchedMachine = remapUntouchedMachineTargetParagraphs(draft.target, next.target, state.untouchedMachineTargetSegments, {
     splice: targetSplice,
   });
@@ -975,7 +981,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const { history } = host.pushUndo();
   const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
   const { unit } = pending;
-  const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const kind = reply.kind;
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
@@ -984,6 +989,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
     refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);
+  const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
     scope: 'document',
     segmentIndex: null,

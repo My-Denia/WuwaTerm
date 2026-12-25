@@ -639,7 +639,7 @@ export function manuscriptBody(
   const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
-  const long = draft.alignments === nextDraft.alignments ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
+  const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
   const base = {
     ...draft,

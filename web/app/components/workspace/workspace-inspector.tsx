@@ -27,7 +27,7 @@ import { MyMemory, type ApplySuggestionOutcome, type TmDictionaryStatusView, typ
 import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseExternalFeedback } from '../my-terms';
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
 import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
-import { SemanticWorkbench } from '../semantic-workbench';
+import { SemanticWorkbench, type ManualAttentionDetail } from '../semantic-workbench';
 import { useUiLanguage } from '../ui-language-context';
 import { EntityProfilesCard } from './entity-profiles-card';
 import { ConsistencyPreview } from './consistency-preview';
@@ -250,7 +250,7 @@ type InspectorProps = {
   open: boolean;
   /** Set while closed: the review's own keys open the panel before moving. */
   onReveal?: () => void;
-  onAttentionChange: (manualSplits: number, openPlaces: number) => void;
+  onAttentionChange: (manualSplits: number, openPlaces: number, manualDetail?: ManualAttentionDetail) => void;
   onSelectTab: (tab: 'review' | 'terms' | 'memory') => void;
   reviewBadgeCount: number;
   reconciled: { status: string; reason: string; code?: string; resolution: unknown }[];
