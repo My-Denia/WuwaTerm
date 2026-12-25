@@ -221,13 +221,8 @@ export function holding<T extends Range>(spans: readonly T[], ranges: readonly R
 
 const MANUAL = { origin: 'manual', source_hash: null, direction: null } as const;
 
-/**
- * The protection entries a file keeps: each paragraph with a protected line, `confirmed` while it reads as it was confirmed.
- * A list holds 512. With more, those `state`, the translation state beside them, makes up for are left out first.
- */
-export function paragraphProtectionOf(
-  draft: Draft, envelope: FormatEnvelopeV6 | null, state: TranslationState | null = null,
-): ParagraphProtectionEntry[] {
+/** The protection entries of a manuscript: each paragraph with a protected line, `confirmed` while it reads as it was confirmed. */
+export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 | null): ParagraphProtectionEntry[] {
   const lines = protectedLines(draft, envelope);
   if (!lines.length) return [];
   const paragraphs = segmentParagraphs(draft.target);
@@ -240,13 +235,19 @@ export function paragraphProtectionOf(
       ...(kept?.origin === 'confirmed' && kept.target_hash === target_hash ? kept : MANUAL), target_index: paragraph.index, target_hash,
     });
   });
-  const reopened = found.size > MAX_PROTECTED_PARAGRAPHS ? decodeState(state, draft.source, draft.target) : null;
-  if (reopened) {
-    for (const paragraph of holding(paragraphs, target_lines(reopened.document).filter(line => line.by === 'edited'))) {
-      if (found.size > MAX_PROTECTED_PARAGRAPHS && paragraph && found.get(paragraph.index)?.origin === 'manual') found.delete(paragraph.index);
-    }
-  }
   return [...found.values()];
+}
+
+/** A file lists 512. Of more `entries`, those that `state`, the translation state beside them, makes up for are left out first. */
+export function listedProtection(
+  entries: readonly ParagraphProtectionEntry[], state: TranslationState | null, { source, target }: Pick<Draft, 'source' | 'target'>,
+): readonly ParagraphProtectionEntry[] {
+  let over = entries.length - MAX_PROTECTED_PARAGRAPHS;
+  const reopened = over > 0 ? decodeState(state, source, target) : null;
+  if (!reopened) return entries;
+  const told = new Set(holding(segmentParagraphs(target), target_lines(reopened.document).filter(line => line.by === 'edited'))
+    .map(paragraph => paragraph?.index));
+  return entries.filter(entry => entry.origin !== 'manual' || !told.has(entry.target_index) || over-- <= 0);
 }
 
 /**

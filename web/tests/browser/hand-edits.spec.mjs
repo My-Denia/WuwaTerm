@@ -51,11 +51,8 @@ test('a paragraph written over by hand keeps its name after it is cut in two', a
   await cutAfter(page, '#review-source', '第2句。');
 
   const preview = await previewUnify(page);
-  await page.screenshot({ path: test.info().outputPath('preview.png') });
-  console.log('preview:', (await preview.innerText()).replace(/\s+/gu, ' '));
   await preview.getByRole('button', { name: /应用所选/ }).press('Enter');
   await expect(page.getByTestId('term-applied')).toBeVisible();
-  console.log('target:', JSON.stringify(await readEditorValue(page, TARGET)));
   const target = await readEditorValue(page, TARGET);
   expect(target).toContain('Yanyang: In my own words.');
   for (const n of [1, 3, 4]) expect(target).toContain(line(n).replace('Yanyang', 'Yangyang'));

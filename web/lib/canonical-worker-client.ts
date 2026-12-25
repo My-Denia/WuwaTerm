@@ -135,18 +135,17 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
         pending.set(id, { input, resolve });
         try {
           // What the page knows about the translated parts does not cross to the worker: it is encoded here.
-          const translationState = translationStateFor(input.draft);
           const formatEnvelope = input.formatEnvelope ?? null;
           instance.postMessage({
             id,
-            translationState,
+            translationState: translationStateFor(input.draft),
             draft: input.draft,
             choices: input.choices,
             reports: input.reports,
             semantic: input.semantic,
             basis: input.basis,
             formatEnvelope,
-            paragraphProtection: paragraphProtectionOf(input.draft, formatEnvelope, translationState),
+            paragraphProtection: paragraphProtectionOf(input.draft, formatEnvelope),
             entityProfiles: input.entityProfiles ?? [],
           });
         } catch {

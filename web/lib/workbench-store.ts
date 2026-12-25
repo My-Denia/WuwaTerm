@@ -20,7 +20,7 @@ import {
   type InvalidatedAlignment,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { paragraphProtectionOf } from './workbench-protection.ts';
+import { listedProtection, paragraphProtectionOf } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -643,7 +643,8 @@ export function manuscriptBody(
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
-  const protection = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null, state);
+  const protection = listedProtection(
+    extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null), state, nextDraft);
   const base = {
     ...draft,
     direction: directionOf(nextDraft),

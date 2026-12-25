@@ -3,11 +3,10 @@ import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { sha256Hex } from '../lib/sha256.js';
 import {
-  addParagraphProtection, formatEnvelopeOf, languageDirectionOf, paragraphProtectionForSave, protectedParagraphIndices,
-  paragraphProtectionNeeded, remapParagraphProtection, restoreFormatEnvelope, restoreParagraphProtection, textSha256,
+  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, restoreParagraphProtection,
 } from '../lib/workbench-protection.ts';
+import { followDraft } from '../lib/draft-ownership.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
-import { applyAutoPropagateToDraft } from '../lib/workbench-segment-filter.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
 import { segmentParagraphs } from '../lib/tm-segment.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
@@ -23,6 +22,18 @@ const entry = (index, target, origin = 'manual', pair = null) => ({
   source_hash: pair ? sha256Hex(pair.source) : null,
   direction: pair ? languageDirectionOf(pair.direction) : null,
 });
+/** A manuscript whose file protects `entries`, and the same after its translation was typed into. */
+const opened = (target, entries) => {
+  const draft = { source: '源。', target, direction: 'en', alignments: null };
+  openProtection(draft, entries);
+  return draft;
+};
+const typed = (draft, target) => {
+  const next = { ...draft, target };
+  followDraft(draft, next);
+  return next;
+};
+const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, doc.getSnapshot().formatEnvelope);
 
 test('a format envelope round-trips each structured kind and rejects a tampered digest or slot list', async () => {
   const srtRaw = '\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
@@ -83,54 +94,32 @@ test('protection restores exact indices, relocates a unique hash, keeps an unres
   assert.equal(merged[0].origin, 'confirmed');
 });
 
-test('protection remaps across inserts, splits and deletes without re-anchoring another paragraph', async () => {
-  const before = '一。\n\n二。\n\n三。';
-  const held = addParagraphProtection([], before, [1], 'confirmed', { source: '二原文。', direction: 'en' });
-  // Inserting above shifts the entry; it keeps its confirmed origin because its paragraph is unchanged.
-  const inserted = remapParagraphProtection(before, '新。\n\n一。\n\n二。\n\n三。', held);
-  assert.deepEqual(inserted.map(e => [e.target_index, e.origin]), [[2, 'confirmed']]);
-  assert.equal(inserted[0].target_hash, held[0].target_hash);
-  // Pure insert right at the start of a protected paragraph shifts protection without marking the new paragraph manual.
-  const heldAtZero = addParagraphProtection([], '保护段。', [0], 'confirmed', { source: '原文。', direction: 'en' });
-  const prepended = remapParagraphProtection('保护段。', '新机翻。\n\n保护段。', heldAtZero, {
-    splice: { start: 0, oldEnd: 0, newEnd: 6 },
-    protectTouched: false,
-  });
-  assert.deepEqual(prepended.map(e => [e.target_index, e.origin]), [[1, 'confirmed']]);
-  // Deleting a paragraph above shifts it back.
-  assert.deepEqual(remapParagraphProtection(before, '二。\n\n三。', held).map(e => [e.target_index, e.origin]), [[0, 'confirmed']]);
-  // Splitting the protected paragraph protects both halves, downgraded because their text changed.
-  const split = remapParagraphProtection(before, '一。\n\n二前。\n\n二后。\n\n三。', held);
+test('protection stays with its paragraph through inserts, splits and deletes', () => {
+  const held = opened('一。\n\n二。\n\n三。', [entry(1, '二。', 'confirmed', { source: '二原文。', direction: 'en' })]);
+  const after = target => paragraphProtectionOf(typed(held, target), null);
+  assert.deepEqual(after('新。\n\n一。\n\n二。\n\n三。').map(e => [e.target_index, e.origin, e.source_hash]),
+    [[0, 'manual', null], [2, 'confirmed', sha256Hex('二原文。')]], 'what is typed next to it is protected too');
+  assert.deepEqual(after('二。\n\n三。').map(e => [e.target_index, e.origin]), [[0, 'confirmed']]);
+  // Both halves of a split paragraph stay protected; neither reads as it was confirmed.
+  const split = after('一。\n\n二前。\n\n二后。\n\n三。');
   assert.deepEqual(split.map(e => [e.target_index, e.origin]), [[1, 'manual'], [2, 'manual']]);
   assert.ok(split.every(e => e.source_hash === null && e.direction === null));
-  // A touched paragraph becomes protected only when asked (ordinary typing does not create protection).
-  assert.deepEqual(remapParagraphProtection(before, '一。\n\n二改。\n\n三。', []), []);
-  const protectedEdit = remapParagraphProtection(before, '一。\n\n二改。\n\n三。', [], { protectTouched: true });
-  assert.deepEqual(protectedEdit.map(e => [e.target_index, e.origin]), [[1, 'manual']]);
-  assert.equal(protectedEdit[0].target_hash, sha256Hex('二改。'));
-  // Save re-anchors hashes and drops entries with no paragraph; a changed confirmed paragraph is downgraded.
-  const saved = paragraphProtectionForSave([...held, entry(7, 'gone')], '一。\n\n二改。\n\n三。');
-  assert.deepEqual(saved.map(e => [e.target_index, e.origin]), [[1, 'manual']]);
-  assert.deepEqual(paragraphProtectionForSave([], before), []);
-  assert.equal(paragraphProtectionNeeded({ formatEnvelope: null, paragraphProtection: [], untouchedMachineTargetSegments: [] }), false);
-  assert.equal(paragraphProtectionNeeded({ formatEnvelope: null, paragraphProtection: [], untouchedMachineTargetSegments: [0] }), true);
-  const srtParsed = await parseSrt('1\n00:00:01,000 --> 00:00:02,000\n今汐\n');
-  assert.equal(paragraphProtectionNeeded({ formatEnvelope: formatEnvelopeOf(srtParsed.envelope), paragraphProtection: [] }), true);
+  assert.deepEqual(after('一。\n\n二改。\n\n三。'), [entry(1, '二改。')]);
+  assert.deepEqual(after('一。\n\n三。'), []);
+  // In a manuscript that is all the person's own, nothing needs to be.
+  assert.deepEqual(paragraphProtectionOf(typed(opened('一。\n\n二。', []), '一。\n\n二改。'), null), []);
 });
 
 test('protection matching resolves unreachable, moved, duplicate and out-of-range entries by exact hash rules', () => {
   const target = ['同。', '独一。', '同。', '末。'].join('\n\n');
-  assert.deepEqual([...protectedParagraphIndices([entry(0, '同。')], target)], [0]);
-  assert.deepEqual([...protectedParagraphIndices([entry(0, '独一。')], target)], [1], 'unique hash relocates');
-  assert.deepEqual([...protectedParagraphIndices([entry(3, '同。')], target)], [3], 'duplicate hash keeps the in-range index');
-  assert.deepEqual([...protectedParagraphIndices([entry(9, '同。')], target)], [], 'duplicate hash out of range is dropped');
-  assert.deepEqual([...protectedParagraphIndices([entry(9, '独一。')], target)], [1], 'unique hash relocates even from out of range');
-  assert.deepEqual([...protectedParagraphIndices([entry(1, 'missing')], target)], [1], 'missing hash keeps the in-range index');
-  assert.deepEqual(
-    [...protectedParagraphIndices([entry(0, '同。'), entry(3, '同。'), entry(9, '同。'), entry(1, 'missing')], target)]
-      .sort((a, b) => a - b),
-    [0, 1, 3],
-  );
+  const at = (...entries) => restoreParagraphProtection(entries, target).map(e => e.target_index);
+  assert.deepEqual(at(entry(0, '同。')), [0]);
+  assert.deepEqual(at(entry(0, '独一。')), [1], 'unique hash relocates');
+  assert.deepEqual(at(entry(3, '同。')), [3], 'duplicate hash keeps the in-range index');
+  assert.deepEqual(at(entry(9, '同。')), [], 'duplicate hash out of range is dropped');
+  assert.deepEqual(at(entry(9, '独一。')), [1], 'unique hash relocates even from out of range');
+  assert.deepEqual(at(entry(1, 'missing')), [1], 'missing hash keeps the in-range index');
+  assert.deepEqual(at(entry(0, '同。'), entry(3, '同。'), entry(9, '同。'), entry(1, 'missing')), [0, 1, 3]);
 
   const restored = restoreParagraphProtection(
     [entry(3, '同。', 'confirmed', { source: '同源。', direction: 'en' }), entry(9, '同。'), entry(9, '独一。')],
@@ -152,60 +141,14 @@ test('protection matching resolves unreachable, moved, duplicate and out-of-rang
   assert.equal(moved[0].direction, 'zh-en');
 });
 
-test('protection remap keeps duplicate paragraphs distinct through inserts, deletes and unrelated edits', () => {
-  const before = ['甲。', '同。', '乙。', '同。', '丙。'].join('\n\n');
-  const held = [
-    ...addParagraphProtection([], before, [1], 'confirmed', { source: '同源。', direction: 'en' }),
-    ...addParagraphProtection([], before, [3], 'manual'),
-  ];
-  assert.deepEqual(
-    paragraphProtectionForSave(held, before).map(e => [e.target_index, e.origin, e.target_hash]),
-    [[1, 'confirmed', sha256Hex('同。')], [3, 'manual', sha256Hex('同。')]],
-  );
-
-  const inserted = remapParagraphProtection(before, ['新。', ...before.split('\n\n')].join('\n\n'), held);
-  assert.deepEqual(inserted.map(e => [e.target_index, e.origin, e.target_hash]), [
-    [2, 'confirmed', sha256Hex('同。')],
-    [4, 'manual', sha256Hex('同。')],
-  ]);
-  assert.equal(inserted[0].source_hash, sha256Hex('同源。'));
-  assert.equal(inserted[0].direction, 'zh-en');
-
-  const deleted = remapParagraphProtection(before, ['同。', '乙。', '同。', '丙。'].join('\n\n'), held);
-  assert.deepEqual(deleted.map(e => [e.target_index, e.origin]), [[0, 'confirmed'], [2, 'manual']]);
-  assert.deepEqual(deleted.map(e => e.target_hash), [sha256Hex('同。'), sha256Hex('同。')]);
-
-  const edited = remapParagraphProtection(before, ['甲改。', '同。', '乙。', '同。', '丙。'].join('\n\n'), held);
-  assert.deepEqual(edited.map(e => [e.target_index, e.origin]), [[1, 'confirmed'], [3, 'manual']]);
-  assert.equal(edited[0].target_hash, held[0].target_hash);
-  assert.equal(edited[1].target_hash, held[1].target_hash);
-
-  const split = remapParagraphProtection(before, ['甲。', '同前。', '同后。', '乙。', '同。', '丙。'].join('\n\n'), held);
-  assert.deepEqual(split.map(e => [e.target_index, e.origin]), [[1, 'manual'], [2, 'manual'], [4, 'manual']]);
-});
-
-test('protected paragraphs are never overwritten by automatic propagation, even when the target is machine-untouched', () => {
-  const source = 'X\n\nA\n\nY\n\nX\n\nA\n\nY';
-  const target = 'x\n\na-old\n\ny\n\nx\n\na-saved\n\ny';
-  const draft = { source, target, direction: 'en', alignments: null };
-  const machine = [3, 4, 5];
-  const unprotected = applyAutoPropagateToDraft({
-    draft, sourceSegmentIndex: 1, sourceText: 'A', targetText: 'a-new',
-    untouchedMachineTargetSegments: machine,
-  });
-  assert.equal(unprotected.applied, 1);
-  assert.equal(unprotected.appliedSegments[0], 4);
-  const protection = [entry(4, 'a-saved')];
-  const guarded = applyAutoPropagateToDraft({
-    draft, sourceSegmentIndex: 1, sourceText: 'A', targetText: 'a-new',
-    untouchedMachineTargetSegments: machine, paragraphProtection: protection,
-  });
-  assert.equal(guarded.applied, 0);
-  assert.equal(guarded.skippedProtected, 1);
-  assert.deepEqual(guarded.skippedSegments.map(s => s.reason), ['protected_target']);
-  assert.deepEqual(guarded.paragraphProtection, protection);
-  assert.deepEqual([...protectedParagraphIndices(protection, target)], [4]);
-  assert.deepEqual([...protectedParagraphIndices([entry(4, 'nowhere')], target)], [4], 'conservative');
+test('protection tells paragraphs of the same text apart', () => {
+  const texts = ['甲。', '同。', '乙。', '同。', '丙。'];
+  const held = opened(texts.join('\n\n'), [entry(1, '同。', 'confirmed', { source: '同源。', direction: 'en' }), entry(3, '同。')]);
+  const after = changed => paragraphProtectionOf(typed(held, changed.join('\n\n')), null).map(e => [e.target_index, e.origin]);
+  assert.deepEqual(after(texts), [[1, 'confirmed'], [3, 'manual']]);
+  assert.deepEqual(after(['新。', ...texts]), [[0, 'manual'], [2, 'confirmed'], [4, 'manual']]);
+  assert.deepEqual(after(texts.slice(1)), [[0, 'confirmed'], [2, 'manual']]);
+  assert.deepEqual(after(['甲。', '同前。', '同后。', '乙。', '同。', '丙。']), [[1, 'manual'], [2, 'manual'], [4, 'manual']]);
 });
 
 test('a saved v6 manuscript reopens with its skeleton and protection, keeps switching columns, and exports the same bytes', async () => {
@@ -234,7 +177,7 @@ test('a saved v6 manuscript reopens with its skeleton and protection, keeps swit
     const snapshot = reopened.getSnapshot();
     assert.equal(snapshot.structuredFormat.kind, imported.structuredFormat.kind, scenario.name);
     assert.deepEqual(snapshot.formatEnvelope, v6.format_envelope, scenario.name);
-    assert.deepEqual(snapshot.paragraphProtection, v6.paragraph_protection, scenario.name);
+    assert.deepEqual(protection(reopened), v6.paragraph_protection, scenario.name);
     assert.equal(snapshot.draft.source, imported.draft.source, `${scenario.name}: the bilingual manuscript is kept`);
     assert.equal(snapshot.draft.target, scenario.target, scenario.name);
     assert.equal(reopened.save().content, saved.content, `${scenario.name}: unchanged reopened bytes`);
@@ -275,7 +218,7 @@ test('a tampered v6 file opens the bilingual manuscript but not the skeleton, an
   assert.equal(snapshot.notice, 'manuscriptSkeletonRejected');
   assert.equal(await reopened.exportStructured(), null);
   // The protection list survives a rejected skeleton (it does not depend on it).
-  assert.equal(snapshot.paragraphProtection.length, 2);
+  assert.equal(protection(reopened).length, 2);
 
   const copy = reopened.saveCompatibleCopy();
   assert.equal(copy.filename, 'wuwaterm-manuscript-compatible.json');
@@ -285,28 +228,16 @@ test('a tampered v6 file opens the bilingual manuscript but not the skeleton, an
   assert.equal(Object.hasOwn(parsedCopy, 'paragraph_protection'), false);
 });
 
-test('protection follows a manual edit into the saved file and a confirmed origin keeps its source hash and pair', () => {
-  const target = '一。\n\n二。\n\n三。';
-  const confirmed = addParagraphProtection([], target, [1], 'confirmed', { source: '二原文。', direction: 'en' });
-  assert.equal(confirmed[0].origin, 'confirmed');
-  assert.equal(confirmed[0].source_hash, sha256Hex('二原文。'));
-  assert.equal(confirmed[0].direction, 'zh-en');
-  const manual = addParagraphProtection(confirmed, target, [1], 'manual');
-  assert.equal(manual[0].origin, 'manual');
-  assert.equal(manual[0].source_hash, null);
-  assert.equal(textSha256('一。'), sha256Hex('一。'));
-});
-
 test('a confirmed segment is held as confirmed protection with its source hash and language pair', async () => {
   const doc = createWorkbenchController();
-  await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
-  assert.equal(doc.recordConfirmedTargetProtection(0, '今汐'), true);
-  const [held] = doc.getSnapshot().paragraphProtection;
-  assert.equal(held.origin, 'confirmed');
-  assert.equal(held.source_hash, sha256Hex('今汐'));
-  assert.equal(held.direction, 'zh-en');
-  assert.equal(doc.recordConfirmedTargetProtection(0, '今汐'), false, 'an identical confirmation changes nothing');
-  assert.equal(doc.recordConfirmedTargetProtection(9, '今汐'), false, 'an unknown segment changes nothing');
+  await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
+  doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐' }]);
+  const held = entry(0, 'Jinhsi', 'confirmed', { source: '今汐', direction: 'en' });
+  assert.deepEqual(protection(doc), [held]);
+  doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐' }, { index: 9, sourceText: '今汐' }]);
+  assert.deepEqual(protection(doc), [held], 'an identical confirmation or an unknown segment changes nothing');
+  doc.editText('target', 'Jinhsi edited');
+  assert.deepEqual(protection(doc), [entry(0, 'Jinhsi edited')]);
 });
 
 test('ordinary target typing never creates protection in an ordinary manuscript', () => {
@@ -314,14 +245,12 @@ test('ordinary target typing never creates protection in an ordinary manuscript'
   doc.replaceWithText('今汐出发。\n\n声骸出现。');
   doc.editText('target', 'Jinhsi.\n\nEcho.');
   const snapshot = doc.getSnapshot();
-  assert.deepEqual(snapshot.paragraphProtection, []);
   assert.equal(snapshot.formatEnvelope, null);
   assert.deepEqual(JSON.parse(doc.save().content).paragraph_protection, []);
   // A structured skeleton is one of the four cases that do maintain protection.
   const structured = createWorkbenchController();
   return structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n')).then(() => {
     structured.editText('target', 'Jinhsi edited');
-    assert.equal(structured.getSnapshot().paragraphProtection.length, 1);
     assert.equal(JSON.parse(structured.save().content).paragraph_protection.length, 1);
   });
 });
@@ -335,11 +264,11 @@ test('whole-document machine translation replaces the target and clears old prot
 
   const doc = createWorkbenchController({ streamPost: documentRoute(() => 'Machine target.').streamPost });
   await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
-  assert.equal(doc.getSnapshot().paragraphProtection.length, 2);
+  assert.equal(protection(doc).length, 2);
   await doc.translateInReview();
   const after = doc.getSnapshot();
   assert.equal(after.draft.target, 'Machine target.');
-  assert.deepEqual(after.paragraphProtection, [], 'old anchors cannot survive a replaced target');
+  assert.deepEqual(protection(doc), [], 'old anchors cannot survive a replaced target');
 });
 
 test('reopening a valid v6 file while the local WASM kernel is unavailable preserves formatEnvelope for saving and disables export cleanly', async () => {

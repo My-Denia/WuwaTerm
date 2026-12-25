@@ -2,7 +2,9 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { scanConsistencyLqa } from '../lib/consistency-lqa.ts';
+import { documentOf } from '../lib/draft-ownership.ts';
 import { segmentInputs } from '../lib/long-review.ts';
+import { target_lines } from '../lib/ownership.ts';
 import { freshSemantic } from '../lib/semantic-state.js';
 import { structureViews } from '../lib/structure-layer.ts';
 import {
@@ -35,6 +37,12 @@ const STAMP = new Date('2026-12-14T00:00:00Z');
 
 function makeDraft(source, target, direction = 'en', alignments = null) {
   return { source, target, direction, alignments };
+}
+
+/** The lines of the translation that read as a machine wrote them. */
+function machineLines(doc) {
+  const { draft } = doc.getSnapshot();
+  return target_lines(documentOf(draft)).filter(line => line.by === 'machine').map(line => draft.target.slice(line.start, line.end));
 }
 
 function makeTmEntry(sourceText, targetText, overrides = {}) {
@@ -390,28 +398,26 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   assert.equal(propEmpty.skippedDifferentContext, 1);
 });
 
-test('machine whitelist drops edited, split, merged, and line-converted paragraphs while keeping untouched ones', async () => {
-  // Split drops both halves and shifts later indices
+test('lines split or run together are no longer a machine\'s, and those beside them still are', async () => {
   const splitTarget = ['Prev', 'Alpha Beta', 'Next', 'Prev', 'Untouched', 'Next'].join('\n\n');
   const splitDoc = makeMachineDoc(splitTarget);
   splitDoc.replaceWithText(['前', '甲', '后', '前', '甲', '后'].join('\n\n'));
   await splitDoc.translateInReview();
   assert.equal(splitDoc.splitParagraphs([{ side: 'target', offset: scalarOffset(Array.from('Prev\n\nAlpha').length) }]), true);
-  assert.deepEqual(splitDoc.getSnapshot().untouchedMachineTargetSegments, [0, 3, 4, 5, 6]);
+  assert.deepEqual(machineLines(splitDoc), ['Prev', 'Next', 'Prev', 'Untouched', 'Next']);
 
-  // Merge drops merged paragraph
   const mergeDoc = makeMachineDoc('DraftA\n\nDraftB\n\nUntouched');
   mergeDoc.replaceWithText('A\n\nB\n\nC');
   await mergeDoc.translateInReview();
   assert.equal(mergeDoc.mergeParagraphsAt('target', Array.from('DraftA').length, Array.from('DraftA\n\n').length), true);
-  assert.deepEqual(mergeDoc.getSnapshot().untouchedMachineTargetSegments, [1]);
+  assert.deepEqual(machineLines(mergeDoc), ['Untouched']);
 
-  // linesToParagraphs drops converted target paragraphs
+  // A blank line between lines changes none of them.
   const lineDoc = makeMachineDoc('Line1\nLine2\n\nUntouched');
   lineDoc.replaceWithText('甲\n\n乙');
   await lineDoc.translateInReview();
   assert.equal(lineDoc.convertLinesToParagraphs({ side: 'target' }), true);
-  assert.deepEqual(lineDoc.getSnapshot().untouchedMachineTargetSegments, [2]);
+  assert.deepEqual(machineLines(lineDoc), ['Line1', 'Line2', 'Untouched']);
 });
 
 test('snapshot stamp invalidates on alignment, target edit, source context drift, direction switch, or document replace', async () => {
@@ -450,7 +456,7 @@ test('snapshot stamp invalidates on alignment, target edit, source context drift
   assert.deepEqual(okProp.appliedSegments, [4]);
 });
 
-test('partial machine retranslation inside a shared explicitly-aligned target paragraph never whitelists adjacent human text', async () => {
+test('partial machine retranslation inside a shared explicitly-aligned target paragraph leaves the human text beside it a person\'s', async () => {
   const fillerA = `前文：${'鸣潮剧情背景说明。'.repeat(110)}`;
   const dupSource = `重复台词：${'今汐站在今州城头。'.repeat(110)}`;
   const fillerB = `后文：${'远方残象潮逐渐退去。'.repeat(110)}`;
@@ -486,7 +492,7 @@ test('partial machine retranslation inside a shared explicitly-aligned target pa
   loadDraft(doc, makeDraft(sourceParas.join('\n\n'), targetParas.join('\n\n'), 'en', alignments));
   await doc.translatePair(5);
   assert.equal(doc.getSnapshot().draft.target.endsWith('HUMAN new'), true);
-  assert.deepEqual(doc.getSnapshot().untouchedMachineTargetSegments, []);
+  assert.deepEqual(machineLines(doc), []);
 
   const prop = doc.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: dupSource, targetText: 'Confirmed' });
   assert.equal(prop.applied, 0);
@@ -494,7 +500,7 @@ test('partial machine retranslation inside a shared explicitly-aligned target pa
 
   replyText = 'Retranslated Tail';
   await doc.translatePair(2);
-  assert.deepEqual(doc.getSnapshot().untouchedMachineTargetSegments, [2]);
+  assert.deepEqual(machineLines(doc), ['Retranslated Tail']);
 });
 
 test('auto-propagate updates same-context untouched machine duplicates in one undo step and skips edited, confirmed, finished, and multi-paragraph targets', async () => {
@@ -563,7 +569,6 @@ test('auto-propagate updates same-context untouched machine duplicates in one un
     sourceSegmentIndex: 0,
     sourceText: '领取奖励',
     targetText: 'Part A\n\nPart B',
-    untouchedMachineTargetSegments: [0, 1],
   });
   assert.equal(multiParaRefused.applied, 0);
   assert.equal(multiParaRefused.skippedSegments[0]?.reason, 'multi_paragraph_target');

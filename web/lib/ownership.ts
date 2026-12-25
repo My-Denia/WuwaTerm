@@ -1677,6 +1677,7 @@ function _plan(given: Document, rule: Rule): InnerPlan {
   let doc = given;
   if (doc.uncertain) {
     doc = Document.reopen(s, t);
+    doc = doc.with({ tgt: Parts.of(_standing(given.tgt, [...doc.tgt])) });
     if (doc.uncertain) {
       return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: s.split('\n').length }], done: [], short: [] };
     }
