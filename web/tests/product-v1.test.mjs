@@ -446,7 +446,7 @@ test('local request parsers accept only the public Site contract', async () => {
   assert.equal(emptyTerms.response.status, 400);
 
   const automatic = await parseDocumentTranslationRequest(post(JSON.stringify({ source: '今汐' })));
-  assert.deepEqual(automatic, { ok: true, input: { source: '今汐' } });
+  assert.deepEqual(automatic, { ok: true, input: { source: '今汐' }, run: null });
 
   for (const body of [
     {},

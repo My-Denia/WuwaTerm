@@ -15,6 +15,20 @@
       "when": 1788480000000,
       "tag": "0001_review_used",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "6",
+      "when": 1798156800000,
+      "tag": "0002_receipts",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "6",
+      "when": 1798156860000,
+      "tag": "0003_resends_used",
+      "breakpoints": true
     }
   ]
 }
