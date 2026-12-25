@@ -876,7 +876,6 @@ def create_app(
             timeout=resolved.llm_timeout_seconds,
             max_concurrency=resolved.llm_max_concurrency,
             max_transient_retries=resolved.llm_max_transient_retries,
-            en_zh_protocol=True,
             knowledge_runtime=app.state.knowledge_runtime,
         )
         if app.state.knowledge_runtime.path is not None:

@@ -269,7 +269,8 @@ Hard-locked name/term placeholders must also be copied exactly once.
 ## Placeholder Integrity
 
 Placeholders use per-request nonce shapes: `__WUWA_TERM_...__` for terms that are
-still hard-locked (names translating into Chinese, and the no-model path) and
+still hard-locked (a one-character Chinese name beside the same character in
+another word when translating into English, and the no-model path) and
 `__WUWA_HTML_...__` for structure. User literal placeholders such as `__TERM_0__`
 and strings that only look like internal placeholders are not restored unless
 they were generated for that request.

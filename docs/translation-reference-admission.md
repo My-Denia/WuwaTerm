@@ -376,12 +376,8 @@ The evidence authority, strongest first:
 Nothing here produces a hard `NOT at:` exclusion for a Latin name. A lone odd
 name is marked `uncertain` instead of being upgraded to the known character;
 the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
-admitted ones, and the ledger grades them `ambiguous` with obligation
-`optional`. They are neither prompt requirements nor preferred obligations, so
-a later knowledge candidate or corrective call cannot re-demand the official
-pair there. An uncertain position also cannot authorize a
-`structured_background` archive fact on its own; the same surface elsewhere in
-the text still can.
+admitted ones. An uncertain position also cannot authorize a background
+archive fact on its own; the same surface elsewhere in the text still can.
 
 When any uncertain position renders, the scoped instruction is replaced by one
 consistent ONLY/POSSIBLY/NOT rule, so the base "only in ONLY at" sentence never
@@ -404,29 +400,13 @@ evidence.
 Deterministic locking, official `zh->en` references and the no-model path are
 unchanged.
 
-## Generic plurals inside English names
-
-For English-to-Chinese review, a generic dictionary soft reference matched
-only through plural expansion stays in the prompt but becomes optional
-when an unknown title-case modifier directly precedes it in running prose
-(`we heard Silver Bells`). The modifier must follow a lowercase word across
-spaces or tabs. A sentence-initial command (`Claim Bells`), a connector
-(`Bells and Keys`) or an already matched modifier provides no such evidence.
-The KB's broader phrase rules remain separate.
-
-The review checks use the shared English number variants for ordinary words
-and game context. Exact names, standalone plurals and context-sensitive
-game terms keep their own checks. A heading may still trigger review, and a
-title-cased command inside prose can resemble a modifier. Other repairs can
-still rewrite the segment. This rule does not align individual translated
-words with their source positions.
-
 ## Automatic corrective calls
 
-Preferred terms guide the first translation. Only missing paragraphs, empty
-translations, and markup or placeholder defects can trigger correction. Line reflow, extra paragraphs and numeric spelling
-differences remain visible to manual structure review without requesting
-a rewrite.
+Preferred terms guide the first translation. Only missing paragraphs, markup
+without words (`en->zh`), and markup or placeholder defects can trigger
+correction; a completely blank answer fails at once in both directions. Line
+reflow, extra paragraphs and numeric spelling differences remain visible to
+manual structure review without requesting a rewrite.
 
 Short English queries retain disambiguation hints. An external work declaration
 or multi-sentence prose of at least 120 characters suppresses isolated dictionary

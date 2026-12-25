@@ -22,7 +22,6 @@ from tests._product_test_helpers import (
     llm_json_response,
     set_metadata_value,
 )
-from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.db import connect
 from wuwaterm.llm_transport import llm_error_from_response
 from wuwaterm.models import TermRecord
@@ -811,9 +810,7 @@ def test_async_translator_client_lifecycle_and_loop_recreation(monkeypatch, samp
 
 
 def test_translate_english_exact_and_restore_to_chinese(sample_db):
-    translator = SentenceTranslator(
-        sample_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
+    translator = SentenceTranslator(sample_db)
     assert asyncio.run(translator.translate_async("Echo", to_chinese=True)) == "声骸"
 
     locked_two = translator.lock_terms("Use Jinhsi plus Resonator")
@@ -836,21 +833,6 @@ def test_translate_english_exact_and_restore_to_chinese(sample_db):
     je = {en: ph for ph, _zh, en in locked_je.locks}
     assert locked_je.restore(f"{je['Jinhsi']} {je['Echo']}", to_en=False) == "今汐声骸"
     assert locked_je.restore(f"Use {je['Jinhsi']} and {je['Echo']}", to_en=True) == "Use Jinhsi and Echo"
-
-
-def test_translate_english_sentence_locks_and_restores_chinese(monkeypatch, sample_db):
-    enable_llm_env(monkeypatch)
-
-    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, references=()):
-        assert to_chinese is True and "Echo" not in locked_text
-        assert ("Jinhsi", "今汐", "Jinhsi", "resonator") in {ref.as_tuple() for ref in references}
-        by_en = {en: ph for ph, _zh, en in locks}
-        return f"今汐装备了{by_en['Echo']}"
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    assert asyncio.run(SentenceTranslator(
-        sample_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    ).translate_async("Jinhsi equips Echo", to_chinese=True)) == "今汐装备了声骸"
 
 
 # --------------------------------------------------------------------------
@@ -1337,9 +1319,7 @@ def test_exclusions_keep_derived_soft_spelling_casefold_ambiguity(case_variant_d
         ],
     )
     set_metadata_value(case_variant_db, EXCLUSIONS_KEY, exclusion_metadata_json(sorted([(other_en, 12, 0), ("vexil box", 12, 0)])))
-    translator = SentenceTranslator(
-        case_variant_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
+    translator = SentenceTranslator(case_variant_db)
     entries = translator.service.entries()
     pre_sources = exact_lockable_source_records(entries)
     post_sources = {k: v for k, v in pre_sources.items() if k not in {other_en, "vexil box"}}
@@ -1363,19 +1343,23 @@ def test_exclusions_keep_derived_soft_spelling_casefold_ambiguity(case_variant_d
         assert direct_explicit[k] == (("青纹盒", "Vexil Box", "item"),)
     assert snap_candidates["vexil boxes"] == (("青纹盒", "Vexil Box", "item"),)
 
+    def matched(locked):
+        assert locked.locks == ()
+        return [(ref.zh, [occ.matched_text for occ in ref.occurrences]) for ref in locked.references]
+
     locked = translator._lock_terms_with_references("Tidecore: vexil tube, vexil tubes, VEXIL TUBE, VEXIL TUBES.", to_chinese=True, allow_plural_inflection=True)
-    assert [(zh, en) for _, zh, en in locked.locks] == [("潮核", "Tidecore")] and locked.references == ()
+    assert matched(locked) == [("潮核", ["Tidecore"])]
 
     prot = translator._lock_protected_terms_with_references(_protected_from_markup("<b>Tidecore</b>: vexil tubes, VEXIL TUBE, VEXIL TUBES."), to_chinese=True, allow_plural_inflection=True)
-    assert [(zh, en) for _, zh, en in prot.locks] == [("潮核", "Tidecore")] and prot.references == ()
+    assert matched(prot) == [("潮核", ["Tidecore"])]
 
     exact = translator._lock_terms_with_references("Tidecore: Vexil Tube, Vexil Tubes.", to_chinese=True, allow_plural_inflection=True)
-    assert [(zh, en) for _, zh, en in exact.locks] == [("潮核", "Tidecore"), ("青纹管", "Vexil Tube"), ("青纹管", "Vexil Tube")]
+    assert matched(exact) == [("潮核", ["Tidecore"]), ("青纹管", ["Vexil Tube", "Vexil Tubes"])]
 
     control = translator._lock_terms_with_references("Tidecore: vexil box, vexil boxes.", to_chinese=True, allow_plural_inflection=True)
-    assert [(zh, en) for _, zh, en in control.locks] == [("潮核", "Tidecore")]
-    assert tuple(ref.as_tuple() for ref in control.references) == (("vexil boxes", "青纹盒", "Vexil Box", "item"),)
-    assert (control.references[0].origin, control.references[0].reason) == ("derived_soft_casing", "soft_casing")
+    assert matched(control) == [("潮核", ["Tidecore"]), ("青纹盒", ["vexil boxes"])]
+    assert control.references[1].as_tuple() == ("vexil boxes", "青纹盒", "Vexil Box", "item")
+    assert (control.references[1].origin, control.references[1].reason) == ("derived_soft_casing", "soft_casing")
 
 
 # --------------------------------------------------------------------------
@@ -1404,49 +1388,21 @@ def plural_db(sample_db):
 
 @pytest.mark.parametrize(
     ("source_plural", "zh_official"),
-    [("Resonators", "共鸣者"), ("Astrites", "星声"), ("Terminals", "终端"), ("Type-S Restoratives", "S型还原素")],
+    [("Resonators", "共鸣者"), ("Echoes", "声骸"), ("Terminals", "终端"), ("Type-S Restoratives", "S型还原素")],
 )
-def test_plural_lock_and_restore_en_zh_d2_top_surfaces(monkeypatch, plural_db, source_plural, zh_official):
-    _identity_llm(monkeypatch)
-    translator = SentenceTranslator(
-        plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
-    assert asyncio.run(translator.translate_async(f"Collect {source_plural}.", to_chinese=True)) == f"Collect {zh_official}."
+def test_plural_en_zh_terms_are_replaced_whole_without_a_model(monkeypatch, plural_db, source_plural, zh_official):
+    clear_llm_env(monkeypatch)
+    translator = SentenceTranslator(plural_db)
+    assert asyncio.run(translator.translate_async(f"Collect {source_plural} here.", to_chinese=True)) == f"Collect {zh_official} here."
     if not source_plural.endswith("es"):
         assert asyncio.run(translator.translate_async(f"Collect {source_plural[:-1]}.", to_chinese=True)) == f"Collect {zh_official}."
 
 
-@pytest.mark.parametrize(
-    ("text", "forbidden_fragment", "expected"),
-    [
-        ("Collect and deliver Type-S Restoratives to progress the restoration.", "Restoratives", "Collect and deliver S型还原素 to progress the restoration."),
-        ("New Echoes drop here.", "Echo", "New 声骸 drop here."),
-    ],
-)
-def test_plural_suffix_consumed_into_span_en_zh(monkeypatch, plural_db, text, forbidden_fragment, expected):
-    seen, _ = {}, enable_llm_env(monkeypatch)
-
-    async def fake_call(locked_text, _locks, html_mode=False, to_chinese=False):
-        assert to_chinese is True
-        seen["locked_text"] = locked_text
-        return locked_text
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    result = asyncio.run(
-        SentenceTranslator(
-            plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-        ).translate_async(text, to_chinese=True)
-    )
-    assert forbidden_fragment not in seen["locked_text"] and result == expected
-
-
-def test_internal_lock_expansion_does_not_consume_source_limit(monkeypatch, plural_db):
+def test_internal_lock_expansion_does_not_consume_source_limit(monkeypatch, single_name_db):
     _identity_llm(monkeypatch)
-    source = "Echo " * 60
-    translator = SentenceTranslator(
-        plural_db, en_zh_soft_reference_categories=("item",)
-    )
-    assert asyncio.run(translator.translate_async(source, to_chinese=True)).strip() == "声骸" * 60
+    translator = SentenceTranslator(single_name_db)
+    out = asyncio.run(translator.translate_async("椿的红椿蕊。" * 60, to_chinese=False))
+    assert out.count("Camellya") == 60 and "__WUWA_" not in out
 
 
 def test_soft_terms_keep_inflected_occurrences_across_markup(plural_db):
@@ -1477,61 +1433,6 @@ def test_retrieval_offsets_map_back_to_unmodified_model_text(plural_db):
         occurrence, = reference.occurrences
         assert occurrence.matched_text == spelling
         assert source[occurrence.model_start:occurrence.model_end] == spelling
-
-
-def test_plain_kb_prompt_uses_retrieval_coordinates_with_plural_lock(monkeypatch, plural_db):
-    # A plural hard lock (kept by the narrowing experiment, since G4 makes
-    # en->zh officials soft by default) makes the placeholder-restored plan
-    # text one character shorter than the retrieval text, so a KB span at the
-    # very end falls out of bounds there and the render gate drops the
-    # candidate. The plain path must hand the call the retrieval text itself
-    # (kb_source_text), like the protected path hands its visible text, on
-    # the first call and on the placeholder-repair retry alike.
-    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate, prepare_prompt_domain_knowledge_candidates
-    from wuwaterm.knowledge_runtime import DomainKnowledgeCandidatesResult
-
-    enable_llm_env(monkeypatch)
-    text = "Resonators wield the Winter Blade"
-    start = text.index("Winter Blade")
-    candidate = DomainKnowledgeCandidate(
-        entity_id="weapon:911",
-        source_surface="Winter Blade",
-        zh="寒冬之刃",
-        en="Winter Blade",
-        entity_type="weapon",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.9,
-        matched_source_spans=((start, start + len("Winter Blade")),),
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(text, [candidate]) == (candidate,)
-    posts: list[dict] = []
-
-    def responder(_req, body, idx):
-        posts.append(body)
-        # First answer drops the lock placeholder, so the KB-carrying
-        # placeholder repair makes the second call; it answers with the
-        # locked text unchanged.
-        return "共鸣者挥舞 Winter Blade。" if idx == 0 else body["messages"][-1]["content"]
-
-    llm = ScriptedLlm(responder=responder)
-    translator = SentenceTranslator(
-        plural_db,
-        en_zh_soft_reference_categories=("item",),
-        llm_transport=llm.transport,
-    )
-    monkeypatch.setattr(
-        translator,
-        "retrieve_domain_knowledge_with_revision",
-        lambda _text, *, locked, to_chinese, context=None, retrieval_mode=None: DomainKnowledgeCandidatesResult(
-            candidates=(candidate,), knowledge_revision="a" * 64
-        ),
-    )
-    out = _translate_opt(translator, text, None, to_chinese=True)
-    assert out == "共鸣者 wield the Winter Blade"
-    assert llm.calls == 2
-    assert all("寒冬之刃" in post["messages"][0]["content"] for post in posts)
 
 
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):
@@ -1581,9 +1482,7 @@ def test_plural_trigger_table_via_select_term_spans():
 
 
 def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch, plural_db):
-    translator = SentenceTranslator(
-        plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
+    translator = SentenceTranslator(plural_db)
     for variant in ("yinlin", "YINLIN"):
         assert [(zh, en) for _, zh, en in translator.lock_terms(f"{variant} joins.").locks] == [("吟霖", "Yinlin")]
     assert translator.lock_terms("YINLINs join.").locks == ()
@@ -1596,7 +1495,7 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
     assert len(phs) == len(set(phs)) == 2 and all(ph not in "Resonators and Terminals" for ph in phs)
 
     set_metadata_value(plural_db, EXCLUSIONS_KEY, exclusion_metadata_json([("Echo", 12, 0)]))
-    _identity_llm(monkeypatch)
+    clear_llm_env(monkeypatch)
     assert asyncio.run(translator.translate_async("New Echoes", to_chinese=True)) == "New Echoes"
     assert asyncio.run(translator.translate_async("Echo reset", to_chinese=True)) == "Echo reset"
     assert asyncio.run(translator.translate_async("Resonators echo", to_chinese=True)) == "共鸣者 echo"
@@ -1606,23 +1505,10 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
         assert [(zh, en) for _, zh, en in SentenceTranslator(plural_db)._lock_terms("Lucas joins the team", allow_plural_inflection=flag).locks] == [("卢卡斯", "Lucas")]
 
 
-def test_plural_async_plain_and_protected_translation(monkeypatch, plural_db):
-    _identity_llm(monkeypatch)
-    translator = SentenceTranslator(
-        plural_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
-    assert asyncio.run(translator.translate_async("Buy 3 Type-S Restoratives now.", to_chinese=True)) == "Buy 3 S型还原素 now."
 
-    seen = {}
+def test_protected_zh_en_term_is_guidance_the_model_applies(monkeypatch, plural_db):
     enable_llm_env(monkeypatch)
-
-    async def capture_call(lt, _l, html_mode=False, to_chinese=False):
-        seen.update(lt=lt)
-        return lt
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", capture_call)
-    res = asyncio.run(translator.translate_protected_async(_protected_from_markup("<b>Resonators</b> await <i>Terminals</i>"), to_chinese=True)).render()
-    assert "Resonators" not in seen["lt"] and "Terminals" not in seen["lt"] and res == "<b>共鸣者</b> await <i>终端</i>"
+    translator = SentenceTranslator(plural_db)
 
     async def restore_ref(lt, locks, html_mode=False, to_chinese=False, references=()):
         return lt.replace(references[0].source, references[0].en) if not locks and not to_chinese else lt
@@ -1732,9 +1618,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
             add_terms(nfkc_surface_db, [
                 TermRecord("term", "Synthetic.json", "37", "S_kou2", "甲(乙)", "Beta Item")
             ])
-        translator = SentenceTranslator(
-            nfkc_surface_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-        )
+        translator = SentenceTranslator(nfkc_surface_db)
         source = "㈱  甲（乙）/甲﹙乙﹚/甲(乙)"
         _, plan = translator.plan_translation(source, to_chinese=False)
         assert plan is not None and plan.locked_text == source
@@ -1750,7 +1634,7 @@ def test_canonical_spelling_dedupes_same_official_but_not_a_collision(nfkc_surfa
                 occ, = ref.occurrences
                 assert source[occ.start:occ.end] == occ.matched_text
                 assert prepared.locked_text[occ.model_start:occ.model_end] == occ.matched_text
-        hard = translator._lock_protected_terms_with_references(protected, to_chinese=True)
+        hard = translator._lock_protected_terms(protected)
         assert [(en, zh) for _, zh, en in hard.locks] == expected
 
     t2 = SentenceTranslator(nfkc_surface_db)
@@ -2083,9 +1967,7 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
             TermRecord("core_term", "Synthetic.json", "42", "S_decor", "飞讯摆件", "WavesLine Decor"),
         ],
     )
-    translator = SentenceTranslator(
-        nfkc_surface_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
+    translator = SentenceTranslator(nfkc_surface_db)
     prepared = translator.prepare_text("微光(稀有)")
     locked = translator.lock_terms(prepared)
     assert [(zh, en) for _, zh, en in locked.locks] == [("微光（稀有）", "Glimmer（Rare）")] and locked.restore(locked.locked_text) == "Glimmer（Rare）"
@@ -2109,7 +1991,7 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
     assert [(zh, en) for _, zh, en in translator.lock_terms("Zzz").locks] == [("赞赞赞", "Ｚｚｚ")]
     assert [(zh, en) for _, zh, en in translator.lock_terms("cartethyia").locks] == [("卡提希娅", "Cartethyia")]
 
-    _identity_llm(monkeypatch)
+    clear_llm_env(monkeypatch)
     assert asyncio.run(translator.translate_async("微光(稀有) 和 Echoes", to_chinese=True)) == "微光（稀有）和声骸"
     assert asyncio.run(translator.translate_async("Two Echoes", to_chinese=True)) == "Two 声骸"
     assert asyncio.run(translator.translate_async("微光(稀有)s", to_chinese=True)) == "微光(稀有)s"
@@ -2125,7 +2007,7 @@ def test_canonical_candidate_contracts(nfkc_surface_db, monkeypatch):
         ("Claim the new WavesLine Decor.", "飞讯摆件", "WavesLine Decor", "Claim the new 飞讯摆件."),
         (f"Version {NFKC_TITLE_EN} is live.", NFKC_TITLE_ZH, NFKC_TITLE_EN, f"Version {NFKC_TITLE_ZH} is live."),
     ):
-        l_en = translator._lock_terms_with_references(translator.prepare_text(src_en), to_chinese=True, allow_plural_inflection=True, allow_nfkc_spelling=True)
+        l_en = translator.lock_terms(src_en, allow_plural_inflection=True)
         assert [(zh, en) for _, zh, en in l_en.locks] == [(zh_exp, en_exp)] and l_en.restore(l_en.locked_text, to_en=False) == res_exp
         assert asyncio.run(translator.translate_async(src_en, to_chinese=True)) == res_exp
 
@@ -2301,57 +2183,6 @@ def test_the_fidelity_clause_reaches_the_request_it_belongs_to(monkeypatch, samp
 # --------------------------------------------------------------------------
 
 
-def _add_placeholder_repair_term(db_path):
-    add_terms(db_path, [TermRecord("core_term", "Synthetic.json", "90", "S_placeholder_repair", "测试锁词", "Testlock")])
-
-
-def test_a_lost_lock_placeholder_gets_one_named_repair(monkeypatch, sample_db):
-    enable_llm_env(monkeypatch)
-    _add_placeholder_repair_term(sample_db)
-    posts: list[dict] = []
-
-    def responder(_req, body, idx):
-        posts.append(body)
-        # The first answer drops the opaque token; the retry answers with the
-        # locked text unchanged, which carries it exactly once.
-        return "这里出现了锁词。" if idx == 0 else body["messages"][-1]["content"]
-
-    llm = ScriptedLlm(responder=responder)
-    translator = SentenceTranslator(
-        sample_db,
-        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
-        llm_transport=llm.transport,
-    )
-    out = _translate_opt(translator, "Testlock appears here.", None, to_chinese=True)
-    assert out == "测试锁词 appears here."
-    assert len(posts) == 2
-    placeholder = re.search(
-        r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", posts[0]["messages"][-1]["content"]
-    ).group(0)
-    assert posts[1]["messages"][0]["content"] == (
-        posts[0]["messages"][0]["content"]
-        + "\nKeep every opaque term placeholder exactly once: copy each of these "
-        "tokens verbatim, unchanged, and do not translate, remove, split or "
-        f"duplicate them: {placeholder}."
-    )
-    assert posts[1]["messages"][-1]["content"] == posts[0]["messages"][-1]["content"]
-
-
-def test_a_failed_placeholder_repair_keeps_the_original_failure(monkeypatch, sample_db):
-    enable_llm_env(monkeypatch)
-    _add_placeholder_repair_term(sample_db)
-    llm = ScriptedLlm("这里出现了锁词。", "还是没有占位符。")
-    translator = SentenceTranslator(
-        sample_db,
-        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
-        llm_transport=llm.transport,
-    )
-    with pytest.raises(LLMTranslationError) as caught:
-        _translate_opt(translator, "Testlock appears here.", None, to_chinese=True)
-    assert caught.value.diagnostic.detail == "missing_placeholder"
-    assert llm.calls == 2
-
-
 def _translate_protected_opt(translator, protected, *, to_chinese=False):
     async def run():
         try:
@@ -2362,68 +2193,41 @@ def _translate_protected_opt(translator, protected, *, to_chinese=False):
     return asyncio.run(run())
 
 
-def test_a_lost_lock_placeholder_in_protected_text_gets_one_named_repair(monkeypatch, sample_db):
+@pytest.mark.parametrize("html", [False, True], ids=["plain", "html"])
+def test_a_lost_lock_placeholder_gets_one_named_repair(monkeypatch, single_name_db, html):
     enable_llm_env(monkeypatch)
-    _add_placeholder_repair_term(sample_db)
     posts: list[dict] = []
 
     def responder(_req, body, idx):
         posts.append(body)
         user = body["messages"][-1]["content"]
-        # The first answer expands the lock token instead of copying it; the
+        # The first answer writes the name instead of copying its token; the
         # retry answers with the locked text unchanged, placeholders intact.
         if idx == 0:
-            return re.sub(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", "Testlock", user)
+            return re.sub(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", "Camellya", user)
         return user
 
     llm = ScriptedLlm(responder=responder)
-    translator = SentenceTranslator(
-        sample_db,
-        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
-        llm_transport=llm.transport,
+    translator = SentenceTranslator(single_name_db, llm_transport=llm.transport)
+    source = "椿的红椿蕊很强。"
+    if html:
+        out = _translate_protected_opt(
+            translator, _protected_from_markup(f"<b>{source}</b>")
+        ).render()
+        assert out == "<b>Camellya的红椿蕊很强。</b>"
+    else:
+        assert _translate_opt(translator, source, None) == "Camellya的红椿蕊很强。"
+    first, second = posts
+    (placeholder,) = re.findall(
+        r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", first["messages"][-1]["content"]
     )
-    out = _translate_protected_opt(
-        translator, _protected_from_markup("<b>Testlock appears here.</b>"), to_chinese=True
-    )
-    assert out.render() == "<b>测试锁词 appears here.</b>"
-    assert len(posts) == 2
-    placeholder = re.search(
-        r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", posts[0]["messages"][-1]["content"]
-    ).group(0)
-    first_system = posts[0]["messages"][0]["content"]
-    assert "__WUWA_TERM_...__ and __WUWA_HTML_...__" in first_system
-    assert "Opaque placeholders represent source structure" in first_system
-    assert posts[1]["messages"][0]["content"] == (
-        first_system
+    assert second["messages"][0]["content"] == (
+        first["messages"][0]["content"]
         + "\nKeep every opaque term placeholder exactly once: copy each of these "
         "tokens verbatim, unchanged, and do not translate, remove, split or "
         f"duplicate them: {placeholder}."
     )
-    assert posts[1]["messages"][-1]["content"] == posts[0]["messages"][-1]["content"]
-
-
-def test_a_failed_placeholder_repair_in_protected_text_keeps_the_original_failure(monkeypatch, sample_db):
-    enable_llm_env(monkeypatch)
-    _add_placeholder_repair_term(sample_db)
-
-    def responder(_req, body, idx):
-        user = body["messages"][-1]["content"]
-        if idx == 0:
-            return re.sub(r"__WUWA_TERM_[0-9a-f]{16}_[0-9]{4,}__", "Testlock", user)
-        return "这里没有占位符。"
-
-    llm = ScriptedLlm(responder=responder)
-    translator = SentenceTranslator(
-        sample_db,
-        en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
-        llm_transport=llm.transport,
-    )
-    with pytest.raises(LLMTranslationError) as caught:
-        _translate_protected_opt(
-            translator, _protected_from_markup("<b>Testlock appears here.</b>"), to_chinese=True
-        )
-    assert caught.value.diagnostic.detail == "missing_placeholder"
-    assert llm.calls == 2
+    assert second["messages"][1:] == first["messages"][1:]
 
 
 def test_protected_zh_to_en_keeps_a_space_after_a_closing_structure(monkeypatch, sample_db):
@@ -2465,31 +2269,3 @@ def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatc
     assert result.visible_segments == ("", "开始。", "")
     # The retry really was consumed: only the rejected second answer is gone.
     assert not answers
-
-
-def test_protected_en_zh_paragraph_repair_restores_its_locked_name(
-    monkeypatch, sample_db
-):
-    # The draft keeps the lock placeholder but misses a paragraph. The repair
-    # repeats the request, placeholder included, and gets the name back.
-    add_terms(sample_db, [TermRecord("item", "fixture", "77", "77", "锚锁", "Anchorlock")])
-    enable_llm_env(monkeypatch)
-    repairs: list[str] = []
-
-    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
-        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
-        term_tokens = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", locked_text)
-        assert len(term_tokens) == len(locks) == 1
-        if not prompt_suffix:
-            return f"{tokens[0]}{term_tokens[0]}到了。{tokens[1]}"
-        repairs.append(prompt_suffix)
-        return f"{tokens[0]}{term_tokens[0]}到了。\n\n结束。{tokens[1]}"
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    result = _translate_protected_opt(
-        SentenceTranslator(sample_db, en_zh_soft_reference_categories=("core_term",)),
-        _protected_from_markup("<b>Anchorlock arrives.\n\nFinish.</b>"),
-        to_chinese=True,
-    )
-    assert result.visible_segments == ("", "锚锁到了。\n\n结束。", "")
-    assert len(repairs) == 1
