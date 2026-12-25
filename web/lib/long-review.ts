@@ -326,7 +326,10 @@ export function labelledPairs(
     const alignments = draft.alignments;
     let basePairs: Pair[];
     let version: string;
-    if (!merge && alignments && alignments.length > 1 && !alignmentsLeaveGaps(draft.source, draft.target, alignments)) {
+    if (!merge) {
+      if (!alignments || alignments.length <= 1 || alignmentsLeaveGaps(draft.source, draft.target, alignments)) {
+        return { pairs: [], version: GAP_SEGMENTATION_VERSION, reasons: [], proportionalCuts: [] };
+      }
       validateExplicitAlignments(draft.source, draft.target, alignments);
       const explicitRows: KnownRow[] = alignments.map(a => ({
         source: [a.source.start, a.source.end],
@@ -1769,7 +1772,7 @@ export function summarizeTermCandidates<T extends { zh: string; en: string; cate
 }
 
 const needsAction = (o: Occurrence): boolean => o.attention === 'pending' || o.attention === 'conflict';
-const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 // The 1-based numbers of the unchecked segments whose source core holds any of the spellings. A Chinese source is a substring match (a
 // longer word that contains the term matches too: the segment is only said to need its check). An English source is a whole word,
 // case-insensitive, with a plural ending allowed, as the plural merge of the groups does.

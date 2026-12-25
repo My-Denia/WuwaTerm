@@ -3,7 +3,7 @@
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
 import { ownershipRevision } from './draft-ownership.ts';
-import { extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { escapeRegExp, extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
 import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
 import { STRUCTURE_LIMITS, structureCheckBatches, structureFindingCovers } from './structure-check.js';
@@ -56,28 +56,25 @@ const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUni
  * per-side structure limit so short TM-reused segments keep per-segment keys and findings.
  */
 function computeStructureUnits(draft: Draft): StructureUnit[] {
-  const alignments = draft.alignments;
-  if (alignments && alignments.length > 1) {
-    const labelled = labelledPairs({ source: draft.source, target: draft.target, alignments }, { limit: STRUCTURE_LIMITS.side, merge: false });
-    if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
-      const { cores } = extractPairCores(draft, labelled.pairs);
-      return labelled.pairs.map((pair, index) => {
-        const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
-        return {
-          index,
-          key: keyOf(sourceHash, targetHash),
-          source: sourceCore,
-          target: targetCore,
-          sourceStart: range.source_start,
-          sourceEnd: range.source_end,
-          targetStart: range.target_start,
-          targetEnd: range.target_end,
-          checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
-          hardCut: pair.hard_cut,
-          ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
-        };
-      });
-    }
+  const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false });
+  if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
+    const { cores } = extractPairCores(draft, labelled.pairs);
+    return labelled.pairs.map((pair, index) => {
+      const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
+      return {
+        index,
+        key: keyOf(sourceHash, targetHash),
+        source: sourceCore,
+        target: targetCore,
+        sourceStart: range.source_start,
+        sourceEnd: range.source_end,
+        targetStart: range.target_start,
+        targetEnd: range.target_end,
+        checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
+        hardCut: pair.hard_cut,
+        ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
+      };
+    });
   }
   return segmentInputs(draft).items.map((item, index) => ({
     index,
@@ -135,11 +132,10 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
-const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
 const numberPresentInText = (whole: string, tok: string): boolean => {
   const trimmed = tok.trim();
   if (!trimmed) return false;
-  return new RegExp(`(?<!\\d)(?<!\\d\\.)${escapeRe(trimmed)}(?!\\d)(?!\\.\\d)`).test(whole);
+  return new RegExp(`(?<!\\d)(?<!\\d[.,])${escapeRegExp(trimmed)}(?!\\d)(?![.,]\\d)`).test(whole);
 };
 
 /** On proportional hard-cut fragments, report missing/unexpected numbers only when absent from the whole opposite side. */

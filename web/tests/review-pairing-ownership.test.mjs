@@ -272,8 +272,8 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   lineDoc.dispose();
 
   // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs (proportionalCut=true).
-  const src = `${'尤诺与漂泊者在今州城，查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案。'.repeat(20)}`;
-  const tgt = `${'Yunuo and Rover inspect log 1.2 in Jinzhou and continue patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive. '.repeat(25)}\n\nExtra trailing paragraph.`;
+  const src = `${'尤诺与漂泊者在今州城，查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案1,000。'.repeat(20)}`;
+  const tgt = `${'Yunuo and Rover inspect log 1.2 in Jinzhou and continue patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive 1,000. '.repeat(25)}\n\nExtra trailing paragraph.`;
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
@@ -294,6 +294,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
       [plan.items[0].key]: {
         findings: [
           { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.2' }, target_span: null },
+          { rule_id: 'number_missing', source_span: { start: 0, end: 1, text: '1' }, target_span: null },
           { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '999' }, target_span: null },
           { rule_id: 'placeholder_missing', source_span: { start: 0, end: 3, text: '{0}' }, target_span: null },
         ],
@@ -314,7 +315,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
     error: null,
   });
   assert.equal(views.every(v => v.hardCut), true);
-  assert.deepEqual(views[0].result.findings.map(f => `${f.rule_id}:${f.source_span?.text}`), ['number_missing:999', 'placeholder_missing:{0}']);
+  assert.deepEqual(views[0].result.findings.map(f => `${f.rule_id}:${f.source_span?.text}`), ['number_missing:1', 'number_missing:999', 'placeholder_missing:{0}']);
   assert.deepEqual(views[1].result.findings.map(f => `${f.rule_id}:${f.target_span?.text}`), ['number_unexpected:888']);
 
   // UI (termSegments) and export (exportSegments) agree identically on proportionalCut findings:
@@ -360,6 +361,31 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   assert.deepEqual(uiFindings, ['尤诺']);
   assert.deepEqual(expFindings, uiFindings);
   doc.dispose();
+
+  // Multi-alignment draft with an oversized mismatched alignment keeps ownership lookup via real `draft` in structurePlan (CE4).
+  const a1Src = `${'甲一，继续巡查。'.repeat(160)}`;
+  const a1Tgt = `${'Alpha one. Extra sentence. '.repeat(90)}`;
+  const a2Src = '乙二。';
+  const a2Tgt = 'Beta two.';
+  const ce4Source = `${a1Src}\n\n${a2Src}`;
+  const ce4Target = `${a1Tgt}\n\n${a2Tgt}`;
+  const ce4Draft = {
+    source: ce4Source,
+    target: ce4Target,
+    direction: 'en',
+    alignments: [
+      { source: { start: 0, end: a1Src.length, text: a1Src }, target: { start: 0, end: a1Tgt.length, text: a1Tgt } },
+      { source: { start: a1Src.length + 2, end: ce4Source.length, text: a2Src }, target: { start: a1Tgt.length + 2, end: ce4Target.length, text: a2Tgt } },
+    ],
+  };
+  const ce4Owned = Document.seed(ce4Source, ce4Target, [
+    { start: 0, end: a1Src.length, left: 0, right: a1Tgt.length, drafted: true },
+    { start: a1Src.length + 2, end: ce4Source.length, left: a1Tgt.length + 2, right: ce4Target.length, drafted: true },
+  ]);
+  noteWritten(Document.seed(ce4Source), ce4Owned);
+  setDocument(ce4Draft, ce4Owned);
+  markSaid(ce4Draft);
+  assert.equal(structurePlan(ce4Draft).items.length, 3);
 });
 
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {
