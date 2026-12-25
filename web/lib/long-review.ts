@@ -315,7 +315,7 @@ const shiftRegion = (r: Pair['source'], off: number) => ({
  */
 export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
-  options: { limit?: number; merge?: boolean; alignments?: Draft['alignments'] } = {},
+  options: { limit?: number; merge?: boolean } = {},
 ): { pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[] } {
   if (!draft.source.trim() && !draft.target.trim()) {
     return { pairs: [], version: SEGMENTATION_VERSION, reasons: [], proportionalCuts: [] };
@@ -323,7 +323,7 @@ export function labelledPairs(
   try {
     const limit = options.limit ?? SEGMENT_LIMIT;
     const merge = options.merge !== false;
-    const alignments = options.alignments !== undefined ? options.alignments : draft.alignments;
+    const alignments = draft.alignments;
     let basePairs: Pair[];
     let version: string;
     if (!merge && alignments && alignments.length > 1 && !alignmentsLeaveGaps(draft.source, draft.target, alignments)) {
@@ -1514,6 +1514,30 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
  * derived `state`, `stale` (not current), core ranges, the report (the live one, else expandResult) and the findings in whole-text
  * positions.
  */
+/** Whether `needle` appears anywhere in `whole` (word-bounded case-insensitive for English/ASCII terms, substring for Han). */
+function termPresentInText(whole: string, needle: string, isEn: boolean): boolean {
+  const trimmed = needle.trim();
+  if (!trimmed) return false;
+  if (!isEn && !/^[A-Za-z0-9]/.test(trimmed)) return whole.includes(trimmed);
+  return new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmed)}(?![A-Za-z0-9])`, 'i').test(whole);
+}
+
+/**
+ * On proportional hard-cut segments, boundary position is approximate so a missing-term finding (`needs_review` with
+ * `target_span === null`) is suppressed only when a candidate translation appears elsewhere in the whole target.
+ * Shared by UI (`termSegments`) and export (`exportSegments`) so both report the same findings.
+ */
+export function filterProportionalCutFindings<T extends { verdict: Verdict; target_span: Span | null; candidates: readonly Pick<Candidate, 'zh' | 'en'>[] }>(
+  findings: readonly T[],
+  draft: Pick<Draft, 'source' | 'target' | 'direction'>,
+): T[] {
+  const isEn = directionOf(draft) === 'en';
+  return findings.filter(f => {
+    if (f.verdict !== 'needs_review' || f.target_span !== null || f.candidates.length === 0) return true;
+    return !f.candidates.some(c => termPresentInText(draft.target, isEn ? c.en : c.zh, isEn));
+  });
+}
+
 export function exportSegments(long: LongState, ctx: Context): ExportSegmentRow[] {
   const { items } = segmentInputs(ctx.draft);
   const shiftNonNull = (span: Span, offset: number): Span => ({
@@ -1525,7 +1549,10 @@ export function exportSegments(long: LongState, ctx: Context): ExportSegmentRow[
     const item = items[i];
     if (!record.result || !item) return [];
     const state = stateOf(record, item, ctx);
-    const report = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
+    const rawReport = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
+    const report = item.proportionalCut
+      ? { ...rawReport, findings: filterProportionalCutFindings(rawReport.findings, ctx.draft) }
+      : rawReport;
     // `truncated` and each finding's `candidates_truncated` go with the rows, so an export never reads complete when findings or
     // candidates were left out.
     return [{
@@ -1665,9 +1692,9 @@ export function termSegments(long: LongState, ctx: Context): TermSegment[] {
     const state = stateOf(record, item, ctx);
     const view = recordView(long, index, ctx);
     const rawReport = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
-    // Proportional hard-cut fragments from ownership refinement do not align sentence-by-sentence; suppress missing-term alerts across the cut.
+    // Proportional hard-cut fragments from ownership refinement do not align sentence-by-sentence; keep missing-term alerts only when absent from the whole target.
     const report = item.proportionalCut
-      ? { ...rawReport, findings: rawReport.findings.filter(f => !(f.verdict === 'needs_review' && f.target_span === null)) }
+      ? { ...rawReport, findings: filterProportionalCutFindings(rawReport.findings, ctx.draft) }
       : rawReport;
     return [{
       index: segmentIndex(index),

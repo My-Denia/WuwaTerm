@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { isUnsaid, markSaid, noteWritten, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
-import { segmentInputs } from '../lib/long-review.ts';
+import { exportSegments, segmentInputs, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
@@ -145,6 +145,7 @@ test('edits, hand rewrites, mismatched paste-over, undo, and order crossing beha
 
   // 6. Order crossing inside a needs_manual_split block (para 1 split first, then para 2 & 3 swapped):
   //    pairSegments flags needs_manual_split (4 vs 5 paras), and ownership marks the swapped middle order_crossed.
+  //    (An equal-paragraph-count swap stays on pairSegments's position pairing and does not trigger order_crossed, matching main.)
   const splitFirst = [`${trans[0].slice(0, 40)}\n\n${trans[0].slice(40)}`, trans[1], trans[2], trans[3]].join('\n\n');
   doc.editText('target', splitFirst, { coalesce: false });
   const swappedTarget = [`${trans[0].slice(0, 40)}\n\n${trans[0].slice(40)}`, trans[2], trans[1], trans[3]].join('\n\n');
@@ -255,7 +256,7 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   v1Doc.dispose();
 });
 
-test('oversized known blocks prefer matching line boundaries and hard_cut fragments skip number and missing-term alerts', async () => {
+test('oversized known blocks prefer matching line boundaries and hard_cut fragments report whole-document omissions consistently in UI and export', async () => {
   // Matching 15-vs-15 lines with unequal sentence counts -> 0 hard_cut.
   const sLines = Array.from({ length: 15 }, (_, i) => `第${i + 1}条记录编号${100 + i}，内容保持完整。`).join('\n');
   const tLines = Array.from({ length: 15 }, (_, i) => `Entry #${100 + i} describes the patrol route in Jinzhou. Additional detail for line ${i + 1} adds a second sentence to keep sentence counts unequal across the paragraph.`).join('\n');
@@ -270,9 +271,9 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   assert.ok(lineItems.length >= 2 && lineItems.every(it => it.pair.status === 'ready' && !it.pair.hard_cut));
   lineDoc.dispose();
 
-  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs (hard_cut=true).
-  const src = `${'漂泊者在今州城查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案。'.repeat(20)}`;
-  const tgt = `${'Rover inspects log 1.2 in Jinzhou and continues patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive. '.repeat(25)}\n\nExtra trailing paragraph.`;
+  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs (proportionalCut=true).
+  const src = `${'尤诺与漂泊者在今州城，查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案。'.repeat(20)}`;
+  const tgt = `${'Yunuo and Rover inspect log 1.2 in Jinzhou and continue patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive. '.repeat(25)}\n\nExtra trailing paragraph.`;
   const doc = createWorkbenchController({
     initialMode: 'manuscript',
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
@@ -282,9 +283,10 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   await doc.translateInReview();
   const draft = doc.getSnapshot().draft;
   const items = segmentInputs(draft).items;
-  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.pair.hard_cut));
+  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.pair.hard_cut && it.proportionalCut));
 
-  // Hard-cut fragments suppress number_missing/number_unexpected while keeping placeholder_missing.
+  // Hard-cut fragments suppress numbers present elsewhere in the whole opposite side ('1.2'),
+  // but KEEP genuine whole-document omissions ('999') and genuine unexpected numbers ('888') plus placeholders.
   const plan = structurePlan(draft);
   const views = structureViews(draft, {
     phase: 'done',
@@ -292,6 +294,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
       [plan.items[0].key]: {
         findings: [
           { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.2' }, target_span: null },
+          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '999' }, target_span: null },
           { rule_id: 'placeholder_missing', source_span: { start: 0, end: 3, text: '{0}' }, target_span: null },
         ],
         omitted: 0,
@@ -300,6 +303,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
       [plan.items[1].key]: {
         findings: [
           { rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '1.2' } },
+          { rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '888' } },
         ],
         omitted: 0,
         layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
@@ -309,8 +313,52 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
     checks: ['numbers', 'placeholders'],
     error: null,
   });
-  assert.deepEqual(views[0].result.findings.map(f => f.rule_id), ['placeholder_missing']);
-  assert.deepEqual(views[1].result.findings, []);
+  assert.equal(views.every(v => v.hardCut), true);
+  assert.deepEqual(views[0].result.findings.map(f => `${f.rule_id}:${f.source_span?.text}`), ['number_missing:999', 'placeholder_missing:{0}']);
+  assert.deepEqual(views[1].result.findings.map(f => `${f.rule_id}:${f.target_span?.text}`), ['number_unexpected:888']);
+
+  // UI (termSegments) and export (exportSegments) agree identically on proportionalCut findings:
+  // '漂泊者 -> Rover' (present elsewhere in target) is suppressed; '尤诺 -> Iuno' (absent from whole target) is kept in both.
+  const long = doc.getSnapshot().semantic.long;
+  const rec0 = {
+    ...long.records[0],
+    result: { truncated: false, evaluated: 2, not_evaluated: 0, findings: [] },
+    report: {
+      request_id: 'req-1',
+      source_revision: 's',
+      target_revision: 't',
+      rule_version: 'r',
+      dictionary: { schema_version: '2', source_commit: 'c', term_count: 2, revision: 'rev' },
+      coverage: { evaluated: 2, not_evaluated: 0, rules: [] },
+      truncated: false,
+      findings: [
+        {
+          id: 'f-rover',
+          verdict: 'needs_review',
+          rule_id: 'official_term_missing',
+          source_span: { start: 3, end: 6, text: '漂泊者' },
+          target_span: null,
+          candidates: [{ candidate_id: 'c1', zh: '漂泊者', en: 'Rover', category: 'character', sources: [] }],
+          candidates_truncated: false,
+        },
+        {
+          id: 'f-iuno',
+          verdict: 'needs_review',
+          rule_id: 'official_term_missing',
+          source_span: { start: 0, end: 2, text: '尤诺' },
+          target_span: null,
+          candidates: [{ candidate_id: 'c2', zh: '尤诺', en: 'Iuno', category: 'character', sources: [] }],
+          candidates_truncated: false,
+        },
+      ],
+    },
+  };
+  const testLong = { ...long, records: [rec0, ...long.records.slice(1)] };
+  const ctx = { draft, basis: null };
+  const uiFindings = termSegments(testLong, ctx)[0].report.findings.map(f => f.source_span.text);
+  const expFindings = exportSegments(testLong, ctx)[0].findings.map(f => f.source_span.text);
+  assert.deepEqual(uiFindings, ['尤诺']);
+  assert.deepEqual(expFindings, uiFindings);
   doc.dispose();
 });
 

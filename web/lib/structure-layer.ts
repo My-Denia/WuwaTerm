@@ -44,6 +44,7 @@ type StructureUnit = {
   targetStart: ScalarOffset;
   targetEnd: ScalarOffset;
   checkable: boolean;
+  hardCut: boolean;
   proportionalCut?: boolean;
 };
 
@@ -57,7 +58,7 @@ const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUni
 function computeStructureUnits(draft: Draft): StructureUnit[] {
   const alignments = draft.alignments;
   if (alignments && alignments.length > 1) {
-    const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false, alignments });
+    const labelled = labelledPairs({ source: draft.source, target: draft.target, alignments }, { limit: STRUCTURE_LIMITS.side, merge: false });
     if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
       const { cores } = extractPairCores(draft, labelled.pairs);
       return labelled.pairs.map((pair, index) => {
@@ -72,6 +73,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
           targetStart: range.target_start,
           targetEnd: range.target_end,
           checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
+          hardCut: pair.hard_cut,
           ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
         };
       });
@@ -87,6 +89,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
     targetStart: item.range.target_start,
     targetEnd: item.range.target_end,
     checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
+    hardCut: item.pair.hard_cut,
     ...(item.proportionalCut ? { proportionalCut: true } : {}),
   }));
 }
@@ -121,6 +124,7 @@ export function structurePlan(draft: Draft) {
 export type StructureView = {
   index: number;
   checkable: boolean;
+  hardCut: boolean;
   sourceStart: ScalarOffset;
   sourceEnd: ScalarOffset;
   targetStart: ScalarOffset;
@@ -131,6 +135,21 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
+const escapeRe = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+const numberPresentInText = (whole: string, tok: string): boolean => {
+  const trimmed = tok.trim();
+  if (!trimmed) return false;
+  return new RegExp(`(?<!\\d)(?<!\\d\\.)${escapeRe(trimmed)}(?!\\d)(?!\\.\\d)`).test(whole);
+};
+
+/** On proportional hard-cut fragments, report missing/unexpected numbers only when absent from the whole opposite side. */
+function keepStructureFinding(finding: StructureFinding, draft: Draft, proportionalCut: boolean): boolean {
+  if (!proportionalCut) return true;
+  if (finding.rule_id === 'number_missing') return !finding.source_span || !numberPresentInText(draft.target, finding.source_span.text);
+  if (finding.rule_id === 'number_unexpected') return !finding.target_span || !numberPresentInText(draft.source, finding.target_span.text);
+  return true;
+}
+
 /** The Layer 1 view of every segment of the draft under `structure`, in segment order. */
 export function structureViews(draft: Draft, structure: StructureState): StructureView[] {
   return structureUnits(draft).map(unit => {
@@ -138,15 +157,15 @@ export function structureViews(draft: Draft, structure: StructureState): Structu
     return {
       index: unit.index,
       checkable: unit.checkable,
+      hardCut: unit.hardCut,
       sourceStart: unit.sourceStart,
       sourceEnd: unit.sourceEnd,
       targetStart: unit.targetStart,
       targetEnd: unit.targetEnd,
       result: stored && unit.checkable ? {
         ...stored,
-        // Proportional hard-cut fragments from ownership refinement do not align number positions across the cut; keep placeholder/tag/empty checks.
         findings: stored.findings
-          .filter(f => !unit.proportionalCut || (f.rule_id !== 'number_missing' && f.rule_id !== 'number_unexpected'))
+          .filter(f => keepStructureFinding(f, draft, !!unit.proportionalCut))
           .map(f => ({
             ...f,
             source_span: shift(f.source_span, unit.sourceStart),
