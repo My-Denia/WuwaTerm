@@ -170,7 +170,7 @@ test('data safety: user-inserted paragraph inside an owner span (target or sourc
     initialMode: 'manuscript',
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     streamPost: async (_p, body) => documentResponse(body, text => {
-      if (body.scope) return 'BETA_RETRANSLATED.';
+      if (body.done) return 'BETA_RETRANSLATED.';
       const idx = paras.findIndex(p => text.includes(p.slice(0, 4)));
       return trans[idx >= 0 ? idx : 0];
     }),

@@ -107,6 +107,9 @@ WUWATERM_TELEGRAM_VERSION="$telegram_tag" ./deploy/setup.sh --with-telegram
 WUWATERM_WEB_VERSION="$web_tag" ./deploy/setup.sh --with-web --web-origin https://wuwaterm.example
 ```
 
+To upgrade an existing Web install, move the checkout to the new Core tag first;
+see [Upgrade WuwaTerm-Web](#upgrade-wuwaterm-web).
+
 Telegram requires an explicit version for overrides and does not accept `latest`.
 The Web release line is split by version: up to 0.17.x it is published as
 `v*` tags in `My-Denia/WuwaTerm-Web`, and from 0.18.0 it is published as
@@ -1189,11 +1192,14 @@ needs a one-time state migration; see the historical state-migration section of
 
 ### Upgrade WuwaTerm-Web
 
-`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. If the
-release notes say to upgrade Web before Core, stay on your current checkout and
-set `WUWATERM_WEB_VERSION` to the Web release they name. Otherwise, check out the
-new Core tag as above first. In both cases, run the command with the origin and
-prefix the installation already uses:
+`./deploy/setup.sh --with-web` also upgrades the installed Web workbench. Move
+the installation's source to the new Core tag first, as above (for example
+`git checkout v0.43.0`), then run the command below there with the origin and
+prefix the installation already uses; the same run brings up that Core before
+it restarts Web. Do not run it from an older checkout: setup starts the Core
+image that matches the checkout, which would put Core back on that version
+without an error. If the release notes say to upgrade Web before Core, use a
+checkout of the Core version that is running now.
 
 ```bash
 WUWATERM_WEB_VERSION=vX.Y.Z ./deploy/setup.sh --with-web \
