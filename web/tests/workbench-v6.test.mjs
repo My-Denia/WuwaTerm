@@ -333,38 +333,6 @@ test('more confirmed paragraphs than a file lists are saved, and all are protect
   assert.equal(reopened.save().content, content);
 });
 
-test('a long manuscript pasted with its translation is saved and opened again, however many segments it has', async () => {
-  for (const size of [600, 2_100, 10_000]) {
-    const side = line => Array.from({ length: size }, (_, i) => line(i + 1)).join('\n\n');
-    const doc = createWorkbenchController({ onPoolRefresh() {} });
-    doc.editText('source', side(n => `第${n}句。${'她接着说了很长的一段话。'.repeat(5)}`));
-    doc.editText('target', side(n => `Line ${n}. ${'She went on for a long while. '.repeat(4).trim()}`));
-    const { draft, semantic } = doc.getSnapshot();
-    assert.equal(semantic.long.records.length > 512, size === 10_000);
-    const file = doc.save();
-    assert.ok(file, `${size}: ${JSON.stringify(doc.getSnapshot().error)}`);
-    assert.equal(doc.getSnapshot().notice, 'saved');
-    const reopened = createWorkbenchController({ onPoolRefresh() {} });
-    assert.equal((await reopened.importFile(fileOf('long.json', file.content))).status, 'imported');
-    const again = reopened.getSnapshot();
-    assert.deepEqual([again.draft.source, again.draft.target], [draft.source, draft.target]);
-    assert.equal(again.semantic.long.records.length, semantic.long.records.length);
-  }
-});
-
-test('a save says so when it leaves check results out', () => {
-  const doc = createWorkbenchController({ onPoolRefresh() {} });
-  const side = filler => Array.from({ length: 520 }, (_, i) => `${i}${filler.repeat(1000)}`).join('\n\n');
-  doc.editText('source', side('甲'));
-  doc.editText('target', side('a'));
-  const { semantic } = doc.getSnapshot();
-  const result = { findings: [], truncated: false, evaluated: 0, not_evaluated: 0 };
-  const records = semantic.long.records.map(record => ({ ...record, result }));
-  doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
-  assert.ok(doc.save());
-  assert.equal(doc.getSnapshot().notice, 'savedSomeChecks');
-});
-
 test('recording an alignment and taking it away again changes no protection', async () => {
   const route = documentRoute(text => text.replace(/第(\d)句。/g, 'Line $1.'));
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });

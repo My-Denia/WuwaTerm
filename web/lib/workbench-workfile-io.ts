@@ -13,7 +13,6 @@ import {
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
-  MAX_SEGMENTS,
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
@@ -296,15 +295,9 @@ export async function importFile(host: WorkbenchHost, file?: ImportFileLike): Pr
 export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
   try {
-    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
-    const content = serializeWorkfile(body);
-    const { records } = semantic.long;
-    const checked = (list: readonly { result: unknown }[]) => list.filter(record => record.result).length;
+    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
     host.rt.activeTypingTx = null;
-    host.setState({
-      downloadedCanonical: content, error: null,
-      notice: records.length > MAX_SEGMENTS && checked(body.segments) < checked(records) ? 'savedSomeChecks' : 'saved',
-    });
+    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');

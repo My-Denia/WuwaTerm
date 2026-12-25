@@ -7,7 +7,7 @@
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
 import { ownershipRevision, ownershipRows, sameOwnershipForPairing, usesOwnershipForPairing } from './draft-ownership.ts';
 import { scalarLength } from './editor-coords.ts';
-import { MAX_ALIGNMENTS, MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
+import { MAX_ALIGNMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import type { AlignmentRow } from './ownership.ts';
 import { scalarToUtf16 } from './review-report.js';
 import { diffSplice, mapRegion, shiftSpan } from './semantic-run.js';
@@ -1569,9 +1569,8 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
  * The v3 parts for the writer (SPEC "Writing"), keys in SPEC order. Document mode: no segments and progress `{null, []}`, so with
  * an empty history the file stays v1/v2. Long mode: one record per pair; a record without a current result is pending (hashes of
  * the current cores, choices unconfirmed); a done record is written stale when its alignment input, its sent resolutions or (with a
- * known session basis) its basis differ; completed keeps done and stale records only. A file holds 512 records: of more, only those
- * that say something are written, those a person had a hand in first, and the choices of the rest go to the history. Throws
- * long_state_out_of_sync when records holding choices do not line up with the pairs, rather than dropping them.
+ * known session basis) its basis differ; completed keeps done and stale records only. Throws long_state_out_of_sync when records
+ * holding choices do not line up with the pairs, rather than dropping them.
  */
 export function workfileParts(long: LongState, draft: Draft, ctx: { basis: SessionBasis }) {
   const history = long.history.map(e => historyEntry(e, e.source_hash));
@@ -1580,24 +1579,10 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
   if (long.records.length !== items.length && long.records.length > 0) {
     throw Object.assign(new Error('long-mode records do not match the segments'), { code: 'long_state_out_of_sync' });
   }
-  const { current } = long.progress;
-  const finished = new Set<number>(long.progress.completed);
-  const written = items.map((item, i) => writeRecord(long.records[i] ?? null, item, i, { ...ctx, draft }, version));
-  let segments = written;
-  if (written.length > MAX_SEGMENTS) {
-    const worth = (r: typeof written[number]) => (r.index === current || r.choices.length ? 3
-      : r.status === 'pending' ? 0 : finished.has(r.index) ? 2 : 1);
-    const kept = new Set(written.filter(worth).sort((a, b) => worth(b) - worth(a)).slice(0, MAX_SEGMENTS));
-    segments = written.filter(r => kept.has(r));
-    for (const r of written) if (!kept.has(r)) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
-  }
-  const at = segments.findIndex(r => r.index === current);
-  const progress = {
-    current: at < 0 ? null : at,
-    completed: segments.flatMap((r, i) => (r.status !== 'pending' && finished.has(r.index) ? [i] : [])),
-  };
-  segments.forEach((r, i) => { r.index = segmentIndex(i); });
-  return { segments, segment_choice_history: history, progress };
+  const segments = items.map((item, i) => writeRecord(long.records[i] ?? null, item, i, { ...ctx, draft }, version));
+  const current = long.progress.current !== null && segments[long.progress.current] ? long.progress.current : null;
+  const completed = [...new Set(long.progress.completed)].filter(i => segments[i] && segments[i].status !== 'pending').sort((a, b) => a - b);
+  return { segments, segment_choice_history: history, progress: { current, completed } };
 }
 
 /**

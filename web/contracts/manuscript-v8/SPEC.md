@@ -158,7 +158,7 @@ dangerous-name check cover a text that names the v8 label too.
 Where a `manual` entry with a `null` `source_hash` names a paragraph of several lines and
 the state shows which of them a person wrote or changed, only those are protected. With exactly 512 entries, every
 line the state does not show as a machine's is protected too, named or not: the list may
-have left it out.
+have left it out. When the state cannot be read, that is every line.
 
 v1 to v7 files are read as before. What is translated is then taken from their
 alignments and paragraphs, and saving them again writes v8.

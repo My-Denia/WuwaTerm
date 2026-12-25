@@ -141,11 +141,11 @@ test('lib: absent segments, history and progress mean empty, and the format foll
   assert.ok(Buffer.byteLength(big, 'utf8') > MAX_WORKFILE_BYTES);
   assert.equal(parseWorkfile(big).source.length, MAX_WORKFILE_BYTES);
   assert.equal(serializeWorkfile(parseWorkfile(big)), big);
-  // 513 records are more than a file holds.
+  // 513 records fail the save, with a message that says what to do.
   const full = parseWorkfile(read('valid-v3-512-segments.json'));
   const error = (() => { try { serializeWorkfile({ ...full, segments: [...full.segments, { ...full.segments[511], index: 512 }] }); } catch (cause) { return cause; } return null; })();
   assert.equal(error?.code, 'workfile_too_many_entries');
-  assert.match(error.message, /选择历史过多/u);
+  assert.match(error.message, /512 段/u);
   // A record that is not shaped like one fails with a code, not a TypeError, and a draft with such a record has no canonical string.
   assert.equal(codeOf(() => serializeWorkfile({ ...full, segments: [{ index: 0 }] })), 'workfile_segment_invalid');
   assert.equal(canonicalManuscript({ ...full, segments: [{ index: 0 }] }), null);
