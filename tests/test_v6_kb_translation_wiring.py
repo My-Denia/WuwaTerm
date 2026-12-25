@@ -368,16 +368,6 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         assert all(
             mention.obligation == "optional" for mention in background
         )
-        defects = translator._deterministic_translation_defects(
-            source,
-            "清风使用了风刃。",
-            to_chinese=True,
-            expected_terms=(),
-            evidence_ledger=plan.evidence_ledger,
-            domain_knowledge_render=plan.domain_knowledge_render,
-        )
-        # The outfit name was only background: omitting it is not a defect.
-        assert not any(defect.rule_id == "missing_term" for defect in defects)
 
         # An uncertain name position cannot authorize the dossier by itself;
         # the admitted occurrence in the text still can.
@@ -582,29 +572,6 @@ def test_v5_artifact_without_structured_tables_degrades_to_base_lines(
         # The one non-locked entity still renders its base line.
         assert "星辉=Starlight" in plan.domain_knowledge_render.body
         assert plan.domain_knowledge_render.background_facts == ()
-    finally:
-        translator.close_knowledge_reader()
-
-
-def test_optional_v6_hints_never_upgrade_to_a_missing_term(v6_artifact) -> None:
-    kb_path, terms_db = v6_artifact
-    translator = _translator(terms_db, kb_path)
-    try:
-        source = "Qingfeng is a Wind Guard Inspector."
-        _exact, plan = translator.plan_translation(source, to_chinese=True)
-        assert plan is not None and plan.evidence_ledger is not None
-        defects = translator._deterministic_translation_defects(
-            source,
-            "清风看向远方。",
-            to_chinese=True,
-            expected_terms=(),
-            evidence_ledger=plan.evidence_ledger,
-            domain_knowledge_render=plan.domain_knowledge_render,
-        )
-        assert not any(
-            defect.rule_id in ("missing_term", "untranslated_term")
-            for defect in defects
-        )
     finally:
         translator.close_knowledge_reader()
 

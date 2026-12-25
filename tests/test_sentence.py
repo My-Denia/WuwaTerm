@@ -2445,99 +2445,51 @@ def test_protected_zh_to_en_keeps_a_space_after_a_closing_structure(monkeypatch,
     assert result.render() == "<b>[Announcement]</b> The new launcher"
 
 
-@pytest.mark.usefixtures("required_dictionary")
-def test_protected_en_zh_missing_term_gets_one_repair_and_keeps_it(monkeypatch, sample_db):
-    enable_llm_env(monkeypatch)
-    suffixes: list[str] = []
-
-    async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
-        assert html_mode is True and to_chinese is True
-        suffixes.append(prompt_suffix)
-        tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
-        body = "她出现了。" if len(suffixes) == 1 else "今汐出现了。"
-        return f"{tokens[0]}{body}{tokens[1]}"
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    translator = SentenceTranslator(sample_db)
-    result = _translate_protected_opt(
-        translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
-    )
-    assert result.visible_segments == ("", "今汐出现了。", "")
-    assert len(suffixes) == 2
-    # A pure missing term with the request's own evidence uses the conditional
-    # review, which names the reference without ordering the substitution.
-    assert "They are guidance, not confirmed errors." in suffixes[1]
-    assert "- Jinhsi (official: 今汐)" in suffixes[1]
-
-
-@pytest.mark.usefixtures("required_dictionary")
 def test_protected_en_zh_repair_that_breaks_structure_keeps_the_draft(monkeypatch, sample_db):
     enable_llm_env(monkeypatch)
-    answers = ["她出现了。", "今汐出现了。"]
+    answers = ["开始。", "开始。\n\n结束。"]
 
     async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, **_kwargs):
         tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
         body = answers.pop(0)
-        # The retry loses the closing structure placeholder: restore must
-        # reject it and the valid draft must survive.
-        if body.startswith("今汐"):
-            return f"{tokens[0]}{body}"
-        return f"{tokens[0]}{body}{tokens[1]}"
+        # The retry restores the paragraph but loses the closing structure
+        # placeholder: restore must reject it and the valid draft must survive.
+        return f"{tokens[0]}{body}{tokens[1] if answers else ''}"
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    translator = SentenceTranslator(sample_db)
     result = _translate_protected_opt(
-        translator, _protected_from_markup("<b>Jinhsi appears.</b>"), to_chinese=True
+        SentenceTranslator(sample_db),
+        _protected_from_markup("<b>Start.\n\nFinish.</b>"),
+        to_chinese=True,
     )
-    assert result.visible_segments == ("", "她出现了。", "")
+    assert result.visible_segments == ("", "开始。", "")
     # The retry really was consumed: only the rejected second answer is gone.
     assert not answers
 
 
-
-@pytest.mark.usefixtures("required_dictionary")
-def test_protected_en_zh_hard_lock_repair_is_validated_without_term_placeholders(
+def test_protected_en_zh_paragraph_repair_restores_its_locked_name(
     monkeypatch, sample_db
 ):
-    # A hard lock and a demoted reference together: the draft keeps the lock
-    # placeholder but misses the reference's official form. The repair request
-    # carries no term placeholders, so its correct answer must be accepted by
-    # ProtectedText.restore alone instead of being rejected by locked.restore.
-    add_terms(
-        sample_db,
-        [
-            TermRecord("item", "fixture", "77", "77", "锚锁", "Anchorlock"),
-            TermRecord("core_term", "fixture", "78", "78", "测试核心", "Corterm"),
-        ],
-    )
+    # The draft keeps the lock placeholder but misses a paragraph. The repair
+    # repeats the request, placeholder included, and gets the name back.
+    add_terms(sample_db, [TermRecord("item", "fixture", "77", "77", "锚锁", "Anchorlock")])
     enable_llm_env(monkeypatch)
-    calls: list[tuple[str, tuple]] = []
-    repair_suffixes: list[str] = []
+    repairs: list[str] = []
 
     async def fake_call(locked_text, locks, html_mode=False, to_chinese=False, prompt_suffix="", **_kwargs):
-        calls.append((locked_text, locks))
         tokens = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", locked_text)
         term_tokens = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", locked_text)
+        assert len(term_tokens) == len(locks) == 1
         if not prompt_suffix:
-            assert len(term_tokens) == 1
-            return f"{tokens[0]}{term_tokens[0]}遇见了那个人。{tokens[1]}"
-        repair_suffixes.append(prompt_suffix)
-        assert term_tokens == [] and locks == ()
-        return f"{tokens[0]}锚锁遇见了测试核心。{tokens[1]}"
+            return f"{tokens[0]}{term_tokens[0]}到了。{tokens[1]}"
+        repairs.append(prompt_suffix)
+        return f"{tokens[0]}{term_tokens[0]}到了。\n\n结束。{tokens[1]}"
 
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
-    translator = SentenceTranslator(
-        sample_db, en_zh_soft_reference_categories=("core_term",)
-    )
     result = _translate_protected_opt(
-        translator,
-        _protected_from_markup("<b>Anchorlock meets the Corterm.</b>"),
+        SentenceTranslator(sample_db, en_zh_soft_reference_categories=("core_term",)),
+        _protected_from_markup("<b>Anchorlock arrives.\n\nFinish.</b>"),
         to_chinese=True,
     )
-    assert result.visible_segments == ("", "锚锁遇见了测试核心。", "")
-    assert len(calls) == 2
-    # This fixture makes the demoted reference required, so the
-    # repair uses the conditional term-review wording.
-    assert len(repair_suffixes) == 1
-    assert "They are guidance, not confirmed errors." in repair_suffixes[0]
-    assert "- Corterm (official: 测试核心)" in repair_suffixes[0]
+    assert result.visible_segments == ("", "锚锁到了。\n\n结束。", "")
+    assert len(repairs) == 1

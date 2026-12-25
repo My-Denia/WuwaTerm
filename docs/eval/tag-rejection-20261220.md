@@ -1,6 +1,6 @@
 # Tag Integrity Rejection Audit and Shadow-Mode Classification (2026-12-20)
 
-- Status: Wave 1 audit complete (`tag_binding` and `classify_tag_integrity_failure` shipped in shadow mode; delivery gate unchanged).
+- Status: Wave 1 audit complete (`tag_binding` and `classify_tag_integrity_failure` shipped in shadow mode; delivery gate unchanged). Both helpers were retired on 2026-12-25 ([ADR 0029](../adr/0029-evidence-ledger-and-structured-domain-knowledge.md#revision-2026-12-25)); the rest of this report is the dated record.
 - Correction (2026-12-23): the zero counts in section 1 are not evidence about tag rejections. The paired-tag delivery gate merged on 2026-12-17 (#604) and first shipped in `v0.32.0` (2026-12-21); the release records show production on `v0.31.2` or earlier for that window. A rejection is logged as `reason=invalid_response`, not `paired_tag_integrity`. A protected-text request with `fallback_to_plain` is the exception: the log shows only how the plain-text retry ended (`operation_budget` when the repair has used the corrective call, nothing when the retry succeeds). Since 2026-12-23 such a request also logs the rejection of the protected attempt, with the same `reason` and `detail` fields.
 - Related: `src/wuwaterm/structural_checks.py`, `tests/test_structural_checks.py`, `docs/adr/0022-deterministic-structure-checks.md`.
 

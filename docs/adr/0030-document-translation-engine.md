@@ -33,7 +33,7 @@ closes the upstream stream immediately, preserves every committed group,
 falls back to a single-group call for the misaligned group, and resumes
 batching from the next group. Internal placeholder multiset mismatches are
 likewise rejected before commit as misalignment. Content defects (missing
-numbers, missing official terms, or broken paired inline tags) without line
+paragraphs, a lost ordinary placeholder, or broken inline tags) without line
 shift are repaired for that group alone through the same post-processor as
 single-unit translation while the stream continues. When `llm_max_concurrency >= 2`, long
 streaming batches share a sub-pool of `max(1, llm_max_concurrency - 1)`

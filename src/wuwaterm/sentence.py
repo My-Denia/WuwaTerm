@@ -16,7 +16,6 @@ import json
 import logging
 import re
 import threading
-import unicodedata
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
@@ -36,12 +35,10 @@ from .constants import (
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
 from .document_anchor import bounded_anchor_fields
-from .english_plural import number_variants, plural_forms, surface_forms
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DEFAULT_PROMPT_KNOWLEDGE_MAX_CHARS,
-    HOMOGRAPH_ENGLISH_WORDS,
     DomainKnowledgeCandidate,
     StructuredEntityFact,
 )
@@ -82,9 +79,7 @@ from .semantic_review_contract import PRECEDENT_WORDING
 from .structural_checks import (
     StreamingGroupSplitter,
     StructureFinding,
-    TAG_BINDING_RULE_ID,
     check_segment_structure,
-    check_tag_binding,
     has_text,
     internal_placeholder_counts,
     paragraph_line_counts as _paragraph_line_counts,
@@ -99,17 +94,15 @@ from .term_matching import (
 )
 from .term_preparation import (
     CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
-    QUOTE_PAIRS,
     TermOccurrence as TermOccurrence,
     TermReference as TermReference,
-    name_position_anchor,
     new_placeholder_prefix,
     prepare_protected_terms,
     prepare_term_segment,
     split_lowercase_reference,
 )
 from .provider_capabilities import redact_effective_effort, redact_provider_profile_name
-from .text_spans import clause_units, paragraph_ranges, segment_core
+from .text_spans import missing_paragraph_count, paragraph_ranges, segment_core
 from .translation_draft import DraftFeed
 from .translation_plan import (
     ANO_READING_INSTRUCTION,
@@ -126,7 +119,6 @@ from .translation_plan import (
     INLINE_TAG_INSTRUCTION,
     PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE,
     PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE,
-    POST_VERIFY_MULTI_SENSE_WORDS,
     RETRY_BUDGET_HEADROOM_SECONDS as RETRY_BUDGET_HEADROOM_SECONDS,
     SCOPED_REFERENCE_HEADER,
     SCOPED_REFERENCE_INSTRUCTION,
@@ -140,7 +132,6 @@ from .translation_plan import (
     USER_GLOSSARY_INSTRUCTION,
     ZH_EN_ARTICLE_HINT,
     ZH_EN_FIDELITY_INSTRUCTION,
-    ORDINARY_WORD_OVERLAP_SURFACES,
     AttemptKind,
     ConcreteThinkingMode,
     EffortResolution as EffortResolution,
@@ -157,18 +148,13 @@ from .translation_plan import (
     RequestEvidence,
     assemble_request_evidence,
     build_translation_request_spec as build_translation_request_spec,
-    domain_knowledge_candidates_from_ledger as _ledger_kb_candidates,
     canonical_json,
-    demoted_reference_surfaces,
-    reference_obligation,
     coerce_term_reference as _coerce_term_reference,
     normalize_soft_reference_categories,
     official_source_surfaces,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
     sha256_bytes,
-    renderable_kb_candidates,
-    renderable_references,
 )
 
 _safe_llm_failure_diagnostic = safe_llm_failure_diagnostic
@@ -224,6 +210,36 @@ class _PreparedUnit:
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
     evidence: RequestEvidence
+
+
+@dataclass(frozen=True, slots=True)
+class _SegmentRequest:
+    """One segment's complete model request, so that a retry can repeat it.
+
+    ``send`` carries everything the first attempt sends: the locked source, the
+    references, the context and the knowledge base. A retry that has to
+    translate text again needs all of them, or the new text loses the official
+    names and personal terms the first attempt was given.
+    """
+
+    locked: LockedSentence
+    to_chinese: bool
+    thinking_mode: ConcreteThinkingMode
+    send: Callable[..., Awaitable[str]]
+
+    async def retry(
+        self, instruction: str, *, attempt_kind: AttemptKind, timeout_seconds: float | None
+    ) -> str:
+        """Ask again with ``instruction`` added and restore the locked names."""
+        answer = await self.send(
+            thinking_mode=self.thinking_mode,
+            prompt_suffix=instruction,
+            timeout_seconds=timeout_seconds,
+            attempt_kind=attempt_kind,
+        )
+        return self.locked.restore(
+            _require_nonblank_llm_output(answer), to_en=not self.to_chinese
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -345,9 +361,10 @@ def _protected_visible_query_text(protected: ProtectedText) -> str:
     return "".join(parts)
 
 
-# Post-verify repair: one minimal corrective call, only for high-confidence
-# defects. The draft is the whole context the model gets back; the large
-# prompt, the locks and the knowledge base are deliberately not resent.
+# Post-verify repair: one corrective call, only for high-confidence defects. A
+# draft with all its paragraphs is the whole context the model gets back; the
+# large prompt, the locks and the knowledge base are deliberately not resent.
+# A draft short of paragraphs is repaired with the segment's full request.
 POST_VERIFY_REPAIR_INSTRUCTION = (
     "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
     "Draft: {draft}\n"
@@ -356,45 +373,18 @@ POST_VERIFY_REPAIR_INSTRUCTION = (
     "the source writes it: never restate a qualifier (a rarity, a stat, a "
     "unit) that the source states once."
 )
-# An absent official name is a question, not a proven error: the first request
-# offered it as guidance that an ordinary sense may decline, so the repair
-# restates that condition instead of ordering the substitution. Used only when
-# the whole defect set is missing terms and the request's own term evidence is
-# available; any other defect keeps the request above byte for byte.
-TERM_REVIEW_INSTRUCTION = (
-    "\nThe draft does not use these dictionary references:\n{terms}\n"
-    "They are guidance, not confirmed errors. The source text takes priority: "
-    "change the draft only where that occurrence means the official game "
-    "concept and the draft names it differently; decline inapplicable "
-    "references, ordinary meanings and different names. Protect known and "
-    "user-specified names; never merge different names into one person merely "
-    "because they look similar or share a reference or the same wording, and "
-    "preserve explicit aliases the source states.\n"
-    "Draft: {draft}\n"
-    "Return only the full translation of the source and change nothing else in "
-    "the draft; if no reference applies, return the draft unchanged. Write "
-    "every number exactly as often as the source writes it: never restate a "
-    "qualifier (a rarity, a stat, a unit) that the source states once."
-)
-
-
-# The tag sentence is shared by every repair that may have to restore tags; it
-# repeats the count rule because that is the rule the model got wrong, and it
-# says explicitly that removing an extra tag must not remove its text.
-TAG_REPAIR_INSTRUCTION = (
-    " Keep every inline tag exactly as the source writes it: same name, "
-    "attributes and count, each pair around its enclosed text. Keep all the "
-    "text; remove an extra tag without deleting the text it wraps."
-)
-# Chinese-to-English opens no term or number repair (#506 keeps the term
-# trigger en->zh). Its one corrective call exists only for a confirmed paired-tag
-# defect, so the instruction says so and forbids touching anything else.
+# Chinese-to-English spends its one corrective call only on a confirmed
+# paired-tag defect, so the instruction says so and forbids touching anything
+# else. It repeats the count rule because that is the rule the model got wrong,
+# and says explicitly that removing an extra tag must not remove its text.
 TAG_ONLY_REPAIR_INSTRUCTION = (
     "\nA deterministic checker flagged these defects in the draft:\n{defects}\n"
     "Draft: {draft}\n"
     "Return only the corrected translation of the source: fix exactly these "
     "tag defects and change nothing else."
-    + TAG_REPAIR_INSTRUCTION
+    " Keep every inline tag exactly as the source writes it: same name, "
+    "attributes and count, each pair around its enclosed text. Keep all the "
+    "text; remove an extra tag without deleting the text it wraps."
 )
 TAG_INTEGRITY_RULE_ID = "paired_tag_integrity"
 # Structure rules compared before and after a corrective call. This never
@@ -410,7 +400,6 @@ _STRUCTURE_DAMAGE_RULES = frozenset(
         "number_missing",
         "placeholder_missing",
         "placeholder_unexpected",
-        "tag_binding",
         "tag_unbalanced",
     }
 )
@@ -437,15 +426,12 @@ class _AnswerDefect:
     """One deterministic defect of an answer, with the line the repair shows.
 
     ``rule_id`` is the stable identity used to compare the draft with the
-    retry: a Layer-1 rule id, or ``missing_term`` / ``untranslated_term``.
-    ``message`` carries the span text and the counts that make the line
-    actionable. ``layer1`` marks the deterministic structure rules, whose
-    counts must never grow after a repair.
+    retry; ``message`` carries the span text and the counts that make the line
+    actionable.
     """
 
     rule_id: str
     message: str
-    layer1: bool = False
 
 
 def _is_tag_token(text: str) -> bool:
@@ -526,409 +512,45 @@ def _structure_message(finding: StructureFinding) -> str:
                 "keep every tag exactly as often as the source writes it"
             )
         return f"placeholder_missing: the draft lost the placeholder{detail}; copy it exactly once"
-    if rule == "placeholder_unexpected":
-        if is_tag:
-            return (
-                f"placeholder_unexpected: the draft invented or duplicated "
-                f"the inline tag{detail}; keep every tag exactly as often as "
-                "the source writes it and do not collapse tags the source repeats"
-            )
-        return (
-            f"placeholder_unexpected: the draft invented or duplicated the "
-            f"placeholder{detail}; keep each exactly once"
-        )
     if rule == "tag_unbalanced":
         return f"tag_unbalanced: fix the markup around{detail}"
-    if rule == TAG_BINDING_RULE_ID:
-        source_text = finding.source_span.text if finding.source_span is not None else ""
-        target_text = finding.target_span.text if finding.target_span is not None else ""
-        source_note = f" 「{source_text}」" if source_text else ""
-        target_note = f" (draft has 「{target_text}」 outside)" if target_text else ""
-        return (
-            "tag_binding: the source keeps "
-            f"the tagged anchor{source_note} inside its tag{target_note}; "
-            "move that anchored text back inside the matching tag"
-        )
     return rule
 
 
-def _structure_defects(
-    findings: Sequence[StructureFinding],
-    *,
-    source: str,
-    target: str,
-    entity_pairs: Sequence[tuple[str, str]] = (),
-) -> list[_AnswerDefect]:
-    """Only actionable losses and markup defects can start a corrective call."""
-    all_findings = list(findings)
-    all_findings.extend(check_tag_binding(source, target, entity_pairs=entity_pairs))
-    defects = []
-    for finding in all_findings:
-        if finding.rule_id in ("number_missing", "number_unexpected", "line_count_mismatch"):
-            continue
-        if finding.rule_id == "paragraph_count_mismatch" and (
-            len(paragraph_ranges(target)) >= len(paragraph_ranges(source))
-        ):
-            continue
-        defects.append(_AnswerDefect(finding.rule_id, _structure_message(finding), True))
-    return defects
+def _is_gender_switch(finding: StructureFinding) -> bool:
+    """Whether a finding is about a ``{Male=...;Female=...}`` switch.
 
-
-# English surfaces that are also everyday words or game homographs. A
-# review-v2 disagreement about one of them is not proof that a term is missing.
-_POST_VERIFY_ORDINARY_SURFACES = (
-    ORDINARY_WORD_OVERLAP_SURFACES | HOMOGRAPH_ENGLISH_WORDS
-)
-_POST_VERIFY_GAME_MARKERS: tuple[str, ...] = (
-    "resonator",
-    "resonators",
-    "echo",
-    "echoes",
-    "tacet",
-    "sonata",
-    "waveplate",
-    "wuthering waves",
-    "solaris",
-    "jinzhou",
-    "huanglong",
-    "black shores",
-    "rinascita",
-    "ragunna",
-    "union level",
-    "astrite",
-    "shell credit",
-    "concerto",
-    "forte",
-    "resonance",
-    "havoc",
-    "spectro",
-    "glacio",
-    "electro",
-    "aero",
-    "fusion",
-    "lunite",
-    "tuner",
-    "rover",
-    "encore",
-)
-
-# Reverse number variants are deliberately bounded. A forward match also
-# keeps a plural like Echoes from borrowing context from its own singular.
-_GAME_MARKER_FORMS = tuple(
-    (marker, (marker, *plural_forms(marker))) for marker in _POST_VERIFY_GAME_MARKERS
-)
-
-
-def _term_match_spans(value: str, text: str) -> tuple[tuple[int, int], ...]:
-    """Find ``value`` in ``text`` as a term, plural-tolerant for ASCII forms."""
-    if not value or not text:
-        return ()
-    if not value.isascii():
-        spans: list[tuple[int, int]] = []
-        start = text.find(value)
-        while start != -1:
-            spans.append((start, start + len(value)))
-            start = text.find(value, start + len(value))
-        return tuple(spans)
-    variants = tuple(dict.fromkeys((value, *plural_forms(value))))
-    pattern = re.compile(
-        rf"(?<![A-Za-z0-9])(?:{'|'.join(re.escape(variant) for variant in variants)})"
-        r"(?![A-Za-z0-9])",
-        flags=re.IGNORECASE,
-    )
-    return tuple(match.span() for match in pattern.finditer(text))
-
-
-def _contains_term(value: str, text: str) -> bool:
-    """Return whether ``value`` appears in ``text`` as a term (plural-tolerant)."""
-    return bool(_term_match_spans(value, text))
-
-
-def _merged_span_count(spans: Sequence[tuple[int, int]]) -> int:
-    """Count distinct occurrences represented by possibly-overlapping spans."""
-    count = 0
-    end = -1
-    for start, stop in sorted(set(spans)):
-        if start >= end:
-            count += 1
-            end = stop
-        elif stop > end:
-            end = stop
-    return count
-
-
-def _count_term_occurrences(target: str, values: Sequence[str]) -> int:
-    spans: list[tuple[int, int]] = []
-    for value in values:
-        spans.extend(_term_match_spans(value, target))
-    return _merged_span_count(spans)
-
-
-def _lf_span(source: str, start: int, end: int) -> tuple[int, int]:
-    """Map a retrieval-text span into the LF view the answer checks use."""
-    return (
-        start - source.count("\r\n", 0, start),
-        end - source.count("\r\n", 0, end),
-    )
-
-
-@dataclass(frozen=True)
-class _ExpectedTerm:
-    """One source spelling whose official Chinese the answer should carry.
-
-    ``protected`` entries come from a position the request marked uncertain
-    (a quoted spelling or a one-word name continued by an unknown capitalized
-    word). They are never a missing-term requirement; they stay in the
-    position analysis so a retry cannot silently overwrite the preserved
-    source name with the official translation.
+    Its values are translated text, so a Chinese answer may write the Chinese
+    values (often with a fullwidth separator) or one wording that fits both.
+    Asking the model to restore the source token wrote English into Chinese.
     """
-
-    surface: str
-    targets: tuple[str, ...]
-    spans: tuple[tuple[int, int], ...]
-    targets_complete: bool = True
-    obligation: str = "required"
-    protected: bool = False
-    quote_pair: tuple[str, str] | None = None
-    continuation: str | None = None
-    name_forms: tuple[str, ...] = ()
+    span = finding.source_span or finding.target_span
+    return span is not None and _structural_checks.is_gender_switch(span.text)
 
 
-# Guidance the request itself marks as "may well be an ordinary word": the
-# model is free not to use it, so its absence is no defect.
-_OPTIONAL_REFERENCE_REASONS = frozenset(
-    {
-        "soft_casing",
-        "reference_only",
-        "single_char_name_mention",
-        "local_skill_action",
-    }
-)
-
-
-def _expected_terms_from_positions(
-    source: str,
-    alternatives: dict[tuple[int, int], dict[str, str]],
-    span_obligation: dict[tuple[int, int], str],
-) -> tuple[_ExpectedTerm, ...]:
-    """Convert raw source positions into one expected term per occurrence."""
-    terms: list[_ExpectedTerm] = []
-    for (start, end), given in sorted(alternatives.items()):
-        if given and all(category == "speaker" for category in given.values()):
-            continue
-        surface = layout_text(source[start:end]).strip()
-        if not surface:
-            continue
-        targets = tuple(zh for zh in given if zh)
-        if not targets:
-            continue
-        terms.append(
-            _ExpectedTerm(
-                surface,
-                targets,
-                (_lf_span(source, start, end),),
-                obligation=span_obligation.get((start, end), "preferred"),
-                name_forms=surface_forms(surface, given.values()),
-            )
+def _structure_findings(source: str, target: str) -> tuple[StructureFinding, ...]:
+    """Layer-1 findings that describe real damage to a translated answer."""
+    return tuple(
+        finding
+        for finding in _drop_localized_ano_findings(
+            check_segment_structure(source, target).findings
         )
-    return tuple(terms)
-
-
-def _expected_terms_from_ledger(
-    source: str, ledger: EvidenceLedger
-) -> tuple[_ExpectedTerm, ...]:
-    """Project the ledger's required and preferred mentions into term checks.
-
-    Optional mentions (soft casing, reference-only names, single-char name
-    hints, local-skill hints, companion KB background candidates and ambiguous
-    mentions) are structurally excluded here, so they can never become a
-    ``missing_term`` defect. Preferred mentions only feed the conditional
-    review wording downstream; required mentions are hard term evidence. Each
-    source occurrence keeps its own position and obligation: identical surfaces
-    at different places are never merged, so context and target checks judge
-    each occurrence separately.
-
-    The one ambiguous mention kept is the one whose ``decided_by`` is
-    ``position_evidence``: its position is formally doubtful but not settled
-    against the official pair, and it becomes a protected expected term so the
-    #635 retry checks still see the preserved name. It is never required or
-    preferred.
-    """
-    alternatives: dict[tuple[int, int], dict[str, str]] = {}
-    span_obligation: dict[tuple[int, int], str] = {}
-    protected_terms: list[_ExpectedTerm] = []
-    for mention in ledger.mentions:
-        if mention.decided_by == "position_evidence":
-            if len(mention.candidates) != 1:
-                continue
-            sense = mention.candidates[0]
-            start, end = mention.span
-            if not (0 <= start < end <= len(source)):
-                continue
-            surface = layout_text(source[start:end]).strip()
-            target = sense.zh_hans
-            if not surface or not target:
-                continue
-            quote_pair, continuation = name_position_anchor(source, start, end)
-            protected_terms.append(
-                _ExpectedTerm(
-                    surface,
-                    (target,),
-                    (_lf_span(source, start, end),),
-                    obligation="optional",
-                    protected=True,
-                    quote_pair=quote_pair,
-                    continuation=continuation,
-                    name_forms=surface_forms(surface, sense.entity_type or "term"),
-                )
-            )
-            continue
-        if mention.obligation not in ("required", "preferred"):
-            continue
-        if mention.decision != "linked" or mention.linked_sense is None:
-            continue
-        sense = mention.linked_sense
-        start, end = mention.span
-        if not (0 <= start < end <= len(source)):
-            continue
-        target = sense.zh_hans
-        if not target:
-            continue
-        category = sense.entity_type or "term"
-        given = alternatives.setdefault((start, end), {})
-        if target not in given or category != "speaker":
-            given[target] = category
-        if mention.obligation == "required":
-            span_obligation[(start, end)] = "required"
-        else:
-            span_obligation.setdefault((start, end), "preferred")
-    return (
-        *protected_terms,
-        *_expected_terms_from_positions(source, alternatives, span_obligation),
+        if not _is_gender_switch(finding)
     )
 
 
-def _offered_expected_terms(
-    source: str,
-    references: Sequence[TermReference] | EvidenceLedger = (),
-    segment_offsets: Sequence[int] = (0,),
-    offered_names: Sequence[DomainKnowledgeCandidate] = (),
-    *,
-    ledger: EvidenceLedger | None = None,
-) -> tuple[_ExpectedTerm, ...]:
-    """The terms this request told the model how to translate, as written.
-
-    ``source`` is the text the request was prepared from and each occurrence
-    indexes its visible segment, so ``segment_offsets`` turns it into ``source``
-    coordinates first and into the LF view second. Every translation the
-    request gave for one raw position is one requirement: any of them
-    satisfies it, and a position's alternatives never extend to another
-    position. When an ``EvidenceLedger`` is supplied, its required and
-    preferred mentions are the only source; optional soft references and
-    knowledge-base candidates never enter this requirement list.
-    """
-    if isinstance(references, EvidenceLedger):
-        if ledger is None:
-            ledger = references
-        references = ()
-    if ledger is not None:
-        return _expected_terms_from_ledger(source, ledger)
-    alternatives: dict[tuple[int, int], dict[str, str]] = {}
-    span_obligation: dict[tuple[int, int], str] = {}
-    renderable = renderable_references(references, to_chinese=True)
-    demoted = demoted_reference_surfaces(renderable, to_chinese=True)
-    for reference in renderable:
-        if reference.source in demoted:
+def _structure_defects(source: str, target: str) -> list[_AnswerDefect]:
+    """Only missing content and broken markup can start a corrective call."""
+    defects = []
+    for finding in _structure_findings(source, target):
+        rule = finding.rule_id
+        if rule == "paragraph_count_mismatch":
+            if missing_paragraph_count(source, target) == 0:
+                continue
+        elif rule not in ("empty_target", "placeholder_missing", "tag_unbalanced"):
             continue
-        obligation = reference_obligation(reference.reason)
-        if obligation == "optional" or reference.reason in _OPTIONAL_REFERENCE_REASONS:
-            continue
-        for occurrence in reference.occurrences:
-            base = segment_offsets[occurrence.segment_index]
-            span = (base + occurrence.start, base + occurrence.end)
-            given = alternatives.setdefault(span, {})
-            # A body sense outlives a speaker label for the same spelling.
-            if reference.zh not in given or reference.category != "speaker":
-                given[reference.zh] = reference.category
-            if obligation == "required":
-                span_obligation[span] = "required"
-            else:
-                span_obligation.setdefault(span, obligation)
-    return _expected_terms_from_positions(source, alternatives, span_obligation)
-
-_AMBIGUOUS_LEDGER_REASONS = frozenset(
-    {
-        "ambiguous_alternative",
-    }
-)
-
-
-def _mention_reference_reason(mention: object) -> str:
-    """The original reference reason encoded in a dictionary mention id."""
-    mention_id = getattr(mention, "mention_id", "")
-    parts = str(mention_id).split(":")
-    if len(parts) >= 2 and parts[0] == "dictionary_reference":
-        value = parts[1]
-        return "" if value == "explicit" else value
-    return ""
-
-
-def _entity_pairs_for_tag_binding(
-    ledger: EvidenceLedger | None,
-    *,
-    to_chinese: bool,
-    expected_terms: Sequence[_ExpectedTerm] = (),
-) -> tuple[tuple[str, str], ...]:
-    """Confirmed, unambiguous official name pairs for S1 tag binding.
-
-    Ambiguous multi-sense evidence (``ambiguous_alternative`` or several
-    distinct official pairs anchored at the same source span) is excluded: a
-    legal translation may pick another sense, so it must not bind an inline
-    tag to one guessed rendering.
-    """
-    pairs: list[tuple[str, str]] = []
-    if ledger is not None:
-        candidates: list[tuple[tuple[int, int], tuple[str, str]]] = []
-        for mention in ledger.prompt_mentions():
-            sense = mention.linked_sense
-            if (
-                mention.decision != "linked"
-                or sense is None
-                or mention.obligation not in ("required", "preferred")
-                or len(mention.candidates) != 1
-            ):
-                continue
-            if _mention_reference_reason(mention) in _AMBIGUOUS_LEDGER_REASONS:
-                continue
-            if to_chinese:
-                source_name = sense.en or mention.surface
-                target_name = sense.zh_hans
-            else:
-                source_name = sense.zh_hans or mention.surface
-                target_name = sense.en
-            if not source_name or not target_name or source_name == target_name:
-                continue
-            candidates.append((mention.span, (source_name, target_name)))
-        pairs_by_span: dict[tuple[int, int], set[tuple[str, str]]] = {}
-        for span, pair in candidates:
-            pairs_by_span.setdefault(span, set()).add(pair)
-        for span, span_pairs in pairs_by_span.items():
-            if len(span_pairs) != 1:
-                continue
-            pair = next(iter(span_pairs))
-            if pair not in pairs:
-                pairs.append(pair)
-    elif expected_terms:
-        for term in expected_terms:
-            if len(term.targets) != 1:
-                continue
-            target = term.targets[0]
-            if not term.surface or not target or term.surface == target:
-                continue
-            pair = (term.surface, target) if to_chinese else (target, term.surface)
-            if pair not in pairs:
-                pairs.append(pair)
-    return tuple(pairs)
+        defects.append(_AnswerDefect(rule, _structure_message(finding)))
+    return defects
 
 
 def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
@@ -941,226 +563,6 @@ def _protected_segment_offsets(protected: ProtectedText) -> tuple[int, ...]:
         if index < len(protected.structures):
             position += len(protected.structures[index].visible_context)
     return tuple(offsets)
-
-
-class _FullTextTermEvidence:
-    """One lazy reference match over the joined visible text.
-
-    The protected path prepares references per visible segment with a cut at
-    every segment boundary, so a name an inline tag splits never matches as a
-    whole there. This match runs on the joined text without those cuts, and
-    only when a term would otherwise be reported, so it can withdraw a
-    fragment's report when every complete name at that position conflicts with
-    it, or when one of them is already translated. Optional references count
-    too: the match can only withdraw. It never adds a requirement, and one
-    instance is shared by the draft and the retry check of a request.
-    """
-
-    def __init__(
-        self,
-        translator: "SentenceTranslator",
-        text: str,
-        boundaries: Sequence[int],
-    ) -> None:
-        self._translator = translator
-        self._text = text
-        self._boundaries = frozenset(boundaries)
-        self._names: tuple[tuple[int, int, tuple[str, ...]], ...] | None = None
-
-    def _matches(self) -> tuple[tuple[int, int, tuple[str, ...]], ...]:
-        """Complete names that cross a boundary, with every translation."""
-        if self._names is None:
-            locked = self._translator._lock_terms_with_references(
-                self._text,
-                to_chinese=True,
-                allow_plural_inflection=True,
-                allow_nfkc_spelling=True,
-            )
-            named: dict[tuple[int, int], list[str]] = {}
-            for reference in renderable_references(locked.references, to_chinese=True):
-                for occurrence in reference.occurrences:
-                    if not any(
-                        occurrence.start < boundary < occurrence.end
-                        for boundary in self._boundaries
-                    ):
-                        continue
-                    span = _lf_span(self._text, occurrence.start, occurrence.end)
-                    named.setdefault(span, []).append(reference.zh)
-            self._names = tuple(
-                (start, end, tuple(dict.fromkeys(names)))
-                for (start, end), names in sorted(named.items())
-                if any(names)
-            )
-        return self._names
-
-    def covers(
-        self, span: tuple[int, int], targets: Sequence[str], target: str
-    ) -> bool:
-        """Whether ``span`` is a fragment of a split official name.
-
-        Every translation of every complete name that contains ``span`` is
-        aggregated first. The fragment's report is withdrawn when one of them
-        is already in the answer -- a legitimate complete name must not be
-        forced to change -- or when it is a fragment of a strictly longer name
-        and none of that name's translations is compatible with the fragment's
-        official Chinese: demanding it would repair the correct name into a
-        literal part. A compatible alternative, an independent occurrence and
-        the complete name itself when nothing correct was delivered are all
-        left alone.
-        """
-        start, end = span
-        names: list[str] = []
-        longer: list[str] = []
-        for name_start, name_end, translations in self._matches():
-            if not (name_start <= start and end <= name_end):
-                continue
-            names.extend(translations)
-            if (name_start, name_end) != (start, end):
-                longer.extend(translations)
-        if any(_contains_term(zh, target) for zh in names):
-            return True
-        return bool(longer) and not any(
-            value and value in zh for zh in longer for value in targets
-        )
-
-
-def _offered_name_covers(
-    offered: Sequence[tuple[str, tuple[tuple[int, int], ...]]],
-    targets: Sequence[str],
-    span: tuple[int, int],
-) -> bool:
-    """Whether a longer offered name whose Chinese is in the answer covers ``span``.
-
-    ``offered`` pairs each answered official Chinese with the source spans of
-    its complete name; a name whose Chinese merely contains one of the short
-    term's translations cannot withdraw the requirement.
-    """
-    span_start, span_end = span
-    return any(
-        name_start <= span_start
-        and span_end <= name_end
-        and (name_start, name_end) != (span_start, span_end)
-        for zh, name_spans in offered
-        if not any(value and value in zh for value in targets)
-        for name_start, name_end in name_spans
-    )
-
-
-def _exact_offered_name_spans(
-    source: str,
-    offered_names: Sequence[DomainKnowledgeCandidate],
-) -> tuple[tuple[str, tuple[tuple[int, int], ...]], ...]:
-    """Exact-tier renderable offered KB names with validated LF source spans.
-
-    ``source`` is the text as retrieved. Only the two exact evidence tiers
-    count, and only a recorded span whose source slice is the candidate's
-    complete surface: a partial hit or out-of-range span (a Python slice would
-    silently truncate it) proves nothing. Spans are mapped into the LF view
-    that review spans use by dropping the CRLF characters before them; an
-    LF-only document pays one check instead of a scan per occurrence.
-    """
-    if not offered_names:
-        return ()
-    has_crlf = "\r\n" in source
-    names: list[tuple[str, tuple[tuple[int, int], ...]]] = []
-    # The prompt drops names it cannot render (an identity line, an empty
-    # target); an unseen name is no evidence either.
-    for candidate in renderable_kb_candidates(offered_names, to_chinese=True):
-        # Only a full name counts. Partial, gloss and graph tiers are source
-        # evidence, not an official name, and naming the two exact tiers here
-        # keeps a later retrieval widening from quietly widening callers.
-        if candidate.evidence_tier not in ("exact_surface", "exact_alias"):
-            continue
-        surface = candidate.source_surface
-        zh = candidate.zh
-        if not surface or not zh:
-            continue
-        spans: list[tuple[int, int]] = []
-        for start, end in candidate.matched_source_spans:
-            # Python slices truncate out-of-range bounds, so an impossible span
-            # must be rejected before it can look like the complete name.
-            if not (0 <= start < end <= len(source)):
-                continue
-            if source[start:end] != surface:
-                continue
-            spans.append(_lf_span(source, start, end) if has_crlf else (start, end))
-        if spans:
-            names.append((zh, tuple(spans)))
-    return tuple(names)
-
-
-def _latin_word_spans(text: str, word: str) -> tuple[tuple[int, int], ...]:
-    if not word.isascii():
-        return ()
-    return tuple(
-        match.span()
-        for match in re.finditer(
-            rf"(?<![A-Za-z0-9]){re.escape(word)}(?![A-Za-z0-9])",
-            text,
-            flags=re.IGNORECASE,
-        )
-    )
-
-
-def _contains_latin_word(text: str, word: str) -> bool:
-    """Return whether the exact English ``word`` was left verbatim in ``text``."""
-    return bool(_latin_word_spans(text, word))
-
-
-def _count_latin_word_occurrences(text: str, words: Sequence[str]) -> int:
-    spans: list[tuple[int, int]] = []
-    for word in words:
-        spans.extend(_latin_word_spans(text, word))
-    return _merged_span_count(spans)
-
-
-def _paragraph_units(text: str) -> tuple[tuple[int, int], ...]:
-    """Return non-empty paragraphs as whitespace-trimmed ranges."""
-    units: list[tuple[int, int]] = []
-    for start, end in paragraph_ranges(text):
-        core_start, core_end = segment_core(text, start, end)
-        if core_start < core_end:
-            units.append((core_start, core_end))
-    return tuple(units)
-
-
-def _occurrence_clause_index(
-    units: Sequence[tuple[int, int]], span: tuple[int, int]
-) -> int | None:
-    start, end = span
-    for index, (unit_start, unit_end) in enumerate(units):
-        if unit_start <= start and end <= unit_end:
-            return index
-    return None
-
-
-def _aligned_clause_units(
-    source_units: Sequence[tuple[int, int]], target: str
-) -> tuple[tuple[tuple[int, int], tuple[int, int]], ...] | None:
-    """Pair source clauses with target clauses when their layout agrees."""
-    if not source_units:
-        return None
-    target_units = clause_units(target)
-    if len(target_units) != len(source_units):
-        return None
-    return tuple(zip(source_units, target_units, strict=True))
-
-
-def _has_en_zh_game_context(source: str, words: frozenset[str]) -> bool:
-    """Return whether ``source`` carries game-domain evidence besides the matched word forms."""
-    lowered = source.casefold()
-    for marker, forms in _GAME_MARKER_FORMS:
-        if not words.isdisjoint(forms):
-            continue
-        if (
-            re.search(
-                rf"(?<![a-z0-9]){re.escape(marker)}(?![a-z0-9])",
-                lowered,
-            )
-            is not None
-        ):
-            return True
-    return False
 
 
 @dataclass(frozen=True)
@@ -1179,657 +581,6 @@ class ConfirmedOfficialTerms:
 
     context_sensitive: tuple[tuple[str, str], ...] = ()
     routine_surfaces: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
-class _ReferenceEntry:
-    """One expected term position with its shared position metadata.
-
-    ``context_scoped`` marks the surfaces whose meaning the existing game
-    context has to judge (the multi-sense set). ``protected`` marks a position
-    the request left uncertain: it never counts as applicable, but it stays in
-    its group so retry protection can compare it.
-    """
-
-    term: _ExpectedTerm
-    span: tuple[int, int]
-    folded: str
-    words: frozenset[str]
-    official_note: str
-    preferred: bool
-    unit_index: int | None
-    in_game_context: bool
-    context_scoped: bool = False
-    protected: bool = False
-    anchor_ordinal: int = 0
-
-
-@dataclass(frozen=True)
-class _MultiSenseGroup:
-    """One multi-sense surface group over the expected request positions."""
-
-    targets: tuple[str, ...]
-    surfaces: tuple[str, ...]
-    entry_indices: tuple[int, ...]
-    applicable_indices: tuple[int, ...]
-    out_of_domain_indices: tuple[int, ...]
-
-    @property
-    def context_kind(self) -> Literal["out_of_domain", "mixed", "in_domain"]:
-        if not self.applicable_indices:
-            return "out_of_domain"
-        if self.out_of_domain_indices:
-            return "mixed"
-        return "in_domain"
-
-
-@dataclass(frozen=True)
-class _ReferencePositionAnalysis:
-    """Shared source-side positions, clause contexts, and alignment rules."""
-
-    entries: tuple[_ReferenceEntry, ...]
-    source_units: tuple[tuple[int, int], ...]
-    groups: tuple[_MultiSenseGroup, ...]
-    source_paragraphs: tuple[tuple[int, int], ...] = ()
-
-
-def _analyze_reference_positions(
-    source: str, expected_terms: Sequence[_ExpectedTerm]
-) -> _ReferencePositionAnalysis:
-    """Build one source-side view used by both trigger and retry checks."""
-    if not expected_terms:
-        return _ReferencePositionAnalysis((), (), ())
-    source = layout_text(source)
-    tag_spans = _structural_checks.tag_spans(source)
-    raw: list[tuple[_ExpectedTerm, tuple[int, int]]] = []
-    for term in expected_terms:
-        for span in term.spans:
-            start, end = span
-            if any(
-                tag_start <= start and end <= tag_end
-                for tag_start, tag_end in tag_spans
-            ):
-                continue
-            raw.append((term, span))
-    metadata: list[tuple[str, frozenset[str], str, bool, bool, bool]] = []
-    for term, _span in raw:
-        # The dictionary lookup that produced a mention may have matched a
-        # full-width spelling; the ordinary-word and homograph gates are
-        # written in ASCII, so judge the normalized form and keep the
-        # original surface for the message and the leftover check.
-        folded = unicodedata.normalize("NFKC", term.surface).casefold()
-        words = frozenset((folded, *number_variants(folded)))
-        official_note = (
-            f" (official: {', '.join(term.targets)})" if term.targets else ""
-        )
-        preferred = term.obligation == "preferred"
-        context_scoped = bool(words & POST_VERIFY_MULTI_SENSE_WORDS)
-        metadata.append(
-            (folded, words, official_note, preferred, context_scoped, term.protected)
-        )
-    # An uncertain position keeps its surface's group alive even when the
-    # surface is not one of the multi-sense words: the group is the shared unit
-    # the #635 retry check already compares, and dropping the position would
-    # make an overwrite of the preserved name invisible.
-    position_keys = {
-        (meta[0], raw[index][0].targets)
-        for index, meta in enumerate(metadata)
-        if meta[4] or meta[5]
-    }
-    has_position_groups = bool(position_keys)
-    source_units = clause_units(source) if has_position_groups else ()
-    source_paragraphs = _paragraph_units(source) if has_position_groups else ()
-    entries: list[_ReferenceEntry] = []
-    buckets: dict[tuple[str, tuple[str, ...]], list[int]] = {}
-    for index, ((term, span), meta) in enumerate(
-        zip(raw, metadata, strict=True)
-    ):
-        folded, words, official_note, preferred, context_scoped, protected = meta
-        key = (folded, term.targets)
-        grouped = key in position_keys
-        unit_index: int | None = None
-        in_game_context = False
-        if grouped or context_scoped:
-            unit_index = _occurrence_clause_index(source_units, span)
-        if context_scoped:
-            context = (
-                source[source_units[unit_index][0] : source_units[unit_index][1]]
-                if unit_index is not None
-                else source[span[0] : span[1]]
-            )
-            in_game_context = _has_en_zh_game_context(context, words)
-        if grouped:
-            buckets.setdefault(key, []).append(index)
-        entries.append(
-            _ReferenceEntry(
-                term=term,
-                span=span,
-                folded=folded,
-                words=words,
-                official_note=official_note,
-                preferred=preferred,
-                unit_index=unit_index,
-                in_game_context=in_game_context,
-                context_scoped=context_scoped,
-                protected=protected,
-                anchor_ordinal=(
-                    _source_anchor_ordinal(
-                        source,
-                        span,
-                        term,
-                        source_units[unit_index]
-                        if unit_index is not None
-                        else (span[0], span[1]),
-                    )
-                    if protected
-                    else 0
-                ),
-            )
-        )
-    groups = tuple(
-        _MultiSenseGroup(
-            targets=targets,
-            surfaces=tuple(
-                dict.fromkeys(entries[i].term.surface for i in indices)
-            ),
-            entry_indices=tuple(indices),
-            applicable_indices=tuple(
-                i
-                for i in indices
-                if not entries[i].protected
-                and (
-                    not entries[i].context_scoped
-                    or entries[i].in_game_context
-                )
-            ),
-            out_of_domain_indices=tuple(
-                i
-                for i in indices
-                if entries[i].protected
-                or (
-                    entries[i].context_scoped
-                    and not entries[i].in_game_context
-                )
-            ),
-        )
-        for (_folded, targets), indices in buckets.items()
-    )
-    return _ReferencePositionAnalysis(
-        entries=tuple(entries),
-        source_units=source_units,
-        groups=groups,
-        source_paragraphs=source_paragraphs,
-    )
-
-
-def _mark_missing_multi_sense(
-    analysis: _ReferencePositionAnalysis,
-    group: _MultiSenseGroup,
-    subset: Sequence[int],
-    target_text: str,
-    missing: set[int],
-) -> None:
-    if not subset:
-        return
-    translated = _count_term_occurrences(target_text, group.targets)
-    if translated >= len(subset):
-        return
-    latin_leftover = _count_latin_word_occurrences(target_text, group.surfaces)
-    if latin_leftover <= 0:
-        return
-    required_indices = [
-        index for index in subset if not analysis.entries[index].preferred
-    ]
-    missing_indices = required_indices[translated:]
-    for index in missing_indices[:latin_leftover]:
-        missing.add(index)
-
-
-def _missing_multi_sense_indices(
-    analysis: _ReferencePositionAnalysis, target: str
-) -> set[int]:
-    """Return missing multi-sense positions using the shared alignment view."""
-    if not analysis.groups:
-        return set()
-    aligned = _aligned_clause_units(analysis.source_units, target)
-    missing: set[int] = set()
-    for group in analysis.groups:
-        applicable = group.applicable_indices
-        if not applicable:
-            continue
-        mixed_context = group.context_kind == "mixed"
-        if aligned is None or any(
-            analysis.entries[index].unit_index is None for index in applicable
-        ):
-            # Whole-target counts are reliable only for a uniform in-domain
-            # group; mixed contexts without alignment abstain.
-            if not mixed_context:
-                _mark_missing_multi_sense(
-                    analysis, group, applicable, target, missing
-                )
-            continue
-        by_unit: dict[int, list[int]] = {}
-        for index in applicable:
-            unit_index = analysis.entries[index].unit_index
-            if unit_index is not None:
-                by_unit.setdefault(unit_index, []).append(index)
-        for unit_index, subset in by_unit.items():
-            _source_unit, (target_start, target_end) = aligned[unit_index]
-            _mark_missing_multi_sense(
-                analysis,
-                group,
-                subset,
-                target[target_start:target_end],
-                missing,
-            )
-    return missing
-
-
-def _out_of_domain_reference_regressed(
-    draft_text: str,
-    retry_text: str,
-    group: _MultiSenseGroup,
-) -> bool:
-    """Whether a retry loses the draft's source-name form or adds an official one."""
-    draft_latin = _count_latin_word_occurrences(draft_text, group.surfaces)
-    retry_latin = _count_latin_word_occurrences(retry_text, group.surfaces)
-    if retry_latin < draft_latin:
-        return True
-    draft_official = _count_term_occurrences(draft_text, group.targets)
-    retry_official = _count_term_occurrences(retry_text, group.targets)
-    return retry_official > draft_official
-
-
-def _quote_spans(text: str) -> tuple[tuple[int, int], ...]:
-    """Content spans of every quoted run, whatever quote pair was used."""
-    spans: list[tuple[int, int]] = []
-    for opener, closer in QUOTE_PAIRS.items():
-        spans.extend(
-            (match.start(1), match.end(1))
-            for match in re.finditer(
-                rf"{re.escape(opener)}(.*?){re.escape(closer)}", text
-            )
-        )
-    return tuple(sorted(spans))
-
-
-_QUOTE_TRANSLATION = str.maketrans(
-    {ch: '"' for ch in (*QUOTE_PAIRS.keys(), *QUOTE_PAIRS.values())}
-)
-# Punctuation and layout carry no name identity: a repair may change a
-# sentence break into a comma, a Chinese comma into an English one, or move a
-# space around a masked token. Names and their order are kept.
-_PUNCTUATION_TRANSLATION = str.maketrans(
-    {ch: " " for ch in "。，,；;！!？?.、：:"}
-)
-
-
-def _hard_repair_skeleton(text: str) -> str:
-    """Text with format tokens, numbers and layout made neutral.
-
-    The markup and number scanners are the shared ones from
-    ``structural_checks``: internal placeholders, ``{0}``, ``{{name}}``,
-    ``%s``, legal inline tags and numeric anchors. Ordinary angle-bracket prose
-    is not a tag and stays. Two clauses with the same skeleton can differ only
-    in ways the structure checks already own, or in quote and clause
-    punctuation, not in names or their order.
-    """
-    normalized = text.translate(_QUOTE_TRANSLATION)
-    spans = [
-        match.span()
-        for pattern in (
-            _structural_checks._MARKUP_RE,
-            _structural_checks._ANCHOR_NUMBER_RE,
-        )
-        for match in pattern.finditer(normalized)
-    ]
-    masked: list[str] = []
-    cursor = 0
-    for start, end in sorted(spans):
-        if start < cursor:
-            continue
-        masked.append(normalized[cursor:start])
-        masked.append(" ")
-        cursor = end
-    masked.append(normalized[cursor:])
-    collapsed = " ".join(
-        "".join(masked).translate(_PUNCTUATION_TRANSLATION).split()
-    )
-    # A space between two CJK scalars is layout, not a word boundary; an
-    # English space stays significant.
-    return "".join(
-        ch
-        for index, ch in enumerate(collapsed)
-        if not (
-            ch == " "
-            and index > 0
-            and index + 1 < len(collapsed)
-            and is_cjk_character(collapsed[index - 1])
-            and is_cjk_character(collapsed[index + 1])
-        )
-    )
-
-
-def _token_positions(text: str, token: str) -> tuple[int, ...]:
-    return tuple(
-        match.start()
-        for match in re.finditer(
-            rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])",
-            text,
-            re.IGNORECASE,
-        )
-    )
-
-
-def _preceding_word(text: str, pos: int) -> str:
-    match = re.search(r"([A-Za-z\u3400-\u9fff\u00b7'\u2019\-]+)[ \t]+$", text[:pos])
-    return match.group(1) if match is not None else ""
-
-
-def _name_slots(text: str, term: _ExpectedTerm) -> tuple[tuple[int, int], ...]:
-    """Quoted runs and unquoted known-name runs, in text order.
-
-    A quote is a slot whatever its content, so a transliterated name still has
-    a place. An unquoted occurrence of the source or an official target is a
-    slot too, which keeps an admitted name that the answer left bare in the
-    same ordinal space as a quoted one.
-    """
-    quote_spans = _quote_spans(text)
-    slots: set[tuple[int, int]] = set(quote_spans)
-    for surface in (*(term.name_forms or (term.surface,)), *term.targets):
-        if not surface:
-            continue
-        for pos in _token_positions(text, surface):
-            end = pos + len(surface)
-            if any(
-                quote_start <= pos and end <= quote_end
-                for quote_start, quote_end in quote_spans
-            ):
-                continue
-            slots.add((pos, end))
-    return tuple(sorted(slots))
-
-
-def _source_anchor_ordinal(
-    source: str,
-    span: tuple[int, int],
-    term: _ExpectedTerm,
-    unit: tuple[int, int],
-) -> int:
-    """Which slot inside this clause the protected position belongs to."""
-    unit_start, unit_end = unit
-    local_start = span[0] - unit_start
-    local_end = span[1] - unit_start
-    unit_text = source[unit_start:unit_end]
-    if term.quote_pair is not None:
-        for index, (slot_start, slot_end) in enumerate(_name_slots(unit_text, term)):
-            if slot_start <= local_start and local_end <= slot_end:
-                return index
-    elif term.continuation:
-        for index, pos in enumerate(_token_positions(unit_text, term.continuation)):
-            if local_end <= pos and not unit_text[local_end:pos].strip(" \t"):
-                return index
-    return 0
-
-
-def _anchored_slots(text: str, term: _ExpectedTerm) -> tuple[str, ...] | None:
-    """The local ranges this position can be compared through, in order."""
-    if term.quote_pair is not None:
-        return tuple(text[start:end] for start, end in _name_slots(text, term))
-    if term.continuation:
-        return tuple(
-            _preceding_word(text, pos)
-            for pos in _token_positions(text, term.continuation)
-        )
-    return None
-
-
-def _protected_position_regressed(
-    draft_slots: tuple[str, ...] | None,
-    retry_slots: tuple[str, ...] | None,
-    entry: _ReferenceEntry,
-) -> bool | None:
-    """Judge one preserved position: True regressed, False clean, None unknown.
-
-    Slots are paired by their position in the clause (the n-th quoted run or
-    the word before the n-th continuation), never summed, and different quote
-    characters are equivalent. ``None`` means the position can no longer be
-    identified; the caller then decides from the repair kind, instead of
-    treating the ambiguity as a name change or as proof of correctness.
-    """
-    if draft_slots is None or retry_slots is None:
-        return None
-    if len(draft_slots) != len(retry_slots):
-        return None
-    if entry.anchor_ordinal >= len(draft_slots):
-        return None
-    draft_content = draft_slots[entry.anchor_ordinal]
-    retry_content = retry_slots[entry.anchor_ordinal]
-    draft_source = _count_latin_word_occurrences(
-        draft_content, (entry.term.surface,)
-    )
-    retry_source = _count_latin_word_occurrences(
-        retry_content, (entry.term.surface,)
-    )
-    draft_official = _count_term_occurrences(draft_content, entry.term.targets)
-    retry_official = _count_term_occurrences(retry_content, entry.term.targets)
-    return retry_source < draft_source or retry_official > draft_official
-
-
-def _aligned_out_of_domain_regressed(
-    analysis: _ReferencePositionAnalysis,
-    group: _MultiSenseGroup,
-    draft: str,
-    retry: str,
-    draft_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
-    retry_aligned: Sequence[tuple[tuple[int, int], tuple[int, int]]],
-    *,
-    term_review: bool,
-) -> bool:
-    """Compare out-of-domain positions under shared clause alignment.
-
-    Identifiable protected positions are compared one by one. When one can no
-    longer be identified, a term-only retry is refused (there is no way
-    to prove the name was fixed at the right place), while a hard repair falls
-    back to #635's whole-clause source-name/official-name check so an
-    unchanged protected clause does not block a number or structure repair.
-    """
-    out_units: set[int] = set()
-    for index in group.out_of_domain_indices:
-        unit_index = analysis.entries[index].unit_index
-        if unit_index is not None:
-            out_units.add(unit_index)
-    for unit_index in sorted(out_units):
-        _source_unit, (draft_start, draft_end) = draft_aligned[unit_index]
-        _source_unit, (retry_start, retry_end) = retry_aligned[unit_index]
-        draft_clause = draft[draft_start:draft_end]
-        retry_clause = retry[retry_start:retry_end]
-        protected = [
-            index
-            for index in group.out_of_domain_indices
-            if analysis.entries[index].unit_index == unit_index
-            and analysis.entries[index].protected
-        ]
-        unidentifiable = False
-        slot_cache: dict[
-            tuple[str, tuple[str, ...], tuple[str, str] | None, str | None],
-            tuple[tuple[str, ...] | None, tuple[str, ...] | None],
-        ] = {}
-        for index in protected:
-            term = analysis.entries[index].term
-            key = (term.surface, term.targets, term.quote_pair, term.continuation)
-            if key not in slot_cache:
-                slot_cache[key] = (
-                    _anchored_slots(draft_clause, term),
-                    _anchored_slots(retry_clause, term),
-                )
-            outcome = _protected_position_regressed(
-                *slot_cache[key], analysis.entries[index]
-            )
-            if outcome is True:
-                return True
-            if outcome is None:
-                unidentifiable = True
-        if unidentifiable:
-            if term_review:
-                return True
-            if _hard_repair_skeleton(draft_clause) != _hard_repair_skeleton(
-                retry_clause
-            ):
-                # The clause changed beyond numbers, structure and quote
-                # style, and the name position cannot be located: do not
-                # accept the rewrite on equal totals.
-                return True
-            continue
-        has_applicable = any(
-            analysis.entries[index].unit_index == unit_index
-            for index in group.applicable_indices
-        )
-        if protected and has_applicable:
-            continue
-        if _out_of_domain_reference_regressed(
-            draft_clause, retry_clause, group
-        ):
-            return True
-    return False
-
-
-def _paragraph_out_of_domain_regressed(
-    analysis: _ReferencePositionAnalysis,
-    group: _MultiSenseGroup,
-    draft: str,
-    retry: str,
-) -> bool:
-    """Protect paragraph-isolated out-of-domain blocks when clause alignment is lost."""
-    source_paragraphs = analysis.source_paragraphs
-    if not source_paragraphs:
-        return False
-    draft_paragraphs = _paragraph_units(draft)
-    retry_paragraphs = _paragraph_units(retry)
-    if (
-        len(draft_paragraphs) != len(source_paragraphs)
-        or len(retry_paragraphs) != len(source_paragraphs)
-    ):
-        return False
-
-    def _paragraph_indices(indices: Sequence[int]) -> set[int]:
-        found: set[int] = set()
-        for index in indices:
-            span = analysis.entries[index].span
-            for paragraph_index, (start, end) in enumerate(source_paragraphs):
-                if start <= span[0] and span[1] <= end:
-                    found.add(paragraph_index)
-                    break
-        return found
-
-    applicable_paragraphs = _paragraph_indices(group.applicable_indices)
-    out_paragraphs = _paragraph_indices(group.out_of_domain_indices)
-    for paragraph_index in sorted(out_paragraphs - applicable_paragraphs):
-        draft_start, draft_end = draft_paragraphs[paragraph_index]
-        retry_start, retry_end = retry_paragraphs[paragraph_index]
-        if _out_of_domain_reference_regressed(
-            draft[draft_start:draft_end],
-            retry[retry_start:retry_end],
-            group,
-        ):
-            return True
-    return False
-
-
-def _unaligned_out_of_domain_regressed(
-    analysis: _ReferencePositionAnalysis,
-    group: _MultiSenseGroup,
-    draft: str,
-    retry: str,
-) -> bool:
-    """Protect preserved names without clause alignment.
-
-    With no alignment a protected position cannot be checked item by item, so
-    only a change that is provably limited to numbers, structure and quote
-    style is allowed; any other change falls back to #635's whole-group check.
-    When the retry restores missing paragraph(s) back to the source count,
-    the added prose necessarily changes the skeleton and may legitimately
-    introduce an ordinary translation that collides with an official term, so
-    only dropping a Latin surface already preserved in the draft counts as a
-    regression.
-    """
-    restored = (
-        len(_paragraph_units(draft))
-        < len(analysis.source_paragraphs)
-        == len(_paragraph_units(retry))
-    )
-    if restored:
-        return _count_latin_word_occurrences(
-            retry, group.surfaces
-        ) < _count_latin_word_occurrences(draft, group.surfaces)
-    protected = [
-        index
-        for index in group.out_of_domain_indices
-        if analysis.entries[index].protected
-    ]
-    if protected and _hard_repair_skeleton(draft) != _hard_repair_skeleton(retry):
-        return True
-    return _out_of_domain_reference_regressed(draft, retry, group)
-
-
-def _retry_regresses_aligned_reference_context(
-    analysis: _ReferencePositionAnalysis,
-    draft: str,
-    retry: str,
-    *,
-    term_review: bool,
-) -> bool:
-    """Whether a retry regresses aligned mixed context or preserved out-of-domain names.
-
-    When both sides align at clause level, out-of-domain positions are compared
-    one by one. Otherwise pure out-of-domain groups compare whole-group counts
-    (every occurrence is outside game context). For mixed groups, paragraph
-    alignment is used only for paragraphs containing no in-domain occurrence;
-    a non-term retry may not introduce any net official translation or source
-    name loss for the mixed group, while a term retry never guesses a position
-    from whole-text counts.
-    """
-    if not analysis.groups:
-        return False
-    draft = layout_text(draft)
-    retry = layout_text(retry)
-    draft_aligned = _aligned_clause_units(analysis.source_units, draft)
-    retry_aligned = _aligned_clause_units(analysis.source_units, retry)
-    mixed_groups = [
-        group for group in analysis.groups if group.context_kind == "mixed"
-    ]
-    out_only_groups = [
-        group for group in analysis.groups if group.context_kind == "out_of_domain"
-    ]
-    if not mixed_groups and not out_only_groups:
-        return False
-    if draft_aligned is not None and retry_aligned is not None:
-        for group in (*out_only_groups, *mixed_groups):
-            if _aligned_out_of_domain_regressed(
-                analysis,
-                group,
-                draft,
-                retry,
-                draft_aligned,
-                retry_aligned,
-                term_review=term_review,
-            ):
-                return True
-        return False
-    for group in out_only_groups:
-        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
-            return True
-    if mixed_groups and term_review:
-        # A term-review retry on mixed contexts must keep the shared clause
-        # alignment; without it neither the missing game position nor the
-        # out-of-domain preservation can be verified.
-        return True
-    for group in mixed_groups:
-        if _paragraph_out_of_domain_regressed(analysis, group, draft, retry):
-            return True
-        if _unaligned_out_of_domain_regressed(analysis, group, draft, retry):
-            return True
-    return False
 
 
 class SentenceTranslator:
@@ -2665,7 +1416,6 @@ class SentenceTranslator:
             retrieval_mode=retrieval_mode,
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
         budget = (
             op_budget.segment_budget(
                 policy_max_corrective_calls=policy.max_corrective_calls
@@ -2681,35 +1431,26 @@ class SentenceTranslator:
             if on_draft is not None and not unit.locked.locks
             else {}
         )
+        request = self._segment_request(
+            unit,
+            to_chinese=to_chinese,
+            context=context,
+            before_llm_call=before_llm_call,
+            policy=policy,
+            execution_budget=op_budget,
+            llm_config=llm_config,
+        )
         try:
             # One segment gets at most one corrective call on top of its first
             # attempt, whichever kind it is.
-            translated = await self._call_llm_async_limited(
-                unit.locked.locked_text,
-                unit.locked.locks,
-                to_chinese=to_chinese,
-                references=unit.locked.references,
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode=None,
-                timeout_seconds=effective_timeout,
-                execution_budget=op_budget,
-                policy=policy,
-                domain_knowledge_candidates=unit.kb_result.candidates,
-                kb_source_text=text,
-                knowledge_revision=unit.kb_result.knowledge_revision,
-                evidence_ledger=unit.evidence.ledger,
-                domain_knowledge_render=unit.evidence.domain_knowledge,
-                **draft_kwargs,
-                **request_cfg_kwargs,
+            translated = await request.send(
+                timeout_seconds=effective_timeout, **draft_kwargs
             )
             return await self._finalize_translated_text(
-                unit,
+                request,
+                text,
                 translated,
-                to_chinese=to_chinese,
-                context=context,
                 before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
                 policy=policy,
                 budget=budget,
                 execution_budget=op_budget,
@@ -2723,99 +1464,102 @@ class SentenceTranslator:
             log_llm_failure(safe_llm_failure_diagnostic(exc))
             return exc.user_message
 
-    async def _finalize_translated_text(
+    def _segment_request(
         self,
         unit: _PreparedUnit,
-        translated: str,
         *,
         to_chinese: bool,
         context: TranslationContextProtocol | None,
         before_llm_call: LlmCallGuard | None,
-        thinking_mode: ConcreteThinkingMode,
+        policy: RequestPolicy,
+        execution_budget: OperationExecutionBudget | None,
+        llm_config: LlmRuntimeConfig | None,
+        html_mode: bool = False,
+    ) -> _SegmentRequest:
+        """Bind everything one segment's model request sends."""
+        return _SegmentRequest(
+            locked=unit.locked,
+            to_chinese=to_chinese,
+            thinking_mode=policy.configured_mode(to_chinese=to_chinese),
+            send=partial(
+                self._call_llm_async_limited,
+                unit.locked.locked_text,
+                unit.locked.locks,
+                html_mode=html_mode,
+                to_chinese=to_chinese,
+                references=unit.locked.references,
+                before_llm_call=before_llm_call,
+                context=context,
+                execution_budget=execution_budget,
+                policy=policy,
+                domain_knowledge_candidates=unit.kb_result.candidates,
+                kb_source_text=unit.source,
+                knowledge_revision=unit.kb_result.knowledge_revision,
+                evidence_ledger=unit.evidence.ledger,
+                domain_knowledge_render=unit.evidence.domain_knowledge,
+                llm_config=llm_config,
+            ),
+        )
+
+    async def _finalize_translated_text(
+        self,
+        request: _SegmentRequest,
+        source_text: str,
+        translated: str,
+        *,
+        before_llm_call: LlmCallGuard | None,
         policy: RequestPolicy,
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None = None,
     ) -> str:
         """Shared post-processing for both single-unit and streamed batch groups."""
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        source_text = unit.source
-        locked = unit.locked
-        domain_knowledge_candidates = unit.kb_result.candidates
-        knowledge_revision = unit.kb_result.knowledge_revision
-        evidence_ledger = unit.evidence.ledger
-        domain_knowledge_render = unit.evidence.domain_knowledge
         translated = _require_nonblank_llm_output(translated)
-        try:
-            restored = locked.restore(translated, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            repaired = await self._retried_placeholder_translation(
-                exc,
-                locked,
-                translated=translated,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=execution_budget,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                kb_source_text=source_text,
-                knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
-                **request_cfg_kwargs,
-            )
-            if repaired is None:
-                raise
-            restored = repaired
+        restored = await self._restored_locks(
+            request, translated, policy=policy, budget=budget, execution_budget=execution_budget
+        )
         regrouped = self._regroup_answer(source_text, restored)
-        if context is not None and self._paired_tag_defect(source_text, regrouped) is not None:
-            repaired = await self._repaired_paragraph_translation(
-                locked,
-                source_text,
-                regrouped,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=execution_budget,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
-                **request_cfg_kwargs,
-            )
-            if repaired is not None:
-                regrouped = repaired
         verified = await self._post_verified_translation(
             source_text,
             regrouped,
-            to_chinese=to_chinese,
+            request=request,
+            answer=translated,
             before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
             execution_budget=execution_budget,
-            offered_names=domain_knowledge_candidates,
-            expected_terms=(
-                _offered_expected_terms(source_text, ledger=evidence_ledger)
-                if to_chinese
-                else ()
-            ),
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
-            **request_cfg_kwargs,
+            llm_config=llm_config,
         )
         final = regrouped if verified is None else verified
         # The delivery decision, after every repair and independent of it:
         # a broken paired tag is never delivered as a success.
         self._require_paired_tag_integrity(source_text, final)
         return final
+
+    async def _restored_locks(
+        self,
+        request: _SegmentRequest,
+        translated: str,
+        *,
+        policy: RequestPolicy,
+        budget: SegmentExecutionBudget,
+        execution_budget: OperationExecutionBudget | None,
+    ) -> str:
+        """Put the locked names back, asking once more when a token was lost."""
+        try:
+            return request.locked.restore(translated, to_en=not request.to_chinese)
+        except LLMTranslationError as exc:
+            repaired = await self._retried_placeholder_translation(
+                exc,
+                request,
+                translated=translated,
+                policy=policy,
+                budget=budget,
+                execution_budget=execution_budget,
+            )
+            if repaired is None:
+                raise
+            return repaired
 
     @staticmethod
     def _tag_integrity_detail(source: str, target: str) -> str:
@@ -2858,37 +1602,19 @@ class SentenceTranslator:
             f"instructions; JSON): {payload}. Keep each tag exactly that many "
             "times, every pair around its enclosed text, and never collapse a "
             "repeated tag to one.",
-            True,
         )
 
     @staticmethod
-    def _structure_damage(
-        source: str,
-        target: str,
-        *,
-        entity_pairs: Sequence[tuple[str, str]] = (),
-    ) -> Counter[tuple[str, str]]:
+    def _structure_damage(source: str, target: str) -> Counter[tuple[str, str]]:
         """Structure damage keyed by rule and exact token, with occurrences.
 
         Rule totals alone let one fixed loss hide another: restoring two tags
         and losing one native placeholder leaves ``placeholder_missing`` the
         same. The key is therefore the rule plus the span text the kernel
         reported (empty for layout rules), counted so duplicates stay exact.
-        Localized ano readings are filtered one-for-one first, so a translated
-        reading is neither lost markup nor an invented tag.
         """
         damage: Counter[tuple[str, str]] = Counter()
-        source_layout = layout_text(source)
-        target_layout = layout_text(target)
-        findings = [
-            *_drop_localized_ano_findings(
-                check_segment_structure(source_layout, target_layout).findings
-            ),
-            *check_tag_binding(
-                source_layout, target_layout, entity_pairs=entity_pairs
-            ),
-        ]
-        for finding in findings:
+        for finding in _structure_findings(layout_text(source), layout_text(target)):
             if finding.rule_id not in _STRUCTURE_DAMAGE_RULES:
                 continue
             span = finding.source_span or finding.target_span
@@ -2920,52 +1646,20 @@ class SentenceTranslator:
 
         return layout_level(after) > layout_level(before)
 
-    def _tag_repair_kept_official_names(
-        self, source: str, draft: str, retry: str
-    ) -> bool:
-        """Whether a zh->en tag retry kept the draft's confirmed official names.
-
-        This only rejects a retry; it never starts one. Names use official
-        dictionary pairs this segment confirms (locks and references), and
-        only those the draft already rendered: an existing correct official
-        name must survive. Ordinary word pairs and review-v2 candidates are
-        deliberately not evidence, so a mechanical surface hit cannot protect
-        a mistranslation. Structure and layout are compared separately by
-        :meth:`_structure_damage`.
-        """
-        locked = self._lock_terms_with_references(
-            source, to_chinese=False, allow_nfkc_spelling=True
-        )
-        targets = tuple(
-            dict.fromkeys(
-                [
-                    *(en for _placeholder, _zh, en in locked.locks if en),
-                    *(reference.en for reference in locked.references if reference.en),
-                ]
-            )
-        )
-        return all(
-            not _contains_term(target, draft) or _contains_term(target, retry)
-            for target in targets
-        )
-
     def _layout_repair_note(self, source: str, target: str) -> str:
-        """Mention only missing content alongside a paired-tag repair."""
-        target_layout = layout_text(target)
-        if not target_layout.strip():
+        """Say what a draft short of paragraphs has to become."""
+        if not layout_text(target).strip():
             return "\nThe draft is empty; translate the whole source."
         count = len(paragraph_ranges(layout_text(source)))
-        if len(paragraph_ranges(target_layout)) < count:
-            return current_prompt_templates().format_paragraph_repair_instruction(count)
-        return ""
+        return current_prompt_templates().format_paragraph_repair_instruction(count)
 
     def _require_paired_tag_integrity(self, source: str, target: str) -> None:
         """Fail closed when a deliverable answer broke the source's paired tags.
 
         This is the delivery decision, and it runs after every repair: a
         disabled switch, an exhausted budget, a refused retry or a partial
-        repair all end here. It checks tags only -- terms and numbers never
-        fail an otherwise valid draft (#506 keeps the term trigger en->zh).
+        repair all end here. It checks tags only -- numbers and layout never
+        fail an otherwise valid draft.
         """
         if _structural_checks.paired_tag_integrity(source, target) is not False:
             return
@@ -2976,193 +1670,110 @@ class SentenceTranslator:
         )
 
     def _deterministic_translation_defects(
-        self,
-        source: str,
-        target: str,
-        *,
-        to_chinese: bool,
-        expected_terms: Sequence[_ExpectedTerm],
-        offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        split_names: _FullTextTermEvidence | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        reference_analysis: _ReferencePositionAnalysis | None = None,
+        self, source: str, target: str, *, to_chinese: bool
     ) -> tuple[_AnswerDefect, ...]:
-        """Deterministic defects for one answer, by direction.
+        """What keeps an answer from being a complete delivery, by direction.
 
-        Both directions report broken paired inline tags and S1 ``tag_binding``
-        defects. ``en->zh`` also reports Layer-1 structure and real term misses;
-        ``zh->en`` stops at markup defects, because #506 keeps the term trigger
-        en->zh and this path opens no number or term repair.
-
-        When ``evidence_ledger`` is supplied it is the only term evidence:
-        required mentions can produce hard ``missing_term`` / ``untranslated_term``
-        defects. Preferred mentions protect existing translations, and
-        optional mentions (soft casing, reference-only names, single-character
-        hints, local-skill hints, companion KB soft candidates and ambiguity
-        hints) are structurally excluded. The ledger's confirmed official name
-        pairs also feed ``check_tag_binding``.
+        Both directions report broken paired inline tags. ``en->zh`` also
+        reports an empty answer, missing paragraphs, lost ordinary placeholders
+        and other lost or unbalanced markup. Wording is never a defect here.
 
         Each finding stays its own entry, carrying the span text and counts the
         repair prompt needs to act on it; two defects of one rule are two
         entries, so a repair that fixes one of them is a strict decrease.
         """
-        # These checks consume counts and surface text only. Neither their
-        # offsets nor their LF view enter the corrective model request.
-        retrieved_source = source
-        if evidence_ledger is not None:
-            expected_terms = _offered_expected_terms(
-                retrieved_source, ledger=evidence_ledger
-            )
-            offered_names = (
-                domain_knowledge_render.selected_candidates
-                if domain_knowledge_render is not None
-                else _ledger_kb_candidates(evidence_ledger)
-            )
-        entity_pairs = _entity_pairs_for_tag_binding(
-            evidence_ledger,
-            to_chinese=to_chinese,
-            expected_terms=expected_terms,
-        )
         source = layout_text(source)
         target = layout_text(target)
+        defects = _structure_defects(source, target) if to_chinese else []
         tag_defect = self._paired_tag_defect(source, target)
-        if not to_chinese:
-            # Chinese-to-English opens no term or number repair (#506 keeps the
-            # term trigger en->zh): only markup defects may spend the one
-            # corrective call.
-            defects = _structure_defects(
-                (),
-                source=source,
-                target=target,
-                entity_pairs=entity_pairs,
-            )
-            if tag_defect is not None:
-                defects.append(tag_defect)
-            return tuple(defects)
-        hard_defects = _structure_defects(
-            _drop_localized_ano_findings(
-                check_segment_structure(source, target).findings
-            ),
-            source=source,
-            target=target,
-            entity_pairs=entity_pairs,
-        )
         if tag_defect is not None:
-            hard_defects.append(tag_defect)
-        exact_offered = _exact_offered_name_spans(retrieved_source, offered_names)
-        offered = tuple(
-            (zh, spans)
-            for zh, spans in exact_offered
-            if _contains_term(zh, target)
-        )
-        analysis = (
-            reference_analysis
-            if reference_analysis is not None
-            else _analyze_reference_positions(source, expected_terms)
-        )
-        missing_multi = _missing_multi_sense_indices(analysis, target)
-        seen_term_defects: set[str] = set()
+            defects.append(tag_defect)
+        return tuple(defects)
 
-        def record_term_defect(rule_id: str, message: str) -> None:
-            if message not in seen_term_defects:
-                seen_term_defects.add(message)
-                hard_defects.append(_AnswerDefect(rule_id, message))
+    def _repair_is_better(
+        self,
+        source: str,
+        draft: str,
+        retry: str,
+        *,
+        baseline: Sequence[_AnswerDefect],
+        to_chinese: bool,
+    ) -> bool:
+        """Whether a corrective answer may replace the draft it was asked to fix."""
+        after = self._deterministic_translation_defects(
+            source, retry, to_chinese=to_chinese
+        )
+        # A retry that still breaks the source's paired tags is never accepted,
+        # even when it traded them for another defect: delivery would reject it.
+        if any(item.rule_id == TAG_INTEGRITY_RULE_ID for item in after):
+            return False
+        if self._damage_got_worse(
+            self._structure_damage(source, draft), self._structure_damage(source, retry)
+        ):
+            return False
 
-        for index, entry in enumerate(analysis.entries):
-            term = entry.term
-            # Other positions only protect the draft against retry overwrites.
-            if term.protected or entry.preferred:
-                continue
-            if entry.context_scoped:
-                if index not in missing_multi:
-                    continue
-                record_term_defect(
-                    "untranslated_term",
-                    f"untranslated game term {term.surface}{entry.official_note}",
-                )
-                continue
-            if entry.words & _POST_VERIFY_ORDINARY_SURFACES or any(
-                _contains_term(value, target) for value in term.targets
-            ):
-                continue
-            # A longer offered name whose Chinese the answer already carries
-            # covers a short term strictly inside one of its recorded spans.
-            # The short term's official list must be complete to check whether
-            # any of its translations is part of the longer name. Both only
-            # withdraw; the full name is never demanded.
-            if (
-                term.targets_complete
-                and _offered_name_covers(offered, term.targets, entry.span)
-            ) or (
-                split_names is not None
-                and split_names.covers(entry.span, term.targets, target)
-            ):
-                continue
-            record_term_defect(
-                "missing_term",
-                f"missing official term {term.surface}{entry.official_note}",
-            )
-        return tuple(hard_defects)
+        def layout_level(defects: Sequence[_AnswerDefect]) -> int:
+            return max((_LAYOUT_RANK.get(item.rule_id, 0) for item in defects), default=0)
+
+        # Layout rules are hierarchical (see _LAYOUT_RANK): an empty draft that
+        # came back with a paragraph short is progress at the same count.
+        before_level, after_level = layout_level(baseline), layout_level(after)
+        if after_level > before_level or not (
+            len(after) < len(baseline)
+            or (len(after) == len(baseline) and after_level < before_level)
+        ):
+            return False
+        # ``zh->en`` only ever repairs tags, so there the retry may move markup
+        # and nothing else, unless the draft also lost paragraphs. In ``en->zh``
+        # the words a draft lost with a tag have to come back with it.
+        return (
+            to_chinese
+            or missing_paragraph_count(source, draft) > 0
+            or _structural_checks.same_tag_repair_body(source, draft, retry)
+        )
 
     async def _post_verified_translation(
         self,
         prepared: str,
         regrouped: str,
         *,
-        to_chinese: bool,
+        request: _SegmentRequest,
+        answer: str,
         before_llm_call: LlmCallGuard | None,
-        policy: RequestPolicy | None = None,
+        policy: RequestPolicy,
         budget: SegmentExecutionBudget | None = None,
         execution_budget: OperationExecutionBudget | None = None,
         llm_config: LlmRuntimeConfig | None = None,
         defect_source: str | None = None,
         defect_target: str | None = None,
-        offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm],
-        split_names: _FullTextTermEvidence | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         html_mode: bool = False,
         render: Callable[[str], str | None] | None = None,
     ) -> str | None:
-        """One minimal corrective call when a deterministic check found real defects.
+        """One corrective call for an answer that is not complete.
 
-        ``en->zh`` opts into term review: there the term-review matcher is
-        reliable enough that a non-ordinary, genuinely missing official term is
-        a real defect. Both directions check paired inline tags; ``zh->en``
-        carries nothing else, so its one call can only be a tag repair (#506
-        keeps the term trigger en->zh). The retry carries the source, the draft
-        and the defect list only -- no references or knowledge base -- and it is
-        accepted only when the defect count strictly decreases, no Layer-1 rule
-        fires more often than it did in the draft, and no paired-tag defect
-        remains. With a deadline, only terminology and layout findings can
-        keep the draft when the repair runs out of time or calls.
+        ``en->zh`` repairs missing paragraphs, lost ordinary placeholders and
+        broken tags; ``zh->en`` repairs broken paired tags only. A draft that
+        has all its paragraphs is corrected from the source, the draft and the
+        defect list alone. A draft short of paragraphs needs text translated
+        again, so its retry repeats ``request`` in full -- locks, references,
+        context and knowledge base -- and shows the model its own ``answer``,
+        lock placeholders included. The retry replaces the draft only when
+        :meth:`_repair_is_better` says so. With a deadline, a draft that only
+        lacks paragraphs is still delivered when the repair runs out of time or
+        calls; every other defect fails the segment.
 
         The protected path passes its own visible text for the defect check
         (``defect_source`` / ``defect_target``), ``html_mode``, and ``render``:
-        the answer reader that turns the raw model retry back into validated
-        visible text, or ``None`` when the retry broke the structure. The
-        returned string is the raw retry; the caller renders the accepted
-        answer again.
+        the answer reader that turns the model retry, locked names already
+        restored, back into validated visible text, or ``None`` when the retry
+        broke the structure. The returned string is that retry before
+        ``render``; the caller renders the accepted answer again.
         """
+        to_chinese = request.to_chinese
         review_source = prepared if defect_source is None else defect_source
         review_target = regrouped if defect_target is None else defect_target
-        reference_analysis = (
-            _analyze_reference_positions(review_source, expected_terms)
-            if to_chinese
-            else None
-        )
         baseline = self._deterministic_translation_defects(
-            review_source,
-            review_target,
-            to_chinese=to_chinese,
-            expected_terms=expected_terms,
-            offered_names=offered_names,
-            split_names=split_names,
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
-            reference_analysis=reference_analysis,
+            review_source, review_target, to_chinese=to_chinese
         )
         op_budget = _resolve_operation_budget(execution_budget)
         if op_budget is not None and op_budget.is_cancelled:
@@ -3170,29 +1781,17 @@ class SentenceTranslator:
             op_budget.check_can_continue()
         if not baseline:
             return None
-        # Empty text ranks as layout damage for repair comparisons, but
-        # unlike reflow it cannot be delivered as a complete translation.
+        # Fewer paragraphs are still a readable delivery; an empty answer, a
+        # lost placeholder or broken markup is not.
         structural = any(
-            item.layer1
-            and (item.rule_id == "empty_target" or item.rule_id not in _LAYOUT_RULES)
-            for item in baseline
-        )
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        active_policy = (
-            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-            if policy is None
-            else policy
+            item.rule_id != "paragraph_count_mismatch" for item in baseline
         )
         remaining = (
             budget.remaining_seconds()
             if budget is not None
             else request_trace.remaining_budget_seconds()
         )
-        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
-            remaining
-        )
+        allowed, timeout_seconds = policy.paragraph_repair_timeout_seconds(remaining)
         if not allowed:
             if structural:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="timeout")
@@ -3202,61 +1801,43 @@ class SentenceTranslator:
             if structural and remaining is not None:
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="operation_budget")
             return None
+        short = missing_paragraph_count(review_source, review_target) > 0
         # Two identical defects read as one line; the acceptance check below
         # still counts every entry, so a partial fix is visible there.
         unique_messages = tuple(dict.fromkeys(item.message for item in baseline))
-        # The conditional term-review wording applies whenever every defect is
-        # an absent official name: the request's own term evidence judged it.
-        # A mixed defect set keeps the original request byte for byte.
-        term_review = to_chinese and all(
-            item.rule_id == "missing_term"
-            for item in baseline
-        )
         repair_template = (
-            TERM_REVIEW_INSTRUCTION
-            if term_review
-            else (
-                POST_VERIFY_REPAIR_INSTRUCTION
-                if to_chinese
-                else TAG_ONLY_REPAIR_INSTRUCTION
-            )
+            POST_VERIFY_REPAIR_INSTRUCTION if to_chinese else TAG_ONLY_REPAIR_INSTRUCTION
         )
-        if term_review:
-            suffix = repair_template.format(
-                terms="\n".join(
-                    "- " + message.removeprefix("missing official term ")
-                    for message in unique_messages
-                ),
-                draft=regrouped,
-            )
-        else:
-            suffix = repair_template.format(
-                defects="\n".join(f"- {message}" for message in unique_messages),
-                draft=regrouped,
-            )
-        if not to_chinese:
-            # Layout never starts this repair by itself; when the draft already
-            # has a layout defect, the one call that is running anyway explains
-            # both instead of spending a second call the budget does not have.
+        suffix = repair_template.format(
+            defects="\n".join(f"- {message}" for message in unique_messages),
+            draft=answer if short else regrouped,
+        )
+        if short:
             suffix += self._layout_repair_note(review_source, review_target)
         if budget is not None:
             budget.consume_corrective_call()
         try:
-            retried = await self._call_llm_async_limited(
-                prepared,
-                (),
-                html_mode=html_mode,
-                to_chinese=to_chinese,
-                before_llm_call=before_llm_call,
-                thinking_mode="disabled",
-                prompt_suffix=suffix,
-                timeout_seconds=timeout_seconds,
-                attempt_kind="paragraph_repair",
-                execution_budget=execution_budget,
-                policy=active_policy,
-                **request_cfg_kwargs,
-            )
-            retried = _require_nonblank_llm_output(retried)
+            if short:
+                retried = await request.retry(
+                    suffix, attempt_kind="paragraph_repair", timeout_seconds=timeout_seconds
+                )
+            else:
+                retried = _require_nonblank_llm_output(
+                    await self._call_llm_async_limited(
+                        prepared,
+                        (),
+                        html_mode=html_mode,
+                        to_chinese=to_chinese,
+                        before_llm_call=before_llm_call,
+                        thinking_mode="disabled",
+                        prompt_suffix=suffix,
+                        timeout_seconds=timeout_seconds,
+                        attempt_kind="paragraph_repair",
+                        execution_budget=execution_budget,
+                        policy=policy,
+                        llm_config=llm_config,
+                    )
+                )
         except LLMTranslationError as exc:
             if exc.reason == "cancelled":
                 raise
@@ -3279,86 +1860,13 @@ class SentenceTranslator:
             # own restore order: render already regrouped and validated it.
             retried = self._regroup_answer(prepared, rendered)
             rendered = retried
-        if term_review and rendered == review_target:
-            # The conditional wording explicitly allows keeping the draft, so
-            # an unchanged answer is a retention, not a failed repair: count it
-            # apart and deliver the draft already in hand.
-            request_trace.note_post_verify_repair_retained()
-            return None
-        if reference_analysis is not None and _retry_regresses_aligned_reference_context(
-            reference_analysis,
+        if not self._repair_is_better(
+            review_source,
             review_target,
             rendered,
-            term_review=term_review,
-        ):
-            request_trace.note_post_verify_repair(succeeded=False)
-            return None
-        after = self._deterministic_translation_defects(
-            review_source,
-            rendered,
+            baseline=baseline,
             to_chinese=to_chinese,
-            expected_terms=expected_terms,
-            offered_names=offered_names,
-            split_names=split_names,
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
-            reference_analysis=reference_analysis,
-        )
-        # Rule totals alone let one fixed loss hide another: restoring two tags
-        # and losing one native placeholder leaves placeholder_missing the
-        # same. Compare the exact lost/invented token and its occurrences.
-        binding_pairs = _entity_pairs_for_tag_binding(
-            evidence_ledger,
-            to_chinese=to_chinese,
-            expected_terms=expected_terms,
-        )
-        damage_before = self._structure_damage(
-            review_source, review_target, entity_pairs=binding_pairs
-        )
-        damage_after = self._structure_damage(
-            review_source, rendered, entity_pairs=binding_pairs
-        )
-        if self._damage_got_worse(damage_before, damage_after):
-            request_trace.note_post_verify_repair(succeeded=False)
-            return None
-        # Counts, not sets: a rule that already fired can fire one more time,
-        # and that is a new defect even though the rule id is not new.
-        baseline_layer1 = Counter(item.rule_id for item in baseline if item.layer1)
-        after_layer1 = Counter(item.rule_id for item in after if item.layer1)
-
-        def layout_level(counts: Counter[str]) -> int:
-            return max((_LAYOUT_RANK.get(rule, 0) for rule in counts), default=0)
-
-        # Layout rules are hierarchical (see _LAYOUT_RANK); everything else
-        # must not fire more often than it did in the draft.
-        aggravated = layout_level(after_layer1) > layout_level(baseline_layer1) or any(
-            count > baseline_layer1[rule]
-            for rule, count in after_layer1.items()
-            if rule not in _LAYOUT_RULES
-        )
-        layout_improved = layout_level(after_layer1) < layout_level(baseline_layer1)
-        accepted_by_counts = len(after) < len(baseline) or (
-            len(after) == len(baseline) and layout_improved
-        )
-        if not accepted_by_counts or aggravated:
-            request_trace.note_post_verify_repair(succeeded=False)
-            return None
-        if any(item.rule_id == TAG_INTEGRITY_RULE_ID for item in after):
-            # A retry that still breaks the source's paired tags is never
-            # accepted, even when it traded them for another defect and the
-            # total count dropped: the delivery decision would reject it.
-            request_trace.note_post_verify_repair(succeeded=False)
-            return None
-        if not to_chinese and (
-            not _structural_checks.same_tag_repair_body(
-                review_source, review_target, rendered
-            )
-            or not self._tag_repair_kept_official_names(
-                review_source, review_target, rendered
-            )
         ):
-            # A tag-only retry cannot rewrite the draft even when every
-            # official name survives. Delivery still checks the original tags.
             request_trace.note_post_verify_repair(succeeded=False)
             return None
         request_trace.note_post_verify_repair(succeeded=True)
@@ -3368,7 +1876,8 @@ class SentenceTranslator:
         self,
         protected: ProtectedText,
         *,
-        to_chinese: bool,
+        request: _SegmentRequest,
+        answer: str,
         draft: ProtectedText,
         draft_model_text: str,
         source_visible: str,
@@ -3377,32 +1886,17 @@ class SentenceTranslator:
         budget: SegmentExecutionBudget,
         execution_budget: OperationExecutionBudget | None,
         llm_config: LlmRuntimeConfig | None,
-        offered_names: Sequence[DomainKnowledgeCandidate] = (),
-        expected_terms: Sequence[_ExpectedTerm],
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     ) -> ProtectedText | None:
         """The post-verify repair for the protected (HTML) path.
 
         The defect check reads visible text on both sides, exactly like the
         plain path; structural placeholders never enter it as body tags. The
-        retry is the model's answer to the visible source, so it carries no term
-        placeholders: it is kept only when ``ProtectedText.restore`` accepts the
-        structure, the defect count strictly decreases, no Layer-1 rule fires
-        more often than in the draft, and no paired-tag defect remains.
-        Anything else returns ``None`` so the valid draft is never replaced by
-        a broken answer.
+        locked names are back in the retry before it is read here, so it is kept
+        when ``ProtectedText.restore`` accepts the structure and the plain
+        path's acceptance rule holds. Anything else returns ``None`` so the
+        valid draft is never replaced by a broken answer.
         """
         accepted: list[ProtectedText] = []
-        boundaries = _protected_segment_offsets(protected)[1:]
-        # A second match on the joined visible text is created here and shared
-        # by the draft and the retry check below; it resolves lazily, only if a
-        # term is actually reported, and can only withdraw that report.
-        split_names = (
-            _FullTextTermEvidence(self, source_visible, boundaries)
-            if to_chinese and boundaries
-            else None
-        )
 
         def render(raw: str) -> str | None:
             regrouped = self._regroup_answer(protected.for_model(), raw)
@@ -3410,21 +1904,20 @@ class SentenceTranslator:
                 restored = protected.restore(regrouped)
             except ProtectedTextIntegrityError:
                 return None
-            if not to_chinese:
+            if not request.to_chinese:
                 # The first answer already gets English word spacing after its
                 # restore; the retry must be read the same way, or two words
-                # meeting across a structure (Meet|Jinhsi) hide a correct
-                # official name from the guard and reject a good retry.
+                # meeting across a structure (Meet|Jinhsi) read as changed
+                # prose and reject a good retry.
                 restored = restored.with_english_word_spacing()
             accepted.append(restored)
             return _protected_visible_query_text(restored)
 
-        # Same shape as the plain path: the source the model sees, no locks
-        # (they are already restored in the draft), and the answer reader.
         raw = await self._post_verified_translation(
             protected.for_model(),
             draft_model_text,
-            to_chinese=to_chinese,
+            request=request,
+            answer=answer,
             before_llm_call=before_llm_call,
             policy=policy,
             budget=budget,
@@ -3432,223 +1925,20 @@ class SentenceTranslator:
             llm_config=llm_config,
             defect_source=source_visible,
             defect_target=_protected_visible_query_text(draft),
-            offered_names=offered_names,
-            expected_terms=expected_terms,
-            split_names=split_names,
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
             html_mode=True,
             render=render,
         )
         return accepted[-1] if raw is not None and accepted else None
 
-    async def _execute_lock_repair(
-        self,
-        locked: LockedSentence,
-        *,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None,
-        before_llm_call: LlmCallGuard | None,
-        thinking_mode: ConcreteThinkingMode,
-        should_repair: Callable[[], bool],
-        build_constraint: Callable[[], str],
-        attempt_kind: AttemptKind,
-        note_repair: Callable[..., None],
-        policy: RequestPolicy | None = None,
-        budget: SegmentExecutionBudget | None = None,
-        execution_budget: OperationExecutionBudget | None = None,
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
-        knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        html_mode: bool = False,
-        llm_config: LlmRuntimeConfig | None = None,
-    ) -> str | None:
-        """Run the one corrective call both lock repairs share, or ``None``.
-
-        Paragraph repair and placeholder repair differ only in when they fire
-        (``should_repair``, a pure predicate), what extra sentence the prompt
-        carries (``build_constraint``, built here only after every gate has
-        passed, so a refused repair formats nothing), the frozen
-        ``attempt_kind`` on the wire, and how the caller judges the answer.
-        Everything else is one skeleton: a cancelled operation budget stops
-        the repair before the trigger is even asked, then the corrective-call
-        budget, the remaining-time timeout gate, the repair thinking-mode
-        resolution inside the slot, the budget consumption, the model call
-        with the same locks and references, the non-blank check and the lock
-        restore. A failed call or a bad restore records ``note_repair``
-        failure and returns ``None``; only cancellation propagates. Success
-        is *not* recorded here: the caller notes it only after its own
-        acceptance check passes, so a restored answer the caller rejects
-        still counts as a failed repair.
-        """
-        op_budget = _resolve_operation_budget(execution_budget)
-        if op_budget is not None and op_budget.is_cancelled:
-            request_trace.note_cancelled()
-            op_budget.check_can_continue()
-        if not should_repair():
-            return None
-        request_cfg_kwargs: dict[str, Any] = (
-            {"llm_config": llm_config} if llm_config is not None else {}
-        )
-        active_policy = (
-            self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
-            if policy is None
-            else policy
-        )
-        if budget is not None and not budget.has_corrective_capacity:
-            request_trace.note_budget_exhausted()
-            return None
-        remaining = (
-            budget.remaining_seconds()
-            if budget is not None
-            else request_trace.remaining_budget_seconds()
-        )
-        allowed, timeout_seconds = active_policy.paragraph_repair_timeout_seconds(
-            remaining
-        )
-        if not allowed:
-            return None
-        constraint = build_constraint()
-        if budget is not None:
-            budget.consume_corrective_call()
-        try:
-            retried = await self._call_llm_async_limited(
-                locked.locked_text,
-                locked.locks,
-                html_mode=html_mode,
-                to_chinese=to_chinese,
-                references=locked.references,
-                before_llm_call=before_llm_call,
-                context=context,
-                thinking_mode=thinking_mode,
-                prompt_suffix=constraint,
-                timeout_seconds=timeout_seconds,
-                attempt_kind=attempt_kind,
-                execution_budget=op_budget,
-                policy=active_policy,
-                domain_knowledge_candidates=domain_knowledge_candidates,
-                kb_source_text=kb_source_text,
-                knowledge_revision=knowledge_revision,
-                evidence_ledger=evidence_ledger,
-                domain_knowledge_render=domain_knowledge_render,
-                **request_cfg_kwargs,
-            )
-            retried = _require_nonblank_llm_output(retried)
-            restored = locked.restore(retried, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                raise
-            note_repair(succeeded=False)
-            return None
-        return restored
-
-    async def _repaired_paragraph_translation(
-        self,
-        locked: LockedSentence,
-        prepared: str,
-        regrouped: str,
-        *,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None,
-        before_llm_call: LlmCallGuard | None,
-        thinking_mode: ConcreteThinkingMode,
-        policy: RequestPolicy | None = None,
-        budget: SegmentExecutionBudget | None = None,
-        execution_budget: OperationExecutionBudget | None = None,
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        llm_config: LlmRuntimeConfig | None = None,
-    ) -> str | None:
-        """Repair broken paired tags and missing layout in the same retry."""
-        source_layout = _paragraph_line_counts(layout_text(prepared))
-
-        def _paragraph_count_mismatched() -> bool:
-            return len(source_layout) >= 2 and len(
-                _paragraph_line_counts(layout_text(regrouped))
-            ) < len(source_layout)
-
-        def _paragraph_constraint() -> str:
-            return current_prompt_templates().format_paragraph_repair_instruction(
-                len(source_layout)
-            ) + TAG_REPAIR_INSTRUCTION
-
-        restored = await self._execute_lock_repair(
-            locked,
-            to_chinese=to_chinese,
-            context=context,
-            before_llm_call=before_llm_call,
-            thinking_mode=thinking_mode,
-            should_repair=_paragraph_count_mismatched,
-            build_constraint=_paragraph_constraint,
-            attempt_kind="paragraph_repair",
-            note_repair=request_trace.note_paragraph_repair,
-            policy=policy,
-            budget=budget,
-            execution_budget=execution_budget,
-            domain_knowledge_candidates=domain_knowledge_candidates,
-            kb_source_text=prepared,
-            knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
-            llm_config=llm_config,
-        )
-        if restored is None:
-            return None
-        retry_regrouped = self._regroup_answer(prepared, restored)
-        retry_paragraphs = len(_paragraph_line_counts(layout_text(retry_regrouped)))
-        if retry_paragraphs != len(source_layout):
-            # A retry that fixed the tags may still carry the draft's layout
-            # defect. Layout is repair material, not a delivery condition, so
-            # it is kept when it is no worse than the draft -- otherwise the
-            # fixed tags would be thrown away and the whole piece would fail.
-            draft_paragraphs = len(
-                _paragraph_line_counts(layout_text(regrouped))
-            )
-            layout_not_worse = abs(
-                retry_paragraphs - len(source_layout)
-            ) <= abs(draft_paragraphs - len(source_layout))
-            if not layout_not_worse:
-                request_trace.note_paragraph_repair(succeeded=False)
-                return None
-        if self._paired_tag_defect(prepared, retry_regrouped) is not None:
-            # A retry that leaves (or introduces) paired-tag damage is no base
-            # for delivery even when it restored the paragraph count.
-            request_trace.note_paragraph_repair(succeeded=False)
-            return None
-        before = self._structure_damage(prepared, regrouped)
-        after = self._structure_damage(prepared, retry_regrouped)
-        if self._damage_got_worse(before, after):
-            # Layout is compared by its level, so this keeps the retry from
-            # paying for it with a lost placeholder or number.
-            request_trace.note_paragraph_repair(succeeded=False)
-            return None
-        request_trace.note_paragraph_repair(succeeded=True)
-        return retry_regrouped
-
     async def _retried_placeholder_translation(
         self,
         failure: LLMTranslationError,
-        locked: LockedSentence,
+        request: _SegmentRequest,
         *,
         translated: str,
-        to_chinese: bool,
-        context: TranslationContextProtocol | None,
-        before_llm_call: LlmCallGuard | None,
-        thinking_mode: ConcreteThinkingMode,
-        policy: RequestPolicy | None = None,
-        budget: SegmentExecutionBudget | None = None,
-        execution_budget: OperationExecutionBudget | None = None,
-        domain_knowledge_candidates: Sequence[DomainKnowledgeCandidate] = (),
-        kb_source_text: str | None = None,
-        knowledge_revision: str | None = None,
-        evidence_ledger: EvidenceLedger | None = None,
-        domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
-        html_mode: bool = False,
-        llm_config: LlmRuntimeConfig | None = None,
+        policy: RequestPolicy,
+        budget: SegmentExecutionBudget,
+        execution_budget: OperationExecutionBudget | None,
     ) -> str | None:
         """One bounded retry when the answer lost or doubled a lock placeholder.
 
@@ -3666,42 +1956,38 @@ class SentenceTranslator:
         budget left, too little time, a guard that refuses the call, or a retry
         that fails or restores badly itself. Only cancellation is re-raised.
         """
-        def _placeholder_failure() -> bool:
-            detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
-            if failure.reason != "invalid_response" or detail not in (
-                "missing_placeholder",
-                "duplicate_placeholder",
-            ):
-                return False
-            return bool(_offending_lock_placeholders(locked, translated))
-
-        def _placeholder_constraint() -> str:
-            return current_prompt_templates().format_placeholder_repair_instruction(
-                _offending_lock_placeholders(locked, translated)
-            )
-
-        restored = await self._execute_lock_repair(
-            locked,
-            to_chinese=to_chinese,
-            context=context,
-            before_llm_call=before_llm_call,
-            thinking_mode=thinking_mode,
-            should_repair=_placeholder_failure,
-            build_constraint=_placeholder_constraint,
-            attempt_kind="placeholder_repair",
-            note_repair=request_trace.note_placeholder_repair,
-            policy=policy,
-            budget=budget,
-            execution_budget=execution_budget,
-            domain_knowledge_candidates=domain_knowledge_candidates,
-            kb_source_text=kb_source_text,
-            knowledge_revision=knowledge_revision,
-            evidence_ledger=evidence_ledger,
-            domain_knowledge_render=domain_knowledge_render,
-            html_mode=html_mode,
-            llm_config=llm_config,
+        op_budget = _resolve_operation_budget(execution_budget)
+        if op_budget is not None and op_budget.is_cancelled:
+            request_trace.note_cancelled()
+            op_budget.check_can_continue()
+        detail = getattr(getattr(failure, "diagnostic", None), "detail", None)
+        if failure.reason != "invalid_response" or detail not in (
+            "missing_placeholder",
+            "duplicate_placeholder",
+        ):
+            return None
+        offending = _offending_lock_placeholders(request.locked, translated)
+        if not offending:
+            return None
+        if not budget.has_corrective_capacity:
+            request_trace.note_budget_exhausted()
+            return None
+        allowed, timeout_seconds = policy.paragraph_repair_timeout_seconds(
+            budget.remaining_seconds()
         )
-        if restored is None:
+        if not allowed:
+            return None
+        budget.consume_corrective_call()
+        try:
+            restored = await request.retry(
+                current_prompt_templates().format_placeholder_repair_instruction(offending),
+                attempt_kind="placeholder_repair",
+                timeout_seconds=timeout_seconds,
+            )
+        except LLMTranslationError as exc:
+            if exc.reason == "cancelled":
+                raise
+            request_trace.note_placeholder_repair(succeeded=False)
             return None
         request_trace.note_placeholder_repair(succeeded=True)
         return restored
@@ -3744,19 +2030,16 @@ class SentenceTranslator:
             if is_configured
             else DomainKnowledgeCandidatesResult()
         )
-        kb_candidates = kb_result.candidates
         evidence = self._assemble_request_evidence(
             source_text=visible_text,
             prepared_text=visible_text,
             locked=locked,
             to_chinese=to_chinese,
             context=context,
-            kb_candidates=kb_candidates,
+            kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
             segment_offsets=_protected_segment_offsets(protected),
         )
-        ledger = evidence.ledger
-        kb_render = evidence.domain_knowledge
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
         budget = (
             op_budget.segment_budget(
@@ -3767,51 +2050,22 @@ class SentenceTranslator:
                 max_corrective_calls=policy.max_corrective_calls
             )
         )
-        thinking_mode = policy.configured_mode(to_chinese=to_chinese)
-        translated = await self._call_llm_async_limited(
-            locked.locked_text,
-            locked.locks,
-            html_mode=True,
+        request = self._segment_request(
+            _PreparedUnit(visible_text, locked, kb_result, evidence),
             to_chinese=to_chinese,
-            references=locked.references,
             context=context,
             before_llm_call=before_llm_call,
-            timeout_seconds=effective_timeout,
-            execution_budget=op_budget,
             policy=policy,
-            domain_knowledge_candidates=kb_candidates,
-            kb_source_text=visible_text,
-            knowledge_revision=kb_result.knowledge_revision,
-            evidence_ledger=ledger,
-            domain_knowledge_render=kb_render,
-            **request_cfg_kwargs,
+            execution_budget=op_budget,
+            llm_config=llm_config,
+            html_mode=True,
         )
-        translated = _require_nonblank_llm_output(translated)
-        try:
-            restored = locked.restore(translated, to_en=not to_chinese)
-        except LLMTranslationError as exc:
-            repaired = await self._retried_placeholder_translation(
-                exc,
-                locked,
-                translated=translated,
-                to_chinese=to_chinese,
-                context=context,
-                before_llm_call=before_llm_call,
-                thinking_mode=thinking_mode,
-                policy=policy,
-                budget=budget,
-                execution_budget=op_budget,
-                domain_knowledge_candidates=kb_candidates,
-                kb_source_text=visible_text,
-                knowledge_revision=kb_result.knowledge_revision,
-                evidence_ledger=ledger,
-                domain_knowledge_render=kb_render,
-                html_mode=True,
-                **request_cfg_kwargs,
-            )
-            if repaired is None:
-                raise
-            restored = repaired
+        translated = _require_nonblank_llm_output(
+            await request.send(timeout_seconds=effective_timeout)
+        )
+        restored = await self._restored_locks(
+            request, translated, policy=policy, budget=budget, execution_budget=op_budget
+        )
         # Regroup the term-restored answer against the visible source, as
         # the plain path does against its prepared text. Structural
         # placeholders still ride along on both sides for the restore below,
@@ -3821,12 +2075,10 @@ class SentenceTranslator:
         final = self._restore_protected_structure(
             protected, regrouped, to_english=not to_chinese
         )
-        # The en->zh call also repairs required terms; the zh->en call can
-        # only be a tag repair, because the defect set in that direction holds
-        # nothing else (#506 keeps the term trigger en->zh).
         verified = await self._post_verified_protected(
             protected,
-            to_chinese=to_chinese,
+            request=request,
+            answer=translated,
             draft=final,
             draft_model_text=regrouped,
             source_visible=visible_text,
@@ -3835,14 +2087,6 @@ class SentenceTranslator:
             budget=budget,
             execution_budget=op_budget,
             llm_config=llm_config,
-            offered_names=kb_candidates,
-            expected_terms=(
-                _offered_expected_terms(visible_text, ledger=ledger)
-                if to_chinese
-                else ()
-            ),
-            evidence_ledger=ledger,
-            domain_knowledge_render=kb_render,
         )
         if verified is not None:
             final = verified
@@ -4291,13 +2535,20 @@ class SentenceTranslator:
                 max_corrective_calls=prepared.policy.max_corrective_calls
             )
         )
+        unit = prepared.units[group_index]
         return await self._finalize_translated_text(
-            prepared.units[group_index],
+            self._segment_request(
+                unit,
+                to_chinese=to_chinese,
+                context=context,
+                before_llm_call=before_llm_call,
+                policy=prepared.policy,
+                execution_budget=op_budget,
+                llm_config=llm_config,
+            ),
+            unit.source,
             raw_target,
-            to_chinese=to_chinese,
-            context=context,
             before_llm_call=before_llm_call,
-            thinking_mode=prepared.policy.configured_mode(to_chinese=to_chinese),
             policy=prepared.policy,
             budget=seg_budget,
             execution_budget=op_budget,

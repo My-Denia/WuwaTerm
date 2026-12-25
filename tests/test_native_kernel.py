@@ -63,8 +63,6 @@ def test_missing_native_kernel_raises_clear_runtime_error(
         with pytest.raises(RuntimeError, match="wuwaterm-text-kernel"):
             call()
 
-    assert structural_checks.is_blank(" \u200b\u3000") is True
-    assert structural_checks.is_blank("甲") is False
     assert (
         segmentation.alignments_leave_gaps(
             "   ",

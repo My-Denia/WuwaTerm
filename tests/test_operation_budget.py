@@ -160,8 +160,7 @@ def test_my483_shared_budget_stops_paragraph_repair_after_html_fallback(
         trace = current_trace()
         assert trace is not None
         assert trace.html_fallback_attempts == 1
-        assert trace.paragraph_repair_attempts == 0
-        # A refused patch does not trigger a second repair attempt.
+        assert trace.post_verify_repair_attempts == 0
         assert trace.budget_exhausted == 1
     finally:
         reset_trace()

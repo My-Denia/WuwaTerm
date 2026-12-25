@@ -611,18 +611,6 @@ def captured_records(
 
 
 @pytest.fixture
-def required_dictionary(monkeypatch):
-    """Exercise required-term retries independently of default soft admission."""
-    from wuwaterm import translation_plan
-
-    original = translation_plan.reference_obligation
-    monkeypatch.setattr(
-        translation_plan, "reference_obligation",
-        lambda reason: "required" if original(reason) == "preferred" else original(reason),
-    )
-
-
-@pytest.fixture
 def served_configs(monkeypatch):
     """Capture CLI listener configuration without opening a socket."""
     configs = []

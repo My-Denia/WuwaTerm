@@ -13,7 +13,7 @@ import re
 from typing import cast
 
 from . import native_kernel as _native_kernel
-from .normalize import LINE_BREAKS
+from .normalize import LINE_BREAKS, layout_text
 
 # Clause delimiters shared across pure matching helpers. An ASCII `.` or `,`
 # flanked by digits on both sides (`1.5`, `1,000`) is a decimal point or
@@ -62,6 +62,15 @@ def paragraph_ranges(text: str) -> list[tuple[int, int]]:
     """Paragraph regions; empty when the text has no non-WS scalar."""
     return cast(
         list[tuple[int, int]], _native_kernel.require_native_module().paragraph_ranges(text)
+    )
+
+
+def missing_paragraph_count(source: str, target: str) -> int:
+    """How many of the source's paragraphs a translation is short of."""
+    return max(
+        0,
+        len(paragraph_ranges(layout_text(source)))
+        - len(paragraph_ranges(layout_text(target))),
     )
 
 

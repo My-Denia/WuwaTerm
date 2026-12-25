@@ -1,7 +1,7 @@
 """Unified evidence-ledger data types and bidirectional source coordinate views.
 
-Single source of truth for canonical Unicode scalar spans, sense candidates,
-evidence mentions and the downstream post-verify checks.
+Single source of truth for canonical Unicode scalar spans, sense candidates
+and evidence mentions.
 
 Layer: ``DOMAIN_CORE`` (standard library + :mod:`wuwaterm.normalize` only).
 """
@@ -331,11 +331,3 @@ class EvidenceLedger:
     def prompt_mentions(self) -> tuple[EvidenceMention, ...]:
         """Mentions eligible for prompt injection (excludes ``obligation == 'none'``)."""
         return tuple(m for m in self.mentions if m.obligation != "none")
-
-    def required_post_verify_mentions(self) -> tuple[EvidenceMention, ...]:
-        """Mentions eligible to trigger hard post-verify defects (``'required'`` only)."""
-        return tuple(m for m in self.mentions if m.obligation == "required")
-
-    def preferred_review_mentions(self) -> tuple[EvidenceMention, ...]:
-        """Mentions eligible for conditional review wording only (``'preferred'`` only)."""
-        return tuple(m for m in self.mentions if m.obligation == "preferred")

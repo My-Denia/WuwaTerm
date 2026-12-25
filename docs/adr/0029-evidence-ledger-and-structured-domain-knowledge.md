@@ -6,6 +6,10 @@
 - Date: 2026-12-21
 - Amended by [ADR 0030](0030-document-translation-engine.md), which scopes
   decision 4 to the compatibility path.
+- Revised 2026-12-25: corrective calls only restore missing content. The
+  term-driven repair that read this ledger's obligations and the
+  `check_tag_binding` part of decision 5 were retired; see
+  [Revision 2026-12-25](#revision-2026-12-25).
 - Extends: [ADR 0025](0025-knowledge-evidence-and-prompt-references.md),
   [ADR 0026](0026-long-document-ledger-anchor.md),
   [ADR 0027](0027-localized-official-term-surfaces.md),
@@ -217,6 +221,37 @@ verified, not because a newer one exists. These stay:
   hard cuts. The 2,000-character long-text split gate and the public API
   limits are unchanged.
 
+## Revision 2026-12-25
+
+An offline replay of 2,370 recorded first drafts and their 13 corrective
+answers, 6 more corrective answers from a separate knowledge-card run, and 14
+days of production logs showed what the post-translation repairs actually did.
+
+- **Term-driven repair.** Production logged no term-driven retry. Every
+  reference a request can carry is graded `preferred` or `optional`. Locked
+  names, which only `zh->en` requests carry by default, are graded `required`
+  but do not need the repair: the placeholder restore puts them back, a retry
+  for missing paragraphs repeats the locks, and a tag-only `zh->en` retry must
+  keep the draft's words. None of the recorded retries was term-driven. The
+  repair, its position analysis and the guards that protected
+  drafts from its retries were removed. One of those guards had also rejected a
+  retry that restored two lost paragraphs.
+- **Gender switches.** `{Male=his;Female=her}` holds translatable text. Asking
+  for the source token back wrote the English values into the Chinese
+  translation in 6 of those 13 answers, 5 of them over a correct Chinese
+  switch. A changed switch, like a placeholder the source does not have, no
+  longer starts a repair.
+- **`check_tag_binding`.** It fired on one segment, in three of the
+  knowledge-card answers. The misplaced tag it found was real, and no retry
+  fixed it. The paired-tag delivery check is unchanged and still rejects lost,
+  mismatched or re-parented pairs.
+- **What stays.** One corrective call for an empty answer, missing paragraphs,
+  a lost ordinary placeholder or broken tags; the lock placeholder retry; and
+  rejection of an answer whose paired tags are still broken.
+
+Decision 1 keeps the single evidence assembly. Its statements that post-verify
+reads `required` and that review wording reads `preferred` no longer apply.
+
 ## Evidence
 
 - `src/wuwaterm/evidence.py` - `EvidenceLedger`, obligation grades.
@@ -237,8 +272,9 @@ verified, not because a newer one exists. These stay:
   phrase admission.
 - `src/wuwaterm/lookup.py` - `zh_hant_exact_index`, `build_lockable_snapshot`,
   exclusion inheritance.
-- `src/wuwaterm/structural_checks.py` - `check_tag_binding`.
-- `src/wuwaterm/sentence.py` - post-verify acceptance, `_structure_damage`,
+- `src/wuwaterm/structural_checks.py` - `paired_tag_integrity`,
+  `same_tag_repair_body`.
+- `src/wuwaterm/sentence.py` - `_repair_is_better`, `_structure_damage`,
   `_collapse_blank_lines`.
 - `src/wuwaterm/doc_ledger.py` - confirmed-only `DocLedger` and its bounded
   anchor projection.

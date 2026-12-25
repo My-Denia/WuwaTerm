@@ -196,16 +196,10 @@ def test_api_runtime_metrics_and_strategy_summary_end_to_end(
     assert snap["strategy"]["configured_thinking"] == {"low": 2, "disabled": 1}
     assert snap["strategy"]["initial_thinking"] == {"low": 2, "disabled": 1}
     assert snap["strategy"]["paragraph_regroup_applied"] == 1
-    assert snap["strategy"]["paragraph_repair"] == {
-        "attempts": 0,
-        "succeeded": 0,
-        "rescue_rate": None,
-    }
     assert snap["strategy"]["post_verify_repair"] == {
         "attempts": 1,
         "succeeded": 1,
         "rescue_rate": 1.0,
-        "retained": 0,
     }
     assert snap["strategy"]["html_fallback_attempts"] == 0
     assert snap["strategy"]["budget_exhausted_count"] == 0
@@ -240,7 +234,7 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
     log_text = "\n".join(
         [
             "2026-11-24T12:00:00Z INFO wuwaterm_api request complete request_id=req1 method=POST route=/v1/translations status=200 duration_ms=120.0 device=dev1 slot_wait_ms=2.0 llm_post_ms=110.0 llm_calls=2 direction=en->zh",
-            "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=low initial_thinking=low paragraph_regroup=0 paragraph_repair=0/0 html_fallback=0 budget_exhausted=0",
+            "2026-11-24T12:00:01Z INFO wuwaterm.request_trace llm strategy request_id=req1 direction=en->zh configured_thinking=low initial_thinking=low paragraph_regroup=0 post_verify_repair=1/2 html_fallback=0 budget_exhausted=0",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=timeout status=None elapsed_ms=45000",
             "2026-11-24T12:00:01Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=3200 direction=en->zh completion_tokens=300 reasoning_tokens=200 output_chars=100",
             "2026-11-24T12:00:02Z INFO wuwaterm.llm_transport llm call purpose=translation outcome=ok status=200 elapsed_ms=900 direction=zh->en completion_tokens=6000 reasoning_tokens=- output_chars=1100",
@@ -265,6 +259,9 @@ def test_summarize_runtime_metrics_cli_json_and_markdown(tmp_path: Path):
     assert summary["requests"]["timed_out_by_stage"] == {"llm_post": 1}
     assert summary["llm"]["avg_calls_per_request"] == 1.5
     assert summary["llm"]["outcomes"] == {"ok": 3, "timeout": 1}
+    assert summary["strategy"]["post_verify_repair"] == {
+        "attempts": 2, "succeeded": 1, "rescue_rate": 0.5
+    }
     assert set(summary["llm"]["by_direction"]) == {"en->zh", "zh->en"}
     output = {(r["purpose"], r["direction"]): r for r in summary["llm"]["output"]}
     # Unreported reasoning is unknown; a provider's explicit zero stays zero.

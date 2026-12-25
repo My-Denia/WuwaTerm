@@ -9,9 +9,10 @@ source rows exist, which occurrences are admitted, and what request reaches the
 model.
 
 Since the 2026-12-14 `G4` decision the production `en->zh` policy supplies official
-terms as all-soft references instead of opaque locks, and the deterministic
-post-verify repair is on. Both are fixed policy; their one-step rollback
-switches were retired. The admission rules below are unchanged and still
+terms as all-soft references instead of opaque locks. This is fixed policy; its
+one-step rollback switch was retired. A missing soft reference never starts a
+corrective call: since 2026-12-25 that call only restores missing content
+([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md#revision-2026-12-25)). The admission rules below are unchanged and still
 govern which surfaces can be locked in `zh->en` and in the deterministic
 (non-translation) path.
 
@@ -378,15 +379,7 @@ the prompt renders those positions as `POSSIBLY at:` beside `ONLY at:` for the
 admitted ones, and the ledger grades them `ambiguous` with obligation
 `optional`. They are neither prompt requirements nor preferred obligations, so
 a later knowledge candidate or corrective call cannot re-demand the official
-pair there, while the exact span still feeds ADR 0017/#635 retry protection as
-a position that must keep its source name. That protection pairs anchors by
-their position in the clause (the n-th quoted run, or the word before the n-th
-continuation), never by their total, and different quote characters are
-equivalent. Inside one paired range it compares source-name loss and
-official-name addition, so an already transliterated name still catches the
-official name in the retry. When the anchor can no longer be identified, a
-term retry is rejected. Structure repairs keep their
-existing protection. An uncertain position also cannot authorize a
+pair there. An uncertain position also cannot authorize a
 `structured_background` archive fact on its own; the same surface elsewhere in
 the text still can.
 
@@ -430,9 +423,8 @@ words with their source positions.
 
 ## Automatic corrective calls
 
-Preferred terms guide the first translation. Only required term omissions,
-missing paragraphs, empty translations, and markup or placeholder defects
-can trigger correction. Line reflow, extra paragraphs and numeric spelling
+Preferred terms guide the first translation. Only missing paragraphs, empty
+translations, and markup or placeholder defects can trigger correction. Line reflow, extra paragraphs and numeric spelling
 differences remain visible to manual structure review without requesting
 a rewrite.
 
@@ -560,16 +552,9 @@ the document switches back. The planner checks source offsets, including
 earlier sections and read-only source context. A background line applies to
 the whole request, so every confirmed occurrence must qualify.
 
-An unlisted name close to a dictionary character suppresses the competing
-soft reference and dossier. Only those requests receive a name-specific
-instruction. Before placeholder restoration, an answer using the absent
-character's rendering can spend the segment's one correction on the flagged
-spans. Only original source spellings are accepted there. Unresolved
-substitution fails closed.
-
-Missing paragraphs share the same post-verify correction budget and retry
-path as other deterministic defects. Broken paired tags retain the separate
-integrity repair and delivery check. No correction can claim a second slot.
+Missing paragraphs, a lost ordinary placeholder and broken tags share one
+corrective call. Broken paired tags also face the delivery check. No
+correction can claim a second slot.
 
 Long streaming requests can start at a natural paragraph boundary between
 600 and 1,800 Unicode scalars. The remaining text uses the configured window
