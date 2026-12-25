@@ -69,9 +69,11 @@ sends a `: keepalive` comment every 15 seconds.
    the client should drop that leading space.
 4. `complete` reports done or partial and the actual model calls, including
    repairs and plain fallback. Transport retries do not count separately.
-   Core starts a unit only if two calls remain so a correction can still
-   run. After the first delivered segment, Core also reserves the configured
-   model timeout plus 15 seconds before starting another unit. Unit, call
+   Core starts a new upstream call (a streaming batch or single-unit call)
+   only if two calls remain so a correction can still run. After the first
+   delivered segment, Core also reserves the configured model timeout plus
+   15 seconds before starting another call; subsequent groups streaming out
+   of an already-open batch do not re-trigger this gate. Unit, call
    and time limits or rate limiting can end a run early. Respect
    `retry_after` in seconds when supplied. On `error` inspect the code
    and retryability. Missing terminal frames mean

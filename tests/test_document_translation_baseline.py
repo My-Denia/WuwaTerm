@@ -160,12 +160,29 @@ def _post_document(client, request, direction):
             completed.append(Done(*pending, target=payload["text"], refs=refs))
             pending = None
     assert events[0] == "start" and events[-1] == "complete" and pending is None
-    if request.max_units is not None:
+    if request.max_units is not None and payload["status"] == "partial":
         assert len(completed) == request.max_units
-        assert payload["status"] == "partial" and payload["reason"] == "unit_limit"
+        assert payload["reason"] == "unit_limit"
     else:
         assert payload["status"] == "done"
-    return completed
+    return completed, payload["status"]
+
+
+def _post_document_all(client, request, direction):
+    """Drive the multi-unit document loop until done or max_units is reached."""
+    limit = request.max_units
+    current = request
+    delivered = []
+    while True:
+        remaining_limit = None if limit is None else max(1, limit - len(delivered))
+        step, status = _post_document(
+            client, replace(current, max_units=remaining_limit), direction
+        )
+        delivered.extend(step)
+        if status == "done" or (limit is not None and len(delivered) >= limit):
+            return delivered
+        previous = sorted((*current.done, *step), key=lambda d: d.start)
+        current = replace(current, done=tuple(previous))
 
 
 def _replay_web(name, scenario, stack, expected, inputs, *, pause=False):
@@ -191,12 +208,12 @@ def _replay_web(name, scenario, stack, expected, inputs, *, pause=False):
                 name, scenario, inputs["source"], inputs.get("target", ""), completed
             ):
                 if pause:
-                    first = _post_document(
+                    first, _ = _post_document(
                         client, replace(request, max_units=1), direction
                     )
                     previous = sorted((*request.done, *first), key=lambda d: d.start)
                     request = replace(request, done=tuple(previous))
-                completed[:] = _post_document(client, request, direction)
+                completed[:] = _post_document_all(client, request, direction)
     finally:
         stack.stop()
     return stack.upstream.calls

@@ -198,27 +198,30 @@ async def translate_document_stream(
                                 yield error(event.error.error_code or ERROR_INTERNAL)
                         return
                     if isinstance(event, Unit):
-                        # Reserve capacity for a repair or protected fallback.
-                        if (
-                            budget.remaining_calls is not None
-                            and budget.remaining_calls < 2
-                        ):
-                            yield complete("call_limit")
-                            return
-                        left = remaining_budget_seconds()
-                        if delivered and left is not None:
-                            state = request.app.state
-                            timeout = state.settings.llm_timeout_seconds
-                            if state.local_runtime is not None:
-                                config = state.local_runtime.generation.llm_config
-                                if (
-                                    config is not None
-                                    and config.timeout_seconds is not None
-                                ):
-                                    timeout = config.timeout_seconds
-                            if left < timeout + STRUCTURAL_RETRY_MIN_REMAINING_SECONDS:
-                                yield complete("time_limit")
+                        # Reserve capacity and time only before starting a new
+                        # upstream call or single-group fallback, not for
+                        # subsequent groups streaming from an active batch.
+                        if event.starts_call:
+                            if (
+                                budget.remaining_calls is not None
+                                and budget.remaining_calls < 2
+                            ):
+                                yield complete("call_limit")
                                 return
+                            left = remaining_budget_seconds()
+                            if delivered and left is not None:
+                                state = request.app.state
+                                timeout = state.settings.llm_timeout_seconds
+                                if state.local_runtime is not None:
+                                    config = state.local_runtime.generation.llm_config
+                                    if (
+                                        config is not None
+                                        and config.timeout_seconds is not None
+                                    ):
+                                        timeout = config.timeout_seconds
+                                if left < timeout + STRUCTURAL_RETRY_MIN_REMAINING_SECONDS:
+                                    yield complete("time_limit")
+                                    return
                         segment = event.segment
                         bounds = dict(
                             start=segment.start,

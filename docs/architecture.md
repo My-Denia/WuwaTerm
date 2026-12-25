@@ -573,12 +573,18 @@ term review entirely; this path now checks it, and the retired dictionary
 review is gone with its 2,000-scalar cap. The postprocess
 version that keys the translation cache covers the change.
 
-**Document translation.** One Core iterator handles unit selection and
-context across a document. Existing `allow_long_text` JSON and SSE calls use
-the `legacy_long` preset with a confirmed-only ledger. The internal
-`document` preset can also carry tentative machine renderings, labelled
-separately. [ADR 0030](adr/0030-document-translation-engine.md) describes
-the two presets and the migration boundary. The [document endpoint](api/document-translation-v1.md) exposes both plain and protected units. Released clients retain their existing routes until migration.
+**Document translation.** One Core iterator handles unit selection,
+streaming batching and context across a document. Existing `allow_long_text`
+JSON and SSE calls use the `legacy_long` preset with a confirmed-only ledger.
+The internal `document` preset plans 1,800-scalar `segmentation-v1` units,
+batches contiguous pending newline-separated plain units into one streaming
+call up to 11,000 scalars (bounded by `max_units`), validates alignment
+incrementally before committing each group, and reserves at least one LLM
+concurrency slot for short requests when `llm_max_concurrency >= 2`.
+[ADR 0030](adr/0030-document-translation-engine.md) describes the two presets
+and the migration boundary. The [document endpoint](api/document-translation-v1.md)
+exposes both plain and protected units. Released clients retain their
+existing routes until migration.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,

@@ -1097,3 +1097,265 @@ def classify_tag_integrity_failure(
         return TAG_SEVERITY_FATAL
 
     return TAG_SEVERITY_DISPLAY_ONLY
+
+
+# --------------------------------------------------------------------------
+# Streaming whole-document group splitter and alignment validator
+# --------------------------------------------------------------------------
+
+_STREAM_HEADING_RE = re.compile(r"^[ \t]*(#{1,6})[ \t]+\S")
+_STREAM_TABLE_ROW_RE = re.compile(r"^[ \t]*\|.*\|[ \t]*$")
+_STREAM_UL_RE = re.compile(r"^[ \t]*[-*+•][ \t]+\S")
+_STREAM_OL_RE = re.compile(r"^[ \t]*(\d+)[.)、](?!\d)[ \t]+\S")
+_STREAM_TOKEN_RE = re.compile(
+    rf"{_INTERNAL_PLACEHOLDER_PATTERN}"
+    r"|\{[^{}\s]{1,40}\}"
+    r"|(?<![A-Za-z0-9_.])(?:[0-9０-９]+[.．][0-9０-９]+(?:[.．][0-9０-９]+)*"
+    r"|[0-9０-９]{1,3}(?:[,，][0-9０-９]{3})+|[0-9０-９]{2,}|[0-9０-９]+[%％])(?![A-Za-z0-9_])"
+)
+
+
+def _normalize_stream_token(raw: str) -> str:
+    if raw.startswith(("__WUWA_", "{")):
+        return "ph:" + raw
+    norm = unicodedata.normalize("NFKC", raw).strip()
+    pct = norm.endswith("%")
+    body = _GROUP_COMMA_RE.sub("", norm[:-1] if pct else norm)
+    if body.count(".") == 1:
+        body = body.rstrip("0").rstrip(".") or "0"
+    return f"num:{body}%" if pct else f"num:{body}"
+
+
+@dataclass(frozen=True, slots=True)
+class LineSignature:
+    """Deterministic structural and token anchors for one non-empty line."""
+
+    heading: int
+    table_row: bool
+    ul: bool
+    ol: str | None
+    tokens: frozenset[str]
+    non_ws_len: int
+
+    @property
+    def is_list(self) -> bool:
+        return self.ul or self.ol is not None
+
+
+def line_signature(line: str) -> LineSignature:
+    """Extract structural and distinctive-token anchors for one non-empty line."""
+    hm, om = _STREAM_HEADING_RE.match(line), _STREAM_OL_RE.match(line)
+    return LineSignature(
+        heading=len(hm.group(1)) if hm else 0,
+        table_row=bool(_STREAM_TABLE_ROW_RE.match(line)),
+        ul=bool(_STREAM_UL_RE.match(line)),
+        ol=om.group(1) if om else None,
+        tokens=frozenset(_normalize_stream_token(m.group(0)) for m in _STREAM_TOKEN_RE.finditer(line)),
+        non_ws_len=sum(1 for ch in line if ch not in WHITESPACE),
+    )
+
+
+def _stream_struct_compatible(
+    src: LineSignature, tgt: LineSignature, neighbors: tuple[LineSignature, ...]
+) -> bool:
+    if src.heading > 0:
+        if tgt.heading != src.heading:
+            return False
+    elif tgt.heading > 0 and (any(n.heading == tgt.heading for n in neighbors) or src.non_ws_len > 50):
+        return False
+    if src.table_row != tgt.table_row:
+        return False
+    if src.is_list and not tgt.is_list:
+        return False
+    return not (not src.is_list and tgt.is_list and any(n.is_list for n in neighbors))
+
+
+def _is_isolated_match(prev_s: object, s: object, next_s: object, prev_t: object, t: object, next_t: object) -> bool:
+    return bool(s) and t == s and prev_s != s and prev_t != s and next_s != s and next_t != s
+
+
+def _strong_anchor_confirms(
+    src_sigs: Sequence[LineSignature], tgt_sigs: Sequence[LineSignature], k: int
+) -> bool:
+    """Whether line ``k`` locally proves zero net line shift (requires k+1 seen)."""
+    if k <= 0 or k >= len(src_sigs) or k >= len(tgt_sigs):
+        return False
+    s, t = src_sigs[k], tgt_sigs[k]
+    ps, pt = src_sigs[k - 1], tgt_sigs[k - 1]
+    ns = src_sigs[k + 1] if k + 1 < len(src_sigs) else None
+    nt = tgt_sigs[k + 1] if k + 1 < len(tgt_sigs) else None
+    for attr in ("heading", "ol"):
+        if _is_isolated_match(
+            getattr(ps, attr), getattr(s, attr), None if ns is None else getattr(ns, attr),
+            getattr(pt, attr), getattr(t, attr), None if nt is None else getattr(nt, attr),
+        ):
+            return True
+    # Multi-line block starts cannot catch merge(k-1, k); confirm only block-end or singleton.
+    for attr in ("table_row", "is_list"):
+        p_s, c_s, n_s = getattr(ps, attr), getattr(s, attr), False if ns is None else getattr(ns, attr)
+        p_t, c_t, n_t = getattr(pt, attr), getattr(t, attr), False if nt is None else getattr(nt, attr)
+        if (p_s and not c_s and p_t and not c_t) or (
+            not p_s and c_s and not p_t and c_t and ns is not None and not n_s and nt is not None and not n_t
+        ):
+            return True
+    shared = s.tokens & t.tokens
+    if shared:
+        nearby = {tok for j in (k - 2, k - 1, k + 1, k + 2) if 0 <= j < len(src_sigs) for tok in src_sigs[j].tokens}
+        unique = shared - nearby
+        if unique and not (unique & pt.tokens) and (nt is None or not (unique & nt.tokens)):
+            return True
+    return False
+
+
+def _stream_token_shifted(
+    src_sigs: Sequence[LineSignature], tgt_sigs: Sequence[LineSignature], k: int
+) -> bool:
+    """True only when a locally-unique token moved to an adjacent line (a shift)."""
+    missing = src_sigs[k].tokens - tgt_sigs[k].tokens
+    return any(
+        (k > 0 and tok in tgt_sigs[k - 1].tokens and tok not in src_sigs[k - 1].tokens)
+        or (
+            k + 1 < len(tgt_sigs)
+            and tok in tgt_sigs[k + 1].tokens
+            and (k + 1 >= len(src_sigs) or tok not in src_sigs[k + 1].tokens)
+        )
+        for tok in missing
+    )
+
+
+def internal_placeholder_counts(text: str, *, term_only: bool = False) -> Counter[str]:
+    """Multiset of internal ``__WUWA_(TERM|HTML)_...__`` tokens in ``text``."""
+    tokens = _INTERNAL_PLACEHOLDER_RE.findall(text)
+    if term_only:
+        tokens = [tok for tok in tokens if tok.startswith("__WUWA_TERM_")]
+    return Counter(tokens)
+
+
+class StreamingGroupSplitter:
+    """Incrementally split a streamed whole-batch translation into source groups.
+
+    Splits by non-empty lines so blank-line changes never cause false aborts,
+    defers unanchored groups until a later locally-unique anchor matches or
+    normal EOF confirms the total line count, and verifies each group's
+    internal placeholder multiset matches its source before committing.
+    """
+
+    def __init__(self, group_sources: Sequence[str]) -> None:
+        self.group_sources = tuple(group_sources)
+        self.group_bounds: list[tuple[int, int]] = []
+        self._group_ph_counts: list[Counter[str]] = []
+        self._src_sigs: list[LineSignature] = []
+        offset = 0
+        for src in self.group_sources:
+            lines = [line for line in src.split("\n") if has_text(line)]
+            self.group_bounds.append((offset, offset + len(lines)))
+            self._group_ph_counts.append(internal_placeholder_counts(src))
+            self._src_sigs.extend(line_signature(line) for line in lines)
+            offset += len(lines)
+        self.total_expected = offset
+        self._raw_lines: list[str] = []
+        self._tgt_raw_indices: list[int] = []
+        self._tgt_sigs: list[LineSignature] = []
+        self._pending_tail = ""
+        self.committed_count = 0
+        self.aborted = False
+        self.abort_reason: str | None = None
+
+    def _slice_group(self, g_idx: int) -> str:
+        lo, hi = self.group_bounds[g_idx]
+        if lo >= hi:
+            return ""
+        return "\n".join(self._raw_lines[self._tgt_raw_indices[lo] : self._tgt_raw_indices[hi - 1] + 1])
+
+    def _commit_up_to(self, max_group_exclusive: int, cutoff: int | None) -> list[tuple[int, str]]:
+        ready: list[tuple[int, str]] = []
+        while self.committed_count < max_group_exclusive:
+            g_idx = self.committed_count
+            if cutoff is not None and self.group_bounds[g_idx][1] > cutoff:
+                break
+            sliced = self._slice_group(g_idx)
+            if internal_placeholder_counts(sliced) != self._group_ph_counts[g_idx]:
+                self.aborted = True
+                self.abort_reason = f"placeholder_mismatch@{g_idx}"
+                break
+            ready.append((g_idx, sliced))
+            self.committed_count += 1
+        return ready
+
+    def current_group_draft(self) -> tuple[int, str]:
+        """Current uncommitted group index and its accumulated streamed text."""
+        g_idx = min(self.committed_count, len(self.group_bounds) - 1)
+        lo, hi = self.group_bounds[g_idx]
+        seen = len(self._tgt_raw_indices)
+        if seen <= lo:
+            return g_idx, self._pending_tail
+        raw_hi = self._tgt_raw_indices[min(hi, seen) - 1]
+        parts = list(self._raw_lines[self._tgt_raw_indices[lo] : raw_hi + 1])
+        if seen < hi and self._pending_tail:
+            parts.extend(self._raw_lines[raw_hi + 1 :])
+            parts.append(self._pending_tail)
+        return g_idx, "\n".join(parts)
+
+    def _push_line(self, line: str) -> str | None:
+        raw_idx = len(self._raw_lines)
+        self._raw_lines.append(line)
+        if not has_text(line):
+            return None
+        k = len(self._tgt_sigs)
+        if k >= self.total_expected:
+            return "line_count_exceeded"
+        sig = line_signature(line)
+        self._tgt_raw_indices.append(raw_idx)
+        self._tgt_sigs.append(sig)
+        neighbors = tuple(self._src_sigs[j] for j in (k - 1, k + 1) if 0 <= j < self.total_expected)
+        if not _stream_struct_compatible(self._src_sigs[k], sig, neighbors):
+            return f"struct_mismatch@{k}"
+        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
+            return f"token_shift@{k}"
+        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
+            return f"token_shift@{k - 1}"
+        return None
+
+    def _collect_ready(self) -> list[tuple[int, str]]:
+        n, n_groups = len(self._tgt_sigs), len(self.group_bounds)
+        if self.committed_count >= n_groups - 1:
+            return []
+        k_chk = n - 2
+        if k_chk < self.group_bounds[self.committed_count][1] or not _strong_anchor_confirms(
+            self._src_sigs, self._tgt_sigs, k_chk
+        ):
+            return []
+        return self._commit_up_to(n_groups - 1, k_chk)
+
+    def feed(self, delta: str) -> list[tuple[int, str]]:
+        """Feed one streamed chunk; return newly verified ``(group_idx, text)``."""
+        if self.aborted or not delta:
+            return []
+        self._pending_tail += delta
+        committed: list[tuple[int, str]] = []
+        while "\n" in self._pending_tail:
+            line, self._pending_tail = self._pending_tail.split("\n", 1)
+            err = self._push_line(line)
+            if err is not None:
+                self.aborted, self.abort_reason = True, err
+                return committed
+            committed.extend(self._collect_ready())
+            if self.aborted:
+                return committed
+        return committed
+
+    def finish(self) -> list[tuple[int, str]]:
+        """Finalize at normal stream end (non-truncated ``finish_reason``)."""
+        if self.aborted:
+            return []
+        if self._pending_tail:
+            tail, self._pending_tail = self._pending_tail, ""
+            err = self._push_line(tail)
+            if err is not None:
+                self.aborted, self.abort_reason = True, err
+                return []
+        if len(self._tgt_sigs) != self.total_expected:
+            self.aborted = True
+            self.abort_reason = f"eof_line_count:{len(self._tgt_sigs)}!={self.total_expected}"
+            return []
+        return self._commit_up_to(len(self.group_bounds), None)

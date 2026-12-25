@@ -18,7 +18,10 @@ from .cjk_span import (
     SINGLE_CHAR_NAME_MENTION,
     classify_single_character_mention,
 )
-from .domain_knowledge import has_query_domain_context
+from .domain_knowledge import (
+    has_query_domain_context,
+    is_lowercase_english_for_capitalized_official,
+)
 from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
 from .knowledge_probes import iter_latin_token_spans
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
@@ -717,6 +720,40 @@ def _recorded_spelling_supported(source: str, matched_text: str) -> bool:
         if actual_folded in {plural.casefold() for plural in plural_forms(form)}:
             return True
     return False
+
+
+def split_lowercase_reference(
+    ref: TermReference,
+    occurrences: Sequence[TermOccurrence],
+    *,
+    to_chinese: bool,
+) -> tuple[TermReference, ...]:
+    """Attach ``occurrences`` to ``ref``, splitting lowercase English mentions.
+
+    When merging per-unit references into a whole-document batch on ``en->zh``,
+    a capitalized proper-noun occurrence in one segment must not merge with an
+    all-lowercase ordinary occurrence in another segment and lift it out of the
+    Extra tier.
+    """
+    occs = tuple(occurrences)
+    if not (to_chinese and occs and ref.source != ref.source.lower()):
+        return (replace(ref, occurrences=occs),)
+    low_src = ref.source.lower()
+    buckets: dict[str, list[TermOccurrence]] = {}
+    for occ in occs:
+        if is_lowercase_english_for_capitalized_official(occ.matched_text, ref.en):
+            target_src = (
+                low_src
+                if _recorded_spelling_supported(low_src, occ.matched_text)
+                else occ.matched_text
+            )
+            buckets.setdefault(target_src, []).append(occ)
+        else:
+            buckets.setdefault(ref.source, []).append(occ)
+    return tuple(
+        replace(ref, source=bucket_src, occurrences=tuple(bucket_occs))
+        for bucket_src, bucket_occs in buckets.items()
+    )
 
 
 def _snap_out_of_markup(
