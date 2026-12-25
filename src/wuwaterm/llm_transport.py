@@ -64,7 +64,6 @@ _LLM_FAILURE_REASONS = frozenset(
         "invalid_api_response",
         "invalid_response",
         "protected_text_integrity",
-        "html_integrity",
         "stale_before_llm",
         "authorization_changed_before_llm",
         "translation_unavailable",

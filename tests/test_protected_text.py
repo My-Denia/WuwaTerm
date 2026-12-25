@@ -11,13 +11,12 @@ import pytest
 
 from wuwaterm.application import (
     LLMTranslationError,
-    MarkupTranslation,
     ProtectedStructure,
     ProtectedText,
-    TranslationJob,
+    ProtectedTranslationJob,
     build_term_service,
     build_translator,
-    translate_request_async,
+    translate_protected_request_async,
 )
 from wuwaterm.english_plural import plural_forms
 
@@ -310,13 +309,14 @@ def test_protected_input_is_immutable_and_rejects_invalid_shapes():
 
 
 @pytest.mark.parametrize("reason", ["stale_before_llm", "authorization_changed_before_llm"])
-def test_guarded_markup_rechecks_after_shared_slot_before_http(sample_db, model_server, reason):
+def test_guarded_protected_request_rechecks_after_shared_slot_before_http(
+    sample_db, model_server, reason
+):
     model_server.hold_first = True
     translator = build_translator(sample_db, max_concurrency=1)
     service = build_term_service(sample_db)
 
     async def run():
-        hook_entered = asyncio.Event()
         revoked = False
         checks = []
 
@@ -325,32 +325,28 @@ def test_guarded_markup_rechecks_after_shared_slot_before_http(sample_db, model_
             if revoked:
                 raise LLMTranslationError("blocked", reason=reason)
 
-        async def markup_hook(markup, *, to_chinese, before_llm_call):
-            hook_entered.set()
-            protected = ProtectedText(
-                ("", "Echo", " in this field."),
-                (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
-            )
-            result = await translator.translate_protected_async(
-                protected, to_chinese=to_chinese, before_llm_call=before_llm_call
-            )
-            return MarkupTranslation(text=result.render())
-
         first = asyncio.create_task(translator.translate_protected_async(ProtectedText(("first request",))))
         assert await asyncio.to_thread(model_server.first_started.wait, 5)
-        second = asyncio.create_task(translate_request_async(
-            service, translator, TranslationJob("Use Echo now in this field.", markup="<b>Echo</b> in this field."),
-            markup_translator=markup_hook, before_llm_call=guard,
-        ))
-        await asyncio.wait_for(hook_entered.wait(), 5)
+        second = asyncio.create_task(
+            translate_protected_request_async(
+                service,
+                translator,
+                ProtectedTranslationJob(
+                    visible_segments=("", "Echo", " in this field."),
+                    structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+                ),
+                before_llm_call=guard,
+            )
+        )
+        await asyncio.sleep(0)
         await asyncio.sleep(0)
         assert not checks
         revoked = True
         model_server.release_first.set()
         await first
-        with pytest.raises(LLMTranslationError) as failure:
-            await second
-        assert failure.value.reason == reason
+        outcome = await second
+        assert outcome.failed and outcome.llm_failure is not None
+        assert outcome.llm_failure.reason == reason
         assert checks == [True]
         await translator.aclose()
 
@@ -402,35 +398,9 @@ def test_cancelling_inflight_request_releases_shared_slot(sample_db, model_serve
     assert [request["messages"][1]["content"] for request in model_server.requests] == ["first", "next"]
 
 
-def test_guarded_legacy_hook_fails_closed_and_internal_typeerror_is_not_retried(sample_db):
-    service = build_term_service(sample_db)
-    translator = build_translator(sample_db)
-    calls = []
-
-    async def legacy(markup, *, to_chinese):
-        calls.append(markup)
-        return MarkupTranslation(text="legacy")
-
-    async def broken(markup, *, to_chinese, before_llm_call):
-        calls.append(markup)
-        raise TypeError("inside hook")
-
-    async def run():
-        job = TranslationJob("Use Echo now in this field.", markup="<b>Echo</b>")
-        assert (await translate_request_async(service, translator, job, markup_translator=legacy)).text == "legacy"
-        with pytest.raises(TypeError):
-            await translate_request_async(service, translator, job, markup_translator=legacy, before_llm_call=lambda: None)
-        with pytest.raises(TypeError, match="inside hook"):
-            await translate_request_async(service, translator, job, markup_translator=broken, before_llm_call=lambda: None)
-        await translator.aclose()
-
-    asyncio.run(run())
-    assert calls == ["<b>Echo</b>", "<b>Echo</b>"]
-
-
-@pytest.mark.parametrize("revoke_after_markup", [False, True])
-def test_html_content_fallback_rechecks_guard_before_plain_request(
-    sample_db, model_server, revoke_after_markup
+@pytest.mark.parametrize("revoke_after_protected", [False, True])
+def test_protected_plain_fallback_rechecks_guard_before_plain_request(
+    sample_db, model_server, revoke_after_protected
 ):
     model_server.mode = "missing"
     service = build_term_service(sample_db)
@@ -439,42 +409,35 @@ def test_html_content_fallback_rechecks_guard_before_plain_request(
 
     def guard():
         checks.append(len(model_server.requests))
-        if revoke_after_markup and model_server.requests:
-            raise LLMTranslationError("blocked", reason="authorization_changed_before_llm")
-
-    async def markup(markup, *, to_chinese, before_llm_call):
-        protected = ProtectedText(
-            ("", "Echo", " in this field."),
-            (ProtectedStructure("<b>"), ProtectedStructure("</b>")),
-        )
-        try:
-            result = await translator.translate_protected_async(
-                protected, to_chinese=to_chinese, before_llm_call=before_llm_call
-            )
-        except LLMTranslationError as exc:
-            assert exc.reason == "protected_text_integrity"
+        if model_server.requests:
+            if revoke_after_protected:
+                raise LLMTranslationError("blocked", reason="authorization_changed_before_llm")
             model_server.mode = "identity"
-            return MarkupTranslation(fallback_to_plain=True)
-        return MarkupTranslation(text=result.render())
 
     async def run():
         try:
-            return await translate_request_async(
-                service, translator,
-                TranslationJob("Use Echo now in this field.", markup="<b>Echo</b> in this field."),
-                markup_translator=markup, before_llm_call=guard,
+            return await translate_protected_request_async(
+                service,
+                translator,
+                ProtectedTranslationJob(
+                    visible_segments=("", "Echo", " in this field."),
+                    structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
+                    fallback_text="Use Echo now in this field.",
+                    fallback_to_plain=True,
+                ),
+                before_llm_call=guard,
             )
         finally:
             await translator.aclose()
 
     outcome = asyncio.run(run())
     assert checks == [0, 1]
-    if revoke_after_markup:
-        assert outcome.failed
+    if revoke_after_protected:
+        assert outcome.failed and outcome.llm_failure is not None
         assert outcome.llm_failure.reason == "authorization_changed_before_llm"
         assert len(model_server.requests) == 1
     else:
-        assert not outcome.failed and not outcome.markup_used
+        assert not outcome.failed and not outcome.protected_used
         assert len(model_server.requests) == 2
 
 
