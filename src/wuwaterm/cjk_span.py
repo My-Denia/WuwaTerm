@@ -198,8 +198,8 @@ their inflection. The matcher functions, lexicon slice and single-character name
 sets are unchanged; stored v17 resolution contexts and saved manuscript segment
 results go stale by the existing freshness rule.
 
-wuwaterm-cjk-matcher-v19 judges one-character names in Traditional prose by the
-Simplified folding, learned from pairs read alike only; v18 state goes stale.
+wuwaterm-cjk-matcher-v19 also judges a one-character name by the Simplified
+folding of its context, learned from pairs read alike only; v18 state goes stale.
 """
 
 from __future__ import annotations
@@ -292,13 +292,6 @@ def hant_fold_table() -> dict[int, str]:
 def fold_hant(text: str) -> str:
     """Fold Traditional Chinese characters 1-to-1 to Simplified without shifting offsets."""
     return text if text.isascii() else text.translate(hant_fold_table())
-
-
-@lru_cache(maxsize=1)
-def _traditional_only_chars() -> frozenset[str]:
-    """Fold keys that neither the lexicon nor GB2312, the Simplified standard, uses."""
-    unused = set(map(chr, hant_fold_table())).difference(_load_words_text())
-    return frozenset(c for c in unused if not c.encode("gb2312", "ignore"))
 
 
 def native_lexicon_gate() -> Any:
@@ -401,14 +394,15 @@ def classify_single_character_mention(
         or not ("\u3400" <= text[start] <= "\u9fff")
     ):
         return SINGLE_CHAR_ORDINARY_WORD
-    # The lexicon and grammar sets are Simplified, so a window that is visibly
-    # Traditional is read folded. The kernel reads MAX_WORD_LEN per side at most.
+    # The lexicon and grammar sets are Simplified, so the folded spelling is read
+    # too and the lower code wins (ordinary 0, name 1, ambiguous 2).
     lo = max(0, start - MAX_WORD_LEN)
     window = text[lo : end + MAX_WORD_LEN]
-    if not _traditional_only_chars().isdisjoint(window):
-        window = fold_hant(window)
     gate = native_lexicon_gate()
-    kind = int(gate.classify_single_character_mention(window, start - lo, end - lo))
+    kind = min(
+        int(gate.classify_single_character_mention(spelling, start - lo, end - lo))
+        for spelling in {window, fold_hant(window)}
+    )
     return (
         SINGLE_CHAR_NAME_MENTION
         if kind == 1

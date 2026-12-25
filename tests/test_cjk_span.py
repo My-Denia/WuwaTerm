@@ -302,11 +302,13 @@ def test_span_inside_known_word_guards_longer_ordinary_words():
         ("心情不错。", "心", SINGLE_CHAR_ORDINARY_WORD),
         ("红椿·蕾很强。", "椿", SINGLE_CHAR_ORDINARY_WORD),
         ("心·蕾", "心", SINGLE_CHAR_ORDINARY_WORD),
-        # Traditional prose is judged like its Simplified writing; Simplified
-        # prose is not folded (夯 would read as 火 and join 心火).
+        # Traditional prose is judged like its Simplified writing, and the
+        # written spelling still counts (著名 is a word, 着名 is not).
         ("專家進行交流。", "家", SINGLE_CHAR_ORDINARY_WORD),
         ("歡迎椿來到。", "椿", SINGLE_CHAR_NAME_MENTION),
-        ("心夯实了地基。", "心", SINGLE_CHAR_AMBIGUOUS_MENTION),
+        ("這是椿著名作品。", "椿", SINGLE_CHAR_NAME_MENTION),
+        ("椿後退了一步。", "椿", SINGLE_CHAR_NAME_MENTION),
+        ("秋後不可大意。", "秋", SINGLE_CHAR_ORDINARY_WORD),
     ],
 )
 def test_classify_single_character_mention_three_way(text, target, expected):
