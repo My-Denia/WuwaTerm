@@ -6,7 +6,7 @@ import {
   changeOf, documentOf, hasWritten, insertionOf, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
 } from './draft-ownership.ts';
-import { draftSlot, translateDocument } from './document-stream.ts';
+import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
@@ -703,6 +703,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (deliveredCount > 0) host.onPoolRefresh();
     if (handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
       finishDone();
+      return;
+    }
+    // Paused, the run was only waiting for the unit on its way. If the connection is lost then, that unit just stays
+    // untranslated, as if the pause had come before it; only an answer that refuses it is a failure to show.
+    if (host.getState().run.phase === 'paused' && (cause instanceof NetworkError || cause instanceof StreamCutError)) {
+      host.rt.inflight = null;
+      host.dispatchRun({ type: 'requeue', key: item.key });
       return;
     }
     fail(thrownCode(cause));

@@ -306,6 +306,10 @@ test('the stream client reads a reply cut at any byte, with keepalives and CRLF,
   assert.equal(result.ok, true);
   assert.equal(result.segment.text, 'Echoes and Jinhsi ✨ 今汐');
   assert.deepEqual(drafts, ['Echoes']);
+  // A fault of the page while it handles an event is not reported as the network's.
+  const fault = new TypeError('page fault');
+  await assert.rejects(translateDocument(async () => stream(), {}, new AbortController().signal, { draft: () => { throw fault; } }),
+    error => error === fault);
 
   const abort = new AbortController();
   const hanging = async () => new Response(new ReadableStream({ pull: () => new Promise(() => {}) }), { headers: SSE_HEADERS });

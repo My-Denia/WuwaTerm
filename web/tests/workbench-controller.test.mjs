@@ -1640,6 +1640,42 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   paid.DB.close();
 });
 
+test('a connection lost while paused leaves the unit on its way untranslated instead of failing it', async () => {
+  // An event the page cannot read is no lost connection: the pause stays, and the failure still shows.
+  const unreadable = c => c.enqueue(new TextEncoder().encode('event: bogus\ndata: {}\n\n'));
+  for (const [lose, stopCode] of [[c => c.close(), null], [c => c.error(new TypeError('network error')), null], [unreadable, 'requestFailed']]) {
+    const asked = [];
+    let line;
+    // The first stream delivers one unit and drafts the next; the second answers in full.
+    const site = async (_path, body) => {
+      asked.push(body);
+      const all = frames(body, text => `EN ${text.slice(0, 3)}`, { drafts: ['PROVISIONAL.'] });
+      if (asked.length > 1) return new Response(all.join(''), { headers: SSE_HEADERS });
+      return new Response(new ReadableStream({
+        start(controller) {
+          line = controller;
+          controller.enqueue(new TextEncoder().encode(all.slice(0, 6).join('')));
+        },
+      }), { headers: SSE_HEADERS });
+    };
+    const { doc, DB } = await manuscript({ site });
+    doc.editText('source', PIECES.join('\n\n'));
+    doc.startTranslateRun();
+    await waitUntil(() => doc.getSnapshot().run.progress?.done === 1 && doc.getSnapshot().segmentDraft, 500);
+    doc.pauseRun();
+    lose(line);
+    await waitUntil(() => doc.getSnapshot().run.items[0].status === 'queued', 500);
+    const { run, draft, segmentDraft } = doc.getSnapshot();
+    assert.deepEqual([run.phase, run.stopCode, run.progress.done, draft.target, segmentDraft], ['paused', stopCode, 1, 'EN 第一段\n\n', null]);
+    doc.resumeRun();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+    assert.equal(doc.getSnapshot().draft.target, 'EN 第一段\n\nEN 第二段');
+    assert.deepEqual(asked.map(body => body.done?.length ?? 0), [0, 1]);
+    doc.dispose();
+    DB.close();
+  }
+});
+
 test('a retranslation can be undone at every stage and never mixes with the previous translation', async () => {
   const { stream, next } = scriptedStreams();
   const { doc, DB, clock } = await manuscript({ stream });
