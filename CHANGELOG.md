@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- Traditional Chinese prose no longer turns part of an ordinary word into a
+  one-character name or term (`專家` was offered as `家 = Home`), and one
+  official phrase written in both scripts takes one reference slot instead of
+  two. The matcher label is now `wuwaterm-cjk-matcher-v19`
+  (`MATCHER_REVISION =
+  6f32ee3ed19f88e7b2d9723c97246e115784e71d57aa0be3f5a1b85fae57b2eb`), so stored
+  `review-v2` resolution contexts and saved manuscript review results are
+  checked again.
+
 ## 0.40.0 - 2026-12-25
 
 - `POST /v1/documents/translations` (`document` preset) now translates

@@ -197,11 +197,17 @@ review paths, so an unrecorded name equal to ``<name> + s/es`` (``Eris`` vs
 their inflection. The matcher functions, lexicon slice and single-character name
 sets are unchanged; stored v17 resolution contexts and saved manuscript segment
 results go stale by the existing freshness rule.
+
+wuwaterm-cjk-matcher-v19 judges a one-character name in Traditional prose by
+its Simplified folding too (專家 is no longer 家, 閣下 is an honorific), so
+stored v18 resolution contexts and cached translations go stale.
 """
 
 from __future__ import annotations
 
+import json
 import threading
+from functools import lru_cache
 from typing import Any, Literal
 
 from . import native_kernel
@@ -263,15 +269,36 @@ _SINGLE_NAME_FOLLOWERS = (
 _NATIVE_GATE: Any = None
 
 
-def _load_words_text() -> str:
+def _resource_text(name: str) -> str:
     import importlib.resources
 
     package = __package__ or "wuwaterm"
     return (
         importlib.resources.files(package)
-        .joinpath("cjk_words.txt")
+        .joinpath(name)
         .read_text(encoding="utf-8")
     )
+
+
+def _load_words_text() -> str:
+    return _resource_text("cjk_words.txt")
+
+
+@lru_cache(maxsize=1)
+def hant_fold_table() -> dict[int, str]:
+    """Traditional character -> Simplified, one for one, so offsets never move."""
+    return str.maketrans(json.loads(_resource_text("name_boundary.json"))["fold"])
+
+
+def fold_hant(text: str) -> str:
+    """Fold Traditional Chinese characters 1-to-1 to Simplified without shifting offsets."""
+    return text if text.isascii() else text.translate(hant_fold_table())
+
+
+@lru_cache(maxsize=1)
+def _traditional_only_chars() -> frozenset[str]:
+    """Fold keys the Simplified lexicon never uses (著 and 乾 it does)."""
+    return frozenset(map(chr, hant_fold_table())).difference(_load_words_text())
 
 
 def native_lexicon_gate() -> Any:
@@ -302,7 +329,9 @@ def is_ordinary_cjk_word(word: str) -> bool:
 
 def has_single_char_name_honorific(text: str, end: int) -> bool:
     """Return True when ``text`` immediately follows ``end`` with a name honorific."""
-    return 0 <= end < len(text) and text.startswith(_SINGLE_NAME_HONORIFICS, end)
+    return 0 <= end < len(text) and fold_hant(text[end : end + MAX_WORD_LEN]).startswith(
+        _SINGLE_NAME_HONORIFICS
+    )
 
 
 def single_character_name_context_ok(text: str, start: int, end: int) -> bool:
@@ -373,7 +402,19 @@ def classify_single_character_mention(
         or not ("\u3400" <= text[start] <= "\u9fff")
     ):
         return SINGLE_CHAR_ORDINARY_WORD
-    kind = int(native_lexicon_gate().classify_single_character_mention(text, start, end))
+    # The lexicon and grammar sets are Simplified: Traditional text is judged in
+    # its folded spelling too, keeping the lower code (ordinary 0, name 1,
+    # ambiguous 2). The kernel reads at most MAX_WORD_LEN characters per side.
+    lo = max(0, start - MAX_WORD_LEN)
+    window = text[lo : end + MAX_WORD_LEN]
+    spellings = {window}
+    if not _traditional_only_chars().isdisjoint(window):
+        spellings.add(fold_hant(window))
+    gate = native_lexicon_gate()
+    kind = min(
+        int(gate.classify_single_character_mention(spelling, start - lo, end - lo))
+        for spelling in spellings
+    )
     return (
         SINGLE_CHAR_NAME_MENTION
         if kind == 1
@@ -390,4 +431,4 @@ def crosses_cjk_word_boundary(text: str, start: int, end: int) -> bool:
     return bool(native_lexicon_gate().crosses_cjk_word_boundary(text, start, end))
 
 
-MATCHER_REVISION = "05217de33354f67c3043bb02e61ac7aefec384cc4fe33592ce66360b0d03d25b"
+MATCHER_REVISION = "6f32ee3ed19f88e7b2d9723c97246e115784e71d57aa0be3f5a1b85fae57b2eb"
