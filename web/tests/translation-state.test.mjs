@@ -1,7 +1,7 @@
 // `translation_state` (lib/ownership-state.ts), the snapshot a v8 manuscript keeps.
 //
 // fixtures/translation-state.json is a byte-for-byte copy of contracts/translation-state.json in
-// My-Denia/WuwaTerm-Windows at 56d48ad: change it there and copy it again. The driver follows
+// My-Denia/WuwaTerm-Windows at 83687e2: change it there and copy it again. The driver follows
 // tests/test_document_state.py.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -17,12 +17,19 @@ const scenarios = new Map([...read('document-ownership.json').cases, ...contract
 const dumps = state => JSON.stringify(state);
 const decode = (text, doc) => decodeState(JSON.parse(text), doc.source, doc.target);
 
-/** A file holds no source or translation text except where it stands. */
-function assertNoDeletedText(state) {
+/** A file holds no source or translation text that the document does not say. */
+function assertNoDeletedText(state, doc) {
   assert.deepEqual([state.removed_source, state.removed_target], [[], []]);
-  const texts = state.units.flatMap(unit => unit.slice(0, 2))
-    .concat(state.owners.flatMap(owner => (Array.isArray(owner) ? owner.slice(1, 3) : [])));
-  assert.deepEqual(texts.filter(value => typeof value === 'string'), []);
+  const words = text => text.replace(/[\t\n\v\f\r \x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, '');
+  for (const [side, body] of [[0, doc.source], [1, doc.target]]) {
+    const texts = state.units.map(unit => unit[side])
+      .concat(state.owners.flatMap(owner => (Array.isArray(owner) ? [owner[side + 1]] : [])));
+    const said = words(body);
+    for (const value of texts) {
+      if (typeof value !== 'string') continue;
+      for (const line of value.split(/\r\n|\r|\n/)) assert.ok(said.includes(words(line)));
+    }
+  }
 }
 
 for (const item of contract.cases) {
@@ -42,7 +49,7 @@ for (const item of contract.cases) {
         assert.equal(dumps(recovered), item.reopened ?? expected);
         const again = decodeState(recovered, doc.source, doc.target);
         assert.equal(dumps(encodeState(again.document, back.inferred, false)), expected);
-        assertNoDeletedText(JSON.parse(expected));
+        assertNoDeletedText(JSON.parse(expected), doc);
       }
     }
   });

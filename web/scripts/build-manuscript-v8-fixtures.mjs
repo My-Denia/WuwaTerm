@@ -30,7 +30,7 @@ function translated(rows) {
     if (made === null) continue;
     const left = to;
     to += [...made].length + 2;
-    units.push({ start, end: start + [...given].length, left, right: left + [...made].length });
+    units.push({ start, end: start + [...given].length, left, right: left + [...made].length, drafted: true });
   }
   return Document.seed(source, target, units);
 }

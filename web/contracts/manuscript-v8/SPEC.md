@@ -81,7 +81,12 @@ is not in the document:
 
 - `removed_source` and `removed_target` are `[]`, and owners, units and attributes that
   only they referred to are not written.
-- A unit's or owner's source or translation that cannot be quoted is `null`.
+- A unit's or owner's source or translation that cannot be quoted is `null`, unless all
+  its non-blank characters (kernel blanks) are exactly those that follow at that place
+  in the document — then it is written as the string. A source is also written as the
+  string when its words are unchanged (its lines moved, split, or had other lines put
+  between them). A unit's source is written this way only while all its owners stand
+  and none is changed.
 - A baseline (the machine's translation before a person changed it) that cannot be
   quoted is written as a string only while its pair is whole: for an owner, when it
   still appears in both the source and the target runs; for a unit, when enough of its
