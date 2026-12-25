@@ -50,9 +50,11 @@ import { emptyStructure, structurePlan } from './structure-layer.ts';
 import type { TmEntry } from './translation-memory.ts';
 import {
   applyAutoPropagateToDraft,
+  extractAlignedParagraphSlots,
   isSegmentRowSnapshotCurrent,
   type AutoPropagateSkippedSegment,
   type SegmentRowSnapshotStamp,
+  type SegmentStatusRow,
 } from './workbench-segment-filter.ts';
 import { scalarOffset } from './workbench-model.ts';
 import { validateStructuredSlots } from './structured-formats.ts';
@@ -761,15 +763,21 @@ export function autoPropagateConfirmedSegment(
 }
 
 /**
- * Records that the translations of `segments` were confirmed into memory: automatic propagation can never overwrite them
- * from then on, and a file says so with the source hash and language pair. The memory entry and its confirmation count are
- * written by the memory path itself.
+ * Records that the translations of `rows` of the segment list were confirmed into memory: automatic propagation can never
+ * overwrite them from then on, and a file says so with the source hash and language pair. The memory entry and its confirmation
+ * count are written by the memory path itself.
  */
-export function recordConfirmedTargetProtection(host: WorkbenchHost, segments: readonly { index: number; sourceText: string }[]): void {
+export function recordConfirmedTargetProtection(
+  host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[],
+): void {
   const { draft, formatEnvelope, confirmations } = host.getState();
-  const { items } = segmentInputs(draft);
-  const rows = segments.flatMap(({ index, sourceText }) => (items[index]
-    ? [{ start: items[index].pair.target.core_start, end: items[index].pair.target.core_end, source: sourceText }] : []));
-  confirmTranslation(draft, formatEnvelope, rows);
+  const slots = extractAlignedParagraphSlots(draft);
+  const confirmed = rows.flatMap(({ index, sourceText, targetText }) => {
+    const reads = (slot: typeof slots[number] | undefined) => slot?.sourceText === sourceText && slot.targetText.trim() === targetText.trim();
+    // Paragraphs may have come or gone while the memory was being saved: then only one that alone reads so is meant.
+    const [slot, ...others] = reads(slots[index]) ? [slots[index]] : slots.filter(reads);
+    return slot?.targetSpan && !others.length ? [{ ...slot.targetSpan, source: sourceText }] : [];
+  });
+  confirmTranslation(draft, formatEnvelope, confirmed);
   host.setState({ confirmations: confirmations + 1 });
 }

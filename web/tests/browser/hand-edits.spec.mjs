@@ -1,6 +1,7 @@
 // What a person wrote stays theirs: unifying a name skips it, however the paragraph is cut up afterwards.
 import { expect, test } from '@playwright/test';
-import { expectEditorValue, fillEditor, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { msg } from '../../lib/messages.ts';
 import { DOCUMENT, S, openWorkbench } from '../helpers/semantic-routes.mjs';
 
 const TARGET = '#review-target';
@@ -27,7 +28,8 @@ async function previewUnify(page) {
   return page.getByTestId('term-preview');
 }
 
-test('a paragraph written over by hand keeps its name after it is cut in two', async ({ page }) => {
+/** Four paragraphs, each opening with the same misspelt name, just translated. */
+async function openTranslated(page) {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkbench(page, {
     capabilities: ['localized-terms-v1', 'localized-terms-candidates-v1', DOCUMENT],
@@ -43,6 +45,10 @@ test('a paragraph written over by hand keeps its name after it is cut in two', a
   await fillEditor(page, '#review-source', [1, 2, 3, 4].map(said).join('\n\n'));
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, TARGET, [1, 2, 3, 4].map(line).join('\n\n'));
+}
+
+test('a paragraph written over by hand keeps its name after it is cut in two', async ({ page }) => {
+  await openTranslated(page);
 
   const from = (await readEditorValue(page, TARGET)).indexOf(line(2));
   await setEditorSelection(page, TARGET, from, from + 'Yanyang: Line 2'.length);
@@ -56,4 +62,27 @@ test('a paragraph written over by hand keeps its name after it is cut in two', a
   const target = await readEditorValue(page, TARGET);
   expect(target).toContain('Yanyang: In my own words.');
   for (const n of [1, 3, 4]) expect(target).toContain(line(n).replace('Yanyang', 'Yangyang'));
+});
+
+test('a paragraph confirmed in the memory panel or in the segment list keeps its name, and the others do not', async ({ page }) => {
+  await openTranslated(page);
+  const { memory, segmentFilter, workspace } = msg('zh');
+  await setEditorSelection(page, '#review-source', 1, 1);
+  await openInspectorTab(page, 'memory');
+  await page.locator('.my-memory').getByRole('button', { name: memory.confirmSegmentButton, exact: true }).click();
+  await expect(page.locator('.my-memory .my-terms-feedback')).toHaveText(memory.notices.confirmedAdded);
+
+  await openInspectorTab(page, 'review');
+  const list = page.getByTestId('segment-filter-bar');
+  await list.getByRole('button', { name: workspace.lookupShow, exact: true }).click();
+  await list.getByRole('button', { name: segmentFilter.confirmOneAria.replace('{n}', '3'), exact: true }).click();
+  await expect(list.locator('[data-segment-index="2"]')).toHaveAttribute('data-confirmed', 'true');
+  await list.getByTestId('segment-filter-search').fill('第4句');
+  await list.getByTestId('batch-confirm-clean-btn').click();
+  await expect(list.getByTestId('segment-filter-feedback')).toHaveText(segmentFilter.batchConfirmed.replace('{n}', '1'));
+
+  const preview = await previewUnify(page);
+  await preview.getByRole('button', { name: /应用所选/ }).press('Enter');
+  await expect(page.getByTestId('term-applied')).toBeVisible();
+  await expectEditorValue(page, TARGET, [line(1), line(2).replace('Yanyang', 'Yangyang'), line(3), line(4)].join('\n\n'));
 });

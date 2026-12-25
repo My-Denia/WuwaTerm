@@ -1095,8 +1095,8 @@ export class WorkbenchController {
   importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
-  recordConfirmedTargetProtection(segments: readonly { index: number; sourceText: string }[]): void {
-    longRecordConfirmedTargetProtection(this.host, segments);
+  recordConfirmedTargetProtection(rows: Parameters<typeof longRecordConfirmedTargetProtection>[1]): void {
+    longRecordConfirmedTargetProtection(this.host, rows);
   }
   resolveConflictingChoicesAndSave(): ExportArtifact | null { return ioResolveConflictsAndSave(this.host); }
   exportProseTxt(): ExportArtifact { return ioExportProseTxt(this.host); }
