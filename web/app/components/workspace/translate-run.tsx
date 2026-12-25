@@ -5,7 +5,7 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
-import { isLarge, isLong } from '../../../lib/long-review.ts';
+import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
 import { numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
@@ -83,6 +83,9 @@ function AskMissing({ source, short, lang, disabled, onAnswer, children }: {
   </div>;
 }
 
+/** Characters on one side. Up to here, reading what is left to translate was measured at 45 ms or less: nothing to put off. */
+const LARGE = 100_000;
+
 const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
   run: s.run,
@@ -113,7 +116,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, lastTranslation, run }), [draft, lastTranslation, run]);
   // Reading a large manuscript takes a while, so the page is shown first, also when it opens with one.
-  const deferred = useDeferredValue(input, isLarge(draft) ? { ...input, draft: EMPTY_DRAFT } : undefined);
+  const large = draft.source.length > LARGE || draft.target.length > LARGE;
+  const deferred = useDeferredValue(input, large ? { ...input, draft: EMPTY_DRAFT } : undefined);
   const blankLong = useMemo(
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
     [deferred.draft],

@@ -303,14 +303,6 @@ export function isLong(draft: Pick<Draft, 'source' | 'target'>): boolean {
   return longText(draft.source) || longText(draft.target);
 }
 
-/**
- * So long that the page is shown before what is read from all of the text. Up to here that reading takes about a frame at
- * most, 16 ms for 2,000 short paragraphs.
- */
-export function isLarge({ source, target }: Pick<Draft, 'source' | 'target'>): boolean {
-  return source.length > 20_000 || target.length > 20_000;
-}
-
 const shiftRegion = (r: Pair['source'], off: number) => ({
   start: scalarOffset(r.start + off), end: scalarOffset(r.end + off),
   core_start: scalarOffset(r.core_start + off), core_end: scalarOffset(r.core_end + off),
