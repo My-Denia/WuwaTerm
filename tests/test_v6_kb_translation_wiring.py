@@ -715,5 +715,14 @@ def test_traditional_chinese_matches_simplified_kb_phrases_with_source_offsets(
             assert all(
                 mixed_text[s:e] == cand.source_surface for s, e in cand.matched_source_spans
             )
+
+        # Both spellings of one phrase take a single candidate slot.
+        capped = translator._knowledge_runtime.query_candidates_with_revision(
+            translator.service,
+            "鳴潮的集諧、集谐與偏諧值。",
+            max_candidates=2,
+            source_to_chinese=False,
+        ).candidates
+        assert {cand.en for cand in capped} == {"tune strain", "off-tune"}
     finally:
         translator.close_knowledge_reader()

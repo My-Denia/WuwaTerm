@@ -254,7 +254,11 @@ The previous matcher was `wuwaterm-cjk-matcher-v12` (`475dd2ad…`). Its matcher
 
 The previous matcher was `wuwaterm-cjk-matcher-v16` (`589e3e9e…`). Its matcher inputs are the `v12` ones and the SHA-256 of `name_boundary.json`; it moved because a name that only cuts a longer, unrecorded name is withdrawn (next section), so the same request can yield a different prompt and a different report.
 
-`wuwaterm-cjk-matcher-v17` (`9841e27d…`) is the current label. Its matcher inputs are the `v16` ones with a re-measured `name_boundary.json`; it moves because the complete name of a playable character beside player shorthand (`切长离`) is no longer withdrawn.
+The previous matcher was `wuwaterm-cjk-matcher-v17` (`9841e27d…`). Its matcher inputs are the `v16` ones with a re-measured `name_boundary.json`; it moved because the complete name of a playable character beside player shorthand (`切长离`) is no longer withdrawn.
+
+The previous matcher was `wuwaterm-cjk-matcher-v18` (`05217de3…`). It stopped English number inflection on proper-name categories (`resonator` and speaker-only entries), in translation and in `review-v2`.
+
+`wuwaterm-cjk-matcher-v19` (`0d430b11…`) is the current label. A one-character name is judged from both the written text and its Simplified folding, so Traditional prose is read like its Simplified writing; translation and `review-v2` use the same helper. The folding table in `name_boundary.json` is learned only from character pairs that share a pronunciation, so a rewording such as `很夯` for `很火` is not read as a spelling.
 
 ## A short name inside a longer, unrecorded name
 
