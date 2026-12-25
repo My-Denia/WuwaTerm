@@ -85,6 +85,16 @@ function structuredImportNotice(kind: StructuredFormatKind): string {
   return 'importedStructuredJson';
 }
 
+/** Lets the page answer between two steps that each take a while with a long manuscript. */
+const breath = () => new Promise<void>(resolve => { setTimeout(resolve); });
+
+/** Whether a run or one part is being translated. A paused run is not, and `translateInReview` starts a new `docGeneration`. */
+const translating = (host: WorkbenchHost): boolean => {
+  const { tmPreparing, pairTranslating, run } = host.getState();
+  return tmPreparing || pairTranslating !== null
+    || (run.kind === 'translate' && (run.phase === 'running' || run.phase === 'waiting'));
+};
+
 export async function importFile(
   host: WorkbenchHost,
   file?: ImportFileLike,
@@ -117,13 +127,20 @@ export async function importFile(
     return { status: 'error' };
   }
   const mine = host.rt.docGeneration;
+  const wasTranslating = translating(host);
+  /**
+   * Whether the page has gone on without this import while it was waiting. A manuscript that was changed, or whose translation
+   * was started or continued, is kept, and that is said.
+   */
+  const overtaken = () => {
+    if (host.rt.disposed || host.rt.importAttempt !== attempt) return true;
+    if (host.rt.docGeneration === mine && (wasTranslating || !translating(host))) return false;
+    host.setState({ notice: 'importChangedDuringRead' });
+    return true;
+  };
   try {
     const bytes = await file.arrayBuffer();
-    if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
-    if (host.rt.docGeneration !== mine) {
-      host.setState({ notice: 'importChangedDuringRead' });
-      return { status: 'ignored' };
-    }
+    if (overtaken()) return { status: 'ignored' };
     const rawTextWithBom = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     const text = rawTextWithBom.charCodeAt(0) === 0xfeff ? rawTextWithBom.slice(1) : rawTextWithBom;
     if (isPlainText) {
@@ -139,11 +156,7 @@ export async function importFile(
     }
     if (isStructuredText) {
       const parsed = await parseStructuredFile(file.name, rawTextWithBom);
-      if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
-      if (host.rt.docGeneration !== mine) {
-        host.setState({ notice: 'importChangedDuringRead' });
-        return { status: 'ignored' };
-      }
+      if (overtaken()) return { status: 'ignored' };
       warmupTextKernel();
       const pendingStructured: PendingStructuredImport = {
         envelope: parsed.envelope,
@@ -182,11 +195,7 @@ export async function importFile(
         }
       } else {
         const parsed = await parseStructuredJson(rawTextWithBom, file.name);
-        if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
-        if (host.rt.docGeneration !== mine) {
-          host.setState({ notice: 'importChangedDuringRead' });
-          return { status: 'ignored' };
-        }
+        if (overtaken()) return { status: 'ignored' };
         warmupTextKernel();
         const pendingStructured: PendingStructuredImport = {
           envelope: parsed.envelope,
@@ -225,15 +234,12 @@ export async function importFile(
     const withSemantic = value.format === WORKFILE_FORMAT_V2 || value.format === WORKFILE_FORMAT_V3 || value.format === WORKFILE_FORMAT_V4
       || value.format === WORKFILE_FORMAT_V5 || value.format === WORKFILE_FORMAT_V6 || value.format === WORKFILE_FORMAT_V7
       || value.format === WORKFILE_FORMAT_V8;
+    await breath();
+    if (overtaken()) return { status: 'ignored' };
     const nextSemantic: SemanticState = {
       ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
       long: longFromWorkfile(value, nextDraft),
     };
-    if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
-    if (host.rt.docGeneration !== mine) {
-      host.setState({ notice: 'importChangedDuringRead' });
-      return { status: 'ignored' };
-    }
     const hasV7Fields = value.format === WORKFILE_FORMAT_V7 || value.format === WORKFILE_FORMAT_V8;
     const hasV6Fields = value.format === WORKFILE_FORMAT_V6 || hasV7Fields;
     // v6 and later: restore the skeleton only when it reproduces exactly; a damaged one costs the skeleton, never the translation.
@@ -242,11 +248,6 @@ export async function importFile(
     let v6Notice: string | null = null;
     if (hasV6Fields) {
       const restored = await restoreFormatEnvelope(value.format_envelope ?? null);
-      if (host.rt.disposed || host.rt.importAttempt !== attempt) return { status: 'ignored' };
-      if (host.rt.docGeneration !== mine) {
-        host.setState({ notice: 'importChangedDuringRead' });
-        return { status: 'ignored' };
-      }
       if (restored.status === 'restored') {
         structuredFormat = restored.structured;
         formatEnvelope = restored.envelope;
@@ -271,6 +272,8 @@ export async function importFile(
           address: profile.address,
         }))
       : [];
+    await breath();
+    if (overtaken()) return { status: 'ignored' };
     const importedBody = canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles });
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
@@ -297,12 +300,17 @@ export async function importFile(
   }
 }
 
+/** The notice of a save, with a second one when the file has no room for all check results. */
+const saveNotice = (notice: string, { checks_left_out }: { checks_left_out?: true }): string => (
+  checks_left_out ? `${notice}+someChecks` : notice);
+
 export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
   const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+    const content = serializeWorkfile(body);
     host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: 'saved' });
+    host.setState({ downloadedCanonical: content, error: null, notice: saveNotice('saved', body) });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
     const parsed = errorFrom(cause, 'saveFailed');
@@ -336,7 +344,8 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   try {
-    const content = serializeWorkfile(manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles }));
+    const body = manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles });
+    const content = serializeWorkfile(body);
     host.setState({
       history,
       phase: 'idle',
@@ -348,7 +357,7 @@ export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArt
       semantic: nextSemantic,
       downloadedCanonical: content,
       error: null,
-      notice: 'resolvedConflictsSaved',
+      notice: saveNotice('resolvedConflictsSaved', body),
     });
     return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
   } catch (cause) {
@@ -383,9 +392,9 @@ export function saveCompatibleCopy(
   const keepV6 = options.target === 'v6';
   try {
     const extras = keepV6 ? { formatEnvelope } : { paragraphProtection: [] };
-    const content = serializeWorkfile(manuscriptBody(draft, choices, reports, semantic, basis,
-      { ...extras, translationState: null }));
-    host.setState({ error: null, notice: keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy' });
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { ...extras, translationState: null });
+    const content = serializeWorkfile(body);
+    host.setState({ error: null, notice: saveNotice(keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy', body) });
     return {
       filename: keepV6 ? 'wuwaterm-manuscript-v6-compatible.json' : 'wuwaterm-manuscript-compatible.json',
       content,

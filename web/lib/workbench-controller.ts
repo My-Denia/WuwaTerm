@@ -28,6 +28,7 @@ import { translationNumber } from './translation-number.ts';
 import { isLocalCore } from './ui-runtime.ts';
 import type { TmApplySegmentResult } from './tm-segment.ts';
 import type { UiLanguage } from './ui-language.ts';
+import { protectedParagraphs } from './workbench-protection.ts';
 import {
   clearWaitTimers,
   dispatchRun as runDispatch,
@@ -1095,8 +1096,8 @@ export class WorkbenchController {
   importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
-  recordConfirmedTargetProtection(segments: readonly { index: number; sourceText: string }[]): void {
-    longRecordConfirmedTargetProtection(this.host, segments);
+  recordConfirmedTargetProtection(rows: Parameters<typeof longRecordConfirmedTargetProtection>[1]): void {
+    longRecordConfirmedTargetProtection(this.host, rows);
   }
   resolveConflictingChoicesAndSave(): ExportArtifact | null { return ioResolveConflictsAndSave(this.host); }
   exportProseTxt(): ExportArtifact { return ioExportProseTxt(this.host); }
@@ -1140,11 +1141,23 @@ export class WorkbenchController {
   }
   startTranslateRun(missing?: Rule['missing']): Promise<void> { return tmStartTranslateRun(this.host, missing); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
-  /** Translating again would replace a long translation, or one the user worked on, that is not just the last result. */
-  retranslationNeedsConfirm(): boolean {
+  /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
+  retranslationReplaces(view?: PairView): number {
+    const { draft, formatEnvelope } = this.state;
+    return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
+  }
+  /**
+   * Translating again, all or the segment of `view`, would replace what a person confirmed, changed or wrote; or, all of it, a
+   * long translation that is not just the last result.
+   */
+  retranslationNeedsConfirm(view?: PairView): boolean {
     const { draft, lastTranslation } = this.state;
-    return !!draft.target.trim() && lastTranslation?.text !== draft.target
-      && (chars(draft.source).length > 2000 || editedByHand(draft));
+    if (view) {
+      const [source, target] = [view.pair.source, view.pair.target].map(side => ({ start: side.core_start, end: side.core_end }));
+      return this.retranslationReplaces(view) > 0 || editedByHand(draft, source, target);
+    }
+    return !!draft.target.trim() && (this.retranslationReplaces() > 0
+      || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
@@ -1154,7 +1167,7 @@ export class WorkbenchController {
   translationPending(segmentSource?: string): boolean {
     return segmentSource === undefined ? this.rt.translationNumber.pending() : this.rt.pairNumbers.has(segmentSource);
   }
-  translatePair(viewOrIndex: PairView | number): Promise<void> { return tmTranslatePair(this.host, viewOrIndex); }
+  translatePair(viewOrIndex: PairView | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
 }
 
 export function createWorkbenchController(options?: WorkbenchControllerOptions): WorkbenchController {
