@@ -921,34 +921,3 @@ def test_batch_misalign_and_fallback_failure_emits_error_terminal_event(
     assert events[-1].reason == "error"
     assert events[-1].error is not None
     assert events[-1].error.error_code == "llm_unavailable"
-
-
-def test_zh_en_batch_finalize_repairs_official_name_moved_outside_paired_tag(
-    sample_db, monkeypatch
-) -> None:
-    """In ZH->EN whole-batch finalize, moving an official name outside a paired
-    inline tag must still trigger tag_binding repair."""
-    from tests._product_test_helpers import ScriptedLlm
-
-    enable_llm_env(monkeypatch)
-    service = build_term_service(sample_db)
-    g0 = "<b>今汐</b>登场了。"
-    g1 = "<i>夜色</i>渐渐降临。"
-    llm = ScriptedLlm("<b>Jinhsi</b> arrived.")
-    tr = SentenceTranslator(sample_db, service=service, llm_transport=llm.transport)
-    try:
-        prep = tr.prepare_batch_request([g0, g1], f"{g0}\n\n{g1}", to_chinese=False)
-        phs = [lk[0] for lk in prep.units[0].locked.locks]
-        raw_bad = f"{' '.join(phs)} <b>arrived</b>." if phs else "Jinhsi <b>arrived</b>."
-        finalized = asyncio.run(
-            tr.finalize_batch_group(
-                prep, 0, raw_bad,
-                to_chinese=False, context=None,
-                execution_budget=None, before_llm_call=None, llm_config=None,
-            )
-        )
-        assert llm.calls == 1
-        assert finalized == "<b>Jinhsi</b> arrived."
-    finally:
-        asyncio.run(tr.aclose())
-        service.close()

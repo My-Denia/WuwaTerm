@@ -664,10 +664,10 @@ def test_post_slot_budget_and_client_timeout_align_the_recorded_timeout(
     assert records[0].timeout_seconds == pytest.approx(18.0)
 
 
-def test_paragraph_repair_keeps_the_named_mode_inside_the_remaining_window(
+def test_the_corrective_call_runs_without_thinking_inside_the_remaining_window(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Follow-up 1: paragraph repair applies its own post-slot remaining timeout window."""
+    """The corrective call applies its own post-slot remaining timeout window."""
     monkeypatch.setenv(TRANSLATION_THINKING_EN_ZH_ENV, "high")
     now = [100.0]
     budget = OperationExecutionBudget.for_segments(1, timeout_seconds=45.0, clock=lambda: now[0])
@@ -686,8 +686,9 @@ def test_paragraph_repair_keeps_the_named_mode_inside_the_remaining_window(
     )
 
     assert out == "<te href=1>观众要求返场。</te>\n\n他们鼓掌了。" and llm.calls == 2
-    assert (llm.body(0)["reasoning_effort"], llm.body(1)["reasoning_effort"]) == ("high", "high")
+    assert llm.body(0)["reasoning_effort"] == "high"
+    assert llm.body(1)["thinking"] == {"type": "disabled"}
     assert llm.read_timeouts[1] == pytest.approx(18.0)
     assert (records[0].attempt_kind, records[0].requested_effort) == ("initial", "high")
-    assert (records[1].attempt_kind, records[1].requested_effort) == ("paragraph_repair", "high")
+    assert (records[1].attempt_kind, records[1].requested_effort) == ("paragraph_repair", "disabled")
     assert records[1].timeout_seconds == pytest.approx(18.0)

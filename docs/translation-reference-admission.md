@@ -9,9 +9,10 @@ source rows exist, which occurrences are admitted, and what request reaches the
 model.
 
 Since the 2026-12-14 `G4` decision the production `en->zh` policy supplies official
-terms as all-soft references instead of opaque locks, and the deterministic
-post-verify repair is on. Both are fixed policy; their one-step rollback
-switches were retired. The admission rules below are unchanged and still
+terms as all-soft references instead of opaque locks. This is fixed policy; its
+one-step rollback switch was retired. A missing soft reference never starts a
+corrective call: since 2026-12-25 that call only restores missing content
+([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md#revision-2026-12-25)). The admission rules below are unchanged and still
 govern which surfaces can be locked in `zh->en` and in the deterministic
 (non-translation) path.
 
@@ -563,9 +564,9 @@ character's rendering can spend the segment's one correction on the flagged
 spans. Only original source spellings are accepted there. Unresolved
 substitution fails closed.
 
-Missing paragraphs share the same post-verify correction budget and retry
-path as other deterministic defects. Broken paired tags retain the separate
-integrity repair and delivery check. No correction can claim a second slot.
+Missing paragraphs, a lost ordinary placeholder and broken tags share one
+corrective call. Broken paired tags also face the delivery check. No
+correction can claim a second slot.
 
 Long streaming requests can start at a natural paragraph boundary between
 600 and 1,800 Unicode scalars. The remaining text uses the configured window
