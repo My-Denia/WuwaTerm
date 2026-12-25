@@ -2027,8 +2027,11 @@ class SentenceTranslator:
         )
         if verified is not None:
             final = verified
-        # Delivery decision, after any repair: visible body tags must survive
-        # even though the opaque structures were restored and validated already.
+        # Delivery decision, after any repair: the structures were restored and
+        # validated already, but an answer can still keep them and no text, or
+        # lose a visible body tag.
+        if "".join(protected.visible_segments).strip():
+            _require_nonblank_llm_output("".join(final.visible_segments))
         self._require_paired_tag_integrity(
             visible_text, _protected_visible_query_text(final)
         )

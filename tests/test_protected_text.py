@@ -90,6 +90,8 @@ def model_server(monkeypatch):
                 content += "&amp;"
             elif state.mode == "empty":
                 content = ""
+            elif state.mode == "structure only":
+                content = " ".join(tokens)
             elif state.mode == "term":
                 content = content.replace(terms[0], "", 1)
             response = json.dumps({"choices": [{"message": {"content": content}}]}).encode()
@@ -274,6 +276,23 @@ def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, mod
     # (still fail-closed when the retry loses it too); an empty answer is
     # rejected before restore and gets no retry.
     assert len(model_server.requests) == (2 if mode == "term" else 1)
+
+
+@pytest.mark.parametrize(("to_chinese", "text"), [(False, "潮水退去。"), (True, "The tide ebbs.")])
+def test_an_answer_with_structure_but_no_text_is_not_delivered(sample_db, model_server, to_chinese, text):
+    model_server.mode = "structure only"
+    translator = build_translator(sample_db)
+    source = ProtectedText(("", text, ""), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
+
+    async def run():
+        try:
+            await translator.translate_protected_async(source, to_chinese=to_chinese)
+        finally:
+            await translator.aclose()
+
+    with pytest.raises(LLMTranslationError) as failure:
+        asyncio.run(run())
+    assert failure.value.diagnostic.detail == "empty_output"
 
 
 def test_protected_input_is_immutable_and_rejects_invalid_shapes():
