@@ -20,7 +20,6 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.english_plural import plural_forms
-from wuwaterm.sentence import SentenceTranslator
 
 
 @pytest.fixture
@@ -257,17 +256,13 @@ def test_neutral_integrity_has_neutral_reason(sample_db, model_server, mode):
 @pytest.mark.parametrize("mode", ["empty", "term"])
 def test_empty_and_corrupt_term_responses_remain_content_failures(sample_db, model_server, mode):
     model_server.mode = mode
-    # This test drives the hard-lock failure path (a lost term placeholder).
-    # G4 makes every official en->zh lock a soft reference, so the narrowing
-    # experiment keeps Echo (core_term) hard-locked here.
-    translator = SentenceTranslator(
-        sample_db, en_zh_soft_reference_categories=("item",)
-    )
-    source = ProtectedText(("", "Echo", " joins."), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
+    # A one-character name beside the same character in another word is locked.
+    translator = build_translator(sample_db)
+    source = ProtectedText(("", "椿", "的红椿蕊。"), (ProtectedStructure("<b>"), ProtectedStructure("</b>")))
 
     async def run():
         try:
-            await translator.translate_protected_async(source, to_chinese=True)
+            await translator.translate_protected_async(source)
         finally:
             await translator.aclose()
 

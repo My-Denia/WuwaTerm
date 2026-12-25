@@ -354,10 +354,6 @@ def _adapt_legacy_llm_monkeypatches(monkeypatch: pytest.MonkeyPatch) -> None:
 
 DEFAULT_SOURCE_COMMIT = "commit-v1"
 
-# G4 makes every official en->zh term a soft reference. Mechanics tests that
-# still need a hard lock pin it through the narrowing experiment with a
-# category no fixture uses, so the whole fixture stays locked.
-HARD_LOCK_CATEGORIES = ("__hard_lock_fixture__",)
 DEFAULT_SOURCE_GAME_VERSION = "2.4"
 DEFAULT_SOURCE_CHANGELIST = "100001"
 DEFAULT_SOURCE_PROFILE = "arikatsu"

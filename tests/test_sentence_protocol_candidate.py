@@ -5,9 +5,8 @@ import json
 import httpx
 import pytest
 
-from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.application import ProtectedStructure, ProtectedText, build_translator
-from wuwaterm.sentence import SentenceTranslator, LLMTranslationError
+from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.app import create_app
 from wuwaterm_api.settings import ApiSettings
 
@@ -113,40 +112,6 @@ def test_protocol_candidate_is_explicit_and_plain_en_zh_only(
     else:
         assert after == before
     assert len(payloads) == 2
-
-
-@pytest.mark.parametrize("duplicate", [False, True])
-def test_protocol_candidate_retries_once_then_fails_closed(monkeypatch, sample_db, duplicate):
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-only")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-only")
-    calls = []
-
-    def response(request):
-        import re
-        payload = json.loads(request.content)
-        calls.append(1)
-        marker = re.search(r"__WUWA_TERM_[A-Za-z0-9_]+__", payload["messages"][1]["content"]).group()
-        content = marker * 2 if duplicate else "测试"
-        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
-
-    async def run():
-        translator = SentenceTranslator(
-            sample_db,
-            en_zh_protocol=True,
-            en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES,
-            llm_transport=httpx.MockTransport(response),
-        )
-        try:
-            await translator.translate_async("Use Echo now.", to_chinese=True, propagate_errors=True)
-        finally:
-            await translator._close_llm_client()
-
-    with pytest.raises(LLMTranslationError) as failure:
-        asyncio.run(run())
-    assert failure.value.diagnostic.detail == ("duplicate_placeholder" if duplicate else "missing_placeholder")
-    # One bounded repair call, its answer rejected by the same fail-closed restore.
-    assert len(calls) == 2
 
 
 @pytest.mark.parametrize("to_chinese,html_mode", [(True, False), (False, False), (True, True), (False, True)])

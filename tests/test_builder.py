@@ -10,7 +10,6 @@ import httpx
 import pytest
 
 from tests._product_test_helpers import pin_readme
-from tests.conftest import HARD_LOCK_CATEGORIES
 from wuwaterm.constants import SOURCE_PROFILES, get_source_profile
 from wuwaterm.data_source import DataSourceError, SourceProvenance
 from wuwaterm.builder import (
@@ -841,9 +840,7 @@ def test_rows_main_already_had_still_lock_without_a_model(monkeypatch, names_db)
     from wuwaterm.sentence import SentenceTranslator
 
     _without_model(monkeypatch)
-    translator = SentenceTranslator(
-        names_db, en_zh_soft_reference_categories=HARD_LOCK_CATEGORIES
-    )
+    translator = SentenceTranslator(names_db)
     assert asyncio.run(translator.translate_async("明天去泊金港。")) == "明天去Gold's Landing。"
     assert asyncio.run(translator.translate_async("泊金港：晴。")) == "Gold's Landing: 晴。"
     assert asyncio.run(translator.translate_async("先刷初级能源核心。")) == "先刷Basic Energy Core。"

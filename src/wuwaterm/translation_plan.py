@@ -633,29 +633,6 @@ def sha256_bytes(data: bytes) -> str:
 _SENTENCE_END_RE = re.compile(r"[。！？.!?]+")
 
 
-def normalize_soft_reference_categories(
-    categories: Sequence[str],
-) -> tuple[str, ...]:
-    """Validate and deduplicate category names for soft-reference experiments."""
-    if isinstance(categories, str):
-        raise TypeError(
-            "en_zh_soft_reference_categories must be a sequence of category strings, not str"
-        )
-    normalized: list[str] = []
-    seen: set[str] = set()
-    for item in categories:
-        if not isinstance(item, str):
-            raise TypeError(
-                f"en_zh_soft_reference_categories items must be str, got {type(item).__name__}"
-            )
-        value = item.strip()
-        if not value or value in seen:
-            continue
-        seen.add(value)
-        normalized.append(value)
-    return tuple(normalized)
-
-
 def _warn_retired_setting(
     logger: logging.Logger, name: str, message: str, *args: object
 ) -> None:
@@ -723,18 +700,6 @@ class RequestPolicy:
         STRUCTURAL_RETRY_MIN_REMAINING_SECONDS
     )
     retry_budget_headroom_seconds: float = RETRY_BUDGET_HEADROOM_SECONDS
-    # Controlled A/B experiment switch (default empty/off). When non-empty on
-    # en->zh, only locks in these categories are demoted to contextual
-    # references; empty means every en->zh official lock is soft (the G4
-    # policy).
-    en_zh_soft_reference_categories: tuple[str, ...] = ()
-
-    def __post_init__(self) -> None:
-        object.__setattr__(
-            self,
-            "en_zh_soft_reference_categories",
-            normalize_soft_reference_categories(self.en_zh_soft_reference_categories),
-        )
 
     def configured_mode(self, *, to_chinese: bool) -> ConcreteThinkingMode:
         if to_chinese:
@@ -761,15 +726,6 @@ class RequestPolicy:
         return True, timeout
 
     def to_identity_dict(self, *, to_chinese: bool | None = None) -> dict[str, Any]:
-        payload = self._base_identity_dict(to_chinese=to_chinese)
-        if (to_chinese is None or to_chinese is True) and self.en_zh_soft_reference_categories:
-            # Absent while empty so existing policy hashes stay unchanged.
-            payload["en_zh_soft_reference_categories"] = list(
-                self.en_zh_soft_reference_categories
-            )
-        return payload
-
-    def _base_identity_dict(self, *, to_chinese: bool | None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "timeout_seconds": float(self.timeout_seconds),
             "max_corrective_calls": self.max_corrective_calls,
@@ -803,7 +759,6 @@ def resolve_request_policy_from_env(
     timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS,
     en_zh_protocol: bool = False,
     to_chinese: bool | None = None,
-    en_zh_soft_reference_categories: Sequence[str] = (),
     logger: logging.Logger | None = None,
     llm_config: llm_transport.LlmRuntimeConfig | None = None,
 ) -> RequestPolicy:
@@ -839,7 +794,6 @@ def resolve_request_policy_from_env(
         configured_thinking_en_zh=en_zh_mode,
         timeout_seconds=max(0.1, float(timeout_seconds)),
         en_zh_protocol=en_zh_protocol,
-        en_zh_soft_reference_categories=tuple(en_zh_soft_reference_categories),
     )
 
 

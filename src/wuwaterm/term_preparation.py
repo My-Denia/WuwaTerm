@@ -193,8 +193,9 @@ def is_contextual_reference(category: str, *, to_chinese: bool) -> bool:
     """Return whether a category reaches the model as a reference.
 
     English needs number and articles, so every category is a reference in
-    that direction. In Chinese, names remain references because the same
-    English surface can be an ordinary word; other categories are locked.
+    that direction. Into Chinese, a name keeps every candidate because the same
+    English surface can be an ordinary word; the caller hands any other term
+    over as a reference to its one official pair.
     """
     if not to_chinese:
         return True
@@ -1736,7 +1737,6 @@ def prepare_term_segment(
     allow_plural_inflection: bool,
     nfkc_spellings: frozenset[str],
     placeholder_prefix: str,
-    en_zh_soft_categories: Sequence[str] = (),
     placeholder_offset: int = 0,
     segment_index: int = 0,
     reference_candidates: ReferenceCandidates | None = None,
@@ -1932,14 +1932,10 @@ def prepare_term_segment(
             choices=choices,
             soft_sources=soft_sources,
         )
-        # Choose guidance before emitting any placeholder. The dictionary
-        # spelling names the pair, while each occurrence keeps its inflection.
-        soft_reference = (
-            decision == "lock"
-            and to_chinese is True
-            and bool(en)
-            and (not en_zh_soft_categories or category in en_zh_soft_categories)
-        )
+        # An ``en->zh`` request guides the model instead of locking. The
+        # dictionary spelling names the pair, while each occurrence keeps its
+        # inflection.
+        soft_reference = decision == "lock" and to_chinese is True
         if soft_reference:
             decision = "reference"
             # A single pair may occur in multiple tables. Preserve the exact
@@ -2101,7 +2097,6 @@ def prepare_protected_terms(
     to_chinese: bool | None,
     allow_plural_inflection: bool,
     placeholder_prefix: str,
-    en_zh_soft_categories: Sequence[str] = (),
     reference_candidates: ReferenceCandidates | None = None,
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
@@ -2273,7 +2268,6 @@ def prepare_protected_terms(
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix,
-            en_zh_soft_categories=en_zh_soft_categories,
             placeholder_offset=len(locks),
             segment_index=segment_index,
             reference_candidates=candidates,

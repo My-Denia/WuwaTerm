@@ -430,12 +430,7 @@ def test_zh_en_prompt_bytes_unchanged_after_en_zh_naturalness_update():
         references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
         context=ctx,
     )
-    default_policy = RequestPolicy()
-    exp_policy = RequestPolicy(en_zh_soft_reference_categories=("echo", "item"))
-    default_prompt = _spec(zh_en_plan, policy=default_policy).system_prompt
-    assert _spec(zh_en_plan, policy=exp_policy).system_prompt == default_prompt
-    assert EN_ZH_NATURALNESS_INSTRUCTION not in default_prompt
-    assert default_policy.to_identity_dict(to_chinese=False) == exp_policy.to_identity_dict(to_chinese=False)
+    assert EN_ZH_NATURALNESS_INSTRUCTION not in _spec(zh_en_plan).system_prompt
 
 
 def test_singular_pronoun_and_media_identifier_instructions_are_conditional():
@@ -492,16 +487,10 @@ def test_media_identifier_detection_is_linear_and_ascii_bounded():
     assert time.perf_counter() - started < 0.1
 
 
-def test_en_zh_naturalness_boundary_and_soft_reference_categories(
+def test_en_zh_official_terms_are_references_beside_the_naturalness_rule(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     from wuwaterm.translation_plan import EN_ZH_NATURALNESS_INSTRUCTION
-
-    default_policy = RequestPolicy()
-    soft_policy = RequestPolicy(en_zh_soft_reference_categories=("echo",))
-    assert default_policy.en_zh_soft_reference_categories == ()
-    assert "en_zh_soft_reference_categories" not in default_policy.to_identity_dict(to_chinese=True)
-    assert soft_policy.to_identity_dict(to_chinese=True)["en_zh_soft_reference_categories"] == ["echo"]
 
     db_path = tmp_path / "terms.db"
     with connect(db_path) as conn:
@@ -520,49 +509,18 @@ def test_en_zh_naturalness_boundary_and_soft_reference_categories(
         conn.commit()
     configure_llm(monkeypatch, semantic_enabled=False)
 
-    # The default G4 translator delivers official en->zh terms as soft
-    # references and keeps EN_ZH_NATURALNESS_INSTRUCTION.
-    default_translator = SentenceTranslator(db_path)
+    translator = SentenceTranslator(db_path)
     try:
-        _ex, default_plan = default_translator.plan_translation(
+        _exact, plan = translator.plan_translation(
             "Use Echo and Astrite on PC.", to_chinese=True
         )
-        assert default_plan is not None
-        default_spec = default_translator.build_request_spec(default_plan)
-        assert EN_ZH_NATURALNESS_INSTRUCTION in default_spec.system_prompt
-        assert default_plan.locks == ()
-        assert [ref.en for ref in default_plan.references] == ["Echo", "Astrite"]
+        assert plan is not None
+        spec = translator.build_request_spec(plan)
+        assert EN_ZH_NATURALNESS_INSTRUCTION in spec.system_prompt
+        assert plan.locks == ()
+        assert [ref.en for ref in plan.references] == ["Echo", "Astrite"]
     finally:
-        asyncio.run(default_translator.aclose())
-
-    # Enabled soft_reference_categories demotes matching category to reference and restores cleanly.
-    captured: list[dict] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        captured.append(body)
-        return httpx.Response(
-            200, json={"choices": [{"message": {"content": body["messages"][1]["content"].replace("Echo", "声骸")}}]}
-        )
-
-    soft_translator = SentenceTranslator(
-        db_path,
-        llm_transport=httpx.MockTransport(handler),
-        en_zh_soft_reference_categories=("echo",),
-    )
-    try:
-        out = asyncio.run(soft_translator.translate_async("Use Echo and Astrite on PC.", to_chinese=True))
-        assert out == "Use 声骸 and 星声 on PC."
-        assert len(captured) == 1
-        locked_section, ref_section = captured[0]["messages"][0]["content"].split(
-            "Dictionary term references:", 1
-        )
-        assert "= 声骸" not in locked_section
-        assert "= 星声" in locked_section
-        assert "Echo = 声骸" in ref_section
-        assert "Echo" in captured[0]["messages"][1]["content"]
-    finally:
-        asyncio.run(soft_translator.aclose())
+        asyncio.run(translator.aclose())
 
 
 def test_collision_references_need_document_evidence():

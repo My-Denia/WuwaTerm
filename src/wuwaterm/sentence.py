@@ -148,7 +148,6 @@ from .translation_plan import (
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
     coerce_term_reference as _coerce_term_reference,
-    normalize_soft_reference_categories,
     official_source_surfaces,
     resolve_provider_profile_from_env as resolve_provider_profile_from_env,
     resolve_request_policy_from_env,
@@ -592,7 +591,6 @@ class SentenceTranslator:
         llm_max_transient_retries: int = 0,
         llm_transport: httpx.AsyncBaseTransport | None = None,
         en_zh_protocol: bool = False,
-        en_zh_soft_reference_categories: Sequence[str] = (),
         provider_profile: ProviderProfile | None = None,
         knowledge_db_path: str | Path | None = None,
         knowledge_runtime: KnowledgeRuntime | None = None,
@@ -611,9 +609,6 @@ class SentenceTranslator:
         self.llm_max_transient_retries = max(0, int(llm_max_transient_retries))
         self._llm_transport = llm_transport
         self._en_zh_protocol = en_zh_protocol
-        self._en_zh_soft_reference_categories = normalize_soft_reference_categories(
-            en_zh_soft_reference_categories
-        )
         self._provider_profile = (
             DEFAULT_PROVIDER_PROFILE
             if provider_profile is None
@@ -775,7 +770,6 @@ class SentenceTranslator:
             timeout_seconds=self.effective_timeout_seconds(llm_config),
             en_zh_protocol=self._en_zh_protocol,
             to_chinese=to_chinese,
-            en_zh_soft_reference_categories=self._en_zh_soft_reference_categories,
             logger=LOGGER,
             **cfg_kwargs,
         )
@@ -1192,7 +1186,6 @@ class SentenceTranslator:
             nfkc_spellings=nfkc_spellings,
             placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
             placeholder_offset=placeholder_offset,
-            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
@@ -1257,7 +1250,6 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
-            en_zh_soft_categories=self._en_zh_soft_reference_categories,
             reference_candidates=(
                 bundle.reference_candidates if to_chinese is not None else None
             ),
