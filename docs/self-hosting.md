@@ -1226,10 +1226,11 @@ configuration explicitly, using the exact path printed after
 move keeps the original package directory's timestamp, so an older copy can
 look newer). If Web `0.27.0` or later has already started against
 `state-web/data/pool.sqlite3` and the restored package is `0.26.0` or earlier,
-drop the `receipts` and `resends_used` columns while `wuwaterm-web` is stopped
-before starting the older package; see
-[Limits, sessions and data](../web/docs/self-hosting.md#limits-sessions-and-data)
-for the command:
+first stop `wuwaterm-web` and drop the `receipts` and `resends_used` columns as
+described in
+[Limits, sessions and data](../web/docs/self-hosting.md#limits-sessions-and-data),
+because the script below starts the restored package itself. Then find the kept
+backup and restore it:
 
 ```bash
 # List the kept backups with the release and path prefix each one records.
