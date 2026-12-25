@@ -671,8 +671,8 @@ function _line_at(text: string, at: number, end = at): Span {
 
 /** How many paragraphs a replacement adds: the lines beside it say whether what it touches stands alone. */
 function _gain(text: string, start: number, end: number, inserted: string): number {
-  const [a] = _line_at(text, Math.max(_line_at(text, start)[0] - 1, 0));
-  const b = _line_at(text, Math.min(_line_at(text, end)[1] + 1, text.length))[1];
+  let [a, b] = _line_at(text, start, end);
+  [a, b] = _line_at(text, Math.max(a - 1, 0), Math.min(b + 1, text.length));
   const [was, now] = [text.slice(a, b), text.slice(a, start) + inserted + text.slice(end, b)];
   const count = (part: string) => (BLANK_LINE.test(text) ? (part.match(PARAGRAPH) ?? []) : _rows(part)).length;
   return count(now) - count(was);
