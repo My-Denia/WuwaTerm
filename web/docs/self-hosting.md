@@ -372,6 +372,10 @@ sqlite3 /var/lib/wuwaterm-web/pool.sqlite3 \
   'ALTER TABLE shared_pool DROP COLUMN receipts; ALTER TABLE shared_pool DROP COLUMN resends_used;'
 ~~~
 
+For an installation made with `deploy/setup.sh`, the file is
+`state-web/data/pool.sqlite3` in the checkout; stop the container with
+`docker stop wuwaterm-web` and run the command with `sudo`.
+
 Without the `sqlite3` tool, move that file away instead, with `pool.sqlite3-wal` and
 `pool.sqlite3-shm` if they are there: a new one is created, and the day's counts
 start again from zero.
