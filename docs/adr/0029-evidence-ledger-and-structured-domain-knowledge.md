@@ -73,9 +73,8 @@ that were coupled, not independent:
    prepared as 14 whole-document requests, all 5 descriptions explained the
    wrong sense (`印象` "impression" came with a skill resource, internal
    markup included), and all 6 `senses:` hints only repeated the target in
-   lowercase next to internal role names. `/v1/knowledge/query`
-   still returns descriptions and `/v1/knowledge/inspect` still reads
-   `kb_senses`. Bring them back only with a selector that is right for at
+   lowercase next to internal role names. `/v1/knowledge/query` still returns
+   descriptions and `/v1/knowledge/inspect` still reads `kb_senses`. Bring them back only with a selector that is right for at
    least half of the surfaces it annotates.
 
    Prompt bytes,
