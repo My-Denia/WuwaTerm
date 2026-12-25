@@ -1,5 +1,15 @@
 import { boundedText, nonEmptyString } from './wire-text.js';
-export { admitRequest, chargeCharacters, refundCharacters } from './shared-pool.js';
+import { refundCharacters as refundPoolCharacters } from './shared-pool.js';
+export { admitRequest, chargeCharacters } from './shared-pool.js';
+
+let cfWaitUntil = null;
+
+/** Keeps D1 refunds alive on Cloudflare Workers even after a cancelled stream response. */
+export function refundCharacters(environment, day, characters) {
+  const pending = refundPoolCharacters(environment, day, characters);
+  if (cfWaitUntil) try { cfWaitUntil(pending); } catch { /* outside request context */ }
+  return pending;
+}
 
 export function coreAuth(configured) {
   return { headers: { authorization: `Bearer ${configured.token}` }, credentials: 'omit' };
@@ -106,8 +116,9 @@ export async function runtimeEnvironment() {
     return globalThis[Symbol.for('wuwaterm.node.environment')] ?? {};
   }
   try {
-    const { env } = await import('cloudflare:workers');
-    return env;
+    const workers = await import('cloudflare:workers');
+    if (typeof workers.waitUntil === 'function') cfWaitUntil = workers.waitUntil;
+    return workers.env;
   } catch {
     return process.env;
   }

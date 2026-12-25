@@ -1012,13 +1012,85 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
     streamController.close();
   };
   const rejectOversizeFrame = streamController => fail(streamController, 'Upstream stream frame exceeded size limit.');
+  const finishStream = async (streamController, abortUpstream = false) => {
+    if (abortUpstream) stop();
+    else { closed = true; cleanup(); }
+    await finish();
+    streamController.close();
+  };
+  let probedBlock = null;
+  let upstreamDone = false;
+
+  const emitBlock = async (streamController, rawBlock, probed) => {
+    const projected = await project(rawBlock, { probed });
+    if (closed) return 'stop';
+    if (!projected.ok) {
+      await fail(streamController, 'Upstream stream event violated schema.');
+      return 'stop';
+    }
+    if (projected.probe) {
+      probedBlock = rawBlock;
+      streamController.enqueue(encoder.encode(': keepalive\n\n'));
+      return 'pause';
+    }
+    // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
+    if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
+    if (projected.frame) streamController.enqueue(encoder.encode(projected.frame));
+    if (projected.terminal) {
+      await finishStream(streamController, true);
+      return 'stop';
+    }
+    return projected.frame ? 'emitted' : 'continue';
+  };
+
+  const drainBuffer = async (streamController) => {
+    let emitted = false;
+    while (true) {
+      const match = FRAME_SEPARATOR.exec(buffer);
+      if (!match) {
+        // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
+        // A trailing partial separator is excluded here and judged again on the next read or at EOF.
+        const pendingSeparator = pendingSeparatorLength(buffer);
+        if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
+          await rejectOversizeFrame(streamController);
+          return 'stop';
+        }
+        return emitted ? 'emitted' : 'continue';
+      }
+      const rawBlock = buffer.slice(0, match.index);
+      buffer = buffer.slice(match.index + match[0].length);
+      // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
+      // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
+      if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
+        await rejectOversizeFrame(streamController);
+        return 'stop';
+      }
+      if (!rawBlock.trim()) continue;
+      const step = await emitBlock(streamController, rawBlock, false);
+      if (step === 'stop' || step === 'pause') return step;
+      if (step === 'emitted') emitted = true;
+    }
+  };
 
   const stream = new ReadableStream({
     async pull(streamController) {
       try {
+        if (probedBlock !== null) {
+          const block = probedBlock;
+          probedBlock = null;
+          // Yield one timer turn so Cloudflare Workers flushes the keepalive probe to the client socket
+          // and delivers cancel()/signal.abort before we charge for the held unit.
+          await new Promise(resolve => setTimeout(resolve, 0));
+          if (closed) return;
+          if (signal?.aborted || hasTimedOut()) throw new Error('aborted');
+          if (await emitBlock(streamController, block, true) !== 'continue') return;
+        }
         while (!closed) {
+          if (await drainBuffer(streamController) !== 'continue') return;
+          if (upstreamDone) { await finishStream(streamController); return; }
           const { done, value } = await upstreamReader.read();
           if (done) {
+            upstreamDone = true;
             buffer += decoder.decode();
             // The raw remainder, including any whitespace or dangling separator prefix, must fit the frame limit.
             if (frameBytes(buffer) > MAX_SSE_FRAME_BYTES) {
@@ -1028,16 +1100,10 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             const trailing = buffer.trim();
             buffer = '';
             if (trailing) {
-              const projected = await project(trailing);
-              if (closed) return;
-              if (projected.ok && projected.frame) {
-                streamController.enqueue(encoder.encode(projected.frame));
-              }
+              const step = await emitBlock(streamController, trailing, false);
+              if (step === 'stop' || step === 'pause') return;
             }
-            closed = true;
-            cleanup();
-            await finish();
-            streamController.close();
+            await finishStream(streamController);
             return;
           }
           if (value.byteLength > 0) touch?.();
@@ -1047,46 +1113,6 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
             return;
           }
           buffer += decoder.decode(value, { stream: true });
-          let emitted = false;
-          while (true) {
-            const match = FRAME_SEPARATOR.exec(buffer);
-            if (!match) break;
-            const rawBlock = buffer.slice(0, match.index);
-            buffer = buffer.slice(match.index + match[0].length);
-            // Several individually valid events may share one network chunk; only a single event frame over the limit is rejected.
-            // The size check precedes the emptiness check so an oversized whitespace block cannot slip through.
-            if (frameBytes(rawBlock) > MAX_SSE_FRAME_BYTES) {
-              await rejectOversizeFrame(streamController);
-              return;
-            }
-            if (!rawBlock.trim()) continue;
-            const projected = await project(rawBlock);
-            if (closed) return;
-            if (!projected.ok) {
-              await fail(streamController, 'Upstream stream event violated schema.');
-              return;
-            }
-            // Each draft repeats the text so far; counted, they could end a long translation at the size limit.
-            if (projected.isDraft) totalBytes -= frameBytes(rawBlock);
-            if (projected.frame) {
-              streamController.enqueue(encoder.encode(projected.frame));
-              emitted = true;
-            }
-            if (projected.terminal) {
-              stop();
-              await finish();
-              streamController.close();
-              return;
-            }
-          }
-          // The unclosed remainder is at most one event frame: bound it too, so a separator-free stream cannot grow the buffer.
-          // A trailing partial separator is excluded here and judged again on the next read or at EOF.
-          const pendingSeparator = pendingSeparatorLength(buffer);
-          if (frameBytes(buffer.slice(0, buffer.length - pendingSeparator)) > MAX_SSE_FRAME_BYTES) {
-            await rejectOversizeFrame(streamController);
-            return;
-          }
-          if (emitted) return;
         }
       } catch {
         stop();
@@ -1106,7 +1132,7 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
       stop();
       await finish();
     },
-  });
+  }, { highWaterMark: 0 });
 
   return new Response(stream, { status: 200, headers: STREAM_HEADERS });
 }
@@ -1114,9 +1140,9 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
 /**
  * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams one or more units in one request.
  * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
- * Admission reserves up to one unit (2,000 scalars); unit 0 reconciles immediately, and each subsequent unit charges only
- * its own characters before it is forwarded. Once a unit's draft or segment reaches the client it stays charged; any
- * unseen reservation is refunded. The request count stays spent.
+ * Admission reserves up to one unit (2,000 scalars); each unit is billed only right before its first draft or segment is
+ * forwarded (after probing that the client stream is still open), so announcing an unseen unit never charges it and only
+ * an unused admission reservation ever needs refunding. The request count stays spent.
  * @param {{
  *   environment?: Record<string, unknown>,
  *   input?: Record<string, any>,
@@ -1151,14 +1177,13 @@ export async function proxyDocumentTranslationRequest({
   const metered = admission.day !== undefined;
   let chargeDay = admission.day;
   let credit = metered ? reserved : 0;
-  let inFlightChars = 0;
   let settled = false;
   let activeUnit = null;
+  let activeCharged = false;
   const settle = async () => {
     settled = true;
-    const refund = credit + inFlightChars;
+    const refund = credit;
     credit = 0;
-    inFlightChars = 0;
     if (metered && refund > 0) await refundCharacters(environment, chargeDay, refund);
   };
 
@@ -1180,10 +1205,51 @@ export async function proxyDocumentTranslationRequest({
   let requestId = 'proxy';
   const seenUnits = [];
   let modelCalls = 0;
+  const chargeActiveUnit = async () => {
+    const unitChars = activeUnit.core_end - activeUnit.core_start;
+    const delta = credit > 0 ? unitChars - credit : unitChars;
+    if (delta > 0) {
+      const charged = await chargeCharacters(environment, delta);
+      if (!charged.ok) {
+        if (settled) return { ok: false };
+        await settle();
+        const exhausted = charged.reason === 'exhausted';
+        return {
+          ok: true,
+          frame: formatProjectedSseFrame('error', {
+            request_id: requestId,
+            code: exhausted ? 'translation_pool_exhausted' : 'internal',
+            message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
+            retryable: !exhausted,
+            usage: { model_calls: modelCalls },
+          }),
+          terminal: true,
+        };
+      }
+      if (settled) {
+        await refundCharacters(environment, charged.day, delta);
+        return { ok: false };
+      }
+      credit = 0;
+      chargeDay = charged.day;
+    } else if (delta < 0) {
+      const excess = -delta;
+      const day = chargeDay;
+      credit = unitChars;
+      await refundCharacters(environment, day, excess);
+      if (settled) return { ok: false };
+      credit = 0;
+    } else {
+      credit = 0;
+    }
+    activeCharged = true;
+    return { ok: true };
+  };
+
   return relayEventStream({
     opened,
     signal,
-    project: async (rawBlock) => {
+    project: async (rawBlock, { probed = false } = {}) => {
       let frame;
       try {
         frame = decodeDocumentFrame(rawBlock);
@@ -1205,54 +1271,23 @@ export async function proxyDocumentTranslationRequest({
           || !unitIsPending(value, input)
           || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
         ) return { ok: false };
-        const unitChars = value.core_end - value.core_start;
-        if (metered) {
-          const prevCredit = credit;
-          credit = 0;
-          const delta = prevCredit > 0 ? unitChars - prevCredit : unitChars;
-          if (delta > 0) {
-            inFlightChars = prevCredit;
-            const charged = await chargeCharacters(environment, delta);
-            if (!charged.ok) {
-              await settle();
-              const exhausted = charged.reason === 'exhausted';
-              return {
-                ok: true,
-                frame: formatProjectedSseFrame('error', {
-                  request_id: requestId,
-                  code: exhausted ? 'translation_pool_exhausted' : 'internal',
-                  message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
-                  retryable: !exhausted,
-                  usage: { model_calls: modelCalls },
-                }),
-                terminal: true,
-              };
-            }
-            if (settled) {
-              await refundCharacters(environment, charged.day, delta);
-              return { ok: false };
-            }
-            chargeDay = charged.day;
-            inFlightChars = unitChars;
-          } else {
-            inFlightChars = unitChars;
-            if (delta < 0) await refundCharacters(environment, chargeDay, -delta);
-          }
-        }
         activeUnit = value;
-      } else if (eventName === 'draft') {
-        if (activeUnit && value.start === activeUnit.start) inFlightChars = 0;
-      } else if (eventName === 'segment') {
-        if (
-          !activeUnit
-          || value.start !== activeUnit.start
-          || value.end !== activeUnit.end
-          || value.core_start !== activeUnit.core_start
-          || value.core_end !== activeUnit.core_end
-        ) return { ok: false };
-        seenUnits.push(activeUnit);
-        activeUnit = null;
-        inFlightChars = 0;
+        activeCharged = false;
+      } else if (eventName === 'draft' || eventName === 'segment') {
+        const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
+          value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
+        ));
+        if (!valid) return { ok: false };
+        if (metered && !activeCharged) {
+          if (!probed) return { ok: true, probe: true };
+          const billed = await chargeActiveUnit();
+          if (!billed.ok || billed.terminal) return billed;
+        }
+        if (eventName === 'segment') {
+          seenUnits.push(activeUnit);
+          activeUnit = null;
+          activeCharged = false;
+        }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };
       }
