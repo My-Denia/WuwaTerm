@@ -687,14 +687,6 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
     const cuts = new _Cuts(now, name);
     let endIdx = i;
     while (endIdx < splices.length && splices[endIdx]!.side === name) endIdx += 1;
-    const fast = endIdx - i > 1 && cuts.empty
-      ? _spliceInlineBatch(now, name, splices.slice(i, endIdx))
-      : null;
-    if (fast) {
-      now = fast;
-      i = endIdx;
-      continue;
-    }
     let at = offsets(now[name]);
     let good = at.length; // how far `at` still reads the text: a splice leaves what is before it
     for (; i < endIdx; i += 1) {
@@ -730,9 +722,10 @@ function _typed(doc: Document, { start, text, hand }: Splice, gained: number): b
 }
 
 /** The line `at` stands on, `[start, end)`. */
-function _line_at(text: string, at: number, end = at): Span {
-  const after = text.slice(end).search(/[\r\n]/);
-  return [Math.max(rfind(text, '\n', at), rfind(text, '\r', at)) + 1, after < 0 ? text.length : end + after];
+export function _line_at(text: string, at: number, end = at): Span {
+  while (at && text[at - 1] !== '\n' && text[at - 1] !== '\r') at -= 1;
+  while (end < text.length && text[end] !== '\n' && text[end] !== '\r') end += 1;
+  return [at, end];
 }
 
 /** How many paragraphs a replacement adds: the lines beside it say whether what it touches stands alone. */
@@ -777,161 +770,6 @@ function _near(pieces: Iterable<Piece>, list: readonly Owner[]): boolean {
     if (!(left -= 1)) break;
   }
   return false;
-}
-
-/**
- * Linear-time fast path for a descending batch of non-overlapping single-line
- * in-line replacements on one side when no cut records exist. Returns `null`
- * whenever any splice could drop owners, empty a line, cross a line break, or
- * interact with another splice on the same line, so the caller falls back to
- * the general `_splice` loop with identical semantics.
- */
-function _spliceInlineBatch(doc: Document, side: Side, descSplices: readonly Splice[]): Document | null {
-  const old = doc[side];
-  const at = offsets(old);
-  let good = at.length;
-  const resolved: { from: number; to: number; lineA: number; lineB: number; text: string }[] = [];
-  for (const splice of descSplices) {
-    if (
-      splice.rewrite
-      || !(0 <= splice.start && splice.start <= splice.end && splice.end <= good)
-      || !hasInk(splice.text)
-      || /[\r\n]/.test(splice.text)
-    ) {
-      return null;
-    }
-    const [from, to] = [at.unit(splice.start), at.unit(splice.end)];
-    if (/[\r\n]/.test(old.slice(from, to))) return null;
-    let lineA = from;
-    while (lineA > 0) {
-      const code = old.charCodeAt(lineA - 1);
-      if (code === 10 || code === 13) break;
-      lineA -= 1;
-    }
-    let lineB = to;
-    while (lineB < old.length) {
-      const code = old.charCodeAt(lineB);
-      if (code === 10 || code === 13) break;
-      lineB += 1;
-    }
-    resolved.push({ from, to, lineA, lineB, text: splice.text });
-    good = splice.start;
-  }
-  resolved.reverse(); // ascending by UTF-16 offset
-  // Require every splice to sit on a distinct line so neighbors never interact.
-  for (let k = 1; k < resolved.length; k += 1) {
-    if (resolved[k]!.lineA <= resolved[k - 1]!.lineB) return null;
-  }
-
-  const partsKey = side === 'source' ? 'src' : 'tgt';
-  const { runs } = doc[partsKey];
-  const outRuns: _Run[] = [];
-  const textParts: string[] = [];
-  let lastTextPos = 0;
-  let runIdx = 0;
-  let runStart = 0;
-  let sIdx = 0;
-
-  while (sIdx < resolved.length) {
-    const first = resolved[sIdx]!;
-    // Copy untouched runs strictly before this splice's line in O(1).
-    while (runIdx < runs.length && runStart + runs[runIdx]!.size <= first.lineA) {
-      outRuns.push(runs[runIdx]!);
-      runStart += runs[runIdx]!.size;
-      runIdx += 1;
-    }
-    // Collect the minimal consecutive slice of runs covering a contiguous group
-    // of splices whose lines touch those runs.
-    const winStart = runStart;
-    const winPieces: Piece[] = [];
-    let winEnd = runStart;
-    let groupEnd = sIdx;
-    while (groupEnd < resolved.length) {
-      const sp = resolved[groupEnd]!;
-      if (groupEnd > sIdx && sp.lineA >= winEnd) break;
-      while (runIdx < runs.length && (winEnd <= sp.lineB || (winEnd === winStart && sp.lineB === winStart))) {
-        const run = runs[runIdx]!;
-        for (const p of run.items) winPieces.push(p);
-        winEnd += run.size;
-        runIdx += 1;
-      }
-      groupEnd += 1;
-    }
-
-    // Walk `winPieces` with a monotonic piece index (no O(N) array slicing per splice).
-    const rebuilt: Piece[] = [];
-    let pIdx = 0;
-    let pOff = 0; // consumed UTF-16 chars inside winPieces[pIdx]
-    let cursor = winStart;
-
-    const takePieces = (len: number, out: Piece[]) => {
-      let left = len;
-      while (left > 0) {
-        const p = winPieces[pIdx]!;
-        const avail = p.text.length - pOff;
-        if (left < avail) {
-          out.push({ ...p, text: p.text.slice(pOff, pOff + left), offset: p.offset + pOff });
-          pOff += left;
-          left = 0;
-        } else {
-          out.push(pOff === 0 ? p : { ...p, text: p.text.slice(pOff), offset: p.offset + pOff });
-          left -= avail;
-          pIdx += 1;
-          pOff = 0;
-        }
-      }
-    };
-
-    for (let k = sIdx; k < groupEnd; k += 1) {
-      const { from, to, lineA, lineB, text } = resolved[k]!;
-      takePieces(lineA - cursor, rebuilt);
-      const lhs: Piece[] = [];
-      const deleted: Piece[] = [];
-      const rhs: Piece[] = [];
-      takePieces(from - lineA, lhs);
-      takePieces(to - from, deleted);
-      takePieces(lineB - to, rhs);
-      cursor = lineB;
-
-      const l = lhs.findLast(p => hasInk(p.text)) ?? null;
-      const r = rhs.find(p => hasInk(p.text)) ?? null;
-      if (l === null && r === null) return null;
-      const lists = ownerLists(deleted);
-      if (lists.length > 1) return null;
-      if (lists.length === 1 && !lhs.some(p => p.owners === lists[0]) && !rhs.some(p => p.owners === lists[0])) {
-        return null;
-      }
-      const choices = [l, r].filter((p): p is Piece => p !== null);
-      const donor = choices.find(p => !p.owners.length) ?? choices[0] ?? null;
-      const added = _pieces(text, donor?.owners ?? NONE, false, !!donor?.mixed);
-      for (const p of lhs) rebuilt.push(p);
-      for (const p of added) rebuilt.push(p);
-      for (const p of rhs) rebuilt.push(p);
-
-      textParts.push(old.slice(lastTextPos, from), text);
-      lastTextPos = to;
-    }
-    if (pIdx < winPieces.length) {
-      if (pOff > 0) {
-        const p = winPieces[pIdx]!;
-        rebuilt.push({ ...p, text: p.text.slice(pOff), offset: p.offset + pOff });
-        pIdx += 1;
-      }
-      for (; pIdx < winPieces.length; pIdx += 1) rebuilt.push(winPieces[pIdx]!);
-    }
-    for (let j = 0; j < rebuilt.length; j += _BLOCK) {
-      outRuns.push(new _Run(rebuilt.slice(j, j + _BLOCK)));
-    }
-    runStart = winEnd;
-    sIdx = groupEnd;
-  }
-
-  while (runIdx < runs.length) {
-    outRuns.push(runs[runIdx]!);
-    runIdx += 1;
-  }
-  textParts.push(old.slice(lastTextPos));
-  return doc.with({ [side]: textParts.join(''), [partsKey]: new Parts(outRuns) });
 }
 
 /**

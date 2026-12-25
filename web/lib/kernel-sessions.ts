@@ -165,6 +165,19 @@ export function acquireLqaSession(
   return handle;
 }
 
+function withLqaSession<T>(
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, key: string, snapshot: LqaSnapshot,
+  ask: (handle: LqaSessionHandle) => ReviewResult<T>,
+): ReviewResult<T> {
+  try {
+    return ask(acquireLqaSession(sessions, kernel, key, snapshot));
+  } catch (error) {
+    const recovered = recoverError(error);
+    if (recovered) return recovered;
+    throw error;
+  }
+}
+
 export function releaseLqaSession(sessions: KernelSessions): void {
   const cached = sessions.lqa;
   sessions.lqa = null;
@@ -188,18 +201,18 @@ export function acquireFormatsDocument(
     sessions.formats = { kernel, key: formatsDocumentKey(handle.parsed), handle };
     return { ok: true, data: handle.parsed };
   } catch (error) {
-    const recovered = recoverFormatsError(error);
+    const recovered = recoverError(error);
     if (recovered) return recovered;
     throw error;
   }
 }
 
 /**
- * `FormatsDocument.open` reports parse failures by throwing the serialized
+ * Opening a document or an LQA session reports failures by throwing the serialized
  * `{ ok:false, error }` envelope; recover it so callers keep the same
  * structured error (code, line, slot, cue) the stateless endpoint returns.
  */
-function recoverFormatsError(error: unknown): FormatsResult<never> | null {
+function recoverError(error: unknown): { ok: false; error: StructuredError } | null {
   if (!(error instanceof WuwaTermKernelError)) return null;
   try {
     const parsed = JSON.parse(error.message) as { ok?: unknown; error?: StructuredError };
@@ -279,11 +292,7 @@ export async function scanLqaSession(
   snapshot: LqaSnapshot,
 ): Promise<{ result: ReviewResult<LqaReport>; sessionKey: string }> {
   const key = await lqaSnapshotKey(snapshot);
-  const handle = acquireLqaSession(sessions, kernel, key, snapshot);
-  return {
-    result: handle.scan(),
-    sessionKey: key,
-  };
+  return { result: withLqaSession(sessions, kernel, key, snapshot, handle => handle.scan()), sessionKey: key };
 }
 
 /** Plans on the cached session when `sessionKey` still names it; `null` means fall back. */
@@ -308,7 +317,5 @@ export async function planLqaWithSnapshot(
   knownKey?: string,
 ): Promise<ReviewResult<LqaPlanWithoutExpectedTarget>> {
   const key = knownKey ?? await lqaSnapshotKey(snapshot);
-  const handle = acquireLqaSession(sessions, kernel, key, snapshot);
-  const request: LqaPlanSelection & { omit_expected_target: true } = { ...selection, omit_expected_target: true };
-  return handle.plan(request);
+  return withLqaSession(sessions, kernel, key, snapshot, handle => handle.plan({ ...selection, omit_expected_target: true }));
 }

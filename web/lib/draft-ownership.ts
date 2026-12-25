@@ -2,7 +2,7 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _ranges, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
+  Document, Parts, _line_at, _ranges, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
   untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
   type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -257,33 +257,12 @@ function lineSplices(before: string, after: string, translation = false): [numbe
  * The changes of one side with what replaces lines by other lines compared as lines. A break typed into a line of the
  * translation replaces no line of it, so there only what is replaced counts; on the source also what arrives.
  */
-function lineStart(text: string, from: number): number {
-  let i = from;
-  while (i > 0) {
-    const code = text.charCodeAt(i - 1);
-    if (code === 10 || code === 13) break;
-    i -= 1;
-  }
-  return i;
-}
-
-function lineEnd(text: string, to: number): number {
-  let i = to;
-  while (i < text.length) {
-    const code = text.charCodeAt(i);
-    if (code === 10 || code === 13) break;
-    i += 1;
-  }
-  return i;
-}
-
 function byLines(side: Side, before: string, changes: readonly TextChange[]): TextChange[] {
   const at = offsets(before);
   const groups: { first: number; last: number; lines: boolean; held: { from: number; to: number; change: TextChange }[] }[] = [];
   for (const change of changes) {
     const [from, to] = [at.unit(change.start), at.unit(change.oldEnd)];
-    const start = lineStart(before, from);
-    const last = lineEnd(before, to);
+    const [start, last] = _line_at(before, from, to);
     const spanned = before.slice(from, to) + (side === 'source' ? change.inserted : '');
     const lines = to > from && !!change.inserted && BREAK.test(spanned);
     const held = { from, to, change };

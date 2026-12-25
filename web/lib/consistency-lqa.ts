@@ -976,7 +976,8 @@ export function applyConsistencyPatchesToDraft(
   if (!draft.alignments?.length) {
     const target = draft.target;
     const bmpOnly = !ANY_SURROGATE_RE.test(target);
-    const byStartAsc = [...patches].sort((a, b) => a.docSpan.start - b.docSpan.start);
+    // Reversed first: of two that start together the one given first still wins below.
+    const byStartAsc = [...patches].reverse().sort((a, b) => a.docSpan.start - b.docSpan.start);
 
     type LocatedPatch = {
       patch: ConsistencySegmentPatch;

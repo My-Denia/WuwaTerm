@@ -341,6 +341,7 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const longScan = await scanConsistencyLqa(longManuscript, { termbaseEntries: entries });
   assert.equal(longScan.truncated, false);
   assert.equal(longScan.scannedSegments, 600);
+  assert.deepEqual(longScan.inconsistencies[0].variants.map(v => v.segmentIndices.length), [599, 1]);
   const longPlan = await planConsistencyPropagation(
     longManuscript,
     { kind: 'source_rendering_inconsistency', source: '秧秧', chosenTarget: 'Yangyang', segmentIndices: [512, 599] },
@@ -483,4 +484,12 @@ test('ASCII source terms respect kernel word boundaries in collision previews an
   assert.deepEqual(plan.patches, []);
   assert.deepEqual(plan.skippedSegments, [{ segmentIndex: 4, reason: 'official_collision' }]);
   doc.dispose();
+});
+
+test('a manuscript over the request limit says the check is partial instead of asking for a retry', async () => {
+  const lines = (text, pad) => Array.from({ length: 3000 }, (_, i) => `${text}${i}${pad.repeat(900)}`).join('\n\n');
+  const draft = makeDraft(lines('心：第', '长'), lines('Heart: Line ', 'x'));
+  assert.equal((await scanConsistencyLqa(draft)).truncated, true);
+  const plan = await planConsistencyPropagation(draft, { kind: 'source_rendering_inconsistency', source: '心', chosenTarget: 'Hsin' });
+  assert.deepEqual([plan.truncated, plan.patches.length, plan.skippedSegments.length], [true, 0, 3000]);
 });
