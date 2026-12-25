@@ -19,7 +19,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { isLong, sessionReviewFeatures } from '../../lib/long-review';
+import { isLarge, isLong, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -86,7 +86,6 @@ const EMPTY_RECONCILED: ReturnType<typeof reconcileChoices> = [];
 const EMPTY_READY: Resolution[] = [];
 const EMPTY_PAIR_VIEWS: PairView[] = [];
 const EMPTY_SEGMENT_STATUS_ROWS: SegmentStatusRow[] = [];
-const LARGE_DOC_CHAR_THRESHOLD = 20_000;
 
 const selectWorkspaceCore = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
@@ -392,7 +391,7 @@ export function DocumentWorkspace() {
   }), [draft, structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, segmentPromptReferences, documentEpoch, sourceRevision, targetRevision]);
   const deferred = useDeferredValue(deferredInput);
   const reviewTabActive = !quick && activeTab === 'review';
-  const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
+  const isLargeDraft = isLarge(draft);
   const [settledReviewDraft, setSettledReviewDraft] = useState<{
     documentEpoch: number;
     sourceRevision: number;

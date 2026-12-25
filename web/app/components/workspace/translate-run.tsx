@@ -5,7 +5,7 @@
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
-import { isLong } from '../../../lib/long-review.ts';
+import { isLarge, isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
 import { numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
@@ -112,8 +112,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, lastTranslation, run }), [draft, lastTranslation, run]);
-  // Reading a long manuscript takes a while, so the page is shown first, also when it opens with one.
-  const deferred = useDeferredValue(input, { ...input, draft: EMPTY_DRAFT });
+  // Reading a large manuscript takes a while, so the page is shown first, also when it opens with one.
+  const deferred = useDeferredValue(input, isLarge(draft) ? { ...input, draft: EMPTY_DRAFT } : undefined);
   const blankLong = useMemo(
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
     [deferred.draft],

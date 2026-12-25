@@ -88,6 +88,13 @@ function structuredImportNotice(kind: StructuredFormatKind): string {
 /** Lets the page answer between two steps that each take a while with a long manuscript. */
 const breath = () => new Promise<void>(resolve => { setTimeout(resolve); });
 
+/** Whether a run or one part is being translated. A paused run is not, and `translateInReview` starts a new `docGeneration`. */
+const translating = (host: WorkbenchHost): boolean => {
+  const { tmPreparing, pairTranslating, run } = host.getState();
+  return tmPreparing || pairTranslating !== null
+    || (run.kind === 'translate' && (run.phase === 'running' || run.phase === 'waiting'));
+};
+
 export async function importFile(
   host: WorkbenchHost,
   file?: ImportFileLike,
@@ -120,10 +127,14 @@ export async function importFile(
     return { status: 'error' };
   }
   const mine = host.rt.docGeneration;
-  /** Whether the page has gone on without this import while it was waiting. A changed manuscript is kept, and that is said. */
+  const wasTranslating = translating(host);
+  /**
+   * Whether the page has gone on without this import while it was waiting. A manuscript that was changed, or whose translation
+   * was started or continued, is kept, and that is said.
+   */
   const overtaken = () => {
     if (host.rt.disposed || host.rt.importAttempt !== attempt) return true;
-    if (host.rt.docGeneration === mine) return false;
+    if (host.rt.docGeneration === mine && (wasTranslating || !translating(host))) return false;
     host.setState({ notice: 'importChangedDuringRead' });
     return true;
   };
@@ -224,6 +235,7 @@ export async function importFile(
       || value.format === WORKFILE_FORMAT_V5 || value.format === WORKFILE_FORMAT_V6 || value.format === WORKFILE_FORMAT_V7
       || value.format === WORKFILE_FORMAT_V8;
     await breath();
+    if (overtaken()) return { status: 'ignored' };
     const nextSemantic: SemanticState = {
       ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
       long: longFromWorkfile(value, nextDraft),
