@@ -228,15 +228,21 @@ def build(work: Path, profile: SourceProfile, commit: str, version: dict[str, st
 
 
 def publish(source: Path, target: Path) -> None:
-    """Copy the pin files over; put the old bytes back if one cannot be written."""
-    originals = {name: (target / name).read_bytes() for name in PIN_FILES}
+    """Replace the pin files without ever opening one for writing.
+
+    All four are written beside their targets first, so a full disk or a kill
+    at that stage leaves every target, uncommitted edits included, as it was.
+    """
+    staged = {name: target / f".{name}.new" for name in PIN_FILES}
     try:
-        for name in PIN_FILES:
-            (target / name).write_bytes((source / name).read_bytes())
-    except BaseException:
-        for name, data in originals.items():
-            (target / name).write_bytes(data)
-        raise
+        for name, temporary in staged.items():
+            temporary.write_bytes((source / name).read_bytes())
+            shutil.copymode(target / name, temporary)
+        for name, temporary in staged.items():
+            os.replace(temporary, target / name)
+    finally:
+        for temporary in staged.values():
+            temporary.unlink(missing_ok=True)
 
 
 # Report -----------------------------------------------------------------------

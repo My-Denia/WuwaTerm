@@ -129,8 +129,8 @@ record.
 
 ## Move the pinned game data
 
-The `Upstream data watch` workflow compares upstream with the pin every six
-hours and opens, or comments on, an issue labelled `game-data`. It can also be
+The `Upstream data watch` workflow compares upstream with the pin once a day
+and opens, or comments on, an issue labelled `game-data`. It can also be
 started by hand from the Actions tab. GitHub switches schedules off after 60
 days without repository activity; turn it back on there.
 

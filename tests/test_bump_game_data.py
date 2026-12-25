@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import errno
 import importlib.util
 import io
+import stat
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -67,15 +69,35 @@ def test_a_failed_bump_leaves_the_pin_files_as_they_were(monkeypatch, tmp_path):
     assert bump.main(["--commit", "1" * 40]) == 1
     assert _pin_files(repo) == before
 
-    # A write that fails part way puts the files already written back.
+    # A disk that fills up while writing back costs no pin file, uncommitted
+    # edits included.
     candidate = tmp_path / "candidate"
     candidate.mkdir()
     for name in bump.PIN_FILES:
         (candidate / name).write_bytes(b"new")
-    (candidate / bump.PIN_FILES[-1]).unlink()
-    with pytest.raises(FileNotFoundError):
-        bump.publish(candidate, package)
+    edited = package / bump.PIN_FILES[0]
+    edited.write_bytes(b"uncommitted edit")
+    edited.chmod(0o640)
+    before = _pin_files(repo)
+    write_bytes, written = Path.write_bytes, []
+
+    def disk_fills(path, data):
+        written.append(path)
+        if len(written) > 2:
+            write_bytes(path, b"")  # truncated, and no room to put anything back
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return write_bytes(path, data)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "write_bytes", disk_fills)
+        with pytest.raises(OSError, match="No space left"):
+            bump.publish(candidate, package)
     assert _pin_files(repo) == before
+    assert sorted(path.name for path in package.iterdir()) == sorted(bump.PIN_FILES)
+
+    bump.publish(candidate, package)
+    assert set(_pin_files(repo).values()) == {b"new"}
+    assert stat.S_IMODE(edited.stat().st_mode) == 0o640
 
 
 def test_the_public_summary_truncates_name_lists():

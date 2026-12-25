@@ -6,8 +6,8 @@ name: Upstream data watch
 # repository activity: re-enable it from the Actions tab.
 on:
   schedule:
-    # Every six hours: upstream publishes at no fixed hour.
-    - cron: "23 */6 * * *"
+    # Daily: a game version lasts weeks, so knowing within a day is enough.
+    - cron: "23 3 * * *"
   workflow_dispatch:
 
 concurrency:
