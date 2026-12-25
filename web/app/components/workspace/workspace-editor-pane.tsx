@@ -299,7 +299,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // it: an edited one must not be one click on the main button from being replaced. Where the run can go on from what is
   // there, that is the main action and translating everything again is not.
   const movedOn = lastTranslation?.text === target && lastTranslation.source !== source;
-  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && doc.resumableTranslate() !== 'known'));
+  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && !doc.resumableTranslate()));
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind

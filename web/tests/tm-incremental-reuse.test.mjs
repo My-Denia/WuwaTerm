@@ -480,7 +480,7 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   assert.equal(doc64.getSnapshot().tmReceipt?.reused, 64);
 });
 
-test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs takes them in order, translates the third and says which it took', async () => {
+test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs asks, and told the last is missing translates the third and says what it took', async () => {
   const pA = `甲段：${'文'.repeat(640)}`;
   const pB = `乙段：${'文'.repeat(640)}`;
   const pC = `丙段：${'文'.repeat(600)}`;
@@ -491,8 +491,8 @@ test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs takes
   });
   doc.editText('source', `${pA}\n\n${pB}\n\n${pC}`);
   doc.editText('target', 'Alpha translated.\n\nGamma translated.');
-  assert.equal(doc.resumableTranslate(), 'guess');
-  await doc.startTranslateRun();
+  assert.equal(doc.resumableTranslate(), 'ask');
+  await doc.startTranslateRun('last');
   await flushMicrotasks();
   assert.deepEqual(sentTexts(route), [pC]);
   assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.\n\nThird.');

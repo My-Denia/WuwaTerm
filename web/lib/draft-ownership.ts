@@ -3,7 +3,7 @@
 import { directionOf } from './direction.js';
 import {
   Document, Parts, _ranges, edit, offsets, plan, realign, replace_pair, ownerLists, SPACE, strip, untranslatedSpans,
-  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
+  type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite, type Rule,
   type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
@@ -66,6 +66,24 @@ export function planOf(draft: Draft): Plan {
   let found = plans.get(doc);
   if (!found) plans.set(doc, found = plan(doc));
   return found;
+}
+
+/** `planOf` while `request` fills the draft: what is typed where its next unit goes answers the first paragraphs waiting there. */
+export function planDuring(draft: Draft, request: unknown): Plan {
+  const found = planOf(draft);
+  return request !== undefined && found.short.length ? plan(documentOf(draft), { request }) : found;
+}
+
+/**
+ * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
+ * own: undone, it is asked again.
+ */
+export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): { draft: Draft; notices: Notice[] } {
+  const next = { ...draft };
+  const { document, notices } = plan(documentOf(draft), { missing });
+  setDocument(next, document);
+  unsaid.set(next, isUnsaid(draft));
+  return { draft: next, notices: notices.filter(({ kind }) => kind === 'manual') };
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
@@ -829,22 +847,16 @@ export function ownershipRows(
   }));
 }
 
-// What an edit leaves untranslated or stale. Beside pairs already held, so do 'manual' and 'ambiguous': translation left
-// over was taken for a part, or nobody can tell which part it belongs to.
-const LEFT_BY_EDITS: ReadonlySet<NoticeKind> = new Set(['blocked', 'mixed', 'rewrite', 'changed']);
-const LEFT_BESIDE_PAIRS: ReadonlySet<NoticeKind> = new Set(['manual', 'ambiguous']);
+// Until it is known which part translates which, translation taken for a part of two texts that merely pair, and different
+// line counts, are no news. Beside pairs already held, what was taken for a part is.
+const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept', 'mismatch']);
 
-/**
- * The plan's notices the page says. All of them where it is known which part translates which; else two texts that
- * merely differ are the mismatch notice's business, and only the lines that will not be translated are named: without
- * them nothing on the page tells.
- */
+/** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
 export function noticesToSay(draft: Draft): readonly Notice[] {
   const { notices } = planOf(draft);
-  if (pairingKnown(draft)) return notices;
-  const held = notices.some(({ kind }) => LEFT_BESIDE_PAIRS.has(kind))
-    && [...documentOf(draft).src].some(part => part.owners.length > 0);
-  return notices.filter(({ kind }) => LEFT_BY_EDITS.has(kind) || (held && LEFT_BESIDE_PAIRS.has(kind)));
+  if (pairingKnown(draft) || !notices.some(({ kind }) => NO_NEWS.has(kind))) return notices;
+  const beside = [...documentOf(draft).src].some(part => part.owners.length > 0);
+  return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
 }
 
 /** A state shown in place of another keeps what it had been told, or is told apart by its texts. */

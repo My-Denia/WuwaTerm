@@ -112,11 +112,13 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
-  // A whole translation that lost its blank lines: continuing is offered, never as the main action.
+  // Fewer paragraphs than the source: which are missing is asked, and nothing is sent meanwhile.
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
-  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 2 }), exact: true })).toHaveClass(/secondary-button/);
+  await expect(page.getByTestId('ask-missing')).toContainText(
+    fill(S.translateShort, { from: 1, to: 3, unit: S.translateUnits.paragraph, target: 1 }));
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   await expect(toggle(page)).toBeVisible();
+  expect(rec.translations).toHaveLength(0);
   // One paragraph more than the source: not a translation that could be carried on.
   await fillEditor(page, '#review-target', 'One.\n\nTwo.\n\nThree.\n\nFour.');
   await expect(toggle(page)).toHaveText('检查译文 · 1');
@@ -140,18 +142,33 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   await expect(notice).toHaveCount(0);
 });
 
+test('missing paragraphs that are not the last ones are chosen, and only they are translated', async ({ page }) => {
+  const unit = S.translateUnits.paragraph;
+  const rec = await open(page, SIZES[0]);
+  await openManuscript(page, { review: false });
+  const { source } = longPair(3);
+  await fillEditor(page, '#review-source', source);
+  await fillEditor(page, '#review-target', 'Kept.');
+  await page.getByRole('button', { name: fill(S.translateNotLast, { unit }), exact: true }).click();
+  await page.getByLabel(fill(S.translateMissingStart, { unit }), { exact: true }).selectOption('0');
+  await page.getByLabel(fill(S.translateMissingCount, { unit }), { exact: true }).selectOption('2');
+  expect(rec.translations).toHaveLength(0);
+  await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.\n\nKept.');
+  expect(rec.translations.map(body => plan(body).text)).toEqual(source.split('\n\n').slice(0, 2));
+});
+
 test('a reopened half translation goes on from the next paragraph, and only when asked', async ({ page }) => {
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   const { source } = longPair(3);
-  // What saving a run paused after its first segment leaves in the file; a finished translation that lost its blank
-  // lines looks the same, so continuing is not the main action.
+  // What saving a run paused after its first segment leaves in the file: the last paragraphs are missing, the usual answer.
   const saved = serializeWorkfile({ source, target: 'Kept.', direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'half.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
   await expectEditorContains(page, '#review-target', 'Kept.');
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
-  const next = page.getByRole('button', { name: fill(S.translateFrom, { n: 2 }), exact: true });
-  await expect(next).toHaveClass(/secondary-button/);
+  const next = page.getByRole('button', { name: fill(S.translateFrom, { n: 2, unit: S.translateUnits.paragraph }), exact: true });
+  await expect(next).toHaveClass(/primary-button/);
   await next.click();
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
   expect(rec.translations.map(body => plan(body).text)).toEqual(source.split('\n\n').slice(1));
@@ -165,7 +182,7 @@ test('a reopened half translation goes on from the next paragraph, and only when
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1. Translated 2.');
   await expect(page.getByText(fill(S.translateNotices.mismatch, { lines: '3–5' }))).toHaveCount(0);
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: fill(S.translateFrom, { n: 3 }), exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('ask-missing')).toHaveCount(0);
   await expect(page.locator('.run-phase')).toHaveCount(0);
   expect(rec.translations).toHaveLength(2);
   // Once words in the merged stretch are also changed, the line-count mismatch notice appears for those lines.

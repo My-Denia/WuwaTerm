@@ -302,10 +302,15 @@ export class Document {
   readonly by_line: boolean;
   readonly removed_src: readonly Removed[];
   readonly removed_tgt: readonly Removed[];
+  /**
+   * What is not paired yet is left so until paragraphs arrive: their numbers differ, or agree only since some were taken
+   * out, as between a cut and its paste. A page's own knowledge, never stored.
+   */
+  readonly held: boolean;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
-    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false,
+    removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false,
   ) {
     this.source = source;
     this.target = target;
@@ -315,17 +320,20 @@ export class Document {
     this.by_line = byLine;
     this.removed_src = removedSrc;
     this.removed_tgt = removedTgt;
+    this.held = held;
   }
 
   with(patch: Partial<Pick<Document,
-    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt'>>): Document {
+    'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
-      next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line);
+      next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
+      next.held);
   }
 
   /**
-   * A manuscript that was saved or imported: by its alignments when it has them, else by its paragraphs.
+   * A manuscript that was saved or imported: by its alignments when it has them, else by its paragraphs, one to one. With
+   * fewer in the translation nothing says which are missing: `plan` asks.
    * `confirmed`: translation ranges a person approved before this session.
    */
   static reopen(
@@ -339,6 +347,7 @@ export class Document {
     } else {
       const [src, tgt] = _paired(source, target);
       if (tgt.length > src.length) return Document.seed(source, target).with({ uncertain: true });
+      if (tgt.length < src.length) return Document.seed(source, target);
       const from = offsets(source);
       const to = offsets(target);
       pairs = tgt.map(([x, y], index) => [from.point(src[index]![0]), from.point(src[index]![1]), to.point(x), to.point(y)]);
@@ -620,12 +629,18 @@ function _recover(doc: Document, side: Side): Document {
 export type Rewrite = 'line' | 'run';
 export type Splice = { side: Side; start: number; end: number; text: string; rewrite?: Rewrite };
 
-/** One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left. */
+/**
+ * One replacement of `start:end`; a list is one history step, each splice placed in what the one before it left.
+ *
+ * Paragraphs that pair one to one before an edit moves them are paired first: afterwards their numbers say something else.
+ */
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
 export function edit(doc: Document, splices: readonly Splice[]): Document;
 export function edit(doc: Document, side: Side | readonly Splice[], start = 0, end = 0, text = ''): Document {
   const splices: readonly Splice[] = typeof side === 'string' ? [{ side, start, end, text }] : side;
-  let now = doc;
+  const first = splices.some(splice => splice.side === 'source' || _moves_lines(doc, splice)) ? _settled(doc) : doc;
+  let now = first;
+  const gained: Record<Side, number> = { source: 0, target: 0 };
   for (let i = 0; i < splices.length;) {
     const name = splices[i]!.side;
     const cuts = new _Cuts(now, name);
@@ -638,12 +653,93 @@ export function edit(doc: Document, side: Side | readonly Splice[], start = 0, e
         good = at.length;
       }
       if (!(0 <= splice.start && splice.start <= splice.end && splice.end <= good)) throw new RangeError('invalid edit');
-      now = _splice(now, cuts, name, at.unit(splice.start), at.unit(splice.end), splice.text, splice.rewrite);
+      const [from, to] = [at.unit(splice.start), at.unit(splice.end)];
+      gained[name] += _gain(now[name], from, to, splice.text);
+      now = _splice(now, cuts, name, from, to, splice.text, splice.rewrite);
       good = splice.start;
     }
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
-  return now;
+  if (splices.some(splice => splice.side === 'target' && splice.rewrite)) now = _accepted(first, now);
+  const grown = gained.source > 0 || gained.target > 0;
+  return grown || gained.source < 0 || gained.target < 0 ? now.with({ held: !grown }) : now;
+}
+
+/** The line `at` stands on, `[start, end)`. */
+function _line_at(text: string, at: number, end = at): Span {
+  const after = text.slice(end).search(/[\r\n]/);
+  return [Math.max(rfind(text, '\n', at), rfind(text, '\r', at)) + 1, after < 0 ? text.length : end + after];
+}
+
+/** How many lines with words a replacement adds. */
+function _gain(text: string, start: number, end: number, inserted: string): number {
+  const [a, b] = _line_at(text, start, end);
+  return _rows(text.slice(a, start) + inserted + text.slice(end, b)).length - _rows(text.slice(a, b)).length;
+}
+
+/**
+ * Whether a splice takes whole lines of translation out, brings some, or cuts one in two. Joining lines and typing a new one
+ * do not count: that is how translation is written, and the paragraphs of an unfinished one can agree by chance.
+ */
+function _moves_lines(doc: Document, { start, end, text }: Splice): boolean {
+  const at = offsets(doc.target);
+  if (end > at.length) return false; // placed in what a splice before it left, which has been asked already
+  const [a, b] = [at.unit(start), at.unit(end)];
+  const taken = doc.target.slice(a, b);
+  if (hasInk(taken)) return !hasInk(text) && _rows(taken).some(([x, y]) => _alone(doc.target, a + x, a + y));
+  if (!_break(text)) return false;
+  const [from, to] = _line_at(doc.target, a, b);
+  return hasInk(text) || (hasInk(doc.target.slice(from, a)) && hasInk(doc.target.slice(b, to)));
+}
+
+const _loose = (parts: Parts): boolean => parts.runs.some(run => run.loose);
+
+/** `doc` with translation nobody has given a source paired where its paragraphs answer the waiting ones one to one. */
+function _settled(doc: Document): Document {
+  if (doc.held || !_loose(doc.src) || !_loose(doc.tgt)) return doc;
+  const { document } = _checked(doc, { exact: true });
+  return document.with({ by_line: doc.by_line, held: _loose(document.src) && _loose(document.tgt) });
+}
+
+/** From the first to the last word of each owner on one side, and whether any still is as it was written. */
+function _reaches(parts: Parts): Map<Owner, [number, number, boolean]> {
+  const lists = new Map<readonly Owner[], [number, number, boolean]>();
+  for (const [a, b, p] of _ranges(parts)) {
+    const seen = lists.get(p.owners);
+    if (!seen) lists.set(p.owners, [a, b, p.original]);
+    else [seen[1], seen[2]] = [b, seen[2] || p.original];
+  }
+  const found = new Map<Owner, [number, number, boolean]>();
+  for (const [owners, [a, b, original]] of lists) {
+    for (const k of owners) {
+      const seen = found.get(k);
+      found.set(k, seen ? [Math.min(seen[0], a), Math.max(seen[1], b), seen[2] || original] : [a, b, original]);
+    }
+  }
+  return found;
+}
+
+/** Lines of translation just written anew answer the source as it stands: that it had changed before is no news any more. */
+function _accepted(before: Document, now: Document): Document {
+  const changed = _changed(now, _keys(now.tgt));
+  if (!changed.length) return now;
+  const [was, is, source] = [_reaches(before.tgt), _reaches(now.tgt), _reaches(now.src)];
+  const taken = new Map<Owner, Owner>();
+  for (const k of new Set(changed.flatMap(([, , owners]) => owners))) {
+    const [from, to, original] = is.get(k)!;
+    const old = was.get(k);
+    if (original || (old && now.target.slice(from, to) === before.target.slice(old[0], old[1]))) continue;
+    const [a, b] = source.get(k)!;
+    taken.set(k, { ...k, source: now.source.slice(a, b) });
+  }
+  if (!taken.size) return now;
+  const lists = new Map<readonly Owner[], readonly Owner[]>();
+  const swap = (parts: Parts) => Parts.of([...parts].map(p => {
+    let list = lists.get(p.owners);
+    if (!list) lists.set(p.owners, list = p.owners.some(k => taken.has(k)) ? p.owners.map(k => taken.get(k) ?? k) : p.owners);
+    return list === p.owners ? p : { ...p, owners: list };
+  }));
+  return now.with({ src: swap(now.src), tgt: swap(now.tgt) });
 }
 
 /** Whether one of the next few `pieces` holds `list` itself. */
@@ -806,15 +902,54 @@ export type Slot = { start: number; end: number; at: number; replace?: [number, 
 type InnerSlot = Slot & { before: Span | null; after: Span | null };
 
 /** `kept` is raised by the run, not by `plan`: translation a reopened manuscript already holds, on its first press. */
-export type NoticeKind = 'align' | 'mixed' | 'manual' | 'order' | 'rewrite' | 'changed' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
+export type NoticeKind = 'align' | 'mixed' | 'manual' | 'order' | 'rewrite' | 'changed' | 'short' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
 export type Notice = { kind: NoticeKind; first: number; last: number };
 
 export type DoneRow = {
   start: number; end: number; origin: 'machine' | 'human'; target?: string; baseline?: string; refs?: Ref[];
 };
 
-export type Plan = { document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[] };
-type InnerPlan = Plan & { pending: InnerSlot[] };
+/**
+ * A stretch of source with fewer paragraphs of translation than it has: only the person knows which are missing (notice
+ * `short`). `paragraphs`: where each of its paragraphs is; `translated`: how many stand on the other side.
+ */
+export type Short = { paragraphs: Span[]; translated: number };
+
+export type Plan = { document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[]; short: Short[] };
+type InnerPlan = Plan & { pending: InnerSlot[]; lumped?: boolean };
+
+/**
+ * How translation nobody has given a source is paired with the paragraphs waiting beside it. As many as those: in order.
+ * More: all of it with all of them, or with `exact` not at all. Fewer: not at all, unless the person said which are
+ * `missing` ('last': the last ones of every such stretch; else `count` of them from the paragraph starting at `start`), or
+ * the run `request` is filling the stretch: what is typed there meanwhile answers its first paragraphs.
+ */
+export type Rule = { exact?: true; missing?: 'last' | { start: number; count: number }; request?: unknown };
+
+/**
+ * What the paragraphs of a `Short` are called: `numbers` from 1 in the whole source, by paragraph, or by line where they are
+ * lines of one paragraph.
+ */
+export function numbered(source: string, { paragraphs }: Short): { unit: 'paragraph' | 'line'; numbers: number[] } {
+  const at = offsets(source);
+  const starts = _paragraphs(source).map(([a]) => at.point(a));
+  const numbers = paragraphs.map(([a]) => bisectRight(starts, a));
+  if (numbers.every((number, i) => !i || number > numbers[i - 1]!)) return { unit: 'paragraph', numbers };
+  const breaks = Array.from(source.matchAll(_NEWLINE), match => at.point(match.index));
+  return { unit: 'line', numbers: paragraphs.map(([a]) => bisect(breaks, a) + 1) };
+}
+
+/** `[source, written]` index pairs of a stretch with fewer paragraphs of translation, or null when nobody has said. */
+function _named(source: readonly Span[], written: number, missing: Rule['missing'], from: number): [number, number][] | null {
+  if (!missing) return null;
+  if (missing === 'last') return source.slice(0, written).map((_, i) => [i, i]);
+  const first = source.findIndex(([a]) => from + a === missing.start);
+  if (first < 0 || first > written) return null;
+  const all = source.length - written;
+  const count = first === written ? all : Math.min(missing.count, all);
+  // With more missing further on, only the paragraph after these is known.
+  return Array.from({ length: count === all ? written : first + 1 }, (_, i) => [i < first ? i : i + count, i]);
+}
 
 /** Lines, or with a blank line among them the stretches between blank lines. */
 function _paragraphs(text: string): Span[] {
@@ -836,12 +971,12 @@ function _paired(gap: string, written: string): [Span[], Span[]] {
 
 type _Block = {
   start: number; end: number; keys: Map<Owner, Span>; left: number; right: number;
-  changed: boolean; vacant: boolean; cleared: boolean; stale: Span | null; others: readonly Span[];
+  changed: boolean; stale: Span | null; others: readonly Span[];
 };
 
 const _block = (
   start: number, end: number, keys: Map<Owner, Span>, left = 0, right = 0, changed = false, stale: Span | null = null,
-): _Block => ({ start, end, keys, left, right, changed, vacant: false, cleared: false, stale, others: [] });
+): _Block => ({ start, end, keys, left, right, changed, stale, others: [] });
 
 /** What a text says, spacing and line breaks aside. */
 const _words = (text: string): string => text.replace(ALL_WHITE, '');
@@ -1229,7 +1364,10 @@ function _blocks(
   }
   settle();
   const revised = new Set<Owner>();
-  for (const [key, [, , original]] of targets) if (!original && !live.has(key)) revised.add(key);
+  // Words of the person that read as they did when paired are the translation of a source since deleted, not a new one.
+  for (const [key, [x, y, original]] of targets) {
+    if (!original && !live.has(key) && _words(doc.target.slice(x, y)) !== _words(key.target)) revised.add(key);
+  }
   if (revised.size) {
     for (const [x, y, p] of written) {
       if (p.owners.every(key => !live.has(key)) && p.owners.some(key => revised.has(key))) manual.push([x, y, !p.original]);
@@ -1279,8 +1417,6 @@ function _blocks(
         blocks.push(prev);
       }
       prev.end = b;
-      prev.cleared ||= p.owners.length > 0;
-      prev.vacant ||= !p.owners.length;
       continue;
     }
     let changed = !p.original || p.mixed;
@@ -1481,9 +1617,12 @@ function _break(text: string, fallback = ''): string {
   return /(\r\n|\r|\n)\1?/.exec(text)?.[0] ?? fallback;
 }
 
-export function plan(doc: Document): Plan {
-  const result = _checked(doc);
-  const from = offsets(result.document.source);
+/** What a press would do. `rule`: what is known beyond the texts. */
+export function plan(doc: Document, rule: Rule = PRESS): Plan {
+  const from = offsets(doc.source);
+  const { missing } = rule;
+  const result = _checked(doc, missing && missing !== 'last'
+    ? { ...rule, missing: { ...missing, start: from.unit(missing.start) } } : rule);
   const to = offsets(result.document.target);
   return {
     document: result.document,
@@ -1495,36 +1634,51 @@ export function plan(doc: Document): Plan {
     })),
     notices: result.notices,
     done: result.done.map(row => ({ ...row, start: from.point(row.start), end: from.point(row.end) })),
+    short: result.short.map(({ paragraphs, translated }) => (
+      { paragraphs: paragraphs.map(([a, b]): Span => [from.point(a), from.point(b)]), translated })),
   };
 }
 
-function _checked(doc: Document): InnerPlan {
-  const result = _plan(doc);
+const PRESS: Rule = {};
+/** The last document read: the page asks after every edit what a press would do, and the next edit asks the same. */
+let pressed: { doc: Document; plan: InnerPlan } | null = null;
+
+function _checked(doc: Document, rule: Rule = PRESS): InnerPlan {
+  if (pressed?.doc !== doc) pressed = { doc, plan: _sound(doc, PRESS) };
+  const result = pressed.plan;
+  // Any other rule differs only where a press pairs more with fewer, or leaves fewer unpaired.
+  return (rule.exact ? result.lumped : result.short.length > 0 && rule !== PRESS) ? _sound(doc, rule) : result;
+}
+
+function _sound(doc: Document, rule: Rule): InnerPlan {
+  const result = _plan(doc, rule);
   const ranges = [...result.done, ...result.pending].sort((a, b) => a.start - b.start || a.end - b.end);
   let end = 0;
   for (const range of ranges) {
     if (!(end <= range.start && range.start < range.end && range.end <= doc.source.length)) {
       // A rule left a gap in the model: call no model and ask the user to look.
-      return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: doc.source.split('\n').length }], done: [] };
+      return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: doc.source.split('\n').length }], done: [], short: [] };
     }
     end = range.end;
   }
   return result;
 }
 
-function _plan(given: Document): InnerPlan {
+function _plan(given: Document, rule: Rule): InnerPlan {
   const s = given.source;
   const t = given.target;
   let doc = given;
   if (doc.uncertain) {
     doc = Document.reopen(s, t);
     if (doc.uncertain) {
-      return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: s.split('\n').length }], done: [] };
+      return { document: doc, pending: [], notices: [{ kind: 'align', first: 1, last: s.split('\n').length }], done: [], short: [] };
     }
   }
   let notices: Notice[] = [];
   const pending: InnerSlot[] = [];
   const done: DoneRow[] = [];
+  const short: Short[] = [];
+  let lumped = false;
   let breaks: number[] | null = null;
   const warn: Warn = (a, b, kind) => {
     breaks ??= Array.from(s.matchAll(_NEWLINE), m => m.index);
@@ -1585,20 +1739,32 @@ function _plan(given: Document): InnerPlan {
     if (fills.length) {
       const x = fills[0]![0];
       const y = fills.at(-1)![1];
-      let [source, written] = _paired(s.slice(a, b), t.slice(x, y));
-      if ((block.cleared && block.vacant && written.length < source.length)
-          || fills.some(([l], index) => index > 0 && hasInk(t.slice(fills[index - 1]![1], l)))) {
+      const [source, written] = _paired(s.slice(a, b), t.slice(x, y));
+      if (fills.some(([l], index) => index > 0 && hasInk(t.slice(fills[index - 1]![1], l)))) {
         warn(a, b, 'ambiguous');
         continue;
       }
-      if (written.length > source.length) {
-        written = [[0, y - x]];
-        source = [[0, b - a]];
+      let rows: (readonly [Span, Span])[];
+      if (written.length === source.length) rows = source.map((span, index) => [span, written[index]!]);
+      else if (written.length > source.length) {
+        if (rule.exact) continue;
+        lumped = true;
+        rows = [[[0, b - a], [0, y - x]]];
+      } else {
+        const missing = rule.request !== undefined && _asked(doc, a, b, rule.request) ? 'last' : rule.missing;
+        const named = _named(source, written.length, missing, a);
+        if (!named) {
+          warn(a, b, 'short');
+          short.push({ paragraphs: source.map(([u, v]): Span => [a + u, a + v]), translated: written.length });
+          continue;
+        }
+        rows = named.map(([from, to]) => [source[from]!, written[to]!]);
       }
-      for (let index = 0; index < Math.min(source.length, written.length); index += 1) {
-        const [u, v] = source[index]!;
-        const [l, r] = written[index]!;
-        const typed = fills.some(([i, j, hand]) => hand && i < x + r && x + l < j);
+      let next = 0;
+      for (const [[u, v], [l, r]] of rows) {
+        while (next < fills.length && fills[next]![1] <= x + l) next += 1;
+        let typed = false;
+        for (let i = next; !typed && i < fills.length && fills[i]![0] < x + r; i += 1) typed = fills[i]![2];
         const [first, second] = _pair(s.slice(a + u, a + v), t.slice(x + l, x + r), null, [], typed, typed);
         patches.push([a + u, a + v, first]);
         translations.push([x + l, x + r, second]);
@@ -1631,18 +1797,22 @@ function _plan(given: Document): InnerPlan {
     const spans = translations.map(([a, b]): Span => [a, b]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
     if (spans.some(([start], index) => index > 0 && spans[index - 1]![1] > start)) {
       warn(0, s.length, 'ambiguous');
-      return { document: doc, pending: [], notices, done };
+      return { document: doc, pending: [], notices, done, short };
     }
     const paired = doc.with({ src: _bind(doc.src, patches), tgt: _bind(doc.tgt, translations) });
     notices = [];
     for (const [a, b] of patches) warn(a, b, 'manual');
-    const result = _checked(paired);
-    return { ...result, notices: notices.concat(result.notices) };
+    const result = _checked(paired, rule.missing && rule.missing !== 'last' ? PRESS : rule);
+    return { ...result, notices: notices.concat(result.notices), lumped };
   }
   // Said once: the adopted document no longer carries it.
-  if (doc.by_line) return { document: doc.with({ by_line: false }), pending, notices: notices.concat(_kept(s, done, pending)), done };
-  return { document: doc, pending, notices, done };
+  if (doc.by_line) return { document: doc.with({ by_line: false }), pending, notices: notices.concat(_kept(s, done, pending)), done, short };
+  return { document: doc, pending, notices, done, short };
 }
+
+/** Whether `request` was sent for some of the source `a:b`. */
+const _asked = (doc: Document, a: number, b: number, request: unknown): boolean => (
+  [..._cut(_cut(doc.src, a)[1], b - a)[0]].some(p => p.request === request));
 
 /** One notice for each stretch of lines that stays as already translated. The ranges count as `source` is indexed. */
 function _kept(source: string, done: readonly Range_[], pending: readonly Range_[]): Notice[] {
@@ -1738,7 +1908,7 @@ export function land_over(
   if (!found) return null;
   const b = a + last - first;
   if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
-  for (const slot of _checked(doc).pending) {
+  for (const slot of _checked(doc, { request }).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
     if (slot.replace) {
       const to = offsets(doc.target);
@@ -1858,10 +2028,8 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
   const [blocks, targets] = _blocks(doc, quiet);
   const old = blocks.filter(block => block.keys.size)
     .map(block => [block, _done(block, targets, doc.source, doc.target, quiet, 0)] as const);
-  // What a press would hold, with what was typed paired too.
-  const pairs = _blocks(_checked(doc).document, quiet)[0].filter(block => block.keys.size)
-    .map(block => [block.start, block.end, block.left, block.right] as const);
-  const held = new Set([...pairs, ...old.map(([k]) => [k.start, k.end, k.left, k.right] as const)].map(p => key(...p)));
+  const pairs = blocks.filter(block => block.keys.size).map(block => [block.start, block.end, block.left, block.right] as const);
+  const held = new Set(pairs.map(p => key(...p)));
   // A paragraph over neighbouring pairs whose lines go one to one says nothing more: where each begins and ends, by
   // which run of neighbours it is in.
   const begins = new Map<string, number>();
