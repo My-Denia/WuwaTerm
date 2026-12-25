@@ -506,21 +506,18 @@ write_model_env() {
         || fail "could not create a temporary file beside $code_root/.env; nothing was written"
     if ! (umask 077
         WUWATERM_WIZARD_URL="$1" WUWATERM_WIZARD_KEY="$2" WUWATERM_WIZARD_MODEL="$3" \
-        WUWATERM_WIZARD_PROFILE="${4:-}" WUWATERM_WIZARD_LLM_TIMEOUT="${5:-}" \
-        WUWATERM_WIZARD_REQ_TIMEOUT="${6:-}" awk '
+        WUWATERM_WIZARD_LLM_TIMEOUT="${4:-}" WUWATERM_WIZARD_REQ_TIMEOUT="${5:-}" awk '
             BEGIN {
                 replaced_url = replaced_key = replaced_model = 0
-                replaced_profile = replaced_llm_timeout = replaced_req_timeout = 0
+                replaced_llm_timeout = replaced_req_timeout = 0
                 url_key = "WUWATERM_OPENAI_BASE_URL"; url_val = ENVIRON["WUWATERM_WIZARD_URL"]
                 api_key = "WUWATERM_OPENAI_API_KEY"; api_val = ENVIRON["WUWATERM_WIZARD_KEY"]
                 model_key = "WUWATERM_OPENAI_MODEL"; model_val = ENVIRON["WUWATERM_WIZARD_MODEL"]
-                profile_key = "WUWATERM_PROVIDER_PROFILE"; profile_val = ENVIRON["WUWATERM_WIZARD_PROFILE"]
                 llm_t_key = "WUWATERM_API_LLM_TIMEOUT_SECONDS"; llm_t_val = ENVIRON["WUWATERM_WIZARD_LLM_TIMEOUT"]
                 req_t_key = "WUWATERM_API_REQUEST_TIMEOUT_SECONDS"; req_t_val = ENVIRON["WUWATERM_WIZARD_REQ_TIMEOUT"]
                 url_pat = "^[[:space:]]*(export[[:space:]]+)?" url_key "[[:space:]]*="
                 key_pat = "^[[:space:]]*(export[[:space:]]+)?" api_key "[[:space:]]*="
                 model_pat = "^[[:space:]]*(export[[:space:]]+)?" model_key "[[:space:]]*="
-                profile_pat = "^[[:space:]]*(export[[:space:]]+)?" profile_key "[[:space:]]*="
                 llm_t_pat = "^[[:space:]]*(export[[:space:]]+)?" llm_t_key "[[:space:]]*="
                 req_t_pat = "^[[:space:]]*(export[[:space:]]+)?" req_t_key "[[:space:]]*="
             }
@@ -551,15 +548,6 @@ write_model_env() {
                 }
                 next
             }
-            profile_val != "" && $0 ~ profile_pat {
-                if (!replaced_profile) {
-                    prefix = ""
-                    if (match($0, /^[[:space:]]*export[[:space:]]+/)) prefix = "export "
-                    print prefix profile_key "=" profile_val
-                    replaced_profile = 1
-                }
-                next
-            }
             llm_t_val != "" && $0 ~ llm_t_pat {
                 if (!replaced_llm_timeout) {
                     prefix = ""
@@ -583,7 +571,6 @@ write_model_env() {
                 if (url_val != "" && !replaced_url) print url_key "=" url_val
                 if (api_val != "" && !replaced_key) print api_key "=" api_val
                 if (model_val != "" && !replaced_model) print model_key "=" model_val
-                if (profile_val != "" && !replaced_profile) print profile_key "=" profile_val
                 if (llm_t_val != "" && !replaced_llm_timeout) print llm_t_key "=" llm_t_val
                 if (req_t_val != "" && !replaced_req_timeout) print req_t_key "=" req_t_val
             }
@@ -687,41 +674,26 @@ prompt_llm_wizard() {
     wizard_rhs_url=
     wizard_rhs_key=
     wizard_rhs_model=
-    wizard_rhs_profile=
     wizard_rhs_llm_timeout=
     wizard_rhs_req_timeout=
     if [ "$wizard_write_url" = 1 ]; then wizard_rhs_url=$(env_file_rhs "$wizard_url"); fi
     if [ "$wizard_write_key" = 1 ]; then wizard_rhs_key=$(env_file_rhs "$wizard_key"); fi
     if [ "$wizard_write_model" = 1 ]; then wizard_rhs_model=$(env_file_rhs "$wizard_model"); fi
     if [ "${wizard_choice:-}" = 2 ] || [ "${wizard_choice:-}" = 3 ]; then
-        wizard_is_deepseek=0
-        wizard_url_lc=$(printf '%s' "$wizard_url" | tr '[:upper:]' '[:lower:]')
-        wizard_model_lc=$(printf '%s' "$wizard_model" | tr '[:upper:]' '[:lower:]')
-        case "$wizard_url_lc" in
-            *://deepseek.com|*://deepseek.com/*|*://*.deepseek.com|*://*.deepseek.com/*) wizard_is_deepseek=1 ;;
-        esac
-        case "$wizard_model_lc" in
-            deepseek*|*/deepseek*) wizard_is_deepseek=1 ;;
-        esac
-        if [ "$wizard_is_deepseek" = 0 ]; then
-            if [ -z "$(env_value WUWATERM_PROVIDER_PROFILE || true)" ]; then
-                wizard_rhs_profile='openai'
-            fi
-            wizard_cur_llm_timeout=$(env_value WUWATERM_API_LLM_TIMEOUT_SECONDS || true)
-            if [ -z "$wizard_cur_llm_timeout" ] || [ "$wizard_cur_llm_timeout" = "45" ]; then
-                wizard_rhs_llm_timeout='120'
-            fi
-            wizard_cur_req_timeout=$(env_value WUWATERM_API_REQUEST_TIMEOUT_SECONDS || true)
-            if [ -z "$wizard_cur_req_timeout" ] || [ "$wizard_cur_req_timeout" = "90" ]; then
-                wizard_rhs_req_timeout='180'
-            fi
+        wizard_cur_llm_timeout=$(env_value WUWATERM_API_LLM_TIMEOUT_SECONDS || true)
+        if [ -z "$wizard_cur_llm_timeout" ] || [ "$wizard_cur_llm_timeout" = "45" ]; then
+            wizard_rhs_llm_timeout='120'
+        fi
+        wizard_cur_req_timeout=$(env_value WUWATERM_API_REQUEST_TIMEOUT_SECONDS || true)
+        if [ -z "$wizard_cur_req_timeout" ] || [ "$wizard_cur_req_timeout" = "90" ]; then
+            wizard_rhs_req_timeout='180'
         fi
     fi
     write_model_env "$wizard_rhs_url" "$wizard_rhs_key" "$wizard_rhs_model" \
-        "$wizard_rhs_profile" "$wizard_rhs_llm_timeout" "$wizard_rhs_req_timeout"
+        "$wizard_rhs_llm_timeout" "$wizard_rhs_req_timeout"
     printf 'setup: model settings written to .env (mode 0600); the API key was not printed.\n'
-    if [ -n "$wizard_rhs_profile" ] || [ -n "$wizard_rhs_llm_timeout" ]; then
-        printf 'setup: non-DeepSeek defaults applied (WUWATERM_PROVIDER_PROFILE=openai; raise WUWATERM_API_LLM_TIMEOUT_SECONDS up to 300 in .env for slower reasoning models).\n'
+    if [ -n "$wizard_rhs_llm_timeout" ]; then
+        printf 'setup: LLM timeout set to 120s for non-DeepSeek endpoints; raise WUWATERM_API_LLM_TIMEOUT_SECONDS (up to 300) in .env if a slower reasoning model times out.\n'
     fi
 }
 

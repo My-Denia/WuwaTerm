@@ -174,7 +174,6 @@ from .knowledge_runtime import (
     project_knowledge_query_result as project_knowledge_query_result,
 )
 from .llm_transport import (
-    LLM_FAILURE_DETAIL_CODES as LLM_FAILURE_DETAIL_CODES,
     LlmFailureDetail as LlmFailureDetail,
     llm_failure_detail_for_wire as llm_failure_detail_for_wire,
     warm_model_tls as warm_model_tls,
@@ -189,10 +188,7 @@ from .prompt_references import (
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
 )
-from .provider_capabilities import (
-    DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE,
-    default_provider_profile_for_endpoint,
-)
+from .provider_capabilities import DEFAULT_PROVIDER_PROFILE as DEFAULT_PROVIDER_PROFILE
 from .sentence import (
     DEFAULT_LLM_MAX_CONCURRENCY,
     LLMFailureDiagnostic,  # Intentionally re-exported for adapters.
@@ -1487,10 +1483,7 @@ def build_translator(
     if provider_profile is not None:
         resolved_profile = provider_profile
     elif llm_config is not None:
-        resolved_profile = default_provider_profile_for_endpoint(
-            llm_config.normalized_base_url(),
-            llm_config.normalized_model(),
-        )
+        resolved_profile = DEFAULT_PROVIDER_PROFILE
     else:
         resolved_profile = resolve_provider_profile_from_env(logger=LOGGER)
     return SentenceTranslator(

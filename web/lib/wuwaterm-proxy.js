@@ -418,7 +418,7 @@ function validErrorBody(value) {
     && plainObject(value.error)
     && API_ERROR_CODES.has(value.error.code)
     && boundedText(value.error.message, 2_000)
-    && (value.error.detail === undefined || value.error.detail === null || LLM_FAILURE_DETAILS.includes(value.error.detail))
+    && (value.error.detail === undefined || value.error.detail === null || boundedText(value.error.detail, 128))
     && boundedText(value.request_id);
 }
 

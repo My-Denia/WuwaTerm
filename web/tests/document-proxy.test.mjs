@@ -277,7 +277,7 @@ test('document error detail is forwarded only to self-hosted/local runtimes and 
   assert.match(pubText, /"code":"llm_unavailable"/u);
   assert.equal(pubText.includes('auth_failed'), false);
 
-  const { environment: selfBase } = pool();
+  const { db: selfDb, environment: selfBase } = pool();
   const selfhostEnv = {
     ...selfBase,
     WUWATERM_RUNTIME_MODE: 'selfhost',
@@ -300,4 +300,17 @@ test('document error detail is forwarded only to self-hosted/local runtimes and 
   selfUp.stream().end();
   const selfText = await selfRes.text();
   assert.match(selfText, /"detail":"auth_failed"/u);
+
+  // Unknown future Core detail code must not break error forwarding (filtered out instead of schema error).
+  selfDb.advance(61);
+  const futureUp = core();
+  const futureRes = await proxyDocumentTranslationRequest({ environment: selfhostEnv, input: INPUT, fetchImpl: futureUp.fetchImpl });
+  futureUp.stream().push(
+    START,
+    sse('error', { request_id: 'r-fut', code: 'llm_unavailable', message: 'down', detail: 'future_core_code', retryable: true, usage: { model_calls: 0 } }),
+  );
+  futureUp.stream().end();
+  const futureText = await futureRes.text();
+  assert.match(futureText, /"code":"llm_unavailable"/u);
+  assert.equal(futureText.includes('future_core_code'), false);
 });

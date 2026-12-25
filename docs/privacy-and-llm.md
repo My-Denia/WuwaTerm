@@ -200,14 +200,12 @@ Optional LLM environment variables:
   in-flight LLM calls.
 - `WUWATERM_PROVIDER_PROFILE` and `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
   optional declarative provider capability profiles controlling how semantic
-  reasoning effort levels map onto outbound wire fields. When unset, DeepSeek
-  endpoints/models (and unconfigured environments) use the DeepSeek
-  OpenAI-compatible profile (`minimal`/`low` -> `low`,
+  reasoning effort levels map onto outbound wire fields (defaulting to the
+  DeepSeek OpenAI-compatible profile: `minimal`/`low` -> `low`,
   `medium`/`high`/`xhigh` -> `high`, `max`/`ultra` -> `max`, `omit` -> no
-  reasoning fields, `disabled` -> `thinking: {"type": "disabled"}`), while
-  other configured OpenAI-compatible endpoints default to `openai_reasoning`
-  (omitting DeepSeek's `thinking` field when disabled). Built-in presets also
-  include `openai_reasoning` (`openai`), `neon_gateway`, and `omit_all`.
+  reasoning fields, `disabled` -> `thinking: {"type": "disabled"}`). Built-in
+  presets also include `openai_reasoning` (`openai`), `neon_gateway`, and
+  `omit_all`.
 - `WUWATERM_TRANSLATION_THINKING_ZH_EN` (requests translating Chinese into
   English) and `WUWATERM_TRANSLATION_THINKING_EN_ZH` (English into Chinese),
   defaulting to `disabled` in both directions; `disabled`, `minimal`, `low`,
@@ -235,25 +233,33 @@ Optional LLM environment variables:
 
 ### Provider Compatibility
 
-Non-DeepSeek OpenAI-compatible endpoints do not receive DeepSeek's `thinking`
-field by default. When an endpoint explicitly rejects an optional parameter
-(`thinking`, `reasoning_effort`, `temperature`, or `max_tokens`) with HTTP 400,
-WuwaTerm drops that parameter (or replaces `max_tokens` with
-`max_completion_tokens` when requested), retries once within the active budget,
-and remembers the adaptation in-process for that `(base_url, model)` pair once
-the retry succeeds. Logs name only the closed parameter token and adaptation
-action; they never copy the provider's error message, source text, secrets, or
-URL.
+Both translation and semantic review send their configured optional fields
+(`thinking`, `reasoning_effort`, `temperature`, `max_tokens`) without inferring
+support from the URL or model name. When an endpoint rejects an optional
+parameter with HTTP 400/422 (excluding quota, authentication, unknown-model,
+and context-length errors), WuwaTerm drops that parameter (or replaces
+`max_tokens` with `max_completion_tokens` when requested), retries once per
+rejected parameter within the active budget, and remembers the adaptation
+in-process per `(base_url, model, parameter, value)` once a retry succeeds.
+For `thinking`, an initial generic 400/422 also drops and retries once; once a
+`(parameter, value)` pair has succeeded on that endpoint, a later generic 400
+never drops it unless the error names that parameter. Logs name only the closed
+parameter token and action; they never copy the provider's error message,
+source text, secrets, or URL.
 
-Other failures — HTTP 401/403 (`auth_failed`), HTTP 404 or unknown-model 400
-(`model_not_found`), unrecoverable HTTP 400/422 (`invalid_parameters`),
-timeouts (`timeout`), length truncation (`truncated_output`), upstream 5xx
-(`upstream_error`), and connection failures (`connection_failed`) — are never
-retried by parameter adaptation. When the API responds with HTTP 503
-`llm_unavailable` (or an SSE `error` event with `code: "llm_unavailable"`), it
-attaches that closed, safe `detail` code so self-hosted clients can guide the
-operator without exposing credentials, URLs, or raw upstream text. Public site
-proxies strip `detail` before sending responses to browsers.
+Other failures — HTTP 401/403 or invalid-key 400 (`auth_failed`), HTTP 402
+(`insufficient_balance`), HTTP 404 or unknown-model 400 (`model_not_found`),
+unrecoverable HTTP 400/422 (`invalid_parameters`), timeouts (`timeout`), length
+truncation (`truncated_output`), upstream 5xx or stream error frames
+(`upstream_error`), malformed 200 responses (`invalid_response`), and
+connection failures (`connection_failed`) — are never retried by parameter
+adaptation. Structured quota signals take precedence over 401/403/404 and keep
+the `budget` classification; HTTP 402 stays `insufficient_balance` so document
+streams do not misreport it as rate limiting. When the API responds with HTTP
+503 `llm_unavailable` (or an SSE `error` event with `code: "llm_unavailable"`),
+it attaches that closed, safe `detail` code so self-hosted clients can guide
+the operator without exposing credentials, URLs, or raw upstream text. Public
+site proxies strip `detail` before sending responses to browsers.
 
 ## Configuration Validation
 

@@ -48,11 +48,13 @@ export const DOCUMENT_PARTIAL_REASONS = Object.freeze(['unit_limit', 'time_limit
 export const LLM_FAILURE_DETAILS = Object.freeze([
   'not_configured',
   'auth_failed',
+  'insufficient_balance',
   'model_not_found',
   'invalid_parameters',
   'timeout',
   'truncated_output',
   'upstream_error',
+  'invalid_response',
   'connection_failed',
 ]);
 
@@ -82,7 +84,7 @@ const VALID = {
     && (value.reason === undefined || value.reason === null || DOCUMENT_PARTIAL_REASONS.includes(value.reason))
     && delay(value.retry_after) && plain(value.usage) && count(value.usage.model_calls),
   error: value => boundedText(value.request_id) && boundedText(value.code, 128) && boundedText(value.message, 1_000)
-    && (value.detail === undefined || value.detail === null || LLM_FAILURE_DETAILS.includes(value.detail))
+    && (value.detail === undefined || value.detail === null || boundedText(value.detail, 128))
     && typeof value.retryable === 'boolean' && delay(value.retry_after) && plain(value.usage) && count(value.usage.model_calls),
 };
 

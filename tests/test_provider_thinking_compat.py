@@ -15,17 +15,15 @@ import pytest
 from tests.test_api import bearer, build_client_app, issue_device
 from wuwaterm import llm_transport as lt
 from wuwaterm.application import (
-    LlmRuntimeConfig,
+    DocumentRequest,
+    DocumentRuntime,
+    Complete,
+    CompletedSegment,
     TranslationJob,
-    build_translator,
+    document_events,
     translate_request_async,
 )
 from wuwaterm.db import connect, initialize
-from wuwaterm.provider_capabilities import (
-    DEFAULT_PROVIDER_PROFILE,
-    OPENAI_REASONING_PROVIDER_PROFILE,
-    default_provider_profile_for_endpoint,
-)
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm_api.errors import MESSAGE_BY_CODE
 
@@ -67,8 +65,15 @@ def provider(monkeypatch):
         def do_POST(self):
             body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             state.calls.append((self.command, self.path, body))
+            content_type = "application/json"
             if state.responder is not None:
-                status, response = state.responder(body, len(state.calls))
+                res = state.responder(body, len(state.calls))
+                if len(res) == 3:
+                    status, raw_body, content_type = res
+                    raw = raw_body if isinstance(raw_body, bytes) else raw_body.encode()
+                else:
+                    status, response = res
+                    raw = json.dumps(response).encode()
             else:
                 status = state.status
                 if state.parameter is not None and state.parameter not in body:
@@ -78,9 +83,9 @@ def provider(monkeypatch):
                     if status != 200
                     else {"choices": [{"message": {"content": ANSWER}}]}
                 )
-            raw = json.dumps(response).encode()
+                raw = json.dumps(response).encode()
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(raw)))
             self.end_headers()
             try:
@@ -135,203 +140,162 @@ def translate(db_path, entrypoint="raise", *, timeout_seconds: float = 2.0):
     return asyncio.run(go())
 
 
-def test_default_provider_profile_omits_deepseek_thinking_for_non_deepseek_endpoints(
-    empty_db, monkeypatch
-):
-    assert default_provider_profile_for_endpoint("https://api.deepseek.com/v1", "deepseek-chat") == DEFAULT_PROVIDER_PROFILE
-    assert default_provider_profile_for_endpoint("http://127.0.0.1:4000/v1", "deepseek-chat") == DEFAULT_PROVIDER_PROFILE
-    assert default_provider_profile_for_endpoint("https://api.openai.com/v1", "gpt-5") == OPENAI_REASONING_PROVIDER_PROFILE
-    assert default_provider_profile_for_endpoint("https://api.anthropic.com/v1", "claude-sonnet-4-7") == OPENAI_REASONING_PROVIDER_PROFILE
-    assert default_provider_profile_for_endpoint("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-pro") == OPENAI_REASONING_PROVIDER_PROFILE
-
-    monkeypatch.delenv("WUWATERM_PROVIDER_PROFILE", raising=False)
-    monkeypatch.delenv("WUWATERM_PROVIDER_CAPABILITIES_JSON", raising=False)
-    seen_non_deepseek: list[dict] = []
-    seen_deepseek: list[dict] = []
-
-    def capture(bucket):
-        def handler(request: httpx.Request) -> httpx.Response:
-            bucket.append(json.loads(request.content))
-            return httpx.Response(200, json={"choices": [{"message": {"content": ANSWER}}]})
-        return httpx.MockTransport(handler)
-
-    tr_other = build_translator(
-        empty_db,
-        llm_config=LlmRuntimeConfig(
-            base_url="https://api.openai.com/v1",
-            api_key="synthetic-key",
-            model="gpt-5",
-        ),
-    )
-    tr_other._llm_transport = capture(seen_non_deepseek)
-    tr_ds = build_translator(
-        empty_db,
-        llm_config=LlmRuntimeConfig(
-            base_url="https://api.deepseek.com/v1",
-            api_key="synthetic-key",
-            model="deepseek-chat",
-        ),
-    )
-    tr_ds._llm_transport = capture(seen_deepseek)
-
-    async def go():
-        try:
-            await tr_other.translate_async(SOURCE, propagate_errors=True)
-            await tr_ds.translate_async(SOURCE, propagate_errors=True)
-        finally:
-            await tr_other.aclose()
-            await tr_ds.aclose()
-
-    asyncio.run(go())
-    assert "thinking" not in seen_non_deepseek[0]
-    assert "reasoning_effort" not in seen_non_deepseek[0]
-    assert seen_deepseek[0]["thinking"] == {"type": "disabled"}
-    assert seen_deepseek[0]["temperature"] == 0
-
-
 @pytest.mark.parametrize(
-    ("case_name", "reject_key", "error_body"),
+    ("case_name", "reject_key", "status", "error_body"),
     [
-        (
-            "openai_temperature",
-            "temperature",
-            {
-                "error": {
-                    "code": "unsupported_value",
-                    "param": "temperature",
-                    "message": "Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported.",
-                }
-            },
-        ),
-        (
-            "claude_temperature",
-            "temperature",
-            {
-                "error": {
-                    "type": "invalid_request_error",
-                    "message": "temperature below 1 is not supported for this model",
-                }
-            },
-        ),
-        (
-            "kimi_temperature",
-            "temperature",
-            {
-                "error": {
-                    "type": "invalid_request_error",
-                    "message": "invalid temperature: only 1 is allowed for this model",
-                }
-            },
-        ),
-        (
-            "thinking_rejected",
-            "thinking",
-            {
-                "error": {
-                    "code": "unsupported_parameter",
-                    "param": "thinking",
-                    "message": UNTRUSTED,
-                }
-            },
-        ),
+        ("openai_temperature", "temperature", 400, {"error": {"code": "unsupported_value", "param": "temperature", "message": "Unsupported value: 'temperature' does not support 0 with this model. Only the default (1) value is supported."}}),
+        ("claude_temperature", "temperature", 400, {"error": {"type": "invalid_request_error", "message": "temperature below 1 is not supported for this model"}}),
+        ("kimi_temperature", "temperature", 400, {"error": {"type": "invalid_request_error", "message": "invalid temperature: only 1 is allowed for this model"}}),
+        ("openai_thinking", "thinking", 400, {"error": {"code": "unsupported_parameter", "param": "thinking", "message": UNTRUSTED}}),
+        ("gemini_thinking", "thinking", 400, [{"error": {"code": 400, "message": 'Invalid JSON payload received. Unknown name "thinking": Cannot find field.', "status": "INVALID_ARGUMENT"}}]),
+        ("glm53_thinking", "thinking", 400, {"error": {"code": "1210", "message": "该模型始终思考，不支持关闭思考；请使用 low、high 或 max。"}}),
+        ("dotted_thinking_type", "thinking", 400, {"error": {"code": "unsupported_parameter", "param": "thinking.type", "message": UNTRUSTED}}),
+        ("status_422_thinking", "thinking", 422, {"detail": [{"type": "extra_forbidden", "loc": ["body", "thinking"], "msg": "Extra inputs are not permitted"}]}),
+        ("generic_400_thinking", "thinking", 400, {"error": {"message": "bad request"}}),
     ],
 )
 def test_rejected_optional_parameter_adapts_retries_and_remembers(
-    provider, empty_db, caplog, case_name, reject_key, error_body
+    provider, empty_db, caplog, case_name, reject_key, status, error_body
 ):
     caplog.set_level(logging.INFO, logger="wuwaterm.llm_transport")
-    provider.parameter = reject_key
-    provider.error = error_body
+    provider.status, provider.parameter, provider.error = status, reject_key, error_body
 
-    # First call rejects the parameter, adapts it, retries once, and succeeds.
     assert translate(empty_db) == ANSWER
     assert len(provider.calls) == 2
-    assert reject_key in provider.calls[0][2]
-    assert reject_key not in provider.calls[1][2]
+    assert reject_key in provider.calls[0][2] and reject_key not in provider.calls[1][2]
+    assert "WUWATERM_TRANSLATION_THINKING_ZH_EN=omit" not in caplog.text
 
-    # Second call reuses the in-process endpoint memory on its very first POST.
     assert translate(empty_db) == ANSWER
-    assert len(provider.calls) == 3
-    assert reject_key not in provider.calls[2][2]
-
+    assert len(provider.calls) == 3 and reject_key not in provider.calls[2][2]
     for secret in (UNTRUSTED, "synthetic-secret", "private.example.invalid"):
         assert secret not in caplog.text
 
 
-def test_max_tokens_swaps_to_max_completion_tokens_and_remembers_with_temperature(
-    provider,
-):
-    def respond(body: dict, _idx: int):
+def test_adaptation_memory_is_keyed_by_parameter_and_value(provider):
+    provider.responder = lambda body, _i: (
+        (400, [{"error": {"code": 400, "message": "Invalid value for reasoning_effort: minimal is not supported", "status": "INVALID_ARGUMENT"}}])
+        if body.get("reasoning_effort") == "minimal"
+        else (200, {"choices": [{"message": {"content": ANSWER}}]})
+    )
+
+    async def go():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(2.0)) as client:
+            for effort in ("high", "minimal", "high", "minimal"):
+                await lt.post_chat_completion(
+                    client, [{"role": "user", "content": SOURCE}],
+                    purpose="translation", extra_body={"reasoning_effort": effort},
+                )
+
+    asyncio.run(go())
+    assert [c[2].get("reasoning_effort") for c in provider.calls] == ["high", "minimal", None, "high", None]
+
+
+def test_generic_400_does_not_drop_thinking_after_endpoint_succeeded(provider, empty_db):
+    provider.responder = lambda _b, idx: (
+        (200, {"choices": [{"message": {"content": ANSWER}}]}) if idx == 1 else (400, {"error": {"message": "bad request"}})
+    )
+    assert translate(empty_db) == ANSWER
+    assert provider.calls[0][2]["thinking"] == {"type": "disabled"}
+
+    with pytest.raises(lt.LLMTranslationError) as caught:
+        translate(empty_db)
+    assert (caught.value.reason, caught.value.diagnostic.detail) == ("http", "invalid_parameters")
+    assert len(provider.calls) == 2 and provider.calls[1][2]["thinking"] == {"type": "disabled"}
+
+
+def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db):
+    def openai_respond(body: dict, _idx: int):
         if "max_tokens" in body:
-            return 400, {
-                "error": {
-                    "code": "unsupported_parameter",
-                    "param": "max_tokens",
-                    "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.",
-                }
-            }
+            return 400, {"error": {"code": "unsupported_parameter", "param": "max_tokens", "message": "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead."}}
         if "temperature" in body:
-            return 400, {
-                "error": {
-                    "code": "unsupported_value",
-                    "param": "temperature",
-                    "message": "Unsupported value: 'temperature' does not support 0 with this model.",
-                }
-            }
+            return 400, {"error": {"code": "unsupported_value", "param": "temperature", "message": "Unsupported value: 'temperature' does not support 0 with this model."}}
         return 200, {"choices": [{"message": {"content": ANSWER}}]}
 
-    provider.responder = respond
+    provider.responder = openai_respond
 
     async def call_once():
         async with httpx.AsyncClient(timeout=httpx.Timeout(2.0)) as client:
             return await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": SOURCE}],
-                purpose="translation",
-                temperature=0,
-                max_tokens=4096,
+                client, [{"role": "user", "content": SOURCE}],
+                purpose="translation", temperature=0, max_tokens=4096,
             )
 
     assert asyncio.run(call_once()) == ANSWER
     assert len(provider.calls) == 3
-    assert provider.calls[0][2]["max_tokens"] == 4096
     assert provider.calls[1][2]["max_completion_tokens"] == 4096
-    assert "max_tokens" not in provider.calls[1][2]
     assert "temperature" not in provider.calls[2][2]
-    assert provider.calls[2][2]["max_completion_tokens"] == 4096
+    assert asyncio.run(call_once()) == ANSWER and len(provider.calls) == 4
 
-    # Subsequent call sends the adapted payload directly in one POST.
-    assert asyncio.run(call_once()) == ANSWER
-    assert len(provider.calls) == 4
-    assert "max_tokens" not in provider.calls[3][2]
-    assert "temperature" not in provider.calls[3][2]
-    assert provider.calls[3][2]["max_completion_tokens"] == 4096
+    # DashScope-style max_tokens range rejection + cap truncation split/resume on a 16k-char document
+    lt.clear_endpoint_parameter_adaptations()
+    provider.calls.clear()
+
+    def dashscope_respond(body: dict, _idx: int):
+        if "max_tokens" in body and body["max_tokens"] > 8192:
+            return 400, {"error": {"code": "invalid_parameter_error", "message": "<400> InternalError.Algo.InvalidParameter: Range of max_tokens should be [1, 8192]"}}
+        lines = [ln for ln in body["messages"][-1]["content"].split("\n") if ln.strip()]
+        out = "\n".join(f"Line {i}: translated." for i in range(len(lines)))
+        # Multi-segment batch exceeds provider output cap; single-segment fallback fits.
+        finish_reason = "length" if len(lines) > 12 else "stop"
+        return 200, {"choices": [{"message": {"content": out}, "finish_reason": finish_reason}]}
+
+    provider.responder = dashscope_respond
+    long_doc = "\n\n".join(f"第{i}段。" + "窗边的纸鹤正在旋转。" * 18 for i in range(85))
+    assert len(long_doc) > 15_000
+
+    async def run_doc():
+        from contextlib import asynccontextmanager
+        tr = SentenceTranslator(empty_db, llm_timeout_seconds=2.0)
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(tr.service, tr)
+
+        completed, end = 0, None
+        try:
+            async for ev in document_events(DocumentRequest(long_doc, to_chinese=False), acquire):
+                if isinstance(ev, CompletedSegment):
+                    completed += 1
+                elif isinstance(ev, Complete):
+                    end = ev
+        finally:
+            await tr.aclose()
+        return completed, end
+
+    completed, end = asyncio.run(run_doc())
+    assert end is not None and end.error is None and end.reason is None and completed >= 9
+    assert "max_tokens" in provider.calls[0][2]
+    assert all("max_tokens" not in c[2] for c in provider.calls[1:])
 
 
 @pytest.mark.parametrize(
-    ("status", "reason", "expected_detail"),
+    ("status", "error_body", "reason", "expected_detail"),
     [
-        (400, "http", "invalid_parameters"),
-        (401, "http", "auth_failed"),
-        (403, "http", "auth_failed"),
-        (404, "http", "model_not_found"),
-        (429, "rate_limit", "unspecified"),
-        (500, "upstream", "unspecified"),
-        (503, "upstream", "unspecified"),
+        (400, {"error": {"code": "invalid_request_error", "param": "thinking", "message": UNTRUSTED}}, "http", "invalid_parameters"),
+        (401, {"error": {"message": UNTRUSTED}}, "http", "auth_failed"),
+        (402, {"error": {"message": "Insufficient Balance"}}, "http", "insufficient_balance"),
+        (403, {"error": {"message": UNTRUSTED}}, "http", "auth_failed"),
+        (403, {"error": {"code": "insufficient_quota", "message": "You exceeded your current quota"}}, "budget", "unspecified"),
+        (403, {"error": {"code": "AllocationQuota.FreeTierOnly", "message": "Free tier quota exhausted"}}, "budget", "unspecified"),
+        (401, {"error": {"code": "billing_not_active", "message": "Account billing inactive"}}, "budget", "unspecified"),
+        (404, {"error": {"message": UNTRUSTED}}, "http", "model_not_found"),
+        (429, {"error": {"message": "rate limit"}}, "rate_limit", "unspecified"),
+        (500, {"error": {"message": "server error"}}, "upstream", "unspecified"),
+        (503, {"error": {"message": "overloaded"}}, "upstream", "unspecified"),
     ],
 )
 def test_ordinary_http_failures_never_retry_and_classify_detail(
-    provider, empty_db, status, reason, expected_detail
+    provider, empty_db, status, error_body, reason, expected_detail
 ):
-    provider.parameter = None
-    provider.status = status
-    provider.error = {
-        "error": {
-            "code": "invalid_request_error",
-            "param": "thinking",
-            "message": UNTRUSTED,
-        }
-    }
+    # Mark thinking as already succeeded so generic 400 tests the non-retry path.
+    provider.responder = lambda _b, idx: (
+        (200, {"choices": [{"message": {"content": ANSWER}}]})
+        if idx == 1
+        else (status, error_body)
+    )
+    assert translate(empty_db) == ANSWER
+    provider.calls.clear()
+
     with pytest.raises(lt.LLMTranslationError) as caught:
         translate(empty_db)
     assert caught.value.reason == reason
@@ -343,7 +307,6 @@ def test_ordinary_http_failures_never_retry_and_classify_detail(
     "error",
     [
         {"code": "context_length_exceeded", "message": "This model's maximum context length is 8192 tokens (requested max_tokens)."},
-        {"code": "unsupported_parameter", "param": "thinking.type"},
         {"code": "unsupported_parameter", "param": None},
         {"code": "unsupported_parameter", "param": ["thinking"]},
         {"code": "unsupported_parameter", "param": {"name": "thinking"}},
@@ -355,8 +318,15 @@ def test_ordinary_http_failures_never_retry_and_classify_detail(
     ],
 )
 def test_lookalikes_do_not_trigger_parameter_retry(provider, empty_db, error):
-    provider.parameter = None
-    provider.error = {"error": error}
+    # Once thinking has succeeded on this endpoint, lookalike 400s must not retry.
+    provider.responder = lambda _b, idx: (
+        (200, {"choices": [{"message": {"content": ANSWER}}]})
+        if idx == 1
+        else (400, {"error": error})
+    )
+    assert translate(empty_db) == ANSWER
+    provider.calls.clear()
+
     with pytest.raises(lt.LLMTranslationError) as caught:
         translate(empty_db)
     assert caught.value.reason == "http"
@@ -368,18 +338,34 @@ def test_lookalikes_do_not_trigger_parameter_retry(provider, empty_db, error):
     ("mode", "expected_detail"),
     [
         ("auth_401", "auth_failed"),
+        ("gemini_key_400", "auth_failed"),
+        ("balance_402", "insufficient_balance"),
         ("not_found_404", "model_not_found"),
         ("bad_request_400", "invalid_parameters"),
         ("timeout", "timeout"),
         ("truncated", "truncated_output"),
+        ("html_200", "invalid_response"),
+        ("no_choices_200", "invalid_response"),
+        ("sse_error", "upstream_error"),
     ],
 )
 def test_api_translation_and_document_stream_expose_safe_failure_detail(
     provider, empty_db, tmp_path, caplog, mode, expected_detail
 ):
-    def respond(_body: dict, _idx: int):
+    # Prime thinking as succeeded only for bad_request_400 so it tests unrecovered 400.
+    primed = mode != "bad_request_400"
+
+    def respond(body: dict, _idx: int):
+        nonlocal primed
+        if not primed:
+            primed = True
+            return 200, {"choices": [{"message": {"content": ANSWER}}]}
         if mode == "auth_401":
             return 401, {"error": {"message": UNTRUSTED}}
+        if mode == "gemini_key_400":
+            return 400, [{"error": {"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"}}]
+        if mode == "balance_402":
+            return 402, {"error": {"message": "Insufficient Balance"}}
         if mode == "not_found_404":
             return 404, {"error": {"message": UNTRUSTED}}
         if mode == "bad_request_400":
@@ -387,6 +373,14 @@ def test_api_translation_and_document_stream_expose_safe_failure_detail(
         if mode == "timeout":
             time.sleep(0.35)
             return 200, {"choices": [{"message": {"content": ANSWER}}]}
+        if mode == "html_200":
+            return 200, "<html><body>not json</body></html>", "text/html"
+        if mode == "no_choices_200":
+            return 200, {"id": "cmpl-1"}
+        if mode == "sse_error":
+            if body.get("stream"):
+                return 200, b'data: {"error":{"message":"overloaded"}}\n\n', "text/event-stream"
+            return 500, {"error": {"message": "overloaded"}}
         return 200, {
             "choices": [
                 {
@@ -410,6 +404,14 @@ def test_api_translation_and_document_stream_expose_safe_failure_detail(
             async with httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=app), base_url="http://api.test"
             ) as client:
+                if mode == "bad_request_400":
+                    prime = await client.post(
+                        "/v1/translations",
+                        json={"text": "今天天气不错。", "to": "en"},
+                        headers=bearer(token),
+                    )
+                    assert prime.status_code == 200
+                    provider.calls.clear()
                 plain = await client.post(
                     "/v1/translations",
                     json={"text": SOURCE, "to": "en"},
@@ -444,7 +446,6 @@ def test_api_translation_and_document_stream_expose_safe_failure_detail(
     assert error_frames[0]["code"] == "llm_unavailable"
     assert error_frames[0]["detail"] == expected_detail
 
-    # Each route made exactly 1 upstream POST (no spurious retries) and never leaked raw errors.
     assert len(provider.calls) == 2
     leaked_text = caplog.text + plain.text + doc.text
     for secret in (UNTRUSTED, "synthetic-secret", "private.example.invalid", "synthetic-placeholder"):

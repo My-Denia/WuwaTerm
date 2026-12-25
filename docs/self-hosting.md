@@ -478,9 +478,8 @@ written by `--with-telegram` — not in Core's `.env`.
 `WUWATERM_OPENAI_BASE_URL`, `WUWATERM_OPENAI_API_KEY`, `WUWATERM_OPENAI_MODEL`,
 plus the timeout and concurrency bounds beside them, optional provider profile
 settings (`WUWATERM_PROVIDER_PROFILE` / `WUWATERM_PROVIDER_CAPABILITIES_JSON`,
-automatically choosing DeepSeek for DeepSeek endpoints/models and standard
-OpenAI-compatible `openai_reasoning` for other configured endpoints when unset),
-and `WUWATERM_TRANSLATION_THINKING_ZH_EN` and
+defaulting to the DeepSeek OpenAI-compatible effort mapping), and
+`WUWATERM_TRANSLATION_THINKING_ZH_EN` and
 `WUWATERM_TRANSLATION_THINKING_EN_ZH` (default `disabled` in both directions
 since the 2026-12-14 same-thinking evaluation; `omit` sends no reasoning field,
 so the provider default applies, and any explicit `disabled`, `minimal`, `low`,
@@ -503,16 +502,20 @@ unless it runs with `--with-corpus` (the builder entrypoint forwards it:
 it; `POST /v1/knowledge/inspect` uses it for official bilingual lines.
 
 An OpenAI-compatible endpoint may reject optional parameters (`thinking`,
-`reasoning_effort`, `temperature`, or `max_tokens`). Non-DeepSeek endpoints do
-not receive DeepSeek's `thinking` field by default. When an endpoint explicitly
-rejects one of those optional parameters with HTTP 400, WuwaTerm drops that
-parameter (or swaps `max_tokens` to `max_completion_tokens` when requested),
-retries once, and remembers the adaptation in-process for that endpoint and
-model. Non-parameter failures (401/403/404, quota, context length, timeouts,
-truncation) are never retried by this path and carry an optional safe `detail`
-code on `llm_unavailable` errors so self-hosted clients can report what to
-check. See [provider compatibility](privacy-and-llm.md#provider-compatibility)
-for details.
+`reasoning_effort`, `temperature`, or `max_tokens`). Both translation and
+semantic review send their configured fields by default; when an endpoint
+rejects an optional parameter with HTTP 400/422 (excluding quota, auth,
+unknown-model, and context-length errors), WuwaTerm adapts that parameter
+(dropping it, or swapping `max_tokens` to `max_completion_tokens` when
+requested), retries once per rejected parameter, and remembers the conclusion
+in-process per `(endpoint, model, parameter, value)` once a retry succeeds.
+Once a `(parameter, value)` pair has succeeded on an endpoint, a later generic
+400 never drops it unless the error names that parameter. Non-parameter
+failures (401/402/403/404, quota, context length, timeouts, truncation,
+malformed 200 responses, stream errors) are never retried by this path and
+carry an optional safe `detail` code on `llm_unavailable` errors so self-hosted
+clients can report what to check. See
+[provider compatibility](privacy-and-llm.md#provider-compatibility) for details.
 
 **For semantic review (experimental, off by default):**
 `WUWATERM_SEMANTIC_REVIEW_ENABLED=1` turns on `POST /v1/semantic-reviews` and
@@ -1604,7 +1607,7 @@ with the source.
 | `401` with `unauthorized` from `/v1` | No token, a malformed token, or a revoked device | The header is `Authorization: Bearer wtd1.<device id>.<secret>`. Run `device list` to see whether that device is still active. |
 | `403` with `forbidden` from `/v1` | The device has the wrong scopes | `translate` admits `POST /v1/translations`, `POST /v1/reviews`, `POST /v1/reviews/targets`, `POST /v1/reviews/repair-preview`, `POST /v1/semantic-reviews` and `POST /v1/structure-checks`; `meta` admits `GET /v1/terms` and `GET /v1/meta`. Issue a device with both. |
 | `429` with `rate_limited` | Two different bounds answer with this code. One is the per-device request limiter. The other is credential-verification admission: verification is deliberately expensive, so a bounded number of them may run at once and a request that finds every slot taken is refused **before** it is authenticated | If the completion record for that request carries no device principal, it was refused at verification admission and raising `WUWATERM_API_RATE_LIMIT_PER_MINUTE` will not help — raise `WUWATERM_API_AUTH_MAX_CONCURRENCY`, or reduce how many unauthenticated requests arrive at once. If it does name a device, it is the per-device limiter. |
-| `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | The optional `error.detail` (and SSE `detail`) classifies the cause (`not_configured`, `auth_failed`, `model_not_found`, `invalid_parameters`, `timeout`, `truncated_output`, `upstream_error`, `connection_failed`) without exposing keys, URLs, or upstream error text. Self-hosted Web displays it directly; check the matching setting (key, model name, endpoint/profile, or `WUWATERM_API_LLM_TIMEOUT_SECONDS`). |
+| `503` with `llm_unavailable` | No model configured, or the model call failed or timed out | The optional `error.detail` (and SSE `detail`) classifies the cause (`not_configured`, `auth_failed`, `insufficient_balance`, `model_not_found`, `invalid_parameters`, `timeout`, `truncated_output`, `upstream_error`, `invalid_response`, `connection_failed`) without exposing keys, URLs, or upstream error text. Self-hosted Web displays it directly; check the matching setting (key, balance, model name, endpoint/profile, or `WUWATERM_API_LLM_TIMEOUT_SECONDS`). |
 | `503` with `llm_budget_exhausted` | The per-minute model call budget for `wuwaterm-api` | Raise `WUWATERM_API_LLM_CALLS_PER_MINUTE`, or wait. |
 | `503` with `knowledge_unavailable` | The companion `knowledge.db` is disabled (`off` or explicitly empty), no file exists at the resolved path (an unset variable resolves beside `terms.db`), or `knowledge.db`'s `terms_db_revision` does not match the active `terms.db` | Verify the companion database with `python scripts/verify_knowledge_db.py data/knowledge.db --terms-db data/terms.db` (which checks both `terms_db_revision` and `source_commit`) and rebuild both `terms.db` and `knowledge.db` together when upstream commits diverge, or rebuild `knowledge.db` against `terms.db` when they share the same upstream commit. |
 | The API will not start: bind error | `WUWATERM_API_BIND` set to something that is not a numeric loopback address | It is refused on purpose. Bind loopback and publish through a TLS terminator. |

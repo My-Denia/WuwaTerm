@@ -168,11 +168,13 @@ test('llm failure detail messages are hidden on the public site and shown in sel
     assert.equal(llmFailureDetailMessage('en', 'model_not_found'), null);
 
     process.env.NEXT_PUBLIC_WUWATERM_SELFHOST = '1';
-    assert.match(llmFailureDetailMessage('zh', 'auth_failed') ?? '', /401\/403/u);
+    assert.match(llmFailureDetailMessage('zh', 'auth_failed') ?? '', /鉴权失败/u);
+    assert.match(llmFailureDetailMessage('zh', 'insufficient_balance') ?? '', /402/u);
     assert.match(llmFailureDetailMessage('zh', 'model_not_found') ?? '', /404/u);
     assert.match(llmFailureDetailMessage('zh', 'invalid_parameters') ?? '', /400/u);
     assert.match(llmFailureDetailMessage('zh', 'timeout') ?? '', /WUWATERM_API_LLM_TIMEOUT_SECONDS/u);
     assert.match(llmFailureDetailMessage('zh', 'truncated_output') ?? '', /截断/u);
+    assert.match(llmFailureDetailMessage('zh', 'invalid_response') ?? '', /\/v1/u);
     assert.equal(llmFailureDetailMessage('zh', 'unknown_code'), null);
   } finally {
     if (prev === undefined) delete process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;

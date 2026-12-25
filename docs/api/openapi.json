@@ -466,11 +466,13 @@
                 "enum": [
                   "not_configured",
                   "auth_failed",
+                  "insufficient_balance",
                   "model_not_found",
                   "invalid_parameters",
                   "timeout",
                   "truncated_output",
                   "upstream_error",
+                  "invalid_response",
                   "connection_failed"
                 ],
                 "type": "string"
@@ -4899,11 +4901,13 @@
                 "enum": [
                   "not_configured",
                   "auth_failed",
+                  "insufficient_balance",
                   "model_not_found",
                   "invalid_parameters",
                   "timeout",
                   "truncated_output",
                   "upstream_error",
+                  "invalid_response",
                   "connection_failed"
                 ],
                 "type": "string"

@@ -3024,23 +3024,27 @@ const SHORT_TEXT = 200;
 
 const llmDetailZh = {
   not_configured: '尚未配置翻译模型，请检查接口地址、模型名称和 API 密钥。',
-  auth_failed: '模型接口鉴权失败（401/403），请检查 API 密钥是否正确及账户权限。',
+  auth_failed: '模型接口鉴权失败（密钥错误或无权限），请检查 API 密钥是否正确及账户权限。',
+  insufficient_balance: '模型账户余额不足（402），请检查账单和账户余额。',
   model_not_found: '模型名称不存在或接口不支持该模型（404），请检查模型名称和接口地址。',
   invalid_parameters: '模型接口拒绝了请求参数（400），请检查接口地址、厂商配置和思考模式设置。',
   timeout: '模型响应超时，若使用慢思考模型请调大超时时间（WUWATERM_API_LLM_TIMEOUT_SECONDS）后重试。',
   truncated_output: '模型输出被长度上限截断，请检查模型输出上限或缩短内容后重试。',
-  upstream_error: '模型服务端报错（5xx），请稍后重试或检查服务商状态。',
+  upstream_error: '模型服务端报错，请稍后重试或检查服务商状态。',
+  invalid_response: '模型接口返回格式异常（如非 JSON 或缺少 choices），请检查接口地址是否完整（通常需含 /v1）及服务是否兼容 OpenAI 协议。',
   connection_failed: '无法连接到模型接口，请检查接口地址、网络和代理设置。',
 } as const;
 
 const llmDetailEn = {
   not_configured: 'No translation model is configured. Check the base URL, model name, and API key.',
-  auth_failed: 'Model authentication failed (401/403). Check the API key and account permissions.',
+  auth_failed: 'Model authentication failed (invalid key or permission denied). Check the API key and account permissions.',
+  insufficient_balance: 'Model account balance is insufficient (402). Check billing and account balance.',
   model_not_found: 'Model not found on this endpoint (404). Check the model name and base URL.',
   invalid_parameters: 'The model endpoint rejected the request parameters (400). Check the base URL, provider profile, and thinking settings.',
   timeout: 'The model timed out. For slower reasoning models, raise WUWATERM_API_LLM_TIMEOUT_SECONDS and retry.',
   truncated_output: 'Model output was truncated at the length limit. Check the model output limit or shorten the text and retry.',
-  upstream_error: 'The model provider returned a server error (5xx). Retry later or check provider status.',
+  upstream_error: 'The model provider returned an error. Retry later or check provider status.',
+  invalid_response: 'The model endpoint returned an unexpected format (for example HTML or missing choices). Check the base URL (usually ending in /v1) and OpenAI compatibility.',
   connection_failed: 'Could not connect to the model endpoint. Check the base URL, network, and proxy settings.',
 } as const;
 

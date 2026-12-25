@@ -593,7 +593,7 @@ def test_interactive_wizard_deepseek_preset_writes_key_hidden(install_root):
     assert (install_root / "data" / "terms.db").exists()
 
 
-def test_interactive_wizard_non_deepseek_sets_openai_profile_and_reasoning_timeouts(install_root):
+def test_interactive_wizard_non_deepseek_raises_reasoning_timeouts(install_root):
     (install_root / ".env").write_text(
         "WUWATERM_OPENAI_BASE_URL=\nWUWATERM_OPENAI_API_KEY=\nWUWATERM_OPENAI_MODEL=\n"
         "WUWATERM_API_LLM_TIMEOUT_SECONDS=45\nWUWATERM_API_REQUEST_TIMEOUT_SECONDS=90\n"
@@ -616,7 +616,7 @@ def test_interactive_wizard_non_deepseek_sets_openai_profile_and_reasoning_timeo
     values = env_values(install_root / ".env")
     assert values["WUWATERM_OPENAI_BASE_URL"] == "https://api.openai.com/v1"
     assert values["WUWATERM_OPENAI_MODEL"] == "gpt-5"
-    assert values["WUWATERM_PROVIDER_PROFILE"] == "openai"
+    assert "WUWATERM_PROVIDER_PROFILE" not in values
     assert values["WUWATERM_API_LLM_TIMEOUT_SECONDS"] == "120"
     assert values["WUWATERM_API_REQUEST_TIMEOUT_SECONDS"] == "180"
 
