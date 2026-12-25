@@ -144,8 +144,11 @@ for (const [name, open] of Object.entries(stores)) {
       await one('UPDATE shared_pool SET day_key = unixepoch() / 86400 RETURNING id');
     });
 
-    await t.test('a segment that was still arriving when the caller left is not charged', async () => {
+    await t.test('a segment that arrives as the caller leaves is not charged', async () => {
       await fill(LIMIT);
+      const early = (await ask(text(['夏', 1500]), { answer: body => [frames(body, translated).join('')] })).body.getReader();
+      await early.read();
+      await early.cancel();
       const reader = (await ask(text(['夏', 1500]), { answer: async function* (body) {
         const [start, unit, , segment] = frames(body, translated, { drafts: ['EN draft'] });
         yield start + unit + segment.trimEnd();
