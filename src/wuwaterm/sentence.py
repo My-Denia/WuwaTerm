@@ -4244,13 +4244,10 @@ class SentenceTranslator:
     ) -> tuple[str, ProtectedText | None]:
         """Finalize one streamed plain or protected group, returning restored structure if any."""
         unit = prepared.units[group_index]
-        batch_html_prefix = (
-            next((u.protected._prefix for u in prepared.units if u.protected is not None), None)
-            if unit.protected is None
-            else None
-        )
-        if batch_html_prefix is not None and has_unexpected_structure_placeholder(
-            unit.source, raw_target, prefix=batch_html_prefix
+        if (
+            unit.protected is None
+            and any(u.protected is not None for u in prepared.units)
+            and has_unexpected_structure_placeholder(unit.source, raw_target)
         ):
             raise LLMTranslationError(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
@@ -4265,7 +4262,7 @@ class SentenceTranslator:
                 max_corrective_calls=prepared.policy.max_corrective_calls
             )
         )
-        final_text, restored_pt = await self._finalize_translated_text(
+        return await self._finalize_translated_text(
             unit,
             raw_target,
             to_chinese=to_chinese,
@@ -4277,13 +4274,6 @@ class SentenceTranslator:
             execution_budget=op_budget,
             llm_config=llm_config,
         )
-        if batch_html_prefix is not None and has_unexpected_structure_placeholder(
-            unit.source, final_text, prefix=batch_html_prefix
-        ):
-            raise LLMTranslationError(
-                TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"
-            )
-        return final_text, restored_pt
 
     async def run_batch_stream(
         self,

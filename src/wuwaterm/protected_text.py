@@ -6,7 +6,6 @@ Core never interprets the original structure or decodes it.
 
 from __future__ import annotations
 
-from collections import Counter
 from dataclasses import dataclass, field
 import re
 import secrets
@@ -25,17 +24,9 @@ def new_structure_placeholder_prefix(source: str) -> str:
             return prefix
 
 
-def has_unexpected_structure_placeholder(
-    source: str, target: str, *, prefix: str | None = None
-) -> bool:
-    """Whether ``target`` introduces HTML placeholders absent from ``source``."""
-    if prefix and target.count(prefix) > source.count(prefix):
-        return True
-    tgt_counts = Counter(_RESERVED_PLACEHOLDER.findall(target))
-    if not tgt_counts:
-        return False
-    src_counts = Counter(_RESERVED_PLACEHOLDER.findall(source))
-    return any(n > src_counts.get(tok, 0) for tok, n in tgt_counts.items())
+def has_unexpected_structure_placeholder(source: str, target: str) -> bool:
+    """Whether ``target`` introduces more ``wuwa_html`` markers than ``source``."""
+    return target.lower().count("wuwa_html") > source.lower().count("wuwa_html")
 # English word separation across an opaque structure. The structure is never
 # inspected: only an ASCII word character on the right, and on the left either
 # one or an English closing bracket, can need a space. Sentence punctuation

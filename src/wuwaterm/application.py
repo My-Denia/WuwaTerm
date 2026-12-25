@@ -73,6 +73,7 @@ from .normalize import normalize_text as normalize_text
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
 from .protected_text import ProtectedTextIntegrityError as ProtectedTextIntegrityError
+from .protected_text import has_unexpected_structure_placeholder
 from .review import (
     MAX_SIDE_SCALARS,
     REASON_AMBIGUOUS_MENTION,
@@ -1208,7 +1209,13 @@ def document_events(
                                     llm_config=runtime.llm_config,
                                 )
                             except LLMTranslationError as exc:
-                                if _safe_business_reason(getattr(exc, "reason", None)) in _PROTECTED_FALLBACK_REASONS:
+                                reason = _safe_business_reason(getattr(exc, "reason", None))
+                                is_prot = bool(g_parts and len(g_parts) > 1)
+                                batch_has_prot = any(u.protected is not None for u in prepared_ref.units)
+                                if batch_has_prot and (
+                                    (is_prot and reason in _PROTECTED_FALLBACK_REASONS)
+                                    or (not is_prot and reason == "protected_text_integrity")
+                                ):
                                     retry_exc = exc
                                 else:
                                     references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
@@ -1228,6 +1235,18 @@ def document_events(
                     if retry_exc is not None:
                         log_llm_failure(safe_llm_failure_diagnostic(retry_exc))
                         retry_res = await translate(UnitCall(call.units[g_idx], call.cores[g_idx], g_ctx, call.budget, None, False))
+                        if (
+                            not (g_parts and len(g_parts) > 1)
+                            and not retry_res.outcome.failed
+                            and has_unexpected_structure_placeholder(call.cores[g_idx], retry_res.outcome.text)
+                        ):
+                            retry_res = UnitResult(
+                                _llm_failure_outcome(
+                                    LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="protected_text_integrity"),
+                                    request.to_chinese,
+                                ),
+                                prompt_references=retry_res.prompt_references,
+                            )
                         if retry_res.outcome.failed:
                             await _stop_producer()
                             yield BatchGroupResult(g_idx, retry_res)
