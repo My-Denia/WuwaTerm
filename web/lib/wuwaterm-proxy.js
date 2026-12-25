@@ -1137,6 +1137,20 @@ function relayEventStream({ opened, signal, project, errorFrame, finish = async 
   return new Response(stream, { status: 200, headers: STREAM_HEADERS });
 }
 
+const clampDraftLines = (text, maxLines) => {
+  if (maxLines <= 0) return '';
+  const kept = [];
+  let seen = 0;
+  for (const line of text.split('\n')) {
+    kept.push(line);
+    if (/\S/u.test(line)) {
+      seen += 1;
+      if (seen >= maxLines) break;
+    }
+  }
+  return kept.join('\n');
+};
+
 /**
  * The proxy of `POST /v1/documents/translations` (`document-translation-v1`): streams one or more units in one request.
  * Requests without `max_units` default to `1` so tabs opened before deploy keep single-unit behavior.
@@ -1180,6 +1194,16 @@ export async function proxyDocumentTranslationRequest({
   let settled = false;
   let activeUnit = null;
   let activeCharged = false;
+  let activeUnitLines = null;
+  let sourceChars = null;
+  const countUnitLines = unit => {
+    sourceChars ??= Array.from(input.source);
+    let lines = 0;
+    for (const line of sourceChars.slice(unit.core_start, unit.core_end).join('').split('\n')) {
+      if (/\S/u.test(line)) lines += 1;
+    }
+    return lines;
+  };
   const settle = async () => {
     settled = true;
     const refund = credit;
@@ -1273,6 +1297,7 @@ export async function proxyDocumentTranslationRequest({
         ) return { ok: false };
         activeUnit = value;
         activeCharged = false;
+        activeUnitLines = null;
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
           value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
@@ -1283,10 +1308,15 @@ export async function proxyDocumentTranslationRequest({
           const billed = await chargeActiveUnit();
           if (!billed.ok || billed.terminal) return billed;
         }
+        if (eventName === 'draft' && metered) {
+          activeUnitLines ??= countUnitLines(activeUnit);
+          value.text = clampDraftLines(value.text, activeUnitLines);
+        }
         if (eventName === 'segment') {
           seenUnits.push(activeUnit);
           activeUnit = null;
           activeCharged = false;
+          activeUnitLines = null;
         }
       } else if (eventName === 'complete') {
         if (!started || (activeUnit && value.status === 'done')) return { ok: false };

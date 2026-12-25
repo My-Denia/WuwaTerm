@@ -7,6 +7,13 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Whole-document streaming drafts (`POST /v1/documents/translations` with
+  `include_drafts: true`) now continue past uncommitted group boundaries
+  instead of pausing until the next alignment anchor confirms the current
+  group, preventing multi-second preview stalls on untitled long documents.
+  Drafts still stop before any internal placeholder or tag markup and remain
+  temporary until replaced by verified `segment` events. Long-stream slot
+  wait time is now included in request trace `slot_wait_ms`.
 - Traditional Chinese prose no longer turns part of an ordinary word into a
   one-character name or term (`專家` was offered as `家 = Home`), and one
   official phrase written in both scripts takes one reference slot instead of

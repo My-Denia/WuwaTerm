@@ -76,6 +76,26 @@ Full validation runs on CI.
   `pyproject.toml` deselects `cross_component` tests by default; one of those
   also needs `-m cross_component` and the pinned checkout from
   [CONTRIBUTING.md](CONTRIBUTING.md), so leave it to CI.
+- Everything heavier (a longer test selection, a mutation check, browser specs,
+  a main-versus-branch performance comparison) runs on GitHub through the manual
+  `Remote check` workflow, one runner per command:
+
+  ```bash
+  gh workflow run remote-check.yml --ref <pushed-branch> -f setup=python \
+    -f 'commands=["python -m pytest tests/test_segmentation.py", "sed -i s/OLD/NEW/ src/wuwaterm/segmentation.py && git diff && python -m pytest tests/test_segmentation.py"]'
+  ```
+
+  `--ref` takes a branch or tag name, not a SHA. The run uses the workflow file
+  and code of that branch, so an older branch has to merge `main` first. `setup`
+  is `python`, `web` or `browser`; none of them builds `web/`. Commands start at
+  the repository root with full history, so one command can measure two versions
+  on the same machine (`git worktree add ../main origin/main`, or any commit).
+  That second tree needs its own `npm ci` in `web/`; a Python script there needs
+  `PYTHONPATH=src` and still loads the native kernel built from the branch.
+  `gh run view <run-id>` marks each command passed or failed;
+  `gh run view <run-id> --log`, or `--job <job-id> --log` for one command, prints
+  the output and the exit code. Commands and logs are public: use only repository
+  content and public data, never a local corpus, log or translation.
 - A docs-only change needs no local run. Push the branch and open a pull
   request (a draft is enough): `CI` starts on `pull_request` and on pushes to
   `main`, so a push to another branch alone starts nothing. Wait for the PR
@@ -89,9 +109,9 @@ Full validation runs on CI.
   the shared Core engine. Do not split text into model requests, run a
   translation loop or derive per-unit context and renderings in clients.
   Clients may resume with the current manuscript, segment for editing and
-  review, and split output for delivery. Keep existing client paths only
-  until each client migrates to the document API. See
-  [ADR 0030](docs/adr/0030-document-translation-engine.md).
+  review, and split output for delivery. Web, Windows and Telegram have
+  migrated to the document API; do not reintroduce client-side translation
+  loops. See [ADR 0030](docs/adr/0030-document-translation-engine.md).
 - Stay on Python; no full Go/Rust rewrite. A narrow native extract needs
   profiling evidence.
 - Do not optimize without a fresh production baseline and pre-frozen success

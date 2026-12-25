@@ -583,8 +583,9 @@ incrementally before committing each group, and reserves at least one LLM
 concurrency slot for short requests when `llm_max_concurrency >= 2`.
 [ADR 0030](adr/0030-document-translation-engine.md) describes the two presets
 and the migration boundary. The [document endpoint](api/document-translation-v1.md)
-exposes both plain and protected units. Released clients retain their
-existing routes until migration.
+exposes both plain and protected units. Released Web, Windows and Telegram
+clients use the document endpoint; the `legacy_long` compatibility path
+remains until retired separately.
 
 **One evidence assembly per request.** `evidence.EvidenceLedger` is the
 single immutable record of one request's mentions, each graded `required`,
