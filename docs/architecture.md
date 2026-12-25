@@ -545,10 +545,11 @@ clients use it, and it is the only long-text entry:
 builds the compact knowledge block exactly once: prompt
 admission runs once, then `render_compact_domain_knowledge` returns the
 immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
-`body`, `block` and `references` describe the exact same entries. Admission's
-8-candidate / 400-scalar bound is the only budget: every admitted entry renders,
-anchored background dossiers (`surface — facts`) first, then the KB term pairs
-with their type tags and pronoun hints. An entity's official description
+`body`, `block` and `references` describe the exact same entries. Admission
+bounds the KB term pairs at 8 candidates / 400 scalars per unit, growing with a
+batch of units to at most 32 / 1,600, and every admitted pair renders with its
+type tag and pronoun hint. Background lines (`surface — pronoun`) come first and
+have their own bound of eight names per unit. An entity's official description
 (`context_gloss`) and its `kb_senses` rows never render: `/v1/knowledge/query`
 returns the description and `/v1/knowledge/inspect` the senses. The
 description still counts toward the 400-scalar admission bound, because
