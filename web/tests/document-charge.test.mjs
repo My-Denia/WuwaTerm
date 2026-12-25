@@ -93,12 +93,13 @@ for (const [name, open] of Object.entries(stores)) {
     });
 
     await t.test('what was charged still goes out when the day is used up, and nothing else does', async () => {
-      const [paid, unpaid] = [['付', 700], ['未', 500]];
+      const run = 'test-translation-3';
+      const [paid, unpaid] = [['付', 1500], ['未', 1000]];
       const source = text(paid, unpaid);
       const [first] = units({ source });
-      await read(text(paid));
+      await read(text(paid), { run });
       await fill(0);
-      const noCharacters = await read(source);
+      const noCharacters = await read(source, { run });
       assert.equal(sent(noCharacters), 1);
       assert.match(noCharacters, /"code":"translation_pool_exhausted"/u);
       assert.equal(await used(), LIMIT);
@@ -107,13 +108,13 @@ for (const [name, open] of Object.entries(stores)) {
       const requests = (environment.WUWATERM_LOCAL_LIMITS ?? POOL_LIMITS).translationsPerDay;
       await fill(5000);
       await one(`UPDATE shared_pool SET translation_used = ${requests} RETURNING id`);
-      assert.equal(sent(await read(source)), 1);
+      assert.equal(sent(await read(source, { run })), 1);
       assert.equal(await used(), LIMIT - 5000);
       const done = [{ start: first.start, end: first.end, origin: 'machine', target: 'EN' }];
-      assert.equal((await ask(source, { done })).status, 429, 'the page has all that was charged');
+      assert.equal((await ask(source, { run, done })).status, 429, 'the page has all that was charged');
       assert.equal((await ask(source, { run: OTHER_RUN })).status, 429);
       await one(`UPDATE shared_pool SET resends_used = ${requests} RETURNING id`);
-      assert.equal((await ask(source)).status, 429);
+      assert.equal((await ask(source, { run })).status, 429);
       await one('UPDATE shared_pool SET translation_used = 1, resends_used = 0 RETURNING id');
     });
 
@@ -148,7 +149,7 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal((reply.match(/event: draft/gu) ?? []).length, 1);
       assert.equal(reply.includes('of the next unit'), false, 'a draft shows no more lines than its unit has');
       assert.equal(await used(), LIMIT - 500);
-      const denied = await ask(text(['左', 600]));
+      const denied = await ask(text(['左', 600]), { run: OTHER_RUN });
       assert.equal(denied.status, 429);
       assert.equal((await denied.json()).reason, 'translation_pool_exhausted');
 
