@@ -2109,8 +2109,8 @@ export function realign(doc: Document, alignments: readonly AlignmentRow[]): Doc
 }
 
 /**
- * A line of the translation that says something, and who wrote it: `machine`, nothing changed since; `edited`, a person
- * changed what a machine wrote; `hand`, the person's own, or read from a file that does not say. `stood`: how it was taken,
+ * A line of the translation that says something, and who wrote it: `machine`, it reads as a machine wrote it; `edited`, a
+ * person changed what one wrote; `hand`, the person's own, or read from a file that does not say. `stood`: how it was taken,
  * while it still reads so.
  */
 export type Line = Readonly<{ start: number; end: number; by: 'machine' | 'edited' | 'hand'; stood: Stood | null }>;
@@ -2136,12 +2136,11 @@ function _target_lines(doc: Document): Line[] {
   let homes: Map<Owner, Span> | null = null;
   const home = (k: Owner) => (homes ??= _homes(doc)).get(k);
   const lines = new Map<Owner, Set<string>>();
-  /** Whether `text` is a line of `k` as the machine wrote it. */
-  const reads = (k: Owner, text: string) => {
-    if (k.unit.human || k.baseline === null || (k.baseline !== k.target && _words(k.baseline) !== _words(k.target))) return false;
-    if (text === k.target || !_break(k.target)) return text === k.target;
+  /** Whether `text` is a line a machine wrote for `k`. */
+  const wrote = (k: Owner, text: string) => {
+    if (text === k.baseline || !k.baseline || !_break(k.baseline)) return text === k.baseline;
     let all = lines.get(k);
-    if (!all) lines.set(k, all = new Set(k.target.split(_NEWLINE).map(strip)));
+    if (!all) lines.set(k, all = new Set(k.baseline.split(_NEWLINE).map(strip)));
     return all.has(text);
   };
   let i = 0;
@@ -2149,20 +2148,20 @@ function _target_lines(doc: Document): Line[] {
   return _rows(doc.target).map(([a, b]) => {
     const text = doc.target.slice(a, b);
     const held: [Owner, number, number][] = [];
-    let [touched, machine]: [boolean, boolean] = [false, false];
+    let [whole, machine]: [boolean, boolean] = [true, false];
     let stood: Stood | null = null;
     for (; pos < b; pos += pieces[i]!.text.length, i += 1) {
       const p = pieces[i]!;
       if (!hasInk(p.text)) continue;
-      touched ||= !p.original || p.mixed || p.owners.length !== 1;
-      machine ||= drafted(p.owners);
       if (p.stood?.text === text) stood = p.stood;
+      machine ||= drafted(p.owners);
       const last = held.at(-1);
-      if (last && last[0] === p.owners[0]) last[2] = pos + p.text.length;
-      else if (p.owners.length) held.push([p.owners[0]!, pos, pos + p.text.length]);
+      if (p.owners.length !== 1) whole = false;
+      else if (last && last[0] === p.owners[0]) last[2] = pos + p.text.length;
+      else held.push([p.owners[0]!, pos, pos + p.text.length]);
     }
     // Several translations on one line are as they were written only where their sources share one too.
-    const whole = !touched && held.every(([k, x, y], n) => reads(k, doc.target.slice(x, y))
+    whole &&= held.every(([k, x, y], n) => wrote(k, doc.target.slice(x, y))
       && (!n || (home(k) !== undefined && home(held[n - 1]![0])?.[1] === home(k)![0])));
     return { start: at.point(a), end: at.point(b), by: whole ? 'machine' : machine ? 'edited' : 'hand', stood };
   });
