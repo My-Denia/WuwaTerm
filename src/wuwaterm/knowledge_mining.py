@@ -38,6 +38,8 @@ _EN_SENT_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _SPACE_RE = re.compile(r"\s+")
 _HAS_CJK_RE = re.compile(r"[\u3400-\u9fff]")
 _PLACEHOLDER_BRACES_RE = re.compile(r"\{[^{}]*\}")
+_SENTENCE_BREAK_CHARS = frozenset("\n.!?。！？:：")
+_SENTENCE_LEADING_CHARS = frozenset(" \t\r\"'“‘([【「『-•·*")
 
 _ZH_TRIM_CHARS = frozenset(
     "的了是在和与并或着过被把从向对将予于而之但冷却也都就很更最这那有不没会能可要去来到说让给为以中上下里内外前后时等啊呢吗吧哦呀嘛且若如其所之此彼每各再又只才"
@@ -318,6 +320,43 @@ def classify_key_family(textmap_key: str) -> tuple[str, str]:
 
 def _normalize_en(value: str) -> str:
     return _SPACE_RE.sub(" ", value).strip().casefold()
+
+
+def _is_sentence_initial(text: str, pos: int) -> bool:
+    """Return True when ``pos`` begins a line, sentence, or colon-headed clause."""
+    idx = pos - 1
+    while idx >= 0 and text[idx] in _SENTENCE_LEADING_CHARS:
+        idx -= 1
+    return idx < 0 or text[idx] in _SENTENCE_BREAK_CHARS
+
+
+def _resolve_phrase_en_casing(
+    en_lower: str,
+    mid_counts: Counter[str] | None,
+    init_counts: Counter[str] | None,
+) -> str:
+    """Choose the canonical display casing for a casefolded English phrase.
+
+    Mid-sentence occurrences decide by majority (breaking exact ties toward
+    fewer uppercase letters, then lexicographically) so sentence-initial
+    capitalization cannot turn an ordinary phrase into a capitalized term.
+    Phrases seen only at sentence starts keep their majority casing only when
+    uppercase also appears after the first character (e.g. ``Skillful
+    Cooking``, ``Off-Tune``, ``DMG``).
+    """
+    if mid_counts:
+        return min(
+            mid_counts.items(),
+            key=lambda kv: (-kv[1], sum(ch.isupper() for ch in kv[0]), kv[0]),
+        )[0]
+    if init_counts:
+        best = min(
+            init_counts.items(),
+            key=lambda kv: (-kv[1], sum(ch.isupper() for ch in kv[0]), kv[0]),
+        )[0]
+        if any(ch.isupper() for ch in best[1:]):
+            return best
+    return en_lower
 
 
 def _contains_en_phrase(haystack_lower: str, needle_lower: str) -> bool:
@@ -698,6 +737,8 @@ def mine_aligned_corpus(
     phrase_zh_counts: Counter[str] = Counter()
     phrase_en_counts: Counter[str] = Counter()
     phrase_both_counts: Counter[tuple[str, str]] = Counter()
+    phrase_en_mid_cases: dict[str, Counter[str]] = defaultdict(Counter)
+    phrase_en_init_cases: dict[str, Counter[str]] = defaultdict(Counter)
     max_en_words = max((eg.count(" ") + 1 for eg in phrase_spec.en_cands), default=0)
 
     # 3. Prepare compact sense aggregator: zh -> (key_family, field_role, en_norm) -> [count, display, keys]
@@ -744,16 +785,23 @@ def mine_aligned_corpus(
         # (b) phrases: full-corpus co-occurrence stats for Dice/PMI
         if phrase_spec.pairs:
             hit_pzh = hit_hans & phrase_spec.zh_cands
-            tokens = _EN_WORD_RE.findall(en_lower)
+            en_matches = list(_EN_WORD_RE.finditer(en_clean))
             hit_pen: set[str] = set()
-            if tokens and max_en_words > 0:
-                tlen = len(tokens)
+            if en_matches and max_en_words > 0:
+                orig_tokens = [match.group(0) for match in en_matches]
+                low_tokens = [tok.casefold() for tok in orig_tokens]
+                tlen = len(low_tokens)
                 upper_w = min(max_en_words, tlen)
                 for width in range(1, upper_w + 1):
                     for i in range(tlen - width + 1):
-                        cand = " ".join(tokens[i : i + width])
+                        cand = " ".join(low_tokens[i : i + width])
                         if cand in phrase_spec.en_cands:
                             hit_pen.add(cand)
+                            surface = " ".join(orig_tokens[i : i + width])
+                            if _is_sentence_initial(en_clean, en_matches[i].start()):
+                                phrase_en_init_cases[cand][surface] += 1
+                            else:
+                                phrase_en_mid_cases[cand][surface] += 1
             for zg in hit_pzh:
                 phrase_zh_counts[zg] += 1
             for eg in hit_pen:
@@ -912,6 +960,13 @@ def mine_aligned_corpus(
         kept_for_zh.sort(key=lambda r: (-r["dice"], -r["count_both"], -r["pmi"], r["phrase_en"]))
         phrase_rows.extend(kept_for_zh[:max_phrases_per_zh])
     phrase_rows.sort(key=lambda r: (-r["count_both"], -r["dice"], r["phrase_zh"]))
+    for row in phrase_rows:
+        en_lower = row["phrase_en"]
+        row["phrase_en"] = _resolve_phrase_en_casing(
+            en_lower,
+            phrase_en_mid_cases.get(en_lower),
+            phrase_en_init_cases.get(en_lower),
+        )
 
     stats = {
         "schema_version": MINING_SCHEMA_VERSION,

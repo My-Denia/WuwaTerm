@@ -1095,16 +1095,17 @@ if you do not want to carry it on every command.
 
 ## Upgrade
 
-**Upgrading a companion database built before version 6.** A version 5
-database still opens and serves the existing entity evidence read-only, but it
-lacks the version 6 structured tables (dossiers, senses, phrases and surface
-priors) and the native `official_zh_hant` aliases. The runtime can still read
-entities from a version 3 `knowledge.db` that matches the active `terms.db`
-revision, and translation continues without entity knowledge if the companion
-database is disabled or unavailable. Deployment checks now require the current
-`kb_builder_version` (`6`) and `kb_feature_fingerprint`, even when the schema
-and terms revision match. Reusing an old database with `--runtime-only` fails
-with `knowledge_database_builder_drift`; run a full update to rebuild it.
+**Upgrading a companion database built before version 7.** A version 6
+database still opens and serves its structured tables read-only, but its
+`kb_phrases.phrase_en` rows are lowercased; a version 5 database lacks the
+structured tables (dossiers, senses, phrases and surface priors) and native
+`official_zh_hant` aliases. The runtime can still read entities from a version 3
+`knowledge.db` that matches the active `terms.db` revision, and translation
+continues without entity knowledge if the companion database is disabled or
+unavailable. Deployment checks now require the current `kb_builder_version`
+(`7`) and `kb_feature_fingerprint`, even when the schema and terms revision
+match. Reusing an old database with `--runtime-only` fails with
+`knowledge_database_builder_drift`; run a full update to rebuild it.
 
 On a managed VPS, run the full update (`sh deploy/vps-update.sh` from the
 current release) to rebuild and verify both databases together. For a manual

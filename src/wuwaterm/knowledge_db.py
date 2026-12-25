@@ -77,7 +77,11 @@ KB_SCHEMA_VERSION = "1"
 # kb_phrases). Those tables stay optional for the reader exactly like the
 # corpus, so a v5 artifact still opens and serves its existing evidence; the
 # builder identity below is what tells an operator to rebuild.
-KB_BUILDER_VERSION = "6"
+# v7 preserves canonical official English casing in ``kb_phrases.phrase_en``
+# (using mid-sentence majority casing so sentence-initial capitalization does
+# not turn ordinary prose into a term). Schema stays "1", so v6 artifacts stay
+# readable while server deployments and local installs learn a rebuild is due.
+KB_BUILDER_VERSION = "7"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is

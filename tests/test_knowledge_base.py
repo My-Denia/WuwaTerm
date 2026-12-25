@@ -2197,6 +2197,23 @@ def test_prompt_context_gate_checks_independent_evidence_at_location():
         evidence_tier="exact_surface",
     )
     assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_lower,)) == ()
+    zh_mixed_case = cand(
+        "我玩过鸣潮（Wuthering Waves）。\n\n这部电影里部分角色的表演很出色。",
+        "部分角色",
+        "部分角色",
+        "official_phrase:部分角色:certain Resonators",
+        entity_type="official_phrase",
+        en="certain Resonators",
+        score=2.0,
+        evidence_tier="exact_surface",
+    )
+    assert (
+        prepare_prompt_domain_knowledge_candidates(
+            "我玩过鸣潮（Wuthering Waves）。\n\n这部电影里部分角色的表演很出色。",
+            (zh_mixed_case,),
+        )
+        == ()
+    )
 
     # Cross-game or generic English markers do not authorize prompt candidates,
     # while the standalone query API keeps its original marker behavior.

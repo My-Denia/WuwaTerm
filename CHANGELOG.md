@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- Preserved canonical official English casing in `kb_phrases.phrase_en` during
+  knowledge-base mining (using mid-sentence majority casing so sentence-initial
+  capitalization does not promote ordinary phrases, while keeping pairing, row
+  counts, `support`, `dice`, and `pmi` case-insensitive) and aligned Chinese
+  cross-paragraph official-phrase relaxation with English so every content word
+  in the official English rendering must be capitalized. `KB_BUILDER_VERSION`
+  bumped from `"6"` to `"7"` (v6 `knowledge.db` remains readable read-only,
+  server `--runtime-only` requires a full rebuild, and local installs report
+  `data_current = false` until updated).
+
 ## 0.40.0 - 2026-12-25
 
 - `POST /v1/documents/translations` (`document` preset) now translates

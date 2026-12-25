@@ -202,14 +202,14 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         ("Skill_5001_SkillName", "风刃", "風刃", "Wind Blade"),
         ("Skill_5001_SkillResume", "挥出风刃攻击敌人。", "揮出風刃攻擊敵人。", "Unleash Wind Blade."),
         ("FavorStory_901_Title", "旧信", "舊信", "Old Letter"),
-        ("FavorStory_901_Content", "风卫队巡查官曾驻守北境。", "風衛隊巡查官曾駐守北境。", "The Wind Guard Inspector guarded Northland."),
+        ("FavorStory_901_Content", "风卫队巡查官曾驻守北境。常例巡查是日常职责。", "風衛隊巡查官曾駐守北境。常例巡查是日常職責。", "The Wind Guard Inspector guarded Northland. Regular patrol is a daily duty."),
         ("FavorGoods_902_Title", "风铃", "風鈴", "Wind Chime"),
         ("FavorGoods_902_Content", "清风随身携带。", "清風隨身攜帶。", "Carried by Qingfeng."),
         ("RoleSkin_701_TitleName", "云裳", "雲裳", "Cloud Garb"),
         ("RoleSkin_701_SubDecName", "清风-典藏", "清風-典藏", "Qingfeng - Outfit"),
         ("RoleSkin_701_BgDescription", "庆典服饰。", "慶典服飾。", "Festival attire."),
         ("LoadingTipsText_301_Title", "北境", "北境", "Northland"),
-        ("LoadingTipsText_301_TipsText", "风卫队巡查官守护此处。", "風衛隊巡查官守護此處。", "The Wind Guard Inspector protects this land."),
+        ("LoadingTipsText_301_TipsText", "风卫队巡查官守护此处。常例巡查不可松懈。", "風衛隊巡查官守護此處。常例巡查不可鬆懈。", "The Wind Guard Inspector protects this land. Regular patrol must not slacken."),
         ("GeographyHandBook_1_Name", "风口", "風口", "Wind Pass"),
         ("GeographyHandBook_1_Type", "北境", "北境", "Northland"),
         ("GeographyHandBook_1_Desc", "常年大风。", "常年大風。", "Windy year-round."),
@@ -242,6 +242,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         ("Side_200_3", "北境的星辉闪耀。", "北境的星輝閃耀。", "Starlight shines over Northland."),
         ("Side_200_4", "星辉照耀着风口。", "星輝照耀著風口。", "Starlight illuminates Wind Pass."),
         ("Side_200_5", "风刃再次被提到。", "風刃再次被提到。", "The wind edge was mentioned again."),
+        ("Side_200_6", "队伍已完成常例巡查。", "隊伍已完成常例巡查。", "The squad finished regular patrol."),
     ]
 
     for idx, lang in enumerate(("zh-Hans", "zh-Hant", "en")):
@@ -358,13 +359,19 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
         r["field_role"] for r in wind_senses
     }
 
-    # Compound phrase verified by Dice/PMI; subsumed fragments should be pruned
+    # Compound phrase verified by Dice/PMI; canonical official casing is preserved
+    # while sentence-initial capitalization does not override mid-sentence lowercase,
+    # and subsumed fragments are still pruned case-insensitively.
     assert any(
-        r["phrase_zh"] == "风卫队巡查官" and r["phrase_en"] == "wind guard inspector"
+        r["phrase_zh"] == "风卫队巡查官" and r["phrase_en"] == "Wind Guard Inspector"
         for r in mining.phrase_rows
     )
     assert not any(
-        r["phrase_zh"] == "卫队巡查官" and r["phrase_en"] == "wind guard inspector"
+        r["phrase_zh"] == "卫队巡查官" and r["phrase_en"].casefold() == "wind guard inspector"
+        for r in mining.phrase_rows
+    )
+    assert any(
+        r["phrase_zh"] == "常例巡查" and r["phrase_en"] == "regular patrol"
         for r in mining.phrase_rows
     )
 
