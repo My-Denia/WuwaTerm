@@ -1819,7 +1819,7 @@ def evaluate_knowledge_admission(
     Shared by both standalone ``/v1/knowledge/query`` retrieval and translation
     prompt preparation so both paths make identical admission decisions.
     ``prompt_injection`` narrows the translation-prompt path to exact tiers and
-    applies one local gate after validation;
+    applies one post-validation local gate after the original alias trimming;
     the query endpoint never sets it.
     """
     allowed_categories = frozenset(categories) if categories is not None else None
@@ -1852,6 +1852,27 @@ def evaluate_knowledge_admission(
         reference_surfaces=reference_surfaces,
     )
 
+    def full_surface_spans(
+        candidate: DomainKnowledgeCandidate,
+        resolved_spans: tuple[tuple[int, int], ...],
+    ) -> tuple[tuple[int, int], ...]:
+        surface_norm = normalize_text(candidate.source_surface)
+        full = tuple(
+            (start, end)
+            for start, end in resolved_spans
+            if 0 <= start < end <= len(text)
+            and normalize_text(text[start:end]) == surface_norm
+        )
+        if full:
+            return full
+        # Retrieval can carry a shorter FTS probe span for an exact surface;
+        # never let that fragment stand in for the full official occurrence.
+        return tuple(
+            span
+            for span in find_normalized_spans(norm_index, candidate.source_surface)
+            if not _is_span_covered(span, occupied)
+        )
+
     selected: list[DomainKnowledgeCandidate] = []
     seen_entities: set[str] = set()
     seen_pairs: set[tuple[str, str]] = set()
@@ -1869,7 +1890,8 @@ def evaluate_knowledge_admission(
         key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
     )
     # Resolve lock/conflict-filtered uncovered spans and evidence admission
-    # once per candidate.
+    # once per candidate; aliases may only be trimmed by complete surfaces
+    # that survive this same validation.
     validated: list[
         tuple[DomainKnowledgeCandidate, bool, tuple[tuple[int, int], ...], tuple[str, str]]
     ] = []
@@ -1934,27 +1956,120 @@ def evaluate_knowledge_admission(
         )
 
     if prompt_injection:
-        # An alias under another entity's complete official name (摩托 inside
-        # 科考摩托, or an ability name that is also a character's alias) adds
-        # nothing beside that name.
-        named = [
-            *occupied,
-            *(
-                span
-                for item, *_ in validated
-                if is_reliable_complete_official_candidate(item)
-                for span in find_normalized_spans(norm_index, item.source_surface)
-            ),
-        ]
-        validated = [
-            row
-            for row in validated
-            if row[0].evidence_tier != "exact_alias"
-            or any(
-                not _is_span_covered(span, named)
-                for span in find_normalized_spans(norm_index, row[0].source_surface)
-            )
-        ]
+        reliable_complete: list[
+            tuple[DomainKnowledgeCandidate, tuple[tuple[int, int], ...]]
+        ] = []
+        for complete, _exact, spans, _pair in validated:
+            if is_reliable_complete_official_candidate(complete):
+                full_spans = full_surface_spans(complete, spans)
+                if full_spans:
+                    reliable_complete.append((complete, full_spans))
+        if reliable_complete:
+            filtered: list[
+                tuple[
+                    DomainKnowledgeCandidate,
+                    bool,
+                    tuple[tuple[int, int], ...],
+                    tuple[str, str],
+                ]
+            ] = []
+            for candidate, is_exact_tier, spans, pair_key in validated:
+                if candidate.evidence_tier == "exact_alias" and spans:
+                    alias_spans = full_surface_spans(candidate, spans)
+                    covering = [
+                        complete_spans
+                        for complete, complete_spans in reliable_complete
+                        if _TRUST_TIER_PRIORITY[candidate.trust_tier]
+                        >= _TRUST_TIER_PRIORITY[complete.trust_tier]
+                    ]
+                    if alias_spans and covering:
+                        remaining = tuple(
+                            (start, end)
+                            for start, end in alias_spans
+                            if not any(
+                                complete_start <= start
+                                and end <= complete_end
+                                and (complete_end - complete_start)
+                                > (end - start)
+                                for complete_spans in covering
+                                for complete_start, complete_end in complete_spans
+                            )
+                        )
+                        if not remaining:
+                            continue
+                        if remaining != spans:
+                            narrowed = replace(
+                                candidate, matched_source_spans=remaining
+                            )
+                            revalidation_occupied = [
+                                *occupied,
+                                *(
+                                    span
+                                    for complete_spans in covering
+                                    for span in complete_spans
+                                ),
+                            ]
+                            span_status, uncovered_spans = (
+                                _resolve_candidate_uncovered_spans(
+                                    text,
+                                    narrowed,
+                                    norm_index=norm_index,
+                                    occupied=revalidation_occupied,
+                                    surface_norm=normalize_text(
+                                        candidate.source_surface
+                                    ),
+                                )
+                            )
+                            if span_status != "ok":
+                                if span_status == "homograph":
+                                    rejected_homograph = True
+                                continue
+                            embedded_only = False
+                            if (
+                                prompt_injection
+                                and is_exact_tier
+                                and _embedded_wordform_gate_scope(narrowed)
+                            ):
+                                embedded_only = _embedded_only_wordform_evidence(
+                                    narrowed,
+                                    _capitalized_wordform_index(
+                                        text, revalidation_occupied
+                                    ),
+                                )
+                            tier_verdict = _evaluate_tier_admission(
+                                text,
+                                narrowed,
+                                has_domain_context=domain_context,
+                                uncovered_spans=uncovered_spans,
+                                norm_index=norm_index,
+                                occupied=revalidation_occupied,
+                                prose_translation=prose_translation,
+                                prompt_injection=prompt_injection,
+                                embedded_only_wordform_evidence=embedded_only,
+                                lowercase_for_capitalized_official=(
+                                    _candidate_spans_lowercase_for_capitalized_official(
+                                        text, narrowed, uncovered_spans
+                                    )
+                                ),
+                            )
+                            if tier_verdict != "admit":
+                                if tier_verdict == "homograph":
+                                    rejected_homograph = True
+                                continue
+                            candidate = replace(
+                                narrowed,
+                                matched_source_spans=tuple(uncovered_spans),
+                            )
+                            spans = tuple(uncovered_spans)
+                        elif remaining != candidate.matched_source_spans:
+                            candidate = replace(
+                                candidate, matched_source_spans=remaining
+                            )
+                filtered.append(
+                    (candidate, is_exact_tier, spans, pair_key)
+                )
+            validated = filtered
+
     if prompt_injection and validated:
         paragraph_spans_local = paragraph_spans(
             text, single_newline_paragraphs=single_newline_paragraphs

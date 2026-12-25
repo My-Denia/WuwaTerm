@@ -989,6 +989,30 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
     assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
 
+    # The same single-char rule must apply to the remaining uncovered alias
+    # positions after a complete official surface trims the covered occurrence.
+    heart_alias = _cand(
+        "resonator:1699", "心", zh="心", en="Hsin", score=0.95,
+        retrieval_channel="lexical_alias",
+        evidence_tier="exact_alias",
+        matched_source_spans=((0, 1), (5, 6)),
+        requires_domain_context=True,
+    )
+    heart_adult = _cand(
+        "term:heart_adult", "心大人", zh="心大人", en="Heart Adult",
+        entity_type="term",
+        evidence_tier="exact_surface",
+        matched_source_spans=((0, 3),),
+    )
+    assert [
+        candidate.entity_id
+        for candidate in evaluate_knowledge_admission(
+            "心大人今天心情很好",
+            [heart_alias, heart_adult],
+            prompt_injection=True,
+        ).candidates
+    ] == ["term:heart_adult"]
+
     # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
     forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
     assert evaluate_knowledge_admission("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates == ()
@@ -1000,6 +1024,27 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     _data_dir, _terms_db, kb_path, rev = _synthetic_kb(tmp_path)
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert not any(c.zh == "心" for c in reader.query("心大人今天心情很好", locked_surfaces=("心大人",)))
+
+
+def test_a_lowercase_word_does_not_keep_an_alias_inside_a_complete_name():
+    text = "In Wuthering Waves, Windborne Rider met a lone rider."
+    complete = _cand(
+        "talent:1404", "Windborne Rider", zh="凌风逐野", en="Windborne Rider",
+        entity_type="resonance_ability", evidence_tier="exact_surface",
+        matched_source_spans=((20, 35),),
+    )
+    alias = _cand(
+        "monster:330000020", "Rider", zh="燎照之骑", en="Inferno Rider",
+        entity_type="monster", trust_tier="community_curated",
+        evidence_tier="exact_alias", requires_domain_context=True,
+        matched_source_spans=((30, 35), (47, 52)),
+    )
+    assert [
+        candidate.entity_id
+        for candidate in evaluate_knowledge_admission(
+            text, [complete, alias], prompt_injection=True
+        ).candidates
+    ] == ["talent:1404"]
 
 
 def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path):
