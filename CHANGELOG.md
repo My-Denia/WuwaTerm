@@ -7,6 +7,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## 1.0.0 - 2026-12-26
 
+WuwaTerm Core `1.0.0` is the first stable release of the shared terminology and
+translation server. Self-hosters and standalone users get a locally built
+official Wuthering Waves bilingual dictionary and companion knowledge base,
+full long-document translation with resumable continuation, one shared engine
+serving the Web workbench, Windows client, and standalone Telegram bot, and
+support for plugging in your own OpenAI-compatible model (dictionary lookup and
+terminology review work without a model). Model-generated translations still
+require human review before publication. From `1.0` onward, Core enters
+maintenance mode: tracking game versions and fixing issues encountered in real
+use.
+
 ### Changed
 
 - Text that lists many official names close together, usually short text, now
@@ -35,12 +46,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
   **Web 1.0.0** (see [Web 1.0.0 release notes](web/releases/1.0.0.md)):
   translations saved with one paragraph do not overwrite or bind to another
-  paragraph after edits, edited manuscripts state when matching paragraph counts
-  apply only since the last edit, long-manuscript opening stays responsive,
-  local and self-hosted workbenches show actionable model failure guidance for
-  both translation and AI semantic-review runs (including `#840`) while the
-  public site keeps its generic message, and translation requests always send
-  explicit paragraph ranges.
+  paragraph after edits, edited manuscripts warn when matching paragraph counts
+  apply only since the last edit, opening very long manuscripts stays
+  responsive without a one-second freeze, and local and self-hosted workbenches
+  show actionable model failure guidance for both translation and AI review
+  runs while the public site keeps its generic message.
 
 ### Game data upgrades
 
