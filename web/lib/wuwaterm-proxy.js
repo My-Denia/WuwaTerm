@@ -1167,7 +1167,10 @@ export async function proxyDocumentTranslationRequest({
   signal,
 } = {}) {
   if (!validDocumentRequest(input)) return errorResponse('site_invalid_request');
-  const pending = pendingScalars(input);
+  // Expand the default scope once per stream, never once per announced unit.
+  const sourceChars = Array.from(input.source);
+  const ranges = { scope: input.scope ?? [{ start: 0, end: sourceChars.length }], done: input.done };
+  const pending = pendingScalars(ranges);
   if (pending === 0) return errorResponse('site_invalid_request');
   const configured = configuredUpstream(environment);
   if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
@@ -1176,7 +1179,6 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  const sourceChars = Array.from(input.source);
   // Before admission, so bounded whatever the request lists: ranges that do not overlap, none longer than a unit, and more of
   // them than the row has receipts.
   const received = run ? merged(input.done ?? []).filter(({ start, end }) => end - start <= 2_000).slice(-512)
@@ -1244,7 +1246,7 @@ export async function proxyDocumentTranslationRequest({
         if (
           !started
           || activeUnit
-          || !unitIsPending(value, input)
+          || !unitIsPending(value, ranges)
           || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
         ) return { ok: false };
         activeUnit = value;

@@ -24,6 +24,10 @@ from .translation_plan import (
 
 # v2 keeps the original model source and derives references from visible spans.
 CACHE_SCHEMA_VERSION = "v2"
+# Frozen string fields only. Reuse the same identity across requests and cache hits.
+_PROMPT_TEMPLATES_DIGEST = sha256_bytes(
+    canonical_json(dataclasses.asdict(DEFAULT_PROMPT_TEMPLATES))
+)
 DEFAULT_MAX_ENTRIES = 256
 DEFAULT_TTL_SECONDS = 1800.0
 DEFAULT_MAX_BYTES = 4 * 1024 * 1024
@@ -303,9 +307,6 @@ def build_translation_cache_key(
         to_chinese=to_chinese, **cfg_kwargs
     ).to_identity_dict(to_chinese=to_chinese)
     provider_identity = translator.provider_profile.to_identity_dict()
-    prompt_templates_digest = sha256_bytes(
-        canonical_json(dataclasses.asdict(DEFAULT_PROMPT_TEMPLATES))
-    )
 
     if request_kind == "protected":
         input_payload: Any = {
@@ -330,7 +331,7 @@ def build_translation_cache_key(
         "llm_endpoint_digest": translator.llm_endpoint_digest(**cfg_kwargs),
         "policy_identity": policy_identity,
         "provider_profile_identity": provider_identity,
-        "prompt_templates_digest": prompt_templates_digest,
+        "prompt_templates_digest": _PROMPT_TEMPLATES_DIGEST,
         "request_kind": request_kind,
         "direction": bool(to_chinese),
         "retrieval_mode": retrieval_mode,
