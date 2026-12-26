@@ -343,7 +343,8 @@ also keeps which line was translated from which. When the text paired with a
 paragraph is not its own translation, or not only or not all of it, confirming it
 into memory, putting a memory entry in its place and translating it again all stop
 and ask for the segment alignment (「分段对应」); a pair the user makes by hand
-decides. A paragraph with lines that still wait for a translation can take a memory
+decides. A line left over from a deleted source line stops only the first two.
+A paragraph with lines that still wait for a translation can take a memory
 entry but cannot be confirmed.
 
 Translation and review requests carry the previous segment (at most 400 scalars per side) as read-only
