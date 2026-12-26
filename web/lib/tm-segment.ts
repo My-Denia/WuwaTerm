@@ -78,7 +78,7 @@ export function segmentParagraphs(text: string): TmSegment[] {
   return textParagraphs(text).map((paragraph, index): TmSegment => ({ index, ...paragraph }));
 }
 
-function countNewlines(chars: readonly string[], start: number, end: number): number {
+function countNewlines(chars: string | readonly string[], start: number, end: number): number {
   let count = 0;
   for (let i = start; i < end; i += 1) {
     if (chars[i] === '\n') count += 1;
@@ -110,29 +110,15 @@ function segmentIndexAtOffset(
   options: { allowTrailingNewParagraph?: boolean } = {},
 ): number {
   if (segments.length === 0) return 0;
-  const chars = Array.from(text);
-  const clamped = Math.max(0, Math.min(chars.length, Math.trunc(offset)));
-
-  for (let i = 0; i < segments.length; i += 1) {
-    const seg = segments[i]!;
-    if (clamped >= seg.start && clamped < seg.end) {
-      if (
-        options.allowTrailingNewParagraph &&
-        i === segments.length - 1 &&
-        clamped > seg.coreEnd &&
-        countNewlines(chars, seg.coreEnd, clamped) >= 2
-      ) {
-        return segments.length;
-      }
-      return i;
-    }
-  }
-
   const last = segments[segments.length - 1]!;
-  if (options.allowTrailingNewParagraph && clamped > last.coreEnd && countNewlines(chars, last.coreEnd, clamped) >= 2) {
-    return segments.length;
+  const clamped = Math.max(0, Math.min(last.end, Math.trunc(offset)));
+  if (options.allowTrailingNewParagraph && clamped > last.coreEnd) {
+    // Paragraph whitespace is BMP, so count from the UTF-16 end without expanding the manuscript.
+    const tail = text.length - last.end;
+    if (countNewlines(text, tail + last.coreEnd, tail + clamped) >= 2) return segments.length;
   }
-  return segments.length - 1;
+  const index = segments.findIndex(seg => clamped >= seg.start && clamped < seg.end);
+  return index < 0 ? segments.length - 1 : index;
 }
 
 type AlignedLookup =
@@ -241,11 +227,9 @@ export function sourceSegmentIndexForTargetOffset(
   }
 
   const [mCoreStart, mCoreEnd] = core(sourceChars, matched.source.start, matched.source.end);
-  const sIdx = sourceSegments.findIndex(seg => {
-    const lookup = locateAlignmentForSourceSegment(sourceChars, seg, alignments);
-    if (lookup.kind === 'aligned') return lookup.entry === matched;
-    return mCoreStart < seg.coreEnd && mCoreEnd > seg.coreStart;
-  });
+  // An exact match is also an overlap. Partial matches select the paragraph
+  // for navigation only; the active segment still requires exact alignment.
+  const sIdx = sourceSegments.findIndex(seg => mCoreStart < seg.coreEnd && mCoreEnd > seg.coreStart);
   return sIdx >= 0 ? sIdx : null;
 }
 
@@ -302,9 +286,9 @@ export function resolveActiveSegment(
   }
 
   const effectiveAlignments = alignments && alignments.length > 0 ? alignments : null;
-  const targetSegments = segmentParagraphs(target);
-  const sourceChars = Array.from(source);
-  const targetChars = Array.from(target);
+  const targetSegments = effectiveAlignments ? [] : segmentParagraphs(target);
+  const sourceChars = effectiveAlignments ? Array.from(source) : [];
+  const targetChars = effectiveAlignments ? Array.from(target) : [];
 
   let index = 0;
   let targetOffsetUnaligned = false;
@@ -410,7 +394,7 @@ export function resolveActiveSegment(
       targetText: target,
       prevSource: null,
       nextSource: null,
-      targetRange: target.length > 0 ? { start: 0, end: targetChars.length } : null,
+      targetRange: target.length > 0 ? { start: 0, end: targetSegments.at(-1)?.end ?? target.length } : null,
       hasAlignedTarget: target.trim().length > 0,
     };
   }
