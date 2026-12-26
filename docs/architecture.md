@@ -184,7 +184,7 @@ device untouched. Details in [ADR 0010](adr/0010-device-principal-authentication
 the reason the network layer is not a third control is in
 [ADR 0012](adr/0012-client-transport-selection.md).
 
-Standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (which
+The standalone Web workbench in [`web/`](../web) (which
 replaces the retired in-process `/wuwaterm-web` layer after `v0.16.0`) runs in
 its own container behind the operator's proxy auth and `X-WuwaTerm-Edge` marker
 and calls `/v1` as an ordinary device from the right-hand column, so

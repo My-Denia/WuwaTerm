@@ -12,11 +12,12 @@ deployed them. Security reports are read and handled best-effort — please read
 Fixes are made on `main` and ship in the next release. Only the latest published
 release line receives them; earlier tags are historical and get nothing.
 
-The latest published release is v0.42.0. 0.42.x is the currently supported line.
+The latest published release is v0.43.0. 0.43.x is the currently supported line.
 
 | Version | Supported |
 |---|---|
-| 0.42.x | Yes |
+| 0.43.x | Yes |
+| 0.42.x | No |
 | 0.41.x | No |
 | 0.40.x | No |
 | 0.39.x | No |
@@ -91,8 +92,10 @@ none there. Everything about the finding waits for the private channel.
 
 A useful report says what an attacker gains, what access they need to start,
 which surface it goes through (Core HTTP API under `/v1`, Core library/CLI, the
-data build, deployment tooling, the Web workspace in `web/` (released through
-[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)), or the separate
+data build, deployment tooling, the Web workspace in `web/` (released from this
+repository's `web-v*` line from `0.18.0` onward, with
+[WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) keeping earlier history
+and emergency releases), or the separate
 [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) and
 [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows) products), and
 the smallest sequence that shows it.
@@ -192,8 +195,9 @@ it:
   Core after `v0.16.0`; setting `WUWATERM_API_WEB_ENABLED` to any truthy or
   unrecognised value fails closed on startup. Standalone Web deployments
   (self-hosted workbench and the anonymous public beta Site) are built from
-  [`web/`](web/) here and released through
-  [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web): on the public beta
+  [`web/`](web/) here and released from this repository's `web-v*` line from
+  `0.18.0` onward ([WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web)
+  keeps earlier history and emergency releases): on the public beta
   Site, application code does not authenticate the visitor and the Worker holds
   a device token that can spend `/v1` quota. See [Public Beta Site](docs/sites.md).
 - Nothing in this repository distributes generated databases, upstream game

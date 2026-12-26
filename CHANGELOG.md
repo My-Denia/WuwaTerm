@@ -5,13 +5,74 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 1.0.0 - 2026-12-26
+
+WuwaTerm Core `1.0.0` is the first stable release of the shared terminology and
+translation server. Self-hosters and standalone users get a locally built
+official Wuthering Waves bilingual dictionary and companion knowledge base,
+full long-document translation with resumable continuation, one shared engine
+serving the Web workbench, Windows client, and standalone Telegram bot, and
+support for plugging in your own OpenAI-compatible model (dictionary lookup and
+terminology review work without a model). Model-generated translations still
+require human review before publication. From `1.0` onward, Core enters
+maintenance mode: tracking game versions and fixing issues encountered in real
+use.
 
 ### Changed
 
 - Text that lists many official names close together, usually short text, now
   gives the model more of those names, with their type labels and pronouns. A
   second length limit used to cut some of them.
+- **Self-hosted custom OpenAI-compatible models:**
+  - When a configured OpenAI-compatible endpoint rejects an optional request
+    parameter (`thinking`, `reasoning_effort`, `temperature`, or `max_tokens`)
+    with HTTP `400`/`422`, Core drops the rejected parameter (or switches
+    `max_tokens` to `max_completion_tokens` when requested) and retries once
+    per rejected parameter;
+    named parameter rejections are remembered per
+    `(endpoint, model, parameter, value)` in-process so subsequent requests work
+    without changing code. Generic `400`/`422` errors without a parameter name
+    drop `thinking` for that request only and are not remembered.
+  - Translation and semantic-review `llm_unavailable` errors now carry an
+    optional safe `detail` code (`auth_failed`, `insufficient_balance`,
+    `model_not_found`, `invalid_parameters`, `timeout`, `truncated_output`,
+    `upstream_error`, `invalid_response`, `connection_failed`,
+    `not_configured`) without exposing secrets, full upstream URLs, or raw
+    upstream error bodies. The local workbench bundled with this Core, and
+    self-hosted Web from `1.0.0` onward, show the corresponding cause and what
+    to check; the public site strips `detail` and keeps its generic message.
+  - Updated the self-hosting setup wizard (`deploy/setup.sh`), `.env` templates,
+    and documentation (`docs/self-hosting.md`, `docs/privacy-and-llm.md`) with
+    timeout settings and guidance for custom and slower reasoning models.
+- **Installer default (`Web web-v1.0.0`):** `./deploy/setup.sh --with-web`
+  installs Web `web-v1.0.0` by default on new Web installs (existing Web
+  installs still pass `WUWATERM_WEB_VERSION=web-v1.0.0` to upgrade, because an
+  unset variable keeps the already-installed Web package offline).
+- **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
+  **Web 1.0.0** (see
+  [Web 1.0.0 release notes](https://github.com/My-Denia/WuwaTerm/blob/main/web/releases/1.0.0.md)):
+  a translation that visibly stands with another paragraph is no longer saved to
+  memory or replaced, edited manuscripts warn when matching paragraph counts
+  apply only since the last edit, opening very long manuscripts no longer
+  freezes the page for about a second (already in the Core 0.43.0 archives), and
+  local and self-hosted workbenches show actionable model failure guidance for
+  both translation and AI review runs while the public site keeps its generic
+  message.
+
+### Game data upgrades
+
+- `python scripts/bump_game_data.py` moves the pinned game data with one
+  command: it rebuilds and verifies both databases, re-measures the
+  name-boundary table and writes the pin files only when everything passes.
+- The `Upstream data watch` workflow opens a `game-data` issue when upstream
+  moves past the pin.
+- [Data Refresh](https://github.com/My-Denia/WuwaTerm/blob/main/docs/data-refresh.md#move-the-pinned-game-data)
+  is the one-page procedure.
+- `name_boundary.json` is re-measured, and the measurement now keeps curated
+  two-character shorthand beside names: a character name after 朔雷, or before
+  玄枢 or 雷套, is matched, and 深塔 keeps doing the same. `MATCHER_REVISION`
+  moves with it, so saved review results are reviewed again and cached
+  translations are made anew. No database rebuild is needed.
 
 ### Removed settings
 
@@ -20,6 +81,37 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   from `.env`. Both were off by default and never measured. Semantic review
   sends the same requests as with both off, and `targeted-review-v1` answers as
   before.
+
+### Upgrade
+
+- Upgrading from `0.42.0` or `0.43.0` requires no database rebuild
+  (`TERMS_BUILDER_VERSION = 3`, `KB_BUILDER_VERSION = 6`,
+  `KB_CONTENT_VERSION = 2`, and pinned `4.0.0` game data are unchanged).
+  Upgrading from `0.41.0` or earlier still requires rebuilding both `terms.db`
+  and `knowledge.db` (see the
+  [0.42.0 upgrade notes](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.42.0)).
+- When upgrading from `0.42.0` or earlier, also read the
+  [0.43.0 notes](https://github.com/My-Denia/WuwaTerm/releases/tag/v0.43.0): the
+  streaming translation endpoint is gone, `POST /v1/translations` accepts at
+  most 2,000 characters, and some older clients are affected.
+- Because the matching rules changed, saved term checks are out of date.
+  **Web:** a short text with saved choices asks you to confirm them again after
+  its next check; a long manuscript keeps its saved results until you check it
+  again, which uses the daily check allowance. **Windows:** saved segments show
+  「已保存，待确认」; click 「检查译文」. **Telegram:** nothing to do.
+- Existing self-hosted Web installs: check out the `v1.0.0` tag first, then run
+  `WUWATERM_WEB_VERSION=web-v1.0.0 ./deploy/setup.sh --with-web` there with the
+  origin and prefix the installation already uses; the same run brings up Core
+  `1.0.0` before it restarts Web. Without that variable, setup keeps the
+  installed Web package. Going back to Web `0.26.0` or earlier needs two
+  database columns dropped first; see the
+  [Web 1.0.0 release notes](https://github.com/My-Denia/WuwaTerm/blob/main/web/releases/1.0.0.md).
+- Published GHCR images (`ghcr.io/my-denia/wuwaterm` and
+  `ghcr.io/my-denia/wuwaterm-builder`) carry `v1.0.0`, `1.0`, and `sha-<7>` tags
+  (no floating `1` major tag).
+- Rollback to `0.43.0`: check out `v0.43.0` first, then run `./deploy/setup.sh`;
+  keep both databases (the previous image or tag works with the existing
+  `terms.db` and `knowledge.db`).
 
 ## 0.43.0 - 2026-12-26
 
