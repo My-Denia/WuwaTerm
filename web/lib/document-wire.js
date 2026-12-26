@@ -119,7 +119,7 @@ export function validDocumentRequest(value) {
   if (typeof value.source !== 'string' || !value.source || /\p{Surrogate}/u.test(value.source)) return false;
   if (value.to !== undefined && value.to !== 'en' && value.to !== 'zh') return false;
   if (value.max_units !== undefined && (!count(value.max_units) || value.max_units < 1)) return false;
-  const length = Array.from(value.source).length;
+  const length = value.scope === undefined && value.done === undefined ? 0 : Array.from(value.source).length;
   return ['scope', 'done'].every(key => value[key] === undefined || ranges(value[key], length))
     && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));
 }
@@ -138,22 +138,21 @@ export function merged(list) {
 
 /**
  * How many source scalars the scope still has to translate: what one request may be charged for.
- * @param {{source: string, scope?: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
+ * @param {{scope: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
  */
 export function pendingScalars(input) {
   // Sorting once keeps this linear in the ranges: it runs before admission, on a body anyone may send.
   const size = (/** @type {readonly {start: number, end: number}[]} */ list) => merged(list).reduce((total, range) => total + range.end - range.start, 0);
   const done = input.done ?? [];
-  return size([...(input.scope ?? [{ start: 0, end: Array.from(input.source).length }]), ...done]) - size(done);
+  return size([...input.scope, ...done]) - size(done);
 }
 
 /**
  * Whether an announced unit is one this request still had to translate.
  * @param {{core_start: number, core_end: number}} unit
- * @param {{source: string, scope?: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
+ * @param {{scope: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
  */
 export function unitIsPending(unit, input) {
-  const scope = input.scope ?? [{ start: 0, end: Array.from(input.source).length }];
-  return scope.some(range => range.start <= unit.core_start && unit.core_end <= range.end)
+  return input.scope.some(range => range.start <= unit.core_start && unit.core_end <= range.end)
     && !(input.done ?? []).some(item => item.start < unit.core_end && unit.core_start < item.end);
 }
