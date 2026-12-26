@@ -570,3 +570,9 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 ## 2026-12-26 · Web 1.0.0 发布
 
 [Web 1.0.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.0)（标签 `web-v1.0.0`，发布时间 `2026-12-26T01:31:02Z`）来源 `e1a12e05`，[Web CI 51870195163](https://github.com/My-Denia/WuwaTerm/actions/runs/51870195163)、[候选 51870828212](https://github.com/My-Denia/WuwaTerm/actions/runs/51870828212) 与[发布 51877763081](https://github.com/My-Denia/WuwaTerm/actions/runs/51877763081) 均通过。9 项发布资产重下载后与候选产物 `web-release-candidate`、`SHA256SUMS`、`SHA256SUMS-root`、`SHA256SUMS-prefix`、`web-release-manifest.json` 及 GitHub Release 摘要逐字节一致，已登记至[产品清单](../contracts/products.json)；GitHub Release Latest 仍指向 Core `v0.43.0`。本次仅发布 GitHub 自托管包与本地工作台包，公开站尚未切换（仍运行 Sites 版本 60／网页 0.26.0）。
+
+## 2026-12-26 · Core 1.0.0 发布与生产部署
+
+[Core 1.0.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.0)（来源 `d3eeb2a5`，原生内核 wheel `0.4.6`）经[正式构建 51879203212](https://github.com/My-Denia/WuwaTerm/actions/runs/51879203212) 与[镜像打标 51880510889](https://github.com/My-Denia/WuwaTerm/actions/runs/51880510889) 发布，10 项资产 SHA-256 逐项核对一致并登记至[产品清单](../contracts/products.json)；GHCR 运行时镜像 `sha256:95f5dc4f…` 与构建器镜像 `sha256:afb8b6c8…` 均打标 `v1.0.0`、`1.0` 与 `sha-d3eeb2a`（无主版本浮动标签 `1`），历史 `v0.43.0`／`0.43` 未漂移，GitHub Release Latest 指向 `v1.0.0`。
+
+生产 API 沿用 0.42.0／0.43.0 的 4.0.0 双库以草稿同摘要镜像先上线完成验收再公开，停服到 `/readyz` 返回 200 与 `/openapi.json` 返回 `1.0.0` 耗时 6 秒；双库与配置权限及哈希不变，容器健康、重启为 0、切后错误日志与参数拒收重试日志均为 0。验收项全部通过：精确查词 `声骸`/`今汐` 命中 `exact`；容器内 `MATCHER_REVISION` 更新为 `896272df…`，`/v1/reviews`（`review-v2`）对 `朔雷菲比来了。`、`菲比雷套很好用。`、`菲比玄枢很强。` 均命中「菲比」（切换前 0.43.0 三句均为空，回归句 `深塔菲比很强。` 新旧均命中）；密集专名短句译英的 `domain_knowledge` 由 0.43.0 的 9 条增至 11 条并新增 `陆赫斯=Luuk Herssen` 与 `角=Jué`；常规中英互译与 `/v1/documents/translations` SSE 续译通过；Telegram `0.20.2` 健康检查 `ready` 并读取到 Core `1.0.0`、重启为 0。回退点为 Core 0.43.0（沿用同一份 4.0.0 双库，无需动库）。
