@@ -582,3 +582,9 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 2026-12-26 11:42:41（北京时间），公开站由网页 0.26.0（Sites 版本 60）切换至 [Web 1.0.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.0)（Sites 版本 61），源码提交 `e1a12e05b94310d0ab60ea487ed154b4f915739e`，构建产物取自 [Web CI 51870195163](https://github.com/My-Denia/WuwaTerm/actions/runs/51870195163) 的 `public-build-dist`。D1 迁移 `0002`、`0003` 已应用，绑定、环境变量名、权限与域名均不变。
 
 回退时重新部署 Sites 版本 60（网页 0.26.0），数据库不用动。
+
+公开站接口实测（Sites 61）：4.0.0 词库查「露希尔」返回 Lucielle。用 3,707 字符的合成稿请求末尾 1,902 字符，Core 返回两个单元。使用同一翻译编号先取第一段，再重取第一段，最后取第二段。共享池已用字符依次为 5,472 → 6,472 → 6,472 → 7,372。两段正文共 1,900 字符（段间两个换行未计），重取没有额外计费，重取响应的模型调用数为 0。期间遇到共享池繁忙，等待后成功。此次验证覆盖接口重发，未模拟浏览器断网。
+
+## 2026-12-26 · Windows 1.0.0
+
+[Windows 1.0.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.0)（`663a9e06`）于北京时间 12:47 发布。[构建](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/51892722511)产出的未签名便携包经校验后发布。重新下载的 ZIP 为 77,565,902 字节，SHA-256 与发布资产摘要一致，压缩包完整性检查通过。包内 Core 清单指向 `d3eeb2a5`，本地 Web 清单为 1.0.0。这里只记录产物检查，未在 Windows 真机上启动该包。
