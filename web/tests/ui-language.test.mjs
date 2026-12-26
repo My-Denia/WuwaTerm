@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
+import { runStatusLine } from '../app/components/workspace/workspace-status.ts';
 import { failureDetails, fill, llmFailureDetailMessage, msg, summaryHeadline, summarySentence } from '../lib/messages.ts';
 import { installLocalCore } from '../lib/ui-runtime.ts';
 import { htmlLang, numberLocale, ogLocale, uiLanguageOrZh } from '../lib/ui-language.ts';
@@ -176,6 +177,38 @@ test('llm failure detail messages are hidden on the public site and shown in sel
     assert.match(llmFailureDetailMessage('zh', 'truncated_output') ?? '', /截断/u);
     assert.match(llmFailureDetailMessage('zh', 'invalid_response') ?? '', /\/v1/u);
     assert.equal(llmFailureDetailMessage('zh', 'unknown_code'), null);
+
+    // AI review run status uses the specific detail in self-hosted mode and keeps the generic message on the public site.
+    const stoppedSemantic = {
+      kind: 'semantic',
+      phase: 'stopped',
+      items: [{ index: 0, status: 'failed' }],
+      waitUntil: null,
+      stopCode: 'llm_unavailable',
+      stopDetail: 'insufficient_balance',
+      stopRequestId: 'req-abc',
+    };
+    const stoppedTranslate = { ...stoppedSemantic, kind: 'translate' };
+    const selfSemantic = runStatusLine('zh', stoppedSemantic, 0) ?? '';
+    assert.match(selfSemantic, /余额不足/u);
+    assert.match(selfSemantic, /402/u);
+    assert.match(selfSemantic, /req-abc/u);
+    assert.doesNotMatch(selfSemantic, /此服务不支持 AI 检查|上游服务暂不可用/u);
+    assert.match(runStatusLine('zh', stoppedTranslate, 0) ?? '', /余额不足/u);
+
+    delete process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;
+    installLocalCore(undefined);
+    const pubSemantic = runStatusLine('zh', stoppedSemantic, 0) ?? '';
+    assert.equal(pubSemantic, '已停止：此服务不支持 AI 检查。 原因：上游服务暂不可用。 可以稍后重试。 请求编号：req-abc');
+    assert.doesNotMatch(pubSemantic, /余额不足|402/u);
+    const pubTranslate = runStatusLine('zh', stoppedTranslate, 0) ?? '';
+    assert.equal(pubTranslate, '翻译服务暂时不可用。已译好的段落都保留，稍后点继续翻译。 请求编号：req-abc');
+    assert.doesNotMatch(pubTranslate, /余额不足|402/u);
+
+    // Unknown or raw detail strings (e.g. secrets or URLs) are never rendered even in self-hosted mode.
+    process.env.NEXT_PUBLIC_WUWATERM_SELFHOST = '1';
+    const rawDetail = runStatusLine('zh', { ...stoppedSemantic, stopDetail: 'sk-secret https://internal.example/v1' }, 0) ?? '';
+    assert.doesNotMatch(rawDetail, /sk-secret|internal\.example/u);
   } finally {
     if (prev === undefined) delete process.env.NEXT_PUBLIC_WUWATERM_SELFHOST;
     else process.env.NEXT_PUBLIC_WUWATERM_SELFHOST = prev;
