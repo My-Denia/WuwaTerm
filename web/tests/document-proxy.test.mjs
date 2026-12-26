@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseDocumentTranslationRequest, proxyDocumentTranslationRequest } from '../lib/wuwaterm-proxy.js';
+import { POOL_LIMITS } from '../lib/shared-pool.js';
 import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
 
 const SOURCE = `${'潮'.repeat(1500)}\n\n${'灯'.repeat(1500)}`;
@@ -313,4 +314,27 @@ test('document error detail is forwarded only to self-hosted/local runtimes and 
   const futureText = await futureRes.text();
   assert.match(futureText, /"code":"llm_unavailable"/u);
   assert.equal(futureText.includes('future_core_code'), false);
+});
+
+test('received units match Core scalar bounds before spending a recovery request', async () => {
+  for (const paid of ['潮'.repeat(1999) + '🐋', '\uFEFF漂泊者']) {
+    const { db, environment } = pool();
+    const upstream = core();
+    const run = 'recovered-document';
+    const length = Array.from(paid).length;
+    const unit = { start: 0, end: length + 2, core_start: 0, core_end: length };
+    const input = { source: paid + '\n\n下一段', to: 'en' };
+    const ask = done => proxyDocumentTranslationRequest({ environment, input: { ...input, done }, run, fetchImpl: upstream.fetchImpl });
+    const first = await ask([]);
+    upstream.stream().push(START, sse('unit', unit), sse('segment', { ...unit, text: 'EN', kind: 'llm', dictionary_miss: false }), COMPLETE);
+    assert.match(await first.text(), /event: segment/u);
+    await db.prepare('UPDATE shared_pool SET translation_used = ?1 RETURNING id').bind(POOL_LIMITS.translationsPerDay).first();
+    db.advance(61);
+    const next = await ask([{ start: 0, end: unit.end, origin: 'machine', target: 'EN' }]);
+    if (next.ok) await next.body.cancel();
+    assert.equal(next.status, 429);
+    assert.equal(upstream.sent.length, 1);
+    assert.equal(db.row().resends_used, 0);
+    db.close();
+  }
 });
