@@ -36,10 +36,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   **Web 1.0.0** (see [Web 1.0.0 release notes](web/releases/1.0.0.md)):
   translations saved with one paragraph do not overwrite or bind to another
   paragraph after edits, edited manuscripts state when matching paragraph counts
-  apply only since the last edit, long-manuscript translation and reopening stay
-  responsive, local and self-hosted workbenches show actionable model failure
-  guidance while the public site keeps its generic message, and translation
-  requests always send explicit paragraph ranges.
+  apply only since the last edit, long-manuscript opening stays responsive,
+  local and self-hosted workbenches show actionable model failure guidance for
+  both translation and AI semantic-review runs (including `#840`) while the
+  public site keeps its generic message, and translation requests always send
+  explicit paragraph ranges.
 
 ### Game data upgrades
 
