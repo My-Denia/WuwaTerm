@@ -44,6 +44,10 @@ use.
   - Updated the self-hosting setup wizard (`deploy/setup.sh`), `.env` templates,
     and documentation (`docs/self-hosting.md`, `docs/privacy-and-llm.md`) with
     timeout settings and guidance for custom and slower reasoning models.
+- **Installer default (`Web web-v1.0.0`):** `./deploy/setup.sh --with-web`
+  installs Web `web-v1.0.0` by default on new Web installs (existing Web
+  installs still pass `WUWATERM_WEB_VERSION=web-v1.0.0` to upgrade, because an
+  unset variable keeps the already-installed Web package offline).
 - **Bundled local Web workbench:** standalone `wuwaterm-core` archives bundle
   **Web 1.0.0** (see
   [Web 1.0.0 release notes](https://github.com/My-Denia/WuwaTerm/blob/main/web/releases/1.0.0.md)):
