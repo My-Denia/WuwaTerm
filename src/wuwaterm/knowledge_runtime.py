@@ -488,20 +488,21 @@ def _official_phrase_candidates(
         return ()
 
     covered_spans: list[tuple[int, int]] = []
-    norm_index = build_normalized_index(text)
-    for surface in (*locked_surfaces, *reference_surfaces):
-        if surface:
-            covered_spans.extend(find_normalized_spans(norm_index, surface))
+    surfaces = dict.fromkeys(s for s in (*locked_surfaces, *reference_surfaces) if s)
     for candidate in existing:
         if (
             candidate.evidence_tier in ("exact_surface", "exact_alias")
             and candidate.entity_type != "exploration_tool"
             and is_canonical_official_surface(candidate)
         ):
-            covered_spans.extend(
-                candidate.matched_source_spans
-                or find_normalized_spans(norm_index, candidate.source_surface)
-            )
+            if candidate.matched_source_spans:
+                covered_spans.extend(candidate.matched_source_spans)
+            else:
+                surfaces[candidate.source_surface] = None
+    if surfaces:
+        norm_index = build_normalized_index(text)
+        for surface in surfaces:
+            covered_spans.extend(find_normalized_spans(norm_index, surface))
 
     added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
     # Longest valid source phrase claims its spans first so fragments do not
@@ -519,6 +520,7 @@ def _official_phrase_candidates(
             row.phrase_en,
         ),
     )
+    seen_sources: set[str] = set()
     for phrase in ordered:
         if phrase.dice < _MIN_PHRASE_DICE:
             continue
@@ -529,6 +531,11 @@ def _official_phrase_candidates(
         )
         if not source or not target or source == target:
             continue
+        # Lower-ranked rows for this exact source can only see fewer spans.
+        # Keep casing and script distinct, and skip invalid pairs before claiming.
+        if source in seen_sources:
+            continue
+        seen_sources.add(source)
         spans = _phrase_source_spans(text, source, folded_text=folded_text)
         uncovered = tuple(
             span for span in spans if not _span_covered(span, covered_spans)
