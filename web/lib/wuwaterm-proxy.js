@@ -1179,10 +1179,17 @@ export async function proxyDocumentTranslationRequest({
   if (!found.capabilities.includes(CAPABILITY_DOCUMENT_TRANSLATION)) {
     return errorResponse('document_translation_unavailable');
   }
-  // Before admission, so bounded whatever the request lists: ranges that do not overlap, none longer than a unit, and more of
-  // them than the row has receipts.
-  const received = run ? merged(input.done ?? []).filter(({ start, end }) => end - start <= 2_000).slice(-512)
-    .map(({ start, end }) => sourceChars.slice(start, end).join('').trim()) : [];
+  // Core limits the content, not its surrounding paragraph breaks. Walk disjoint
+  // ranges once, using segmentation whitespace (unlike JS trim, U+FEFF is text).
+  const received = [];
+  if (run && input.to) {
+    for (let { start, end } of merged(input.done ?? []).reverse()) {
+      while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
+      while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
+      if (end > start && end - start <= 2_000) received.push(sourceChars.slice(start, end).join(''));
+      if (received.length === 512) break;
+    }
+  }
   const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000), { run, direction: input.to, received });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
