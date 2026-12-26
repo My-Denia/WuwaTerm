@@ -536,7 +536,7 @@ that noise; each review takes about 10-30 s. Translation context
 
 **Legacy in-process Python Web UI (retired):** The old `/wuwaterm-web`
 in-process Python Web UI (`WUWATERM_API_WEB_*`) has been removed from Core; use
-the standalone `My-Denia/WuwaTerm-Web` workbench (`./deploy/setup.sh --with-web`)
+the standalone Web workbench in [`web/`](../web) (`./deploy/setup.sh --with-web`; see [Web self-hosting](../web/docs/self-hosting.md))
 instead, or roll back to `v0.16.0`. Existing `.env` files with
 `WUWATERM_API_WEB_ENABLED` unset, empty, or falsey (`0`/`false`/`no`/`off`)
 continue to start `wuwaterm-api` cleanly; any truthy or unrecognised value
