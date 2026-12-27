@@ -732,6 +732,13 @@ jobs:
           assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
           assert native_kernel_available(), "native abi3 wheel did not load"
           PY
+      - name: Install the desktop client's own verified release wheels
+        working-directory: windows
+        run: |
+          python scripts/core_lock.py download --platform manylinux --dest "$RUNNER_TEMP/desktop-wheels"
+          python -m venv "$RUNNER_TEMP/desktop"
+          "$RUNNER_TEMP/desktop/bin/python" -m pip install --no-deps "$RUNNER_TEMP"/desktop-wheels/*.whl
+          echo "WUWATERM_WINDOWS_PYTHON=$RUNNER_TEMP/desktop/bin/python" >> "$GITHUB_ENV"
       - run: python -m pytest -m cross_component tests/test_windows_contract.py
         env:
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/windows
