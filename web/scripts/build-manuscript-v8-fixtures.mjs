@@ -44,7 +44,7 @@ function typed(doc, side, old, text) {
 }
 
 /** The bytes of a v8 file holding `doc`, in the key order of the SPEC. */
-function fileOf(doc, extra = {}, state = encodeState(doc, false, false)) {
+function fileOf(doc, extra = {}, state = encodeState(doc, false)) {
   return JSON.stringify({
     format: WORKFILE_FORMAT_V8,
     source: doc.source,
@@ -86,7 +86,7 @@ export function buildFixtures() {
   files.set('valid-v8-deleted-source.json', fileOf(deleted));
   // Read from its paragraphs when it was opened, and no press has said so yet.
   const paragraphs = [[0, 5, 0, 16], [7, 12, 18, 35]].map(([start, end, left, right]) => ({ start, end, left, right }));
-  files.set('valid-v8-inferred.json', fileOf(basic, {}, encodeState(Document.seed(basic.source, basic.target, paragraphs), true, false)));
+  files.set('valid-v8-inferred.json', fileOf(basic, {}, encodeState(Document.seed(basic.source, basic.target, paragraphs).with({ inferred: true }), false)));
   // Lengths and offsets are Unicode scalars; the run blanks are the text kernel's, so U+0085, U+FEFF and U+001C are not.
   const wide = typed(translated([
     ['🌊𠀀今汐。', '🌊 Jinhsi.'],
@@ -102,10 +102,10 @@ export function buildFixtures() {
     ...held,
     format: WORKFILE_FORMAT_V8,
     entity_profiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
-    translation_state: encodeState(Document.reopen(held.source, held.target, held.alignments), false, false),
+    translation_state: encodeState(Document.reopen(held.source, held.target, held.alignments), false),
   }));
   // Runs that do not add up to the text: the manuscript opens, the state is set aside and the reader says so.
-  const state = encodeState(basic, false, false);
+  const state = encodeState(basic, false);
   files.set('valid-v8-state-unreadable.json', fileOf(basic, {}, { ...state, source: [state.source[0] + 1, ...state.source.slice(1)] }));
 
   const base = fileOf(basic);
