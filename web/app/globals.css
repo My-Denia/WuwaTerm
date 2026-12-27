@@ -201,6 +201,14 @@ footer div { display:flex; gap:20px; }
 .long-run .long-translate { flex:1 1 240px; }
 .long-run .long-translate p { margin:0; }
 .long-run .long-translate .actions { margin-top:8px; }
+.long-run .pair-check { flex-basis:100%; min-width:0; }
+.pair-check summary { cursor:pointer; color:var(--accent); padding:8px 0; }
+.pair-check ol { margin:0 0 8px; padding-left:3em; max-height:38vh; overflow:auto; }
+.pair-check li { color:var(--muted); }
+.pair-check li button { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(17rem,100%),1fr)); gap:4px 18px; width:100%; background:none; color:var(--text); border:0; border-top:1px solid var(--line); text-align:start; padding:10px 8px; line-height:1.6; }
+.pair-check li button:hover,.pair-check li button:focus-visible { background:var(--hover-overlay); }
+.pair-check li span { overflow-wrap:anywhere; white-space:pre-wrap; }
+.pair-check li span + span { color:var(--accent); }
 .long-run .translate-run { flex:1 1 100%; }
 /* Side by side, it spans the row above both editors. */
 @media(min-width:1240px) { .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .long-run { grid-column:1 / -1; order:-1; } }

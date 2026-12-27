@@ -36,6 +36,7 @@ for (const item of contract.cases) {
   test(`translation state: ${item.name}`, () => {
     const doc = played(scenarios.get(item.name));
     const inferred = item.inferred ?? false;
+    if (item.legacy) assert.equal(dumps(encodeState(decode(item.legacy, doc).document)), item.state);
     for (const [draft, expected] of [[true, item.state], [false, item.file ?? item.state]]) {
       assert.equal(dumps(encodeState(doc, inferred, draft)), expected);
       const back = decode(expected, doc);

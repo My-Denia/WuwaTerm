@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, openMoreLookups } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, readEditorSelection, openMoreLookups } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { makeChoice, serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate, fixture, freshApiReport } from '../fixtures/manuscript.mjs';
@@ -334,4 +334,19 @@ test('unexported personal termbase, public TM, and review-later queue guard leav
     idb: typeof indexedDB?.databases === 'function' ? (await indexedDB.databases()).length : 0,
   }));
   expect(stored).toEqual({ local: 0, session: 0, idb: 0 });
+});
+
+test('compare imported pairs and locate the second identical translation before confirming', async ({ page }) => {
+  await open(page);
+  const text = serializeWorkfile({ source: '甲😀\n\n乙', target: 'Same\n\nSame', direction: 'en', alignments: null, choices: [], history: [] });
+  await page.getByLabel('选择稿件文件').setInputFiles({
+    name: 'pairs.json', mimeType: 'application/json', buffer: Buffer.from(text),
+  });
+  await page.getByText('逐组对照，点选后定位正文').click();
+  await page.locator('.pair-check li button').nth(1).click();
+  await expect.poll(async () => (await readEditorSelection(page, '#review-source')).text).toBe('乙');
+  await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(6);
+  await page.getByRole('button', { name: '确认按顺序对应' }).click();
+  await expect(page.locator('.pair-check')).toHaveCount(0);
+  await expectEditorValue(page, '#review-target', 'Same\n\nSame');
 });
