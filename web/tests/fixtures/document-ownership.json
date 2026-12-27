@@ -603,6 +603,14 @@
     "expected": {"target": "B\nA", "source": "a\nx\nb", "pending": [], "done": [{"start": 4, "end": 5, "origin": "machine", "target": "B"}], "notices": [{"kind": "ambiguous", "first": 1, "last": 2}]}
   },
   {
+    "name": "discard-ambiguous-cut-after-manual-pair",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 0, "end": 2, "text": ""}, {"side": "source", "start": 0, "end": 2, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nA"}, {"op": "realign", "alignments": [{"source": {"start": 2, "end": 3}, "target": {"start": 2, "end": 3}}]}, {"side": "source", "start": 3, "end": 3, "text": "\nA"}],
+    "source": "A\nA\nB",
+    "target": "a\nx\nb",
+    "expected": {"source": "B\nA\nA", "target": "a\nx\nb", "pending": [{"start": 4, "end": 5, "at": 5}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}, {"start": 2, "end": 3, "target": "x", "origin": "machine"}], "notices": [{"kind": "order", "first": 2, "last": 2}]}
+  },
+  {
     "name": "move-hard-line",
     "source": "ABCDEF\nG",
     "target": "abcdef\ng",

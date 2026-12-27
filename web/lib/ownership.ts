@@ -556,32 +556,23 @@ const _keys = (parts: Parts): Set<Owner> => {
  * The cut lines of one side while splices of that side are applied: kept so that a splice costs what it cuts, not all
  * that was cut before it.
  */
-class _Cuts {
+class _Cuts extends Map<string, Removed[]> {
   readonly name: 'removed_src' | 'removed_tgt';
-  /** Number → record, in order. */
-  readonly held = new Map<number, Removed>();
-  readonly blocked = new Set<string>();
-  count = 0;
+  readonly blocked = new Set<Owner>();
   /** Whether every unowned line has been held against every cut one. */
   looked = false;
-  private readonly numbers = new Map<string, number[]>();
   private readonly other: Parts; // unchanged by these splices
   private alive: ReadonlySet<Owner> | null = null;
 
   constructor(doc: Document, side: Side) {
+    super();
     this.name = side === 'source' ? 'removed_src' : 'removed_tgt';
     this.other = side === 'source' ? doc.tgt : doc.src;
     this.add(doc[this.name]);
   }
 
-  has(value: string): boolean {
-    return this.numbers.has(value);
-  }
-
-  unique(value: string): boolean { return this.numbers.get(value)?.length === 1; }
-
-  get empty(): boolean {
-    return !this.numbers.size;
+  *remaining() {
+    for (const records of this.values()) yield* records;
   }
 
   /** Keep those whose owner is still on the other side; the rest can never be given back. */
@@ -589,34 +580,23 @@ class _Cuts {
     for (const record of records) {
       const alive = this.alive ??= _keys(this.other);
       if (!record[1].some(p => p.owners.some(key => alive.has(key)))) continue;
-      const queue = this.numbers.get(record[0]);
-      if (queue) queue.push(this.count);
-      else this.numbers.set(record[0], [this.count]);
-      this.held.set(this.count, record);
-      this.count += 1;
+      const group = this.get(record[0]);
+      if (group) group.push(record);
+      else this.set(record[0], [record]);
     }
   }
 
-  /** A repeated spelling is not an identity. Keep its other side for review. */
   take(value: string): readonly Piece[] {
-    const numbers = this.numbers.get(value)!;
-    if (numbers.length !== 1) {
-      this.blocked.add(value);
-      return _pieces(value, NONE, false, true);
+    const records = this.get(value)!;
+    if (records.length === 1) {
+      this.delete(value);
+      return records[0]![1].map(p => ({ ...p, request: null, offset: 0 }));
     }
-    this.numbers.delete(value);
-    const record = this.held.get(numbers[0]!)!;
-    this.held.delete(numbers[0]!);
-    return record[1].map(p => ({ ...p, request: null, offset: 0 }));
-  }
-
-  unresolved(edited: Parts): Set<Owner> {
-    const missing = new Set<Owner>();
-    for (const value of this.blocked) for (const i of this.numbers.get(value)!) {
-      for (const p of this.held.get(i)![1]) for (const key of p.owners) missing.add(key);
-    }
-    for (const key of _keys(edited)) missing.delete(key);
-    return missing;
+    // Retire every disputed claim together. Picking one later must not turn
+    // the other into a unique match for unrelated new text.
+    for (const [, parts] of records) for (const p of parts) for (const key of p.owners) this.blocked.add(key);
+    records.length = 0;
+    return _pieces(value, NONE, false, true);
   }
 }
 
@@ -676,10 +656,10 @@ export function restoreCuts(doc: Document, side: Side): Document {
   const spans = new Map<string, Span | null>();
   for (const span of _rows(text)) {
     const line = text.slice(...span);
-    if (possible.has(line) && cuts.unique(line)) spans.set(line, spans.has(line) ? null : span);
+    if (possible.has(line) && cuts.get(line)?.length === 1) spans.set(line, spans.has(line) ? null : span);
   }
   const patches = _match(text, parts, [...spans.values()].filter((v): v is Span => !!v), cuts, new Set());
-  return patches.length ? doc.with({ [name]: _bind(parts, patches), [removed]: [...cuts.held.values()] }) : doc;
+  return patches.length ? doc.with({ [name]: _bind(parts, patches), [removed]: [...cuts.remaining()] }) : doc;
 }
 
 /**
@@ -741,11 +721,11 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
     if (cuts.blocked.size) {
       // Neither half of a disputed move is new text for automatic pairing.
       const other = name === 'target' ? 'src' : 'tgt';
-      const missing = cuts.unresolved(name === 'target' ? now.tgt : now.src);
+      for (const key of _keys(name === 'target' ? now.tgt : now.src)) cuts.blocked.delete(key);
       now = now.with({ [other]: Parts.of(Array.from(now[other], p =>
-        p.owners.some(key => missing.has(key)) ? { ...p, mixed: true } : p)) });
+        p.owners.some(key => cuts.blocked.has(key)) ? { ...p, mixed: true } : p)) });
     }
-    now = now.with({ [cuts.name]: [...cuts.held.values()] });
+    now = now.with({ [cuts.name]: [...cuts.remaining()] });
   }
   const grown = gained.source > 0 || gained.target > 0;
   if (grown || gained.source < 0 || gained.target < 0) {
@@ -839,9 +819,8 @@ function _near(pieces: Iterable<Piece>, list: readonly Owner[]): boolean {
 /**
  * One replacement; `cuts` holds this side's cut lines meanwhile.
  *
- * `mixed` on a translation piece says only that which of several lines are its owner's is unknown: a run writing more
- * than one sets it, and nothing else does (the Windows client, whose selection command reads it, gets it with the file).
- * On the source it marks text that took in words with no owner.
+ * `mixed` marks uncertain boundaries in a rewrite. On unlinked pieces on both sides it also
+ * records a disputed return of identical lines. Only a person can choose those pairs.
  */
 function _splice(
   doc: Document, cuts: _Cuts, side: Side, start: number, end: number, text: string, rewrite?: Rewrite,
@@ -889,7 +868,7 @@ function _splice(
       // On a line emptied before: the records say whose line went. Several paragraphs arriving there are more than that
       // line was.
       const gone = new Set<Owner>();
-      for (const [, pieces] of cuts.held.values()) for (const list of ownerLists(pieces)) for (const k of list) gone.add(k);
+      for (const [, pieces] of cuts.remaining()) for (const list of ownerLists(pieces)) for (const k of list) gone.add(k);
       const lead = text.slice(0, text.length - lstrip(text).length);
       const tail = text.slice(rstrip(text).length);
       for (const near of [_beside(left.reversed(), lead), _beside(right, tail)]) {
@@ -960,7 +939,7 @@ function _splice(
   // Give cut lines back to lines that read as they did: those touched here, and, for a line just cut, any that was
   // already standing elsewhere.
   cuts.add(records);
-  if (cuts.empty) return next;
+  if (!cuts.size) return next;
   const [lo, hi] = [a, b + written.length - old.length];
   let spans = _rows(written.slice(lo, hi)).map(([i, j]): Span => [lo + i, lo + j]);
   if (records.length) {
