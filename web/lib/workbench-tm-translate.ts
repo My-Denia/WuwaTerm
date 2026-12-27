@@ -36,7 +36,7 @@ import type {
   Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Span, Splice,
   TmRunReceipt,
 } from './workbench-model.ts';
-import { protectedLines, standing } from './workbench-protection.ts';
+import { standing } from './workbench-protection.ts';
 import {
   alignmentNotice,
   chars,
@@ -214,24 +214,6 @@ function resolveFewShotTmBasis(host: WorkbenchHost, planBasis?: TmServiceBasis |
   };
 }
 
-const tmPairKey = (direction: 'en' | 'zh', source: string, target: string) => `${direction}\u0000${source.trim()}\u0000${target.trim()}`;
-
-/** A translation a person stands behind: in the memory as it is, in a reviewed segment, or with a protected line. */
-function confirmedBy(host: WorkbenchHost, draft: Draft, semantic: SemanticState) {
-  const saved = new Set(host.currentTmEntries().map(e => tmPairKey(e.direction, e.source_text, e.target_text)));
-  const finished = new Set<number>(semantic.long.progress.completed);
-  const segments = finished.size ? segmentInputs(draft).items.filter(item => finished.has(item.pair.index)) : [];
-  const at = offsets(draft.target);
-  const kept = new Set(protectedLines(draft, host.getState().formatEnvelope)
-    .map(line => draft.target.slice(at.unit(line.start), at.unit(line.end))));
-  return (part: DoneRow, source: string) => {
-    const target = part.target;
-    return (target !== undefined && (saved.has(tmPairKey(directionOf(draft), source, target))
-      || target.split(/[\r\n]+/u).some(line => kept.has(strip(line)))))
-      || segments.some(item => item.pair.source.core_start < part.end && part.start < item.pair.source.core_end);
-  };
-}
-
 /** The user's choices in source offsets: from lookups and reviews of the whole manuscript, and from the segment term checks. */
 function documentChoices(host: WorkbenchHost, draft: Draft, semantic: SemanticState): Choice[] {
   const byRange = new Map<string, Choice>();
@@ -271,7 +253,7 @@ export function documentBody(host: WorkbenchHost, input: {
 }) {
   const state = host.getState();
   const { draft } = input;
-  const entries = host.currentTmEntries();
+  const entries = state.sendUserMemoryReferences ? host.currentTmEntries() : [];
   return documentRequest({
     draft,
     ...(input.to ? { to: input.to } : {}),
@@ -280,10 +262,9 @@ export function documentBody(host: WorkbenchHost, input: {
     done: input.done,
     drafts: input.drafts,
     ...(input.maxUnits ? { maxUnits: input.maxUnits } : {}),
-    confirmed: confirmedBy(host, draft, state.semantic),
     documentMemory: state.usePrecedents,
     promptReferences: promptReferencesOn(state),
-    choices: documentChoices(host, draft, state.semantic),
+    choices: state.usePrecedents ? documentChoices(host, draft, state.semantic) : [],
     profiles: state.entityProfiles,
     references: state.sendUserMemoryReferences ? {
       termbase: host.currentTermbaseEntries(),
