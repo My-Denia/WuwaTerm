@@ -224,10 +224,14 @@ a reviewed PR changes the producer/consumer contract.
 
 Windows source, tests, builds, releases and issues live in [WuwaTerm-Windows](https://github.com/My-Denia/WuwaTerm-Windows).
 Core CI checks the exact revision in `contracts/windows-ref.txt` without Qt or
-keyring. With that revision checked out at `WUWATERM_WINDOWS_ROOT`, run:
+keyring. The Windows reader loads the native wheel pinned in its own
+`core-lock.json`. Use the pinned checkout at `WUWATERM_WINDOWS_ROOT` and set
+`WUWATERM_WINDOWS_PYTHON` to the absolute path of a separate Python interpreter
+with that checkout’s verified Core and native wheels installed. On Linux:
 
 ```sh
-WUWATERM_WINDOWS_ROOT="$WUWATERM_WINDOWS_ROOT" python -m pytest -m cross_component tests/test_windows_contract.py
+WUWATERM_WINDOWS_ROOT="$WUWATERM_WINDOWS_ROOT" WUWATERM_WINDOWS_PYTHON="$WUWATERM_WINDOWS_PYTHON" \
+  python -m pytest -m cross_component tests/test_windows_contract.py
 ```
 
 The test reads the consumer's API versions and sends a synthetic review through
