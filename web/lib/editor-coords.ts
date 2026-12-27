@@ -3,52 +3,8 @@
 // Zero React or DOM dependencies so unit tests and workers can share it.
 import { scalarOffset, type ScalarOffset, type Span, type Utf16Offset } from './workbench-model.ts';
 
-// Each surrogate pair or CRLF consumes two raw units but one destination unit.
-// Keep just their raw starts. The ith pair starts at starts[i] - i after folding.
-function pairs(starts: readonly number[]) {
-  function count(before: number, folded: boolean) {
-    let lo = 0, hi = starts.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (starts[mid]! - (folded ? mid : 0) < before) lo = mid + 1;
-      else hi = mid;
-    }
-    return lo;
-  }
-  return {
-    point: (raw: number) => raw - count(raw - 1, false),
-    unit: (point: number) => point + count(point, true),
-  };
-}
-
-function indexText(text: string) {
-  const astral: number[] = [];
-  for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) astral.push(match.index);
-  let lines: ReturnType<typeof pairs> | undefined;
-  return {
-    text, length: text.length - astral.length, ...pairs(astral),
-    get dom() {
-      if (!lines) {
-        const breaks: number[] = [];
-        for (let i = text.indexOf('\r\n'); i >= 0; i = text.indexOf('\r\n', i + 2)) breaks.push(i);
-        lines = pairs(breaks);
-      }
-      return lines;
-    },
-  };
-}
-
-// Share immutable text coordinates across editing, ownership and highlights.
-// Keep the existing four-text bound, independent of undo history.
-const recent = new Map<string, ReturnType<typeof indexText>>();
-export function offsets(text: string) {
-  const found = recent.get(text);
-  if (found) recent.delete(text);
-  else if (recent.size === 4) recent.delete(recent.keys().next().value!);
-  const at = found ?? indexText(text);
-  recent.set(text, at);
-  return at;
-}
+import { offsets } from './text-offsets.js';
+export { offsets };
 
 export function isBmpText(text: string): boolean {
   return offsets(text).length === text.length;

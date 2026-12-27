@@ -6,7 +6,7 @@
 // v6 (contracts/manuscript-v6/SPEC.md) adds `format_envelope` and `paragraph_protection`, and is written only when one is non-empty.
 // v7 (contracts/manuscript-v7/SPEC.md) adds `entity_profiles` (session character profiles), and is written only when it is non-empty.
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
-import { highlightSegments } from './review-report.js';
+import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
 
@@ -182,16 +182,12 @@ function text(x, max = 2000, empty = true) {
 }
 /** @param {unknown} x @returns {x is Direction} */
 function direction(x) { return x === 'en' || x === 'zh'; }
-// Without surrogate pairs scalar offsets are string offsets. A list of spans asks once: counting from the start of a long text for
-// each of them is what an edit then waits for.
-/** @param {unknown} x @returns {x is string} */
-function plainText(x) { return typeof x === 'string' && !/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(x); }
-/** @param {unknown} span @param {unknown} content @param {boolean} [plain] `plainText(content)`, when known @returns {span is Span} */
-export function validSpan(span, content, plain = false) {
-  return keys(span, ['start', 'end', 'text']) && Number.isInteger(span.start) && Number.isInteger(span.end)
-    && span.start >= 0 && span.end > span.start && text(span.text, MAX_SPAN_SCALARS, false)
-    && (plain ? span.end <= /** @type {string} */ (content).length && /** @type {string} */ (content).slice(span.start, span.end) === span.text
-      : highlightSegments(content, /** @type {Span} */ (span)) !== null);
+/** @param {unknown} span @param {unknown} content @returns {span is Span} */
+export function validSpan(span, content) {
+  if (typeof content !== 'string' || !keys(span, ['start', 'end', 'text']) || !Number.isInteger(span.start)
+    || !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start || !text(span.text, MAX_SPAN_SCALARS, false)) return false;
+  const at = offsets(content);
+  return span.end <= at.length && content.slice(at.unit(span.start), at.unit(span.end)) === span.text;
 }
 /** The most alignments a manuscript holds. */
 export const MAX_ALIGNMENTS = 64;
@@ -200,10 +196,9 @@ export function validAlignments(items, source, target) {
   if (items === null) return true;
   if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
   let sourceEnd = 0; let targetEnd = 0;
-  const [plainSource, plainTarget] = [plainText(source), plainText(target)];
   for (const item of items) {
-    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source, plainSource)
-      || (item.target !== null && !validSpan(item.target, target, plainTarget)) || item.source.start < sourceEnd) return false;
+    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)
+      || (item.target !== null && !validSpan(item.target, target)) || item.source.start < sourceEnd) return false;
     sourceEnd = item.source.end;
     if (item.target !== null) {
       if (item.target.start < targetEnd) return false;
@@ -271,11 +266,11 @@ export function computeMinimalScalarSplice(before, after, range = null) {
 const copySpan = span => ({ start: span.start, end: span.end, text: span.text });
 /** @param {Alignment} entry @returns {Alignment} */
 const copyEntry = entry => ({ source: copySpan(entry.source), target: entry.target === null ? null : copySpan(entry.target) });
-/** @param {string | readonly string[]} list @param {number} start @param {number} end @returns {Span} */
+/** @param {ReturnType<typeof offsets>} list @param {number} start @param {number} end @returns {Span} */
 const sliceSpan = (list, start, end) => ({
   start: /** @type {ScalarOffset} */ (start),
   end: /** @type {ScalarOffset} */ (end),
-  text: typeof list === 'string' ? list.slice(start, end) : list.slice(start, end).join(''),
+  text: list.text.slice(list.unit(start), list.unit(end)),
 });
 /**
  * Where one non-empty span lands after the scalar splice `start..end` → `length` scalars: as it was when it ends at or before the
@@ -283,7 +278,7 @@ const sliceSpan = (list, start, end) => ({
  * splice lies inside it and leaves text (R2). `emptied` when its text is deleted (an edit inside it that leaves nothing, or a pure
  * deletion that covers it) and `crossed` otherwise (R3).
  * @param {Span} span
- * @param {string | readonly string[]} nextChars
+ * @param {ReturnType<typeof offsets>} nextChars
  * @param {number} start
  * @param {number} end
  * @param {number} length
@@ -321,8 +316,7 @@ const overLimit = span => span !== null && scalarLength(span.text) > MAX_SPAN_SC
 export function remapForSplice(alignments, side, nextSource, nextTarget, start, end, length, fill = null, ambiguous = []) {
   if (!alignments?.length) return alignments;
   const nextText = side === 'source' ? nextSource : nextTarget;
-  // An array of a long text on every keystroke is dear; without surrogate pairs the string indexes alike.
-  const nextChars = plainText(nextText) ? nextText : Array.from(nextText);
+  const nextChars = offsets(nextText);
   if (![start, end, length].every(Number.isSafeInteger) || start < 0 || end < start || length < 0 || start + length > nextChars.length) {
     return [];
   }
@@ -377,7 +371,7 @@ export function remapForTargetFill(alignments, source, nextTarget, pairSourceSta
     || splicePos < 0 || delta < 0 || coreStart < splicePos || coreEnd <= coreStart || coreEnd > splicePos + delta) return [];
   const matching = alignments.flatMap((entry, i) => (
     entry.target === null && entry.source.start >= pairSourceStart && entry.source.end <= pairSourceEnd ? [i] : []));
-  const fill = matching.length === 1 ? { index: matching[0], span: sliceSpan(Array.from(nextTarget), coreStart, coreEnd) } : null;
+  const fill = matching.length === 1 ? { index: matching[0], span: sliceSpan(offsets(nextTarget), coreStart, coreEnd) } : null;
   return remapForSplice(alignments, 'target', source, nextTarget, splicePos, splicePos, delta, fill, matching.length > 1 ? matching : []);
 }
 /** @param {unknown} x @param {string} version @returns {boolean} */

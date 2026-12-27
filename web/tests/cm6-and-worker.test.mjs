@@ -686,7 +686,8 @@ test('createRawTextMapper and scalarLength match scalarToUtf16/highlightSegments
     const mapper = createRawTextMapper(raw);
     assert.equal(mapper.totalScalars, scalars.length);
     for (let s = 0; s <= scalars.length; s += 1) {
-      const refUtf16 = scalarToUtf16(raw, s);
+      const refUtf16 = scalars.slice(0, s).join('').length;
+      assert.equal(scalarToUtf16(raw, s), refUtf16);
       const refDom = raw.slice(0, refUtf16).replace(/\r\n?/g, '\n').length;
       assert.equal(scalarToRawUtf16(raw, s), refUtf16);
       assert.equal(mapper.scalarToRawUtf16(s), refUtf16);
