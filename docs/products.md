@@ -6,7 +6,7 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `d3eeb2a5` | [v1.0.0](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.0) | 生产 API 已部署，沿用 0.42.0／0.43.0 的 4.0.0 双库（`TERMS_BUILDER_VERSION = 3`，`kb_builder_version = 6`，`KB_CONTENT_VERSION = 2`），原生内核 wheel 保持 `0.4.6`，新增自托管自定义模型参数自适应与安全故障细节、一步更新游戏数据脚本与名字边界重测，安装器默认网页为 `web-v1.0.0`、独立包内置网页 1.0.0。回退点为 0.43.0，沿用同一份 4.0.0 双库；只退 Core 不必动网页。 |
+| Core / API | `be9af3c1` | [v1.0.1](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.1) | 1.0.1 已发布，生产 API 上次确认部署的是 1.0.0。沿用同一份 4.0.0 双库。通过 wheel 升级时请同时安装 Core 1.0.1 与原生内核 0.4.7，旧内核缺少续译接口。安装器默认网页和独立包内置网页为 1.0.1。回退时使用 Core 1.0.0 和原生内核 0.4.6，网页无需回退。 |
 | Web | `72185699` | [web-v1.0.1](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.1) | 公共站与 GitHub 发布包均为 1.0.1。Sites 第 63 版发布于 2026-12-27，源码与 `72185699:web` 一致，D1 绑定、迁移与 v8 稿件格式不变。需要回退时可重新部署已验证的第 61 版（1.0.0），无需回退数据库，但会失去重发计费保护。自托管升级 1.0.1 前请先把 Core 升到 0.43.0 或更高版本（搭配 Core 1.0.0 或更高版本才能显示模型失败的具体原因）；翻译稿件最低需要 Core 0.39.0；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
 | Windows | `45e05bc4` | [v1.0.1](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.1) | 未签名便携包内置 Core 1.0.0 和本地 Web 1.0.0。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。在 Windows 0.29.0 或网页 0.26.0 及更高版本保存、且还有未回答缺段提问的 v8 稿件，互通前请先把两端升到这两个版本或更高版本；用网页 0.25.0 或 Windows 0.27.0／0.28.0 打开可能配错段。 |
 | Telegram | `425209e0` | [v0.20.3](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.3) | 0.20.3 已发布，生产切换尚未核实。机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.2 时保留配置和状态，只运行一个轮询进程。 |
