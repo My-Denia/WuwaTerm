@@ -600,3 +600,7 @@ Sites 第 64 版使用提交 `ebadd570`，目录树与 [Web 1.0.2](https://githu
 ## 2026-12-27 · Web 1.0.3 公开站切换
 
 Sites 第 65 版使用提交 `951f7b50`，目录树与 [Web 1.0.3](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.3) 的 `46d5d1be:web` 一致。D1 绑定和迁移未变。首页、能力与共享额度查询均返回 200，两份工作线程脚本和抽查的首页脚本与构建文件逐字节一致。重复单元的计费与断线重发在模拟上游下验证，未调用生产翻译。
+
+## 2026-12-27 · Web 1.0.4 公开站切换
+
+Sites 第 66 版使用提交 `9ec861d3`，目录树与 [Web 1.0.4](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.4) 的 `45fc59ca:web` 一致。沿用原项目和 D1 绑定。第 65 版可直接回退。

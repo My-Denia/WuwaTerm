@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.3 - 2026-12-27
+
+- The knowledge builder now skips generated abbreviations that collide
+  with official names or point to distinct Sonata sets. Existing databases
+  stay readable. Rebuild the knowledge database to apply the change.
+- Responses with prompt references preserve source and call order while
+  trimming explanations without repeatedly encoding the entire response.
+- The bundled [Web 1.0.4](web/releases/1.0.4.md) preserves pending edits
+  when resetting alignment and restores approved origins in older files.
+- API and local protocols are unchanged. Install both wheels from this
+  release together when upgrading from Python distributions.
+
 ## 1.0.2 - 2026-12-27
 
 - Preparing background facts no longer collects every occurrence of every
