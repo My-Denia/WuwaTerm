@@ -111,7 +111,7 @@ export function offsets(text: string) {
   for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) pairs.push(match.index);
   const points = pairs.map((unit, index) => unit - index);
   return {
-    length: text.length - pairs.length,
+    text, length: text.length - pairs.length,
     point: (unit: number) => unit - bisect(pairs, unit - 1),
     unit: (point: number) => point + bisect(points, point),
   };
@@ -1975,20 +1975,20 @@ export function mark(result: Plan, request: unknown): Document {
 
 /** Write one checked reply for `start:end` of `sent`, if that text and its place are still as they were. */
 export function land(
-  doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
+  doc: Document, request: unknown, sent: string | ReturnType<typeof offsets>, start: number, end: number, text: string, refs: readonly Ref[] = [],
 ): Document | null {
   return land_over(doc, request, sent, start, end, text, refs)?.document ?? null;
 }
 
 /** Live source and pre-write target coordinates in Unicode scalars, as in Windows. */
 type Landing = {
-  document: Document; source: Span; at: number; over: Span | null; prefix: string; suffix: string;
+  document: Document; source: Span; at: number; over: Span | null; prefix: string; suffix: string; written: string;
 };
 
 export function land_over(
-  doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
+  doc: Document, request: unknown, sent: string | ReturnType<typeof offsets>, start: number, end: number, text: string, refs: readonly Ref[] = [],
 ): Landing | null {
-  const from = offsets(sent);
+  const from = typeof sent === 'string' ? offsets(sent) : sent;
   if (request === null || request === undefined || !(0 <= start && start < end && end <= from.length)) return null;
   const first = from.unit(start);
   const last = from.unit(end);
@@ -2016,16 +2016,18 @@ export function land_over(
   }
   if (offset < last) return null;
   const b = a + last - first;
-  if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
+  if (doc.source.slice(a, b) !== from.text.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
   for (const slot of _checked(doc).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
-    const live = doc.source === sent ? from : offsets(doc.source);
+    const live = doc.source === from.text ? from : offsets(doc.source);
     const sourceSpan: Span = [live.point(a), live.point(b)];
     const to = offsets(doc.target);
     if (slot.replace) {
       const at = to.point(slot.replace[0]);
+      const document = _replace_pair(doc, a, b, slot.replace[0], slot.replace[1], text, refs, false);
+      const tail = doc.target.length - slot.replace[1];
       return {
-        document: _replace_pair(doc, a, b, slot.replace[0], slot.replace[1], text, refs, false),
+        document, written: document.target.slice(slot.replace[0], document.target.length - tail),
         source: sourceSpan, at, over: [at, to.point(slot.replace[1])], prefix: '', suffix: '',
       };
     }
@@ -2079,7 +2081,7 @@ export function land_over(
       target: doc.target.slice(0, x) + prefix + core + suffix + doc.target.slice(x),
       tgt: _bind(doc.tgt, [[x, x, added]]),
     });
-    return { document, source: sourceSpan, at: to.point(x), over: null, prefix, suffix };
+    return { document, source: sourceSpan, at: to.point(x), over: null, prefix, suffix, written: prefix + core + suffix };
   }
   return null;
 }
