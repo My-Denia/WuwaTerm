@@ -19,8 +19,9 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
+import { proposedCount } from './ownership.ts';
 import {
-  alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
+  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -263,6 +264,16 @@ function editAlignments(host: WorkbenchHost, next: Draft, message: string): void
   const { draft, formatEnvelope } = host.getState();
   if (needsProtection(documentOf(draft), formatEnvelope)) sameProtection(draft, next, formatEnvelope);
   editDraft(host, next, message);
+}
+
+export function confirmOrder(host: WorkbenchHost, shown: Draft): void {
+  const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
+  if (draft !== shown || draft.alignments !== null || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return;
+  const doc = documentOf(draft);
+  if (!proposedCount(doc)) return;
+  const next = { ...draft };
+  setDocument(next, doc.with({ inferred: false }));
+  editDraft(host, next, 'alignmentRecorded');
 }
 
 function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {

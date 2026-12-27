@@ -6,7 +6,7 @@ import {
   target_lines, paragraphPairs, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type Rule, type Splice, type SeedUnit, type Unit,
 } from './ownership.ts';
-import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
+import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
 import { scalarOffset, type Alignment, type Draft } from './workbench-model.ts';
@@ -31,13 +31,11 @@ const documents = new WeakMap<DraftLike, Document | null>();
 const plans = new WeakMap<Document, Plan>();
 /** The units a translation of this page wrote, as opposed to what was read from the texts themselves. */
 const written = new WeakSet<Unit>();
-/** Whether a state's pairing was inferred from its paragraphs and no press has said so yet (Windows `edits.inferred`). */
-const unsaid = new WeakMap<DraftLike, boolean>();
 let revisionSeq = 0;
 const revisions = new WeakMap<DraftLike, number>();
 const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSeq);
 
-/** Monotonic per-draft ownership revision; bumped whenever a draft's ownership document or unsaid flag changes. */
+/** Monotonic per-draft ownership revision; bumped whenever a draft's ownership document changes. */
 export const ownershipRevision = (draft: DraftLike): number => revisions.get(draft) ?? 0;
 
 export function documentOf(draft: DraftLike): Document {
@@ -88,8 +86,7 @@ export const isTranslated = (draft: Draft): boolean => {
 export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): { draft: Draft; notices: Notice[] } {
   const next = { ...draft };
   const { document, notices } = plan(documentOf(draft), { missing });
-  setDocument(next, document);
-  unsaid.set(next, isUnsaid(draft));
+  setDocument(next, document.with({ inferred: false }));
   return { draft: next, notices: notices.filter(isTaken) };
 }
 
@@ -334,11 +331,6 @@ export function edited(doc: Document, side: Side, changes: readonly TextChange[]
 
 /** Carry what is translated over one edit of the draft. A draft already known keeps its own. */
 export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): void {
-  // What the person has been told stays true through an edit.
-  if (!unsaid.has(after)) {
-    unsaid.set(after, isUnsaid(before));
-    touch(after);
-  }
   if (documents.has(after)) return;
   let doc = documentOf(before);
   const changes = before.source === after.source && before.target === after.target ? undefined : known?.();
@@ -376,9 +368,9 @@ export function alignDraft(before: Draft, after: Draft): void {
 export function unalignDraft(before: Draft, after: Draft): void {
   const doc = documentOf(before);
   const left = after.alignments;
-  unsaid.set(after, left === null ? !!after.target.trim() : isUnsaid(before));
   const free = releaseRows(doc, pairsOf(before.alignments).filter(row => !left?.includes(row)));
-  documents.set(after, left?.length ? free : byParagraphs(doc, free));
+  const next = left?.length ? free : byParagraphs(doc, free);
+  documents.set(after, left === null && next !== doc ? next.with({ inferred: !!after.target.trim() }) : next);
   touch(after);
 }
 
@@ -556,7 +548,6 @@ export function noteReplaced(draft: Draft, units: readonly SeedUnit[]): void {
   const doc = Document.seed(draft.source, draft.target, units);
   noteWritten(Document.seed(draft.source), doc);
   setDocument(draft, doc);
-  markSaid(draft);
 }
 
 /** The user took `text` from memory for the source range `range`; `splice` is where it went into the translation. */
@@ -599,7 +590,7 @@ function notTyped(doc: Document): Set<Unit> {
 }
 
 export function isUnsaid(draft: DraftLike): boolean {
-  return unsaid.get(draft) ?? (draft.alignments === null && !!draft.target.trim() && !wroteHere(draft));
+  return documents.get(draft)?.inferred ?? (draft.alignments === null && !!draft.target.trim());
 }
 
 /**
@@ -944,26 +935,13 @@ export function noticesToSay(draft: Draft): readonly Notice[] {
   return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
 }
 
-/** A state shown in place of another keeps what it had been told, or is told apart by its texts. */
-export function settleUnsaid(draft: DraftLike): void {
-  unsaid.set(draft, isUnsaid(draft));
-  touch(draft);
-}
-
-/** A translate press has said which part is taken as translated, for this state and what it writes. */
-export function markSaid(draft: DraftLike): void {
-  unsaid.set(draft, false);
-  touch(draft);
-}
-
 const states = new WeakMap<Document, TranslationState>();
 
 /** The `translation_state` a manuscript file keeps of the draft (contracts/manuscript-v8). */
 export function translationStateFor(draft: Draft): TranslationState {
   const doc = documentOf(draft);
-  const inferred = isUnsaid(draft);
   let state = states.get(doc);
-  if (!state || !!(state.flags & INFERRED) !== inferred) states.set(doc, state = encodeState(doc, inferred, false));
+  if (!state) states.set(doc, state = encodeState(doc, doc.inferred, false));
   return state;
 }
 
@@ -975,7 +953,6 @@ export function readTranslationState(draft: Draft, value: unknown): boolean {
   const read = decodeState(value, draft.source, draft.target);
   if (!read) return false;
   documents.set(draft, read.document);
-  unsaid.set(draft, read.inferred);
   // Said already: which part is translated is known here, as before the file was saved.
   if (!read.inferred) for (const unit of notTyped(read.document)) written.add(unit);
   touch(draft);

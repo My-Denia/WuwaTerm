@@ -3,13 +3,13 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, isBrokenPair, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
+  answered, changeOf, documentOf, hasWritten, isBrokenPair, isTaken, isTranslated, isUnsaid, noteWritten, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
-import { contentHash, reconcileLong, sameAlignments, segmentInputs } from './long-review.ts';
+import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
 import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
@@ -349,11 +349,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
   let hand = planned.notices.filter(notice => isTaken(notice) || notice.kind === 'kept');
   if (isUnsaid(sentDraft) && planned.pending.length) {
-    markSaid(sentDraft);
-    // Keep long-mode records aligned with the now-said ownership on the live draft even if the run is cancelled before landing.
-    if (!plan.staged && host.getState().draft === sentDraft) {
-      host.applySemantic(s => ({ ...s, long: reconcileLong(s.long, { ...sentDraft }, sentDraft) }));
-    }
     hand = [...hand.filter(notice => notice.kind !== 'kept'), ...kept_notices(sentDraft.source, planned)];
   }
   if (hand.length) host.setState({ handNotices: { source: sentDraft.source, notices: hand } });
@@ -433,8 +428,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
     setDocument(nextDraft, landed);
-    // A run that starts over writes into a state of its own, not the one on screen.
-    markSaid(nextDraft);
     // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
     // reply landed, or else after it. While the whole manuscript counts as one segment, the view cannot say which.
     const segmentIndex = references
