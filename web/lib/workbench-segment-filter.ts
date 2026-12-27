@@ -197,24 +197,6 @@ export function isSegmentRowSnapshotCurrent(
   );
 }
 
-function locateExactAlignment(
-  sourceChars: readonly string[],
-  seg: TmSegment,
-  alignments: readonly Alignment[],
-): Alignment | null {
-  let matched: Alignment | null = null;
-  for (let i = 0; i < alignments.length; i += 1) {
-    const entry = alignments[i]!;
-    const [eCoreStart, eCoreEnd] = core(sourceChars, entry.source.start, entry.source.end);
-    if (eCoreStart < seg.coreEnd && eCoreEnd > seg.coreStart) {
-      if (matched !== null) return null;
-      if (eCoreStart !== seg.coreStart || eCoreEnd !== seg.coreEnd) return null;
-      matched = entry;
-    }
-  }
-  return matched;
-}
-
 /**
  * Extracts deterministic paragraph-level segment slots with verified target alignment.
  * Mirrors `tm-segment.ts` alignment safety: refuses positional guessing when multi-paragraph
@@ -225,7 +207,6 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
   const total = sourceSegments.length;
   if (total === 0) return [];
 
-  const targetSegments = segmentParagraphs(draft.target);
   const effectiveAlignments =
     draft.alignments && draft.alignments.length > 0 && validAlignments(draft.alignments, draft.source, draft.target)
       ? draft.alignments
@@ -233,11 +214,18 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
   const { apart } = pairDoubts(draft);
 
   if (effectiveAlignments !== null) {
+    // validAlignments guarantees disjoint source spans. Only an exact core can own a slot.
     const sourceChars = Array.from(draft.source);
     const targetChars = Array.from(draft.target);
+    const byStart = new Map<number, { end: number; entry: Alignment }>();
+    for (const entry of effectiveAlignments) {
+      const [start, end] = core(sourceChars, entry.source.start, entry.source.end);
+      if (start < end) byStart.set(start, { end, entry });
+    }
     return sourceSegments.map((seg, index): AlignedParagraphSlot => {
       const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
-      const align = locateExactAlignment(sourceChars, seg, effectiveAlignments);
+      const match = byStart.get(seg.coreStart);
+      const align = match?.end === seg.coreEnd ? match.entry : null;
       if (!align || apart.has(index)) {
         return {
           index,
@@ -326,6 +314,7 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
   }
 
   // Multi-paragraph without explicit alignments.
+  const targetSegments = segmentParagraphs(draft.target);
   const exactPositional = targetSegments.length === total;
   const allBlankTarget = targetSegments.length === 0;
   return sourceSegments.map((seg, index): AlignedParagraphSlot => {
@@ -358,85 +347,41 @@ export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot
   });
 }
 
-function overlappingParagraphIndices(paragraphs: readonly TmSegment[], start: number, end: number): number[] {
-  const n = paragraphs.length;
-  if (n === 0 || end <= start) return [];
-  let lo = 0;
-  let hi = n - 1;
-  let first = n;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (paragraphs[mid]!.coreEnd > start) {
-      first = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  const matched: number[] = [];
-  for (let i = first; i < n; i += 1) {
-    const para = paragraphs[i]!;
-    if (para.coreStart >= end) break;
-    if (para.coreEnd > start) matched.push(i);
-  }
-  return matched;
-}
-
-/**
- * Finds all slot indices whose `[sourceSpan.start, sourceSpan.end)` overlaps `[start, end)` via binary search.
- * Slots are strictly ordered by non-overlapping `sourceSpan.start`.
- */
-function overlappingSourceSlots(slots: readonly AlignedParagraphSlot[], start: number, end: number): number[] {
-  const n = slots.length;
-  if (n === 0 || end <= start) return [];
-  let lo = 0;
-  let hi = n - 1;
-  let first = n;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    if (slots[mid]!.sourceSpan.end > start) {
-      first = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
-  }
-  const matched: number[] = [];
-  for (let i = first; i < n; i += 1) {
-    const slot = slots[i]!;
-    if (slot.sourceSpan.start >= end) break;
-    if (slot.sourceSpan.end > start) matched.push(i);
-  }
-  return matched;
-}
-
-/** Finds all aligned slot indices whose target span overlaps `[start, end)`. */
-function overlappingTargetSlots(
-  alignedTargetSlots: readonly { index: number; start: number; end: number }[],
-  start: number,
-  end: number,
+/** Ordered, non-overlapping spans. The target index can omit unaligned slots. */
+function overlappingIndices<T>(
+  items: readonly T[], start: number, end: number,
+  left: (item: T) => number, right: (item: T) => number,
+  indexOf?: (item: T) => number,
 ): number[] {
-  const n = alignedTargetSlots.length;
-  if (n === 0 || end <= start) return [];
+  if (end <= start) return [];
   let lo = 0;
-  let hi = n - 1;
-  let first = n;
-  while (lo <= hi) {
+  let hi = items.length;
+  while (lo < hi) {
     const mid = (lo + hi) >> 1;
-    if (alignedTargetSlots[mid]!.end > start) {
-      first = mid;
-      hi = mid - 1;
-    } else {
-      lo = mid + 1;
-    }
+    if (right(items[mid]!) <= start) lo = mid + 1;
+    else hi = mid;
   }
   const matched: number[] = [];
-  for (let i = first; i < n; i += 1) {
-    const entry = alignedTargetSlots[i]!;
-    if (entry.start >= end) break;
-    if (entry.end > start) matched.push(entry.index);
+  for (let i = lo; i < items.length; i += 1) {
+    const item = items[i]!;
+    if (left(item) >= end) break;
+    matched.push(indexOf ? indexOf(item) : i);
   }
   return matched;
+}
+
+function overlappingParagraphIndices(paragraphs: readonly TmSegment[], start: number, end: number): number[] {
+  return overlappingIndices(paragraphs, start, end, p => p.coreStart, p => p.coreEnd);
+}
+
+function overlappingSourceSlots(slots: readonly AlignedParagraphSlot[], start: number, end: number): number[] {
+  return overlappingIndices(slots, start, end, s => s.sourceSpan.start, s => s.sourceSpan.end);
+}
+
+function overlappingTargetSlots(
+  slots: readonly { index: number; start: number; end: number }[], start: number, end: number,
+): number[] {
+  return overlappingIndices(slots, start, end, s => s.start, s => s.end, s => s.index);
 }
 
 function buildSortedTargetSlotIndex(slots: readonly AlignedParagraphSlot[]): { index: number; start: number; end: number }[] {
