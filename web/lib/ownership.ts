@@ -94,7 +94,7 @@ function bisect(list: readonly number[], value: number): number {
   return low;
 }
 
-function bisectRight(list: readonly number[], value: number): number {
+export function bisectRight(list: readonly number[], value: number): number {
   let low = 0;
   let high = list.length;
   while (low < high) {
