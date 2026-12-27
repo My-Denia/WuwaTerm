@@ -1824,7 +1824,9 @@ def evaluate_knowledge_admission(
     """
     allowed_categories = frozenset(categories) if categories is not None else None
     raw_candidates = (
-        list(candidates)
+        # PhantomSkill has no name pair. Its two display fields are clipped
+        # descriptions for lookup, never bilingual names for translation.
+        [c for c in candidates if not prose_translation or c.entity_type != "echo_skill"]
         if text
         and max_candidates > 0
         and max_scalars > 0
