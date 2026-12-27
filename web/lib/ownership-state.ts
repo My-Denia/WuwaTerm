@@ -62,7 +62,7 @@ function sameInkAt(text: string, body: string, from: number): boolean {
   return true;
 }
 
-export function encodeState(given: Document, inferred = false, draft = true): TranslationState {
+export function encodeState(given: Document, inferred = given.inferred, draft = true): TranslationState {
   if (given.typed) given = _settled(given); // only this page knows how it was written
   // What planning would recognise again must not be lost with its text.
   const doc = draft ? given : _recover(_recover(given, 'source'), 'target');
@@ -321,7 +321,8 @@ export function decodeState(value: unknown, source: string, target: string): { d
     const document = new Document(
       source, target, Parts.of(pieces(state.source, source)), Parts.of(pieces(state.target, target)),
       !!(flags & UNCERTAIN), removedSource, removedTarget, !!(flags & BY_LINE));
-    return { document, inferred: !!(flags & INFERRED) };
+    const inferred = !!(flags & INFERRED);
+    return { document: inferred ? document.with({ inferred }) : document, inferred };
   } catch {
     return null;
   }

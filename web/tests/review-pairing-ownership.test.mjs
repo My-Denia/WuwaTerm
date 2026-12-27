@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { isUnsaid, markSaid, noteWritten, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
+import { isUnsaid, noteWritten, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
 import { exportSegments, segmentInputs, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
@@ -384,7 +384,6 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   ]);
   noteWritten(Document.seed(ce4Source), ce4Owned);
   setDocument(ce4Draft, ce4Owned);
-  markSaid(ce4Draft);
   assert.equal(structurePlan(ce4Draft).items.length, 3);
 });
 
@@ -454,7 +453,6 @@ test('lines around a hand-aligned line of the same paragraph stay paired, and a 
   const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
   noteWritten(Document.seed(source), owned);
   setDocument(draft, owned);
-  markSaid(draft);
 
   const { items } = segmentInputs(draft);
   assert.deepEqual(items.map(it => it.pair.status), ['ready']);
@@ -496,7 +494,6 @@ test('segmentInputs and structurePlan caches invalidate when ownership attaches 
   ]);
   noteWritten(Document.seed(source), owned);
   setDocument(draft, owned);
-  markSaid(draft);
 
   const after = segmentInputs(draft);
   assert.equal(after.items.filter(it => it.pair.status !== 'ready').length, 0);
@@ -521,5 +518,31 @@ test('segmentInputs and structurePlan caches invalidate when ownership attaches 
     segmentInputs(doc.getSnapshot().draft).items.map(it => [it.pair.status, it.sourceCore, it.targetCore]),
     [['ready', '甲一。', 'One.'], ['needs_manual_split', '甲二。', 'Two.']],
   );
+  doc.dispose();
+});
+
+test('confirming imported pairs changes only the current draft and survives undo and saving', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const text = serializeWorkfile({ source: '甲😀\n\n乙', target: 'Same\n\nSame', direction: 'en', alignments: null, choices: [], history: [] });
+  await doc.importFile(fileFromText('old.json', text));
+  const current = () => doc.getSnapshot().draft;
+  const shown = current();
+  assert.ok(isUnsaid(shown));
+  doc.confirmOrder(shown);
+  assert.equal(isUnsaid(current()), false);
+  assert.equal(isUnsaid(shown), true);
+  assert.equal(current().target, shown.target);
+  const loaded = { ...current() };
+  assert.ok(readTranslationState(loaded, translationStateFor(current())));
+  assert.equal(isUnsaid(loaded), false);
+  doc.undo();
+  assert.ok(isUnsaid(current()));
+  doc.redo();
+  assert.equal(isUnsaid(current()), false);
+  const result = await doc.importFile(fileFromText('another.json', text));
+  if (result.status === 'needs_confirm_workfile') doc.replaceWithWorkfile(result.pendingWorkfile);
+  assert.notEqual(current(), shown);
+  doc.confirmOrder(shown);
+  assert.ok(isUnsaid(current()));
   doc.dispose();
 });

@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, isBrokenPair, isUnsaid, planOf, settleUnsaid, startDocument } from './draft-ownership.ts';
+import { changeOf, documentOf, editedByHand, followDraft, isBrokenPair, isUnsaid, planOf, startDocument } from './draft-ownership.ts';
 import type { Rule } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -51,6 +51,7 @@ import {
   canConfirmChoice as docCanConfirmChoice,
   checkDocument,
   chooseFinding,
+  confirmOrder,
   clearAlignments as docClearAlignments,
   clearDraft as docClearDraft,
   confirmChoice as docConfirmChoice,
@@ -599,8 +600,6 @@ export class WorkbenchController {
     this.rt.documentEpoch += 1;
     if (nextPatch.draft) {
       startDocument(nextPatch.draft);
-      // A state this page translated itself, brought back by undo, is not one read from its texts.
-      settleUnsaid(nextPatch.draft);
     }
     const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
@@ -1039,6 +1038,7 @@ export class WorkbenchController {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
   }
   recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
+  confirmOrder(shown: Draft): void { confirmOrder(this.host, shown); }
   clearAlignments(): void { docClearAlignments(this.host); }
   resetAlignments(): void { docResetAlignments(this.host); }
   removeAlignment(index: number): void { docRemoveAlignment(this.host, index); }
