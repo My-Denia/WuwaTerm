@@ -11,6 +11,8 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   in the native kernel. When upgrading from wheels, install **both** Core 1.0.1
   and its matching native wheel 0.4.7. The loader rejects older wheels before
   a document request can fail on the missing planner.
+- Echo skill descriptions remain searchable, but no longer occupy name slots
+  in translation prompts when a player uses a nickname.
 - A model rendering copied from a supplied glossary preference no longer
   repeats the same pair as independent evidence for the next segment.
 - Concurrent requests for the same cacheable translation can reuse the result
