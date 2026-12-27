@@ -75,17 +75,18 @@ def test_missing_native_kernel_raises_clear_runtime_error(
     native_kernel.reset_native_kernel_cache()
 
 
-def test_paired_tag_integrity_bridge_requires_a_matching_wheel(
+def test_loader_rejects_wheel_without_document_planning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # The symbol is validated when the extension loads, like the matcher
-    # capability beside it, so an old wheel fails before any translation.
+    # Core 1.0.0's wheel satisfies the previous checks but cannot resume a document.
     legacy = SimpleNamespace(
-        GatedTermMatcher=SimpleNamespace(select_projected_spans_batch=object())
+        GatedTermMatcher=SimpleNamespace(select_projected_spans_batch=object),
+        paired_tag_integrity=object,
+        attribute_signature=object,
     )
     monkeypatch.setattr(native_kernel, "_native_module_cache", native_kernel._UNSET)
     monkeypatch.setitem(sys.modules, "_wuwaterm_text_kernel", legacy)
-    with pytest.raises(RuntimeError, match="0\\.4\\.2 or newer"):
+    with pytest.raises(RuntimeError, match="0\\.4\\.7 or newer"):
         native_kernel.load_native_module()
 
 

@@ -71,14 +71,13 @@ def load_native_module() -> ModuleType | None:
             mod = None
         if mod is not None:
             matcher = getattr(mod, "GatedTermMatcher", None)
-            if not callable(
-                getattr(matcher, "select_projected_spans_batch", None)
-            ) or not callable(
-                getattr(mod, "paired_tag_integrity", None)
-            ) or not callable(getattr(mod, "attribute_signature", None)):
+            if not callable(getattr(matcher, "select_projected_spans_batch", None)) or any(
+                not callable(getattr(mod, name, None))
+                for name in ("paired_tag_integrity", "attribute_signature", "plan_document")
+            ):
                 raise RuntimeError(
                     "Incompatible wuwaterm-text-kernel extension. Install the matching "
-                    "native wheel (0.4.2 or newer) from the same Core release with "
+                    "native wheel (0.4.7 or newer) from the same Core release with "
                     "`pip install --force-reinstall wuwaterm_text_kernel-*-cp311-abi3-*.whl` "
                     "or rebuild with `maturin develop --release "
                     "-m crates/wuwaterm-text-kernel-py/Cargo.toml`."
