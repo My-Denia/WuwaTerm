@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
-import { Document, numbered, plan, replace_pair, translation_of } from '../lib/ownership.ts';
+import { Document, land_over, mark, numbered, plan, replace_pair, translation_of } from '../lib/ownership.ts';
 import { consistent, played, playedLines } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
@@ -44,4 +44,16 @@ test('a segment translated again replaces only its own pair, counted in code poi
   assert.equal(next.target, 'new\n\nb');
   assert.deepEqual(plan(next).done.map(row => [row.start, row.end, row.target, row.origin]),
     [[0, 1, 'new', 'machine'], [3, 4, 'b', 'machine']]);
+});
+
+test('identical replies report their own insertion point in scalar coordinates', () => {
+  const source = '甲乙';
+  let doc = mark(plan(Document.seed(source)), 1);
+  for (let index = 0; index < 2; index++) {
+    const result = land_over(doc, 1, source, index, index + 1, '🐋');
+    assert.equal(result.at, index);
+    assert.deepEqual(result.source, [index, index + 1]);
+    doc = result.document;
+  }
+  assert.equal(doc.target, '🐋🐋');
 });

@@ -3,8 +3,8 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, insertionOf, isBrokenPair, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
-  sameOwnershipForPairing, segmentRows, setDocument, writePair, writtenAt,
+  answered, changeOf, documentOf, hasWritten, isBrokenPair, isTaken, isTranslated, isUnsaid, markSaid, noteWritten, pairingKnown, planOf,
+  sameOwnershipForPairing, segmentRows, setDocument, writePair,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -407,6 +407,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   };
   const sourceEdited = (latest: Draft) => !plan.staged && Boolean(latest.source.trim())
     && (latest.source !== sentDraft.source || latest.target === plan.expectedTarget);
+  const sentOffsets = offsets(sentDraft.source);
   const commitSegment = (
     segStart: number, segEnd: number, segText: string, segKind: string,
     segPromptRefs: unknown, requestId: string,
@@ -422,29 +423,31 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const result = land_over(before, request, sentDraft.source, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
-    const [landed, over] = result;
-    const at = writtenAt(before, landed);
-    if (!at) return false;
+    const { document: landed, source: [a, b], at, over, prefix, suffix } = result;
     noteWritten(before, landed);
-    const source = chars(workingDraft.source);
-    // Where the unit's source is now, which edits since it was sent may have moved.
-    const unitCore = writtenAt(before, landed, 'source')!;
-    const sourceCore = slice(source, unitCore.start, unitCore.end);
+    // The placement decision already knows which occurrence was written, even when several read alike.
+    const liveOffsets = workingDraft.source === sentDraft.source ? sentOffsets : offsets(workingDraft.source);
+    const raw = workingDraft.source.slice(liveOffsets.unit(a), liveOffsets.unit(b));
+    const sourceCore = strip(raw);
+    const start = a + raw.indexOf(sourceCore);
+    const unitCore = { start, end: start + offsets(sourceCore).length };
     const nextTarget = landed.target;
-    const replaceLen = over ? chars(nextTarget).length - chars(workingDraft.target).length + (over[1] - over[0]) : 0;
-    const machineSplice: Splice = over
-      ? { start: scalarOffset(over[0]), oldEnd: scalarOffset(over[1]), newEnd: scalarOffset(over[0] + replaceLen) }
-      : insertionOf(workingDraft.target, nextTarget, at);
+    const replaceLen = over
+      ? offsets(nextTarget).length - offsets(workingDraft.target).length + over[1] - over[0]
+      : prefix.length + offsets(segText.replace(/^ /, '')).length + suffix.length;
+    const machineSplice: Splice = {
+      start: scalarOffset(at), oldEnd: scalarOffset(over?.[1] ?? at), newEnd: scalarOffset(at + replaceLen),
+    };
     let nextAlignments = workingDraft.alignments;
     let lostAlignments: ReturnType<typeof alignmentNotice> = null;
     if (plan.kind === 'blank') nextAlignments = nextAlignments === null ? null : [];
     else if (nextAlignments?.length) {
-      const rows = over ? nextAlignments : rowsAround(nextAlignments, source, unitCore);
+      const rows = over ? nextAlignments : rowsAround(nextAlignments, chars(workingDraft.source), unitCore);
       nextAlignments = over
         ? remapForSplice(rows, 'target', workingDraft.source, nextTarget, over[0], over[1], replaceLen)
         : remapForTargetFill(
             rows, workingDraft.source, nextTarget, unitCore.start, unitCore.end,
-            machineSplice.start, at.start, at.end, machineSplice.newEnd - machineSplice.start,
+            machineSplice.start, at + prefix.length, machineSplice.newEnd - suffix.length, replaceLen,
           );
       lostAlignments = alignmentNotice(rows, nextAlignments);
     }
@@ -571,8 +574,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       handledCount += 1;
       return true;
     }
-    const sentAt = offsets(sentDraft.source);
-    const raw = sentDraft.source.slice(sentAt.unit(segStart), sentAt.unit(segEnd));
+    const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
     const lines = _rows(raw);
     const answers = _rows(segText);
     if (lines.length !== answers.length
