@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { Document, edit, plan } from '../lib/ownership.ts';
-import { documentOf, setDocument, unalignDraft } from '../lib/draft-ownership.ts';
+import { documentOf, edited, setDocument, unalignDraft } from '../lib/draft-ownership.ts';
 
 test('resetting hand pairs keeps rewritten machine source pending when paragraph counts match', () => {
   const source = '甲。\n\n乙。\n\n丙。';
@@ -19,4 +19,16 @@ test('resetting hand pairs keeps rewritten machine source pending when paragraph
   const pending = plan(doc).pending;
   assert.ok(pending.length);
   assert.deepEqual(plan(documentOf(after)).pending, pending);
+});
+
+test('mixed original ranges keep following edits on their own emoji and CRLF lines', () => {
+  const doc = Document.reopen('甲\r\n乙\r\n丙', 'a😀A\r\nb😀B\r\nc😀C', null);
+  const result = edited(doc, 'target', [
+    { start: 0, oldEnd: 1, inserted: '' },
+    { start: 2, oldEnd: 3, inserted: '雨' },
+    { start: 5, oldEnd: 7, inserted: '' },
+    { start: 7, oldEnd: 7, inserted: '风' },
+    { start: 12, oldEnd: 13, inserted: '光' },
+  ]);
+  assert.equal(result.target, '😀雨\r\n风B\r\nc😀光');
 });

@@ -4,7 +4,7 @@ import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
   target_lines, paragraphPairs, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
-  type Rule, type SeedUnit, type Unit,
+  type Rule, type Splice, type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
 import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
@@ -257,14 +257,18 @@ function lineSplices(before: string, after: string, translation = false): [numbe
  * The changes of one side with what replaces lines by other lines compared as lines. A break typed into a line of the
  * translation replaces no line of it, so there only what is replaced counts; on the source also what arrives.
  */
-function byLines(side: Side, before: string, changes: readonly TextChange[]): TextChange[] {
+function byLines(side: Side, before: string, changes: readonly TextChange[]): readonly TextChange[] {
   const at = offsets(before);
+  const crossesLines = ({start, oldEnd, inserted}: TextChange) => oldEnd > start && !!inserted
+    && ((side === 'source' && BREAK.test(inserted)) || BREAK.test(before.slice(at.unit(start), at.unit(oldEnd))));
+  // Ordinary edits need neither line boundaries nor grouping. If a rewrite
+  // spans lines, neighbouring changes may participate in that same rewrite.
+  if (!changes.some(crossesLines)) return changes;
   const groups: { first: number; last: number; lines: boolean; held: { from: number; to: number; change: TextChange }[] }[] = [];
   for (const change of changes) {
     const [from, to] = [at.unit(change.start), at.unit(change.oldEnd)];
     const [start, last] = _line_at(before, from, to);
-    const spanned = before.slice(from, to) + (side === 'source' ? change.inserted : '');
-    const lines = to > from && !!change.inserted && BREAK.test(spanned);
+    const lines = crossesLines(change);
     const held = { from, to, change };
     const group = groups.at(-1);
     // Changes on the same lines are compared together.
@@ -290,7 +294,7 @@ function byLines(side: Side, before: string, changes: readonly TextChange[]): Te
 }
 
 /** The changes of one side when all that is known is the two texts. */
-function readChanges(side: Side, before: string, after: string): TextChange[] {
+function readChanges(side: Side, before: string, after: string): readonly TextChange[] {
   const spacing = spacingChanges(before, after);
   if (spacing) return spacing;
   if (side === 'source') {
@@ -308,17 +312,19 @@ function readChanges(side: Side, before: string, after: string): TextChange[] {
  */
 function apply(doc: Document, side: Side, changes: readonly TextChange[], write: typeof spliced = edit): Document {
   const asTheyCome = changes.some(change => change.compared);
-  const removals = asTheyCome ? [] : changes.filter(change => !change.inserted);
-  const rest = asTheyCome ? changes : changes.filter(change => change.inserted);
-  const shift = (position: number) => removals.reduce(
-    (sum, removed) => (removed.oldEnd <= position ? sum + removed.oldEnd - removed.start : sum), 0);
-  // From the last one, so that the earlier positions stay.
-  return write(doc, [
-    ...[...removals].reverse().map(c => ({ side, start: c.start, end: c.oldEnd, text: '', rewrite: c.rewrite, whole: c.whole })),
-    ...[...rest].reverse().map(c => ({
-      side, start: c.start - shift(c.start), end: c.oldEnd - shift(c.oldEnd), text: c.inserted, rewrite: c.rewrite, hand: c.hand, whole: c.whole,
-    })),
-  ]);
+  const removals: Splice[] = [], rest: Splice[] = [];
+  // Disjoint original ranges arrive in order. Only preceding deletions
+  // shift a replacement, and compared lines keep their original positions.
+  let removed = 0;
+  for (const { start, oldEnd, inserted, rewrite, hand, whole } of changes) {
+    if (!asTheyCome && !inserted) {
+      removals.push({ side, start, end: oldEnd, text: '', rewrite, whole });
+      removed += oldEnd - start;
+    } else {
+      rest.push({ side, start: start - removed, end: oldEnd - removed, text: inserted, rewrite, hand, whole });
+    }
+  }
+  return write(doc, removals.reverse().concat(rest.reverse()));
 }
 
 /** The document after the changes an editor reports for one side of it. */
