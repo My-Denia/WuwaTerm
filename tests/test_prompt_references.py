@@ -787,6 +787,16 @@ def test_deterministic_truncation_priority_and_count_caps():
         knowledge_revisions=("d" * 64, "e" * 64),
     )
 
+    # Byte limits must include JSON escaping and multibyte code points.
+    from dataclasses import replace
+
+    prefix = '今汐"\\🌊'
+    exact = replace(snap, items=(replace(kb_item, gloss=prefix),), truncated=True)
+    expected = project_prompt_references(exact)
+    wire_bytes = len(json.dumps(expected, ensure_ascii=False, separators=(",", ":")).encode())
+    longer = replace(snap, items=(replace(kb_item, gloss=prefix + "声骸"),))
+    assert project_prompt_references(longer, max_attachment_bytes=wire_bytes) == expected
+
     # Budget tight enough to drop kb_item + dict_item, keeping lock_item
     only_lock_ref = project_prompt_references(
         PromptReferencesSnapshot(calls=calls, items=(lock_item,), knowledge_revisions=("d" * 64, "e" * 64), truncated=True)
