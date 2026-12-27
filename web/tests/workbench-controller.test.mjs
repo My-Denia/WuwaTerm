@@ -2443,3 +2443,28 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   assert.equal(liveDoc.getSnapshot().draft.target, 'My first.\n\nModel(乙。)\n\nModel(丙。)');
   liveDoc.dispose();
 });
+
+test('reloading a tab keeps its own unfinished charge after another tab finishes', t => {
+  const browser = browserStorage(t);
+  const tab = () => {
+    const data = new Map();
+    return { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
+  };
+  const first = tab();
+  const other = tab();
+  window.sessionStorage = other;
+  const anotherRun = translationNumber(true);
+  anotherRun.take();
+  anotherRun.finish();
+  window.sessionStorage = first;
+  const lost = translationNumber(true).take();
+  window.sessionStorage = other;
+  assert.notEqual(anotherRun.take(), lost);
+  anotherRun.finish();
+  assert.equal(browser.size, 0);
+  window.sessionStorage = first;
+  const restored = translationNumber(true);
+  assert.equal(restored.take(), lost);
+  restored.finish();
+  assert.equal(translationNumber(true).pending(), false);
+});

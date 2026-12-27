@@ -7,14 +7,17 @@ const today = () => `${Math.floor(Date.now() / 86_400_000)}.`;
 export const newTranslationNumber = () => (
   today() + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''));
 
-/** The latest number of this browser that is still in use, for a page opened after the one that took it is gone. */
+// A reload must survive another tab finishing. The browser-wide copy is
+// still needed when the original tab has been closed. Neither stores text.
+const stores = ['sessionStorage', 'localStorage'] as const;
+
 function keptNumber(): string | null {
-  try {
-    const kept = window.localStorage.getItem(KEY);
-    if (!kept || kept.startsWith(today())) return kept;
-    window.localStorage.removeItem(KEY);
-  } catch {
-    // Without storage only this page can go on.
+  for (const name of stores) {
+    try {
+      const kept = window[name].getItem(KEY);
+      if (kept?.startsWith(today())) return kept;
+      if (kept) window[name].removeItem(KEY);
+    } catch { /* Each storage area can be unavailable independently. */ }
   }
   return null;
 }
@@ -24,9 +27,15 @@ export function translationNumber(keep: boolean) {
   let value: string | null | undefined;
   let arrived = false;
   let made = false;
-  const write = () => {
-    // A page goes on with its number in memory and writes it again whenever it is used, so storage has the latest one.
-    try { if (keep && value) window.localStorage.setItem(KEY, value); } catch { /* as above */ }
+  const persist = (finish = false) => {
+    if (!keep || !value) return;
+    for (const name of stores) {
+      try {
+        const storage = window[name];
+        if (!finish) storage.setItem(KEY, value);
+        else if (storage.getItem(KEY) === value) storage.removeItem(KEY);
+      } catch { /* Keep the in-memory number if storage is unavailable. */ }
+    }
   };
   return {
     /** Whether something may have been charged for and not have arrived. */
@@ -39,12 +48,12 @@ export function translationNumber(keep: boolean) {
         arrived = false;
         made = true;
       }
-      write();
+      persist();
       return value;
     },
     arrived(): void {
       arrived = true;
-      write();
+      persist();
     },
     /**
      * The next request asks for the whole text. That is a new translation if some of it arrived under this number, or if a
@@ -52,7 +61,7 @@ export function translationNumber(keep: boolean) {
      */
     startOver(replacing = false): void { if (arrived || (replacing && !made)) value = null; },
     finish(): void {
-      try { if (value && window.localStorage.getItem(KEY) === value) window.localStorage.removeItem(KEY); } catch { /* as above */ }
+      persist(true);
       value = null;
     },
   };
