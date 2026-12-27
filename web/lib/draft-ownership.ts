@@ -294,7 +294,7 @@ function byLines(side: Side, before: string, changes: readonly TextChange[]): re
 }
 
 /** The changes of one side when all that is known is the two texts. */
-function readChanges(side: Side, before: string, after: string): TextChange[] {
+function readChanges(side: Side, before: string, after: string): readonly TextChange[] {
   const spacing = spacingChanges(before, after);
   if (spacing) return spacing;
   if (side === 'source') {
