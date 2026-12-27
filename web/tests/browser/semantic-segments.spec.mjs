@@ -109,7 +109,11 @@ test('a long source without a translation is translated segment by segment, each
   await expect(page.locator('.long-translate')).toContainText(S.translateLongHint);
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.\n\nTranslated 3.', { timeout: 30_000 });
-  await expect(page.locator('.notice-state')).toHaveText(S.notices.translateRunDone);
+  // Review was already open. The run announces completion without asking to open it again.
+  const run = page.getByTestId('translate-run');
+  await expect(run.locator('.run-phase[role="status"]')).toHaveText(S.phaseTranslateDone);
+  await expect(run.locator('progress')).toHaveJSProperty('value', 3);
+  await expect(page.getByText(S.notices.translateRunDone, { exact: true })).toHaveCount(0);
   expect(asked(rec)).toEqual([1, 2, 3].map(i => zhParagraph(i)));
   rec.translations.forEach((body, i) => {
     expect(body.source).toBe(source);

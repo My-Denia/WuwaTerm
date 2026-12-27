@@ -613,7 +613,8 @@ export function DocumentWorkspace() {
     : quick ? fill(m.translation.charCount, { n: sourceLength.toLocaleString(locale) })
     : fill(m.review.charCounts, { s: sourceLength.toLocaleString(locale), t: targetLength.toLocaleString(locale) });
   const { saveStateText, noticeText, errorTextValue, errorDetails } = formatWorkspaceStatus({
-    lang, saveView, manuscriptSavedLocally, notice, contextTrimmed, error, sourceLength,
+    lang, saveView, manuscriptSavedLocally, contextTrimmed, error, sourceLength,
+    notice: reviewOpen && notice === 'sem:translateRunDone' ? null : notice,
   });
 
   const verdictFilterRef = useRef(verdictFilter);
@@ -949,7 +950,13 @@ export function DocumentWorkspace() {
   // From the editor side: on a narrow screen the panel is below the manuscript, so bring it up.
   const openPanel = useCallback((tab: 'review' | 'terms' | 'memory') => {
     selectInspectorTab(tab);
-    requestAnimationFrame(() => document.getElementById('workspace-inspector')?.scrollIntoView({ block: 'nearest' }));
+    requestAnimationFrame(() => {
+      const panel = document.getElementById('workspace-inspector');
+      if (!panel || panel.hidden) return;
+      const stacked = window.matchMedia('(max-width: 1039px)').matches;
+      panel.scrollIntoView({ block: stacked ? 'start' : 'nearest' });
+      if (stacked) panel.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]')?.focus({ preventScroll: true });
+    });
   }, [selectInspectorTab]);
 
   // Ensure skip-link and topbar `#terms-title` jumps always reveal and focus `#terms-title`
