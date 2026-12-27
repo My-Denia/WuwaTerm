@@ -4,21 +4,21 @@
     {
       "id": "core",
       "release": {
-        "version": "1.0.3",
-        "tag": "v1.0.3",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.3",
-        "source_commit": "ebc17821689054b5bfc432330d9051eadaa5db1f",
+        "version": "1.0.4",
+        "tag": "v1.0.4",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.4",
+        "source_commit": "bddccf7cef21815a0fbdcb297f81e856cee550b1",
         "asset_sha256": {
-          "release-manifest.json": "5f6f44e5e657e44e405cdadc21e97a2acc10b058cd717a56e9200b1f5d4bed05",
-          "SHA256SUMS": "e72701bb08e348146fa80c620d1889477c5705486e3ad38ea4ec5fc5ba6557f8",
-          "wuwaterm-1.0.3-py3-none-any.whl": "fdd993c163fee7f2ce074c60dc4549d527fb4d8e6570ea1b4467c8c560a5045e",
-          "wuwaterm-1.0.3.tar.gz": "105bf8d4804211b3711ad28c22e71a285c6e6b8b8a82f23a4d973b98d8a9c784",
-          "wuwaterm-core-1.0.3-linux-x64.tar.gz": "03eef809eace2998c243587b6c92c296b803af62fc658802e06bab0ff213ccbc",
-          "wuwaterm-core-1.0.3-windows-x64.zip": "d658e5ba337586307c829e95360b769c2f2c6536165669fe530c8695488818cb",
-          "wuwaterm-selfhost-1.0.3.tar.gz": "05fddf23e479497ae81b792f3b982d3b8c44ad4e6104274aa9b62e9276acb55d",
-          "wuwaterm-text-kernel-wasm-1.0.3.tar.gz": "e9e1ffb4b948f1dfa500a9481d970e1b896b5a5ecb043ce70d3804992c24cf8c",
-          "wuwaterm_text_kernel-0.4.7-cp311-abi3-manylinux_2_34_x86_64.whl": "86fff93d56e1d421767773f483c09d41ff46ea8dc450f9a147966fc123f0660e",
-          "wuwaterm_text_kernel-0.4.7-cp311-abi3-win_amd64.whl": "61880f60310114fd2a81c7076ee107393e510b9c3e536efa0f25d5090fb96c2e"
+          "release-manifest.json": "a51ae73bf69ba4950a7937797a6a2b91c97c8e0be726fd38114de1b363dac9da",
+          "SHA256SUMS": "6a49f2638b1c27daa973466f436f01c46c621e24ff984abbcd0c8e49cefe5f6d",
+          "wuwaterm-1.0.4-py3-none-any.whl": "7f9a0b8550b216bd8292d86f63a7acf8a98ba452ecae20325ac0d32ed9396959",
+          "wuwaterm-1.0.4.tar.gz": "e38d4e486361173f3659a0660c66f879b7c38f00b8749f2c1e26b25aa850d649",
+          "wuwaterm-core-1.0.4-linux-x64.tar.gz": "d7b6a7a9f86d481164ea48dec9e841a0ba01b5ab464b89417af0bb21984c0bdb",
+          "wuwaterm-core-1.0.4-windows-x64.zip": "2943e3239eef05167acfeaf9d05cc73982ac15b3653de89caa768bcf97074d19",
+          "wuwaterm-selfhost-1.0.4.tar.gz": "7f777f774de25ceb4303358f4c8ea0ceece288b6f667e7485ae6ba3a96e5514e",
+          "wuwaterm-text-kernel-wasm-1.0.4.tar.gz": "ae9cf3ee686b7ec386abbb5742af414a5535cfada52cf472f5217655e266ec99",
+          "wuwaterm_text_kernel-0.4.7-cp311-abi3-manylinux_2_34_x86_64.whl": "b0cfe21d2d8c6cb5ab987c501fa5d37b0fd68cd5cf60d45eb2b2a5139e9c24f6",
+          "wuwaterm_text_kernel-0.4.7-cp311-abi3-win_amd64.whl": "abcce099b1f56ffcb73f14a3147f97bc67aa76058c9287760ca7b842c9ec6919"
         }
       }
     },
@@ -40,19 +40,19 @@
     {
       "id": "windows",
       "release": {
-        "version": "1.0.6",
-        "tag": "v1.0.6",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.6",
-        "source_commit": "621dc1cbd0884d54ea37961fd317aafd30760775",
+        "version": "1.0.7",
+        "tag": "v1.0.7",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.7",
+        "source_commit": "f602958f221d70b08bf45f966f0f92af8b6a7ca5",
         "assets": [
           "manifest.json",
           "SHA256SUMS",
-          "WuwaTerm-1.0.6-windows-x64.zip"
+          "WuwaTerm-1.0.7-windows-x64.zip"
         ],
         "asset_sha256": {
-          "manifest.json": "9b88ff4e32754a27b9b6a659d4810fe600a7bbcac743b97ce77f1042b7368907",
-          "SHA256SUMS": "aee7ee6b545676a6907648cc05f46d48bb99113bab5c26b617cfb9e372dfc330",
-          "WuwaTerm-1.0.6-windows-x64.zip": "ff85262e8bad66e9cf59d78e8784d4a8f2f23c2ab5b288c5d4b67133a8b9b1d8"
+          "manifest.json": "8b28e4bbd3653b11a33dc38c27cfba67d4d21cc49bdb7752b230f2969b8a025c",
+          "SHA256SUMS": "ee1ad7a8e510e9ccef90ac0d3e6af2f013c5b9af6707b799e475efb7a344ccec",
+          "WuwaTerm-1.0.7-windows-x64.zip": "025d7c69651c985d70601960c174a187bc60bd685bbb774aa7a018f3057e06c3"
         }
       }
     },
