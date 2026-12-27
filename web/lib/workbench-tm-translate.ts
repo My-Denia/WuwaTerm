@@ -420,21 +420,19 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
     // What memory filled in before a staged run's first reply stands like the rest.
     const before = standing(documentOf(workingDraft), staged ? null : curState.formatEnvelope);
-    const result = land_over(before, request, sentDraft.source, segStart, segEnd, segText,
+    const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
-    const { document: landed, source: [a, b], at, over, prefix, suffix } = result;
+    const { document: landed, source: [a], at, over, prefix, suffix } = result;
     noteWritten(before, landed);
     // The placement decision already knows which occurrence was written, even when several read alike.
-    const liveOffsets = workingDraft.source === sentDraft.source ? sentOffsets : offsets(workingDraft.source);
-    const raw = workingDraft.source.slice(liveOffsets.unit(a), liveOffsets.unit(b));
+    // land_over verified the live slice against these exact sent coordinates.
+    const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
     const sourceCore = strip(raw);
     const start = a + raw.indexOf(sourceCore);
     const unitCore = { start, end: start + offsets(sourceCore).length };
     const nextTarget = landed.target;
-    const replaceLen = over
-      ? offsets(nextTarget).length - offsets(workingDraft.target).length + over[1] - over[0]
-      : prefix.length + offsets(segText.replace(/^ /, '')).length + suffix.length;
+    const replaceLen = offsets(result.written).length;
     const machineSplice: Splice = {
       start: scalarOffset(at), oldEnd: scalarOffset(over?.[1] ?? at), newEnd: scalarOffset(at + replaceLen),
     };
@@ -618,7 +616,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (!live() || stoppedToAsk()) return false;
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
         const typed = host.getState().draft;
-        if (sourceEdited(typed) && !land(documentOf(typed), request, sentDraft.source, unit.start, unit.end, 'x', [])) {
+        if (sourceEdited(typed) && !land(documentOf(typed), request, sentOffsets, unit.start, unit.end, 'x', [])) {
           skipped = true;
           return 'pause';
         }
