@@ -499,7 +499,7 @@ test('segmentInputs and structurePlan caches invalidate when ownership attaches 
   // Also test readTranslationState invalidating an already-cached draft.
   const draft2 = { source, target, direction: 'en', alignments: null };
   assert.equal(segmentInputs(draft2).items[0].pair.status, 'needs_manual_split');
-  const encoded = encodeState(owned, false, false);
+  const encoded = encodeState(owned, false);
   assert.equal(readTranslationState(draft2, encoded), true);
   assert.equal(segmentInputs(draft2).items.filter(it => it.pair.status !== 'ready').length, 0);
 

@@ -37,7 +37,7 @@ export function played(item) {
       if (result === null) break;
       doc = result;
     } else if (op === 'plan') doc = plan(doc, step.missing ? { missing: step.missing } : undefined).document;
-    else if (op === 'save') doc = decodeState(encodeState(doc, true, false), doc.source, doc.target).document;
+    else if (op === 'save') doc = decodeState(encodeState(doc, false), doc.source, doc.target);
     else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text, hand: step.hand }]);
     else if (op === 'edit') doc = edit(doc, step.changes);
     else if (op === 'replace_pair') doc = replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);
@@ -86,7 +86,7 @@ export function playedLines(item) {
     } else if (op === 'open') {
       const entries = paragraphProtectionOf(draft, null);
       draft = { ...draft };
-      if (!step.without_state) setDocument(draft, decodeState(encodeState(doc, true, false), doc.source, doc.target).document);
+      if (!step.without_state) setDocument(draft, decodeState(encodeState(doc, false), doc.source, doc.target));
       openProtection(draft, entries, !step.without_state);
     } else {
       const changes = splices(step.changes ?? [step]);

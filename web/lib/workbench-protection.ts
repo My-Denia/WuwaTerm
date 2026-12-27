@@ -262,7 +262,7 @@ export function listedProtection(
   const read = over > 0 ? decodeState(state, source, target) : null;
   if (!state || !read) return { entries, state };
   const left = new Set([...entries].sort((a, b) => Number(a.origin === 'confirmed') - Number(b.origin === 'confirmed')).slice(0, over));
-  const lines = target_lines(read.document);
+  const lines = target_lines(read);
   const held = heldBy([...left], segmentParagraphs(target), lines);
   return {
     entries: entries.filter(entry => !left.has(entry)),

@@ -36,20 +36,20 @@ for (const item of contract.cases) {
   test(`translation state: ${item.name}`, () => {
     const doc = played(scenarios.get(item.name));
     const inferred = item.inferred ?? false;
-    if (item.legacy) assert.equal(dumps(encodeState(decode(item.legacy, doc).document)), item.state);
+    if (item.legacy) assert.equal(dumps(encodeState(decode(item.legacy, doc))), item.state);
     for (const [draft, expected] of [[true, item.state], [false, item.file ?? item.state]]) {
-      assert.equal(dumps(encodeState(doc, inferred, draft)), expected);
+      assert.equal(dumps(encodeState(doc.with({ inferred }), draft)), expected);
       const back = decode(expected, doc);
-      consistent(back.document);
+      consistent(back);
       assert.equal(back.inferred, inferred);
-      assert.equal(dumps(encodeState(back.document, back.inferred, draft)), expected);
-      const [was, now] = [plan(doc), plan(back.document)];
+      assert.equal(dumps(encodeState(back, draft)), expected);
+      const [was, now] = [plan(doc), plan(back)];
       assert.deepEqual([now.pending, now.done, now.notices], [was.pending, was.done, was.notices]);
       if (!draft) {
-        const recovered = encodeState(back.document, back.inferred);
+        const recovered = encodeState(back);
         assert.equal(dumps(recovered), item.reopened ?? expected);
         const again = decodeState(recovered, doc.source, doc.target);
-        assert.equal(dumps(encodeState(again.document, back.inferred, false)), expected);
+        assert.equal(dumps(encodeState(again, false)), expected);
         assertNoDeletedText(JSON.parse(expected), doc);
       }
     }
@@ -68,25 +68,25 @@ test('version 1 state keeps progress and unit baselines, clears owner baselines,
   const v2 = encodeState(Document.seed(source, target, [
     { start: 0, end: 2, left: 0, right: 2, drafted: true },
     { start: 4, end: 6, left: 4, right: 6, drafted: true },
-  ]), false, false);
+  ]), false);
   assert.equal(v2.version, STATE_VERSION);
   assert.equal(STATE_VERSION, 2);
   const back = decodeState({ ...v2, version: 1 }, source, target);
   assert.ok(back);
   assert.equal(back.inferred, false);
-  consistent(back.document);
-  for (const part of back.document.src) {
+  consistent(back);
+  for (const part of back.src) {
     for (const owner of part.owners) {
       assert.equal(owner.baseline, null);
       assert.notEqual(owner.unit.baseline, null);
     }
   }
-  const found = plan(edit(back.document, 'source', 1, 1, '新'));
+  const found = plan(edit(back, 'source', 1, 1, '新'));
   assert.deepEqual(found.pending, []);
   assert.deepEqual(found.notices.map(n => n.kind), ['rewrite']);
-  const upgraded = encodeState(back.document, false, false);
+  const upgraded = encodeState(back, false);
   assert.equal(upgraded.version, 2);
   const again = decodeState(upgraded, source, target);
   assert.ok(again);
-  assert.deepEqual(plan(edit(again.document, 'source', 1, 1, '新')).pending, []);
+  assert.deepEqual(plan(edit(again, 'source', 1, 1, '新')).pending, []);
 });

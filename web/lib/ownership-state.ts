@@ -62,7 +62,7 @@ function sameInkAt(text: string, body: string, from: number): boolean {
   return true;
 }
 
-export function encodeState(doc: Document, inferred = doc.inferred, draft = true): TranslationState {
+export function encodeState(doc: Document, draft = true): TranslationState {
   if (doc.typed) doc = _settled(doc); // only this page knows how it was written
   const changed = draft ? new Set<Owner>() : new Set(_changed(doc, _keys(doc.tgt)).flatMap(([, , keys]) => keys));
   const attrs: number[][] = [[0]];
@@ -186,7 +186,7 @@ export function encodeState(doc: Document, inferred = doc.inferred, draft = true
 
   return {
     version: STATE_VERSION,
-    flags: (doc.uncertain ? UNCERTAIN : 0) | (doc.by_line ? BY_LINE : 0) | (inferred ? INFERRED : 0),
+    flags: (doc.uncertain ? UNCERTAIN : 0) | (doc.by_line ? BY_LINE : 0) | (doc.inferred ? INFERRED : 0),
     source,
     target,
     attrs,
@@ -235,7 +235,7 @@ const tuple = (value: unknown, size: number): unknown[] => (list(value).length =
  * The Document over `source` and `target`, and whether its pairing was still unsaid; null when the state does not fit
  * them. It never throws: a manuscript opens whatever its state holds.
  */
-export function decodeState(value: unknown, source: string, target: string): { document: Document; inferred: boolean } | null {
+export function decodeState(value: unknown, source: string, target: string): Document | null {
   try {
     const state = value as Partial<Record<keyof TranslationState, unknown>>;
     const version = count(state.version);
@@ -320,8 +320,7 @@ export function decodeState(value: unknown, source: string, target: string): { d
       source, target, Parts.of(pieces(state.source, source)), Parts.of(pieces(state.target, target)),
       !!(flags & UNCERTAIN), removedSource, removedTarget, !!(flags & BY_LINE));
     document = restoreCuts(restoreCuts(document, 'source'), 'target');
-    const inferred = !!(flags & INFERRED);
-    return { document: inferred ? document.with({ inferred }) : document, inferred };
+    return flags & INFERRED ? document.with({ inferred: true }) : document;
   } catch {
     return null;
   }
