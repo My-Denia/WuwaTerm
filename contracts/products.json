@@ -4,21 +4,21 @@
     {
       "id": "core",
       "release": {
-        "version": "1.0.1",
-        "tag": "v1.0.1",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.1",
-        "source_commit": "be9af3c154db6c2f29a8d1f93aa869b044b6c5c7",
+        "version": "1.0.2",
+        "tag": "v1.0.2",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.2",
+        "source_commit": "c4c02f2b88cef4314042bf06f663880a839036d7",
         "asset_sha256": {
-          "release-manifest.json": "b3d0178f0002a60c4dad457b938f1542cf0b0b067a5cdda5d11769673b19e1a7",
-          "SHA256SUMS": "5708cec1f42bf9eebb10a4690d11f5e477f81d0732694d865371507865a52086",
-          "wuwaterm-1.0.1-py3-none-any.whl": "2f9c06af37e4f93ae87b786a52f5f38a85ce1988dd9f41e7744f8e1a5cd6dde6",
-          "wuwaterm-1.0.1.tar.gz": "fc0fc472f2ac22e3e57c474fd97cc2cda086c48d65063ea243f8bf76b2c9c833",
-          "wuwaterm-core-1.0.1-linux-x64.tar.gz": "f8fc12aca60eb84275bb6a889ef964c654f2e5f1c6601556b5850b2fa96aa81b",
-          "wuwaterm-core-1.0.1-windows-x64.zip": "c84cce3943c53a95d1c71c41defb4d2bda7f86e4bdc39671ebd60e10517ad07d",
-          "wuwaterm-selfhost-1.0.1.tar.gz": "824b79fed4e9aed1dedab8b441cdace6dcb7ce6960dd9e43772f5e06afa1440d",
-          "wuwaterm-text-kernel-wasm-1.0.1.tar.gz": "51725fa13251e92ba346186ada80fa46a60cd601219967e27df2877b784e37d5",
-          "wuwaterm_text_kernel-0.4.7-cp311-abi3-manylinux_2_34_x86_64.whl": "8883c3fe0b62a8b510d8aaad11530866903e96b71e75d683bf6f4f04b04ae8a2",
-          "wuwaterm_text_kernel-0.4.7-cp311-abi3-win_amd64.whl": "edec22b6354c4b11835d497c4c5ca24eb4132443d0e255b827b4d77751b727df"
+          "release-manifest.json": "fcbae587d0e74664f3f170ae94ef9cb9dc6df44f3758ee6187301f4319ba3370",
+          "SHA256SUMS": "740ff71886f0b76beeee3bc58f8d395b35485e145ba27942ce8f569a587f3d51",
+          "wuwaterm-1.0.2-py3-none-any.whl": "1d6d77c8ce77b5ab48cc2b97b35100aee730391badd1b89724ea366279031a9f",
+          "wuwaterm-1.0.2.tar.gz": "58d6067ece6548705c1ae0e161c6cbf14bc8125aa169fae84aa4bfb3bb92c971",
+          "wuwaterm-core-1.0.2-linux-x64.tar.gz": "182373844ae3db3664de080fd8759e3cd34196052ab19702b61b7308316cb432",
+          "wuwaterm-core-1.0.2-windows-x64.zip": "c409ebe6e1b31fbbe2f3b30bcfd8731b61899fac92e71efc094732e3726ad2da",
+          "wuwaterm-selfhost-1.0.2.tar.gz": "f5b2ef0cd67696a20f03707dd1ca462724c4dddf93f3d927edabcbe5eba834e0",
+          "wuwaterm-text-kernel-wasm-1.0.2.tar.gz": "01c02b739f103ae4ae6657e50b742c9ea94d8c23e77543decc136ce9edc3ee7b",
+          "wuwaterm_text_kernel-0.4.7-cp311-abi3-manylinux_2_34_x86_64.whl": "307c0d32408e43e2615ef624c57b2784916568d66398801add396fd8311cf69f",
+          "wuwaterm_text_kernel-0.4.7-cp311-abi3-win_amd64.whl": "bac56480e473cd818ff041e0ed08920aa643d0fc7910bc2c0be4276fc23b9b69"
         }
       }
     },
@@ -40,39 +40,39 @@
     {
       "id": "windows",
       "release": {
-        "version": "1.0.2",
-        "tag": "v1.0.2",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.2",
-        "source_commit": "c28ee6211840ab63560b6a948c07adf29fea4526",
+        "version": "1.0.3",
+        "tag": "v1.0.3",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.3",
+        "source_commit": "281eaccefceebbae182fab234ea88294c62a663c",
         "assets": [
           "manifest.json",
           "SHA256SUMS",
-          "WuwaTerm-1.0.2-windows-x64.zip"
+          "WuwaTerm-1.0.3-windows-x64.zip"
         ],
         "asset_sha256": {
-          "manifest.json": "2c8d4c241aef902e5849d31453774998c2b10c0a1757c5da24eaefdc0d520af1",
-          "SHA256SUMS": "37757cfe4468e5ab5af4eb3ab5104345e4cc2a25ffe1e9afb5e0bd3793fc287f",
-          "WuwaTerm-1.0.2-windows-x64.zip": "81d64b48090bbe99aca5dcdb17b8aab0b4573fd0cad65b12ae555ac75a17b92f"
+          "manifest.json": "357f4b5676ab53551b7dd4910d12d2f74074f57075ddecc3e5351082a4ae43bf",
+          "SHA256SUMS": "2ee728f85a222337a2249caf5ba732073d25d9e30de1dd4267bb278f1c035e4c",
+          "WuwaTerm-1.0.3-windows-x64.zip": "a2162721a06215070143b20b3f1fd761b19b54bbd2b5c7810a93d5d8eeaebf3b"
         }
       }
     },
     {
       "id": "web",
       "release": {
-        "version": "1.0.2",
-        "tag": "web-v1.0.2",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.2",
-        "source_commit": "15a0d140cea3b82eae0552f4dd578c37a11bccf1",
+        "version": "1.0.3",
+        "tag": "web-v1.0.3",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.3",
+        "source_commit": "46d5d1be4eae0bd4a24756811029e8b6a0b0f94e",
         "asset_sha256": {
-          "manifest-prefix.json": "eb5d1031a924ae6f24ab47afd9d2e757b68ccc898af8b06d82babf574855ff41",
-          "manifest-root.json": "03604be1a357f33b9132be71091c546e05e1e66c07bd839c5ad50804d21b50ea",
-          "SHA256SUMS": "ec36d4f4c91858bc52ad6d54a035acf5e7eb4d331e2fc2f4b0005ada63d4f9bf",
-          "SHA256SUMS-prefix": "452686687a98e5a5096e6e020399c224a785aed17c0f9da8b71b2f833bf4f401",
-          "SHA256SUMS-root": "ae5710a559c77af9c19ec0925293c9a8bd6cf6f8d244928e222739aba5037842",
-          "web-release-manifest.json": "ce9940120a607c94926e958b35f4be609effb77fcb26fe14e53377114249de18",
-          "wuwaterm-web-v1.0.2-linux-x64-prefix-71708eb255bc.tar.gz": "dd4e227b274ef3e309b3f81d855fcfd5e049c706877ce8f1bc86bb8fa9d8ae4f",
-          "wuwaterm-web-v1.0.2-linux-x64-root.tar.gz": "e18b152d8d130f1de9782f6661f74f2790aa386133eb05bb45e9c2532e4ec0c8",
-          "wuwaterm-web-workbench-v1.0.2.tar.gz": "bac5ce588486051a6a77ae98c83859ad54129323f5223a5d07f95c43a40edba0"
+          "manifest-prefix.json": "3933b6660d3b3e7ca944f876c58612b7f696f1b90f854a653e9d60369a2c8528",
+          "manifest-root.json": "4173869f174640cd74352bdcab73978f9c9fee3236201c59dbb332e844712dd5",
+          "SHA256SUMS": "0913038e13bcd0bd956856e9b5631253c226312d9952431a4161b4cd6ca7afc8",
+          "SHA256SUMS-prefix": "bcc9ce87ca29c39e98efcb65896b6dc6a731991554849f24793f6c34ded37920",
+          "SHA256SUMS-root": "1b2f5bc7d66a1627cc52722708c40ccd7c201c875ac9edff42be5c7b8b4d12ab",
+          "web-release-manifest.json": "9368c825a8dac7b16d17fa37fbfc370cd3425bd9c59de2b75c9a79a9090a2a88",
+          "wuwaterm-web-v1.0.3-linux-x64-prefix-71708eb255bc.tar.gz": "c3ef03d2e76e0c306417c360fb4a018d3dc063e5c287f1a529c1455b51098e81",
+          "wuwaterm-web-v1.0.3-linux-x64-root.tar.gz": "12c7d6dce75c066313c734eb4b87968b4c2876bbe0de9348899ca0523fcc90a3",
+          "wuwaterm-web-workbench-v1.0.3.tar.gz": "5546cac416e2ac4935ef3c4ad287d30274dca49d3cb149d5f7b351a43c8e89e0"
         }
       }
     }
