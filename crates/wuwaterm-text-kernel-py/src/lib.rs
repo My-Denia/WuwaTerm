@@ -272,6 +272,16 @@ fn review_sentence_ranges_v2(text: &str) -> Vec<(usize, usize)> {
 }
 
 #[pyfunction]
+fn resume_units(
+    length: usize,
+    units: Vec<(usize, usize)>,
+    done: Vec<(i64, i64)>,
+) -> PyResult<Vec<(usize, usize, bool)>> {
+    wuwaterm_text_kernel::segmentation::resume_units(length, &units, &done)
+        .map_err(PyValueError::new_err)
+}
+
+#[pyfunction]
 #[pyo3(signature = (text, limit = DEFAULT_SEGMENT_LIMIT_ISIZE))]
 fn segment_text(py: Python<'_>, text: &str, limit: isize) -> PyResult<Vec<SegmentTuple>> {
     if limit <= 0 {
@@ -967,6 +977,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sentence_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(sentence_ranges_v2, m)?)?;
     m.add_function(wrap_pyfunction!(review_sentence_ranges_v2, m)?)?;
+    m.add_function(wrap_pyfunction!(resume_units, m)?)?;
     m.add_function(wrap_pyfunction!(segment_text, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
