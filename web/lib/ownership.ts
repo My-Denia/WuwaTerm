@@ -211,6 +211,7 @@ type Ranged = [number, number, Piece, boolean];
 class _Run {
   readonly items: readonly Piece[];
   readonly size: number;
+  private sentEnd: number | undefined;
   private found_keys: ReadonlySet<Owner> | null = null;
   private found_loose: boolean | null = null;
   private found_ranges: readonly [readonly Ranged[], boolean] | null = null;
@@ -220,6 +221,12 @@ class _Run {
     let size = 0;
     for (const p of items) size += p.text.length;
     this.size = size;
+  }
+
+  // Original offsets, not current positions. Edits share unchanged blocks.
+  get requestEnd(): number {
+    return this.sentEnd ??= this.items.reduce((end, p) =>
+      p.request == null ? end : Math.max(end, p.offset + p.text.length), 0);
   }
 
   get keys(): ReadonlySet<Owner> {
@@ -1988,22 +1995,26 @@ export function land_over(
   let pos = 0;
   let offset = first;
   let a = 0;
-  let found = false;
-  for (const part of doc.src) {
-    if (offset === first && part.request === request && part.offset <= first && first < part.offset + part.text.length) {
-      a = pos + first - part.offset;
-      offset = part.offset + part.text.length;
-    } else if (offset > first) {
-      if (part.request !== request || part.offset !== offset) return null;
-      offset += part.text.length;
+  blocks: for (const block of doc.src.runs) {
+    if (offset === first && block.requestEnd <= first) {
+      pos += block.size;
+      continue;
     }
-    if (offset >= last) {
-      found = true;
-      break;
+    for (const part of block.items) {
+      if (offset === first) {
+        if (part.request === request && part.offset <= first && first < part.offset + part.text.length) {
+          a = pos + first - part.offset;
+          offset = part.offset + part.text.length;
+        }
+      } else {
+        if (part.request !== request || part.offset !== offset) return null;
+        offset += part.text.length;
+      }
+      if (offset >= last) break blocks;
+      pos += part.text.length;
     }
-    pos += part.text.length;
   }
-  if (!found) return null;
+  if (offset < last) return null;
   const b = a + last - first;
   if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
   for (const slot of _checked(doc).pending) {
