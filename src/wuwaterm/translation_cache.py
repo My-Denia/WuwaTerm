@@ -149,12 +149,6 @@ class TranslationCache:
                 self._fills[identity] = lock
             return lock
 
-    def peek_fill(self, key: str) -> TranslationCacheEntry | None:
-        """Observe a committed fill without counting a second cache lookup."""
-        with self._lock:
-            entry = self._entries.get(key)
-            return entry if entry and entry.expires_at > self._now() else None
-
     def _now(self) -> float:
         return monotonic() if self._clock is None else self._clock()
 
