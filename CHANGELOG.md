@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.2 - 2026-12-27
+
+- Preparing background facts no longer collects every occurrence of every
+  locked name. Admitted references still use their exact document positions.
+- The bundled workbench shares Unicode positions across editing, highlighting
+  and translation. Knowledge lookup labels Echo skill excerpts separately
+  from bilingual names. See the [Web notes](web/releases/1.0.2.md).
+- The native API, local protocol, dictionary and knowledge schemas are
+  unchanged. Wheel installs should use both wheels from this release.
+
 ## 1.0.1 - 2026-12-27
 
 - Document translation now plans edited ranges and completed segments together
