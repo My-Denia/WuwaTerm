@@ -3,113 +3,89 @@
 // Zero React or DOM dependencies so unit tests and workers can share it.
 import { scalarOffset, type ScalarOffset, type Span, type Utf16Offset } from './workbench-model.ts';
 
-const BMP_CACHE_LIMIT = 4;
-const bmpCache = new Map<string, boolean>();
-
-/**
- * Whether `text` holds no surrogate pair (pure BMP; lone surrogates are BMP scalars), cached by the text itself in a bounded
- * LRU. Texts are immutable, so a hit is exact; a miss costs one scan and the entry evicts the oldest beyond the limit.
- */
-export function isBmpText(text: string): boolean {
-  const cached = bmpCache.get(text);
-  if (cached !== undefined) {
-    bmpCache.delete(text);
-    bmpCache.set(text, cached);
-    return cached;
-  }
-  let bmp = true;
-  for (let i = 0; i < text.length - 1; i++) {
-    const code = text.charCodeAt(i);
-    if (code >= 0xD800 && code <= 0xDBFF) {
-      const low = text.charCodeAt(i + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) { bmp = false; break; }
+// Each surrogate pair or CRLF consumes two raw units but one destination unit.
+// Keep just their raw starts. The ith pair starts at starts[i] - i after folding.
+function pairs(starts: readonly number[]) {
+  function count(before: number, folded: boolean) {
+    let lo = 0, hi = starts.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (starts[mid]! - (folded ? mid : 0) < before) lo = mid + 1;
+      else hi = mid;
     }
+    return lo;
   }
-  if (bmpCache.size >= BMP_CACHE_LIMIT) {
-    const oldest = bmpCache.keys().next().value;
-    if (oldest !== undefined) bmpCache.delete(oldest);
-  }
-  bmpCache.set(text, bmp);
-  return bmp;
+  return {
+    point: (raw: number) => raw - count(raw - 1, false),
+    unit: (point: number) => point + count(point, true),
+  };
 }
 
-/** Count Unicode scalars in `text.slice(0, end)` without allocating an array; identical to `Array.from(text.slice(0, end)).length` including lone surrogates. Pure-BMP texts answer in O(1) (scalar count = UTF-16 length); anything else is counted exactly. */
-export function scalarLength(text: string, end = text.length): number {
-  const limit = Math.max(0, Math.min(text.length, end));
-  if (isBmpText(text)) return limit;
-  let n = limit;
-  for (let i = 0; i < limit - 1; i += 1) {
-    const high = text.charCodeAt(i);
-    if (high >= 0xD800 && high <= 0xDBFF) {
-      const low = text.charCodeAt(i + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) {
-        n -= 1;
-        i += 1;
+function indexText(text: string) {
+  const astral: number[] = [];
+  for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) astral.push(match.index);
+  let lines: ReturnType<typeof pairs> | undefined;
+  return {
+    text, length: text.length - astral.length, ...pairs(astral),
+    get dom() {
+      if (!lines) {
+        const breaks: number[] = [];
+        for (let i = text.indexOf('\r\n'); i >= 0; i = text.indexOf('\r\n', i + 2)) breaks.push(i);
+        lines = pairs(breaks);
       }
-    }
-  }
-  return n;
+      return lines;
+    },
+  };
 }
 
-/** Normalize CRLF and lone CR to LF for DOM/CodeMirror display without mutating raw document bytes. */
+// Share immutable text coordinates across editing, ownership and highlights.
+// Keep the existing four-text bound, independent of undo history.
+const recent = new Map<string, ReturnType<typeof indexText>>();
+export function offsets(text: string) {
+  const found = recent.get(text);
+  if (found) recent.delete(text);
+  else if (recent.size === 4) recent.delete(recent.keys().next().value!);
+  const at = found ?? indexText(text);
+  recent.set(text, at);
+  return at;
+}
+
+export function isBmpText(text: string): boolean {
+  return offsets(text).length === text.length;
+}
+
+export function scalarLength(text: string, end = text.length): number {
+  const at = offsets(text);
+  return end >= text.length ? at.length : at.point(Math.max(0, end));
+}
+
 export function normalizeLineBreaks(text: string): string {
   return text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n');
 }
 
-/** Map a UTF-16 offset in raw text (with CRLF/CR) to an LF-normalized UTF-16 offset. */
 export function domOffset(rawText: string, offset: Utf16Offset | number): number {
   const end = offset < 0 ? Math.max(0, rawText.length + offset) : Math.min(rawText.length, offset);
-  if (rawText.indexOf('\r') === -1) return end;
-  let dom = end;
-  for (let i = 0; i < end - 1; i += 1) {
-    if (rawText.charCodeAt(i) === 13 && rawText.charCodeAt(i + 1) === 10) {
-      dom -= 1;
-      i += 1;
-    }
-  }
-  return dom;
+  return offsets(rawText).dom.point(end);
 }
 
-/** Map an LF-normalized UTF-16 offset back to a UTF-16 offset in raw text. */
 export function rawOffset(rawText: string, domPos: number): number | null {
-  if (domPos < 0) return null;
-  if (rawText.indexOf('\r') === -1) return domPos <= rawText.length ? domPos : null;
-  let raw = 0;
-  for (let dom = 0; dom < domPos; dom += 1) {
-    if (raw >= rawText.length) return null;
-    raw += rawText.charCodeAt(raw) === 13 && rawText.charCodeAt(raw + 1) === 10 ? 2 : 1;
-  }
-  return raw;
+  if (!Number.isInteger(domPos) || domPos < 0) return null;
+  const raw = offsets(rawText).dom.unit(domPos);
+  return raw <= rawText.length ? raw : null;
 }
 
-/** Map a raw Unicode scalar offset to a raw UTF-16 offset without allocating a scalar array. */
+function locate(at: ReturnType<typeof offsets>, scalar: number) {
+  return Number.isInteger(scalar) && scalar >= 0 && scalar <= at.length ? at.unit(scalar) : null;
+}
+
 export function scalarToRawUtf16(rawText: string, scalar: number): number | null {
-  if (!Number.isInteger(scalar) || scalar < 0) return null;
-  if (isBmpText(rawText)) return scalar <= rawText.length ? scalar : null;
-  let raw = 0;
-  let count = 0;
-  while (count < scalar) {
-    if (raw >= rawText.length) return null;
-    const high = rawText.charCodeAt(raw);
-    if (high >= 0xD800 && high <= 0xDBFF && raw + 1 < rawText.length) {
-      const low = rawText.charCodeAt(raw + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) {
-        raw += 2;
-        count += 1;
-        continue;
-      }
-    }
-    raw += 1;
-    count += 1;
-  }
-  return raw;
+  return locate(offsets(rawText), scalar);
 }
 
-/** Map a raw Unicode scalar offset to an LF-normalized UTF-16 offset (textarea / CM6). */
 export function scalarToDomUtf16(rawText: string, scalar: number): number | null {
-  const utf16 = scalarToRawUtf16(rawText, scalar);
-  if (utf16 === null) return null;
-  return domOffset(rawText, utf16);
+  const at = offsets(rawText);
+  const raw = locate(at, scalar);
+  return raw === null ? null : at.dom.point(raw);
 }
 
 export type RawTextMapper = {
@@ -120,105 +96,25 @@ export type RawTextMapper = {
   locateDomSpan(start: number, end: number, expectedText?: string): { from: number; to: number } | null;
 };
 
-const MAPPER_BLOCK_SHIFT = 8; // 256 scalars per checkpoint
-
-/**
- * Reusable zero-array-allocation scalar -> raw/DOM UTF-16 mapper for batch span
- * verification and highlight placement on large manuscripts.
- * Exact equivalent of `scalarToUtf16`, `scalarToDomUtf16`, and `highlightSegments`.
- */
 export function createRawTextMapper(rawText: string): RawTextMapper {
-  const len = rawText.length;
-  const rawCheckpoints: number[] = [0];
-  const domCheckpoints: number[] = [0];
-  let raw = 0;
-  let dom = 0;
-  let scalars = 0;
-  let hasAstral = false;
-  let hasCrLf = false;
-  while (raw < len) {
-    const c = rawText.charCodeAt(raw);
-    if (c >= 0xD800 && c <= 0xDBFF && raw + 1 < len) {
-      const low = rawText.charCodeAt(raw + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) {
-        hasAstral = true;
-        raw += 2;
-        dom += 2;
-        scalars += 1;
-        if ((scalars & ((1 << MAPPER_BLOCK_SHIFT) - 1)) === 0) {
-          rawCheckpoints.push(raw);
-          domCheckpoints.push(dom);
-        }
-        continue;
-      }
-    }
-    if (c === 10 && raw > 0 && rawText.charCodeAt(raw - 1) === 13) {
-      hasCrLf = true;
-      raw += 1;
-    } else {
-      raw += 1;
-      dom += 1;
-    }
-    scalars += 1;
-    if ((scalars & ((1 << MAPPER_BLOCK_SHIFT) - 1)) === 0) {
-      rawCheckpoints.push(raw);
-      domCheckpoints.push(dom);
-    }
-  }
-  const totalScalars = scalars;
-  const direct = !hasAstral && !hasCrLf;
-
-  const lookup = (scalar: number): { raw: number; dom: number } | null => {
-    if (!Number.isInteger(scalar) || scalar < 0 || scalar > totalScalars) return null;
-    if (direct) return { raw: scalar, dom: scalar };
-    const block = scalar >> MAPPER_BLOCK_SHIFT;
-    let r = rawCheckpoints[block];
-    let d = domCheckpoints[block];
-    let s = block << MAPPER_BLOCK_SHIFT;
-    while (s < scalar) {
-      const c = rawText.charCodeAt(r);
-      if (c >= 0xD800 && c <= 0xDBFF && r + 1 < len) {
-        const low = rawText.charCodeAt(r + 1);
-        if (low >= 0xDC00 && low <= 0xDFFF) {
-          r += 2;
-          d += 2;
-          s += 1;
-          continue;
-        }
-      }
-      if (c === 10 && r > 0 && rawText.charCodeAt(r - 1) === 13) {
-        r += 1;
-      } else {
-        r += 1;
-        d += 1;
-      }
-      s += 1;
-    }
-    return { raw: r, dom: d };
-  };
-
+  const at = offsets(rawText);
+  const raw = (s: number) => locate(at, s);
   return {
-    totalScalars,
-    scalarToRawUtf16(scalar: number): number | null {
-      return lookup(scalar)?.raw ?? null;
+    totalScalars: at.length,
+    scalarToRawUtf16: raw,
+    scalarToDomUtf16(scalar) {
+      const pos = raw(scalar);
+      return pos === null ? null : at.dom.point(pos);
     },
-    scalarToDomUtf16(scalar: number): number | null {
-      return lookup(scalar)?.dom ?? null;
+    matchesSpan(start, end, expectedText) {
+      const a = raw(start), b = raw(end);
+      return a !== null && b !== null && a <= b && rawText.slice(a, b) === expectedText;
     },
-    matchesSpan(start: number, end: number, expectedText: string): boolean {
-      if (start > end) return false;
-      const a = lookup(start);
-      const b = lookup(end);
-      if (!a || !b || a.raw > b.raw) return false;
-      return rawText.slice(a.raw, b.raw) === expectedText;
-    },
-    locateDomSpan(start: number, end: number, expectedText?: string): { from: number; to: number } | null {
-      if (start > end) return null;
-      const a = lookup(start);
-      const b = lookup(end);
-      if (!a || !b || a.raw > b.raw) return null;
-      if (expectedText !== undefined && rawText.slice(a.raw, b.raw) !== expectedText) return null;
-      return { from: a.dom, to: b.dom };
+    locateDomSpan(start, end, expectedText) {
+      const a = raw(start), b = raw(end);
+      if (a === null || b === null || a > b) return null;
+      if (expectedText !== undefined && rawText.slice(a, b) !== expectedText) return null;
+      return { from: at.dom.point(a), to: at.dom.point(b) };
     },
   };
 }

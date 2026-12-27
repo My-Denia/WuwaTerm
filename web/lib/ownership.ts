@@ -12,6 +12,9 @@
 //
 // Every position taken or returned is in Unicode code points, as in the Core API. Inside, positions are UTF-16.
 
+import { offsets } from './editor-coords.ts';
+export { offsets };
+
 export type Ref = { kind: string; source: string; target: string };
 
 export type Unit = Readonly<{
@@ -103,18 +106,6 @@ export function bisectRight(list: readonly number[], value: number): number {
     else high = middle;
   }
   return low;
-}
-
-/** Code point ↔ UTF-16 positions of one text. */
-export function offsets(text: string) {
-  const pairs: number[] = [];
-  for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) pairs.push(match.index);
-  const points = pairs.map((unit, index) => unit - index);
-  return {
-    text, length: text.length - pairs.length,
-    point: (unit: number) => unit - bisect(pairs, unit - 1),
-    unit: (point: number) => point + bisect(points, point),
-  };
 }
 
 const append = <T,>(into: T[], more: readonly T[]) => {
