@@ -588,3 +588,7 @@ Windows 0.25.1（及历史 0.25.0–0.6.0）与 Web 0.21.0（及历史 0.20.0–
 ## 2026-12-26 · Windows 1.0.0
 
 [Windows 1.0.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.0)（`663a9e06`）于北京时间 12:47 发布。[构建](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/51892722511)产出的未签名便携包经校验后发布。重新下载的 ZIP 为 77,565,902 字节，SHA-256 与发布资产摘要一致，压缩包完整性检查通过。包内 Core 清单指向 `d3eeb2a5`，本地 Web 清单为 1.0.0。这里只记录产物检查，未在 Windows 真机上启动该包。
+
+## 2026-12-27 · Web 1.0.1 公开站切换
+
+公开站已部署 Sites 第 63 版。站点源码提交 `51257702` 的目录树与 [Web 1.0.1](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.1) 的 `72185699:web` 相同。D1 绑定和迁移未变。部署后只读查询 `/api/meta` 返回游戏 4.0.0、资源 4.0.8、变更号 9981458 和 13,988 条术语。未使用生产翻译额度。回退到第 61 版将失去本次续译和计费修复。
