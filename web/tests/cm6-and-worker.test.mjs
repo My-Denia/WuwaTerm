@@ -708,3 +708,18 @@ test('createRawTextMapper and scalarLength match scalarToUtf16/highlightSegments
     }
   }
 });
+
+test('every raw and CM6 boundary survives adjacent CRLF and surrogate pairs', () => {
+  const raw = '🐉🐉\r\n\r\n今汐\r\ud800x\udc00\n'.repeat(25);
+  const normalized = raw.replace(/\r\n?/g, '\n');
+  for (let i = 0; i <= raw.length; i++) {
+    const prefix = raw.slice(0, i);
+    assert.equal(scalarLength(raw, i), Array.from(prefix).length);
+    assert.equal(domOffset(raw, i), prefix.replace(/\r\n?/g, '\n').length);
+  }
+  for (let i = 0; i <= normalized.length; i++) {
+    const end = rawOffset(raw, i);
+    assert.equal(raw.slice(0, end).replace(/\r\n?/g, '\n'), normalized.slice(0, i));
+    assert.notEqual(raw.slice(end - 1, end + 1), '\r\n');
+  }
+});
