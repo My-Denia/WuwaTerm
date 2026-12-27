@@ -44,6 +44,8 @@ function indexText(text) {
 const recent = new Map();
 /** @param {string} text */
 export function offsets(text) {
+  // Only a browser tab owns a working manuscript. Never retain request text in a server isolate.
+  if (typeof window === 'undefined') return indexText(text);
   const found = recent.get(text);
   if (found) recent.delete(text);
   else if (recent.size === 4) recent.delete(/** @type {string} */ (recent.keys().next().value));

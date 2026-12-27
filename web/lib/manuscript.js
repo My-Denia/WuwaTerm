@@ -184,10 +184,13 @@ function text(x, max = 2000, empty = true) {
 function direction(x) { return x === 'en' || x === 'zh'; }
 /** @param {unknown} span @param {unknown} content @returns {span is Span} */
 export function validSpan(span, content) {
-  if (typeof content !== 'string' || !keys(span, ['start', 'end', 'text']) || !Number.isInteger(span.start)
-    || !Number.isInteger(span.end) || span.start < 0 || span.end <= span.start || !text(span.text, MAX_SPAN_SCALARS, false)) return false;
-  const at = offsets(content);
-  return span.end <= at.length && content.slice(at.unit(span.start), at.unit(span.end)) === span.text;
+  return typeof content === 'string' && matchesSpan(span, offsets(content));
+}
+/** @param {unknown} span @param {ReturnType<typeof offsets>} at @returns {span is Span} */
+function matchesSpan(span, at) {
+  return keys(span, ['start', 'end', 'text']) && Number.isInteger(span.start) && Number.isInteger(span.end)
+    && span.start >= 0 && span.end > span.start && span.end <= at.length && text(span.text, MAX_SPAN_SCALARS, false)
+    && at.text.slice(at.unit(span.start), at.unit(span.end)) === span.text;
 }
 /** The most alignments a manuscript holds. */
 export const MAX_ALIGNMENTS = 64;
@@ -195,10 +198,13 @@ export const MAX_ALIGNMENTS = 64;
 export function validAlignments(items, source, target) {
   if (items === null) return true;
   if (!Array.isArray(items) || items.length > MAX_ALIGNMENTS) return false;
+  if (!items.length) return true;
+  if (typeof source !== 'string' || typeof target !== 'string') return false;
+  const from = offsets(source), to = offsets(target);
   let sourceEnd = 0; let targetEnd = 0;
   for (const item of items) {
-    if (!keys(item, ['source', 'target']) || !validSpan(item.source, source)
-      || (item.target !== null && !validSpan(item.target, target)) || item.source.start < sourceEnd) return false;
+    if (!keys(item, ['source', 'target']) || !matchesSpan(item.source, from)
+      || (item.target !== null && !matchesSpan(item.target, to)) || item.source.start < sourceEnd) return false;
     sourceEnd = item.source.end;
     if (item.target !== null) {
       if (item.target.start < targetEnd) return false;
