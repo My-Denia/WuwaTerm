@@ -205,8 +205,14 @@ verified, not because a newer one exists. These stay:
   `Flight` = `翱翔` is added, and the rest is the order of names or a repeated
   line. It saves about 4 ms per paragraph. Skipping the short n-grams as well
   loses exact two-character names in drafts that use up the 4,096 alias probes.
-  Translation therefore keeps all three until the reference block itself is
-  redesigned.
+  That combined ablation did not isolate graph expansion.
+
+  A [graph-only replay](https://github.com/My-Denia/WuwaTerm/actions/runs/52112687089)
+  changed none of 850 final requests across simulated player queries, Echo
+  skill descriptions and short dialogue samples. For [related entity pairs](https://github.com/My-Denia/WuwaTerm/actions/runs/52112213093)
+  it changed one of 600 requests. These are message comparisons, not quality
+  judgments. Translation retains full-text and short n-gram retrieval but
+  skips graph expansion. Interactive lookup still exposes related entities.
 - **`ContextBefore`.** The bounded previous-segment pair (at most
   `MAX_CONTEXT_SCALARS` per side) travels in the `/v1/translations`
   request context (`context.before`) and as read-only background in semantic

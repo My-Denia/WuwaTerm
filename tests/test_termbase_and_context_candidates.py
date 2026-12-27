@@ -22,7 +22,6 @@ from wuwaterm.document_anchor import (
     EntityProfile,
     EstablishedRendering,
     SectionPathTracker,
-    bounded_anchor_fields,
     bounded_anchor_parts,
     build_document_anchor,
     extract_document_anchor,
@@ -260,8 +259,8 @@ def test_document_anchor_clamping_rendering_and_extraction():
     clamped = build_document_anchor(topic="t" * 400, section_heading="s" * 400, active_entities=tuple("e" * 200 for _ in range(20)))
     assert clamped.scalar_count <= MAX_DOCUMENT_ANCHOR_SCALARS and len(clamped.active_entities) <= MAX_DOCUMENT_ANCHOR_ENTITIES
 
-    topic, heading, entities = bounded_anchor_fields(SimpleNamespace(topic="t" * 400, section_heading=None, active_entities=["e" * 200, "", "e" * 200, 7, "ok"]))
-    assert len(topic) == 120 and heading == "" and entities == ("e" * 60, "ok") and bounded_anchor_fields(object()) == ("", "", ())
+    topic, heading, entities = bounded_anchor_parts(SimpleNamespace(topic="t" * 400, section_heading=None, active_entities=["e" * 200, "", "e" * 200, 7, "ok"]))[:3]
+    assert len(topic) == 120 and heading == "" and entities == ("e" * 60, "ok") and bounded_anchor_parts(object())[:3] == ("", "", ())
 
     anchor = DocumentAnchor(topic="声骸指南", section_heading="配队思路", active_entities=("今汐",))
     with_anchor = _prompt(_plan("守岸人也不错。", context=TranslationContext(document_anchor=anchor)))
