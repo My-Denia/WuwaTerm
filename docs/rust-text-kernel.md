@@ -21,14 +21,9 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
 The Python loader checks for callable methods, not a package version.
-Wheel 0.4.2 passes this check but lacks the numeric scale fixes in 0.4.3.
-Wheel 0.4.4 preserves the decimal point in numbers such as `.5`. Wheel 0.4.5
-adds the Chinese number checks shipped with Core 0.37.0. Upgrade to 0.4.6 for
-the raised long-manuscript consistency and document-anchor bounds (512 to
-32,768 segments) shipped with Core 0.43.0.
-The required methods are
-`GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity` and
-`attribute_signature`. Install the native wheel
+Core 1.0.1 requires the document planner added in wheel 0.4.7. The loader
+checks `GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity`,
+`attribute_signature` and `plan_document`. Install the native wheel
 from the same Core release. If an older wheel is already installed, run
 `python -m pip install --force-reinstall <matching-wheel.whl>`. The binding
 version is independent of the shared kernel and WebAssembly version (0.4.0).

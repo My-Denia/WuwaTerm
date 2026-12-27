@@ -5,6 +5,20 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.1 - 2026-12-27
+
+- Document translation now plans edited ranges and completed segments together
+  in the native kernel. When upgrading from wheels, install **both** Core 1.0.1
+  and its matching native wheel 0.4.7. The loader rejects older wheels before
+  a document request can fail on the missing planner.
+- A model rendering copied from a supplied glossary preference no longer
+  repeats the same pair as independent evidence for the next segment.
+- Concurrent requests for the same cacheable translation can reuse the result
+  within one process. Long streams also do less repeated text scanning.
+- The bundled workbench tracks repeated text by write position and retains
+  unfinished translations across tab reloads. See the
+  [Web notes](web/releases/1.0.1.md) for public-site resend limits.
+
 ## 1.0.0 - 2026-12-26
 
 WuwaTerm Core `1.0.0` is the first stable release of the shared terminology and
