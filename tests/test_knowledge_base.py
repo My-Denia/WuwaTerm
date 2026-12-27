@@ -2896,17 +2896,29 @@ def test_curated_aliases_v38_resonator_abbrevs_reach_builder_and_sonata_shorts_a
     _write_json(bin_root / "role" / "roleinfo.json", [
         {"Id": 1109, "RoleType": 1, "Name": "Role_1109_Name", "NickName": "", "Introduction": "", "ElementId": 1, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
     ])
+    # Hypothetical update: two different sets now share a prefix and a
+    # third set's generated short name is another entity's official name.
+    names = {
+        352: ("冥途夜行之灯", "Lamp of Nether Road"),
+        401: ("星河长明", "Starlit River"),
+        402: ("星河远渡", "Star Crossing"),
+        403: ("云海之上", "Above the Clouds"),
+        404: ("云海套", "Cloud Set"),
+    }
     _write_json(bin_root / "phantom" / "phantomfetter.json", [
-        {"Id": 352, "Name": "PF_352_Name", "EffectDescription": "PF_352_Desc", "SimplyEffectDesc": ""},
+        {"Id": i, "Name": f"PF_{i}_Name", "EffectDescription": "", "SimplyEffectDesc": ""}
+        for i in names
     ])
-    zh_entries = {"Role_1109_Name": "洛瑟菈", "PF_352_Name": "冥途夜行之灯", "PF_352_Desc": "冥途夜行之灯效果。"}
-    en_entries = {"Role_1109_Name": "Lucilla", "PF_352_Name": "Lamp of Nether Road", "PF_352_Desc": "Lamp of Nether Road effect."}
+    zh_entries = {"Role_1109_Name": "洛瑟菈", **{f"PF_{i}_Name": v[0] for i, v in names.items()}}
+    en_entries = {"Role_1109_Name": "Lucilla", **{f"PF_{i}_Name": v[1] for i, v in names.items()}}
     _write_json(root / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in zh_entries.items()])
     _write_json(root / "Textmaps" / "en" / "multi_text" / "MultiText.json", [{"Id": k, "Content": v} for k, v in en_entries.items()])
     _entities, aliases, _contexts, _relations = extract_knowledge_records(root, curated_aliases=packaged)
     by_pair = {(a.entity_id, a.alias_surface): a for a in aliases}
     assert by_pair[("resonator:1109", "洛瑟")].trust_tier == "community_curated"
     assert by_pair[("sonata_fetter:352", "冥途套")].trust_tier == "official_derived"
+    assert ("sonata_fetter:403", "云海套") not in by_pair
+    assert not any(surface == "星河套" for _, surface in by_pair)
 
 
 def test_builder_drops_nickname_colliding_with_another_entity_canonical_name(tmp_path: Path):
