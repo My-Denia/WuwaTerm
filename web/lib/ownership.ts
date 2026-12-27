@@ -767,10 +767,14 @@ export function _line_at(text: string, at: number, end = at): Span {
 
 /** How many paragraphs a replacement adds: the lines beside it say whether what it touches stands alone. */
 function _gain(text: string, start: number, end: number, inserted: string): number {
+  // Unchanged breaks and a surviving non-space leave the line nonempty.
+  if (!/[\r\n]/.test(inserted) && !/[\r\n]/.test(text.slice(start, end))
+    && (hasInk(text[start - 1] ?? '') || hasInk(text[end] ?? ''))) return 0;
   let [a, b] = _line_at(text, start, end);
   [a, b] = _line_at(text, Math.max(a - 1, 0), Math.min(b + 1, text.length));
   const [was, now] = [text.slice(a, b), text.slice(a, start) + inserted + text.slice(end, b)];
-  const count = (part: string) => (BLANK_LINE.test(text) ? (part.match(PARAGRAPH) ?? []) : _rows(part)).length;
+  const blank = BLANK_LINE.test(text);
+  const count = (part: string) => (blank ? (part.match(PARAGRAPH) ?? []) : _rows(part)).length;
   return count(now) - count(was);
 }
 
@@ -838,10 +842,6 @@ function _splice(
       } else for (const key of keys) lost.delete(key);
     }
   }
-  let a = start;
-  while (a && old[a - 1] !== '\n' && old[a - 1] !== '\r') a -= 1;
-  let b = end;
-  while (b < old.length && old[b] !== '\n' && old[b] !== '\r') b += 1;
   // Whose owners, and marks, the new text takes on: the list itself when there is one, so that lines go on sharing it.
   let taken: readonly Owner[] = !rewrite ? [...lost] : lists.length === 1 ? lists[0]! : [...new Set(lists.flat())];
   let mixed = taken.length > 0 && (side === 'source'
@@ -851,6 +851,7 @@ function _splice(
   // Separate the touched line from untouched pieces on both sides.
   const [left, before_line] = _cut(head, head.size - _line_span(head.reversed()));
   const [after_line, right] = _cut(rest, _line_span(rest));
+  const a = left.size, b = end + after_line.size;
   const lhs = [...before_line];
   const rhs = [...after_line];
   const l = lhs.findLast(p => hasInk(p.text)) ?? null;
