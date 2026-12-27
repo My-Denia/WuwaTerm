@@ -44,7 +44,7 @@ test('a state is read back to the same bytes, or set aside when it does not fit 
     const { source, target, translation_state: state } = parseWorkfile(read(c.file));
     const found = decodeState(state, source, target);
     if (c.state === 'ignored') assert.equal(found, null, c.file);
-    else assert.equal(JSON.stringify(encodeState(found.document, found.inferred, false)), JSON.stringify(state), c.file);
+    else assert.equal(JSON.stringify(encodeState(found, false)), JSON.stringify(state), c.file);
   }
 });
 
@@ -106,7 +106,7 @@ function translatedFile(source, target) {
   const units = unitsOf(source).map(([start, end], i) => ({ start, end, left: made[i][0], right: made[i][1], drafted: true }));
   return serializeWorkfile({
     source, target, direction: 'en', alignments: null, choices: [], history: [],
-    translation_state: encodeState(Document.seed(source, target, units), false, false),
+    translation_state: encodeState(Document.seed(source, target, units), false),
   });
 }
 

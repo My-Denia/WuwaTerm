@@ -917,7 +917,7 @@ const states = new WeakMap<Document, TranslationState>();
 export function translationStateFor(draft: Draft): TranslationState {
   const doc = documentOf(draft);
   let state = states.get(doc);
-  if (!state) states.set(doc, state = encodeState(doc, doc.inferred, false));
+  if (!state) states.set(doc, state = encodeState(doc, false));
   return state;
 }
 
@@ -928,6 +928,6 @@ export function translationStateFor(draft: Draft): TranslationState {
 export function readTranslationState(draft: Draft, value: unknown): boolean {
   const read = decodeState(value, draft.source, draft.target);
   if (!read) return false;
-  setDocument(draft, read.document);
+  setDocument(draft, read);
   return true;
 }
