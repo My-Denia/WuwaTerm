@@ -2118,20 +2118,42 @@ export function replace_pair(
   return _replace_pair(doc, from.unit(a), from.unit(b), to.unit(x), to.unit(y), text, refs, human);
 }
 
+function trim(text: string, a: number, b: number): Span {
+  const cut = text.slice(a, b);
+  return [b - lstrip(cut).length, a + rstrip(cut).length];
+}
+
+/** A positional proposal only. Do not create owners just to recover the ranges. */
+export function paragraphPairs(doc: Document) {
+  const [src, tgt] = _paired(doc.source, doc.target);
+  if (src.length !== tgt.length) return [];
+  const range = (text: string) => {
+    const at = offsets(text);
+    return (span: Span) => {
+      const [a, b] = trim(text, ...span);
+      return { start: at.point(a), end: at.point(b) };
+    };
+  };
+  const source = range(doc.source);
+  const target = range(doc.target);
+  return src.map((span, i) => ({ source: source(span), target: target(tgt[i]!) }));
+}
+
 /**
  * Apply a hand-made alignment: rebuild only the pairs that differ from what the document holds. No text changes, and
  * neither does where the words came from.
  */
-export function realign(doc: Document, alignments: readonly AlignmentRow[]): Document {
+export function realign(doc: Document, alignments: readonly AlignmentRow[], automatic = false): Document {
   const from = offsets(doc.source);
   const to = offsets(doc.target);
-  const trim = (text: string, a: number, b: number): Span => {
-    const cut = text.slice(a, b);
-    return [a + cut.length - lstrip(cut).length, b - (cut.length - rstrip(cut).length)];
-  };
   const key = (a: number, b: number, x: number, y: number) => `${trim(doc.source, a, b)};${trim(doc.target, x, y)}`;
   const quiet: Warn = () => {};
-  const [blocks, targets] = _blocks(doc, quiet);
+  const ranges = _ranges(doc.src);
+  const [blocks, targets] = _blocks(doc, quiet, [], ranges);
+  // An inferred 1:1 reset would call every paragraph complete, even a rewrite
+  // whose old translation still stands. Only a person may make that decision.
+  if (automatic && !doc.uncertain && (blocks.some(block => !block.keys.size)
+    || _changed(doc, _keys(doc.tgt), ranges).length)) return doc;
   const old = blocks.filter(block => block.keys.size)
     .map(block => [block, _done(block, targets, doc.source, doc.target, quiet, 0)] as const);
   const pairs = blocks.filter(block => block.keys.size).map(block => [block.start, block.end, block.left, block.right] as const);
@@ -2292,9 +2314,5 @@ export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...
  */
 export const keeping = (doc: Document, next: Document): Document => (
   !guarded(doc) || guarded(next) ? next : stand(next, ({ stood }) => (stood ? false : MANUAL)));
-
-/** Source ranges that have no translation, in UTF-16. */
-export const untranslatedSpans = (doc: Document): Span[] => (
-  _blocks(doc, () => {})[0].filter(block => !block.keys.size).map((block): Span => [block.start, block.end]));
 
 export { SPACE, _changed, _keys, _pieces, _ranges, _recover, _rows };

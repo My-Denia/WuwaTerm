@@ -3,7 +3,7 @@
 import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
-  target_lines, untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
+  target_lines, paragraphPairs, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type Rule, type SeedUnit, type Unit,
 } from './ownership.ts';
 import { decodeState, encodeState, INFERRED, type TranslationState } from './ownership-state.ts';
@@ -411,37 +411,6 @@ function unpaired(parts: Iterable<Piece>, ranges: readonly Range[], original: bo
 const release = (doc: Document, source: readonly Range[], target: readonly Range[]): Document => (
   doc.with({ src: Parts.of(unpaired(doc.src, source, false)), tgt: Parts.of(unpaired(doc.tgt, target, true)) }));
 
-/** The span (UTF-16) of each unit's text on one side, in the order of the text. */
-function unitSpans(parts: Iterable<Piece>): Map<Unit, Range> {
-  // Each owner list once, where it starts and ends: many pieces may hold one long list.
-  const lists = new Map<readonly Owner[], Range>();
-  let at = 0;
-  for (const part of parts) {
-    const range = lists.get(part.owners);
-    if (range) range.end = at + part.text.length;
-    else if (part.owners.length) lists.set(part.owners, { start: at, end: at + part.text.length });
-    at += part.text.length;
-  }
-  const found = new Map<Unit, Range>();
-  for (const [owners, { start, end }] of lists) {
-    for (const { unit } of owners) {
-      const range = found.get(unit);
-      if (range) range.end = Math.max(range.end, end);
-      else found.set(unit, { start, end });
-    }
-  }
-  return found;
-}
-
-/** The source characters that have no translation. */
-function waiting(doc: Document): Set<number> {
-  const out = new Set<number>();
-  for (const [a, b] of untranslatedSpans(doc)) {
-    for (let at = a; at < b; at += 1) if (!SPACE.test(doc.source[at]!)) out.add(at);
-  }
-  return out;
-}
-
 /**
  * The document once hand alignments give way to paragraph pairing, as the Windows client does it: those pairs, each
  * keeping where its words came from. The held one unless the paragraphs match one to one: pairing a prefix of them could
@@ -449,22 +418,9 @@ function waiting(doc: Document): Set<number> {
  * alignments, knows to stand elsewhere.
  */
 function byParagraphs(doc: Document, free: Document): Document {
-  const read = Document.reopen(doc.source, doc.target);
-  if (read.uncertain) return doc;
-  const targets = unitSpans(read.tgt);
-  const pairs = [...unitSpans(read.src)].map(([unit, source]) => ({ source, target: targets.get(unit) }));
-  if (pairs.some(pair => !pair.target) || strip(doc.source.slice(pairs.at(-1)?.source.end ?? 0))) return doc;
-  const source = offsets(doc.source);
-  const target = offsets(doc.target);
-  const rows = pairs.map(pair => ({
-    source: { start: source.point(pair.source.start), end: source.point(pair.source.end) },
-    target: { start: target.point(pair.target!.start), end: target.point(pair.target!.end) },
-  }));
-  if (brokenPairs(free, rows, false).size) return doc;
-  const next = realign(doc, rows);
-  // Pairing paragraphs must not call a line translated that was waiting.
-  const still = waiting(next);
-  if (!doc.uncertain && [...waiting(doc)].some(at => !still.has(at))) return doc;
+  const rows = paragraphPairs(doc);
+  if (!rows.length || brokenPairs(free, rows, false).size) return doc;
+  const next = realign(doc, rows, true);
   // A pair made anew over what this page translated is still this page's.
   if (holdsWritten(doc)) noteWritten(doc, next);
   return next;
