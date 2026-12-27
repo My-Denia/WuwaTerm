@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import sys
 import threading
@@ -10,6 +11,7 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any, Literal
+from weakref import WeakValueDictionary
 
 from .cjk_span import MATCHER_REVISION
 from .knowledge_runtime import KnowledgeReadScope
@@ -126,6 +128,7 @@ class TranslationCache:
         self._max_entry_bytes = int(max_entry_bytes)
         self._clock = clock
         self._lock = threading.Lock()
+        self._fills: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
         self._entries: OrderedDict[str, TranslationCacheEntry] = OrderedDict()
         self._total_bytes = 0
         self._hits = 0
@@ -135,6 +138,16 @@ class TranslationCache:
     @property
     def enabled(self) -> bool:
         return self._max_entries > 0 and self._max_bytes > 0
+
+    def fill_lock(self, key: str) -> asyncio.Lock:
+        """Only live callers retain a lock. Never wait across event loops."""
+        identity = (asyncio.get_running_loop(), key)
+        with self._lock:
+            lock = self._fills.get(identity)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._fills[identity] = lock
+            return lock
 
     def _now(self) -> float:
         return monotonic() if self._clock is None else self._clock()

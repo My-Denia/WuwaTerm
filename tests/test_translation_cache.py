@@ -995,3 +995,34 @@ def test_a_translation_short_of_paragraphs_is_delivered_but_not_cached(
     assert cache.stats()["entries"] == 1
     assert run() == whole
     assert not answers
+
+
+def test_concurrent_exact_misses_share_only_successful_work(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _configure_llm(monkeypatch)
+    db_path = tmp_path / "terms.db"
+    _create_terms_db(db_path)
+    calls = 0
+
+    async def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0)
+        return _ok_json("Jinhsi gathered Astrite on the shore.")
+
+    translator = SentenceTranslator(db_path, llm_transport=httpx.MockTransport(handler))
+    cache = TranslationCache()
+
+    async def exercise() -> None:
+        job = TranslationJob(text="今汐在岸边收集星声。")
+        results = await asyncio.gather(*(
+            translate_request_async(translator.service, translator, job, translation_cache=cache)
+            for _ in range(8)
+        ))
+        assert results[0].kind == KIND_LLM
+        assert all(result == results[0] for result in results)
+
+    asyncio.run(exercise())
+    assert calls == 1
+    assert cache.stats()["hits"] == 7
