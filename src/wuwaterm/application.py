@@ -769,7 +769,9 @@ async def _lookup_translation_cache(
     )
     # Followers replay only a committed result. Failed or cancelled fills leave
     # the next caller free to try with its own budget and reference collector.
-    async with translation_cache.fill_lock(cache_key):
+    from .worker_flight import worker_fill
+
+    async with translation_cache.fill_lock(cache_key), worker_fill(translation_cache, cache_key):
         yield cache_key, collector, _cache_replay(translation_cache, cache_key, collector)
 
 

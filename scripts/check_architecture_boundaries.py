@@ -82,6 +82,7 @@ DOMAIN_LLM = frozenset(
         "prompt_references",
         "provider_capabilities",
         "translation_cache",
+        "worker_flight",
         "translation_plan",
         "llm_transport",
         "semantic_review",
