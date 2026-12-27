@@ -1179,13 +1179,25 @@ export async function proxyDocumentTranslationRequest({
   }
   // Core limits the content, not its surrounding paragraph breaks. Walk disjoint
   // ranges once, using segmentation whitespace (unlike JS trim, U+FEFF is text).
+  // Equal source units may have different translations. Number their occurrences
+  // across the completed ranges and the stream, keeping retries of the same
+  // work on the same receipts without storing positions or text in the DB.
+  const counts = new Map();
+  const occurrence = text => {
+    const index = counts.get(text) ?? 0;
+    counts.set(text, index + 1);
+    return { text, index };
+  };
   const received = [];
-  if (run && input.to) {
-    for (let { start, end } of pending.done.reverse()) {
+  if (run) {
+    for (const [i, range] of pending.done.entries()) {
+      let { start, end } = range;
       while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
       while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
-      if (end > start && end - start <= 2_000) received.push(sourceChars.slice(start, end).join(''));
-      if (received.length === 512) break;
+      if (end > start && end - start <= 2_000) {
+        const unit = occurrence(sourceChars.slice(start, end).join(''));
+        if (input.to && i >= pending.done.length - 512) received.push(unit);
+      }
     }
   }
   const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received });
@@ -1196,7 +1208,7 @@ export async function proxyDocumentTranslationRequest({
   let left = admission.left;
   let activeUnit = null;
   let activeUnitLines = null;
-  const unitText = unit => sourceChars.slice(unit.core_start, unit.core_end).join('');
+  let billing = null;
 
   const opened = await openCoreEventStream({
     configured,
@@ -1254,20 +1266,24 @@ export async function proxyDocumentTranslationRequest({
         ) return { ok: false };
         activeUnit = value;
         activeUnitLines = null;
-        if (metered && (paidOnly || value.core_end - value.core_start > left)
-          && !await unitFits(environment, { run, direction, text: unitText(value), paidOnly })) return refuse(true);
+        if (metered) {
+          const text = sourceChars.slice(value.core_start, value.core_end).join('');
+          billing = { run, direction, paidOnly, ...(run ? occurrence(text) : { text }) };
+          if ((paidOnly || value.core_end - value.core_start > left)
+            && !await unitFits(environment, billing)) return refuse(true);
+        }
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
           value.end === activeUnit.end && value.core_start === activeUnit.core_start && value.core_end === activeUnit.core_end
         ));
         if (!valid) return { ok: false };
         if (eventName === 'draft' && metered) {
-          activeUnitLines ??= unitText(activeUnit).split('\n').filter(line => /\S/u.test(line)).length;
+          activeUnitLines ??= billing.text.split('\n').filter(line => /\S/u.test(line)).length;
           value.text = clampDraftLines(value.text, activeUnitLines);
         }
         if (eventName === 'segment') {
           if (metered) {
-            const charged = await chargeUnit(environment, { run, direction, text: unitText(activeUnit), paidOnly });
+            const charged = await chargeUnit(environment, billing);
             if (!charged.ok) return refuse(charged.exhausted);
             left = charged.left ?? left;
           }
