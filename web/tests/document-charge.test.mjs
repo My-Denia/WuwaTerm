@@ -135,6 +135,21 @@ for (const [name, open] of Object.entries(stores)) {
       await fill(5000);
     });
 
+    await t.test('identical units do not spend each other’s resends, including across a resume', async () => {
+      const run = 'repeated-units';
+      const repeated = text(...Array(5).fill(['风', 1100]));
+      const received = units({ source: repeated }).slice(0, 3)
+        .map(({ start, end }) => ({ start, end, origin: 'machine', target: 'EN' }));
+      await fill(5500);
+      assert.equal(sent(await read(repeated, { run })), 5);
+      assert.equal(await used(), LIMIT);
+      assert.equal(sent(await read(repeated, { run, done: received })), 2, 'the last two units still arrive with no room for new charges');
+      assert.equal(await used(), LIMIT);
+      await fill(5000);
+      assert.equal(sent(await read(repeated, { run, done: received })), 2);
+      assert.equal(await used(), LIMIT - 5000);
+    });
+
     await t.test('two connections with one request are charged once', async () => {
       const before = await used();
       const both = [await ask(text(['西', 300])), await ask(text(['西', 300]))];

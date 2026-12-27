@@ -158,7 +158,7 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
   if (kind === 'translations' && environment.WUWATERM_TRANSLATION_ENABLED !== 'true') return deny('translation_disabled');
   const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
   const key = runKey(run);
-  const receivedKeys = direction ? received.map(text => unitKey(run, direction, text, key)).join(' ') : '';
+  const receivedKeys = direction ? received.map(({ text, index }) => unitKey(run, direction, text, index, key)).join(' ') : '';
   let row;
   try {
     row = await bounded(() => environment.DB.prepare(SQL).bind(
@@ -218,19 +218,21 @@ export async function chargeCharacters(environment, characters, key = null, paid
 // The page's number is hashed into every key and never stored, so a key cannot be matched against a guessed text. The text is in
 // the key because the number alone would let one charge pay for other text.
 const runKey = run => (run ? sha256Hex(run).slice(0, 16) : null);
-const unitKey = (run, direction, text, key = runKey(run)) => key && key + sha256Hex(`${run}\n${direction}\n${text}`).slice(0, 32);
+// Keep the original key for the first occurrence, including in-flight retries.
+const unitKey = (run, direction, text, index, key = runKey(run)) =>
+  key && key + sha256Hex(`${run}\n${index ? `${direction}:${index}` : direction}\n${text}`).slice(0, 32);
 
 /** Whether a unit Core has only announced can be sent once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
-export async function unitFits(environment, { run, direction, text, paidOnly }) {
+export async function unitFits(environment, { run, direction, text, index, paidOnly }) {
   try {
-    const row = await readPool(environment, unitKey(run, direction, text));
+    const row = await readPool(environment, unitKey(run, direction, text, index));
     return Boolean(row.owed) || (!paidOnly && snapshot(row, environment).characters.remaining >= Array.from(text).length);
   } catch { return true; }
 }
 
 /** Charges one document unit that is ready to be sent, unless the same translation was charged for it today and has a free send left. */
-export async function chargeUnit(environment, { run, direction, text, paidOnly }) {
-  return chargeCharacters(environment, Array.from(text).length, unitKey(run, direction, text), paidOnly);
+export async function chargeUnit(environment, { run, direction, text, index, paidOnly }) {
+  return chargeCharacters(environment, Array.from(text).length, unitKey(run, direction, text, index), paidOnly);
 }
 
 export async function poolStatus(environment) {
