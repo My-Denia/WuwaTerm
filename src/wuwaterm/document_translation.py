@@ -32,10 +32,10 @@ from .document_selection import (
 )
 from .domain_knowledge import DomainKnowledgeCandidate
 from .native_kernel import require_native_module
-from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment, segment_text
+from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment
 from .semantic_review import ContextBefore, Precedent
 from .semantic_review_contract import MAX_CONTEXT_SCALARS
-from .text_spans import segment_core, sentence_ranges_v2
+from .text_spans import sentence_ranges_v2
 from .termbase import UserGlossaryReference
 from .translation_plan import (
     MemoryReference,
@@ -220,56 +220,7 @@ TranslateBatch = Callable[
 ]
 
 
-def _split(source: str, start: int, end: int, limit: int) -> list[Segment]:
-    return [
-        Segment(
-            start + s.start,
-            start + s.end,
-            start + s.core_start,
-            start + s.core_end,
-            s.hard_cut,
-        )
-        for s in segment_text(source[start:end], limit=limit)
-    ]
-
-
 _AT = attrgetter("at")
-
-
-def _structure_piece(source: str, start: int, end: int) -> Segment:
-    lo, hi = segment_core(source[start:end], 0, end - start)
-    return Segment(start, end, start + lo, start + hi, True)
-
-
-def _split_structures(request: DocumentRequest, units: list[Segment]) -> list[Segment]:
-    """Own cuts on the right. Oversized groups stay entirely on the client."""
-    items = request.structures
-    result: list[Segment] = []
-    for unit in units:
-        start = unit.start
-        used = 0
-        i = bisect_left(items, start, key=_AT)
-        while i < len(items):
-            at = items[i].at
-            if at >= unit.end and unit.end != len(request.source):
-                break
-            j = bisect_right(items, at, lo=i, key=_AT)
-            size = j - i
-            if used + size > PROTECTED_MAX_STRUCTURES:
-                # EOF belongs to the last character. Isolate it if needed.
-                cut = min(at, unit.end - 1) if size <= PROTECTED_MAX_STRUCTURES else at
-                if start < cut < unit.end:
-                    result.append(_structure_piece(request.source, start, cut))
-                    start = cut
-                used = 0
-            if size <= PROTECTED_MAX_STRUCTURES:
-                used += size
-            i = j
-        if start == unit.start:
-            result.append(unit)
-        else:
-            result.append(_structure_piece(request.source, start, unit.end))
-    return result
 
 
 def document_parts(
@@ -320,41 +271,15 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
         scopes = () if not source and request.structures else ((0, len(source)),)
     # By the whole text, not by what is left of it: a continued run gets the units it began with.
     limit = LLM_INPUT_CHAR_LIMIT if len(source) <= LLM_INPUT_CHAR_LIMIT else SEGMENT_LIMIT
-    units: list[Segment] = []
-    cursor = 0
-    for start, end in scopes:
-        if not cursor <= start < end <= len(source):
-            raise ValueError("invalid_scope")
-        units.extend(_split(source, start, end, limit))
-        cursor = end
-
-    if request.structures:
-        units = _split_structures(request, units)
-    rows = require_native_module().resume_units(
-        len(source),
-        [(u.start, u.end) for u in units],
+    rows, pending = require_native_module().plan_document(
+        source,
+        list(scopes),
         [(d.start, d.end) for d in request.done],
+        [item.at for item in request.structures],
+        limit,
+        PROTECTED_MAX_STRUCTURES,
     )
-    pending: set[int] = set()
-    table: list[Segment] = []
-    cursor = pos = 0
-    for start, end, needs_translation in rows:
-        if needs_translation:
-            pending.add(start)
-        if pos < len(units) and units[pos].start == start:
-            unit = units[pos]
-            pos += 1
-        else:
-            text = source[start:end]
-            lo = start + len(text) - len(text.lstrip(_WS))
-            unit = Segment(start, end, lo, max(lo, start + len(text.rstrip(_WS))), False)
-        if cursor < unit.start and source[cursor : unit.start].strip(_WS):
-            table.extend(_split(source, cursor, unit.start, SEGMENT_LIMIT))
-        table.append(unit)
-        cursor = unit.end
-    if cursor < len(source):
-        table.extend(_split(source, cursor, len(source), SEGMENT_LIMIT))
-    return tuple(table), pending
+    return tuple(Segment(*row) for row in rows), set(pending)
 
 
 _WS = "".join(WHITESPACE)

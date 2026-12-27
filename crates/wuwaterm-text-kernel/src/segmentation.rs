@@ -993,6 +993,128 @@ pub fn pair_chars_with_gaps(
     ))
 }
 
+fn split_at(
+    chars: &[char],
+    start: usize,
+    end: usize,
+    limit: usize,
+) -> impl Iterator<Item = Segment> {
+    segment_chars(&chars[start..end], limit)
+        .into_iter()
+        .map(move |s| Segment {
+            start: start + s.start,
+            end: start + s.end,
+            core_start: start + s.core_start,
+            core_end: start + s.core_end,
+            hard_cut: s.hard_cut,
+        })
+}
+
+fn piece(chars: &[char], start: usize, end: usize, hard_cut: bool) -> Segment {
+    let (core_start, core_end) = segment_core_chars(chars, start, end);
+    // Historical blank units record the insertion point after all whitespace.
+    let at = if !hard_cut && core_start == core_end {
+        end
+    } else {
+        core_start
+    };
+    Segment {
+        start,
+        end,
+        core_start: at,
+        core_end: core_end.max(at),
+        hard_cut,
+    }
+}
+
+/// Scalar positions are relative to the entire manuscript, even after a scope edit.
+/// A cut owns tags on its right. EOF tags belong to the final character.
+pub fn plan_document(
+    source: &str,
+    scopes: &[(i64, i64)],
+    done: &[(i64, i64)],
+    tags: &[usize],
+    limit: usize,
+    cap: usize,
+) -> Result<(Vec<Segment>, Vec<usize>), &'static str> {
+    let chars: Vec<_> = source.chars().collect();
+    if limit == 0
+        || cap == 0
+        || !tags.is_sorted()
+        || tags.last().is_some_and(|&at| at > chars.len())
+    {
+        return Err("invalid_structures");
+    }
+    let mut units = Vec::new();
+    let mut cursor = 0;
+    let mut i = 0;
+    for &(lo, hi) in scopes {
+        let a = usize::try_from(lo).map_err(|_| "invalid_scope")?;
+        let b = usize::try_from(hi).map_err(|_| "invalid_scope")?;
+        if a < cursor || a >= b || b > chars.len() {
+            return Err("invalid_scope");
+        }
+        cursor = b;
+        for unit in split_at(&chars, a, b, limit) {
+            let mut start = unit.start;
+            let mut used = 0;
+            while i < tags.len() && tags[i] < start {
+                i += 1;
+            }
+            while i < tags.len() && (tags[i] < unit.end || unit.end == chars.len()) {
+                let at = tags[i];
+                let first = i;
+                while i < tags.len() && tags[i] == at {
+                    i += 1;
+                }
+                let count = i - first;
+                if used + count > cap {
+                    let cut = if count <= cap {
+                        at.min(unit.end - 1)
+                    } else {
+                        at
+                    };
+                    if start < cut && cut < unit.end {
+                        units.push(piece(&chars, start, cut, true));
+                        start = cut;
+                    }
+                    used = 0;
+                }
+                if count <= cap {
+                    used += count;
+                }
+            }
+            units.push(if start == unit.start {
+                unit
+            } else {
+                piece(&chars, start, unit.end, true)
+            });
+        }
+    }
+    let bounds: Vec<_> = units.iter().map(|s| (s.start, s.end)).collect();
+    let rows = resume_units(chars.len(), &bounds, done)?;
+    let mut queue = units.into_iter().peekable();
+    let mut table = Vec::with_capacity(rows.len());
+    let mut pending = Vec::new();
+    cursor = 0;
+    for (start, end, needs_translation) in rows {
+        if needs_translation {
+            pending.push(start);
+        }
+        if chars[cursor..start].iter().any(|&c| !is_spec_whitespace(c)) {
+            table.extend(split_at(&chars, cursor, start, SEGMENT_LIMIT));
+        }
+        table.push(
+            queue
+                .next_if(|s| s.start == start)
+                .unwrap_or_else(|| piece(&chars, start, end, false)),
+        );
+        cursor = end;
+    }
+    table.extend(split_at(&chars, cursor, chars.len(), SEGMENT_LIMIT));
+    Ok((table, pending))
+}
+
 /// Merge ordered scope units and completed intervals. Only an exact match may
 /// suppress a unit. History outside the scope remains available as context.
 pub fn resume_units(
