@@ -4,12 +4,10 @@ from __future__ import annotations
 
 import ast
 import copy
-import importlib
 import json
 import os
 import re
 import subprocess
-import sys
 from pathlib import Path
 
 import pytest
@@ -133,15 +131,6 @@ def test_windows_speaks_current_api_and_openapi(windows_root, tmp_path, sample_d
 
 @pytest.mark.cross_component
 def test_real_review_report_is_accepted_by_windows(windows_root, tmp_path, sample_db, monkeypatch):
-    # The pinned manuscript module imports its stdlib-only sibling `.semantic`, so
-    # it is loaded as part of its package, from the pinned checkout only.
-    monkeypatch.syspath_prepend(str(windows_root / "src"))
-    try:
-        module = importlib.import_module("wuwaterm_client.manuscript")
-    finally:
-        for name in [m for m in sys.modules if m == "wuwaterm_client" or m.startswith("wuwaterm_client.")]:
-            sys.modules.pop(name)
-    assert Path(module.__file__).resolve() == (windows_root / CONSUMER_FILES[1]).resolve()
     disable_llm(monkeypatch)
     app, store = build_client_app(tmp_path, sample_db)
     _, token = issue_device(store, "contract reviewer")
@@ -154,7 +143,21 @@ def test_real_review_report_is_accepted_by_windows(windows_root, tmp_path, sampl
     report = response.json()
     assert report["rule_version"] == "review-v2"
     assert report["findings"] and any(item["candidates"] for item in report["findings"])
-    assert module.valid_report(report, source, target)
     broken = copy.deepcopy(report)
     next(item for item in broken["findings"] if item["candidates"])["candidates"][0]["candidate_id"] = "invalid"
-    assert not module.valid_report(broken, source, target)
+    # The desktop client verifies its own native kernel's source commit.
+    # Only the wire data crosses from the producer to the released client.
+    subprocess.run(
+        [os.environ["WUWATERM_WINDOWS_PYTHON"], "-I", "-c", """
+import json, sys
+sys.path.insert(0, "src")
+from wuwaterm_client.manuscript import valid_report
+report, broken, source, target = json.load(sys.stdin)
+assert valid_report(report, source, target)
+assert not valid_report(broken, source, target)
+"""],
+        cwd=windows_root,
+        input=json.dumps([report, broken, source, target]),
+        text=True,
+        check=True,
+    )
