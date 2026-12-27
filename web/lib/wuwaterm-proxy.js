@@ -4,10 +4,8 @@ import {
   CAPABILITY_DOCUMENT_TRANSLATION,
   decodeDocumentFrame,
   LLM_FAILURE_DETAILS,
-  merged,
-  pendingScalars,
+  pendingDocument,
   TRANSLATION_RUN_HEADER,
-  unitIsPending,
   validDocumentRequest,
 } from './document-wire.js';
 import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
@@ -1170,8 +1168,8 @@ export async function proxyDocumentTranslationRequest({
   // Expand the default scope once per stream, never once per announced unit.
   const sourceChars = Array.from(input.source);
   const ranges = { scope: input.scope ?? [{ start: 0, end: sourceChars.length }], done: input.done };
-  const pending = pendingScalars(ranges);
-  if (pending === 0) return errorResponse('site_invalid_request');
+  const pending = pendingDocument(sourceChars.length, ranges);
+  if (!pending?.count) return errorResponse('site_invalid_request');
   const configured = configuredUpstream(environment);
   if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
   const found = await lookupCapabilities({ environment, fetchImpl });
@@ -1183,14 +1181,14 @@ export async function proxyDocumentTranslationRequest({
   // ranges once, using segmentation whitespace (unlike JS trim, U+FEFF is text).
   const received = [];
   if (run && input.to) {
-    for (let { start, end } of merged(input.done ?? []).reverse()) {
+    for (let { start, end } of pending.done.reverse()) {
       while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
       while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
       if (end > start && end - start <= 2_000) received.push(sourceChars.slice(start, end).join(''));
       if (received.length === 512) break;
     }
   }
-  const admission = await admitRequest(environment, 'translations', Math.min(pending, 2_000), { run, direction: input.to, received });
+  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
   const { paidOnly } = admission;
@@ -1215,7 +1213,6 @@ export async function proxyDocumentTranslationRequest({
   let started = false;
   let requestId = 'proxy';
   let direction = null;
-  const seenUnits = [];
   let modelCalls = 0;
   // Ends the stream because the active unit may not be sent.
   const refuse = exhausted => ({
@@ -1253,8 +1250,7 @@ export async function proxyDocumentTranslationRequest({
         if (
           !started
           || activeUnit
-          || !unitIsPending(value, ranges)
-          || seenUnits.some(prev => prev.core_start < value.core_end && value.core_start < prev.core_end)
+          || !pending.claim(value)
         ) return { ok: false };
         activeUnit = value;
         activeUnitLines = null;
@@ -1275,7 +1271,6 @@ export async function proxyDocumentTranslationRequest({
             if (!charged.ok) return refuse(charged.exhausted);
             left = charged.left ?? left;
           }
-          seenUnits.push(activeUnit);
           activeUnit = null;
         }
       } else if (eventName === 'complete') {
