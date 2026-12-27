@@ -14,6 +14,7 @@ import pytest
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     StructuredEntityFact,
+    evaluate_knowledge_admission,
     prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.term_preparation import TermOccurrence, TermReference
@@ -160,11 +161,11 @@ def _motorbike_candidates(
 ) -> tuple[DomainKnowledgeCandidate, DomainKnowledgeCandidate]:
     complete_start = source.index("科考摩托")
     weak_alias = DomainKnowledgeCandidate(
-        entity_id="echo_skill:280002",
+        entity_id="monster:330000020",
         source_surface="摩托",
         zh="燎照之骑",
         en="Inferno Rider",
-        entity_type="echo_skill",
+        entity_type="monster",
         trust_tier="community_curated",
         retrieval_channel="lexical_alias",
         score=0.99,
@@ -238,13 +239,37 @@ def test_prompt_evidence_keeps_only_uncovered_alias_occurrence() -> None:
         source, (weak_alias, complete)
     )
     by_id = {candidate.entity_id: candidate for candidate in selected}
-    assert by_id["echo_skill:280002"].matched_source_spans == (
+    assert by_id["monster:330000020"].matched_source_spans == (
         (independent_start, independent_start + 2),
     )
 
     built = build_translation_prompt(_kb_plan(source, (weak_alias, complete)))
     assert "科考摩托=Expedition Motorbike" in built.messages[0]["content"]
     assert "摩托=Inferno Rider" in built.messages[0]["content"]
+
+
+def test_echo_description_is_searchable_but_cannot_take_the_only_name_slot() -> None:
+    source = "漂泊者驾驶科考摩托，后来换成摩托。"
+    start = source.rindex("摩托")
+    monster, complete = _motorbike_candidates(source, ((start, start + 2),))
+    skill = dataclasses.replace(
+        monster,
+        entity_id="echo_skill:280002",
+        entity_type="echo_skill",
+        zh="幻形为燎照之骑，对敌人造成热熔伤害",
+        en="Transform into Inferno Rider and deal Fusion DMG",
+        score=1.0,
+    )
+    candidates = (skill, monster, complete)
+    lookup = evaluate_knowledge_admission(source, candidates)
+    assert any(c.entity_id == skill.entity_id for c in lookup.candidates)
+    selected = prepare_prompt_domain_knowledge_candidates(
+        source, candidates, max_candidates=1
+    )
+    assert [c.entity_id for c in selected] == [monster.entity_id]
+    prompt = build_translation_prompt(_kb_plan(source, candidates)).messages[0]["content"]
+    assert "摩托=Inferno Rider" in prompt
+    assert skill.en not in prompt
 
 
 def test_prompt_context_gate_filters_before_render() -> None:
