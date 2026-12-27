@@ -1,10 +1,11 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
-import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
+import { scalarLength, type EditRangeHint, type TypedChanges } from './editor-coords.ts';
 import {
   REPORT_V4,
   REPORT_V5,
   REVIEW_FEATURE_AMBIGUOUS_MENTION,
+  computeMinimalScalarSplice,
   makeChoice,
   mentionId,
   reconcileChoices,
@@ -135,12 +136,17 @@ export function editText(
   const rangeHint = !composing && !open && options.range && options.range.beforeRevision === currentRevision
     ? options.range
     : undefined;
-  const alignments = remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget, rangeHint);
-  const splice = diffSplice(before[side], value, rangeHint);
+  // A verified editor range identifies which occurrence changed. Review
+  // spans must follow the same occurrence as the manual alignment.
+  const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
+  const alignments = open
+    ? remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget)
+    : splice ? remapForSplice(base.alignments, side, nextSource, nextTarget, splice.start, splice.oldEnd, splice.newEnd - splice.start)
+      : base.alignments;
   // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
   const replacedAll = side === 'source' && !!before.source && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
-    : splice?.start === 0 && splice.oldEnd === chars(before.source).length);
+    : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
   const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments };
   const { typed } = options;
@@ -234,8 +240,8 @@ export function setDirection(host: WorkbenchHost, direction: Draft['direction'])
 
 export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean {
   const { draft } = host.getState();
-  const a = whole ? { start: scalarOffset(0), end: scalarOffset(chars(draft.source).length), text: draft.source } : sourceSpan;
-  const b = omit ? null : whole ? { start: scalarOffset(0), end: scalarOffset(chars(draft.target).length), text: draft.target } : targetSpan;
+  const a = whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.source)), text: draft.source } : sourceSpan;
+  const b = omit ? null : whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.target)), text: draft.target } : targetSpan;
   if (!a || (!omit && !b)) {
     host.setState({ notice: 'alignmentHint' });
     return false;
@@ -509,7 +515,7 @@ export function applyTargetRevision(host: WorkbenchHost, input: TargetRevisionCo
     return { status: 'invalid', error: result.error };
   }
   const selected = input.selected!;
-  commitTargetSplice(host, result.target, selected.start, selected.end, chars(replacement).length);
+  commitTargetSplice(host, result.target, selected.start, selected.end, scalarLength(replacement));
   return { status: 'applied', target: result.target, span: result.span };
 }
 
@@ -525,7 +531,7 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
   const result = spliceOccurrence(draft.target, finding.target_span.text, finding.target_span, replacement);
   if (result.error === 'revisionTooLong') host.setState({ notice: 'revisionTooLong' });
   if (result.target !== undefined) {
-    commitTargetSplice(host, result.target, finding.target_span.start, finding.target_span.end, chars(replacement).length);
+    commitTargetSplice(host, result.target, finding.target_span.start, finding.target_span.end, scalarLength(replacement));
   }
 }
 
@@ -848,7 +854,7 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
   const { draft, choices, imported, reports } = host.getState();
   const { source, target } = draft;
   const direction = directionOf(draft);
-  const validInput = !!source.trim() && !!target.trim() && chars(source).length <= 2000 && chars(target).length <= 2000;
+  const validInput = !!source.trim() && !!target.trim() && scalarLength(source) <= 2000 && scalarLength(target) <= 2000;
   if (!validInput || options.reviewsClosed) return;
 
   const latest = reports.at(-1) ?? null;
@@ -1045,7 +1051,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   ) return;
   // Over 2,000 characters the same button runs the segment-by-segment translation. A translation the user may have
   // worked on is replaced only through replaceTranslationByRun, after the caller has asked.
-  if (chars(source).length > 2000) {
+  if (scalarLength(source) > 2000) {
     if (!target.trim()) await host.startTranslateRun();
     else if (state.lastTranslation?.text === target) await host.replaceTranslationByRun();
     return;
@@ -1134,7 +1140,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     host.rt.translationNumber.finish();
     const head = sourceChars.slice(0, segment.core_start).join('');
     const text = head + segment.text + sourceChars.slice(segment.core_end).join('');
-    const at = chars(head).length;
+    const at = scalarLength(head);
     const kind = segment.kind === 'noop' || segment.kind === 'exact' || segment.kind === 'fuzzy' || segment.kind === 'llm' ? segment.kind : null;
     const known = host.getState();
     const pending: PendingCompletedTranslation = {
@@ -1142,7 +1148,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       direction: start.direction,
       alignments,
       promptRefsOn: promptReferencesOn(known),
-      unit: { core_start: segment.core_start, core_end: segment.core_end, at: { start: at, end: at + chars(segment.text).length } },
+      unit: { core_start: segment.core_start, core_end: segment.core_end, at: { start: at, end: at + scalarLength(segment.text) } },
       reply: {
         text,
         kind,

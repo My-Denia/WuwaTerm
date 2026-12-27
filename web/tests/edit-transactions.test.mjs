@@ -554,3 +554,21 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
   assert.deepEqual(doc.getSnapshot().draft, beforeIme);
   doc.dispose();
 });
+
+test('a repeated insertion moves the existing review suggestion with its aligned occurrence', () => {
+  const draft = {
+    source: '甲', target: 'aa', direction: 'en',
+    alignments: [{ source: { start: 0, end: 1, text: '甲' }, target: { start: 0, end: 1, text: 'a' } }],
+  };
+  const { doc } = loaded(draft);
+  const semantic = freshSemantic(draft);
+  semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
+  doc.editText('target', 'aaa', {
+    range: { beforeRevision: doc.getSnapshot().targetRevision, fromUtf16: 0, oldToUtf16: 0, newToUtf16: 1 },
+  });
+  const state = doc.getSnapshot();
+  assert.equal(state.draft.alignments[0].target.start, 1);
+  assert.deepEqual(state.semantic.placed[0].live.target_span, state.draft.alignments[0].target);
+  doc.dispose();
+});
