@@ -282,12 +282,15 @@ jobs:
           if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ steps.backend.outputs.revision }}" ]; then
             echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
             echo "separate=true" >> "$GITHUB_OUTPUT"
+            if [ -f .contract-sources/windows/core-lock.json ]; then
+              echo "locked=true" >> "$GITHUB_OUTPUT"
+            fi
           else
             echo "revision=${{ steps.backend.outputs.revision }}" >> "$GITHUB_OUTPUT"
             echo "separate=false" >> "$GITHUB_OUTPUT"
           fi
       - uses: actions/checkout@v7
-        if: steps.windows-core.outputs.separate == 'true'
+        if: steps.windows-core.outputs.separate == 'true' && steps.windows-core.outputs.locked != 'true'
         with:
           repository: My-Denia/WuwaTerm
           ref: ${{ steps.windows-core.outputs.revision }}
@@ -316,16 +319,19 @@ jobs:
           else
             echo "present=false" >> "$GITHUB_OUTPUT"
           fi
-          if [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+          if [ "${{ steps.windows-core.outputs.locked }}" = "true" ]; then
             echo "windows_present=true" >> "$GITHUB_OUTPUT"
+          elif [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
+            echo "windows_present=true" >> "$GITHUB_OUTPUT"
+            echo "windows_source_build=true" >> "$GITHUB_OUTPUT"
           else
             echo "windows_present=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Set up Rust
-        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
+        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_source_build == 'true'
         uses: dtolnay/rust-toolchain@1.98.1
       - name: Install maturin
-        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_present == 'true'
+        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_source_build == 'true'
         run: python -m pip install --upgrade pip "maturin==1.16.0"
       - name: Build and install the native text kernel wheel
         if: steps.kernel-check.outputs.present == 'true'
@@ -339,7 +345,7 @@ jobs:
           wheels=(dist-native-wheel/*.whl)
           test "${#wheels[@]}" -eq 1
           python -m pip install --force-reinstall "${wheels[0]}"
-      - name: Build Windows-pinned native text kernel venv
+      - name: Prepare Windows-pinned Core venv
         id: windows-python
         if: steps.kernel-check.outputs.windows_present == 'true'
         env:
@@ -348,13 +354,19 @@ jobs:
           set -euo pipefail
           venv_dir="$RUNNER_TEMP/windows-contract-venv"
           python -m venv "$venv_dir"
-          maturin build --locked --release \
-            --manifest-path .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
-            --interpreter "$venv_dir/bin/python" --out "$RUNNER_TEMP/dist-windows-native-wheel"
-          wheels=("$RUNNER_TEMP"/dist-windows-native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
-          "$venv_dir/bin/python" -m pip install --no-deps -e ./.contract-sources/windows-core
+          wheel_dir="$RUNNER_TEMP/dist-windows-native-wheel"
+          if [ "${{ steps.windows-core.outputs.locked }}" = "true" ]; then
+            (cd .contract-sources/windows && python scripts/core_lock.py download --platform manylinux --dest "$wheel_dir")
+            "$venv_dir/bin/python" -m pip install --no-deps "$wheel_dir"/*.whl
+          else
+            maturin build --locked --release \
+              --manifest-path .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
+              --interpreter "$venv_dir/bin/python" --out "$wheel_dir"
+            wheels=("$wheel_dir"/*.whl)
+            test "${#wheels[@]}" -eq 1
+            "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
+            "$venv_dir/bin/python" -m pip install --no-deps -e ./.contract-sources/windows-core
+          fi
           "$venv_dir/bin/python" -I -B - <<'PY'
           import os
           import _wuwaterm_text_kernel as kernel
