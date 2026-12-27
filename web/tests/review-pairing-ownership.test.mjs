@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { isUnsaid, noteWritten, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
+import { isUnsaid, pairingKnown, usesOwnershipForPairing, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
 import { exportSegments, segmentInputs, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
@@ -382,7 +382,6 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
     { start: 0, end: a1Src.length, left: 0, right: a1Tgt.length, drafted: true },
     { start: a1Src.length + 2, end: ce4Source.length, left: a1Tgt.length + 2, right: ce4Target.length, drafted: true },
   ]);
-  noteWritten(Document.seed(ce4Source), ce4Owned);
   setDocument(ce4Draft, ce4Owned);
   assert.equal(structurePlan(ce4Draft).items.length, 3);
 });
@@ -451,7 +450,6 @@ test('lines around a hand-aligned line of the same paragraph stay paired, and a 
   const [from, to] = [starts(paras), starts(trans)];
   const draft = { source, target, direction: 'en', alignments: [{ source: { start: 4, end: 7, text: '甲二。' }, target: { start: 5, end: 9, text: 'Two.' } }] };
   const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
-  noteWritten(Document.seed(source), owned);
   setDocument(draft, owned);
 
   const { items } = segmentInputs(draft);
@@ -492,7 +490,6 @@ test('segmentInputs and structurePlan caches invalidate when ownership attaches 
     { start: s2Start, end: s2End, left: t2Start, right: t2End, drafted: true },
     { start: s3Start, end: s3End, left: t3Start, right: t3End, drafted: true },
   ]);
-  noteWritten(Document.seed(source), owned);
   setDocument(draft, owned);
 
   const after = segmentInputs(draft);
@@ -531,12 +528,17 @@ test('confirming imported pairs changes only the current draft and survives undo
   doc.confirmOrder(shown);
   assert.equal(isUnsaid(current()), false);
   assert.equal(isUnsaid(shown), true);
+  assert.equal(pairingKnown(current()), true);
+  assert.equal(usesOwnershipForPairing(current()), true);
   assert.equal(current().target, shown.target);
   const loaded = { ...current() };
   assert.ok(readTranslationState(loaded, translationStateFor(current())));
   assert.equal(isUnsaid(loaded), false);
+  assert.equal(pairingKnown(loaded), true);
+  assert.equal(usesOwnershipForPairing(loaded), true);
   doc.undo();
   assert.ok(isUnsaid(current()));
+  assert.equal(pairingKnown(current()), false);
   doc.redo();
   assert.equal(isUnsaid(current()), false);
   const result = await doc.importFile(fileFromText('another.json', text));
