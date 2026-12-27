@@ -941,15 +941,17 @@ def extract_knowledge_records(
                 add_te_anchors(lang_code, raw_map[text_key])
 
     # 14. Deterministic structural abbreviations (official_derived, lock_eligible = 0)
+    # Two and five piece records share one name. Count distinct names,
+    # not rows, before treating a generated prefix as unambiguous.
+    sonata_prefixes = Counter(zh[:2] for zh in {name for _, name in extracted_sonatas})
     for sonata_eid, sonata_zh in extracted_sonatas:
         if len(sonata_zh) >= 4 and _CJK_ONLY_RE.fullmatch(sonata_zh):
             short_surface = f"{sonata_zh[:2]}套"
-            if short_surface != sonata_zh and not is_ordinary_cjk_word(short_surface):
+            if sonata_prefixes[sonata_zh[:2]] == 1 and not is_ordinary_cjk_word(short_surface):
                 aliases.append(
                     AliasSpec(sonata_eid, short_surface, "zh", "derived_sonata_short", "official_derived")
                 )
 
-    all_canonical_zh = {spec.zh for spec in entities.values()}
     four_char_weapons = [
         (eid, zh) for eid, zh in extracted_weapons if len(zh) == 4 and _CJK_ONLY_RE.fullmatch(zh)
     ]
@@ -959,7 +961,6 @@ def extract_knowledge_records(
         if (
             weapon_prefix_counts[prefix2] == 1
             and not is_ordinary_cjk_word(prefix2)
-            and prefix2 not in all_canonical_zh
             and not any(ch in _DERIVED_WEAPON_FORBIDDEN_CHARS for ch in prefix2)
         ):
             aliases.append(
@@ -999,7 +1000,7 @@ def extract_knowledge_records(
     # Upstream RoleInfo NickName fields can point at another role's text
     # (a copy error in the source data). A derived nickname that is exactly
     # another entity's canonical name would hang that name on the wrong
-    # entity, so drop it here where every canonical name is known.
+    # entity. Apply the same rule to generated shorts, never curated aliases.
     canonical_owners: dict[str, set[str]] = {}
     for spec in entities.values():
         for canonical in (spec.zh, spec.en):
@@ -1009,10 +1010,11 @@ def extract_knowledge_records(
     guarded_aliases: list[AliasSpec] = []
     skipped_nickname_collisions = 0
     for alias in aliases:
-        if alias.alias_kind == "nickname":
+        if alias.alias_kind in {"nickname", "derived_sonata_short", "derived_short_ctx"}:
             owners = canonical_owners.get(normalize_text(alias.alias_surface), set())
             if owners - {alias.entity_id}:
-                skipped_nickname_collisions += 1
+                if alias.alias_kind == "nickname":
+                    skipped_nickname_collisions += 1
                 continue
         guarded_aliases.append(alias)
     if stats_out is not None and skipped_nickname_collisions:
