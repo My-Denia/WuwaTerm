@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, hasWritten, isBrokenPair, isTaken, isTranslated, isUnsaid, noteWritten, pairingKnown, planOf,
+  answered, changeOf, documentOf, isBrokenPair, isTaken, isTranslated, isUnsaid, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument, writePair,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -164,13 +164,14 @@ export function resumableTranslate(
 ): 'known' | 'ask' | null {
   if (!d.source.trim() || !d.target.trim()) return null;
   // Where something says which part translates which, what waits says whether this translation is finished.
-  if (!hasWritten(d) && holdsFinishedTranslation(host, d)) return null;
+  const known = pairingKnown(d);
+  if (!known && holdsFinishedTranslation(host, d)) return null;
   const { short, done } = planOf(d);
   const asks = short.length > 0;
   // With none of the source translated, and nothing saying which part is, what stands in the box is another text's.
-  if (!asks && ((!done.length && !pairingKnown(d)) || !buildTranslatePlan(host, d))) return null;
+  if (!asks && ((!done.length && !known) || !buildTranslatePlan(host, d))) return null;
   // A quick result left over from another source is not the start of this one.
-  if (!hasWritten(d) && last && last.text === d.target && last.source !== d.source) return null;
+  if (!known && last && last.text === d.target && last.source !== d.source) return null;
   return asks ? 'ask' : 'known';
 }
 
@@ -400,7 +401,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
     const { document: landed, source: [a], at, over, prefix, suffix } = result;
-    noteWritten(before, landed);
     // The placement decision already knows which occurrence was written, even when several read alike.
     // land_over verified the live slice against these exact sent coordinates.
     const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
@@ -944,7 +944,6 @@ export async function startIncrementalTmTranslateRun(
           const reused = Document.seed(startDraft.source, nextTarget, nextAlignments.flatMap(row => (row.target
             ? [{ start: row.source.start, end: row.source.end, left: row.target.start, right: row.target.end, human: true }]
             : [])));
-          noteWritten(Document.seed(startDraft.source), reused);
           setDocument(candidateDraft, reused);
           if (unreusedScheduled === 0 || buildTranslatePlan(host, candidateDraft) !== null) {
             updatedDraft = candidateDraft;

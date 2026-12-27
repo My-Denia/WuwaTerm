@@ -2,7 +2,7 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
+  Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, SPACE, spliced, stand, strip,
   target_lines, paragraphPairs, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type Rule, type Splice, type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -29,8 +29,6 @@ export type DraftChanges = { source?: readonly TextChange[]; target?: readonly T
 // Null: not worked out yet; the draft is read from its own texts when something needs it.
 const documents = new WeakMap<DraftLike, Document | null>();
 const plans = new WeakMap<Document, Plan>();
-/** The units a translation of this page wrote, as opposed to what was read from the texts themselves. */
-const written = new WeakSet<Unit>();
 let revisionSeq = 0;
 const revisions = new WeakMap<DraftLike, number>();
 const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSeq);
@@ -418,20 +416,8 @@ const release = (doc: Document, source: readonly Range[], target: readonly Range
 function byParagraphs(doc: Document, free: Document): Document {
   const rows = paragraphPairs(doc);
   if (!rows.length || brokenPairs(free, rows, false).size) return doc;
-  const next = realign(doc, rows, true);
-  // A pair made anew over what this page translated is still this page's.
-  if (holdsWritten(doc)) noteWritten(doc, next);
-  return next;
+  return realign(doc, rows, true);
 }
-
-/** Remember the units of `after` that `before` does not have as written by a translation of this page. */
-export function noteWritten(before: Document, after: Document): void {
-  const known = new Set(Array.from(_keys(before.src), owner => owner.unit));
-  for (const { unit } of _keys(after.src)) if (!known.has(unit)) written.add(unit);
-}
-
-/** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
-export const hasWritten = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
 /**
  * Whether part of the translation, or of its range `target` for the range `source`, is a person's: written or chosen, or
@@ -449,17 +435,18 @@ export function editedByHand(draft: Draft, source?: Range, target?: Range): bool
     over(point(at), point(at += text.length), target) && (!original || !owners.length) && !!strip(text)));
 }
 
-// Block by block, up to the first: asked on every keystroke.
-const holdsWritten = (doc: Document): boolean => doc.src.runs.some(run => {
-  for (const owner of run.keys) if (written.has(owner.unit)) return true;
-  return false;
-});
-
-/** Whether this page's translations wrote part of the box. A draft without a recorded Document cannot hold written units. */
-const wroteHere = (draft: DraftLike): boolean => {
+// Read the same evidence before and after saving. A model baseline survives
+// editing. A chosen human pair has original target pieces, plain typing does not.
+function wroteHere(draft: DraftLike): boolean {
   const doc = documents.get(draft);
-  return !!doc && holdsWritten(doc);
-};
+  if (!doc || doc.inferred) return false;
+  for (const run of doc.src.runs) for (const { unit } of run.keys) {
+    if (unit.baseline !== null) return true;
+  }
+  if (!doc.src.runs.some(run => run.keys.size)) return false;
+  const live = _keys(doc.src);
+  return doc.tgt.runs.some(run => run.keys.size && run.items.some(p => p.original && p.owners.some(key => live.has(key))));
+}
 
 /**
  * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
@@ -471,9 +458,7 @@ export function writePair(
   const next = apply(doc, 'target', [change], spliced);
   const points = offsets(next.target);
   const text = next.target.slice(points.unit(at.start), points.unit(at.end));
-  const paired = keeping(doc, replace_pair(next, source.start, source.end, at.start, at.end, text, refs, human));
-  noteWritten(next, paired);
-  return paired;
+  return keeping(doc, replace_pair(next, source.start, source.end, at.start, at.end, text, refs, human));
 }
 
 /**
@@ -546,7 +531,6 @@ export function noteReplaced(draft: Draft, units: readonly SeedUnit[]): void {
     && strip(draft.target.slice(target.unit(unit.left), target.unit(unit.right))));
   if (!paired) return;
   const doc = Document.seed(draft.source, draft.target, units);
-  noteWritten(Document.seed(draft.source), doc);
   setDocument(draft, doc);
 }
 
@@ -581,14 +565,6 @@ export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
   return held !== null && draft.target.trim() && overstates(held, planOf(draft), draft.source) ? null : held;
 }
 
-/** The units a translation, the memory or the texts themselves paired, not ones a person only typed. */
-function notTyped(doc: Document): Set<Unit> {
-  const out = new Set<Unit>();
-  for (const owners of ownerLists(doc.src)) for (const { unit } of owners) if (!unit.human || unit.baseline !== null) out.add(unit);
-  for (const owners of ownerLists([...doc.tgt].filter(part => part.original))) for (const { unit } of owners) out.add(unit);
-  return out;
-}
-
 export function isUnsaid(draft: DraftLike): boolean {
   return documents.get(draft)?.inferred ?? (draft.alignments === null && !!draft.target.trim());
 }
@@ -598,7 +574,7 @@ export function isUnsaid(draft: DraftLike): boolean {
  * and not only the paragraphs. A saved file keeps both and not which page wrote the words, so this decides alike before
  * a save and after reopening.
  */
-export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || (hasWritten(draft) && !isUnsaid(draft));
+export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
 
 const SEG_WS = new Set<number>(WHITESPACE);
 
@@ -742,7 +718,7 @@ export function isBrokenPair(draft: Draft, pair: PairRanges): boolean {
 }
 
 export function usesOwnershipForPairing(draft: DraftLike): boolean {
-  return (!!draft.source.trim() || !!draft.target.trim()) && wroteHere(draft) && !isUnsaid(draft);
+  return (!!draft.source.trim() || !!draft.target.trim()) && wroteHere(draft);
 }
 
 /** Whether two drafts share the same ownership basis for review pairing (used by reconcileLong's fast no-op check). */
@@ -952,9 +928,6 @@ export function translationStateFor(draft: Draft): TranslationState {
 export function readTranslationState(draft: Draft, value: unknown): boolean {
   const read = decodeState(value, draft.source, draft.target);
   if (!read) return false;
-  documents.set(draft, read.document);
-  // Said already: which part is translated is known here, as before the file was saved.
-  if (!read.inferred) for (const unit of notTyped(read.document)) written.add(unit);
-  touch(draft);
+  setDocument(draft, read.document);
   return true;
 }
