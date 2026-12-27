@@ -82,8 +82,10 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal(await used(), 2019);
       assert.equal(sent(await read(source)), 3);
       assert.equal(await used(), 2019);
-      assert.equal(sent(await read(source)), 3);
-      assert.equal(await used(), 2019 + 218, 'the fifth send of unit 3 is charged; units 1 and 2 are at their fourth');
+      const spent = await read(source);
+      assert.equal(sent(spent), 2);
+      assert.match(spent, /"code":"translation_pool_exhausted"/u);
+      assert.equal(await used(), 2019, 'a spent receipt cannot silently start another charge');
 
       await one('UPDATE shared_pool SET character_used = 0 RETURNING id');
       await read(text(['换', 218]));

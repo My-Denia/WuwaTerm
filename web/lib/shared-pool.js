@@ -34,7 +34,7 @@ const COUNTERS = ['second_key', 'minute_key', 'day_key', 'upstream_used', 'trans
 // Something under the key `run` (a translation's, or one unit's) was charged for today, has a free send left, and is not among the
 // unit keys in `received`.
 const OWED = (run, received) => `CASE WHEN ${run} IS NULL THEN 0 ELSE
-  EXISTS (SELECT 1 FROM json_each(shared_pool.receipts) WHERE instr(key, ${run}) = 1 AND instr(${received}, key) = 0) END`;
+  EXISTS (SELECT 1 FROM json_each(shared_pool.receipts) WHERE value > 0 AND instr(key, ${run}) = 1 AND instr(${received}, key) = 0) END`;
 
 // A single SQLite statement owns all checks and increments. No read-before-write
 // or multi-counter partial admission. unixepoch is evaluated by the database.
@@ -90,10 +90,11 @@ function validRow(row, environment) {
 
 // Adds the characters (?1) of one finished translation, or nothing when they do not fit under ?2. Rolls over UTC midnight by
 // itself, because a long stream can outlive the day it was admitted on. With a key (?3) the same statement leaves a receipt in
-// `receipts`, a JSON object of key to free sends: a result already charged for today takes one of those instead. The oldest
-// receipt makes room for a new one.
+// `receipts`, a JSON object of key to free sends: a result already charged for today takes one of those instead. Keep zero as a
+// spent marker until UTC rollover. Never evict evidence of a charge to make room for another.
 const RESENDS_PER_CHARGE = 3;
-const MAX_RECEIPTS_LENGTH = 16_000;
+// 53 ASCII bytes per entry. Enough for a full public day even at one scalar per unit.
+const MAX_RECEIPTS_LENGTH = 700_000;
 const today = column => `(CASE WHEN day_key = unixepoch()/86400 THEN ${column} ELSE 0 END)`;
 const RECEIPTS = `(CASE WHEN day_key = unixepoch()/86400 THEN receipts ELSE '{}' END)`;
 const RECEIPT = `'$."' || ?3 || '"'`;
@@ -104,12 +105,13 @@ const CHARGE_SQL = `UPDATE shared_pool SET
   character_used = ${today('character_used')} + CASE WHEN ${SENDS_LEFT} > 0 THEN 0 ELSE ?1 END,
   receipts = CASE
     WHEN ?3 IS NULL THEN ${RECEIPTS}
-    WHEN ${SENDS_LEFT} > 1 THEN json_set(${RECEIPTS}, ${RECEIPT}, ${SENDS_LEFT} - 1)
-    WHEN ${SENDS_LEFT} = 1 THEN json_remove(${RECEIPTS}, ${RECEIPT})
-    ELSE json_set(CASE WHEN length(${RECEIPTS}) > ${MAX_RECEIPTS_LENGTH}
-      THEN json_remove(receipts, '$."' || (SELECT key FROM json_each(shared_pool.receipts) LIMIT 1) || '"')
-      ELSE ${RECEIPTS} END, ${RECEIPT}, ${RESENDS_PER_CHARGE}) END
-  WHERE id = 1 AND day_key <= unixepoch()/86400 AND (${SENDS_LEFT} > 0 OR ${today('character_used')} + ?1 <= ?2)
+    WHEN ${SENDS_LEFT} > 0 THEN json_set(${RECEIPTS}, ${RECEIPT}, ${SENDS_LEFT} - 1)
+    ELSE json_set(${RECEIPTS}, ${RECEIPT}, ${RESENDS_PER_CHARGE}) END
+  WHERE id = 1 AND day_key <= unixepoch()/86400 AND (
+    ${SENDS_LEFT} > 0 OR (
+      ${today('character_used')} + ?1 <= ?2 AND
+      (?3 IS NULL OR (json_type(${RECEIPTS}, ${RECEIPT}) IS NULL AND length(${RECEIPTS}) < ${MAX_RECEIPTS_LENGTH}))
+    ))
   RETURNING character_used`;
 
 async function bounded(operation) {
