@@ -911,8 +911,6 @@ def extract_knowledge_records(
         source_file: str = "",
         text_key: str = "",
     ) -> None:
-        if "<te" not in raw_text.casefold():
-            return
         for term_id, surface in extract_te_anchors(raw_text):
             target_id = f"term:{term_id}"
             if target_id not in entities:
@@ -936,9 +934,14 @@ def extract_knowledge_records(
             )
 
     for lang_code, raw_map in (("zh", zh_raw_map), ("en", en_raw_map)):
-        for text_key in sorted(raw_map):
-            if text_key not in seen_context_keys:
-                add_te_anchors(lang_code, raw_map[text_key])
+        # Only anchor-bearing entries contribute. Keep their deterministic
+        # key order without sorting the entire translation catalogue.
+        keys = (
+            key for key, raw in raw_map.items()
+            if key not in seen_context_keys and "<te" in raw.casefold()
+        )
+        for text_key in sorted(keys):
+            add_te_anchors(lang_code, raw_map[text_key])
 
     # 14. Deterministic structural abbreviations (official_derived, lock_eligible = 0)
     # Two and five piece records share one name. Count distinct names,
