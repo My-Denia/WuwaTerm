@@ -435,13 +435,13 @@ export function editedByHand(draft: Draft, source?: Range, target?: Range): bool
     over(point(at), point(at += text.length), target) && (!original || !owners.length) && !!strip(text)));
 }
 
-// Read the same evidence before and after saving. A model baseline survives
-// editing. A chosen human pair has original target pieces, plain typing does not.
+// Read the same evidence before and after saving. A model unit survives
+// editing even when its old text is omitted. A chosen human pair has original target pieces, plain typing does not.
 function wroteHere(draft: DraftLike): boolean {
   const doc = documents.get(draft);
   if (!doc || doc.inferred) return false;
   for (const run of doc.src.runs) for (const { unit } of run.keys) {
-    if (unit.baseline !== null) return true;
+    if (!unit.human || unit.baseline !== null) return true;
   }
   if (!doc.src.runs.some(run => run.keys.size)) return false;
   const live = _keys(doc.src);
