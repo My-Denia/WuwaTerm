@@ -6,9 +6,9 @@ import { directionOf } from './direction.js';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { MAX_PROTECTED_PARAGRAPHS, validFormatEnvelope } from './manuscript.js';
 import { decodeState, writtenByHand, type TranslationState } from './ownership-state.ts';
-import { guarded, MANUAL, stand, target_lines, type Document, type Line } from './ownership.ts';
+import { guarded, MANUAL, stand, target_lines, Document, type Line } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
-import type { Direction, Draft, FormatEnvelopeV6, ParagraphProtectionEntry } from './workbench-model.ts';
+import type { Direction, Draft, FormatEnvelopeV6, LongState, ParagraphProtectionEntry } from './workbench-model.ts';
 import {
   StructuredFormatError,
   parseCsv,
@@ -18,7 +18,7 @@ import {
   type StructuredFormatEnvelope,
 } from './structured-formats.ts';
 import { TextKernelUnavailableError } from './structure-worker-client.ts';
-import { segmentParagraphs } from './tm-segment.ts';
+import { segmentParagraphs, type TmSegment } from './tm-segment.ts';
 
 /** SHA-256, lowercase hex, of a string's UTF-8 bytes: the hash every v6 field carries. */
 export function textSha256(value: string): string { return sha256Hex(value); }
@@ -143,10 +143,9 @@ function normalized(entries: Iterable<ParagraphProtectionEntry>): ParagraphProte
  */
 export function restoreParagraphProtection(
   entries: readonly ParagraphProtectionEntry[],
-  target: string,
+  paragraphs: readonly ParagraphText[],
 ): ParagraphProtectionEntry[] {
   if (entries.length === 0) return [];
-  const paragraphs = segmentParagraphs(target);
   const hashAt = createParagraphHasher(paragraphs);
   let positions: Map<string, number> | undefined;
   const restored: ParagraphProtectionEntry[] = [];
@@ -245,9 +244,9 @@ export function paragraphProtectionOf(draft: Draft, envelope: FormatEnvelopeV6 |
  * The entry that protects each of `lines`: that of its paragraph, or, where a person edited one never confirmed and the file tells
  * whose each line is, only for the lines that are not a machine's.
  */
-function heldBy(entries: readonly ParagraphProtectionEntry[], target: string, lines: readonly Line[]) {
+function heldBy(entries: readonly ParagraphProtectionEntry[], paragraphs: readonly TmSegment[], lines: readonly Line[]) {
   const byIndex = new Map(entries.map(entry => [entry.target_index, entry]));
-  const named = holding(segmentParagraphs(target), lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
+  const named = holding(paragraphs, lines).map(paragraph => byIndex.get(paragraph?.index ?? -1));
   const told = new Set(named.filter((entry, i) => entry && !entry.source_hash && lines[i]!.by !== 'machine'));
   return named.map((entry, i) => (entry && told.has(entry) && lines[i]!.by === 'machine' ? undefined : entry));
 }
@@ -264,7 +263,7 @@ export function listedProtection(
   if (!state || !read) return { entries, state };
   const left = new Set([...entries].sort((a, b) => Number(a.origin === 'confirmed') - Number(b.origin === 'confirmed')).slice(0, over));
   const lines = target_lines(read.document);
-  const held = heldBy([...left], target, lines);
+  const held = heldBy([...left], segmentParagraphs(target), lines);
   return {
     entries: entries.filter(entry => !left.has(entry)),
     state: writtenByHand(state, lines.filter((line, i) => held[i] && line.by === 'machine')),
@@ -275,9 +274,28 @@ export function listedProtection(
  * Take an opened manuscript's translation as it stands, the lines its `entries` name protected. A full list beside a translation
  * state may have left others out: every line that is not a machine's is.
  */
-export function openProtection(draft: Draft, entries: readonly ParagraphProtectionEntry[], stated = false): void {
-  const doc = documentOf(draft);
-  const held = heldBy(entries, draft.target, target_lines(doc));
+export function openProtection(
+  draft: Draft, saved: readonly ParagraphProtectionEntry[], stated = false, long?: LongState,
+): void {
+  const paragraphs = saved.length ? segmentParagraphs(draft.target) : [];
+  const entries = restoreParagraphProtection(saved, paragraphs);
+  let doc: Document;
+  if (stated) {
+    doc = documentOf(draft);
+  } else {
+    // Without a usable v8 snapshot, only resolved protection and completed
+    // records that survived text and direction validation establish authorship.
+    const approved = entries.map(({ target_index }): [number, number] => {
+      const p = paragraphs[target_index]!;
+      return [p.coreStart, p.coreEnd];
+    });
+    if (long) for (const i of long.progress.completed) {
+      const record = long.records[i]!;
+      approved.push([record.target_start, record.target_end]);
+    }
+    doc = Document.reopen(draft.source, draft.target, draft.alignments, approved);
+  }
+  const held = entries.length ? heldBy(entries, paragraphs, target_lines(doc)) : [];
   const full = stated && entries.length === MAX_PROTECTED_PARAGRAPHS;
   setDocument(draft, stand(doc, ({ by }, i) => held[i] ?? (full && by !== 'machine' ? MANUAL : null)));
 }

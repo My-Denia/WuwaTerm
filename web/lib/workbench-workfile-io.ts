@@ -42,7 +42,7 @@ import {
 import { warmupTextKernel } from './structure-worker-client.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
-import { formatEnvelopeOf, openProtection, restoreFormatEnvelope, restoreParagraphProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, openProtection, restoreFormatEnvelope } from './workbench-protection.ts';
 import type { EntityProfile } from './entity-profiles.ts';
 import type {
   CompatibleCopyTarget, Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
@@ -261,8 +261,8 @@ export async function importFile(
         v6Notice = 'manuscriptSkeletonRejected';
       }
     }
-    openProtection(nextDraft, hasV6Fields ? restoreParagraphProtection(value.paragraph_protection ?? [], value.target) : [],
-      value.format === WORKFILE_FORMAT_V8);
+    openProtection(nextDraft, hasV6Fields ? value.paragraph_protection ?? [] : [],
+      value.format === WORKFILE_FORMAT_V8 && !stateNotice, nextSemantic.long);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({
