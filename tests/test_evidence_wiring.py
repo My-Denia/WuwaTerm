@@ -635,3 +635,18 @@ def test_ascii_plural_surface_span_uses_whole_word_boundary() -> None:
     assert _find_surface_span(
         "Resonators stand.", ("Resonator", "Resonators")
     ) == (0, 10)
+
+
+def test_repeated_lock_confirms_one_background_fact_without_authorizing_a_bare_mention() -> None:
+    facts = (
+        StructuredEntityFact("role:1", "Jinhsi", "hint one", anchored=True),
+        StructuredEntityFact("role:2", "Jin", "hint two", anchored=True),
+    )
+    render = tp.assemble_domain_knowledge(
+        source_text="Jinhsi met Jinhsi. Jin arrived.",
+        locks=(("<T1>", "今汐", "Jinhsi"), ("<T2>", "今汐", "Jinhsi")),
+        to_chinese=True,
+        structured_facts=facts,
+    )
+    assert render.block.count("hint one") == 1
+    assert "hint two" not in render.block

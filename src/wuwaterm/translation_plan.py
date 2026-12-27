@@ -1248,9 +1248,9 @@ def render_compact_domain_knowledge(
         surface = group_facts[0].surface
         if not hint:
             continue
-        if source_text and not _find_surface_spans(
+        if source_text and _find_surface_span(
             source_text, surface_forms(surface, group_facts[0].entity_type)
-        ):
+        ) is None:
             continue
         rendered_lines.append(f"{surface} — {hint}")
         background_facts.append(replace(group_facts[0], hint=hint))
@@ -1539,49 +1539,10 @@ def _find_surface_span(source: str, forms: Sequence[str]) -> tuple[int, int] | N
     return None
 
 
-def _find_surface_spans(source: str, forms: Sequence[str]) -> tuple[tuple[int, int], ...]:
-    if not source or not forms or not forms[0]:
-        return ()
-    surface = forms[0]
-    if surface.isascii():
-        ascii_spans: set[tuple[int, int]] = set()
-        for form in forms:
-            ascii_spans.update(
-                match.span() for match in _ascii_surface_pattern(form).finditer(source)
-            )
-        return tuple(sorted(ascii_spans))
-    raw_spans: list[tuple[int, int]] = []
-    start = source.find(surface)
-    while start >= 0:
-        raw_spans.append((start, start + len(surface)))
-        start = source.find(surface, start + len(surface))
-    if raw_spans:
-        return tuple(raw_spans)
-    span = _find_surface_span(source, forms)
-    return (span,) if span is not None else ()
-
-
-def _confirmed_archive_spans(
-    source_text: str,
-    locks: Sequence[tuple[str, str, str]],
-    references: Sequence[TermReference],
-    *,
-    to_chinese: bool,
-    segment_offsets: Sequence[int],
-) -> dict[str, tuple[tuple[int, int], ...]]:
-    """Source spans where a surface is a confirmed lock or admitted reference.
-
-    An archive fact may only be anchored at one of these positions. A raw
-    substring that is merely not marked uncertain is not confirmation, so it
-    never enters this map. Spans keep source order, which is the order a
-    mixed request binds its background fact to.
-    """
-    by_surface: dict[str, set[tuple[int, int]]] = {}
-
-    def _add(surface: str, span: tuple[int, int]) -> None:
-        if surface and 0 <= span[0] < span[1] <= len(source_text):
-            by_surface.setdefault(surface, set()).add(span)
-
+def _admitted_occurrences(
+    references: Iterable[TermReference], segment_offsets: Sequence[int], length: int,
+) -> Iterator[tuple[TermReference, tuple[int, int]]]:
+    """Translate admitted segment ranges into valid document positions."""
     for reference in references:
         for occurrence in reference.occurrences:
             if not occurrence.admitted:
@@ -1591,25 +1552,9 @@ def _confirmed_archive_spans(
                 if 0 <= occurrence.segment_index < len(segment_offsets)
                 else 0
             )
-            span = (base + occurrence.start, base + occurrence.end)
-            for surface in (
-                reference.source,
-                reference.en,
-                reference.zh,
-                source_text[span[0] : span[1]],
-            ):
-                _add(surface, span)
-    for lock in locks:
-        if len(lock) < 3:
-            continue
-        lock_source = lock[2] if to_chinese else lock[1]
-        for lock_span in _find_surface_spans(
-            source_text, (lock_source, *plural_forms(lock_source))
-        ):
-            _add(lock_source, lock_span)
-    return {
-        surface: tuple(sorted(spans)) for surface, spans in by_surface.items()
-    }
+            start, end = base + occurrence.start, base + occurrence.end
+            if 0 <= start < end <= length:
+                yield reference, (start, end)
 
 
 _DOMAIN_CONTEXT_SOFT_REFERENCE_CATEGORIES = frozenset(
@@ -1732,11 +1677,10 @@ def assemble_domain_knowledge(
     locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
-    document = _document_scope(source_text, context)
     # Hard locks are already confirmed, even when the model input only has
     # placeholders. Personal glossary references never enter this filter.
     if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
-        document, refs, merged_kb, official_names
+        _document_scope(source_text, context), refs, merged_kb, official_names
     ):
         refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
         # Keep independently reliable complete names eligible for ordinary
@@ -1749,61 +1693,50 @@ def assemble_domain_knowledge(
             and classify_surface(c.source_surface) is SurfaceScope.DISTINCTIVE
             and c.source_surface.casefold() == c.en.casefold()
         )
-    archive_spans = _confirmed_archive_spans(
-        source_text, locks, refs, to_chinese=to_chinese, segment_offsets=segment_offsets,
-    )
-    selections = _prompt_reference_selections(
-        locked_source, locks, refs, to_chinese=to_chinese
-    )
     lock_source_index = 2 if to_chinese else 1
     locked_surfaces = tuple(
         lock[lock_source_index]
         for lock in locks
-        if len(lock) > lock_source_index and lock[lock_source_index]
+        if len(lock) >= 3 and lock[lock_source_index]
     )
-    official_surfaces = official_collision_surfaces(
-        locks, selections.coerced_refs, to_chinese=to_chinese
-    )
-    confirmed_reference_evidence = tuple(
-        dict.fromkeys(
-            span
-            for spans in _confirmed_archive_spans(
-                source_text,
-                (),
-                tuple(
-                    reference
-                    for reference in (
-                        *selections.rendered_global_refs,
-                        *selections.rendered_scoped_refs,
-                    )
-                    if _reference_can_establish_domain_context(reference)
-                ),
-                to_chinese=to_chinese,
-                segment_offsets=segment_offsets,
-            ).values()
-            for span in spans
+    selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
+    if merged_kb:
+        selections = _prompt_reference_selections(
+            locked_source, locks, refs, to_chinese=to_chinese
         )
-    )
-    selected_kb = (
-        prepare_prompt_domain_knowledge_candidates(
+        authorizing = (
+            ref for ref in (*selections.rendered_global_refs, *selections.rendered_scoped_refs)
+            if _reference_can_establish_domain_context(ref)
+        )
+        selected_kb = prepare_prompt_domain_knowledge_candidates(
             source_text,
             merged_kb,
             locked_surfaces=locked_surfaces,
-            reference_surfaces=official_surfaces,
-            confirmed_reference_spans=confirmed_reference_evidence,
+            reference_surfaces=official_collision_surfaces(locks, refs, to_chinese=to_chinese),
+            confirmed_reference_spans=tuple(dict.fromkeys(
+                span for _, span in _admitted_occurrences(authorizing, segment_offsets, len(source_text))
+            )),
             single_newline_paragraphs=single_newline_paragraphs,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
         )
-        if merged_kb
-        else ()
-    )
-    # A background fact is rendered only from a confirmed position. Filtering
-    # here keeps the model block and prompt references on one set.
-    structured_facts = tuple(
-        fact for fact in structured_facts
-        if not fact.anchored or fact.surface in archive_spans
-    )
+
+    # Background facts require a confirmed surface, not a list of every
+    # occurrence. A bare substring never supplies confirmation.
+    anchored = {fact.surface for fact in structured_facts if fact.anchored}
+    if anchored:
+        confirmed = {
+            surface
+            for ref, (start, end) in _admitted_occurrences(refs, segment_offsets, len(source_text))
+            for surface in (ref.source, ref.en, ref.zh, source_text[start:end])
+        }
+        confirmed.update(
+            surface for surface in anchored.intersection(locked_surfaces)
+            if _find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
+        )
+        structured_facts = tuple(
+            fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
+        )
     kb_render = render_compact_domain_knowledge(
         selected_kb,
         to_chinese=to_chinese,
