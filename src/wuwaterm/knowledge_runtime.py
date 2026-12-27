@@ -1095,8 +1095,6 @@ class KnowledgeRuntime:
         *,
         locked_surfaces: Collection[str] = (),
         reference_surfaces: Collection[str] = (),
-        anchor_surfaces: Collection[str] = (),
-        use_graph: bool = True,
         source_to_chinese: bool | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
@@ -1119,8 +1117,8 @@ class KnowledgeRuntime:
                         text,
                         locked_surfaces=locked_surfaces,
                         reference_surfaces=reference_surfaces,
-                        anchor_surfaces=anchor_surfaces,
-                        use_graph=use_graph,
+                        # Relationship expansion belongs to explicit knowledge queries.
+                        use_graph=False,
                         prose_translation=True,
                         source_to_chinese=source_to_chinese,
                     )

@@ -330,6 +330,11 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
     # 2. Opt-in translator with matching knowledge.db mounted.
     kb_tr = build_translator(terms_path, knowledge_db_path=kb_path)
     kb_tr._llm_transport = httpx.MockTransport(handler)
+
+    def unexpected_graph(reader):
+        pytest.fail("translation must not load the lookup graph")
+
+    monkeypatch.setattr(KnowledgeBaseReader, "entity_graph", property(unexpected_graph))
     try:
         _e0, default_plan = default_tr.plan_translation(
             "夜归释放了冷凝技能。", to_chinese=False

@@ -668,16 +668,6 @@ def _bounded_profiles(
     return tuple(profiles)
 
 
-def bounded_anchor_fields(
-    anchor: object,
-) -> tuple[str, str, tuple[str, ...]]:
-    """Clamp topic, section_heading, and active_entities, never raising."""
-    topic, heading, entities, _renderings, _path, _profiles = bounded_anchor_parts(
-        anchor
-    )
-    return topic, heading, entities
-
-
 def build_document_anchor(
     *,
     topic: str = "",
