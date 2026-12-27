@@ -604,3 +604,7 @@ Sites 第 65 版使用提交 `951f7b50`，目录树与 [Web 1.0.3](https://githu
 ## 2026-12-27 · Web 1.0.4 公开站切换
 
 Sites 第 66 版使用提交 `9ec861d3`，目录树与 [Web 1.0.4](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.4) 的 `45fc59ca:web` 一致。沿用原项目和 D1 绑定。第 65 版可直接回退。
+
+## 2026-12-27 · Web 1.0.7 公开站
+
+Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.7) 的 8df9efd 网页目录一致。部署产物来自主线 Web CI 52122185438。数据库绑定与迁移文件未变，可回退到第 68 版。

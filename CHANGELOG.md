@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.4 - 2026-12-27
+
+- Translation requests no longer expand the knowledge graph. Explicit
+  knowledge lookups retain relationships. Existing databases remain usable.
+- Knowledge builds sort only the standalone text keys with term anchors.
+- The bundled [Web 1.0.7](web/releases/1.0.7.md) lets you compare imported
+  pairs, locate both passages and use confirmed links immediately.
+- API and file formats are unchanged. Install both wheels from this release
+  together, including a reinstall of the matching native wheel.
+
 ## 1.0.3 - 2026-12-27
 
 - The knowledge builder now skips generated abbreviations that collide
