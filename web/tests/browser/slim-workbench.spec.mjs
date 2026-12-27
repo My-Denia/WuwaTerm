@@ -86,6 +86,16 @@ for (const size of SIZES) {
     await expect(panel(page)).toBeVisible();
     await expect(toggle(page)).toHaveAttribute('aria-expanded', 'true');
     expect(rec.reviews).toHaveLength(0);
+    await expect(page.getByText(S.notices.translateRunDone, { exact: true })).toHaveCount(0);
+    if (size.width === 390) {
+      const tab = page.locator('#inspector-tab-review');
+      await expect(tab).toBeFocused();
+      await expect(tab).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('#inspector-tab-terms')).toBeFocused();
+      await page.keyboard.press('ArrowLeft');
+      await expect(tab).toBeFocused();
+    }
     await shot(page, testInfo, `5-checking-${tag}`);
     if (size.width === 390) {
       await page.getByRole('button', { name: '返回译文', exact: true }).click();
