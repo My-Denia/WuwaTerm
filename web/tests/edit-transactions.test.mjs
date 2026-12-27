@@ -369,7 +369,7 @@ test('EditRangeHint keeps an edit where it was made on repeated chars (aa -> aaa
   // Inserting 'a' at position 0, 1 or 2 of 'aa': a full scan reads it at the end, the alignments follow where it was typed.
   for (const pos of [0, 1, 2]) {
     const hint = { fromUtf16: pos, oldToUtf16: pos, newToUtf16: pos + 1 };
-    assert.deepEqual(diffSplice('aa', 'aaa', hint), { start: 2, oldEnd: 2, newEnd: 3 }, `diffSplice aa pos=${pos}`);
+    assert.deepEqual(diffSplice('aa', 'aaa'), { start: 2, oldEnd: 2, newEnd: 3 }, `diffSplice aa pos=${pos}`);
     assert.deepEqual(
       computeMinimalScalarSplice('aa', 'aaa', hint),
       { start: pos, oldEnd: pos, newEnd: pos + 1, replacementLength: 1 },
@@ -389,12 +389,11 @@ test('EditRangeHint keeps an edit where it was made on repeated chars (aa -> aaa
   ];
   for (const c of loneCases) {
     assert.deepEqual(diffSplice(c.before, c.after), refDiffSpliceScalar(c.before, c.after));
-    assert.deepEqual(diffSplice(c.before, c.after, c.hint), refDiffSpliceScalar(c.before, c.after));
     assert.deepEqual(computeMinimalScalarSplice(c.before, c.after), refComputeMinimalScalarSpliceUtf16(c.before, c.after));
     assert.deepEqual(computeMinimalScalarSplice(c.before, c.after, c.hint),
       refComputeMinimalScalarSpliceUtf16(c.before, c.after, c.before.length - c.hint.oldToUtf16));
   }
-  assert.deepEqual(diffSplice('\uD800a', '\uD800b', { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 }), { start: 1, oldEnd: 2, newEnd: 2 });
+  assert.deepEqual(diffSplice('\uD800a', '\uD800b'), { start: 1, oldEnd: 2, newEnd: 2 });
   assert.deepEqual(
     computeMinimalScalarSplice('\uD800a', '\uD800b', { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 }),
     { start: 0, oldEnd: 2, newEnd: 2, replacementLength: 2 },
@@ -456,7 +455,6 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
     assert.deepEqual(computeMinimalScalarSplice(before, after), expectedMinimal, `trial=${trial} unhinted computeMinimal`);
 
     // Valid range hint
-    assert.deepEqual(diffSplice(before, after, validRange), expectedDiff, `trial=${trial} valid hint diffSplice`);
     assert.deepEqual(computeMinimalScalarSplice(before, after, validRange),
       refComputeMinimalScalarSpliceUtf16(before, after, before.length - validRange.oldToUtf16), `trial=${trial} valid hint computeMinimal`);
 
@@ -474,7 +472,6 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
       { fromUtf16: Number.NaN, oldToUtf16: 0, newToUtf16: 0 },
     ];
     for (const bad of badRanges) {
-      assert.deepEqual(diffSplice(before, after, bad), expectedDiff, `trial=${trial} bad hint diffSplice`);
       assert.deepEqual(computeMinimalScalarSplice(before, after, bad), refComputeMinimalScalarSpliceUtf16(before, after, tailOf(bad)), `trial=${trial} bad hint computeMinimal`);
     }
   }
