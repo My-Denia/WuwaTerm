@@ -568,8 +568,11 @@ Translation characters are charged with the result, so nothing is ever refunded:
 - The page gives each translation a random number, sends it as
   `X-WuwaTerm-Translation-Run` and keeps it in both tab and browser storage until everything has
   arrived. The statement that charges a unit also leaves a receipt in the same row:
-  a key made from the SHA-256 of the number and of number, direction and text, with
-  three free sends. The same unit under the same number takes one of those instead of
+  a key made from the SHA-256 of the number and of number, direction, occurrence
+  and text, with three free sends. Equal source units count separately. Their
+  occurrence index counts completed copies and then copies in this response.
+  The first keeps its previous key. Changing how many copies are complete or
+  changing segmentation can change which receipt a later copy uses. The same unit under the same number takes one of those instead of
   a new charge, on any Worker instance and after a restart. Other text, another number
   or a request without one is charged.
 - What was charged can still be fetched when the day is used up. A translation with a
