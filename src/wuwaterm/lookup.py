@@ -959,46 +959,6 @@ def _maybe_recover_hot_journal(path: Path, exc: sqlite3.OperationalError) -> boo
                 pass
 
 
-def _read_validation_probe(
-    path: Path,
-) -> tuple[tuple[tuple[str, str], ...], int, int]:
-    """Read metadata provenance and terms (count, max(id)) in one ``?mode=ro`` snapshot."""
-    for attempt in range(2):
-        conn = _connect_readonly(path)
-        retry_exc: sqlite3.OperationalError | None = None
-        try:
-            conn.execute("BEGIN DEFERRED")
-            try:
-                metadata_rows = conn.execute(
-                    "SELECT key, value FROM metadata ORDER BY key"
-                ).fetchall()
-                stats_row = conn.execute(
-                    "SELECT COUNT(*), COALESCE(MAX(id), 0) FROM terms"
-                ).fetchone()
-                conn.execute("COMMIT")
-            except BaseException:
-                if conn.in_transaction:
-                    conn.execute("ROLLBACK")
-                raise
-        except sqlite3.OperationalError as exc:
-            if attempt == 0:
-                retry_exc = exc
-            else:
-                raise
-        else:
-            provenance = tuple((row["key"], row["value"]) for row in metadata_rows)
-            count = int(stats_row[0]) if stats_row is not None else 0
-            max_id = int(stats_row[1]) if stats_row is not None else 0
-            return provenance, count, max_id
-        finally:
-            conn.close()
-        if retry_exc is not None:
-            if _maybe_recover_hot_journal(path, retry_exc):
-                continue
-            raise retry_exc
-    raise AssertionError("unreachable")
-
-
 def _has_localized_terms(conn: sqlite3.Connection) -> bool:
     """Whether the localization table exists and holds at least one row.
 
@@ -1365,50 +1325,9 @@ class TermService:
         )
         return wal_stat, shm_stat, wal_direct_stat, shm_direct_stat, has_wal_or_shm
 
-    def _identity(self) -> tuple[object, ...]:
-        """Storage identity for cache validation, matching provenance + WAL awareness."""
-        with self._lock:
-            path = self.db_path.resolve(strict=False)
-            try:
-                main_stat = _stat_tuple(path)
-            except OSError:
-                self._close_version_conn()
-                self._snapshot_cache = None
-                self._snapshot_stamp = None
-                raise
-            wal_stat, shm_stat, wal_direct_stat, shm_direct_stat, has_wal_or_shm = (
-                self._sidecar_stats(path)
-            )
-            if has_wal_or_shm:
-                self._close_version_conn()
-            dv: int | None = None
-            if (
-                not has_wal_or_shm
-                and self._version_conn is not None
-                and self._version_inode == (main_stat[0], main_stat[1])
-            ):
-                try:
-                    dv_row = self._version_conn.execute(
-                        "PRAGMA data_version"
-                    ).fetchone()
-                    dv = int(dv_row[0]) if dv_row is not None else None
-                except sqlite3.Error:
-                    self._close_version_conn()
-            probe = _read_validation_probe(path)
-            return (
-                str(path),
-                main_stat,
-                wal_stat,
-                shm_stat,
-                wal_direct_stat,
-                shm_direct_stat,
-                dv,
-                probe,
-            )
-
     def _read_snapshot_on_conn(
         self, conn: sqlite3.Connection, stamp: tuple[object, ...]
-    ) -> tuple[DictionarySnapshot, str, int, tuple[tuple[tuple[str, str], ...], int, int]]:
+    ) -> tuple[DictionarySnapshot, str, int]:
         """Read journal_mode, metadata, terms, and data_version in one read transaction."""
         conn.execute("BEGIN DEFERRED")
         try:
@@ -1436,9 +1355,6 @@ class TermService:
             if conn.in_transaction:
                 conn.execute("ROLLBACK")
             raise
-        provenance = tuple((row["key"], row["value"]) for row in metadata_rows)
-        max_id = max((int(row["id"]) for row in term_rows), default=0)
-        probe = (provenance, len(term_rows), max_id)
         metadata = {row["key"]: row["value"] for row in metadata_rows}
         entries = tuple(row_to_entry(row) for row in term_rows)
         return (
@@ -1451,7 +1367,6 @@ class TermService:
             ),
             journal_mode,
             data_version,
-            probe,
         )
 
     def _read_snapshot_ephemeral(
@@ -1460,7 +1375,7 @@ class TermService:
         for attempt in range(2):
             conn = _connect_readonly(path)
             try:
-                snapshot, _mode, _dv, _probe = self._read_snapshot_on_conn(conn, stamp)
+                snapshot, _mode, _dv = self._read_snapshot_on_conn(conn, stamp)
                 return snapshot
             except sqlite3.OperationalError as exc:
                 conn.close()
@@ -1559,7 +1474,7 @@ class TermService:
                 try:
                     stamp_seed: tuple[object, ...] = (str(path), main_stat)
                     try:
-                        snapshot, journal_mode, dv, _probe = (
+                        snapshot, journal_mode, dv = (
                             self._read_snapshot_on_conn(candidate_conn, stamp_seed)
                         )
                     except sqlite3.Error as exc:
@@ -1568,7 +1483,7 @@ class TermService:
                             reused_conn = False
                             candidate_conn = _connect_readonly(path)
                             try:
-                                snapshot, journal_mode, dv, _probe = (
+                                snapshot, journal_mode, dv = (
                                     self._read_snapshot_on_conn(
                                         candidate_conn, stamp_seed
                                     )
