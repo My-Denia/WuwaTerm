@@ -71,33 +71,6 @@ class PromptReferenceRecord:
     retrieval_channel: RetrievalChannel | None = None
     gloss: str | None = None
 
-    def dedupe_key(
-        self,
-    ) -> tuple[
-        str,
-        str,
-        str,
-        str,
-        str | None,
-        str | None,
-        str | None,
-        str | None,
-        str | None,
-        str | None,
-    ]:
-        return (
-            self.kind,
-            self.source,
-            self.zh,
-            self.en,
-            self.category,
-            self.entity_id,
-            self.entity_type,
-            self.trust_tier,
-            self.retrieval_channel,
-            self.gloss,
-        )
-
 
 @dataclass(frozen=True)
 class RenderedPromptReferences:
@@ -161,14 +134,6 @@ class _MutableCallEntry:
         self.knowledge_revision = knowledge_revision
 
 
-class _MutableItemEntry:
-    __slots__ = ("record", "call_indexes")
-
-    def __init__(self, record: PromptReferenceRecord) -> None:
-        self.record = record
-        self.call_indexes: list[int] = []
-
-
 class PromptReferenceCallHandle:
     """Handle for updating the outcome of one registered transport call."""
 
@@ -193,8 +158,7 @@ class PromptReferenceCollector:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._calls: list[_MutableCallEntry] = []
-        self._items: list[_MutableItemEntry] = []
-        self._item_index_by_key: dict[tuple[object, ...], int] = {}
+        self._items: dict[PromptReferenceRecord, list[int]] = {}
         self._truncated = False
 
     def begin_call(
@@ -219,15 +183,9 @@ class PromptReferenceCollector:
             )
             self._calls.append(entry)
             for record in rendered.items:
-                key = record.dedupe_key()
-                existing_idx = self._item_index_by_key.get(key)
-                if existing_idx is None:
-                    existing_idx = len(self._items)
-                    self._item_index_by_key[key] = existing_idx
-                    self._items.append(_MutableItemEntry(record))
-                item_entry = self._items[existing_idx]
-                if not item_entry.call_indexes or item_entry.call_indexes[-1] != call_index:
-                    item_entry.call_indexes.append(call_index)
+                indexes = self._items.setdefault(record, [])
+                if not indexes or indexes[-1] != call_index:
+                    indexes.append(call_index)
             return PromptReferenceCallHandle(self._lock, entry)
 
     def snapshot(self) -> PromptReferencesSnapshot:
@@ -244,19 +202,19 @@ class PromptReferenceCollector:
             )
             items = tuple(
                 PromptReferenceItem(
-                    kind=item.record.kind,
-                    source=item.record.source,
-                    zh=item.record.zh,
-                    en=item.record.en,
-                    category=item.record.category,
-                    entity_id=item.record.entity_id,
-                    entity_type=item.record.entity_type,
-                    trust_tier=item.record.trust_tier,
-                    retrieval_channel=item.record.retrieval_channel,
-                    gloss=item.record.gloss,
-                    call_indexes=tuple(item.call_indexes),
+                    kind=record.kind,
+                    source=record.source,
+                    zh=record.zh,
+                    en=record.en,
+                    category=record.category,
+                    entity_id=record.entity_id,
+                    entity_type=record.entity_type,
+                    trust_tier=record.trust_tier,
+                    retrieval_channel=record.retrieval_channel,
+                    gloss=record.gloss,
+                    call_indexes=tuple(indexes),
                 )
-                for item in self._items
+                for record, indexes in self._items.items()
             )
             revisions = tuple(
                 dict.fromkeys(
@@ -300,19 +258,13 @@ class PromptReferenceCollector:
                     retrieval_channel=item.retrieval_channel,
                     gloss=item.gloss,
                 )
-                key = record.dedupe_key()
-                existing_idx = self._item_index_by_key.get(key)
-                if existing_idx is None:
-                    existing_idx = len(self._items)
-                    self._item_index_by_key[key] = existing_idx
-                    self._items.append(_MutableItemEntry(record))
-                item_entry = self._items[existing_idx]
+                indexes = self._items.setdefault(record, [])
                 for old_idx in item.call_indexes:
                     mapped_idx = call_index_map.get(old_idx)
                     if mapped_idx is None:
                         continue
-                    if mapped_idx not in item_entry.call_indexes:
-                        item_entry.call_indexes.append(mapped_idx)
+                    if mapped_idx not in indexes:
+                        indexes.append(mapped_idx)
             if snapshot.truncated:
                 self._truncated = True
 
@@ -387,16 +339,12 @@ def _recompute_revisions(calls: list[dict[str, Any]]) -> list[str]:
     )
 
 
-def _drop_one_item_by_priority(items: list[dict[str, Any]]) -> bool:
+def _drop_one_item_by_priority(items: list[dict[str, Any]]) -> dict[str, Any]:
     for kind in _TRIM_KIND_ORDER:
         for idx in range(len(items) - 1, -1, -1):
             if items[idx]["kind"] == kind:
-                items.pop(idx)
-                return True
-    if items:
-        items.pop()
-        return True
-    return False
+                return items.pop(idx)
+    return items.pop()
 
 
 def project_prompt_references(
@@ -423,8 +371,7 @@ def project_prompt_references(
        ``items``, and ``knowledge_revisions`` with ``truncated=True``.
     3. Shorten ``gloss`` on ``domain_knowledge`` items from last to first.
     4. Drop ``items`` one by one in fixed priority order (last to first within
-       each kind): ``domain_knowledge``, then ``dictionary_reference``, then
-       ``locked_term``.
+       each kind), keeping locked terms longest.
     5. Drop ``calls`` from last to first (recomputing ``knowledge_revisions``).
     6. Closed-loop verify the final serialized UTF-8 JSON satisfies both
        ``max_attachment_bytes`` and ``max_response_bytes`` (falling back to
@@ -484,65 +431,49 @@ def project_prompt_references(
         if effective_pr_limit is None or response_pr_limit < effective_pr_limit:
             effective_pr_limit = response_pr_limit
 
-    def _fits_real_wire_budget(candidate_body: dict[str, Any]) -> bool:
-        pr_bytes = _json_wire_bytes(candidate_body)
-        if max_attachment_bytes is not None and pr_bytes > max_attachment_bytes:
-            return False
-        if base_without_pr is not None and max_response_bytes is not None:
-            full_bytes = _json_wire_bytes(
-                {**base_without_pr, "prompt_references": candidate_body}
-            )
-            if full_bytes > max_response_bytes:
-                return False
-        return True
-
-    if effective_pr_limit is None or _fits_real_wire_budget(body):
+    if effective_pr_limit is None:
+        return body
+    size = _json_wire_bytes(body)
+    if size <= effective_pr_limit:
         return body
 
-    body["truncated"] = True
-    if _fits_real_wire_budget(body):
-        return body
+    # Compact JSON contributes exactly the encoded value at each field.
+    # Measure only changes while trimming, then verify the whole result.
+    if not body["truncated"]:
+        body["truncated"] = True
+        size -= 1  # false -> true
 
-    # Stage 1: Shorten gloss on domain_knowledge items from last to first.
-    for idx in range(len(items) - 1, -1, -1):
-        if _fits_real_wire_budget(body):
-            return body
-        if items[idx]["kind"] != "domain_knowledge":
+    for item in reversed(items):
+        if size <= effective_pr_limit:
+            break
+        gloss = item["gloss"]
+        if item["kind"] != "domain_knowledge" or not gloss:
             continue
-        original_gloss = items[idx]["gloss"]
-        if not isinstance(original_gloss, str) or not original_gloss:
+        without_gloss = size - _json_wire_bytes(gloss)
+        item["gloss"] = None
+        size = without_gloss + _json_wire_bytes(None)
+        if size > effective_pr_limit:
             continue
-        items[idx]["gloss"] = None
-        if _json_wire_bytes(body) > effective_pr_limit:
-            continue
-        lo, hi = 0, len(original_gloss)
+        lo, hi = 0, len(gloss)
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            trimmed = original_gloss[:mid].rstrip()
-            items[idx]["gloss"] = trimmed if trimmed else None
-            if _json_wire_bytes(body) <= effective_pr_limit:
+            if without_gloss + _json_wire_bytes(gloss[:mid].rstrip() or None) <= effective_pr_limit:
                 lo = mid
             else:
                 hi = mid - 1
-        final_gloss = original_gloss[:lo].rstrip()
-        items[idx]["gloss"] = final_gloss if final_gloss else None
-        if _fits_real_wire_budget(body):
-            return body
-        items[idx]["gloss"] = None
-        if _fits_real_wire_budget(body):
-            return body
+        item["gloss"] = gloss[:lo].rstrip() or None
+        break
 
-    # Stage 2: Drop items in deterministic priority order (last to first per kind).
-    while items and not _fits_real_wire_budget(body):
-        _drop_one_item_by_priority(items)
-    if _fits_real_wire_budget(body):
-        return body
+    while items and size > effective_pr_limit:
+        removed = _drop_one_item_by_priority(items)
+        size -= _json_wire_bytes(removed) + int(bool(items))  # separating comma
 
     # Stage 3: Drop calls from last to first and keep knowledge_revisions consistent.
-    while calls and not _fits_real_wire_budget(body):
+    while calls and size > effective_pr_limit:
         calls.pop()
         body["knowledge_revisions"] = _recompute_revisions(calls)
-    if _fits_real_wire_budget(body):
-        return body
+        size = _json_wire_bytes(body)
 
-    return empty_truncated
+    if _json_wire_bytes(body) > effective_pr_limit:
+        return empty_truncated
+    return body
