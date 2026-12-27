@@ -379,10 +379,14 @@ export class Document {
         && !src.some(([a, b]) => /[\r\n]/.test(source.slice(a, b)));
     }
     const to = offsets(target);
-    return Document.seed(source, target, pairs.map(([start, end, left, right]) => (
-      confirmed.some(([l, r]) => l < right && left < r)
+    const approved = [...confirmed].sort(([a], [b]) => a - b);
+    let i = 0;
+    return Document.seed(source, target, pairs.map(([start, end, left, right]) => {
+      while (i < approved.length && approved[i]![1] <= left) i += 1;
+      return i < approved.length && approved[i]![0] < right
         ? { start, end, left, right, human: true, baseline: target.slice(to.unit(left), to.unit(right)) }
-        : { start, end, left, right }))).with({ by_line: byLine });
+        : { start, end, left, right };
+    })).with({ by_line: byLine });
   }
 
   /** `units` in document order. */

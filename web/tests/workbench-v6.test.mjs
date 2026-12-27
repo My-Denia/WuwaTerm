@@ -3,9 +3,9 @@ import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { sha256Hex } from '../lib/sha256.js';
 import {
-  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, restoreParagraphProtection,
+  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, restoreParagraphProtection as resolveEntries,
 } from '../lib/workbench-protection.ts';
-import { followDraft } from '../lib/draft-ownership.ts';
+import { followDraft, planOf } from '../lib/draft-ownership.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
@@ -13,6 +13,7 @@ import { segmentParagraphs } from '../lib/tm-segment.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
+const restoreParagraphProtection = (entries, target) => resolveEntries(entries, segmentParagraphs(target));
 const fileOf = (name, text) => {
   const bytes = new TextEncoder().encode(text);
   return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
@@ -320,6 +321,21 @@ test('hundreds of own paragraphs beside one a machine wrote are saved and stay p
   const reopened = createWorkbenchController({ onPoolRefresh() {} });
   await reopened.importFile(fileOf('many.json', doc.save().content));
   assert.deepEqual(protection(reopened), protection(doc));
+});
+
+test('legacy import preserves approved origin at the relocated target, not at the old index', async () => {
+  const doc = createWorkbenchController();
+  doc.editText('source', '甲。\n\n乙。');
+  doc.editText('target', 'A.\n\nB.😀');
+  const file = JSON.parse(doc.save().content);
+  file.format = 'wuwaterm-manuscript-v7';
+  delete file.translation_state;
+  file.paragraph_protection = [entry(0, 'B.😀', 'confirmed', { source: '乙。', direction: 'en' })];
+  const reopened = createWorkbenchController();
+  assert.equal((await reopened.importFile(fileOf('older.json', JSON.stringify(file)))).status, 'imported');
+  const rows = planOf(reopened.getSnapshot().draft).done;
+  assert.deepEqual(rows.map(r => r.origin), ['machine', 'human']);
+  assert.equal(rows[1].baseline, 'B.😀');
 });
 
 test('an older file that lists 512 paragraphs says nothing of its others', async () => {
