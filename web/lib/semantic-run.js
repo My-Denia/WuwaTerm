@@ -5,128 +5,29 @@
 import { serializeWorkfile, MAX_SEMANTIC_TEXTS } from './manuscript.js';
 import { validPrecedent } from './semantic-review.js';
 import { toDocumentIssue } from './semantic-decisions.js';
-import { isBmpText } from './editor-coords.ts';
+import { offsets } from './editor-coords.ts';
 import { sentenceRangesV2 } from './segmentation.ts';
 
 const scalars = text => Array.from(text);
 
-/** Whether two UTF-16 ranges read the same, compared code unit by code unit (no sliced copies). */
-function utf16RangeEquals(a, aFrom, aTo, b, bFrom) {
-  const len = aTo - aFrom;
-  if (len < 0 || bFrom + len > b.length) return false;
-  for (let i = 0; i < len; i++) {
-    if (a.charCodeAt(aFrom + i) !== b.charCodeAt(bFrom + i)) return false;
-  }
-  return true;
-}
-
-function scalarLengthRange(text, start, end) {
-  if (isBmpText(text)) return end - start;
-  let n = end - start;
-  for (let i = start; i < end - 1; i++) {
-    const high = text.charCodeAt(i);
-    if (high >= 0xD800 && high <= 0xDBFF) {
-      const low = text.charCodeAt(i + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) { n--; i++; }
-    }
-  }
-  return n;
-}
-
-function nextScalarEnd(text, pos) {
-  const c = text.charCodeAt(pos);
-  if (c >= 0xD800 && c <= 0xDBFF && pos + 1 < text.length) {
-    const low = text.charCodeAt(pos + 1);
-    if (low >= 0xDC00 && low <= 0xDFFF) return pos + 2;
-  }
-  return pos + 1;
-}
-
-function prevScalarStart(text, end, limit) {
-  if (end - 2 >= limit) {
-    const low = text.charCodeAt(end - 1);
-    if (low >= 0xDC00 && low <= 0xDFFF) {
-      const high = text.charCodeAt(end - 2);
-      if (high >= 0xD800 && high <= 0xDBFF) return end - 2;
-    }
-  }
-  return end - 1;
-}
-
-// ---- edit tracking ----
-
-/**
- * Single replacement turning oldText into newText: longest common Unicode-scalar
- * prefix and suffix (never overlapping). null when the texts are equal.
- * When a raw UTF-16 `range` hint `{ fromUtf16, oldToUtf16, newToUtf16 }` is provided,
- * verifies that text outside the range is identical before expanding common scalar
- * prefix/suffix inward from the range boundaries, falling back to full scan on any
- * mismatch so the result is always value-identical to the full scalar scan.
- * @param {string} oldText
- * @param {string} newText
- * @param {{ fromUtf16: number, oldToUtf16: number, newToUtf16: number } | null} [range]
- * @returns {{start: number, oldEnd: number, newEnd: number} | null}
+/** Compare snapshots without editor identity. The longest equal prefix
+ * wins a tie; a real editor transaction instead uses its reported range.
+ * @param {string} before
+ * @param {string} after
  */
-export function diffSplice(oldText, newText, range = null) {
-  if (oldText === newText) return null;
-  let prefixU = 0;
-  let safeTailU = 0;
-  if (
-    range
-    && Number.isSafeInteger(range.fromUtf16)
-    && Number.isSafeInteger(range.oldToUtf16)
-    && Number.isSafeInteger(range.newToUtf16)
-    && range.fromUtf16 >= 0
-    && range.fromUtf16 <= range.oldToUtf16
-    && range.oldToUtf16 <= oldText.length
-    && range.fromUtf16 <= range.newToUtf16
-    && range.newToUtf16 <= newText.length
-    && oldText.length - range.oldToUtf16 === newText.length - range.newToUtf16
-    && utf16RangeEquals(oldText, 0, range.fromUtf16, newText, 0)
-    && utf16RangeEquals(oldText, range.oldToUtf16, oldText.length, newText, range.newToUtf16)
-  ) {
-    prefixU = range.fromUtf16;
-    if (prefixU > 0) {
-      const prev = oldText.charCodeAt(prefixU - 1);
-      if (prev >= 0xD800 && prev <= 0xDBFF) prefixU--;
-    }
-    safeTailU = oldText.length - range.oldToUtf16;
-    if (safeTailU > 0) {
-      const first = oldText.charCodeAt(oldText.length - safeTailU);
-      if (first >= 0xDC00 && first <= 0xDFFF) safeTailU--;
-    }
-  }
-  while (prefixU < oldText.length && prefixU < newText.length) {
-    const oldNext = nextScalarEnd(oldText, prefixU);
-    const newNext = nextScalarEnd(newText, prefixU);
-    const len = oldNext - prefixU;
-    if (len !== newNext - prefixU) break;
-    if (oldText.charCodeAt(prefixU) !== newText.charCodeAt(prefixU)) break;
-    if (len === 2 && oldText.charCodeAt(prefixU + 1) !== newText.charCodeAt(prefixU + 1)) break;
-    prefixU = oldNext;
-  }
-  const maxSuffixU = Math.min(oldText.length - prefixU, newText.length - prefixU);
-  let initSuffixU = Math.min(safeTailU, maxSuffixU);
-  if (initSuffixU > 0) {
-    const first = oldText.charCodeAt(oldText.length - initSuffixU);
-    if (first >= 0xDC00 && first <= 0xDFFF) initSuffixU--;
-  }
-  let oldEndU = oldText.length - initSuffixU;
-  let newEndU = newText.length - initSuffixU;
-  while (oldEndU > prefixU && newEndU > prefixU) {
-    const oldPrev = prevScalarStart(oldText, oldEndU, prefixU);
-    const newPrev = prevScalarStart(newText, newEndU, prefixU);
-    const len = oldEndU - oldPrev;
-    if (len !== newEndU - newPrev) break;
-    if (oldText.charCodeAt(oldPrev) !== newText.charCodeAt(newPrev)) break;
-    if (len === 2 && oldText.charCodeAt(oldPrev + 1) !== newText.charCodeAt(newPrev + 1)) break;
-    oldEndU = oldPrev;
-    newEndU = newPrev;
-  }
-  const start = scalarLengthRange(oldText, 0, prefixU);
-  const oldMid = scalarLengthRange(oldText, prefixU, oldEndU);
-  const newMid = scalarLengthRange(newText, prefixU, newEndU);
-  return { start, oldEnd: start + oldMid, newEnd: start + newMid };
+export function diffSplice(before, after) {
+  if (before === after) return null;
+  const old = offsets(before), next = offsets(after);
+  const limit = Math.min(before.length, after.length);
+  let first = 0, tail = 0;
+  while (first < limit && before.charCodeAt(first) === after.charCodeAt(first)) first++;
+  // A boundary inside a surrogate pair does not round-trip. Check both
+  // sides because a composition can temporarily contain an unpaired half.
+  if (old.unit(old.point(first)) !== first || next.unit(next.point(first)) !== first) first--;
+  while (tail < limit - first && before.at(-1 - tail) === after.at(-1 - tail)) tail++;
+  const a = before.length - tail, b = after.length - tail;
+  if (old.unit(old.point(a)) !== a || next.unit(next.point(b)) !== b) tail--;
+  return { start: old.point(first), oldEnd: old.point(before.length - tail), newEnd: next.point(after.length - tail) };
 }
 
 /** Coordinates only: where the span sits after the edit, or null when the edit touches it. */
@@ -143,7 +44,9 @@ export function shiftSpan(span, splice) {
 }
 
 function sliceEquals(text, span) {
-  return scalars(text).slice(span.start, span.end).join('') === span.text;
+  const at = offsets(text);
+  return span.start >= 0 && span.end <= at.length
+    && text.slice(at.unit(span.start), at.unit(span.end)) === span.text;
 }
 
 /** Map a span through one edit and check it still reads the same in newText. */
