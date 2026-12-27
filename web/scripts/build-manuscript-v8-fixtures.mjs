@@ -96,13 +96,13 @@ export function buildFixtures() {
   // The state has its own reader: none of the tree limits of the container apply to it.
   const many = translated(Array.from({ length: 600 }, (_, i) => /** @type {[string, string]} */ ([`第${i}段。`, `Paragraph ${i}.`])));
   files.set('valid-v8-many-units.json', fileOf(many));
-  // Protection, an export skeleton, profiles and records beside the state.
+  // A confirmed pairing with protection, an export skeleton, profiles and records.
   const held = JSON.parse(readFileSync(V6_PROTECTED_FILE, 'utf8'));
   files.set('valid-v8-with-v6-v7-fields.json', JSON.stringify({
     ...held,
     format: WORKFILE_FORMAT_V8,
     entity_profiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
-    translation_state: encodeState(Document.reopen(held.source, held.target, held.alignments), false),
+    translation_state: encodeState(Document.reopen(held.source, held.target, held.alignments).with({ inferred: false }), false),
   }));
   // Runs that do not add up to the text: the manuscript opens, the state is set aside and the reader says so.
   const state = encodeState(basic, false);
