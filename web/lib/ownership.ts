@@ -560,6 +560,7 @@ class _Cuts {
   readonly name: 'removed_src' | 'removed_tgt';
   /** Number → record, in order. */
   readonly held = new Map<number, Removed>();
+  readonly blocked = new Set<string>();
   count = 0;
   /** Whether every unowned line has been held against every cut one. */
   looked = false;
@@ -596,14 +597,26 @@ class _Cuts {
     }
   }
 
-  /** The earliest record that reads as `value`. */
-  take(value: string): Removed {
-    const queue = this.numbers.get(value)!;
-    const number = queue.shift()!;
-    if (!queue.length) this.numbers.delete(value);
-    const record = this.held.get(number)!;
-    this.held.delete(number);
-    return record;
+  /** A repeated spelling is not an identity. Keep its other side for review. */
+  take(value: string): readonly Piece[] {
+    const numbers = this.numbers.get(value)!;
+    if (numbers.length !== 1) {
+      this.blocked.add(value);
+      return _pieces(value, NONE, false, true);
+    }
+    this.numbers.delete(value);
+    const record = this.held.get(numbers[0]!)!;
+    this.held.delete(numbers[0]!);
+    return record[1].map(p => ({ ...p, request: null, offset: 0 }));
+  }
+
+  unresolved(edited: Parts): Set<Owner> {
+    const missing = new Set<Owner>();
+    for (const value of this.blocked) for (const i of this.numbers.get(value)!) {
+      for (const p of this.held.get(i)![1]) for (const key of p.owners) missing.add(key);
+    }
+    for (const key of _keys(edited)) missing.delete(key);
+    return missing;
   }
 }
 
@@ -623,7 +636,7 @@ function _match(
     if ((i && patches[i - 1]![1] > x) || (i < starts.length && starts[i]! < y)) continue;
     if (!arrived.has(`${x}:${y}`) && [..._cut(_cut(parts, x)[1], y - x)[0]].some(p => p.owners.length)) continue;
     starts.splice(i, 0, x);
-    patches.splice(i, 0, [x, y, cuts.take(value)[1].map(p => ({ ...p, request: null, offset: 0 }))]);
+    patches.splice(i, 0, [x, y, cuts.take(value)]);
   }
   return patches;
 }
@@ -724,6 +737,13 @@ export function spliced(doc: Document, splices: readonly Splice[]): Document {
       gained[name] += _gain(now[name], from, to, splice.text);
       now = _splice(now, cuts, name, from, to, splice.text, splice.rewrite);
       good = splice.start;
+    }
+    if (cuts.blocked.size) {
+      // Neither half of a disputed move is new text for automatic pairing.
+      const other = name === 'target' ? 'src' : 'tgt';
+      const missing = cuts.unresolved(name === 'target' ? now.tgt : now.src);
+      now = now.with({ [other]: Parts.of(Array.from(now[other], p =>
+        p.owners.some(key => missing.has(key)) ? { ...p, mixed: true } : p)) });
     }
     now = now.with({ [cuts.name]: [...cuts.held.values()] });
   }
@@ -1387,6 +1407,7 @@ function _blocks(
   const ends: number[] = [];
   const holders: (readonly Owner[])[] = [];
   const written = _ranges(doc.tgt);
+  let disputed = false;
   // Owners whose translation is read again after another's: part of it moved.
   let last: readonly Owner[] = NONE;
   const split = new Set<Owner>();
@@ -1402,6 +1423,10 @@ function _blocks(
     }
   };
   for (const [x, y, p] of written) {
+    if (p.mixed && p.owners.every(key => !live.has(key))) {
+      disputed = true;
+      continue;
+    }
     if (!p.owners.length) {
       manual.push([x, y, !p.original]);
       idle.push(x);
@@ -1433,7 +1458,7 @@ function _blocks(
   }
   if (revised.size) {
     for (const [x, y, p] of written) {
-      if (p.owners.every(key => !live.has(key)) && p.owners.some(key => revised.has(key))) manual.push([x, y, !p.original]);
+      if (!p.mixed && p.owners.every(key => !live.has(key)) && p.owners.some(key => revised.has(key))) manual.push([x, y, !p.original]);
     }
     manual.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
   }
@@ -1475,11 +1500,13 @@ function _blocks(
     above = keys.size ? p.owners : null; // a stretch without keys ends the run of one list
     let prev = blocks.at(-1) ?? null;
     if (!keys.size) {
-      if (!prev || prev.keys.size) {
+      const ambiguous = disputed && p.mixed;
+      if (!prev || prev.keys.size || (prev.changed !== ambiguous && _break(doc.source.slice(prev.end, a)))) {
         prev = _block(a, b, new Map());
         blocks.push(prev);
       }
       prev.end = b;
+      prev.changed ||= ambiguous;
       continue;
     }
     let changed = !p.original || p.mixed;
@@ -1799,6 +1826,10 @@ function _plan(given: Document, rule: Rule): InnerPlan {
         for (const key of block.keys.keys()) used.add(key);
         if (counted.size && [...block.keys.keys()].some(key => counted.has(key.unit))) warn(a, b, 'counted');
       } else done.push({ start: a, end: b, origin: 'machine' });
+      continue;
+    }
+    if (block.changed) {
+      warn(a, b, 'ambiguous');
       continue;
     }
     const lo = prev ? prev.right : 0;

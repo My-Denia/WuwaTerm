@@ -584,7 +584,23 @@
     "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
     "reopen": false,
     "edits": [{"side": "source", "start": 0, "end": 4, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nA\nA\nC"}],
-    "expected": {"source": "B\nA\nA\nC", "target": "a\na\nb", "pending": [{"start": 6, "end": 7, "at": 5}], "notices": [{"kind": "order", "first": 2, "last": 2}, {"kind": "order", "first": 3, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}, {"start": 2, "end": 3, "origin": "machine", "target": "a"}, {"start": 4, "end": 5, "origin": "machine", "target": "a"}]}
+    "expected": {"source": "B\nA\nA\nC", "target": "a\na\nb", "pending": [{"start": 6, "end": 7, "at": 5}], "notices": [{"kind": "ambiguous", "first": 2, "last": 3}], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}]}
+  },
+  {
+    "name": "two-cuts-one-return-source",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "source", "start": 0, "end": 2, "text": ""}, {"side": "source", "start": 0, "end": 2, "text": ""}, {"side": "source", "start": 1, "end": 1, "text": "\nA"}, {"op": "undo"}, {"op": "redo"}, {"op": "save"}],
+    "source": "A\nA\nB",
+    "target": "a\nx\nb",
+    "expected": {"source": "B\nA", "target": "a\nx\nb", "pending": [], "done": [{"start": 0, "end": 1, "origin": "machine", "target": "b"}], "notices": [{"kind": "ambiguous", "first": 2, "last": 2}]}
+  },
+  {
+    "name": "two-cuts-one-return-target",
+    "units": [{"start": 0, "end": 1, "left": 0, "right": 1}, {"start": 2, "end": 3, "left": 2, "right": 3}, {"start": 4, "end": 5, "left": 4, "right": 5}],
+    "edits": [{"side": "target", "start": 0, "end": 2, "text": ""}, {"side": "target", "start": 0, "end": 2, "text": ""}, {"side": "target", "start": 1, "end": 1, "text": "\nA"}, {"op": "undo"}, {"op": "redo"}, {"op": "save"}],
+    "target": "A\nA\nB",
+    "source": "a\nx\nb",
+    "expected": {"target": "B\nA", "source": "a\nx\nb", "pending": [], "done": [{"start": 4, "end": 5, "origin": "machine", "target": "B"}], "notices": [{"kind": "ambiguous", "first": 1, "last": 2}]}
   },
   {
     "name": "move-hard-line",
