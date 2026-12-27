@@ -102,7 +102,6 @@ export type KnowledgeLookupRequestManager = {
   clearIfCurrent(controller: AbortController): void;
 };
 
-const GLOSS_PREVIEW_SCALARS = 120;
 const FALLBACK: Failure = { status: 'unavailable', reason: 'site_response_invalid' };
 
 function isFailure(value: unknown): value is Failure {
@@ -118,12 +117,6 @@ async function readPayload(response: Response): Promise<unknown> {
   } catch {
     return FALLBACK;
   }
-}
-
-function previewGloss(text: string): { text: string; clipped: boolean } {
-  const scalars = Array.from(text);
-  if (scalars.length <= GLOSS_PREVIEW_SCALARS) return { text, clipped: false };
-  return { text: `${scalars.slice(0, GLOSS_PREVIEW_SCALARS).join('')}…`, clipped: true };
 }
 
 export function KnowledgeLookup({
@@ -167,9 +160,6 @@ export function KnowledgeLookup({
   };
 
   const [open, setOpen] = useState(false);
-  const [expandedGloss, setExpandedGloss] = useState<Record<string, boolean>>({});
-  const [expandedContexts, setExpandedContexts] = useState<Record<string, boolean>>({});
-  const [expandedRelations, setExpandedRelations] = useState<Record<string, boolean>>({});
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const localControllerRef = useRef<AbortController | null>(null);
 
@@ -220,9 +210,6 @@ export function KnowledgeLookup({
 
     const controller = new AbortController();
     setActiveController(controller);
-    setExpandedGloss({});
-    setExpandedContexts({});
-    setExpandedRelations({});
     updatePersisted({ submittedQuery: clean, state: { kind: 'loading', submittedQuery: clean } });
 
     try {
@@ -272,9 +259,6 @@ export function KnowledgeLookup({
 
   function clearQuery() {
     setActiveController(null);
-    setExpandedGloss({});
-    setExpandedContexts({});
-    setExpandedRelations({});
     updatePersisted({ query: '', submittedQuery: '', state: { kind: 'idle' } });
     inputRef.current?.focus();
   }
@@ -310,10 +294,6 @@ export function KnowledgeLookup({
     } catch {
       /* clipboard unavailable: text stays selectable */
     }
-  }
-
-  function toggleMap(setter: React.Dispatch<React.SetStateAction<Record<string, boolean>>>, key: string) {
-    setter(prev => ({ ...prev, [key]: !prev[key] }));
   }
 
   const chipClass = (key: string) => `chip-button ${copiedKey === key ? 'chip-copied' : ''}`;
@@ -427,111 +407,83 @@ export function KnowledgeLookup({
 
             {state.data.hits.map((hit, i) => {
               const hitKey = `${hit.entity_id}:${i}`;
-              const glossInfo = hit.context_gloss ? previewGloss(hit.context_gloss) : null;
-              const glossOpen = Boolean(expandedGloss[hitKey]);
-              const glossId = `${baseId}-gloss-${i}`;
+              const excerpt = hit.entity_type === 'echo_skill';
               const contexts = hit.contexts ?? [];
-              const contextsOpen = Boolean(expandedContexts[hitKey]);
-              const contextsId = `${baseId}-contexts-${i}`;
               const relations = hit.relations ?? [];
-              const relationsOpen = Boolean(expandedRelations[hitKey]);
-              const relationsId = `${baseId}-relations-${i}`;
 
               return (
                 <article className="term-result" key={hitKey} data-testid="knowledge-hit">
-                  <div className="term-pair">
-                    <strong>{hit.zh}</strong>
-                    <span>{hit.en}</span>
-                  </div>
                   <p className="my-terms-meta">
-                    <span className="my-terms-badge">{k.lockNote}</span>
+                    <strong>{entityTypeLabel(lang, hit.entity_type)}</strong>
+                    <span>{k.trustTiers[hit.trust_tier] ?? hit.trust_tier}</span>
+                    <span className="my-terms-badge">{excerpt ? k.descriptionExcerpt : k.lockNote}</span>
                   </p>
-                  <dl>
-                    {hit.source_surface && (
-                      <div>
-                        <dt>{k.sourceSurface}</dt>
-                        <dd>{hit.source_surface}</dd>
-                      </div>
-                    )}
-                    <div>
-                      <dt>{k.entityType}</dt>
-                      <dd>{entityTypeLabel(lang, hit.entity_type)}</dd>
-                    </div>
-                    <div>
-                      <dt>{k.trustTier}</dt>
-                      <dd>{k.trustTiers[hit.trust_tier] ?? hit.trust_tier}</dd>
-                    </div>
-                    <div>
-                      <dt>{k.channel}</dt>
-                      <dd>{k.channels[hit.retrieval_channel] ?? hit.retrieval_channel}</dd>
-                    </div>
-                    <div>
-                      <dt>{k.entityId}</dt>
-                      <dd>{hit.entity_id}</dd>
-                    </div>
-                    {(hit.source_file || hit.source_id) && (
-                      <div>
-                        <dt>{k.sourceLocation}</dt>
-                        <dd>{[hit.source_file, hit.source_id].filter(Boolean).join(' · ')}</dd>
-                      </div>
-                    )}
-                  </dl>
-
-                  {glossInfo && (
-                    <div className="finding-basis" data-testid="knowledge-gloss">
-                      <p id={glossId}>
-                        <strong>{k.glossHeading}{joiner}</strong>
-                        {glossInfo.clipped && !glossOpen ? glossInfo.text : hit.context_gloss}
-                      </p>
-                      {glossInfo.clipped && (
-                        <button
-                          type="button"
-                          className="text-button"
-                          aria-expanded={glossOpen}
-                          aria-controls={glossId}
-                          onClick={() => toggleMap(setExpandedGloss, hitKey)}
-                        >
-                          {glossOpen ? k.glossHide : k.glossShow}
-                        </button>
-                      )}
-                    </div>
+                  {excerpt ? (
+                    <div className="finding-basis"><p>{hit.zh}</p><p>{hit.en}</p></div>
+                  ) : (
+                    <div className="term-pair"><strong>{hit.zh}</strong><span>{hit.en}</span></div>
                   )}
-
-                  {hit.match_reason && (
-                    <div className="finding-basis" data-testid="knowledge-match-reason">
-                      <p>
-                        <strong>{k.matchReasonHeading}{joiner}</strong>
-                        {k.evidenceKinds[hit.match_reason.evidence_kind] ?? hit.match_reason.evidence_kind}
-                        {' · '}
-                        {k.matchAllChannels}{joiner}{hit.match_reason.channels.map(ch => k.channels[ch] ?? ch).join(', ')}
-                      </p>
-                      {hit.match_reason.matched_spans.length > 0 && (
-                        <p>
-                          {k.matchSpans}{joiner}{hit.match_reason.matched_spans
-                            .map(span => fill(k.matchSpanItem, { start: span.start, end: span.end }))
-                            .join(', ')}
-                        </p>
+                  <details className="finding-basis">
+                    <summary>{k.matchReasonHeading} · {k.sourceLocation}</summary>
+                    <dl>
+                      {hit.source_surface && (
+                        <div>
+                          <dt>{k.sourceSurface}</dt>
+                          <dd>{hit.source_surface}</dd>
+                        </div>
                       )}
-                      <p>
-                        {k.matchGraphBoosted}{joiner}{hit.match_reason.graph_boosted
-                          ? fill(k.matchGraphYes, { anchors: hit.match_reason.anchor_entity_ids.join(', ') })
-                          : k.matchGraphNo}
-                      </p>
-                    </div>
+                      <div>
+                        <dt>{k.channel}</dt>
+                        <dd>{k.channels[hit.retrieval_channel] ?? hit.retrieval_channel}</dd>
+                      </div>
+                      <div>
+                        <dt>{k.entityId}</dt>
+                        <dd>{hit.entity_id}</dd>
+                      </div>
+                      {(hit.source_file || hit.source_id) && (
+                        <div>
+                          <dt>{k.sourceLocation}</dt>
+                          <dd>{[hit.source_file, hit.source_id].filter(Boolean).join(' · ')}</dd>
+                        </div>
+                      )}
+                    </dl>
+
+                    {hit.match_reason && (
+                      <div className="finding-basis" data-testid="knowledge-match-reason">
+                        <p>
+                          <strong>{k.matchReasonHeading}{joiner}</strong>
+                          {k.evidenceKinds[hit.match_reason.evidence_kind] ?? hit.match_reason.evidence_kind}
+                          {' · '}
+                          {k.matchAllChannels}{joiner}{hit.match_reason.channels.map(ch => k.channels[ch] ?? ch).join(', ')}
+                        </p>
+                        {hit.match_reason.matched_spans.length > 0 && (
+                          <p>
+                            {k.matchSpans}{joiner}{hit.match_reason.matched_spans
+                              .map(span => fill(k.matchSpanItem, { start: span.start, end: span.end }))
+                              .join(', ')}
+                          </p>
+                        )}
+                        <p>
+                          {k.matchGraphBoosted}{joiner}{hit.match_reason.graph_boosted
+                            ? fill(k.matchGraphYes, { anchors: hit.match_reason.anchor_entity_ids.join(', ') })
+                            : k.matchGraphNo}
+                        </p>
+                      </div>
+                    )}
+
+                  </details>
+
+                  {hit.context_gloss && (
+                    <details className="finding-basis" data-testid="knowledge-gloss">
+                      <summary>{k.glossHeading}</summary>
+                      <p>{hit.context_gloss}</p>
+                    </details>
                   )}
 
                   {contexts.length > 0 && (
-                    <div className="finding-basis" data-testid="knowledge-contexts">
-                      <button
-                        type="button"
-                        className="text-button"
-                        aria-expanded={contextsOpen}
-                        aria-controls={contextsId}
-                        onClick={() => toggleMap(setExpandedContexts, hitKey)}
-                      >
-                        {fill(contextsOpen ? k.contextsHide : k.contextsShow, { n: contexts.length })}
-                      </button>
-                      <div id={contextsId} hidden={!contextsOpen}>
+                    <details className="finding-basis" data-testid="knowledge-contexts">
+                      <summary>{fill(k.contextsShow, { n: contexts.length })}</summary>
+                      <div>
                         {contexts.map((ctx, ci) => (
                           <div key={`${hitKey}-ctx-${ci}`} className="choice-record">
                             <p>
@@ -545,21 +497,13 @@ export function KnowledgeLookup({
                           </div>
                         ))}
                       </div>
-                    </div>
+                    </details>
                   )}
 
                   {relations.length > 0 && (
-                    <div className="finding-basis" data-testid="knowledge-relations">
-                      <button
-                        type="button"
-                        className="text-button"
-                        aria-expanded={relationsOpen}
-                        aria-controls={relationsId}
-                        onClick={() => toggleMap(setExpandedRelations, hitKey)}
-                      >
-                        {fill(relationsOpen ? k.relationsHide : k.relationsShow, { n: relations.length })}
-                      </button>
-                      <ul id={relationsId} hidden={!relationsOpen}>
+                    <details className="finding-basis" data-testid="knowledge-relations">
+                      <summary>{fill(k.relationsShow, { n: relations.length })}</summary>
+                      <ul>
                         {relations.map((rel, ri) => (
                           <li key={`${hitKey}-rel-${ri}`}>
                             <p>
@@ -575,7 +519,7 @@ export function KnowledgeLookup({
                           </li>
                         ))}
                       </ul>
-                    </div>
+                    </details>
                   )}
 
                   <div className="term-actions">
@@ -593,20 +537,22 @@ export function KnowledgeLookup({
                     >
                       {copiedKey === `${hitKey}-en` ? k.copied : k.copyEn}
                     </button>
-                    <button
-                      type="button"
-                      className={chipClass(`${hitKey}-pair`)}
-                      onClick={() => void copyText(`${hitKey}-pair`, `${hit.zh} (${hit.en})`)}
-                    >
-                      {copiedKey === `${hitKey}-pair` ? k.copied : k.copyPair}
-                    </button>
+                    {!excerpt && (
+                      <button
+                        type="button"
+                        className={chipClass(`${hitKey}-pair`)}
+                        onClick={() => void copyText(`${hitKey}-pair`, `${hit.zh} (${hit.en})`)}
+                      >
+                        {copiedKey === `${hitKey}-pair` ? k.copied : k.copyPair}
+                      </button>
+                    )}
                   </div>
                 </article>
               );
             })}
 
-            <div className="finding-basis" data-testid="knowledge-provenance">
-              <p><strong>{k.provenanceHeading}</strong></p>
+            <details className="finding-basis" data-testid="knowledge-provenance">
+              <summary>{k.provenanceHeading} · {state.data.source_provenance.source_game_version ?? k.provenanceNotProvided}</summary>
               <dl>
                 <div className="provenance-row">
                   <dt>{k.provenanceKnowledgeRev}</dt>
@@ -637,7 +583,7 @@ export function KnowledgeLookup({
                   <dd>{state.data.source_provenance.terms_db_revision}</dd>
                 </div>
               </dl>
-            </div>
+            </details>
 
             <RequestId value={state.data.request_id} />
           </div>
