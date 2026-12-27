@@ -175,7 +175,7 @@ const _NEAR = 64;
 
 // A rewrite of many lines gives every one of them the same long owner list. What follows reads such a list once, however
 // many pieces hold it.
-export function ownerLists(pieces: Iterable<Piece>): (readonly Owner[])[] {
+function ownerLists(pieces: Iterable<Piece>): (readonly Owner[])[] {
   const found = new Set<readonly Owner[]>();
   for (const p of pieces) if (p.owners.length) found.add(p.owners);
   return [...found];
@@ -577,6 +577,8 @@ class _Cuts {
     return this.numbers.has(value);
   }
 
+  unique(value: string): boolean { return this.numbers.get(value)?.length === 1; }
+
   get empty(): boolean {
     return !this.numbers.size;
   }
@@ -610,7 +612,7 @@ class _Cuts {
  * that has just `arrived`.
  */
 function _match(
-  text: string, parts: Parts, spans: readonly Span[], cuts: _Cuts, arrived: ReadonlySet<string> = new Set(),
+  text: string, parts: Parts, spans: readonly Span[], cuts: _Cuts, arrived: ReadonlySet<string>,
 ): Patch[] {
   const patches: Patch[] = [];
   const starts: number[] = [];
@@ -633,40 +635,38 @@ function* _lines_reading(text: string, value: string): Iterable<Span> {
   }
 }
 
-/**
- * Match whole lines in document order, retaining unowned runs inside a cut line, and recover the originally written
- * spelling after a character-at-a-time cut: the pass a plan makes over a whole side.
- */
-function _recover(doc: Document, side: Side): Document {
+/** Keep the identity of one intact unit deleted in stages, not its last character. */
+function cutLine(record: Removed, side: Side, missing: ReadonlySet<Owner>): Removed {
+  const [value, parts] = record;
+  const key = parts[0]?.owners[0];
+  if (key && missing.has(key) && parts.every(p => p.original && !p.mixed && p.owners.length === 1 && p.owners[0] === key)) {
+    const line = key[side];
+    if (value !== line && line.includes(value) && !/[\r\n]/.test(line)) return [line, _pieces(line, [key], true)];
+  }
+  return record;
+}
+
+/** Old local drafts could still hold a fragment after its line was retyped. */
+export function restoreCuts(doc: Document, side: Side): Document {
   const name = side === 'source' ? 'src' : 'tgt';
-  const text = doc[side];
+  const removed = side === 'source' ? 'removed_src' : 'removed_tgt';
+  const records = doc[removed];
   const parts = doc[name];
-  if (!parts.runs.some(run => run.loose)) return doc;
-  const cuts = new _Cuts(doc, side);
-  const kept = cuts.count; // what follows is rebuilt each time, never remembered
-  const seen = _keys(parts);
-  const known = new Map<Owner, Set<string>>();
-  for (const [value, pieces] of cuts.held.values()) {
-    for (const keys of ownerLists(pieces)) {
-      for (const key of keys) {
-        const values = known.get(key);
-        if (values) values.add(value);
-        else known.set(key, new Set([value]));
-      }
-    }
+  if (!records.length || !parts.runs.some(run => run.loose)) return doc;
+  const missing = _keys(side === 'source' ? doc.tgt : doc.src);
+  for (const key of _keys(parts)) missing.delete(key);
+  const lines = records.map(record => cutLine(record, side, missing));
+  const possible = new Set(lines.flatMap(([line], i) => lines[i] !== records[i] ? [line] : []));
+  if (!possible.size) return doc;
+  const text = doc[side];
+  const cuts = new _Cuts(doc.with({ [removed]: lines }), side);
+  const spans = new Map<string, Span | null>();
+  for (const span of _rows(text)) {
+    const line = text.slice(...span);
+    if (possible.has(line) && cuts.unique(line)) spans.set(line, spans.has(line) ? null : span);
   }
-  const spelled: Removed[] = [];
-  for (const keys of ownerLists(doc[side === 'source' ? 'tgt' : 'src'])) {
-    for (const key of keys) {
-      if (seen.has(key)) continue;
-      seen.add(key);
-      if (!known.get(key)?.has(key[side])) spelled.push([key[side], _pieces(key[side], [key], true)]);
-    }
-  }
-  cuts.add(spelled);
-  const patches = _match(text, parts, _rows(text), cuts);
-  const saved = [...cuts.held].filter(([number]) => number < kept).map(([, record]) => record);
-  return doc.with({ [name]: _bind(parts, patches), [cuts.name]: saved });
+  const patches = _match(text, parts, [...spans.values()].filter((v): v is Span => !!v), cuts, new Set());
+  return patches.length ? doc.with({ [name]: _bind(parts, patches), [removed]: [...cuts.held.values()] }) : doc;
 }
 
 /**
@@ -930,7 +930,8 @@ function _splice(
     if (!whole && !vanished.size) continue;
     const group = [..._cut(_cut(doc[name], a + lo)[1], hi - lo)[0]];
     if (group.some(p => (whole ? p.owners.length > 0 : p.owners.some(key => vanished.has(key))))) {
-      records.push([old.slice(a + lo, a + hi), group]);
+      const record: Removed = [old.slice(a + lo, a + hi), group];
+      records.push(whole ? cutLine(record, side, vanished) : record);
     }
   }
   const written = old.slice(0, start) + text + old.slice(end);
@@ -1759,7 +1760,6 @@ function _plan(given: Document, rule: Rule): InnerPlan {
     notices.push({ kind, first, last: bisect(breaks, Math.max(a, b - 1)) + 1 });
   };
 
-  doc = _recover(_recover(doc, 'source'), 'target');
   const srcRanges = _ranges(doc.src);
   const changed = _changed(doc, _keys(doc.tgt), srcRanges);
   const replaced = _replaceable(doc, changed);
@@ -2323,16 +2323,20 @@ export const guarded = (doc: Document): boolean => doc.tgt.runs.some(run => [...
 export const keeping = (doc: Document, next: Document): Document => (
   !guarded(doc) || guarded(next) ? next : stand(next, ({ stood }) => (stood ? false : MANUAL)));
 
-export { SPACE, _changed, _keys, _pieces, _ranges, _recover, _rows };
+export { SPACE, _changed, _keys, _pieces, _ranges, _rows };
 
-/** Count only existing, ordered links. Equal paragraph counts alone cannot establish a match. */
-export function proposedCount(doc: Document): number {
-  if (!doc.inferred || doc.uncertain) return 0;
+/** Existing ordered links in string coordinates. Equal counts alone cannot establish a match. */
+export function proposedPairs(doc: Document) {
+  if (!doc.inferred || doc.uncertain) return [];
   const [src, tgt] = _paired(doc.source, doc.target);
-  if (src.length < 2 || src.length !== tgt.length) return 0;
-  const actual = _translations_of(doc, src.map(span => trim(doc.source, ...span)));
-  return actual.every((span, i) => {
-    const [start, end] = trim(doc.target, ...tgt[i]!);
-    return span?.[0] === start && span[1] === end;
-  }) ? src.length : 0;
+  if (src.length < 2 || src.length !== tgt.length) return [];
+  const source = src.map(span => trim(doc.source, ...span));
+  const actual = _translations_of(doc, source);
+  const pairs = [];
+  for (const [i, span] of source.entries()) {
+    const target = trim(doc.target, ...tgt[i]!);
+    if (actual[i]?.[0] !== target[0] || actual[i]?.[1] !== target[1]) return [];
+    pairs.push({ source: span, target });
+  }
+  return pairs;
 }

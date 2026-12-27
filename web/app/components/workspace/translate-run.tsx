@@ -7,12 +7,13 @@ import { documentOf, isUnsaid, noticesToSay, planOf } from '../../../lib/draft-o
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
-import { proposedCount, numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
+import { proposedPairs, numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
+import { scalarOffset, type Span } from '../../../lib/workbench-model';
 import { EMPTY_DRAFT } from '../../../lib/workbench-store';
 import { RunActions, RunProgress } from '../run-status';
 
@@ -98,7 +99,8 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   undoTop: s.history.at(-1)?.serial,
 });
 
-export const TranslateRun = memo(function TranslateRun({ doc, lang, translationClosed, copied, onCopy, translate, mismatch, children }: {
+export const TranslateRun = memo(function TranslateRun({ doc, lang, onJumpTo, translationClosed, copied, onCopy, translate, mismatch, children }: {
+  onJumpTo: (side: 'source' | 'target', span: Span) => void;
   doc: WorkbenchController;
   lang: UiLanguage;
   translationClosed: boolean;
@@ -147,8 +149,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   // A retranslation interrupted after it wrote over the previous translation: the way back, beside going on.
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
-  const count = useMemo(() => !runActive && deferred.draft.alignments === null && isUnsaid(deferred.draft)
-    ? proposedCount(documentOf(deferred.draft)) : 0, [runActive, deferred.draft]);
+  const [comparing, setComparing] = useState(false);
+  const pairs = useMemo(() => !runActive && deferred.draft.alignments === null && isUnsaid(deferred.draft)
+    ? proposedPairs(documentOf(deferred.draft)) : [], [runActive, deferred.draft]);
   const ask = resumeText === 'ask' ? planOf(deferred.draft).short[0] : undefined;
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
@@ -186,8 +189,24 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
 
   return <>
     {translate && !inBlock && <div className="actions">{translate}</div>}
-    {count > 0 && deferred.draft === draft && !ask && <div className="long-translate">
-      <p>{fill(s.checkOrder, { count })}</p>
+    {pairs.length > 0 && deferred.draft === draft && !ask && <div className="long-translate pair-check">
+      <p>{fill(s.checkOrder, { count: pairs.length })}</p>
+      <details onToggle={event => setComparing(event.currentTarget.open)}>
+        <summary>{s.compareOrder}</summary>
+        {comparing && <ol>{pairs.map((pair, i) => <li key={i}>
+          <button type="button" onClick={() => {
+            if (doc.getSnapshot().draft !== draft) return;
+            for (const side of ['source', 'target'] as const) {
+              const [a, b] = pair[side];
+              const at = offsets(draft[side]);
+              onJumpTo(side, { start: scalarOffset(at.point(a)), end: scalarOffset(at.point(b)), text: draft[side].slice(a, b) });
+            }
+          }}>
+            <span>{draft.source.slice(...pair.source)}</span>
+            <span>{draft.target.slice(...pair.target)}</span>
+          </button>
+        </li>)}</ol>}
+      </details>
       <button type="button" className="text-button" disabled={tmPreparing} onClick={() => doc.confirmOrder(draft)}>{s.confirmOrder}</button>
     </div>}
     {ask ? <AskMissing key={`${ask.translated}:${ask.paragraphs.join(';')}`} source={deferred.draft.source} short={ask} lang={lang}

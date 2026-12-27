@@ -13,7 +13,7 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { protectedLines } from '../../../lib/workbench-protection';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
-import type { CompatibleCopyTarget, ScalarOffset } from '../../../lib/workbench-model';
+import type { CompatibleCopyTarget, ScalarOffset, Span } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
   type EditorEdit,
@@ -112,6 +112,7 @@ type Props = {
   sourceHighlights: readonly EditorHighlight[] | null | undefined;
   targetHighlights: readonly EditorHighlight[] | null | undefined;
   omittedHighlights?: number;
+  onJumpTo: (side: 'source' | 'target', span: Span) => void;
   sourceEditor: RefObject<EditorSurfaceHandle | null>;
   targetEditor: RefObject<EditorSurfaceHandle | null>;
   fileBox: RefObject<HTMLInputElement | null>;
@@ -186,6 +187,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   sourceHighlights,
   targetHighlights,
   omittedHighlights = 0,
+  onJumpTo,
   sourceEditor,
   targetEditor,
   fileBox,
@@ -376,7 +378,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         : fill(sm.mismatchInEditor, { n: manualSplits })}{' '}
     <button type="button" className="text-button" onClick={showManualSplits}>{sm.mismatchOpen}</button>
   </p>;
-  const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={translationClosed} copied={copied}
+  const translateRun = !quick && <TranslateRun onJumpTo={onJumpTo} doc={doc} lang={lang} translationClosed={translationClosed} copied={copied}
     onCopy={onCopyTranslation} translate={longSource && translateButton} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;
   const viewTools = <>
     <button
