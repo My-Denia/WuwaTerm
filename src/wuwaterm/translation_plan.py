@@ -1865,12 +1865,30 @@ def render_context_instruction(
             )
             + "\n"
         )
+    if preselected_user_glossary_references is not None:
+        selected_references = tuple(preselected_user_glossary_references)
+    else:
+        glossary = tuple(getattr(context, "user_glossary_references", ()) or ())
+        selected_references = select_prompt_references(
+            glossary,
+            direction="zh" if to_chinese else "en",
+            official_surfaces=official_surfaces,
+        )
     anchor = getattr(context, "document_anchor", None)
     if anchor is not None:
         topic, heading, _entities, renderings, path, profiles = bounded_anchor_parts(
             anchor
         )
         renderings = non_official_renderings(renderings, official_surfaces)
+        # An earlier model may simply have copied this preference. Repeating
+        # it as independent evidence gives it undue weight in the next segment.
+        if renderings and selected_references:
+            supplied = {(ref.source, ref.target) for ref in selected_references}
+            renderings = tuple(
+                item for item in renderings
+                if item.authority != RENDERING_AUTHORITY_AUTO
+                or (item.source, item.target) not in supplied
+            )
         profiles = non_official_entity_profiles(profiles, official_surfaces)
         if topic or heading or renderings or path or profiles:
             anchor_payload: dict[str, object] = {
@@ -1923,15 +1941,6 @@ def render_context_instruction(
                     [profile.as_prompt_dict() for profile in profiles],
                     ensure_ascii=False,
                 ) + "\n"
-    if preselected_user_glossary_references is not None:
-        selected_references = tuple(preselected_user_glossary_references)
-    else:
-        glossary = tuple(getattr(context, "user_glossary_references", ()) or ())
-        selected_references = select_prompt_references(
-            glossary,
-            direction="zh" if to_chinese else "en",
-            official_surfaces=official_surfaces,
-        )
     if selected_references:
         text += templates.user_glossary + templates.user_glossary_header + json.dumps(
             [reference.as_prompt_dict() for reference in selected_references],

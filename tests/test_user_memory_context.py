@@ -907,3 +907,27 @@ def test_fetch_pinned_source_http_on_progress_callback_accuracy(
             transport=httpx.MockTransport(handler),
             on_progress="not-callable",  # type: ignore[arg-type]
         )
+
+
+def test_local_preference_is_not_repeated_as_automatic_evidence() -> None:
+    from wuwaterm.document_anchor import EstablishedRendering
+
+    def render(authority: str, target: str) -> str:
+        return render_context_instruction(
+            TranslationContext(
+                document_anchor=DocumentAnchor(
+                    established_renderings=(EstablishedRendering("速切", target, authority),)
+                ),
+                user_glossary_references=(
+                    UserGlossaryReference("1", "速切", "quick-swap", "en", "community_term"),
+                ),
+            ),
+            to_chinese=False,
+        )
+
+    single = render("auto", "quick-swap")
+    assert single.count('"target": "quick-swap"') == 1
+    assert USER_GLOSSARY_HEADER in single
+    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER not in single
+    assert DOCUMENT_ANCHOR_CONFIRMED_RENDERINGS_HEADER in render("human", "quick-swap")
+    assert DOCUMENT_ANCHOR_TENTATIVE_RENDERINGS_HEADER in render("auto", "fast-swap")
