@@ -38,8 +38,6 @@ export type DocumentInput = {
   scope: readonly Range[] | null;
   /** The translated parts, as `plan` of lib/ownership.ts lists them. */
   done: readonly DoneRow[];
-  /** Whether the page itself says a person stands behind a part: it is in the memory, reviewed or protected. */
-  confirmed: (part: DoneRow, source: string) => boolean;
   documentMemory: boolean;
   promptReferences: boolean;
   drafts: boolean;
@@ -137,17 +135,15 @@ export function documentRequest(input: DocumentInput) {
     }
   }
   const done = history.map(part => {
-    const confirmed = input.confirmed(part, cut(part.start, part.end));
+    // Origin belongs to this occurrence. Matching another protected line or TM entry proves nothing about it.
     const refs = (part.refs ?? [])
       .filter(ref => input.references || (ref.kind !== 'user_glossary' && ref.kind !== 'memory_reference'));
-    // Beside a confirmed part, an earlier text equal to it would tell Core that nothing in it was confirmed.
-    const baseline = confirmed && part.baseline?.trim() === part.target?.trim() ? undefined : part.baseline;
     return {
       start: part.start,
       end: part.end,
       ...(part.target !== undefined && (documentMemory || context.has(part)) ? { target: part.target } : {}),
-      origin: confirmed ? 'human' as const : part.origin,
-      ...(documentMemory && baseline ? { baseline } : {}),
+      origin: part.origin,
+      ...(documentMemory && part.baseline ? { baseline: part.baseline } : {}),
       ...(documentMemory && refs.length ? { refs } : {}),
     };
   });
