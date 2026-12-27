@@ -2,7 +2,7 @@
 // references; this module only says which source ranges are translated, by whom, and what the user chose. Every offset
 // is a Unicode scalar index. Zero React imports.
 import { sanitizeEntityProfiles } from './entity-profiles.ts';
-import type { DoneRow, Ref } from './ownership.ts';
+import { bisectRight, offsets, type DoneRow, type Ref } from './ownership.ts';
 import { selectUserGlossaryReferences, type TermbaseEntry } from './termbase.ts';
 import { segmentParagraphs } from './tm-segment.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
@@ -17,7 +17,6 @@ const MIN_EXAMPLE_PARAGRAPHS = 200;
 const ENCODER = new TextEncoder();
 const utf8Bytes = (text: string) => ENCODER.encode(text).byteLength;
 const chars = (text: string) => Array.from(text);
-const cut = (list: readonly string[], range: Range) => list.slice(range.start, range.end).join('');
 
 /** Core's reading of prompt references as `done[].refs`, in the order returned. */
 export function refsFrom(items: readonly PromptReferenceItem[] | null | undefined, direction: 'en' | 'zh'): Ref[] {
@@ -56,12 +55,20 @@ export type DocumentInput = {
  * When TM examples stop early (at `MAX_EXAMPLE_PARAGRAPHS` or the byte cap), `limitEnd` names the scalar end of the last
  * covered paragraph so the request only translates the slice whose references are complete; the batch runner continues the rest.
  */
-function personalReferences(input: DocumentInput, budget: number) {
-  const { references, direction, draft, scope, done } = input;
-  if (!references || budget <= 0) return { refs: {}, limitEnd: null as number | null };
-  const paragraphs = segmentParagraphs(draft.source).filter(p => (scope
-    ? scope.some(r => r.start < p.coreEnd && p.coreStart < r.end)
-    : !done.some(d => d.start <= p.coreStart && p.coreEnd <= d.end)));
+function personalReferences(input: DocumentInput, history: readonly DoneRow[], budget: number) {
+  const { references, direction, draft, scope } = input;
+  if (!references || budget <= 0 || (!references.memory && !references.termbase.length)) {
+    return { refs: {}, limitEnd: null as number | null };
+  }
+  // Both lists are ordered disjoint scalar ranges. Advance once across the manuscript.
+  const ranges = scope ?? history;
+  let index = 0;
+  const paragraphs = segmentParagraphs(draft.source).filter(p => {
+    while (index < ranges.length && ranges[index]!.end <= p.coreStart) index++;
+    const range = ranges[index];
+    return scope ? !!range && range.start < p.coreEnd
+      : !range || range.start > p.coreStart || range.end < p.coreEnd;
+  });
   const hits = new Set<string>();
   let candidates = references.termbase.filter(e => e.direction === direction);
   for (const p of paragraphs) {
@@ -110,26 +117,27 @@ const sendableChoice = (c: Choice) => c.end - c.start >= 1 && c.end - c.start <=
 
 export function documentRequest(input: DocumentInput) {
   const { draft, scope, documentMemory } = input;
-  const source = chars(draft.source);
+  const source = offsets(draft.source);
+  const cut = (start: number, end: number) => draft.source.slice(source.unit(start), source.unit(end));
   const history = [...input.done].sort((a, b) => a.start - b.start);
   // Without document memory only the previous context needs translations. Core makes it from the parts that lead up to
   // each pending range with nothing but whitespace between, so all of those carry theirs.
   const context = new Set<DoneRow>();
-  if (!documentMemory) {
+  if (!documentMemory && history.length) {
+    const ends = history.map(part => part.end);
     for (const start of scope?.length ? scope.map(r => r.start) : [0]) {
       let from = start;
-      while (from < source.length && !source[from]!.trim()) from += 1;
-      for (let index = history.length - 1; index >= 0; index -= 1) {
+      while (from < source.length && !draft.source.charAt(source.unit(from)).trim()) from += 1;
+      for (let index = bisectRight(ends, from) - 1; index >= 0; index -= 1) {
         const part = history[index]!;
-        if (part.end > from) continue;
-        if (cut(source, { start: part.end, end: from }).trim()) break;
+        if (context.has(part) || cut(part.end, from).trim()) break;
         context.add(part);
         from = part.start;
       }
     }
   }
   const done = history.map(part => {
-    const confirmed = input.confirmed(part, cut(source, part));
+    const confirmed = input.confirmed(part, cut(part.start, part.end));
     const refs = (part.refs ?? [])
       .filter(ref => input.references || (ref.kind !== 'user_glossary' && ref.kind !== 'memory_reference'));
     // Beside a confirmed part, an earlier text equal to it would tell Core that nothing in it was confirmed.
@@ -159,7 +167,7 @@ export function documentRequest(input: DocumentInput) {
     ...(input.maxUnits ? { max_units: input.maxUnits } : {}),
   };
   const budget = input.references ? DOCUMENT_REQUEST_LIMIT_BYTES - utf8Bytes(JSON.stringify(base)) : 0;
-  const { refs, limitEnd } = personalReferences(input, budget);
+  const { refs, limitEnd } = personalReferences(input, history, budget);
   if (limitEnd === null || !input.maxUnits) return { ...base, ...refs };
   const clamped = (scope ?? [{ start: 0, end: source.length }])
     .flatMap(r => (r.start < limitEnd ? [{ start: r.start, end: Math.min(r.end, limitEnd) }] : []));
