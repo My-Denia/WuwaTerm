@@ -689,8 +689,7 @@ def test_cross_process_write_lock_preserved_across_queries_close_and_gc(tmp_path
         _assert_other_process_busy(db_path)
 
         service = TermService(db_path)
-        if journal_mode != "WAL":
-            _ = service._identity()
+        service.snapshot()
         assert service.lookup_exact("声骸").exact is True
         assert service.dictionary_identity().term_count > 0
         _assert_other_process_busy(db_path)
@@ -1240,10 +1239,10 @@ def test_hot_rollback_journal_recovers_on_snapshot_and_exact_lookup_while_ro_sta
             ro_svc.close()
 
 
-def test_validation_probe_closes_conn_on_notadb_and_skips_recovery_in_ro_dir(
+def test_snapshot_closes_conn_on_notadb_and_skips_recovery_in_ro_dir(
     monkeypatch, tmp_path: Path, sample_db: Path
 ):
-    """_read_validation_probe closes conn on DatabaseError and ro parent dir blocks half-recovery."""
+    """TermService.snapshot closes conn on DatabaseError and ro parent dir blocks half-recovery."""
     from wuwaterm import lookup as lookup_mod
 
     not_a_db = tmp_path / "not-a-db.bin"
@@ -1251,7 +1250,7 @@ def test_validation_probe_closes_conn_on_notadb_and_skips_recovery_in_ro_dir(
     opened_bad = _track_ro_connects(monkeypatch, lookup_mod, not_a_db)
 
     with pytest.raises(sqlite3.DatabaseError):
-        lookup_mod._read_validation_probe(not_a_db)
+        TermService(not_a_db).snapshot()
     assert len(opened_bad) == 1
     with pytest.raises(sqlite3.ProgrammingError):
         opened_bad[0].execute("SELECT 1")
