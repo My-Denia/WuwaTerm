@@ -3,11 +3,11 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
+import { documentOf, isUnsaid, noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
-import { numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
+import { proposedCount, numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
@@ -147,6 +147,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   // A retranslation interrupted after it wrote over the previous translation: the way back, beside going on.
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
+  const count = useMemo(() => !runActive && deferred.draft.alignments === null && isUnsaid(deferred.draft)
+    ? proposedCount(documentOf(deferred.draft)) : 0, [runActive, deferred.draft]);
   const ask = resumeText === 'ask' ? planOf(deferred.draft).short[0] : undefined;
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
@@ -184,6 +186,10 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
 
   return <>
     {translate && !inBlock && <div className="actions">{translate}</div>}
+    {count > 0 && deferred.draft === draft && !ask && <div className="long-translate">
+      <p>{fill(s.checkOrder, { count })}</p>
+      <button type="button" className="text-button" disabled={tmPreparing} onClick={() => doc.confirmOrder(draft)}>{s.confirmOrder}</button>
+    </div>}
     {ask ? <AskMissing key={`${ask.translated}:${ask.paragraphs.join(';')}`} source={deferred.draft.source} short={ask} lang={lang}
       disabled={tmPreparing || translationClosed} onAnswer={missing => void doc.startTranslateRun(missing)}>{translate}{copyControls}{children}</AskMissing> : mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}

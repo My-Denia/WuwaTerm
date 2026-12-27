@@ -324,11 +324,12 @@ export class Document {
   readonly counted: ReadonlySet<Unit>;
   /** Another translation was written over all of the last one, and the source is the same since. Never stored. */
   readonly renewed: boolean;
+  readonly inferred: boolean;
 
   constructor(
     source: string, target: string, src: Parts | readonly Piece[], tgt: Parts | readonly Piece[], uncertain = false,
     removedSrc: readonly Removed[] = [], removedTgt: readonly Removed[] = [], byLine = false, held = false, typed = false,
-    chance = false, counted: ReadonlySet<Unit> = NOBODY, renewed = false,
+    chance = false, counted: ReadonlySet<Unit> = NOBODY, renewed = false, inferred = false,
   ) {
     this.source = source;
     this.target = target;
@@ -343,15 +344,16 @@ export class Document {
     this.chance = chance;
     this.counted = counted;
     this.renewed = renewed;
+    this.inferred = inferred;
   }
 
   with(patch: Partial<Pick<Document,
     'source' | 'target' | 'src' | 'tgt' | 'uncertain' | 'by_line' | 'removed_src' | 'removed_tgt' | 'held' | 'typed' | 'chance'
-    | 'counted' | 'renewed'>>): Document {
+    | 'counted' | 'renewed' | 'inferred'>>): Document {
     const next = { ...this, ...patch };
     return new Document(
       next.source, next.target, next.src, next.tgt, next.uncertain, next.removed_src, next.removed_tgt, next.by_line,
-      next.held, next.typed, next.chance, next.counted, next.renewed);
+      next.held, next.typed, next.chance, next.counted, next.renewed, next.inferred);
   }
 
   /**
@@ -365,12 +367,13 @@ export class Document {
   ): Document {
     let pairs: [number, number, number, number][];
     let byLine = false;
+    const inferred = alignments === null && hasInk(target);
     if (alignments?.length) {
       pairs = _spans(source, target, alignments);
     } else {
       const [src, tgt] = _paired(source, target);
-      if (tgt.length > src.length) return Document.seed(source, target).with({ uncertain: true });
-      if (tgt.length < src.length) return Document.seed(source, target);
+      if (tgt.length > src.length) return Document.seed(source, target).with({ uncertain: true, inferred });
+      if (tgt.length < src.length) return Document.seed(source, target).with({ inferred });
       const from = offsets(source);
       const to = offsets(target);
       pairs = tgt.map(([x, y], index) => [from.point(src[index]![0]), from.point(src[index]![1]), to.point(x), to.point(y)]);
@@ -386,7 +389,7 @@ export class Document {
       return i < approved.length && approved[i]![0] < right
         ? { start, end, left, right, human: true, baseline: target.slice(to.unit(left), to.unit(right)) }
         : { start, end, left, right };
-    })).with({ by_line: byLine });
+    })).with({ by_line: byLine, inferred });
   }
 
   /** `units` in document order. */
@@ -2321,3 +2324,15 @@ export const keeping = (doc: Document, next: Document): Document => (
   !guarded(doc) || guarded(next) ? next : stand(next, ({ stood }) => (stood ? false : MANUAL)));
 
 export { SPACE, _changed, _keys, _pieces, _ranges, _recover, _rows };
+
+/** Count only existing, ordered links. Equal paragraph counts alone cannot establish a match. */
+export function proposedCount(doc: Document): number {
+  if (!doc.inferred || doc.uncertain) return 0;
+  const [src, tgt] = _paired(doc.source, doc.target);
+  if (src.length < 2 || src.length !== tgt.length) return 0;
+  const actual = _translations_of(doc, src.map(span => trim(doc.source, ...span)));
+  return actual.every((span, i) => {
+    const [start, end] = trim(doc.target, ...tgt[i]!);
+    return span?.[0] === start && span[1] === end;
+  }) ? src.length : 0;
+}
