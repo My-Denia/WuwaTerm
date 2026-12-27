@@ -272,13 +272,29 @@ fn review_sentence_ranges_v2(text: &str) -> Vec<(usize, usize)> {
 }
 
 #[pyfunction]
-fn resume_units(
-    length: usize,
-    units: Vec<(usize, usize)>,
+fn plan_document(
+    py: Python<'_>,
+    source: &str,
+    scopes: Vec<(i64, i64)>,
     done: Vec<(i64, i64)>,
-) -> PyResult<Vec<(usize, usize, bool)>> {
-    wuwaterm_text_kernel::segmentation::resume_units(length, &units, &done)
-        .map_err(PyValueError::new_err)
+    tags: Vec<usize>,
+    limit: usize,
+    cap: usize,
+) -> PyResult<(Vec<SegmentTuple>, Vec<usize>)> {
+    let (table, pending) = py
+        .allow_threads(|| {
+            wuwaterm_text_kernel::segmentation::plan_document(
+                source, &scopes, &done, &tags, limit, cap,
+            )
+        })
+        .map_err(PyValueError::new_err)?;
+    Ok((
+        table
+            .into_iter()
+            .map(|s| (s.start, s.end, s.core_start, s.core_end, s.hard_cut))
+            .collect(),
+        pending,
+    ))
 }
 
 #[pyfunction]
@@ -977,7 +993,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(sentence_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(sentence_ranges_v2, m)?)?;
     m.add_function(wrap_pyfunction!(review_sentence_ranges_v2, m)?)?;
-    m.add_function(wrap_pyfunction!(resume_units, m)?)?;
+    m.add_function(wrap_pyfunction!(plan_document, m)?)?;
     m.add_function(wrap_pyfunction!(segment_text, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments, m)?)?;
     m.add_function(wrap_pyfunction!(pair_segments_with_gaps, m)?)?;
