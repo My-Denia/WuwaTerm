@@ -1155,7 +1155,7 @@ export function DocumentWorkspace() {
     </header>
     <div className="workspace-grid">
       <div className="manuscript-workspace">
-        <WorkspaceEditorPane
+        <WorkspaceEditorPane onJumpTo={jumpTo}
           lang={lang} doc={doc} pool={pool} quick={quick}
           promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}

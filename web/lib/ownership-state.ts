@@ -9,7 +9,7 @@
 // the machine's draft of a translation that has changed, while its pair is still whole.
 
 import {
-  _changed, _keys, _pieces, _recover, _settled, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
+  _changed, _keys, _pieces, _settled, restoreCuts, Document, lstrip, offsets, Parts, strip, type Owner, type Piece, type Ref, type Unit,
 } from './ownership.ts';
 
 export const STATE_VERSION = 2;
@@ -62,10 +62,8 @@ function sameInkAt(text: string, body: string, from: number): boolean {
   return true;
 }
 
-export function encodeState(given: Document, inferred = given.inferred, draft = true): TranslationState {
-  if (given.typed) given = _settled(given); // only this page knows how it was written
-  // What planning would recognise again must not be lost with its text.
-  const doc = draft ? given : _recover(_recover(given, 'source'), 'target');
+export function encodeState(doc: Document, inferred = doc.inferred, draft = true): TranslationState {
+  if (doc.typed) doc = _settled(doc); // only this page knows how it was written
   const changed = draft ? new Set<Owner>() : new Set(_changed(doc, _keys(doc.tgt)).flatMap(([, , keys]) => keys));
   const attrs: number[][] = [[0]];
   const attrIds = new Map([['0', 0]]);
@@ -318,9 +316,10 @@ export function decodeState(value: unknown, source: string, target: string): { d
         const line = string(text);
         return [line, pieces(runs, line)] as const;
       })));
-    const document = new Document(
+    let document = new Document(
       source, target, Parts.of(pieces(state.source, source)), Parts.of(pieces(state.target, target)),
       !!(flags & UNCERTAIN), removedSource, removedTarget, !!(flags & BY_LINE));
+    document = restoreCuts(restoreCuts(document, 'source'), 'target');
     const inferred = !!(flags & INFERRED);
     return { document: inferred ? document.with({ inferred }) : document, inferred };
   } catch {
