@@ -2,7 +2,7 @@
 // undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
+  Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, ownerLists, SPACE, spliced, stand, strip,
   target_lines, untranslatedSpans, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
   type Rule, type SeedUnit, type Unit,
 } from './ownership.ts';
@@ -470,43 +470,10 @@ function byParagraphs(doc: Document, free: Document): Document {
   return next;
 }
 
-/** Where one side of `after` holds the unit that `before` does not have; null when there is none. */
-export function writtenAt(before: Document, after: Document, side: Side = 'target'): Range | null {
-  const name = side === 'source' ? 'src' : 'tgt';
-  const known = new Set(ownerLists(before[name]).flat());
-  const fresh = new Set(ownerLists(after[name]).filter(owners => owners.some(owner => !known.has(owner))));
-  let position = 0;
-  let start = -1;
-  let end = -1;
-  for (const part of after[name]) {
-    if (fresh.has(part.owners)) {
-      if (start < 0) start = position;
-      end = position + part.text.length;
-    }
-    position += part.text.length;
-  }
-  if (start < 0) return null;
-  const at = offsets(after[side]);
-  return { start: at.point(start), end: at.point(end) };
-}
-
-/** The splice that only inserts and holds `at`, between a text and what a translation's write made of it. */
-export function insertionOf(before: string, after: string, at: Range) {
-  let prefix = 0;
-  while (prefix < before.length && before[prefix] === after[prefix]) prefix += 1;
-  if (prefix && (before.charCodeAt(prefix - 1) & 0xfc00) === 0xd800) prefix -= 1;
-  const [was, now] = [offsets(before), offsets(after)];
-  // With the same text on both sides of it, several places do; the last one before `at` leaves what precedes untouched.
-  const start = scalarOffset(Math.min(was.point(prefix), at.start));
-  return { start, oldEnd: start, newEnd: scalarOffset(start + now.length - was.length) };
-}
-
 /** Remember the units of `after` that `before` does not have as written by a translation of this page. */
 export function noteWritten(before: Document, after: Document): void {
-  const known = new Set(ownerLists(before.src).flat().map(owner => owner.unit));
-  for (const owners of ownerLists(after.src)) {
-    for (const owner of owners) if (!known.has(owner.unit)) written.add(owner.unit);
-  }
+  const known = new Set(Array.from(_keys(before.src), owner => owner.unit));
+  for (const { unit } of _keys(after.src)) if (!known.has(unit)) written.add(unit);
 }
 
 /** Whether something in the draft says which part is translated, beyond what its paragraphs suggest. */
