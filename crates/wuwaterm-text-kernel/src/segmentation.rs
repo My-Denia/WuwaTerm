@@ -993,6 +993,55 @@ pub fn pair_chars_with_gaps(
     ))
 }
 
+/// Merge ordered scope units and completed intervals. Only an exact match may
+/// suppress a unit. History outside the scope remains available as context.
+pub fn resume_units(
+    length: usize,
+    units: &[(usize, usize)],
+    done: &[(i64, i64)],
+) -> Result<Vec<(usize, usize, bool)>, &'static str> {
+    let mut rows = Vec::with_capacity(units.len() + done.len());
+    let mut queue = units.iter().copied().peekable();
+    let mut cursor = 0;
+    for &(lo, hi) in done {
+        let start = usize::try_from(lo).map_err(|_| "done_misaligned")?;
+        let end = usize::try_from(hi).map_err(|_| "done_misaligned")?;
+        if start < cursor || start >= end || end > length {
+            return Err("done_misaligned");
+        }
+        cursor = end;
+        while let Some(&(a, b)) = queue.peek() {
+            if b <= start {
+                rows.push((a, b, true));
+                queue.next();
+            } else {
+                if a < end {
+                    if (a, b) != (start, end) {
+                        return Err("done_misaligned");
+                    }
+                    queue.next();
+                }
+                break;
+            }
+        }
+        rows.push((start, end, false));
+    }
+    rows.extend(queue.map(|(a, b)| (a, b, true)));
+    Ok(rows)
+}
+
+#[test]
+fn resume_keeps_history_and_rejects_partial_ownership() {
+    let units = [(2, 4), (4, 7), (9, 10)];
+    assert_eq!(
+        resume_units(10, &units, &[(0, 2), (4, 7)]).unwrap(),
+        [(0, 2, false), (2, 4, true), (4, 7, false), (9, 10, true)]
+    );
+    for bad in [vec![(-1, 1)], vec![(3, 4)], vec![(2, 4), (2, 4)], vec![(7, 11)]] {
+        assert!(resume_units(10, &units, &bad).is_err());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::proportional_cut_target;

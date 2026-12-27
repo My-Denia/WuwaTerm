@@ -31,6 +31,7 @@ from .document_selection import (
     select_precedents,
 )
 from .domain_knowledge import DomainKnowledgeCandidate
+from .native_kernel import require_native_module
 from .segmentation import SEGMENT_LIMIT, WHITESPACE, Segment, segment_text
 from .semantic_review import ContextBefore, Precedent
 from .semantic_review_contract import MAX_CONTEXT_SCALARS
@@ -329,30 +330,24 @@ def plan_document(request: DocumentRequest) -> DocumentPlan:
 
     if request.structures:
         units = _split_structures(request, units)
-    pending = {s.start for s in units}
-    history: list[Segment] = []
-    cursor = pos = 0
-    for d in request.done:
-        if not cursor <= d.start < d.end <= len(source):
-            raise ValueError("done_misaligned")
-        cursor = d.end
-        while pos < len(units) and units[pos].end <= d.start:
-            pos += 1
-        if pos < len(units) and units[pos].start < d.end:
-            if (units[pos].start, units[pos].end) != (d.start, d.end):
-                raise ValueError("done_misaligned")
-            pending.remove(d.start)
-        else:
-            text = source[d.start : d.end]
-            lo = d.start + len(text) - len(text.lstrip(_WS))
-            history.append(
-                Segment(
-                    d.start, d.end, lo, max(lo, d.start + len(text.rstrip(_WS))), False
-                )
-            )
+    rows = require_native_module().resume_units(
+        len(source),
+        [(u.start, u.end) for u in units],
+        [(d.start, d.end) for d in request.done],
+    )
+    pending: set[int] = set()
     table: list[Segment] = []
-    cursor = 0
-    for unit in sorted(units + history, key=lambda s: s.start):
+    cursor = pos = 0
+    for start, end, needs_translation in rows:
+        if needs_translation:
+            pending.add(start)
+        if pos < len(units) and units[pos].start == start:
+            unit = units[pos]
+            pos += 1
+        else:
+            text = source[start:end]
+            lo = start + len(text) - len(text.lstrip(_WS))
+            unit = Segment(start, end, lo, max(lo, start + len(text.rstrip(_WS))), False)
         if cursor < unit.start and source[cursor : unit.start].strip(_WS):
             table.extend(_split(source, cursor, unit.start, SEGMENT_LIMIT))
         table.append(unit)
