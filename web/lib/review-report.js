@@ -1,4 +1,5 @@
 // @ts-check
+import { offsets } from './text-offsets.js';
 /**
  * @typedef {import('./workbench-model.ts').Report} Report
  * @typedef {import('./workbench-model.ts').ScalarOffset} ScalarOffset
@@ -164,17 +165,8 @@ export function exportReview({
  */
 export function scalarToUtf16(text, scalarOffset) {
   if (typeof text !== 'string' || !Number.isInteger(scalarOffset) || scalarOffset < 0) return null;
-  let offset = 0;
-  let seen = 0;
-  while (offset < text.length) {
-    if (seen === scalarOffset) return /** @type {Utf16Offset} */ (offset);
-    const code = text.charCodeAt(offset);
-    const paired = code >= 0xd800 && code <= 0xdbff && offset + 1 < text.length
-      && text.charCodeAt(offset + 1) >= 0xdc00 && text.charCodeAt(offset + 1) <= 0xdfff;
-    offset += paired ? 2 : 1;
-    seen += 1;
-  }
-  return seen === scalarOffset ? /** @type {Utf16Offset} */ (offset) : null;
+  const at = offsets(text);
+  return scalarOffset <= at.length ? /** @type {Utf16Offset} */ (at.unit(scalarOffset)) : null;
 }
 
 /**
