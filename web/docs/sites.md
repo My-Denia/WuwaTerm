@@ -566,7 +566,7 @@ Translation characters are charged with the result, so nothing is ever refunded:
   reads the counters. Several streams can run into the limit together; none is sent
   beyond it.
 - The page gives each translation a random number, sends it as
-  `X-WuwaTerm-Translation-Run` and keeps it in `localStorage` until everything has
+  `X-WuwaTerm-Translation-Run` and keeps it in both tab and browser storage until everything has
   arrived. The statement that charges a unit also leaves a receipt in the same row:
   a key made from the SHA-256 of the number and of number, direction and text, with
   three free sends. The same unit under the same number takes one of those instead of
@@ -576,13 +576,15 @@ Translation characters are charged with the result, so nothing is ever refunded:
   receipt the page does not have the text for is admitted without room for more
   characters, and beyond the 30 requests as well: 30 more a day for the whole site
   (`resends_used`), which send only units already charged for.
-- Receipts end with the UTC day. The row holds about 300; beyond that the oldest gives
-  way, and that unit would be charged again.
+- Receipts end with the UTC day. After three resends the unit is refused instead of
+  starting a new charge. The row can hold the entire public daily character allowance
+  as one-character units. At the storage cap a new keyed charge is refused until rollover.
 - Asking for the whole text anew takes a new number and is charged, once a unit has
   arrived under the old number, or when it replaces an existing translation and an
   earlier page made the number. Going on with a translation keeps the number, and so
   does pasting the source into a new page without its translation.
-- `localStorage` has one number, the latest in use. A page that starts while another
+- A reload uses its own `sessionStorage` number first. With no tab-local number,
+  `localStorage` has the latest one in use. A page that starts while another
   has not finished goes on with the number of that one; the same units are then charged
   once for both, other text as usual. The page that finishes first removes the number,
   and the other writes it back with its next unit or request. If that page is closed
