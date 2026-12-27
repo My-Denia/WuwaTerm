@@ -34,7 +34,6 @@ from .constants import (
     FREE_TEXT_LOCK_EXCLUSIONS_KEY as FREE_TEXT_LOCK_EXCLUSIONS_KEY,
     FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY as FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY,
 )
-from .document_anchor import bounded_anchor_fields
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
@@ -695,15 +694,11 @@ class SentenceTranslator:
         reference_surfaces = official_source_surfaces(
             locked.locks, locked.references, to_chinese=to_chinese
         )
-        doc_anchor = getattr(context, "document_anchor", None) if context is not None else None
-        anchor_surfaces = bounded_anchor_fields(doc_anchor)[2] if doc_anchor is not None else ()
         return self._knowledge_runtime.query_candidates_with_revision(
             self.service,
             prepared_text,
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
-            anchor_surfaces=anchor_surfaces,
-            use_graph=True,
             source_to_chinese=to_chinese,
         )
 
