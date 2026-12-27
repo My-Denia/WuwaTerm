@@ -126,17 +126,6 @@ function createParagraphHasher(paragraphs: readonly ParagraphText[]) {
   };
 }
 
-/** Finds the unique paragraph index carrying `hash`, or -2 when two or more match. */
-function uniqueParagraphMatch(hash: string, paragraphs: readonly ParagraphText[], hashAt: (index: number) => string | undefined): number {
-  let match = -1;
-  for (let index = 0; index < paragraphs.length; index += 1) {
-    if (hashAt(index) !== hash) continue;
-    if (match !== -1) return -2;
-    match = index;
-  }
-  return match;
-}
-
 /** Keep the strongest origin and the lowest index for entries that resolve to the same paragraph. */
 function normalized(entries: Iterable<ParagraphProtectionEntry>): ParagraphProtectionEntry[] {
   const byIndex = new Map<number, ParagraphProtectionEntry>();
@@ -159,6 +148,7 @@ export function restoreParagraphProtection(
   if (entries.length === 0) return [];
   const paragraphs = segmentParagraphs(target);
   const hashAt = createParagraphHasher(paragraphs);
+  let positions: Map<string, number> | undefined;
   const restored: ParagraphProtectionEntry[] = [];
   for (const entry of entries) {
     const inRange = entry.target_index < paragraphs.length;
@@ -168,7 +158,14 @@ export function restoreParagraphProtection(
       continue;
     }
     // The text may merely have moved, even past the old end: relocate on a unique hash first.
-    const match = uniqueParagraphMatch(entry.target_hash, paragraphs, hashAt);
+    if (!positions) {
+      positions = new Map();
+      for (let index = 0; index < paragraphs.length; index += 1) {
+        const hash = hashAt(index)!;
+        positions.set(hash, positions.has(hash) ? -1 : index);
+      }
+    }
+    const match = positions.get(entry.target_hash) ?? -1;
     if (match >= 0) {
       restored.push({ ...entry, target_index: match });
       continue;
