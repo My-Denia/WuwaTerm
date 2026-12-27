@@ -137,22 +137,31 @@ export function merged(list) {
 }
 
 /**
- * How many source scalars the scope still has to translate: what one request may be charged for.
+ * One owner per pending scalar. Touching scopes stay distinct, completed
+ * ranges have no owner, and each streamed unit consumes its range once.
+ * @param {number} length
  * @param {{scope: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
  */
-export function pendingScalars(input) {
-  // Sorting once keeps this linear in the ranges: it runs before admission, on a body anyone may send.
-  const size = (/** @type {readonly {start: number, end: number}[]} */ list) => merged(list).reduce((total, range) => total + range.end - range.start, 0);
-  const done = input.done ?? [];
-  return size([...input.scope, ...done]) - size(done);
-}
-
-/**
- * Whether an announced unit is one this request still had to translate.
- * @param {{core_start: number, core_end: number}} unit
- * @param {{scope: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
- */
-export function unitIsPending(unit, input) {
-  return input.scope.some(range => range.start <= unit.core_start && unit.core_end <= range.end)
-    && !(input.done ?? []).some(item => item.start < unit.core_end && unit.core_start < item.end);
+export function pendingDocument(length, input) {
+  const owner = new Uint32Array(length);
+  let end = 0, id = 0;
+  for (const range of input.scope) {
+    if (range.start < end) return null; // Core requires ordered disjoint scopes.
+    owner.fill(++id, range.start, range.end);
+    end = range.end;
+  }
+  const done = merged(input.done ?? []);
+  for (const range of done) owner.fill(0, range.start, range.end);
+  return {
+    done,
+    count: owner.reduce((sum, value) => sum + Number(value !== 0), 0),
+    /** @param {{core_start: number, core_end: number}} unit */
+    claim({ core_start: a, core_end: b }) {
+      const scope = owner[a];
+      if (!scope || b <= a || b > length) return false;
+      for (let i = a + 1; i < b; i++) if (owner[i] !== scope) return false;
+      owner.fill(0, a, b);
+      return true;
+    },
+  };
 }
