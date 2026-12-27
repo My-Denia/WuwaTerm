@@ -31,7 +31,7 @@ import sys
 import time
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Deque, Hashable, Literal, ParamSpec, Protocol, TypeVar, cast
@@ -741,6 +741,7 @@ def _dictionary_fallback_outcome(outcome: TranslationOutcome) -> TranslationOutc
     )
 
 
+@asynccontextmanager
 async def _lookup_translation_cache(
     translation_cache: TranslationCache | None,
     translator: SentenceTranslator,
@@ -751,9 +752,10 @@ async def _lookup_translation_cache(
     to_chinese: bool,
     retrieval_mode: KnowledgeRetrievalMode,
     **key_kwargs: Any,
-) -> tuple[str | None, PromptReferenceCollector | None, TranslationCacheEntry | None]:
+) -> AsyncGenerator[tuple[str | None, PromptReferenceCollector | None, TranslationCacheEntry | None], None]:
     if not (enabled and translation_cache is not None and translation_cache.enabled):
-        return None, None, None
+        yield None, None, None
+        return
     collector = current_prompt_reference_collector()
     cache_key: str = await _offloaded(
         offload,
@@ -765,7 +767,10 @@ async def _lookup_translation_cache(
         include_prompt_references=collector is not None,
         **key_kwargs,
     )
-    return cache_key, collector, _cache_replay(translation_cache, cache_key, collector)
+    # Followers replay only a committed result. Failed or cancelled fills leave
+    # the next caller free to try with its own budget and reference collector.
+    async with translation_cache.fill_lock(cache_key):
+        yield cache_key, collector, _cache_replay(translation_cache, cache_key, collector)
 
 
 def _effective_llm_config(
@@ -1199,7 +1204,7 @@ async def _translate_prepared(
     model_configured = _is_llm_configured(effective_llm_config)
     cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
     scope = KnowledgeReadScope()
-    cache_key, collector, cached = await _lookup_translation_cache(
+    async with _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
@@ -1212,39 +1217,39 @@ async def _translate_prepared(
         prepared_text=prepared,
         context=request.context,
         **cfg_kwargs,
-    )
-    if cached is not None:
-        return TranslationOutcome(
-            kind=KIND_LLM,
-            text=cached.text,
-            to_chinese=cached.to_chinese,
-            dictionary_miss=cached.dictionary_miss,
-        )
+    ) as (cache_key, collector, cached):
+        if cached is not None:
+            return TranslationOutcome(
+                kind=KIND_LLM,
+                text=cached.text,
+                to_chinese=cached.to_chinese,
+                dictionary_miss=cached.dictionary_miss,
+            )
 
-    op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
-    with op_budget.activate(), scope.track():
-        outcome = await _translate_plain_async(
-            translator,
-            prepared,
-            to_chinese=to_chinese,
-            before_llm_call=before_llm_call,
-            context=request.context,
-            source_text=request.text,
-            execution_budget=op_budget,
-            retrieval_mode=effective_mode,
-            on_draft=on_draft,
-            offload=offload,
-            **cfg_kwargs,
-        )
-        return _finalize_plain_outcome(
-            outcome,
-            source=request.text,
-            allow_dictionary_fallback=allow_dictionary_fallback,
-            translation_cache=translation_cache,
-            cache_key=cache_key if scope.cacheable else None,
-            collector=collector,
-            llm_config=effective_llm_config,
-        )
+        op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
+        with op_budget.activate(), scope.track():
+            outcome = await _translate_plain_async(
+                translator,
+                prepared,
+                to_chinese=to_chinese,
+                before_llm_call=before_llm_call,
+                context=request.context,
+                source_text=request.text,
+                execution_budget=op_budget,
+                retrieval_mode=effective_mode,
+                on_draft=on_draft,
+                offload=offload,
+                **cfg_kwargs,
+            )
+            return _finalize_plain_outcome(
+                outcome,
+                source=request.text,
+                allow_dictionary_fallback=allow_dictionary_fallback,
+                translation_cache=translation_cache,
+                cache_key=cache_key if scope.cacheable else None,
+                collector=collector,
+                llm_config=effective_llm_config,
+            )
 
 
 def _interleave_visible_context(
@@ -1329,7 +1334,7 @@ async def translate_protected_request_async(
             error_code=ERROR_LLM_UNAVAILABLE,
         )
     scope = KnowledgeReadScope()
-    cache_key, collector, cached = await _lookup_translation_cache(
+    async with _lookup_translation_cache(
         translation_cache,
         translator,
         offload=offload,
@@ -1345,89 +1350,89 @@ async def translate_protected_request_async(
         fallback_text=request.fallback_text,
         context=request.context,
         **cfg_kwargs,
-    )
-    if cached is not None:
-        return ProtectedTranslationOutcome(
-            kind=KIND_LLM,
-            text=cached.text,
-            translated_segments=cached.translated_segments,
-            to_chinese=cached.to_chinese,
-            dictionary_miss=cached.dictionary_miss,
-            protected_used=cached.protected_used,
-        )
-    protected = ProtectedText(request.visible_segments, request.structures)
-    op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
-    mode_kwargs: dict[str, Any] = (
-        {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
-    )
-    with op_budget.activate(), scope.track():
-        try:
-            translated_protected = await translator.translate_protected_async(
-                protected,
-                to_chinese=to_chinese,
-                context=request.context,
-                before_llm_call=before_llm_call,
-                execution_budget=op_budget,
-                **mode_kwargs,
-                **cfg_kwargs,
+    ) as (cache_key, collector, cached):
+        if cached is not None:
+            return ProtectedTranslationOutcome(
+                kind=KIND_LLM,
+                text=cached.text,
+                translated_segments=cached.translated_segments,
+                to_chinese=cached.to_chinese,
+                dictionary_miss=cached.dictionary_miss,
+                protected_used=cached.protected_used,
             )
-        except LLMTranslationError as exc:
-            business_reason = _safe_business_reason(getattr(exc, "reason", None))
-            if (
-                request.fallback_to_plain
-                and request.fallback_text is not None
-                and business_reason in _PROTECTED_FALLBACK_REASONS
-            ):
-                # Only the plain retry's result reaches the caller, so record
-                # why the protected attempt was rejected before it runs.
-                log_llm_failure(safe_llm_failure_diagnostic(exc))
-                refusal = _budget_refusal(op_budget)
-                if refusal is not None:
-                    return _plain_to_protected_outcome(
-                        _llm_failure_outcome(refusal, to_chinese)
-                    )
-                plain = await translate_request_async(
-                    service,
-                    translator,
-                    TranslationJob(
-                        text=request.fallback_text,
-                        forced_to_chinese=request.forced_to_chinese,
-                        context=request.context,
-                    ),
+        protected = ProtectedText(request.visible_segments, request.structures)
+        op_budget = execution_budget or OperationExecutionBudget.for_segments(1)
+        mode_kwargs: dict[str, Any] = (
+            {"retrieval_mode": effective_mode} if effective_mode != "auto" else {}
+        )
+        with op_budget.activate(), scope.track():
+            try:
+                translated_protected = await translator.translate_protected_async(
+                    protected,
+                    to_chinese=to_chinese,
+                    context=request.context,
                     before_llm_call=before_llm_call,
-                    offload=offload,
                     execution_budget=op_budget,
-                    retrieval_mode=effective_mode,
+                    **mode_kwargs,
                     **cfg_kwargs,
                 )
-                # Do not store the degraded plain-text fallback in the TTL cache:
-                # structural boundaries were lost (protected_used=False) due to a
-                # transient integrity failure and the shared collector holds the
-                # failed protected attempt alongside the plain retry.
-                return _plain_to_protected_outcome(plain)
-            return _plain_to_protected_outcome(_llm_failure_outcome(exc, to_chinese))
-    rendered = "".join(
-        _interleave_visible_context(
-            translated_protected.visible_segments, request.structures
+            except LLMTranslationError as exc:
+                business_reason = _safe_business_reason(getattr(exc, "reason", None))
+                if (
+                    request.fallback_to_plain
+                    and request.fallback_text is not None
+                    and business_reason in _PROTECTED_FALLBACK_REASONS
+                ):
+                    # Only the plain retry's result reaches the caller, so record
+                    # why the protected attempt was rejected before it runs.
+                    log_llm_failure(safe_llm_failure_diagnostic(exc))
+                    refusal = _budget_refusal(op_budget)
+                    if refusal is not None:
+                        return _plain_to_protected_outcome(
+                            _llm_failure_outcome(refusal, to_chinese)
+                        )
+                    plain = await translate_request_async(
+                        service,
+                        translator,
+                        TranslationJob(
+                            text=request.fallback_text,
+                            forced_to_chinese=request.forced_to_chinese,
+                            context=request.context,
+                        ),
+                        before_llm_call=before_llm_call,
+                        offload=offload,
+                        execution_budget=op_budget,
+                        retrieval_mode=effective_mode,
+                        **cfg_kwargs,
+                    )
+                    # Do not store the degraded plain-text fallback in the TTL cache:
+                    # structural boundaries were lost (protected_used=False) due to a
+                    # transient integrity failure and the shared collector holds the
+                    # failed protected attempt alongside the plain retry.
+                    return _plain_to_protected_outcome(plain)
+                return _plain_to_protected_outcome(_llm_failure_outcome(exc, to_chinese))
+        rendered = "".join(
+            _interleave_visible_context(
+                translated_protected.visible_segments, request.structures
+            )
         )
-    )
-    prepared_plain = translator.prepare_text(combined_visible)
-    return _store_protected_outcome(
-        ProtectedTranslationOutcome(
-            kind=KIND_LLM,
-            text=rendered,
-            translated_segments=translated_protected.visible_segments,
-            to_chinese=to_chinese,
-            dictionary_miss=_should_append_dict_miss(
-                prepared_plain, translator, rendered, to_chinese=to_chinese
+        prepared_plain = translator.prepare_text(combined_visible)
+        return _store_protected_outcome(
+            ProtectedTranslationOutcome(
+                kind=KIND_LLM,
+                text=rendered,
+                translated_segments=translated_protected.visible_segments,
+                to_chinese=to_chinese,
+                dictionary_miss=_should_append_dict_miss(
+                    prepared_plain, translator, rendered, to_chinese=to_chinese
+                ),
+                protected_used=True,
             ),
-            protected_used=True,
-        ),
-        source=combined_visible,
-        translation_cache=translation_cache,
-        cache_key=cache_key if scope.cacheable else None,
-        collector=collector,
-    )
+            source=combined_visible,
+            translation_cache=translation_cache,
+            cache_key=cache_key if scope.cacheable else None,
+            collector=collector,
+        )
 
 
 # --------------------------------------------------------------------------
