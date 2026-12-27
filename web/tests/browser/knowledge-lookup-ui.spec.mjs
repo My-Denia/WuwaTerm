@@ -317,17 +317,18 @@ test.describe('WC desktop (1440x900)', () => {
 
     const hitCard = page.getByTestId('knowledge-hit');
     await expect(hitCard).toContainText('夜归');
+    await expect(hitCard.getByRole('button', { name: M_ZH.knowledge.copyPair })).toBeVisible();
     await expect(hitCard).toContainText('Midnight Rangers');
     await expect(hitCard).not.toContainText('0.9876');
     await expect(hitCard).not.toContainText('98.76%');
     await expect(hitCard).not.toContainText('置信度');
 
-    const glossToggle = page.getByTestId('knowledge-gloss').getByRole('button');
-    const ctxToggle = page.getByTestId('knowledge-contexts').getByRole('button');
-    const relToggle = page.getByTestId('knowledge-relations').getByRole('button');
-    await expect(glossToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(ctxToggle).toHaveAttribute('aria-expanded', 'false');
-    await expect(relToggle).toHaveAttribute('aria-expanded', 'false');
+    const glossToggle = page.getByTestId('knowledge-gloss').locator('summary');
+    const ctxToggle = page.getByTestId('knowledge-contexts').locator('summary');
+    const relToggle = page.getByTestId('knowledge-relations').locator('summary');
+    await expect(glossToggle.locator('..')).toHaveJSProperty('open', false);
+    await expect(ctxToggle.locator('..')).toHaveJSProperty('open', false);
+    await expect(relToggle.locator('..')).toHaveJSProperty('open', false);
 
     await panel.scrollIntoViewIfNeeded();
     await snap(page, 'desktop-03-knowledge-collapsed.png');
@@ -336,9 +337,9 @@ test.describe('WC desktop (1440x900)', () => {
     await glossToggle.click();
     await ctxToggle.click();
     await relToggle.click();
-    await expect(glossToggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(ctxToggle).toHaveAttribute('aria-expanded', 'true');
-    await expect(relToggle).toHaveAttribute('aria-expanded', 'true');
+    await expect(glossToggle.locator('..')).toHaveJSProperty('open', true);
+    await expect(ctxToggle.locator('..')).toHaveJSProperty('open', true);
+    await expect(relToggle.locator('..')).toHaveJSProperty('open', true);
     await expect(page.getByTestId('knowledge-contexts')).toContainText('<img src=x onerror="window.__wcXss=1">');
     await expect(page.getByTestId('knowledge-contexts')).toContainText(M_ZH.knowledge.contextsTruncated);
     await expect(page.getByTestId('knowledge-relations')).toContainText('瑝珑 (Huanglong)');
@@ -376,6 +377,24 @@ test.describe('WC desktop (1440x900)', () => {
     expect(rec.knowledge).toHaveLength(5);
     await panel.scrollIntoViewIfNeeded();
     await snap(page, 'desktop-06-knowledge-abstain.png');
+  });
+
+  test('Echo skill excerpts remain readable without offering a name pair', async ({ page }) => {
+    const data = richKnowledgeResponse();
+    Object.assign(data.hits[0], {
+      entity_id: 'echo_skill:123', entity_type: 'echo_skill', trust_tier: 'official_derived',
+      zh: '造成伤害', en: 'Deals damage', source_surface: '声骸',
+    });
+    await setupRoutes(page, { onKnowledge: route => route.fulfill({ json: data }) });
+    await page.goto(BASE + '/');
+    await page.locator('.more-lookups > summary').click();
+    await page.getByTestId('knowledge-query-input').fill('声骸');
+    await page.getByTestId('knowledge-submit').click();
+    const card = page.getByTestId('knowledge-hit');
+    await expect(card).toContainText(M_ZH.knowledge.descriptionExcerpt);
+    await expect(card).toContainText('Deals damage');
+    await expect(card.getByRole('button', { name: M_ZH.knowledge.copyPair })).toHaveCount(0);
+    await expect(card.locator('.term-pair')).toHaveCount(0);
   });
 
   test('prompt references: collapsed by default, 3 separated statements, 3 groups, truncated, stale on edit, failure preserves, no-model-called, zero storage', async ({ page }) => {
@@ -667,9 +686,9 @@ test.describe('WC mobile (390x844)', () => {
     await page.getByTestId('knowledge-query-input').fill('夜归');
     await page.getByTestId('knowledge-submit').click();
     await expect(page.getByTestId('knowledge-hit')).toHaveCount(1);
-    await page.getByTestId('knowledge-gloss').getByRole('button').click();
-    await page.getByTestId('knowledge-contexts').getByRole('button').click();
-    await page.getByTestId('knowledge-relations').getByRole('button').click();
+    await page.getByTestId('knowledge-gloss').locator('summary').click();
+    await page.getByTestId('knowledge-contexts').locator('summary').click();
+    await page.getByTestId('knowledge-relations').locator('summary').click();
     await assertNoHorizontalOverflow(page);
     await page.getByTestId('knowledge-lookup').scrollIntoViewIfNeeded();
     await snap(page, 'mobile-02-knowledge-expanded.png');
