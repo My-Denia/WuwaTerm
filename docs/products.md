@@ -7,7 +7,7 @@
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
 | Core / API | `ebc17821` | [v1.0.3](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.3) | 1.0.3 已发布，生产 API 上次确认部署的是 1.0.0。沿用 4.0.0 数据。旧库可读，重建知识库后才会过滤冲突的生成简称。通过 wheel 升级时请同时安装同次发布的 Core 1.0.3 和原生内核 0.4.7。原生 wheel 版本号未变，需强制重装以匹配构建提交。独立包内置网页为 1.0.4。回退时使用 Core 1.0.2 和同次发布的原生内核。 |
-| Web | `fb06848a` | [web-v1.0.6](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.6) | 公共站与 GitHub 发布包均为 1.0.6。Sites 第 68 版源码与 `fb06848a:web` 一致，D1 绑定和 v8 稿件格式不变。可重新部署第 67 版（1.0.5），无需回退数据库。自托管升级 1.0.6 前请先把 Core 升到 0.43.0 或更高版本（搭配 Core 1.0.0 或更高版本才能显示模型失败的具体原因）；翻译稿件最低需要 Core 0.39.0；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
+| Web | `8df9efd7` | [web-v1.0.7](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.7) | 公共站与 GitHub 发布包均为 1.0.7。Sites 第 69 版源码与 `8df9efd7:web` 一致，D1 绑定和 v8 稿件格式不变。可重新部署第 68 版（1.0.6），无需回退数据库。自托管升级 1.0.7 前请先把 Core 升到 0.43.0 或更高版本（搭配 Core 1.0.0 或更高版本才能显示模型失败的具体原因）；翻译稿件最低需要 Core 0.39.0；v8 稿件需要 Windows 0.27.0 或更高版本才能直接打开，0.26.0 及更早版本需先用「另存兼容副本」。 |
 | Windows | `621dc1cb` | [v1.0.6](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.0.6) | 未签名便携包内置 Core 1.0.3 和本地 Web 1.0.4。本地网页不使用公共站共享额度。支持 `.wuwaterm` v1–v8；远程模式连接与查词要求 Core 0.32.0 或更高版本，翻译要求 Core 0.39.0 或更高版本。在 Windows 0.29.0 或网页 0.26.0 及更高版本保存、且还有未回答缺段提问的 v8 稿件，互通前请先把两端升到这两个版本或更高版本；用网页 0.25.0 或 Windows 0.27.0／0.28.0 打开可能配错段。 |
 | Telegram | `6d58764d` | [v0.20.6](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.6) | 0.20.6 已发布，生产切换尚未核实。机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.5 时保留配置和状态，只运行一个轮询进程。 |
 
