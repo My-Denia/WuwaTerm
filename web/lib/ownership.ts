@@ -1970,13 +1970,17 @@ export function mark(result: Plan, request: unknown): Document {
 export function land(
   doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
 ): Document | null {
-  return land_over(doc, request, sent, start, end, text, refs)?.[0] ?? null;
+  return land_over(doc, request, sent, start, end, text, refs)?.document ?? null;
 }
 
-/** `land`: `[the document, the translation range (code points) written over or null]`. */
+/** Live source and pre-write target coordinates in Unicode scalars, as in Windows. */
+type Landing = {
+  document: Document; source: Span; at: number; over: Span | null; prefix: string; suffix: string;
+};
+
 export function land_over(
   doc: Document, request: unknown, sent: string, start: number, end: number, text: string, refs: readonly Ref[] = [],
-): [Document, [number, number] | null] | null {
+): Landing | null {
   const from = offsets(sent);
   if (request === null || request === undefined || !(0 <= start && start < end && end <= from.length)) return null;
   const first = from.unit(start);
@@ -2004,12 +2008,15 @@ export function land_over(
   if (doc.source.slice(a, b) !== sent.slice(first, last) || !hasInk(doc.source.slice(a, b))) return null;
   for (const slot of _checked(doc).pending) {
     if (!(slot.start <= a && a < b && b <= slot.end) || !hasInk(text)) continue;
+    const live = doc.source === sent ? from : offsets(doc.source);
+    const sourceSpan: Span = [live.point(a), live.point(b)];
+    const to = offsets(doc.target);
     if (slot.replace) {
-      const to = offsets(doc.target);
-      return [
-        _replace_pair(doc, a, b, slot.replace[0], slot.replace[1], text, refs, false),
-        [to.point(slot.replace[0]), to.point(slot.replace[1])],
-      ];
+      const at = to.point(slot.replace[0]);
+      return {
+        document: _replace_pair(doc, a, b, slot.replace[0], slot.replace[1], text, refs, false),
+        source: sourceSpan, at, over: [at, to.point(slot.replace[1])], prefix: '', suffix: '',
+      };
     }
     const raw = doc.source.slice(a, b);
     let x = slot.at;
@@ -2056,11 +2063,12 @@ export function land_over(
     }
     const [source, written] = _pair(raw, core, null, refs, false, false, true);
     const added = _pieces(prefix).concat(written, _pieces(suffix));
-    return [doc.with({
+    const document = doc.with({
       src: _bind(doc.src, [[a, b, source]]),
       target: doc.target.slice(0, x) + prefix + core + suffix + doc.target.slice(x),
       tgt: _bind(doc.tgt, [[x, x, added]]),
-    }), null];
+    });
+    return { document, source: sourceSpan, at: to.point(x), over: null, prefix, suffix };
   }
   return null;
 }
