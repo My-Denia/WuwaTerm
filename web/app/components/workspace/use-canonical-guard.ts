@@ -159,8 +159,7 @@ export function useCanonicalAndLeaveGuard(options: {
   }
 
   return {
-    canonical,
-    computeCanonicalAsync,
+    saveInput: input, canonical, computeCanonicalAsync,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };

@@ -151,6 +151,39 @@ test('3. switching tab flushes through the same state path, and clearing the man
   await expect(page.getByTestId('local-draft-status')).not.toContainText('已暂存到当前浏览器');
 });
 
+test('clearing the last edit before serialization keeps it off disk through a tab switch', async ({ page }) => {
+  const start = Date.now();
+  await page.clock.install({ time: start });
+  await openTab(page);
+  await fillEditor(page, '#review-source', '旧稿');
+  await page.getByTestId('local-draft-toggle').check();
+  const clear = page.getByTestId('local-draft-clear');
+  await expect(clear).toBeVisible();
+
+  await page.clock.pauseAt(start + 60_000);
+  await fillEditor(page, '#review-source', '只留在页面 🌙');
+  await page.clock.runFor(32);
+  await clear.dispatchEvent('click');
+  const status = page.getByTestId('local-draft-status');
+  await expect(status).toContainText('已清除本机草稿');
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.runFor(5500);
+  await expect(status).toContainText('已清除本机草稿');
+  expect((await readStorage(page)).drafts).toHaveLength(0);
+  await expectEditorValue(page, '#review-source', '只留在页面 🌙');
+
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await page.clock.resume();
+  await fillEditor(page, '#review-source', '下一次修订');
+  await expect.poll(async () => (await readStorage(page)).drafts.map(d => JSON.parse(d.text).source)).toEqual(['下一次修订']);
+});
+
 test('4. turning off clears the table and stops another open tab from writing', async ({ context, page }) => {
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
