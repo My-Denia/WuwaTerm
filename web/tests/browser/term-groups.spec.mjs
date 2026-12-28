@@ -14,7 +14,8 @@ const runButton = page => page.locator('.long-tools .long-terms button');
 const status = page => page.locator('.run-phase');
 const groups = page => page.locator('.term-group');
 const groupOf = (page, surface) => page.locator(`.term-group[data-group-surface="${surface}"]`);
-const filterButton = (page, id) => page.locator(`[data-group-filter="${id}"]`);
+const filter = (page, id) => page.getByLabel(S.groupFilterAria, { exact: true }).selectOption(id);
+const filterOption = (page, id) => page.locator(`[data-group-filter="${id}"]`);
 const summary = page => page.locator('.group-filter-summary');
 const places = group => group.locator('article.long-term');
 const open = (page, options = {}) => openWorkbench(page, { capabilities: [], reviewReport: termGroupReport, ...options });
@@ -46,6 +47,7 @@ test('the group summary combines equal word pairs while each category stays sele
   expect(summaryText.match(/椿 \/ Camellya/gu)).toHaveLength(1);
   await expect(group.locator('.term-group-candidates')).toContainText('角色');
   const first = places(group).first();
+  await first.locator('.term-pick').click();
   await expect(first.locator('.term-pair')).toHaveCount(2);
   await expect(first.locator('.term-pair').last()).toContainText('角色');
   await first.locator('.term-pair').last().getByRole('button', { name: M.review.adopt, exact: true }).click();
@@ -60,6 +62,7 @@ test('a missing name can take the reader to the confirmed passage without offeri
   await confirmOrder(page);
   await check(page, rec, 4);
   const place = groupOf(page, '椿').locator('article[data-verdict="needs_review"]');
+  await place.locator('.term-pick').click();
   await expect(place.locator('.target-excerpt')).toContainText('The traveler turned back.');
   await expect(place.getByRole('button', { name: M.review.jumpTarget, exact: true })).toHaveCount(0);
   await place.getByRole('button', { name: S.locatePaired, exact: true }).click();
@@ -78,11 +81,11 @@ test('the term view groups findings by term: places, segments, the translation u
   expect(rec.reviews.every(body => body.review_version === 'review-v2')).toBe(true);
 
   // Default view: grouped, unresolved filter hides confirmed groups (今汐) and collapses confirmed places of 椿.
-  await expect(page.getByRole('button', { name: S.termViewGroups, exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(filterButton(page, 'unresolved')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel(S.termViewAria, { exact: true })).toHaveValue('groups');
+  await expect(page.getByLabel(S.groupFilterAria, { exact: true })).toHaveValue('unresolved');
   await expect(groups(page)).toHaveCount(2);
   await expect(groupOf(page, '今汐')).toHaveCount(0);
-  await filterButton(page, 'all').click();
+  await filter(page, 'all');
   await expect(groups(page)).toHaveCount(3);
   expect(await groups(page).evaluateAll(list => list.map(el => [el.getAttribute('data-group-surface'), el.getAttribute('data-group-status')])))
     .toEqual([['椿', 'inconsistent'], ['声骸', 'not_evaluated'], ['今汐', 'confirmed']]);
@@ -106,21 +109,22 @@ test('the term view groups findings by term: places, segments, the translation u
   await expect(camellya.locator('article[data-verdict="needs_review"] .occurrence-translation')).toHaveText(S.occurrenceNoHit);
   // Context of the place: the hit marked, and for a place with no hit a sentence of that segment's translation, never a blank.
   const noHit = places(camellya).nth(1);
+  await noHit.locator('.term-pick').click();
   await expect(noHit.locator('.excerpt-labeled').first().locator('mark')).toHaveText('椿');
   await expect(noHit.locator('.target-excerpt')).not.toBeEmpty();
   await expect(noHit.getByRole('button', { name: S.locatePaired, exact: true })).toHaveCount(0);
   await expect(noHit.locator('.occurrence-translation')).toHaveText(S.occurrenceNoHit);
 
-  // The status filter: each button counts the groups that hold a place of its kind, and what is shown is exactly that count.
+  // The status filter: each option counts the groups that hold a place of its kind, and what is shown is exactly that count.
   const counts = { unresolved: 2, all: 3, inconsistent: 1, pending: 1, not_evaluated: 2, confirmed: 1 };
   for (const [id, n] of Object.entries(counts)) {
-    await filterButton(page, id).click();
-    await expect(filterButton(page, id)).toHaveAttribute('data-group-count', String(n));
-    await expect(filterButton(page, id)).toHaveText(`${S.groupFilters[id]} ${n}`);
+    await filter(page, id);
+    await expect(filterOption(page, id)).toHaveAttribute('data-group-count', String(n));
+    await expect(filterOption(page, id)).toHaveText(`${S.groupFilters[id]} ${n}`);
     await expect(groups(page)).toHaveCount(n);
   }
   // 椿 has a place to check, so it is under "to do" with that place, though its status is inconsistent; the rest is one click away.
-  await filterButton(page, 'pending').click();
+  await filter(page, 'pending');
   await expect(groups(page).first()).toHaveAttribute('data-group-surface', '椿');
   await expect(groups(page).first()).toHaveAttribute('data-group-status', 'inconsistent');
   await expect(places(camellya)).toHaveCount(1);
@@ -135,41 +139,41 @@ test('the term view groups findings by term: places, segments, the translation u
   await rest.click();
   await expect(places(camellya)).toHaveCount(1);
   // Inconsistent shows the place that needs a decision, not every place of the group.
-  await filterButton(page, 'inconsistent').click();
+  await filter(page, 'inconsistent');
   await expect(groups(page)).toHaveCount(1);
   await expect(places(camellya)).toHaveCount(1);
   await expect(places(camellya).first()).toHaveAttribute('data-verdict', 'needs_review');
   // Not evaluated: the two places of 椿 that Core did not look at, and the one of 声骸.
-  await filterButton(page, 'not_evaluated').click();
+  await filter(page, 'not_evaluated');
   expect(await groups(page).evaluateAll(list => list.map(el => [el.getAttribute('data-group-surface'), el.querySelectorAll('article.long-term').length]))).toEqual([['椿', 2], ['声骸', 1]]);
   await expect(page.locator('article.long-term:not([data-verdict="not_evaluated"])')).toHaveCount(0);
   // Settled groups: all their places.
-  await filterButton(page, 'confirmed').click();
+  await filter(page, 'confirmed');
   expect(await groups(page).evaluateAll(list => list.map(el => el.getAttribute('data-group-surface')))).toEqual(['今汐']);
-  await filterButton(page, 'all').click();
+  await filter(page, 'all');
   await expect(groups(page)).toHaveCount(3);
   await expect(places(camellya)).toHaveCount(5);
   await expect(summary(page)).toHaveText(fill(S.groupFilterSummary, { label: S.groupFilters.all, groups: 3, places: 8 }));
 
-  // One segment selected: the buttons count what that segment shows, and the lists follow.
+  // One segment selected: the options count what that segment shows, and the lists follow.
   await chips(page).nth(1).getByRole('button').first().click();
-  await expect(filterButton(page, 'pending')).toHaveAttribute('data-group-count', '1');
-  await expect(filterButton(page, 'confirmed')).toHaveAttribute('data-group-count', '0');
-  await expect(filterButton(page, 'all')).toHaveAttribute('data-group-count', '1');
-  await filterButton(page, 'pending').click();
+  await expect(filterOption(page, 'pending')).toHaveAttribute('data-group-count', '1');
+  await expect(filterOption(page, 'confirmed')).toHaveAttribute('data-group-count', '0');
+  await expect(filterOption(page, 'all')).toHaveAttribute('data-group-count', '1');
+  await filter(page, 'pending');
   await expect(groups(page)).toHaveCount(1);
   await expect(places(camellya)).toHaveCount(1);
   await chips(page).nth(1).getByRole('button').first().click();
-  await filterButton(page, 'all').click();
+  await filter(page, 'all');
 
   // The view toggle: the same places in segment order, without groups.
-  await page.getByRole('button', { name: S.termViewSegments, exact: true }).click();
+  await page.getByLabel(S.termViewAria, { exact: true }).selectOption('segments');
   await expect(groups(page)).toHaveCount(0);
   const order = await page.locator('.long-term-list article.long-term').evaluateAll(list => list.map(el => Number(el.getAttribute('data-segment'))));
   expect(order).toEqual([...order].sort((a, b) => a - b));
   expect(order.length).toBe(8);
   // A filter still applies there; the places it leaves out are named, with the way back.
-  await filterButton(page, 'pending').click();
+  await filter(page, 'pending');
   await expect(page.locator('.long-term-list article.long-term')).toHaveCount(1);
   await expect(summary(page)).toHaveText(`${fill(S.groupFilterSummary, { label: S.groupFilters.pending, groups: 1, places: 1 })}${fill(S.groupHiddenInSegments, { n: 4 })}`);
 });
@@ -205,8 +209,8 @@ test('replace puts the official rendering into one place only; a word that stand
   await expect(tuner.locator('.term-group-unverified .group-status')).toHaveText(fill(S.groupUnverified, { list: 2 }));
   await expect(tuner.locator('.group-status').first()).not.toHaveText(S.groupStatuses.confirmed);
   await expect(tuner.locator('.term-group-renderings')).toHaveText(fill(S.groupRenderings, { items: '调谐器 ×2' }));
-  await expect(filterButton(page, 'pending')).toHaveAttribute('data-group-count', '1');
-  await expect(filterButton(page, 'confirmed')).toHaveAttribute('data-group-count', '0');
+  await expect(filterOption(page, 'pending')).toHaveAttribute('data-group-count', '1');
+  await expect(filterOption(page, 'confirmed')).toHaveAttribute('data-group-count', '0');
   // One undo step restores the text, and with it the complete run and the inconsistent group.
   await page.getByRole('button', { name: M.review.undo, exact: true }).click();
   await expectEditorValue(page, '#review-target', before);
@@ -222,8 +226,9 @@ test('a place with no translation hit opens an editor for that one segment; appl
   const manuscript = camellyaManuscript();
   await load(page, manuscript, 5);
   await check(page, rec, 4);
-  await filterButton(page, 'all').click();
+  await filter(page, 'all');
   const noHit = places(groupOf(page, '椿')).nth(1);
+  await noHit.locator('.term-pick').click();
   await expect(noHit.getByRole('button', { name: S.occRevise, exact: true })).toBeVisible();
   // A place that has a translation hit offers no segment editor.
   await expect(places(groupOf(page, '椿')).nth(0).getByRole('button', { name: S.occRevise, exact: true })).toHaveCount(0);
@@ -235,6 +240,11 @@ test('a place with no translation hit opens an editor for that one segment; appl
   await expect(apply).toBeDisabled();
   const revised = segmentTarget.replace('The traveler turned back.', 'Camellya turned back.');
   await editor.fill(revised);
+  await filter(page, 'confirmed');
+  await expect(page.locator('.term-revise textarea')).toHaveValue(revised);
+  await expectEditorValue(page, '#review-target', manuscript.target);
+  await filter(page, 'all');
+  await expect(editor).toHaveValue(revised);
   await expect(apply).toBeEnabled();
   await apply.click();
   const full = manuscript.target.split('\n\n');
@@ -303,11 +313,11 @@ test('a saved manuscript keeps not_evaluated reasons, and reopening it shows the
   await expect(groupOf(again, '今汐').locator('.term-group-saved')).toHaveText(S.groupSaved);
   await expect(groupOf(again, '今汐').locator('.term-group-tally')).toHaveAttribute('data-pending', '1');
   await expect(groupOf(again, '今汐').locator('.term-group-tally')).toHaveAttribute('data-confirmed', '0');
-  await expect(filterButton(again, 'pending')).toHaveAttribute('data-group-count', '3');
-  await expect(filterButton(again, 'confirmed')).toHaveAttribute('data-group-count', '0');
-  await filterButton(again, 'pending').click();
+  await expect(filterOption(again, 'pending')).toHaveAttribute('data-group-count', '3');
+  await expect(filterOption(again, 'confirmed')).toHaveAttribute('data-group-count', '0');
+  await filter(again, 'pending');
   await expect(groups(again)).toHaveCount(3);
-  await filterButton(again, 'confirmed').click();
+  await filter(again, 'confirmed');
   await expect(groups(again)).toHaveCount(0);
 });
 
@@ -323,13 +333,50 @@ test('a segment with more than 32 findings is stored, grouped place by place and
   await expect(camellya.locator('.term-group-meta')).toHaveText(fill(S.groupHead, { n: 52, segments: '1' }));
   await expect(camellya.locator('.term-group-renderings')).toHaveText(fill(S.groupRenderings, { items: `Camellya ×48 · ${S.renderingNone} ×4` }));
   await expect(places(camellya)).toHaveCount(4);
-  await filterButton(page, 'all').click();
+  await filter(page, 'all');
   await expect(places(camellya)).toHaveCount(52);
   const saved = parseWorkfile((await downloadFrom(page, M.review.save)).text);
   // More than 32 findings are kept (no reason is involved).
   expect(saved.format).toBe('wuwaterm-manuscript-v8');
   expect(saved.segments[0].result.findings).toHaveLength(52);
   expect(saved.segments[0].result.findings.some(f => Object.hasOwn(f, 'reason'))).toBe(false);
+});
+
+test('a repeated name past 100 places keeps its position in both editors across pages and order changes', async ({ page }) => {
+  const rec = await open(page);
+  const manuscript = denseManuscript();
+  for (const side of ['source', 'target']) {
+    const [first, ...rest] = manuscript[side].split('\n\n');
+    manuscript[side] = [...[1, 2, 3].map(i => '🌸' + i + ' ' + first), ...rest].join('\n\n');
+  }
+  await load(page, manuscript, 5);
+  await check(page, rec, 5);
+  await filter(page, 'all');
+  const rows = page.locator('article.long-term');
+  const current = page.locator('article.long-term[data-selected="true"]');
+  const range = page.getByLabel(S.termRange, { exact: true });
+  const steps = page.locator('.term-steps');
+  await expect(rows).toHaveCount(100);
+  await expect(page.locator('.term-evidence')).toHaveCount(1);
+  await range.selectOption('100');
+  await expect(rows).toHaveCount(58);
+  await steps.getByRole('button', { name: M.review.navPrev }).click();
+  await expect(range).toHaveValue('0');
+  await steps.getByRole('button', { name: M.review.navNext }).click();
+  await expect(range).toHaveValue('100');
+  await rows.nth(5).locator('.term-pick').click();
+  await expect(current).toHaveAttribute('data-segment', '2');
+  await page.getByLabel(S.termViewAria, { exact: true }).selectOption('segments');
+  await expect(current).toHaveAttribute('data-segment', '2');
+  await expect(page.locator('.term-evidence')).toHaveCount(1);
+  await current.getByRole('button', { name: M.review.locatePair, exact: true }).click();
+  for (const [side, text] of [['source', '椿'], ['target', 'Camellya']]) {
+    const full = manuscript[side];
+    const start = full.indexOf(text, full.indexOf(text, full.indexOf('🌸3')) + 1);
+    await expect.poll(() => readEditorSelection(page, '#review-' + side)).toEqual({ start, end: start + text.length, text });
+    await expectEditorValue(page, '#review-' + side, full);
+  }
+  expect(rec.reviews).toHaveLength(5);
 });
 
 test('a truncated document report says why: the count (128) and what to do', async ({ page }) => {

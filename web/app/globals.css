@@ -420,10 +420,25 @@ footer div { display:flex; gap:20px; }
 .split-cell[data-unusual="true"] .split-meta { color:var(--caution-text); }
 .experimental-tag { font-size:11px; vertical-align:middle; margin-left:6px; }
 
-/* Long-manuscript term view: groups by term, one card per place, a reason for what was not evaluated, and the mismatch banner. */
-.term-view-bar { display:flex; flex-wrap:wrap; gap:8px 16px; align-items:center; margin:10px 0 6px; }
-.term-view-toggle { display:flex; flex-wrap:wrap; gap:6px; }
-.term-view-toggle .secondary-button[aria-pressed="true"],.term-group-filters .secondary-button[aria-pressed="true"] { border-color:var(--accent); outline:2px solid var(--accent); outline-offset:1px; }
+/* One active bilingual passage, with other occurrences in reading or term order. */
+.term-view-bar { display:grid; grid-template-columns:2fr 3fr; gap:8px; margin-top:10px; }
+.term-view-bar select,.term-steps select { min-width:0; min-height:38px; background:var(--surface); color:var(--text); border:1px solid var(--field-line); border-radius:6px; font:inherit; font-size:13px; padding:5px; }
+.term-view-bar select { width:100%; }
+.term-steps { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:13px; font-variant-numeric:tabular-nums; border-bottom:1px solid var(--line); background:var(--surface); }
+@media(min-width:981px) and (min-height:520px) { .term-steps { position:sticky; top:0; z-index:1; } }
+.term-steps button:disabled { opacity:.6; }
+.term-steps select { max-width:100%; }
+.term-result.long-term { padding:0; overflow-wrap:anywhere; }
+.inspector-panel .long-term[data-mention-id] { scroll-margin-block:54px 8px; }
+.term-result.long-term[data-selected="true"] { padding-bottom:8px; }
+.term-pick { display:flex; align-items:baseline; flex-wrap:wrap; gap:4px 10px; text-align:left; width:100%; background:none; border:0; font:inherit; font-size:14px; min-height:44px; padding:10px 4px; color:var(--text); cursor:pointer; }
+.term-pick[aria-pressed="true"] { background:var(--raised); box-shadow:inset 3px 0 var(--accent); padding-inline-start:10px; }
+.term-pick:hover:not(:disabled) { background:var(--raised-hover); }
+.term-word { flex:1 1 105px; font-weight:600; overflow-wrap:anywhere; }
+.term-at { font-size:12px; color:var(--muted); }
+.term-evidence { padding-top:4px; }
+.term-evidence .excerpt-labeled { margin-top:4px; }
+.term-evidence .review-excerpt { margin-block:0 6px; }
 .term-group { margin-top:16px; border:1px solid var(--line); border-radius:8px; padding:4px 14px 8px; min-width:0; }
 .term-group-head { padding:10px 0 4px; }
 .term-group-title { margin:0; display:flex; flex-wrap:wrap; gap:6px 10px; align-items:baseline; font-size:18px; overflow-wrap:anywhere; }
@@ -443,13 +458,12 @@ footer div { display:flex; gap:20px; }
 .group-status-confirmed { background:var(--ok-bg); color:var(--ok-text); border-color:var(--ok-line); }
 .finding-reason { margin:2px 0 6px; font-size:12px; color:var(--neutral-text); }
 .occurrence-position { margin:0 0 4px; font-size:12px; color:var(--muted); }
-.occurrence-translation { margin:6px 0; font-size:13px; line-height:1.7; overflow-wrap:anywhere; }
-.occurrence-translation[data-hit="false"] { color:var(--caution-text); }
+.occurrence-translation { font-weight:400; overflow-wrap:anywhere; }
+.occurrence-translation[data-hit="false"] { color:var(--caution-text); margin-inline-start:6px; }
 .long-term .term-pair { flex-wrap:wrap; }
 .long-term .term-pair .finding-actions { flex:1 1 100%; }
 .target-excerpt { color:var(--muted); }
 .term-revise { margin:8px 0; padding:10px; border:1px dashed var(--line); border-radius:6px; }
-.term-revise h5 { margin:0 0 4px; font-size:14px; }
 .term-revise textarea { width:100%; max-width:100%; }
 .mismatch-banner { margin:12px 0; padding:12px 14px; border:1px solid var(--caution-line); border-left:4px solid var(--caution-text); border-radius:8px; background:var(--caution-bg-2); font-size:13px; line-height:1.7; }
 .mismatch-banner p { margin:0 0 6px; }

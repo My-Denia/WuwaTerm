@@ -182,10 +182,10 @@ test('document mode and long mode hide confirmed checks by default with 1-click 
   await fillPair(page, manuscript.source, manuscript.target);
   await page.locator('.long-tools .long-terms button').click();
   await expect.poll(() => rec.reviews.length).toBe(4);
-  await expect(page.locator('[data-group-filter="unresolved"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(page.getByLabel(S.groupFilterAria, { exact: true })).toHaveValue('unresolved');
   await expect(page.locator('.term-group')).toHaveCount(2);
   await expect(page.locator('.term-group[data-group-surface="今汐"]')).toHaveCount(0);
-  await page.locator('[data-group-filter="all"]').click();
+  await page.getByLabel(S.groupFilterAria, { exact: true }).selectOption('all');
   await expect(page.locator('.term-group')).toHaveCount(3);
   await expect(page.locator('.term-group[data-group-surface="今汐"]')).toHaveCount(1);
 });
