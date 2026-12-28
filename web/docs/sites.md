@@ -583,10 +583,16 @@ Translation characters are charged with the result, so nothing is ever refunded:
   characters, and beyond the 30 requests as well. The 30 daily resend requests
   for the whole site (`resends_used`) can send only paid units. An exact
   receipt for the entire pending range uses this allowance from the start,
-  preserving the normal daily request count. Multi-unit requests can contain
-  new work and still use ordinary request slots. All attempts count against
-  the short windows. A resend can call Core again. The site receipt gives
-  no guarantee about a model provider's usage or bill.
+  preserving the normal daily request count. The last unit of a longer
+  delivery also records a digest of the run number, requested direction,
+  source, scope and completed ranges. An identical request can then resend
+  the batch in one stream. The digest is written in the same statement as
+  the last charge. It grants no extra sends. Every unit still needs its own
+  unspent receipt, even when a different request used some of them earlier.
+  A partially settled or changed request may contain new work and still uses
+  an ordinary slot when available. All attempts count against the short
+  windows. A resend can call Core again. The site receipt gives no guarantee
+  about a model provider's usage or bill.
 - Receipts end with the UTC day. After three resends the unit is refused instead of
   starting a new charge. The row can hold the entire public daily character allowance
   as one-character units. At the storage cap a new keyed charge is refused until rollover.

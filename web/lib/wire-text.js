@@ -1,3 +1,7 @@
+// Core uses this limit for a passage of a long document, even when only
+// the last passage remains. Editor and proxy must use the same bound.
+export const SEGMENT_LIMIT = 1800;
+
 export function nonEmptyString(value) {
   return typeof value === 'string' && value.trim().length > 0 && !/[\uD800-\uDFFF]/u.test(value);
 }
