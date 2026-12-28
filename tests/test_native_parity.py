@@ -110,6 +110,23 @@ REVIEW_ENTRIES = (
 )
 
 
+def test_native_pairing_reads_only_displayed_cells_on_the_inspected_snapshot():
+    mod = _require_native_module()
+    doc, _ = mod.manuscript(json.dumps(dict(op="open", key="a" * 32, source="甲🌙\n甲", target="A\nA")), None)
+    (left, right), proposals, together, todo = doc.pairing()
+    assert together and proposals == 2 and todo == [(0, 0), (0, 1)]
+    assert len(left) == len(right) == 2 and left.first_row(None) == 0
+    assert left.first_row(2) == right.first_row(2) == 1
+    assert left[1] == {"span": [3, 4], "kind": "proposal", "other": 1}
+    with pytest.raises(IndexError):
+        right[2]
+    assert doc.review_links() == []
+    confirmed, _ = mod.manuscript('{"op":"confirm_order"}', doc)
+    assert confirmed.review_links() == [(0, [0, 2], [0, 1], True), (1, [3, 4], [2, 3], True)]
+    assert confirmed.pairing()[0][0].first_row(None) is None
+    assert left[1]["kind"] == "proposal"
+
+
 def _require_native_module():
     native_kernel.reset_native_kernel_cache()
     mod = native_kernel.load_native_module()

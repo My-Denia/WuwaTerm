@@ -222,13 +222,26 @@ pub(super) struct Review {
 /// Selection lanes are in reading order on each side. The other index is
 /// an explicit link or a labelled preview, never an implicit write permit.
 #[derive(Serialize)]
-pub(super) struct Cell {
-    span: Span,
-    other: Option<usize>,
-    kind: &'static str,
+pub struct Cell {
+    pub span: Span,
+    pub other: Option<usize>,
+    pub kind: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
-    divisions: Option<usize>,
+    pub divisions: Option<usize>,
 }
+
+/// Navigation on the same revision as the two displayed lanes. Equal row
+/// counts alone cannot authorize synchronized scrolling or a confirmation.
+#[derive(Serialize)]
+pub struct Pairing {
+    pub lanes: [Vec<Cell>; 2],
+    pub proposals: usize,
+    pub together: bool,
+    pub attention: Vec<(usize, usize)>,
+}
+
+/// Original occurrence index, two scalar ranges and the write veto.
+pub type ReviewLink = (usize, Span, Span, bool);
 
 impl Document {
     /// A single reported answer may cover several paragraphs. Only an
@@ -312,6 +325,51 @@ impl Document {
                 .map(loose),
         );
         [source, target]
+    }
+
+    pub fn pairing(&self) -> Pairing {
+        let lanes = self.layout();
+        let [left, right] = &lanes;
+        let mut proposals = 0;
+        let mut together = left.len() == right.len();
+        let mut attention = Vec::new();
+        for (i, cell) in left.iter().enumerate() {
+            together &= cell.other == Some(i);
+            proposals += usize::from(cell.kind == "proposal");
+            if matches!(cell.kind, "proposal" | "changed" | "uncertain") {
+                attention.push((0, i));
+            }
+        }
+        for (i, cell) in right.iter().enumerate() {
+            if cell.kind == "loose" {
+                attention.push((1, i));
+            }
+        }
+        Pairing {
+            lanes,
+            proposals,
+            together,
+            attention,
+        }
+    }
+
+    /// A consistency scan has no use for receipts, text history or a fill
+    /// plan. Preserve the index in the unfiltered document, even for crossed
+    /// links, and never turn a proposed or stale pair into evidence.
+    pub fn review_links(&self) -> Vec<ReviewLink> {
+        self.units
+            .iter()
+            .enumerate()
+            .filter(|(_, u)| u.trust())
+            .filter_map(|(i, u)| {
+                Some((
+                    i,
+                    core(&self.source, u.s)?,
+                    core(&self.target, u.t?)?,
+                    u.protected(),
+                ))
+            })
+            .collect()
     }
 
     /// Remove all links touched by one decision. Source and target order
