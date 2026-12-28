@@ -279,9 +279,8 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       releaseDraft(runtime);
       runtime.cleared = null;
       runtime.options.onSavedCanonicalChange(null);
-      const seq = runtime.seq;
       queueMicrotask(() => {
-        if (runtime.enabled && runtime.seq === seq) {
+        if (runtime.enabled && !runtime.lock) {
           setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
           refreshRecoverable(runtime, setView);
         }
