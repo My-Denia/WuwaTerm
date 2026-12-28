@@ -18,6 +18,7 @@ mod plan;
 mod protection;
 mod review;
 mod state;
+mod terms;
 
 pub use api::execute;
 use protection::{Detached, Direction};
