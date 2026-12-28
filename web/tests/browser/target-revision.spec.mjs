@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, openPairs, readEditorValue } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openPairs, readEditorSelection, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
@@ -301,7 +301,7 @@ test.describe('touch input on emitted client', () => {
 
 // Synthetic ambiguous candidate report exercises the pre-existing located shortcut.
 test('trusted located shortcut replaces one official-form span and does not adopt a choice', async ({ page }) => {
-  const source = '今汐。今汐。', target = 'Jinhsi. Jinhsi.';
+  const source = '今汐。今汐。', target = 'Jinhsi. Jinhsi.\n🌙 Jinhsi.';
   const { echo } = await import('../fixtures/manuscript.mjs');
   await open(page, { before_request: { source, target, direction: 'en' } }, body => {
     const report = freshApiReport(fixture(body.source, body.target).report);
@@ -310,7 +310,11 @@ test('trusted located shortcut replaces one official-form span and does not adop
     return report;
   });
   await page.getByRole('button', { name: '全部 2', exact: true }).click();
+  const selected = target.lastIndexOf('Jinhsi');
+  await setEditorSelection(page, '#review-target', selected + 6, selected);
   await page.locator('.review-findings .term-result').nth(1).getByRole('button', { name: '替换已定位词语', exact: true }).nth(1).click();
-  await expectEditorValue(page, '#review-target', 'Jinhsi. Echo.');
+  await expectEditorValue(page, '#review-target', 'Jinhsi. Echo.\n🌙 Jinhsi.');
+  await expect.poll(() => readEditorSelection(page, '#review-target'))
+    .toEqual({ start: selected - 2, end: selected + 4, text: 'Jinhsi' });
   expect(JSON.parse(await download(page, '保存稿件')).choices).toEqual([]);
 });

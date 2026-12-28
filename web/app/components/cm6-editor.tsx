@@ -80,6 +80,27 @@ export type Cm6EditorProps = {
 };
 
 const externalSync = Annotation.define<boolean>();
+
+// The history entry retains scalar lengths, not a copy of inserted or
+// removed prose. Let CM map selection direction and invert the same edit.
+function projectWrite(view: EditorView, write: EditorWrite, value: string, normalized: string) {
+  const [before, after] = write.undo ? [value, write.base] : [write.base, value];
+  const mapper = createRawTextMapper(before);
+  const changes = [];
+  for (const { start, oldEnd, inserted } of changesOf(write.edits, after) ?? []) {
+    const range = mapper.locateDomSpan(start, oldEnd);
+    if (!range) return;
+    changes.push({ ...range, insert: normalizeLineBreaks(inserted) });
+  }
+  const base = write.undo ? view.state.toText(normalized) : view.state.doc;
+  const forward = ChangeSet.of(changes, base.length);
+  const edits = write.undo ? forward.invert(base) : forward;
+  // A single undo step can include several deliveries. Only use a
+  // transaction when it exactly describes this view's transition.
+  if (edits.length !== view.state.doc.length) return;
+  const tr = view.state.update({ changes: edits, annotations: externalSync.of(true) });
+  if (tr.newDoc.toString() === normalized) return tr;
+}
 const setHighlightsEffect = StateEffect.define<DecorationSet>();
 const setDraftEffect = StateEffect.define<DecorationSet>();
 
@@ -861,25 +882,10 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     lastViewRawRef.current = props.value;
     const write = props.write;
     if (pendingPos === null && write?.edits.length && write.base === prior) {
-      const [before, after] = write.undo ? [props.value, prior] : [prior, props.value];
-      const mapper = createRawTextMapper(before);
-      const changes = changesOf(write.edits, after)?.map(({ start, oldEnd, inserted }) => ({
-        from: mapper.scalarToDomUtf16(start), to: mapper.scalarToDomUtf16(oldEnd), insert: normalizeLineBreaks(inserted),
-      }));
-      if (changes?.every(c => c.from !== null && c.to !== null)) {
-        const specs = changes.map(({ from, to, insert }) => ({ from: from!, to: to!, insert }));
-        const base = write.undo ? view.state.toText(normalized) : view.state.doc;
-        const forward = ChangeSet.of(specs, base.length);
-        const edits = write.undo ? forward.invert(base) : forward;
-        // A single undo step can include several deliveries. Only use a
-        // transaction when it exactly describes this view's transition.
-        if (edits.length === view.state.doc.length) {
-          const tr = view.state.update({ changes: edits, annotations: externalSync.of(true) });
-          if (tr.newDoc.toString() === normalized) {
-            view.dispatch(tr);
-            return;
-          }
-        }
+      const tr = projectWrite(view, write, props.value, normalized);
+      if (tr) {
+        view.dispatch(tr);
+        return;
       }
     }
     const current = view.state.doc.toString();
