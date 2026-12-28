@@ -286,7 +286,7 @@ export function labelledPairs(
   options: { limit?: number; merge?: boolean } = {},
 ) {
   return documentOf(draft).query<{
-    pairs: Pair[]; version: string; reasons: (ManualReason | null)[]; proportionalCuts: boolean[];
+    pairs: Pair[]; version: string; reasons: (ManualReason | null)[];
     whole: Link[] | null; windows: Link[][] | null;
   }>({ op: 'review', limit: options.limit ?? SEGMENT_LIMIT, merge: options.merge !== false });
 }
@@ -387,7 +387,6 @@ export function segmentInputs(
     const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[idx]!;
     const within = labelled.windows === null ? null : labelled.windows[idx]!;
     const manualReason = labelled.reasons[idx];
-    const proportionalCut = labelled.proportionalCuts[idx];
     // Only a check and a save ask for these two, and this runs on every keystroke.
     let alignments: Alignment[] | null | undefined;
     let input: string | undefined;
@@ -401,7 +400,6 @@ export function segmentInputs(
       get alignments() { return alignments === undefined ? alignments = requestAlignments(within, sourceCore, targetCore) : alignments; },
       get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
       ...(manualReason ? { manualReason } : {}),
-      ...(proportionalCut ? { proportionalCut: true } : {}),
     };
   });
   // Only needed when a result crosses a revision (editing or history).
@@ -1496,7 +1494,7 @@ export function summarizeTermCandidates<T extends { zh: string; en: string; cate
 }
 
 const needsAction = (o: Occurrence): boolean => o.attention === 'pending' || o.attention === 'conflict';
-export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
+
 function contextOf(at: TextIndex, start: number, end: number, expected: string): Snippet | null {
   if (end > at.length || slice(at, start, end) !== expected) return null;
   const from = Math.max(0, start - GROUP_CONTEXT_RADIUS);

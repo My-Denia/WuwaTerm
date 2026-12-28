@@ -3,7 +3,7 @@
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
 import { documentOf } from './draft-ownership.ts';
-import { escapeRegExp, extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
 import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
 import { STRUCTURE_LIMITS, structureCheckBatches, structureFindingCovers } from './structure-check.js';
@@ -45,7 +45,6 @@ type StructureUnit = {
   targetEnd: ScalarOffset;
   checkable: boolean;
   hardCut: boolean;
-  proportionalCut?: boolean;
 };
 
 const unitCache = new WeakMap<object, readonly StructureUnit[]>();
@@ -72,7 +71,6 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
         targetEnd: range.target_end,
         checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
         hardCut: pair.hard_cut,
-        ...(labelled.proportionalCuts[index] ? { proportionalCut: true } : {}),
       };
     });
   }
@@ -87,7 +85,6 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
     targetEnd: item.range.target_end,
     checkable: CHECKED.includes(item.pair.status) && !!item.sourceCore.trim(),
     hardCut: item.pair.hard_cut,
-    ...(item.proportionalCut ? { proportionalCut: true } : {}),
   }));
 }
 
@@ -130,20 +127,6 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
-const numberPresentInText = (whole: string, tok: string): boolean => {
-  const trimmed = tok.trim();
-  if (!trimmed) return false;
-  return new RegExp(`(?<!\\d)(?<!\\d[.,])${escapeRegExp(trimmed)}(?!\\d)(?![.,]\\d)`).test(whole);
-};
-
-/** On proportional hard-cut fragments, report missing/unexpected numbers only when absent from the whole opposite side. */
-function keepStructureFinding(finding: StructureFinding, draft: Draft, proportionalCut: boolean): boolean {
-  if (!proportionalCut) return true;
-  if (finding.rule_id === 'number_missing') return !finding.source_span || !numberPresentInText(draft.target, finding.source_span.text);
-  if (finding.rule_id === 'number_unexpected') return !finding.target_span || !numberPresentInText(draft.source, finding.target_span.text);
-  return true;
-}
-
 /** The Layer 1 view of every segment of the draft under `structure`, in segment order. */
 export function structureViews(draft: Draft, structure: StructureState): StructureView[] {
   return structureUnits(draft).map(unit => {
@@ -158,13 +141,11 @@ export function structureViews(draft: Draft, structure: StructureState): Structu
       targetEnd: unit.targetEnd,
       result: stored && unit.checkable ? {
         ...stored,
-        findings: stored.findings
-          .filter(f => keepStructureFinding(f, draft, !!unit.proportionalCut))
-          .map(f => ({
-            ...f,
-            source_span: shift(f.source_span, unit.sourceStart),
-            target_span: shift(f.target_span, unit.targetStart),
-          })),
+        findings: stored.findings.map(f => ({
+          ...f,
+          source_span: shift(f.source_span, unit.sourceStart),
+          target_span: shift(f.target_span, unit.targetStart),
+        })),
       } : null,
     };
   });
