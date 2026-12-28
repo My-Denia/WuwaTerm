@@ -1121,3 +1121,62 @@ fn a_copy_does_not_inherit_the_original_review_even_if_every_word_matches() {
         json!({"owner":[null,1,2,null],"current":2,"completed":[1,2]})
     );
 }
+
+#[test]
+fn term_groups_follow_occurrences_and_complete_evidence() {
+    let d = open(
+        "Echoes\nEcho\nEcho2\nＥｃｈｏ\n声骸",
+        "声骸\n声骸\n编号\n声骸\nEcho",
+    );
+    let decide = |doc: &Document, places: Value, unchecked: Value| {
+        read(
+            doc,
+            json!({"op":"term_groups","english":true,"places":places,"unchecked":unchecked}),
+        )
+    };
+    let first = json!({"source":[0,6],"target":[0,2],"state":"current","verdict":"verified_constraint","candidates":[["echo","Echo"]]});
+    let second = json!({"source":[7,11],"state":"current","verdict":"needs_review","candidates":[["echo","Echo"]]});
+    let mut different = second.clone();
+    different["candidates"] = json!([["other", "Echo"]]);
+    let mut mixed = second.clone();
+    mixed["source"] = json!([23, 25]);
+    let unmatched = decide(
+        &d,
+        json!([first]),
+        json!([[1, [7, 11]], [2, [12, 17]], [3, [18, 22]]]),
+    );
+    assert_eq!(unmatched[0]["unchecked"], json!([1, 3]));
+    assert_eq!(unmatched[0]["status"], "pending");
+    for other in [different, mixed] {
+        let groups = decide(&d, json!([first, other]), json!([]));
+        assert_eq!(groups.as_array().unwrap().len(), 2);
+        assert_eq!(groups[1]["status"], "confirmed");
+    }
+    let together = decide(&d, json!([first, second]), json!([]));
+    assert_eq!(together.as_array().unwrap().len(), 1);
+    assert_eq!(together[0]["status"], "inconsistent");
+    assert_eq!(together[0]["pending"], 1);
+    assert!(together[0]["members"][1]["passage"].is_null());
+    let accepted = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let placed = decide(&accepted, json!([first, second]), json!([]));
+    assert_eq!(placed[0]["members"][1]["passage"], json!([3, 5]));
+    let mut stored = second.clone();
+    stored["confirmed"] = json!(true);
+    stored["state"] = json!("saved");
+    let prior = decide(&accepted, json!([stored]), json!([]));
+    assert_eq!(prior[0]["status"], "pending");
+    assert_eq!(prior[0]["members"][0]["attention"], "pending");
+    let inserted = change(
+        &accepted,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":0,"text":"Echo\n"}]}),
+    );
+    stored["source"] = json!([12, 16]);
+    let shifted = decide(&inserted, json!([stored]), json!([]));
+    assert_eq!(
+        prior[0]["members"][0]["key"],
+        shifted[0]["members"][0]["key"]
+    );
+}
