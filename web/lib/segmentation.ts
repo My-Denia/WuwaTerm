@@ -280,13 +280,6 @@ export function pairSegmentsWithGaps(source: string, target: string, limit = SEG
   };
 }
 
-export type KnownRow = {
-  source: [ScalarOffset, ScalarOffset];
-  target: [ScalarOffset, ScalarOffset] | null;
-  trusted?: boolean;
-  crossed?: boolean;
-};
-
 // Never let an oversized or empty-core request go out: a ready pair that
 // violates the limit is downgraded to needs_manual_split.
 export function guardPairForRequest(pair: Pair, limit: number = SEGMENT_LIMIT): Pair {

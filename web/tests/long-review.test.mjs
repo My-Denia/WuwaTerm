@@ -92,29 +92,30 @@ function check(long, index, context, result = RESULTS[index], basis = B) {
 
 // ---- Segment request: the alignment input ----
 
-test('Segment request: alignmentList and alignmentInput equal the generator on the g2 cases', () => {
-  const source = 'abcdefghij';
-  const target = 'ABCDEFGHIJKLMNOP';
-  const range = { source_start: 2, source_end: 6, target_start: 3, target_end: 9 };
-  const span = (start, end, text) => ({ start, end, text });
-  const inputs = [
-    [{ source: span(0, 4, 'abcd'), target: span(0, 5, 'ABCDE') }, { source: span(4, 8, 'efgh'), target: null }, { source: span(8, 10, 'ij'), target: span(12, 14, 'MN') }],
-    [{ source: span(2, 6, 'cdef'), target: span(10, 12, 'KL') }],
-    [],
-    null,
-  ];
-  for (const alignments of inputs) {
-    assert.equal(JSON.stringify(L.alignmentList(alignments, source, target, range)), JSON.stringify(generatorList(alignments, source, target, range)));
-    assert.equal(L.alignmentInput(alignments, source, target, range), generatorInput(alignments, source, target, range));
+test('review request links use local scalar offsets on both sides of a split unit', () => {
+  const source = '  ' + '在今州🙂。'.repeat(610) + '  ';
+  const target = '\r\n' + 'Jinzhou🙂. '.repeat(610).trimEnd() + '\r\n';
+  const core = text => ({ start: 2, end: Array.from(text).length - 2, text: text.slice(2, -2) });
+  const alignments = [{ source: core(source), target: core(target) }];
+  const draft = { source, target, direction: 'en', alignments };
+  const { items } = L.segmentInputs(draft);
+  assert.ok(items.length > 1 && items.every(item => item.pair.status === 'ready'));
+  for (const { range, alignments: actual, alignmentInput } of items) {
+    const expected = generatorList(alignments, source, target, range);
+    assert.equal(JSON.stringify(actual), JSON.stringify(expected));
+    assert.equal(alignmentInput, sha(JSON.stringify(expected)));
   }
-  assert.equal(L.alignmentInput([], source, target, range), sha('[]'));
-  assert.equal(L.alignmentInput(null, source, target, range), 'automatic');
+  const short = { ...draft, source: ' 今🙂汐', target: 'Jinhsi🙂 ', alignments: null };
+  assert.equal(L.reviewAlignments(short), null);
+  assert.deepEqual(L.reviewAlignments({ ...short, alignments: [] }), []);
 });
 
-test('Segment request: alignmentInput equals the generator for every record of every v3 fixture, and segmentInputs carries it', () => {
+test('Segment request: compare each current request with the independent v3 fixture generator', () => {
   for (const c of cases.valid.filter(c => c.file.startsWith('valid-v3-') && !c.pad_to_bytes)) {
     const x = fixture(c.file);
-    for (const r of x.segments) assert.equal(L.alignmentInput(x.alignments, x.source, x.target, r), generatorInput(x.alignments, x.source, x.target, r), `${c.file} ${r.index}`);
+    for (const { range, pair, alignmentInput } of L.segmentInputs(draftOf(x)).items) {
+      assert.equal(alignmentInput, generatorInput(x.alignments, x.source, x.target, range), `${c.file} ${pair.index}`);
+    }
   }
   const x = fixture('valid-v3-explicit-alignments.json');
   const done = x.segments.filter(r => r.status !== 'pending');
