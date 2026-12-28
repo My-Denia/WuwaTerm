@@ -157,7 +157,8 @@ struct Approval {
 struct Cut {
     side: Side,
     text: String,
-    unit: Unit,
+    from: usize,
+    units: Vec<Unit>,
 }
 
 #[derive(Clone, Copy)]
@@ -205,7 +206,7 @@ pub struct Document {
     // Disconnected target intervals left behind by a deleted source.
     orphans: Arc<Vec<Span>>,
     approvals: Arc<Vec<Approval>>,
-    cuts: Arc<Vec<Cut>>,
+    cut: Option<Arc<Cut>>,
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
 }
@@ -325,7 +326,7 @@ impl Document {
             units: Arc::default(),
             orphans: Arc::default(),
             approvals: Arc::default(),
-            cuts: Arc::default(),
+            cut: None,
             tickets: Arc::default(),
             inferred: false,
         })
@@ -385,7 +386,7 @@ impl Document {
         self.target = Rope::from_str(&target);
         self.tickets = Arc::default();
         self.approvals = Arc::default();
-        self.cuts = Arc::default();
+        self.cut = None;
         self.orphans = Arc::default();
         self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
         // Starting a replacement run keeps every source boundary, including

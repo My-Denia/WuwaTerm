@@ -310,3 +310,56 @@ fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
     assert_eq!(plan(&pasted)["done"], json!([]));
     assert_eq!(read(&pasted, json!({"op":"memory"}))[0]["trusted"], false);
 }
+
+#[test]
+fn an_intact_cut_block_moves_its_repeated_occurrences_once_by_offset() {
+    let d = open("A\nA\nB", "First\nSecond\nLast");
+    let d = change(
+        &d,
+        json!({"op":"align","pairs":plan(&d)["proposed"],"action":"confirm"}),
+    );
+    let prior = saved(&d);
+    for (side, end, at, text) in [
+        ("source", 4, 1, "\nA\nA"),
+        ("target", 13, 4, "\nFirst\nSecond"),
+    ] {
+        let moved = change(
+            &d,
+            json!({"op":"edit","edits":[
+                {"side":side,"start":0,"end":end,"text":""},
+                {"side":side,"start":at,"end":at,"text":text}
+            ]}),
+        );
+        let now = saved(&moved);
+        assert_eq!(plan(&moved)["done"].as_array().unwrap().len(), 3);
+        for i in 0..3 {
+            let j = if side == "source" { (i + 1) % 3 } else { i };
+            assert_eq!(
+                prior["units"][i]["record"]["id"],
+                now["units"][j]["record"]["id"]
+            );
+        }
+        let repeated = change(
+            &moved,
+            json!({"op":"edit","edits":[
+                {"side":side,"start":0,"end":0,"text":format!("{}\n",text)}
+            ]}),
+        );
+        assert_eq!(plan(&repeated)["done"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn removing_the_only_words_of_an_inner_line_does_not_certify_the_result() {
+    let d = open("A\nB\nC", "a\nb\nc");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[{"source":{"start":0,"end":5},"target":{"start":0,"end":5}}]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":3,"text":""}]}),
+    );
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(plan(&d)["unresolved"], json!([[0, 5]]));
+}

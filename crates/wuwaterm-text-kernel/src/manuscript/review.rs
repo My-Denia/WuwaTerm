@@ -156,7 +156,7 @@ impl Document {
         });
         Arc::make_mut(&mut self.units).extend(loose);
         Arc::make_mut(&mut self.orphans).retain(|&r| !hit(r));
-        self.cuts = Arc::default();
+        self.cut = None;
         self.tickets = Arc::default();
     }
 
