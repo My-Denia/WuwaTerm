@@ -441,7 +441,8 @@ impl Document {
         }
     }
     fn reopen(&mut self, alignments: Option<Vec<Pair>>, confirmed: Vec<Span>) -> Result<()> {
-        self.inferred = alignments.is_none() && ink(&self.target, whole(&self.target));
+        self.inferred =
+            alignments.as_ref().is_none_or(Vec::is_empty) && ink(&self.target, whole(&self.target));
         let mut end = 0;
         let mut targets = vec![];
         for p in alignments.unwrap_or_default() {

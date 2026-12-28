@@ -269,3 +269,44 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     assert_eq!(r["rows"].as_array().unwrap().len(), 1);
     assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
 }
+
+#[test]
+fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
+    let d = open("甲乙\n丙", "");
+    let d = change(&d, json!({"op":"mark"}));
+    let d = change(
+        &d,
+        json!({"op":"land","range":[0,2],"sent":"甲乙","text":"First"}),
+    );
+    assert_eq!(
+        read(&d, json!({"op":"translations","ranges":[[0,4],[0,2]]})),
+        json!([null, [0, 5]])
+    );
+    for (source, over) in [([0, 4], [0, 5]), ([0, 2], [1, 5]), ([3, 4], [0, 5])] {
+        let write = json!({"op":"write","source":source,"over":over,"written":"Other"});
+        assert!(execute(Some(&d), &write.to_string()).is_err());
+    }
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":2,"text":"戊"}]}),
+    );
+    let d = change(&d, json!({"op":"mark"}));
+    assert_eq!(
+        read(
+            &d,
+            json!({"op":"land","range":[0,1],"sent":"甲","text":"Part"})
+        ),
+        Value::Null
+    );
+    let d = change(
+        &d,
+        json!({"op":"write","source":[0,2],"over":[0,5],"written":"Correct"}),
+    );
+    assert_eq!(plan(&d)["done"][0]["target"], "Correct");
+    let pasted = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":2,"text":"\nForeign\n"}]}),
+    );
+    assert_eq!(plan(&pasted)["done"], json!([]));
+    assert_eq!(read(&pasted, json!({"op":"memory"}))[0]["trusted"], false);
+}
