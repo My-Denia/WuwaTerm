@@ -669,7 +669,7 @@ export function autoPropagateConfirmedSegment(
 
   const serial = host.commit({
     draft: outcome.draft,
-    ...(outcome.singleSplice ? { splices: { target: [outcome.singleSplice] } } : {}),
+    splices: { target: outcome.splices },
     notice: 'autoPropagated',
     remember: true,
     extraPatch: (_nextSemantic, committedSerial) => ({

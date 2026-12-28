@@ -425,7 +425,7 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   });
   docSingle.editText('source', s1);
   const outcome1 = docSingle.applyMemorySuggestion(0, 'Para 1: ATK +10%.');
-  assert.equal(outcome1.applied, true);
+  assert.equal(outcome1, true);
   const singleSnap = docSingle.getSnapshot();
   assert.equal(segmentEvidence(singleSnap, 0)?.entryKind, 'tm_reuse');
   assert.equal(segmentEvidence(singleSnap, 0)?.translationKind, 'tm');
@@ -449,10 +449,10 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   });
   docMulti.editText('source', `${s1}\n\n${s2}`);
   docMulti.editText('target', 'Old 1\n\nOld 2');
-  assert.equal(docMulti.applyMemorySuggestion(1, 'unsafe').applied, false);
+  assert.equal(docMulti.applyMemorySuggestion(1, 'unsafe'), false);
   assert.equal(docMulti.confirmOrder(docMulti.getSnapshot().draft), true);
   const outcome2 = docMulti.applyMemorySuggestion(1, 'Para 2: CRIT Rate +20%.');
-  assert.equal(outcome2.applied, true);
+  assert.equal(outcome2, true);
   const multiSnap = docMulti.getSnapshot();
   assert.equal(multiSnap.documentPromptReference, null);
   assert.equal(segmentEvidence(multiSnap, 1)?.entryKind, 'tm_reuse');

@@ -3,6 +3,7 @@
 import { editorKernel } from './structure-worker-client.ts';
 import type { ManuscriptSnapshot } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
+import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
 export { offsets };
 
 export type Ref = { kind: string; source: string; target: string };
@@ -165,9 +166,21 @@ type Landing = {
 };
 export type Reuse = readonly [Span, Span | null, string];
 export function reuse(doc: Document, matches: Reuse[]) {
-  const [snapshot, [info, writes]] = doc.run<Omit<Landing, 'document'>[]>({ op: 'reuse', matches });
-  const target = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: 'target' })[1][1];
-  return { writes, document: new Document({ source: doc.source, target }, snapshot!, info!) };
+  const [snapshot, [info, changes]] = doc.run<[number, number, string][]>({ op: 'reuse', matches });
+  const at = offsets(doc.target);
+  const chunks: string[] = [];
+  const splices: ReviewEdit[] = [];
+  let cursor = 0;
+  for (const [start, end, text] of changes) {
+    chunks.push(doc.target.slice(cursor, at.unit(start)), text);
+    cursor = at.unit(end);
+    splices.push({
+      start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
+    });
+  }
+  chunks.push(doc.target.slice(cursor));
+  const target = chunks.join('');
+  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!) };
 }
 
 export function land_over(

@@ -8,7 +8,7 @@ import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { resolveTmAutoReuseBasisFromRuntime } from '../lib/tm-live-provenance.ts';
 import { CAPABILITY_DICTIONARY_IDENTITY } from '../lib/semantic-review.js';
-import { semanticSegmentViews } from '../lib/semantic-state.js';
+import { emptySemantic, semanticSegmentViews } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
 import { layerTwoRows, structurePlan, structureSummary, structureViews } from '../lib/structure-layer.ts';
@@ -125,6 +125,44 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
   for (const text of [s1, s2, s3, 'ATK', 'CRIT', 'Energy']) {
     assert.equal(receiptJson.includes(text), false);
   }
+});
+
+test('resuming fills both gaps around a reviewed translation without consuming the middle suggestion', async () => {
+  const { s1, s2, s3, entries } = buildEntries();
+  const route = documentRoute();
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript', initialCapabilities: CAPS, getTmEntries: () => entries,
+    resolveTmAutoReuseBasis: async () => BASIS, streamPost: route.streamPost,
+    post: async (_, body) => ({ response: new Response(null, { status: 200 }), value: okStructureResponse(body) }),
+  });
+  const middle = '🌙 My version.';
+  const source = [s1, s2, s3].join('\n\n');
+  const draft = { source, target: middle, direction: 'en', alignments: [{
+    source: { start: s1.length + 2, end: s1.length + 2 + s2.length, text: s2 },
+    target: { start: 0, end: Array.from(middle).length, text: middle },
+  }] };
+  const semantic = emptySemantic();
+  const span = { start: 2, end: 4, text: 'My' };
+  semantic.placed.push({ stale: false, live: { source_span: null, target_span: span, suggestion_span: span } });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
+  const ids = () => memorySlots(doc.getSnapshot().draft).map(slot => slot.id);
+  const before = ids();
+  await doc.startTranslateRun();
+  await flushMicrotasks();
+  assert.equal(doc.getSnapshot().tmReceipt?.reused, 2);
+  const prefix = 'Para 1: ATK +10%.\n\n';
+  for (const step of [null, 'undo', 'redo']) {
+    if (step) doc[step]();
+    const { draft: live, semantic: { placed } } = doc.getSnapshot();
+    assert.deepEqual(ids(), before);
+    assert.equal(live.target, step === 'undo' ? middle : prefix + middle + '\n\nPara 3: Energy Regen +30%.');
+    assert.equal(placed[0].stale, false);
+    assert.equal(placed[0].live.suggestion_span.start, (step === 'undo' ? 0 : prefix.length) + 2);
+  }
+  await doc.startTranslateRun();
+  await flushMicrotasks();
+  assert.equal(route.calls.length, 0);
+  doc.dispose();
 });
 
 test('edited third segment reuses untouched first segment, demotes second to exact reference, and sends only the other 2 to be translated', async () => {

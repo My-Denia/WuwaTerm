@@ -458,7 +458,6 @@ const zh = {
       targetGapOccupied: '这个位置已有手写译文，没有覆盖。',
       whitespaceTargetAlignment: '对应的译文是空白，请重新确认分段对应。',
       clearedAlignmentsSkip: '请先按顺序翻译前面的空段，或手动添加分段对应。',
-      multiParagraphSuggestion: '这条记忆有多段，请先确认分段对应。',
     },
   },
   workspace: {
@@ -1891,7 +1890,6 @@ const en: typeof zh = {
       targetGapOccupied: 'Your own text is already there; nothing was replaced.',
       whitespaceTargetAlignment: 'The aligned text is blank; confirm the segment alignments again.',
       clearedAlignmentsSkip: 'Translate the earlier empty segments first, or add segment alignments.',
-      multiParagraphSuggestion: 'This entry has several paragraphs; confirm the segment alignments first.',
     },
   },
   workspace: {
