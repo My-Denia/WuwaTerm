@@ -284,7 +284,7 @@ impl Document {
 
     /// Old workfiles can only store a small, ordered set of text spans.
     /// Never encode a stale, omitted or uncertain row as a translation.
-    pub(super) fn legacy(&self) -> Option<Vec<Pair>> {
+    pub(super) fn legacy_rows(&self) -> Option<Vec<Pair>> {
         use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
         if self.units.len() > MAX_AUTO_ALIGNMENTS || !self.units.iter().any(Unit::trust) {
             return None;
