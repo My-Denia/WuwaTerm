@@ -279,6 +279,38 @@ test('5. two tabs never overwrite or delete each other’s live draft even from 
   await tabB.close();
 });
 
+test('a confirmed restore keeps a revision saved by another tab while the dialog was open', async ({ context, page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await fillEditor(page, '#review-source', '同一篇稿件。');
+  await fillEditor(page, '#review-target', 'First draft.');
+  const targets = async tab => (await readStorage(tab)).drafts.map(row => JSON.parse(row.text).target).sort();
+  await expect.poll(() => targets(page)).toEqual(['First draft.']);
+  await page.reload();
+  await openManuscript(page, { review: false });
+
+  const other = await context.newPage();
+  await openTab(other);
+  await fillEditor(other, '#review-source', '先保留我手上的稿子。');
+  await fillEditor(other, '#review-target', 'Other manuscript.');
+  await expect.poll(() => targets(page)).toEqual(['First draft.', 'Other manuscript.']);
+  const restore = tab => tab.locator('.local-draft-recovery-item', { hasText: '同一篇稿件' })
+    .getByTestId('local-draft-restore-btn').click();
+  await restore(other);
+  await expect(other.locator('dialog[open]')).toBeVisible();
+
+  await restore(page);
+  await expectEditorValue(page, '#review-target', 'First draft.');
+  await fillEditor(page, '#review-target', 'New revision.');
+  await expect.poll(() => targets(page)).toEqual(['New revision.', 'Other manuscript.']);
+  await page.close();
+
+  await other.locator('dialog[open]').getByRole('button', { name: msg('zh').review.importReplaceConfirm, exact: true }).click();
+  await expectEditorValue(other, '#review-target', 'First draft.');
+  await expect.poll(() => targets(other)).toEqual(['First draft.', 'New revision.', 'Other manuscript.']);
+  await other.close();
+});
+
 test('6. default off writes zero storage; when enabled, saved draft excludes personal termbase and TM', async ({ page }) => {
   const apiRequests = [];
   await openTab(page);

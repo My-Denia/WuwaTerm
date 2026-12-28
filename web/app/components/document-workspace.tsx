@@ -586,7 +586,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const localDraft = useLocalDraft({
     doc, quick, documentEpoch, holdsWork, saveInput, canonical, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
-    onNeedsConfirm: (workfile, localDraftSummary) => setPendingImport({ kind: 'workfile', workfile, localDraftSummary }),
+    onNeedsConfirm: (workfile, localRecord) => setPendingImport({ kind: 'workfile', workfile, localRecord }),
   });
   const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
 
@@ -1126,7 +1126,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);
         else {
           replaceWithWorkfile(pending.workfile);
-          if (pending.localDraftSummary) localDraft.markConfirmedRestore(pending.localDraftSummary);
+          if (pending.localRecord) localDraft.markConfirmedRestore(pending.localRecord);
         }
       }}
     />
