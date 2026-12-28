@@ -265,16 +265,18 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     }
     setPick(undefined);
   }
-  function heading(side: Side, size: number, title: string) {
-    return <div>
-      <strong>{title} · {size}</strong>
-      {size > PASSAGES && !(layout?.together && side === 'target') &&
-        <select aria-label={layout?.together ? m.pairRange : title + ' · ' + m.pairRange} disabled={busy}
-          value={first(side, size)} onChange={e => visit(side, Number(e.target.value))}>
-          {Array.from({ length: Math.ceil(size / PASSAGES) }, (_, index) =>
-            <option value={index * PASSAGES} key={index}>{index * PASSAGES + 1}–{Math.min(size, (index + 1) * PASSAGES)}</option>)}
-        </select>}
-    </div>;
+  function jump(side: Side, size: number, title: string) {
+    return size > PASSAGES && <select aria-label={title} disabled={busy} value={first(side, size)}
+      onChange={e => visit(side, Number(e.target.value))}>
+      {Array.from({ length: Math.ceil(size / PASSAGES) }, (_, index) =>
+        <option value={index * PASSAGES} key={index}>{index * PASSAGES + 1}–{Math.min(size, (index + 1) * PASSAGES)}</option>)}
+    </select>;
+  }
+  function marked(side: Side, title: string) {
+    const r = selected?.[side] ?? (peer?.side === side ? [peer.index, peer.index] as const : null);
+    return r && <button type="button" className="text-button" onClick={() => visit(side, r[0])}>
+      {title} {r[0] + 1}{r[0] !== r[1] && '–' + (r[1] + 1)}
+    </button>;
   }
   function column(side: Side, lane: AlignmentCell[], title: string) {
     const r = selected?.[side];
@@ -358,12 +360,15 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       {layout && lanes && <>
         <div className="pair-guide">
           <span>{m.alignmentIntro}</span>
+          {layout.together && jump('source', lanes[0].length, m.pairRange)}
           {!!layout.attention.length && <button type="button" className="text-button" disabled={busy} onClick={nextGap}>
             {fill(m.pairNext, { n: layout.attention.length })}</button>}
         </div>
         <div className="pair-titles">
-          {heading('source', lanes[0].length, m.sourceLabel)}
-          {heading('target', lanes[1].length, m.targetLabel)}
+          <div><strong>{m.sourceLabel} · {lanes[0].length}</strong>
+            {!layout.together && jump('source', lanes[0].length, m.sourceLabel + ' · ' + m.pairRange)}</div>
+          <div><strong>{m.targetLabel} · {lanes[1].length}</strong>
+            {!layout.together && jump('target', lanes[1].length, m.targetLabel + ' · ' + m.pairRange)}</div>
         </div>
         <div ref={columns} className="pair-lanes" data-together={layout.together}
           key={layout.together ? first('source', lanes[0].length) : 'separate'}>
@@ -380,12 +385,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
             }
           }}>{s.confirmOrder}</button>}
         {lanes?.some(lane => lane.length > PASSAGES) && (selected
-          ? (['source', 'target'] as const).map(side => {
-              const r = selected[side] ?? (peer?.side === side ? [peer.index, peer.index] as const : null);
-              return r && <button type="button" className="text-button" key={side} onClick={() => visit(side, r[0])}>
-                {side === 'source' ? m.sourceLabel : m.targetLabel} {r[0] + 1}{r[0] !== r[1] && '–' + (r[1] + 1)}
-              </button>;
-            })
+          ? <>{marked('source', m.sourceLabel)}{marked('target', m.targetLabel)}</>
           : proposed > 0 && <span>{fill(m.allPairs, { n: proposed })}</span>)}
         {selected && <button type="button" className="text-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
         {splitGroup}
