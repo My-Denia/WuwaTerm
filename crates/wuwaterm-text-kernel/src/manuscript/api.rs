@@ -28,7 +28,6 @@ enum Action {
         action: String,
     },
     Plan {
-        missing: Option<Span>,
         #[serde(default)]
         split: bool,
     },
@@ -187,18 +186,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
         Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
-        Action::Plan {
-            missing: None,
-            split,
-        } => return read(doc.detailed_plan(split)),
-        Action::Plan {
-            missing: Some([start, count]),
-            split,
-        } => {
-            new.answer(start, count)?;
-            let result = encode(new.detailed_plan(split))?;
-            return next(new, result);
-        }
+        Action::Plan { split } => return read(doc.detailed_plan(split)),
         Action::Mark { ranges } => new.mark(ranges)?,
         Action::Land {
             range,

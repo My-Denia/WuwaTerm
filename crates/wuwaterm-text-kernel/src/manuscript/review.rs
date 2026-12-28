@@ -152,6 +152,34 @@ impl Document {
                 .transpose()?;
             ranges.push((s, t));
         }
+        if action == "order" {
+            // Both selections must contain the same number of complete
+            // cells. A user can explicitly combine a different number
+            // into one unit with "align", never by dropping a remainder.
+            let [(s, Some(t))] = ranges.as_slice() else {
+                return Err(INVALID.into());
+            };
+            let cells = |lane: Vec<Cell>, r: Span| -> Result<Vec<Span>> {
+                let spans: Vec<_> = lane
+                    .into_iter()
+                    .map(|c| c.span)
+                    .filter(|&a| includes(r, a))
+                    .collect();
+                if spans.first().is_none_or(|p| p[0] != r[0])
+                    || spans.last().is_none_or(|p| p[1] != r[1])
+                {
+                    return Err(INVALID.into());
+                }
+                Ok(spans)
+            };
+            let [left, right] = self.layout();
+            let src = cells(left, *s)?;
+            let tgt = cells(right, *t)?;
+            if src.len() != tgt.len() {
+                return Err(INVALID.into());
+            }
+            ranges = src.into_iter().zip(tgt.into_iter().map(Some)).collect();
+        }
         ranges.sort();
         let mut targets: Vec<_> = ranges.iter().filter_map(|&(_, t)| t).collect();
         targets.sort();
@@ -167,7 +195,9 @@ impl Document {
                 .slice(s)
                 .first()
                 .filter(|u| core(&self.source, u.s) == Some(s));
-            if let Some(held) = prior.filter(|u| action == "align" && u.t == t && u.trust()) {
+            if let Some(held) = prior.filter(|u| {
+                matches!(action, "align" | "order" | "confirm") && u.t == t && u.trust()
+            }) {
                 add.push((*held).clone());
                 continue;
             }
@@ -176,7 +206,7 @@ impl Document {
                 ("release", _) => Doubt,
                 ("omit", None) => Omitted,
                 ("pending", None) => Ready,
-                ("confirm", Some(_)) => Imported,
+                ("confirm" | "order", Some(_)) => Imported,
                 ("align", Some(_)) => Hand,
                 ("align", None) => Pending,
                 _ => return Err(INVALID.into()),
