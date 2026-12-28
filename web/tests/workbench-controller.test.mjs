@@ -1866,7 +1866,6 @@ test('a retranslation can be undone at every stage and never mixes with the prev
   first.cut();
   await phase('stopped');
   assert.deepEqual(state(), [source, previous, 'translate', null]);
-  assert.equal(doc.canRestorePreviousTranslation(), false);
   doc.editText('target', 'Old, edited.');
   assert.notEqual(doc.resumableTranslate(), 'known');
   doc.undo();
@@ -1880,7 +1879,6 @@ test('a retranslation can be undone at every stage and never mixes with the prev
   await phase('stopped');
   assert.deepEqual(state(), [source, previous, 'translate', null]);
   assert.equal(JSON.parse(doc.save().content).target, previous);
-  assert.equal(doc.canRestorePreviousTranslation(), false);
   DB.advance(60);
   doc.resumeRun();
   const resumed = await next();

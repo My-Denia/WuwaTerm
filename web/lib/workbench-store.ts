@@ -361,8 +361,6 @@ export type TranslateRunPlan = {
     base: Draft;
     segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
-  /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
-  replacedSerial?: number;
 };
 
 export type CompositionState = {

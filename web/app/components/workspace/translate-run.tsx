@@ -88,10 +88,6 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const continueButton = (resumeRun || resumeText === 'known') && <button
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
     onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
-  // A retranslation interrupted after it wrote over the previous translation: the way back, beside going on.
-  const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
-    type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
-
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
@@ -139,7 +135,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {showRun && <div className="translate-run" data-testid="translate-run">
       <RunProgress lang={lang} run={run} now={now} />
       <p className="run-count">{fill(s.translateProgress, runProgress(run) as { done: number; total: number })}</p>
-      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{restoreButton}{children}</>} />
+      <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
     </div>}
     {!showRun && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
   </>;

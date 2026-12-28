@@ -81,6 +81,7 @@ export function receiptAt(draft: Draft, start: number) {
 const byDocument = new WeakMap<object, { slots: MemorySlot[]; targets: MemorySlot[] }>();
 
 function memoryView(draft: Draft) {
+  if (!draft.source) return { slots: [], targets: [] };
   const doc = documentOf(draft);
   const cached = byDocument.get(doc.revision);
   if (cached) return cached;

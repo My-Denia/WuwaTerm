@@ -395,8 +395,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       });
     }
     if (undoSerial !== null) plan.serials.push(undoSerial);
-    // Taking this step back brings the previous translation back.
-    if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
     if (live()) {
       if (host.rt.inflight?.key === item.key) host.rt.inflight = { key: item.key, attempt: 1 };
       const total = done ? plan.received : Math.max(host.getState().run.progress?.total ?? 0, plan.received + 1);

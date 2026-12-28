@@ -1,6 +1,6 @@
 'use client';
 
-import { FormEvent, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { FormEvent, Suspense, use, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
   collectSessionOfficialTerms,
   scanConsistencyLqa,
@@ -134,28 +134,30 @@ const selectWorkspaceReview = (s: WorkbenchSnapshot) => ({
  */
 export function DocumentWorkspace() {
   const { lang } = useUiLanguage();
-  const [status, setStatus] = useState<'opening' | 'failed' | 'ready'>('opening');
+  // Keep the server-rendered inputs live while the editor downloads. React hydrates
+  // this boundary only after the first successful load, including a manual retry.
+  const [ready] = useState(() => Promise.withResolvers<void>());
+  const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (status !== 'opening') return;
+    if (failed) return;
     let active = true;
-    prepareEditorKernel().then(
-      () => { if (active) setStatus('ready'); },
-      () => { if (active) setStatus('failed'); },
-    );
+    prepareEditorKernel().then(ready.resolve, () => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [status]);
-  if (status === 'ready') return <OpenWorkspace />;
+  }, [failed, ready]);
   const zh = lang === 'zh';
-  if (status === 'failed') return (
-    <section role="alert">
+  return <>
+    {failed && <section role="alert">
       <p>{zh ? '编辑器未能载入。保存的草稿仍在原处。' : 'The editor could not load. Your saved drafts are unchanged.'}</p>
-      <button type="button" onClick={() => setStatus('opening')}>{zh ? '重新打开' : 'Try again'}</button>
-    </section>
-  );
-  return <p role="status">{zh ? '正在打开翻译工作台…' : 'Opening the translation workspace…'}</p>;
+      <button type="button" onClick={() => setFailed(false)}>{zh ? '重新打开' : 'Try again'}</button>
+    </section>}
+    <Suspense fallback={<p role="status">{zh ? '正在打开翻译工作台…' : 'Opening the translation workspace…'}</p>}>
+      <OpenWorkspace ready={ready.promise} />
+    </Suspense>
+  </>;
 }
 
-function OpenWorkspace() {
+function OpenWorkspace({ ready }: { ready: Promise<void> }) {
+  if (typeof window !== 'undefined') use(ready);
   const { lang } = useUiLanguage();
   const runtime = useRuntimeStore();
   const { pool, capabilities: runtimeCapabilities } = useRuntime();
