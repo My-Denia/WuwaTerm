@@ -65,6 +65,8 @@ export interface AlignmentItem {
   target: AlignmentSpan | null;
 }
 
+export interface UnitSlots { units: [[number, number], [number, number]][] }
+
 export interface TextSpansResult {
   core: [number, number];
   paragraphs: [number, number][];
@@ -249,7 +251,7 @@ export interface FormatsExportRequest {
   columns?: ColumnSelection | null;
   source?: string | null;
   target: string;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   bilingual?: boolean;
   bilingual_order?: BilingualOrder;
   include_srt_metrics?: boolean;
@@ -273,7 +275,7 @@ export interface FormatsValidateSlotsRequest {
   columns?: ColumnSelection | null;
   source?: string | null;
   target: string;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   expected_raw_sha256?: string | null;
   expected_source_slots_sha256?: string | null;
 }
@@ -366,7 +368,7 @@ export interface SrtQaData {
 export interface SrtQaSelection {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   preset: SrtQaPreset;
   thresholds?: SrtQaThresholdOverrides | null;
   report_untranslated?: boolean;
@@ -391,7 +393,7 @@ export interface ProofsheetQaConfig {
 export interface ProofsheetSelection {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   segment_notes?: Record<number, string> | null;
   delimiter?: ProofsheetDelimiter;
   include_bom?: boolean;
@@ -579,7 +581,7 @@ export class LqaSessionHandle {
 export interface FormatsHandleExportRequest {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   bilingual?: boolean;
   bilingual_order?: "target-first" | "source-first";
   include_srt_metrics?: boolean;

@@ -5,7 +5,8 @@
 //! third-party dependency to `Cargo.lock`.
 
 const INITIAL_STATE: [u32; 8] = [
-    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+    0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+    0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
 ];
 
 const ROUND_CONSTANTS: [u32; 64] = [
@@ -196,9 +197,6 @@ mod tests {
     #[test]
     fn incremental_update_matches_single_shot() {
         let slots = vec!["今汐".to_string(), "Jinhsi".to_string()];
-        assert_eq!(
-            sha256_slots_hex(&slots),
-            sha256_hex("今汐\0Jinhsi".as_bytes())
-        );
+        assert_eq!(sha256_slots_hex(&slots), sha256_hex("今汐\0Jinhsi".as_bytes()));
     }
 }
