@@ -133,7 +133,12 @@ export async function translateDocument(
     const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal, run: delivery?.number });
     if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
       const value = await response.json().catch(() => null) as Record<string, unknown> | null;
-      if (!response.ok && typeof value?.reason === 'string') delivery?.declined();
+      // A proxy timeout, broken gateway or unclassified outage may be the
+      // only thing the browser sees after a successful site-side charge.
+      if (typeof value?.reason === 'string' && (
+        (response.status >= 400 && response.status < 500)
+        || (response.status === 503 && !value.reason.startsWith('upstream_'))
+      )) delivery?.declined();
       return { ok: false, response, body: value };
     }
     reader = response.body.getReader();
