@@ -134,7 +134,7 @@ test('a composition that ends where it began leaves semantic issues live, though
   const target = '甲乙丙。丁戊。';
   const span = (text, start, end) => ({ start, end, text: Array.from(text).slice(start, end).join('') });
   const result = {
-    id: 'r1', segmentKey: 'k', index: 0, sentSource: source, sentTarget: target, imported: false,
+    id: 'r1', direction: 'zh', sentSource: source, sentTarget: target, imported: false,
     report: { term_basis: { dictionary_revision: 'a'.repeat(64), matcher_revision: 'a'.repeat(64) }, issues: [] },
     doc: { source, target, sourceRevision: await revisionOf(source), targetRevision: await revisionOf(target) },
     region: { source: { start: 0, end: Array.from(source).length }, target: { start: 0, end: Array.from(target).length } },

@@ -2,13 +2,15 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  classifyFailure, contextBefore, diffSplice, fitRequestBody, historySnapshot, initialRun, isQuotaPause, itemDisplayState, liveIssue, mapRegion, mapSpan,
-  nextQueued, placeSegmentIssues, runDisplayState, runProgress, runReducer, segmentKey, selectPrecedents, semanticExportItems,
+  classifyFailure, contextBefore, diffSplice, fitRequestBody, initialRun, isQuotaPause, itemDisplayState, liveIssue, mapRegion, mapSpan,
+  nextQueued, placeSegmentIssues, runDisplayState, runProgress, runReducer, selectPrecedents, semanticExportItems,
   semanticIssuesResolved, semanticTextsWithinBudget,
 } from '../lib/semantic-run.js';
 import { parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
 import { revisionOf } from '../lib/review-report.js';
 import { makeSemanticDecision } from '../lib/semantic-decisions.js';
+import { historySnapshot } from '../lib/semantic-state.js';
+import { segmentInputs } from '../lib/long-review.ts';
 import { pairSegments } from '../lib/segmentation.ts';
 import { excerptOf, validPrecedent } from '../lib/semantic-review.js';
 
@@ -59,10 +61,6 @@ test('mapRegion always yields a region and clamps boundaries inside an edit', ()
   assert.deepEqual(mapRegion({ start: 5, end: 15 }, splice), { start: 5, end: 25 });
   assert.deepEqual(mapRegion({ start: 15, end: 30 }, splice), { start: 10, end: 35 });
   assert.deepEqual(mapRegion({ start: 1, end: 2 }, null), { start: 1, end: 2 });
-});
-
-test('segmentKey is a JSON array', () => {
-  assert.equal(segmentKey('en', 'a', 'b'), '["en","a","b"]');
 });
 
 // A synthetic document: three paragraphs, the last one is the current segment.
@@ -383,25 +381,32 @@ function reportFor(source, target, needleS, needleT) {
 }
 
 test('historySnapshot keeps unchanged segments and round-trips through a v2 workfile', () => {
-  const regionOf = (p, side) => ({ start: p[side].core_start, end: p[side].core_end });
-  const slice = (text, r) => Array.from(text).slice(r.start, r.end).join('');
-  const segments = PAIRS.map((p, i) => {
-    const sourceRegion = regionOf(p, 'source'); const targetRegion = regionOf(p, 'target');
-    const sentSource = slice(SRC, sourceRegion); const sentTarget = slice(TGT, targetRegion);
-    return { segment_index: i, sentSource, sentTarget, sourceRegion, targetRegion, report: reportFor(sentSource, sentTarget, i === 0 ? 'guard' : 'Gate', i === 0 ? '守卫' : '之门') };
-  }).reverse();
-  segments[0] = { ...segments[0], sentTarget: 'edited since' };
-  const snapshot = historySnapshot({ source: SRC, target: TGT, direction: 'en', segments });
+  const draftOf = n => ({
+    source: Array(n).fill('Gate' + 'x'.repeat(1000)).join('\n\n'),
+    target: Array(n).fill('之门' + '甲'.repeat(1000)).join('\n\n'),
+    direction: 'en', alignments: null,
+  });
+  const checks = draft => segmentInputs(draft).items.map(({sourceCore, targetCore, range}) => ({
+    direction: 'en', sentSource: sourceCore, sentTarget: targetCore,
+    region: {
+      source: { start: range.source_start, end: range.source_end },
+      target: { start: range.target_start, end: range.target_end },
+    },
+    report: reportFor(sourceCore, targetCore, 'Gate', '之门'),
+  })).reverse();
+  const draft = draftOf(3);
+  const results = checks(draft);
+  results[0].sentTarget = 'edited since';
+  const snapshot = historySnapshot(draft, results);
   assert.deepEqual(snapshot.segments.map(s => s.segment_index), [0, 1]);
-  assert.equal(historySnapshot({ source: SRC, target: TGT, direction: 'en', segments: [segments[0]] }), null);
-  const payload = { source: SRC, target: TGT, direction: 'en', alignments: null, choices: [], history: [],
+  assert.equal(historySnapshot(draft, [results[0]]), null);
+  const payload = { ...draft, choices: [], history: [],
     semantic_decisions: [], semantic_texts: [], semantic_history: [snapshot] };
   const parsed = parseWorkfile(serializeWorkfile(payload));
   assert.equal(parsed.format, 'wuwaterm-manuscript-v2');
   assert.deepEqual(parsed.semantic_history[0], snapshot);
-  // at most 64 segments, ascending
-  const many = Array.from({ length: 70 }, (_, i) => ({ ...segments[1], segment_index: 69 - i }));
-  assert.deepEqual(historySnapshot({ source: SRC, target: TGT, direction: 'en', segments: many }).segments.map(s => s.segment_index), Array.from({ length: 64 }, (_, i) => i));
+  const many = draftOf(70);
+  assert.deepEqual(historySnapshot(many, checks(many)).segments.map(s => s.segment_index), Array.from({ length: 64 }, (_, i) => i));
 });
 
 test('semanticExportItems flattens issues with their status and semanticIssuesResolved counts decided ones', () => {

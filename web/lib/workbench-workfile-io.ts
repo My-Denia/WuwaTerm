@@ -230,7 +230,7 @@ export async function importFile(
     await breath();
     if (overtaken()) return { status: 'ignored' };
     const nextSemantic: SemanticState = {
-      ...(withSemantic ? await semanticFromWorkfile(value) : emptySemantic() as SemanticState),
+      ...(withSemantic ? await semanticFromWorkfile(value, nextDraft) : emptySemantic() as SemanticState),
       long: longFromWorkfile(value, nextDraft),
     };
     const hasV7Fields = value.format === WORKFILE_FORMAT_V7 || value.format === WORKFILE_FORMAT_V8;
