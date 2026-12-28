@@ -540,7 +540,9 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
     semantic.placed.push({ live: { source_span: source, target_span: target, suggestion_span: target }, stale: false });
     doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
     const base = draft[side];
-    const ranges = [{ from: 10, to: 11, insert: '🌙夜' }, { from: 4000, to: 4001, insert: picker ? '🌙夜' : '' }];
+    const ranges = picker
+      ? [{ from: 10, to: 11, insert: '🌙夜' }, { from: 4000, to: 4001, insert: '🌙夜' }]
+      : [{ from: 0, to: 1, insert: '🌙夜' }, { from: base.length - 1, to: base.length, insert: '' }];
     const next = ranges.reduceRight((s, { from, to, insert }) => s.slice(0, from) + insert + s.slice(to), base);
     if (picker) {
       const picked = doc.applyTargetSpansReplacement([
@@ -548,11 +550,16 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
       ], '🌙夜');
       assert.deepEqual(picked, { appliedCount: 2, firstSpan: { start: 10, end: 12, text: '🌙夜' } });
     } else {
-      doc.editText(side, next, { typed: { base, ranges }, coalesce: false });
+      doc.setWorkspaceMode('manuscript');
+      doc.editText(side, next, {
+        typed: { base, ranges }, coalesce: false,
+        range: { beforeRevision: doc.getSnapshot()[side + 'Revision'], fromUtf16: 0, oldToUtf16: base.length, newToUtf16: next.length },
+      });
     }
     assert.equal(doc.getSnapshot().draft[side], next);
     const check = () => {
       const { semantic: { long, placed }, draft: edited } = doc.getSnapshot();
+      assert.equal(edited.direction, draft.direction);
       assert.deepEqual(states(long, edited), ['pending', 'current+finished', 'current+finished', 'pending']);
       assert.deepEqual(L.termPlan(long, { draft: edited, basis: BASIS }).order, [0, 3]);
       assert.equal(placed[0].stale, false);
