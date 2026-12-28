@@ -153,8 +153,9 @@ type Props = {
   onExportMarkdown: () => void;
 };
 
-/** Read editor selections on demand. Opening the list is the only action
- * that materialises previews for the manuscript. */
+// Keep selection and keyboard navigation in whole-lane indices. Only the
+// visible range needs preview text, DOM nodes or event handlers.
+const PASSAGES = 100;
 const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, pool }:
   Pick<Props, 'pairingOpen' | 'setPairing' | 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'pool'> & {
     draft: WorkbenchSnapshot['draft']; disabled: boolean;
@@ -187,7 +188,33 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     return { lanes, attention, together };
   }, [open, shown]);
   const lanes = layout?.lanes;
-  const [pick, setPick] = useState<{ draft: typeof draft; source?: Range; target?: Range }>();
+  type Picked = { draft: typeof draft; source?: Range; target?: Range };
+  const [pick, setPick] = useState<Picked>();
+  const [position, setPosition] = useState({ source: 0, target: 0 });
+  function first(side: Side, size: number) {
+    const last = Math.max(0, size - 1);
+    return Math.min(position[layout?.together ? 'source' : side], last - last % PASSAGES);
+  }
+  function visit(side: Side, i: number, focus = true, partner?: number | null) {
+    const other = side === 'source' ? 'target' : 'source';
+    const start = i - i % PASSAGES;
+    const peerStart = layout?.together ? start : partner == null ? position[other] : partner - partner % PASSAGES;
+    if (start !== position[side] || peerStart !== position[other]) {
+      setPosition({ ...position, [side]: start, [other]: peerStart });
+    }
+    if (!focus) return;
+    const row = () => columns.current?.querySelector<HTMLButtonElement>(`[data-side="${side}"] [data-row="${i}"]`);
+    const now = row();
+    if (now) now.focus();
+    else requestAnimationFrame(() => row()?.focus());
+  }
+  function choose(side: Side, i: number, next: Picked, focus = false) {
+    setPick(next);
+    const r = next[side];
+    const partner = r && r[0] === r[1] && !(next.source && next.target)
+      ? lanes?.[side === 'source' ? 0 : 1][i]?.other : null;
+    visit(side, i, focus, partner);
+  }
   const selected = pick?.draft === shown && (pick.source || pick.target) ? pick : null;
   const oneSide = selected && (!selected.source || !selected.target) ? (selected.source ? 'source' : 'target') : null;
   const singlePick = oneSide && selected?.[oneSide];
@@ -204,9 +231,10 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   function nextGap() {
     if (!layout?.attention.length) return;
     const at = layout.attention.findIndex(([side, i]) => selected?.[side]?.[1] === i);
-    const [side, i] = layout.attention[(at + 1) % layout.attention.length]!;
-    setPick({ draft: shown, [side]: [i, i] });
-    columns.current?.querySelector<HTMLButtonElement>(`[data-side="${side}"] li:nth-child(${i + 1}) button`)?.focus();
+    const [side, i] = (at >= 0 ? layout.attention[at + 1]
+      : layout.attention.find(([side, i]) => i >= first(side, layout.lanes[side === 'source' ? 0 : 1].length)))
+      ?? layout.attention[0]!;
+    choose(side, i, { draft: shown, [side]: [i, i] }, true);
   }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
     omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
@@ -237,17 +265,34 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     }
     setPick(undefined);
   }
-  function column(side: 'source' | 'target', lane: AlignmentCell[], title: string) {
+  function heading(side: Side, size: number, title: string) {
+    return <div>
+      <strong>{title} · {size}</strong>
+      {size > PASSAGES && !(layout?.together && side === 'target') &&
+        <select aria-label={layout?.together ? m.pairRange : title + ' · ' + m.pairRange} disabled={busy}
+          value={first(side, size)} onChange={e => visit(side, Number(e.target.value))}>
+          {Array.from({ length: Math.ceil(size / PASSAGES) }, (_, index) =>
+            <option value={index * PASSAGES} key={index}>{index * PASSAGES + 1}–{Math.min(size, (index + 1) * PASSAGES)}</option>)}
+        </select>}
+    </div>;
+  }
+  function column(side: Side, lane: AlignmentCell[], title: string) {
     const r = selected?.[side];
-    return <ol aria-label={title} data-side={side} style={layout?.together && lane.length ? { gridRow: `1 / span ${lane.length}` } : undefined}>
-      {lane.map((cell, i) => {
+    const start = first(side, lane.length);
+    const visible = lane.slice(start, start + PASSAGES);
+    const activeRow = r?.[0] ?? (peer?.side === side ? peer.index : start);
+    const entry = activeRow >= start && activeRow < start + visible.length ? activeRow : start;
+    return <ol key={side + start} aria-label={title} data-side={side} start={start + 1}
+      style={layout?.together && visible.length ? { gridRow: `1 / span ${visible.length}` } : undefined}>
+      {visible.map((cell, offset) => {
+        const i = start + offset;
         const active = !!r && r[0] <= i && i <= r[1];
         const related = peer?.side === side && peer.index === i;
         const [a, b] = cell.span;
         const cut = !related && !(active && r?.[0] === r?.[1]) && b - a > 160;
-        return <li key={a}>
+        return <li key={a} aria-posinset={i + 1} aria-setsize={lane.length}>
           <button type="button" className="secondary-button" aria-pressed={active} aria-current={related || undefined}
-            disabled={busy} tabIndex={i === (r?.[0] ?? (peer?.side === side ? peer.index : 0)) ? 0 : -1}
+            disabled={busy} data-row={i} tabIndex={i === entry ? 0 : -1}
             onKeyDown={e => {
               if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
               const j = e.key === 'ArrowDown' ? i + 1 : e.key === 'ArrowUp' ? i - 1
@@ -256,14 +301,13 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
               e.preventDefault();
               if (e.shiftKey) {
                 const anchor = !r ? i : i === r[0] ? r[1] : r[0];
-                setPick({ ...selected, draft: shown, [side]: [Math.min(anchor, j), Math.max(anchor, j)] });
-              }
-              e.currentTarget.closest('ol')?.children[j]?.querySelector('button')?.focus();
+                choose(side, j, { ...selected, draft: shown, [side]: [Math.min(anchor, j), Math.max(anchor, j)] }, true);
+              } else visit(side, j);
             }}
             onClick={() => {
               const value: Range | undefined = active ? undefined
                 : r && r[0] === r[1] ? [Math.min(r[0], i), Math.max(r[0], i)] : [i, i];
-              setPick({ ...selected, draft: shown, [side]: value });
+              choose(side, i, { ...selected, draft: shown, [side]: value });
             }}>
             <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ↔ ' + (cell.other + 1)}</span>
             <span dir="auto">{span(side, [a, cut ? a + 160 : b]).text}{cut ? '…' : ''}</span>
@@ -318,16 +362,31 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
             {fill(m.pairNext, { n: layout.attention.length })}</button>}
         </div>
         <div className="pair-titles">
-          <strong>{m.sourceLabel} · {lanes[0].length}</strong><strong>{m.targetLabel} · {lanes[1].length}</strong>
+          {heading('source', lanes[0].length, m.sourceLabel)}
+          {heading('target', lanes[1].length, m.targetLabel)}
         </div>
-        <div ref={columns} className="pair-lanes" data-together={layout.together}>
+        <div ref={columns} className="pair-lanes" data-together={layout.together}
+          key={layout.together ? first('source', lanes[0].length) : 'separate'}>
           {column('source', lanes[0], m.sourceLabel)}
           {column('target', lanes[1], m.targetLabel)}
         </div>
       </>}
       <div className="pair-actions">
         {!selected && proposed > 0 && <button type="button" disabled={busy}
-          onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
+          onClick={() => {
+            if (doc.confirmOrder(shown)) {
+              setOpen(false);
+              header.current?.focus({ preventScroll: true });
+            }
+          }}>{s.confirmOrder}</button>}
+        {lanes?.some(lane => lane.length > PASSAGES) && (selected
+          ? (['source', 'target'] as const).map(side => {
+              const r = selected[side] ?? (peer?.side === side ? [peer.index, peer.index] as const : null);
+              return r && <button type="button" className="text-button" key={side} onClick={() => visit(side, r[0])}>
+                {side === 'source' ? m.sourceLabel : m.targetLabel} {r[0] + 1}{r[0] !== r[1] && '–' + (r[1] + 1)}
+              </button>;
+            })
+          : proposed > 0 && <span>{fill(m.allPairs, { n: proposed })}</span>)}
         {selected && <button type="button" className="text-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
         {splitGroup}
         {selected ? commands : <details className="pair-selection">
@@ -801,7 +860,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </>}
         {!longSource && !translatePrimary && translateButton}
       </div>
-      {(!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing doc={doc} lang={lang} draft={draft}
+      {(!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing key={snapshot.resetSignal} doc={doc} lang={lang} draft={draft}
         pairingOpen={pairingOpen} setPairing={setPairing}
         disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
         sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}

@@ -210,6 +210,8 @@ footer div { display:flex; gap:20px; }
 .pair-actions { gap:6px; margin-block:10px; }
 .pair-guide { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:2px 8px; color:var(--muted); margin-block:6px; }
 .pair-titles,.pair-lanes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:12px; }
+.pair-titles > div { display:flex; flex-wrap:wrap; gap:3px 10px; align-items:center; }
+.pair-titles select { max-width:100%; }
 .pair-lanes { --pair-height:clamp(150px,34dvh,420px); margin-top:5px; }
 .pair-lanes ol { max-height:var(--pair-height); overflow:auto; overscroll-behavior:contain; list-style:none; padding:0; margin:0; }
 @supports (grid-template-rows:subgrid) {
@@ -422,7 +424,7 @@ footer div { display:flex; gap:20px; }
 
 /* One active bilingual passage, with other occurrences in reading or term order. */
 .term-view-bar { display:grid; grid-template-columns:2fr 3fr; gap:8px; margin-top:10px; }
-.term-view-bar select,.term-steps select { min-width:0; min-height:38px; background:var(--surface); color:var(--text); border:1px solid var(--field-line); border-radius:6px; font:inherit; font-size:13px; padding:5px; }
+.term-view-bar select,.term-steps select,.pair-titles select { min-width:0; min-height:38px; background:var(--surface); color:var(--text); border:1px solid var(--field-line); border-radius:6px; font:inherit; font-size:13px; padding:5px; }
 .term-view-bar select { width:100%; }
 .term-steps { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:13px; font-variant-numeric:tabular-nums; border-bottom:1px solid var(--line); background:var(--surface); }
 @media(min-height:520px) { .term-steps { position:sticky; top:0; z-index:1; } }
