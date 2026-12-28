@@ -171,7 +171,8 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
   if (!s && !t) {
     // Pairing can replace the checked passage without changing a single
     // character. Keep the decisions as history, not as permission to write.
-    if (state.results.length && full(before) && full(after) && before !== after) {
+    if (state.results.length && full(before) && full(after)
+      && (pairing || directionOf(before) !== directionOf(after) || (!splices && before.alignments !== after.alignments))) {
       // Confirming the proposed order does not change the inputs of an
       // AI check on the very same two ranges. Term requests do use links.
       const retained = pairing === 'confirm'
