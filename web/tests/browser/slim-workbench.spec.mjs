@@ -119,6 +119,39 @@ for (const size of SIZES) {
 }
 
 for (const size of SIZES) {
+  test(`check the last name and last occurrence in context at ${size.width}px`, async ({ page }, testInfo) => {
+    const rec = await open(page, size);
+    await openManuscript(page, { review: false });
+    const names = Array.from({ length: 48 }, (_, i) => '故人' + String.fromCharCode(0x4e01 + i));
+    const source = names.flatMap(name => Array.from({ length: 9 }, (_, i) => name + '：来吧🌙' + i)).join('\n\n');
+    const target = names.flatMap(() => Array.from({ length: 9 }, (_, i) => (i ? 'Traveller' : 'Rover') + ': Here 🌙' + i)).join('\n\n');
+    await fillEditor(page, '#review-source', source);
+    await fillEditor(page, '#review-target', target);
+    await openPairs(page);
+    await page.getByRole('button', { name: S.confirmOrder, exact: true }).click();
+    await toggle(page).click();
+    const check = panel(page).locator('[data-layer="consistency"]');
+    const word = check.getByRole('combobox');
+    await expect(word.locator('option')).toHaveCount(48);
+    await word.selectOption(names.at(-1));
+    const position = check.getByRole('spinbutton');
+    await expect(position).toHaveAttribute('max', '8');
+    await position.fill('8');
+    await expect(check.locator('.consistency-context')).toContainText('Here 🌙8');
+    await expect(check.getByRole('button')).toHaveCount(4);
+    if (size.width === 390) await switchTo(page, 'English');
+    await expect(word).toHaveValue(names.at(-1));
+    await expect(position).toHaveValue('8');
+    await check.screenshot({ path: testInfo.outputPath(`names-${size.width}.png`), animations: 'disabled' });
+    await check.getByRole('button', { name: /432/u }).click();
+    await expect.poll(async () => (await readEditorSelection(page, '#review-source')).start).toBe(source.lastIndexOf(names.at(-1)));
+    await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(target.lastIndexOf('Traveller'));
+    await expectEditorValue(page, '#review-target', target);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    expect(rec.translations).toHaveLength(0);
+    expect(rec.reviews).toHaveLength(0);
+  });
+
   test(`follow the actual partner through long lines, crossed pairs and undo at ${size.width}px`, async ({ page }, testInfo) => {
     const rec = await open(page, size);
     await openManuscript(page, { review: false });

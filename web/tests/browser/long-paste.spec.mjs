@@ -115,6 +115,13 @@ test('a paused translation has one way to continue and a scrolled source box is 
   await expect(pending).toBeVisible();
   await expect(pending).toHaveAttribute('data-segment-count', '2');
   await pending.click();
+  const list = page.getByTestId('segment-filter-list');
+  await expect(list).toBeVisible();
+  const expand = page.getByTestId('segment-filter-bar').locator('[aria-expanded]');
+  await expand.click();
+  await expect(list).toBeHidden();
+  await expand.click();
+  await expect(list).toBeVisible();
   await expect(pending).toHaveAttribute('aria-pressed', 'true');
   await page.locator('[data-inspector-tab="terms"]').click();
   await openParts(page);

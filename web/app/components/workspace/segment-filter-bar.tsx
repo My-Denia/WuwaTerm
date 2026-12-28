@@ -86,7 +86,7 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
   const [uiState, setUiState] = useState<FilterUiState>(() => initialUiState(resetSignal));
 
   const current = uiState.resetSignal === resetSignal ? uiState : initialUiState(resetSignal);
-  const { filter, query, expanded, listOpen, feedback } = current;
+  const { filter, query, expanded, listOpen: showList, feedback } = current;
   const updateUi = (patch: Partial<Omit<FilterUiState, 'resetSignal'>>) => {
     setUiState(prev => ({
       ...(prev.resetSignal === resetSignal ? prev : initialUiState(resetSignal)),
@@ -95,12 +95,11 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
   };
 
   const counts = useMemo(() => countSegmentStatuses(rows), [rows]);
-  const filteredRows = useMemo(() => filterSegmentRows(rows, filter, query), [rows, filter, query]);
+  const filteredRows = useMemo(() => showList ? filterSegmentRows(rows, filter, query) : [], [showList, rows, filter, query]);
   const eligibleRows = useMemo(() => selectBatchConfirmEligible(filteredRows), [filteredRows]);
 
   if (rows.length <= 1) return null;
 
-  const showList = listOpen || filter !== 'all' || query.trim().length > 0;
   const shownRows = expanded ? filteredRows : filteredRows.slice(0, VISIBLE_ROW_CAP);
   const hasMore = filteredRows.length > VISIBLE_ROW_CAP;
   const actionsDisabled = tmBusy || tmStorageUnavailable || stale;
@@ -249,6 +248,7 @@ export const SegmentFilterBar = memo(function SegmentFilterBar({
                     <button
                       type="button"
                       className="segment-filter-jump"
+                      disabled={stale}
                       onClick={() => {
                         onSelectSegment(row.index);
                         onJumpTo('source', row.sourceSpan);
