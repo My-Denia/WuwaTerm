@@ -57,9 +57,7 @@ enum Action {
     Translations {
         ranges: Vec<Span>,
     },
-    Memory {
-        ranges: Option<Vec<Span>>,
-    },
+    Memory,
     Reuse {
         matches: Vec<(Span, Option<Span>, String)>,
     },
@@ -136,7 +134,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                     .collect::<Vec<_>>(),
             );
         }
-        Action::Memory { ranges } => return read(doc.memory(ranges)?),
+        Action::Memory => return read(doc.memory()),
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);

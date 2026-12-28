@@ -36,13 +36,13 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
     assert_eq!(p["done"], json!([]));
     assert_eq!(p["pending"], json!([]));
     assert_eq!(p["proposed"].as_array().unwrap().len(), 2);
-    let memory = read(&d, json!({"op":"memory","ranges":[[0,1],[2,3]]}));
+    let memory = read(&d, json!({"op":"memory"}));
     assert!(
         memory
             .as_array()
             .unwrap()
             .iter()
-            .all(|e| e[3] == false && e[4] == false)
+            .all(|e| e["trusted"] == false && e["fillable"] == false)
     );
     let next = change(
         &d,
@@ -207,6 +207,38 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
     );
     assert_eq!(read(&d, json!({"op":"text","side":"target"})), "Second\nX");
     let slots = read(&d, json!({"op":"memory"}));
-    assert_eq!(slots[0][2], json!([[7, 8]]));
-    assert_eq!(slots[1][2], json!([[0, 6]]));
+    assert_eq!(slots[0]["target"], json!([7, 8]));
+    assert_eq!(slots[1]["target"], json!([0, 6]));
+}
+
+#[test]
+fn one_line_can_hold_separate_blank_slots_and_excluded_words() {
+    let doc = change(
+        &open("", ""),
+        json!({"op":"open","key":FIRST,"source":"One. Two. Three.","target":"一。",
+        "alignments":[{"source":{"start":0,"end":4},"target":{"start":0,"end":2}},
+        {"source":{"start":5,"end":9},"target":null},{"source":{"start":10,"end":16},"target":null}]}),
+    );
+    let slots = read(&doc, json!({"op":"memory"}));
+    assert_eq!(slots.as_array().unwrap().len(), 3);
+    assert_eq!(slots[1]["fillable"], true);
+    let doc = change(
+        &doc,
+        json!({"op":"reuse","matches":[[[5,9],null,"二。"],[[10,16],null,"三。"]]}),
+    );
+    assert_eq!(
+        read(&doc, json!({"op":"text","side":"target"})),
+        "一。二。三。"
+    );
+    assert_eq!(plan(&doc)["done"].as_array().unwrap().len(), 3);
+
+    let skipped = change(
+        &doc,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":0,"end":16}}]}),
+    );
+    let part = change(
+        &skipped,
+        json!({"op":"align","action":"pending","pairs":[{"source":{"start":5,"end":9}}]}),
+    );
+    assert_eq!(plan(&part)["omitted"], json!([[0, 4], [10, 16]]));
 }
