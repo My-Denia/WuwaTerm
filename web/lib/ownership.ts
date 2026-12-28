@@ -63,7 +63,10 @@ export type Plan = {
   pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
-type Info = Readonly<{ id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean }>;
+type Info = Readonly<{
+  id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean;
+  unchanged?: { id: string; index: number; source: Span; target: Span };
+}>;
 type Overview = Readonly<{
   notices: Notice[]; proposed: number; omitted: number; unresolved: number; insert: boolean; replace: boolean;
 }>;

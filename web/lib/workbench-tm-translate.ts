@@ -350,7 +350,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     deliveredCount += 1;
     handledCount += 1;
     // Text added or a translation removed while the stream was open still waits.
-    const done = isTranslated(nextDraft);
+    const done = !landed.info.pending;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
     const segmentRecord: PromptReferenceRecord | null = delivery && references ? {
@@ -385,7 +385,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         draft: nextDraft,
         ...(splices ? { splices } : {}),
         remember: Boolean(staged) || editedSince,
-        notice: done ? 'sem:translateRunDone' : null,
+        notice: done && !landed.info.unchanged ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
           ...(staged?.structure ? { structure: staged.structure } : {}),
           ...(receipt ? { tmReceipt: receipt } : {}),
@@ -458,7 +458,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           // partly edited reply by line count or attach its evidence there.
           if (sourceEdited(latest)) skipped = true;
           else if (!plan.staged && latest.source === sentDraft.source && directionOf(latest) === plan.direction
-              && isTranslated(latest)) {
+              && !documentOf(latest).info.pending) {
             plan.edited = true;
             plan.expectedTarget = latest.target;
             handledCount += 1;
@@ -1008,7 +1008,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     host.commit({
       draft: nextDraft,
       splices: { target: [{ start, oldEnd, newEnd }] },
-      notice: region ? 'sem:retranslated' : 'sem:translated',
+      notice: fill.document.info.unchanged ? null : region ? 'sem:retranslated' : 'sem:translated',
       ...(record && delivery ? {
         extraPatch: () => ({
           segmentPromptReferences: { ...curState.segmentPromptReferences, [delivery.receipt]: record },

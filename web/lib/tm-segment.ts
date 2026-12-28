@@ -4,7 +4,8 @@ import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
-import { scalarOffset, type Draft, type PromptReferenceRecord, type ScalarOffset, type Span } from './workbench-model.ts';
+import { spanAt as span } from './editor-coords.ts';
+import type { Draft, PromptReferenceRecord, ScalarOffset, Span } from './workbench-model.ts';
 
 export type TmSegment = {
   index: number;
@@ -92,10 +93,6 @@ export function* liveReferences(
     const record = key && parts[key];
     if (record) yield record;
   }
-}
-
-function span(at: ReturnType<typeof offsets>, [a, b]: Coordinates): Span {
-  return { start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)) };
 }
 
 /** Reuse an open segment list, but never build the memory table just to
