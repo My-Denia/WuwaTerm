@@ -30,7 +30,7 @@ import {
 import { defaultKeymap } from '@codemirror/commands';
 import { flushCm6Observer } from '../../lib/cm6-observer-adapter';
 import {
-  applyDomChangesToRawWithRange, cutText, cutType,
+  applyEditorChanges, cutText, cutType,
   createCompositionTracker,
   createRawTextMapper,
   domUtf16ToScalar,
@@ -38,7 +38,6 @@ import {
   rawSpanFromDomRange,
   scalarToDomUtf16,
   type DomChange,
-  type EditRangeHint,
   type TypedChanges,
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
@@ -56,7 +55,6 @@ export type Cm6EditorProps = {
   id: string;
   write?: EditorWrite;
   value: string;
-  valueRevision?: number;
   placeholder?: string;
   disabled?: boolean;
   describedBy?: string;
@@ -381,10 +379,6 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
 
   const latestRaw = useRef(props.value);
   latestRaw.current = props.value;
-  const latestPropsValueRef = useRef(props.value);
-  latestPropsValueRef.current = props.value;
-  const latestPropsRevisionRef = useRef(props.valueRevision);
-  latestPropsRevisionRef.current = props.valueRevision;
   const lastViewRawRef = useRef<string | null>(null);
   const latestHighlights = useRef(props.highlights);
   latestHighlights.current = props.highlights;
@@ -479,7 +473,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
         edits.push({ fromA, toA, inserted: inserted.toString() });
       });
-      const ranges = applyDomChangesToRawWithRange(base, edits)?.ranges;
+      const ranges = applyEditorChanges(base, edits)?.ranges;
       return ranges ? { base, ranges } : undefined;
     };
     const composition = createCompositionTracker({
@@ -609,26 +603,13 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             update.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
               edits.push({ fromA, toA, inserted: inserted.toString() });
             });
-            const applied = applyDomChangesToRawWithRange(prevRaw, edits);
+            const applied = applyEditorChanges(prevRaw, edits);
             const nextRaw = applied ? applied.text : update.state.doc.toString();
             latestRaw.current = nextRaw;
             lastViewRawRef.current = nextRaw;
 
             const isComposing = composition.onLocalDocChange(update.view.composing, isComposeEvent);
             composingActiveRef.current = isComposing;
-            const range: EditRangeHint | undefined =
-              applied
-              && !isComposing
-              && !wasComposing
-              && typeof latestPropsRevisionRef.current === 'number'
-              && prevRaw === latestPropsValueRef.current
-                ? {
-                    beforeRevision: latestPropsRevisionRef.current,
-                    fromUtf16: applied.fromUtf16,
-                    oldToUtf16: applied.oldToUtf16,
-                    newToUtf16: applied.newToUtf16,
-                  }
-                : undefined;
             if (wasComposing || isComposing) {
               composed = composed
                 ? { base: composed.base, changes: composed.changes.compose(update.changes) }
@@ -645,7 +626,6 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             if (!isComposing) composed = null;
             const edit: EditorEdit = {
               composing: isComposing,
-              ...(range ? { range } : {}),
               ...(typed ? { typed } : {}),
             };
             onEditRef.current(nextRaw, edits.length > 1 ? { ...edit, scattered: true } : edit);

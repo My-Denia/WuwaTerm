@@ -684,7 +684,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const editSide = (side: 'source' | 'target') => (value: string, edit: EditorEdit) =>
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
-      ...(edit.range ? { range: edit.range } : {}),
       ...(edit.typed ? { typed: edit.typed } : {}),
     });
   const insertTerm = useCallback((text: string) => {

@@ -211,7 +211,13 @@ test('inferDirection reads any Han character as Chinese into English', () => {
   assert.equal(inferDirection(''), 'zh');
 });
 
-test('inferAutoTranslationDirection matches shipped Core 0.30.0 script-ratio detection and compatibility bounds', () => {
+test('automatic translation preserves Core script ratios and compatibility bounds', () => {
+  for (const code of [0x33ff, 0x3400, 0x4dbf, 0x4dc0, 0x4e00, 0xfaff, 0xfb00, 0x1ffff, 0x20000, 0x2ebef, 0x2ebf0]) {
+    const letter = String.fromCodePoint(code);
+    const sample = ('aaaa' + letter).normalize('NFKC');
+    const cjk = sample.match(/[\u3400-\u4dbf\u4e00-\ufaff\u{20000}-\u{2ebef}]/gu)?.length ?? 0;
+    assert.equal(inferAutoTranslationDirection('aaaa' + letter), cjk ? 'en' : 'zh', code.toString(16));
+  }
   assert.equal(inferAutoTranslationDirection('今汐 is here'), 'en');
   assert.equal(inferAutoTranslationDirection('今汐的Echo和Resonator技能很强'), 'en');
   assert.equal(inferAutoTranslationDirection('The boss 今汐 hits hard.'), 'zh');
