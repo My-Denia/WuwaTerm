@@ -181,7 +181,6 @@ test('classifies all 5 segment statuses, computes exact counts, and combines sta
     sCore: sParas[3],
     tCore: tParas[3],
     key: 'k3',
-    itemKey: 'k3#0',
     result: null,
     edited: true,
     record: null,

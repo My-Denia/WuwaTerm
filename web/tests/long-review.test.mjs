@@ -740,7 +740,6 @@ test('Explicit edit splices disambiguate deleting the first of two identical par
 
 test('reconcileLong and semanticSegmentViews handle a 500-segment single-character edit cleanly and fast', async () => {
   const { emptySemantic, mapSemanticEdit, semanticSegmentViews } = await import('../lib/semantic-state.js');
-  const { segmentKey } = await import('../lib/semantic-run.js');
   const segCount = 500;
   const pad = 'a'.repeat(950);
   const srcs = Array.from({ length: segCount }, (_, i) => `seg-${i}-${pad}`);
@@ -773,7 +772,7 @@ test('reconcileLong and semanticSegmentViews handle a 500-segment single-charact
     }),
   };
   const semanticResults = beforeInputs.items.map(it => ({
-    segmentKey: segmentKey(before.direction, it.sourceCore, it.targetCore),
+    direction: before.direction, sentSource: it.sourceCore, sentTarget: it.targetCore,
     region: {
       source: { start: it.pair.source.core_start, end: it.pair.source.core_end },
       target: { start: it.pair.target.core_start, end: it.pair.target.core_end },

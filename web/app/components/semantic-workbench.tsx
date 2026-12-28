@@ -377,14 +377,14 @@ export function SemanticWorkbench(props: Props) {
   const [omittedSemanticIssues, omittedInAll] = useMemo(() => {
     let shown = 0;
     let all = 0;
-    for (const res of deferredSemantic.results) {
-      const omitted = (res.report as { omitted_issues?: unknown } | null)?.omitted_issues;
+    for (const view of views) {
+      const omitted = view.result?.report.omitted_issues;
       if (typeof omitted !== 'number' || omitted <= 0) continue;
       all += omitted;
-      if (segmentFilter === 'all' || res.index === segmentFilter) shown += omitted;
+      if (segmentFilter === 'all' || view.pair.index === segmentFilter) shown += omitted;
     }
     return [shown, all] as const;
-  }, [deferredSemantic.results, segmentFilter]);
+  }, [views, segmentFilter]);
   // Counted before the structure-check cover and the filters, which move what is listed without bringing anything new.
   const [aiOpen, setAiOpen] = useUnfoldOnGrowth(deferredSemantic.placed.length + omittedInAll, !isDeferred, resetSignal);
   const choice = active && choiceState.id === active.placed.id ? choiceState.value : 'suggestion';

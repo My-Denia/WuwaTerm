@@ -1,13 +1,11 @@
-import { historySnapshot, placeSegmentIssues, segmentKey, semanticExportItems, semanticIssuesResolved, semanticTextsWithinBudget } from './semantic-run.js';
+import { semanticExportItems, semanticIssuesResolved, semanticTextsWithinBudget } from './semantic-run.js';
 import { exportSegments, isLong, segmentInputs } from './long-review.ts';
 import { SEMANTIC_REVIEW_VERSION } from './semantic-review.js';
-import { addSegmentResult, emptySemantic, issueStatus, placedOccurrence } from './semantic-state.js';
+import { addSegmentResult, emptySemantic, historySnapshot, issueStatus, placeSemanticResult } from './semantic-state.js';
 import { revisionOf } from './review-report.js';
-import type { Decision, Direction, Draft, Issue, LongCtx, LongState, Pair, Placed, ScalarOffset, SegResult, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
+import type { Decision, Direction, Draft, LongCtx, LongState, ScalarOffset, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
 
 const uid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
-const chars = (text: string) => Array.from(text);
-const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
 export const longExportRows = (long: LongState, ctx: LongCtx) => exportSegments(long, ctx);
 
 // ---- manuscript and export helpers (used by the review workbench) ----
@@ -20,7 +18,10 @@ type WorkfileV2 = { source: string; target: string; direction: Direction; semant
  * texts are kept as they are; the newest history snapshot, when it was taken
  * of exactly these texts, comes back as untrusted reference results.
  */
-export async function semanticFromWorkfile(parsed: WorkfileV2): Promise<SemanticState> {
+export async function semanticFromWorkfile(parsed: WorkfileV2, draft: Draft): Promise<SemanticState> {
+  if (!parsed.semantic_decisions?.length && !parsed.semantic_history?.length && !parsed.semantic_texts?.length) {
+    return emptySemantic() as SemanticState;
+  }
   // The texts the manuscript was saved with come first (newest): a decision made on them needs them for the re-review
   // merge once the text is edited. The writer leaves out texts equal to the current ones, so an unchanged save is unchanged.
   const [savedSource, savedTarget] = await Promise.all([revisionOf(parsed.source), revisionOf(parsed.target)]);
@@ -33,32 +34,36 @@ export async function semanticFromWorkfile(parsed: WorkfileV2): Promise<Semantic
   let state: SemanticState = { ...(emptySemantic() as SemanticState), decisions: [...(parsed.semantic_decisions ?? [])], texts, history: [...semanticHistory] };
   const last = semanticHistory.at(-1);
   if (!last || last.source !== parsed.source || last.target !== parsed.target || last.direction !== parsed.direction) return state;
-  const [sourceRevision, targetRevision] = await Promise.all([revisionOf(last.source), revisionOf(last.target)]);
-  const sc = chars(last.source); const tc = chars(last.target);
+  const doc = { source: last.source, target: last.target, sourceRevision: savedSource, targetRevision: savedTarget };
+  const windows = new Map(segmentInputs(draft).items.map(item => [item.range.source_start, item]));
   for (const seg of last.segments) {
-    const sentSource = slice(sc, seg.source_start, seg.source_end); const sentTarget = slice(tc, seg.target_start, seg.target_end);
-    const pair: Pair = { index: seg.segment_index, status: 'ready', hard_cut: false,
-      source: { start: seg.source_start, end: seg.source_end, core_start: seg.source_start, core_end: seg.source_end },
-      target: { start: seg.target_start, end: seg.target_end, core_start: seg.target_start, core_end: seg.target_end } };
-    const result: SegResult = { id: uid(), segmentKey: segmentKey(parsed.direction, sentSource, sentTarget) as string, index: seg.segment_index, sentSource, sentTarget,
-      report: seg.report, imported: true, doc: { source: last.source, target: last.target, sourceRevision, targetRevision },
-      region: { source: { start: seg.source_start, end: seg.source_end }, target: { start: seg.target_start, end: seg.target_end } } };
-    const placed: Placed[] = (placeSegmentIssues({ report: seg.report, pair }) as Issue[]).map(issue => ({
-      id: `${result.id}:${issue.id}`, resultId: result.id, issue, occurrence: placedOccurrence(result, issue) as string, stale: false,
-      live: { source_span: issue.source_span, target_span: issue.target_span, suggestion_span: issue.suggestion?.target_span ?? null },
-    }));
-    state = addSegmentResult(state, result, placed, []) as SemanticState;
+    // Some older files store the ordinal at request time. Exact live
+    // ranges in the verified snapshot decide which passage can display it.
+    const item = windows.get(seg.source_start);
+    if (!item || item.range.source_end !== seg.source_end || item.range.target_start !== seg.target_start
+      || item.range.target_end !== seg.target_end || seg.report.status !== 'complete') continue;
+    const placement = placeSemanticResult({
+      id: uid(), sentDoc: draft, current: draft, pair: item.pair, sentSource: item.sourceCore,
+      sentTarget: item.targetCore, report: seg.report, imported: true, doc: seg.report.issues.length ? doc : null,
+    });
+    if (placement) state = addSegmentResult(state, placement.result, placement.placed) as SemanticState;
   }
   return state;
 }
 
 /** The v2 parts of a manuscript body; the body is returned unchanged when there is no semantic data (written as v1). */
-export function semanticWorkfileParts<T extends { source: string; target: string; direction: 'en' | 'zh' }>(base: T, semantic: SemanticState): T {
-  const snapshot = historySnapshot({ source: base.source, target: base.target, direction: base.direction, segments: semantic.results.map(r => ({
-    segment_index: r.index, sentSource: r.sentSource, sentTarget: r.sentTarget, report: r.report, sourceRegion: r.region.source, targetRegion: r.region.target,
-  })) });
-  const seen = new Set<string>();
-  const history = [...semantic.history, ...(snapshot ? [snapshot] : [])].filter(h => { const k = JSON.stringify(h); return !seen.has(k) && !!seen.add(k); }).slice(-2);
+export function semanticWorkfileParts<T extends { source: string; target: string; direction: 'en' | 'zh' }>(base: T, semantic: SemanticState, draft: Draft): T {
+  const snapshot = historySnapshot(draft, semantic.results);
+  const history = [...semantic.history] as HistorySnap[];
+  const last = history.at(-1);
+  const sameText = last && last.direction === base.direction && last.source === base.source && last.target === base.target;
+  if (snapshot) {
+    if (!sameText || JSON.stringify(last.segments) !== JSON.stringify(snapshot.segments)) history.push(snapshot);
+  } else if (sameText && last.segments.length && semantic.results.length) {
+    // Deleted then pasted identical text must not resurrect a now-invalid reference on the next open.
+    history.push({ source: base.source, target: base.target, direction: base.direction, segments: [] });
+  }
+  if (history.length > 2) history.shift();
   if (!semantic.decisions.length && !history.length) return base;
   const payload = { ...base, semantic_decisions: semantic.decisions, semantic_texts: [] as { revision: string; text: string }[], semantic_history: history };
   try {

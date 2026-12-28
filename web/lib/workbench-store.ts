@@ -624,7 +624,7 @@ export function manuscriptBody(
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
     ...(state ? { translation_state: state } : {}),
   };
-  return semanticWorkfileParts(base, semantic);
+  return semanticWorkfileParts(base, semantic, draft);
 }
 
 /**
