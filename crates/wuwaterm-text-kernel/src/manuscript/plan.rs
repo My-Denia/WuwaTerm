@@ -7,14 +7,6 @@ pub(super) struct Notice {
     last: usize,
 }
 
-#[derive(Serialize)]
-pub(super) struct Short {
-    paragraphs: Vec<Span>,
-    translated: usize,
-    #[serde(skip)]
-    target: Vec<Span>,
-}
-
 #[derive(Clone, Serialize)]
 pub(super) struct Slot {
     start: usize,
@@ -45,7 +37,6 @@ pub(super) struct Plan {
     pending: Vec<Slot>,
     notices: Vec<Notice>,
     done: Vec<Done>,
-    short: Vec<Short>,
     unresolved: Vec<Span>,
     pub(super) proposed: Vec<Pair>,
     omitted: Vec<Span>,
@@ -159,11 +150,6 @@ impl Document {
                 let kind = if foreign || self.orphans.iter().any(|&o| overlap(o, written)) {
                     "ambiguous"
                 } else if src.len() > tgt.len() {
-                    plan.short.push(Short {
-                        paragraphs: src,
-                        translated: tgt.len(),
-                        target: tgt,
-                    });
                     "short"
                 } else if src.len() == tgt.len() {
                     plan.proposed
@@ -406,40 +392,6 @@ impl Document {
         plan
     }
 
-    pub(super) fn answer(&mut self, start: usize, count: usize) -> Result<()> {
-        for short in self.plan(false).short {
-            let src = short.paragraphs;
-            let Some(first) = src.iter().position(|r| r[0] == start) else {
-                continue;
-            };
-            if first > short.translated || count == 0 {
-                return Err(INVALID.into());
-            }
-            let all = src.len() - short.translated;
-            let n = if first == short.translated {
-                all
-            } else {
-                all.min(count)
-            };
-            let take = if n == all {
-                short.translated
-            } else {
-                first + 1
-            };
-            let pairs = short
-                .target
-                .into_iter()
-                .take(take)
-                .enumerate()
-                .map(|(i, t)| Pair {
-                    source: src[if i < first { i } else { i + n }].into(),
-                    target: Some(t.into()),
-                })
-                .collect();
-            return self.align(pairs, "confirm");
-        }
-        Err(INVALID.into())
-    }
     // A reply may land on exactly one dispatched range or part of it.
     // A broader pending gap is not authority to fill neighbouring cells.
     pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>) -> Result<()> {
