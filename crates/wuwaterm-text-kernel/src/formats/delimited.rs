@@ -20,19 +20,54 @@ use crate::formats::{
 use crate::text_spans::count_utf8_scalars;
 
 const SOURCE_HEADERS: &[&str] = &[
-    "source", "source_text", "sourcetext", "src", "original", "orig", "original_text",
-    "text", "content", "string", "message", "dialogue", "line",
-    "原文", "源文", "台词", "文本", "内容",
+    "source",
+    "source_text",
+    "sourcetext",
+    "src",
+    "original",
+    "orig",
+    "original_text",
+    "text",
+    "content",
+    "string",
+    "message",
+    "dialogue",
+    "line",
+    "原文",
+    "源文",
+    "台词",
+    "文本",
+    "内容",
 ];
 
 const TARGET_HEADERS: &[&str] = &[
-    "target", "target_text", "targettext", "tgt", "translation", "translated", "translated_text",
-    "trans", "localized", "localization",
-    "译文", "翻译", "目标", "目标译文",
+    "target",
+    "target_text",
+    "targettext",
+    "tgt",
+    "translation",
+    "translated",
+    "translated_text",
+    "trans",
+    "localized",
+    "localization",
+    "译文",
+    "翻译",
+    "目标",
+    "目标译文",
 ];
 
 const ZH_HEADERS: &[&str] = &[
-    "zh", "zh-cn", "zh_cn", "zh-hans", "zh_hans", "cn", "chs", "chinese", "中文", "简体中文",
+    "zh",
+    "zh-cn",
+    "zh_cn",
+    "zh-hans",
+    "zh_hans",
+    "cn",
+    "chs",
+    "chinese",
+    "中文",
+    "简体中文",
 ];
 
 const EN_HEADERS: &[&str] = &[
@@ -40,11 +75,46 @@ const EN_HEADERS: &[&str] = &[
 ];
 
 const METADATA_HEADERS: &[&str] = &[
-    "id", "key", "index", "idx", "#", "no", "num", "number", "row",
-    "time", "timestamp", "start", "end", "duration",
-    "speaker", "character", "char", "actor", "role", "voice",
-    "note", "notes", "comment", "comments", "remark", "remarks", "context", "status", "category", "type",
-    "编号", "序号", "说话人", "角色", "备注", "说明", "注释", "时间戳", "分类", "状态",
+    "id",
+    "key",
+    "index",
+    "idx",
+    "#",
+    "no",
+    "num",
+    "number",
+    "row",
+    "time",
+    "timestamp",
+    "start",
+    "end",
+    "duration",
+    "speaker",
+    "character",
+    "char",
+    "actor",
+    "role",
+    "voice",
+    "note",
+    "notes",
+    "comment",
+    "comments",
+    "remark",
+    "remarks",
+    "context",
+    "status",
+    "category",
+    "type",
+    "编号",
+    "序号",
+    "说话人",
+    "角色",
+    "备注",
+    "说明",
+    "注释",
+    "时间戳",
+    "分类",
+    "状态",
 ];
 
 #[derive(Debug, Clone)]
@@ -89,6 +159,33 @@ pub(crate) struct ParsedDelimited<'a> {
 }
 
 impl ParsedDelimited<'_> {
+    /// Carry a complete column's actual row boundaries through import. A
+    /// partially filled column already supplies explicit rows with gaps.
+    pub(super) fn cell_pairs(&self) -> Vec<super::CellPair> {
+        if self.initial_target.is_empty() || self.alignments.is_some() {
+            return vec![];
+        }
+        let mut source = self.source_slots.iter();
+        let (mut s, mut t) = (0, 0);
+        self.entries
+            .iter()
+            .map(|row| {
+                let (start, left) = (s, t);
+                for target in &row.original_target_slots {
+                    // parse_delimited checked both cells' slot counts before joining.
+                    s += count_utf8_scalars(source.next().unwrap().as_bytes()) + 2;
+                    t += count_utf8_scalars(target.as_bytes()) + 2;
+                }
+                super::CellPair {
+                    start,
+                    end: s - 2,
+                    left,
+                    right: t - 2,
+                }
+            })
+            .collect()
+    }
+
     /// Detach from the input buffer so the parse can be cached across calls.
     pub(crate) fn into_owned(self) -> ParsedDelimited<'static> {
         ParsedDelimited {
@@ -179,7 +276,8 @@ pub(crate) fn parse_rfc4180_rows<'a>(
                 let b = bytes[pos];
                 if b == b'"' {
                     if pos + 1 < len && bytes[pos + 1] == b'"' {
-                        let buf = owned.get_or_insert_with(|| String::with_capacity(pos - inner_start + 8));
+                        let buf = owned
+                            .get_or_insert_with(|| String::with_capacity(pos - inner_start + 8));
                         buf.push_str(&body[chunk_start..pos]);
                         buf.push('"');
                         pos += 2;
@@ -213,7 +311,10 @@ pub(crate) fn parse_rfc4180_rows<'a>(
                 }
             }
             if !closed {
-                return Err(StructuredError::with_line("structured_invalid_csv", open_line));
+                return Err(StructuredError::with_line(
+                    "structured_invalid_csv",
+                    open_line,
+                ));
             }
         } else {
             while pos < len {
@@ -381,7 +482,11 @@ fn normalize_header_name(name: &str) -> String {
     out
 }
 
-fn find_header_index(normalized: &[String], candidates: &[&str], exclude: Option<usize>) -> Option<usize> {
+fn find_header_index(
+    normalized: &[String],
+    candidates: &[&str],
+    exclude: Option<usize>,
+) -> Option<usize> {
     for &cand in candidates {
         if let Some(idx) = normalized.iter().position(|h| h == cand) {
             if Some(idx) != exclude {
@@ -494,7 +599,9 @@ fn build_partial_target_alignments(
             .iter()
             .any(|e| e.slot_meta.slot_count != 1 || e.original_target_slots.len() > 1)
     {
-        return Err(StructuredError::new("structured_alignments_unrepresentable"));
+        return Err(StructuredError::new(
+            "structured_alignments_unrepresentable",
+        ));
     }
 
     let initial_source = source_slots.join("\n\n");
@@ -541,7 +648,9 @@ fn build_partial_target_alignments(
 
     let initial_target = target_chunks.join("\n\n");
     if !valid_alignments(&built, &initial_source, &initial_target) {
-        return Err(StructuredError::new("structured_alignments_unrepresentable"));
+        return Err(StructuredError::new(
+            "structured_alignments_unrepresentable",
+        ));
     }
     Ok((initial_target, built))
 }
@@ -642,7 +751,9 @@ pub(crate) fn parse_delimited<'a>(
             let mut joined: Vec<&str> = Vec::with_capacity(source_slots.len());
             for entry in &entries {
                 if entry.original_target_slots.len() != entry.slot_meta.slot_count {
-                    return Err(StructuredError::new("structured_alignments_unrepresentable"));
+                    return Err(StructuredError::new(
+                        "structured_alignments_unrepresentable",
+                    ));
                 }
                 for slot in &entry.original_target_slots {
                     joined.push(slot.as_str());

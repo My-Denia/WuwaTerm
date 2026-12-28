@@ -138,9 +138,6 @@ impl Document {
                 })
                 .or_insert(e);
         }
-        if by_index.is_empty() {
-            return;
-        }
         let mut loose = Vec::new();
         for (i, p) in parts.into_iter().enumerate() {
             let e = by_index.remove(&i);
