@@ -68,8 +68,6 @@ struct Record {
     draft: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refs: Vec<Reference>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    group: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -107,7 +105,6 @@ impl Unit {
         r.before = None;
         r.draft = None;
         r.refs.clear();
-        r.group = None;
     }
 }
 
@@ -193,7 +190,6 @@ impl Session {
                 before: None,
                 draft: None,
                 refs: vec![],
-                group: None,
             }),
         }
     }
@@ -335,9 +331,8 @@ impl Document {
         })
     }
 
-    /// Seed only ranges actually reported by Core/TM. Equal-length lines
-    /// inside a single Core result share its provenance and can be edited
-    /// locally. A user-selected span, including n:m, is always indivisible.
+    /// A result certifies its reported span, not one pair per newline.
+    /// Splitting a translation unit needs an explicit alignment.
     fn seed(&mut self, seeds: Vec<Seed>) -> Result<()> {
         let (mut s_end, mut t_end) = (0, 0);
         for seed in seeds {
@@ -372,31 +367,42 @@ impl Document {
         refs: Vec<Reference>,
         baseline: Option<String>,
     ) {
-        let source = rows(&self.source, s, false);
-        let target = rows(&self.target, t, false);
-        let split = origin == Machine
-            && source.len() > 1
-            && source.len() == target.len()
-            && baseline.is_none();
-        let group = split.then(|| self.session.id());
-        let pairs = if split {
-            source.into_iter().zip(target).collect::<Vec<_>>()
-        } else {
-            vec![(s, t)]
-        };
-        let units = Arc::make_mut(&mut self.units);
-        for (s, t) in pairs {
-            let t = core(&self.target, t).unwrap();
-            let mut unit = self.session.unit(s, Some(t), origin);
-            let data = Arc::make_mut(&mut unit.record);
-            data.group = group.clone();
-            data.refs = refs.clone();
-            data.draft = baseline.clone().filter(|b| *b != text(&self.target, t));
-            if data.origin == Machine && data.draft.is_some() {
-                data.origin = Hand
-            }
-            units.push(unit);
+        let t = core(&self.target, t).unwrap();
+        let mut unit = self.session.unit(s, Some(t), origin);
+        let data = Arc::make_mut(&mut unit.record);
+        data.refs = refs;
+        data.draft = baseline.filter(|b| *b != text(&self.target, t));
+        if data.origin == Machine && data.draft.is_some() {
+            data.origin = Hand
         }
+        Arc::make_mut(&mut self.units).push(unit);
+    }
+
+    /// A full, deliberately requested target replacement is still the same
+    /// document. Keep identities where the source occurrence is unchanged.
+    fn replace_target(&mut self, target: String, seeds: Vec<Seed>) -> Result<()> {
+        let prior = std::mem::take(&mut self.units);
+        self.target = Rope::from_str(&target);
+        self.tickets = Arc::default();
+        self.approvals = Arc::default();
+        self.cuts = Arc::default();
+        self.orphans = Arc::default();
+        self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
+        self.seed(seeds)?;
+        let mut i = 0;
+        for u in Arc::make_mut(&mut self.units) {
+            let s = core(&self.source, u.s).unwrap();
+            while i < prior.len() && prior[i].s[1] <= s[0] {
+                i += 1;
+            }
+            if let Some(old) = prior.get(i).filter(|p| core(&self.source, p.s) == Some(s)) {
+                Arc::make_mut(&mut u.record).id = old.record.id.clone();
+                if u.t.is_none() && old.record.origin == Omitted {
+                    u.reset(Omitted);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Claim uncovered source only. No word tokenization or inference

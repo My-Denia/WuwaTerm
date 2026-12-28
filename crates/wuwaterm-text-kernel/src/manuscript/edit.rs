@@ -389,6 +389,7 @@ impl Document {
                 return true;
             }
             if side == Source
+                && !unit.stale()
                 && original
                     .chars()
                     .filter(|&c| !line_break(c))
@@ -504,7 +505,7 @@ impl Document {
             }
         }
         if !program && writing {
-            if self.cuts.iter().any(|c| c.side == side) {
+            if owner.is_none() && self.cuts.iter().any(|c| c.side == side) {
                 self.restore_cut(side, after);
                 // A later paste cannot claim an old, unconsumed cut.
                 Arc::make_mut(&mut self.cuts).retain(|c| c.side != side);

@@ -15,8 +15,6 @@ pub(super) struct Row {
     trusted: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     crossed: bool,
-    #[serde(skip)]
-    group: Option<String>,
 }
 
 fn continuous(body: &Rope, a: usize, b: usize) -> bool {
@@ -27,7 +25,7 @@ impl Document {
     pub(super) fn guarded(&self) -> bool {
         self.units
             .iter()
-            .any(|u| u.record.origin == Machine || u.record.draft.is_some())
+            .any(|u| matches!(u.record.origin, Machine | Hand | Memory))
             || self.approvals.iter().any(|entry| !entry.kept.is_null())
     }
     pub(super) fn protected(&self, s: Span) -> bool {
@@ -109,17 +107,45 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn disconnect(&mut self, source: Option<Span>, target: Option<Span>) {
-        let hits = |s, t| {
-            source.is_some_and(|x| overlap(x, s))
-                || target.zip(t).is_some_and(|(x, y)| overlap(x, y))
+    /// Remove all links touched by one decision. Source and target order
+    /// can differ. A displaced source is never silently queued again.
+    pub(super) fn disconnect(&mut self, sources: &[Span], targets: &[Span], manual: bool) {
+        let hit = |a: Span| {
+            targets
+                .get(targets.partition_point(|r| r[1] <= a[0]))
+                .is_some_and(|r| overlap(*r, a))
         };
-        Arc::make_mut(&mut self.units).retain(|u| !hits(u.s, u.t));
-        Arc::make_mut(&mut self.cuts).retain(|c| !hits(c.unit.s, c.unit.t));
-        if let Some(t) = target {
-            Arc::make_mut(&mut self.orphans).retain(|&r| !overlap(t, r))
-        }
-        // The decision changes the destination even if both texts stayed.
+        let mut loose = vec![];
+        let mut i = 0;
+        Arc::make_mut(&mut self.units).retain_mut(|u| {
+            while i < sources.len() && sources[i][1] <= u.s[0] {
+                i += 1
+            }
+            if i < sources.len() && overlap(u.s, sources[i]) {
+                // If a person takes only part of an existing pair, its
+                // remaining words no longer have a proven counterpart.
+                if manual && u.t.is_some() {
+                    let mut at = u.s[0];
+                    for &[x, y] in sources[i..].iter().take_while(|r| r[0] < u.s[1]) {
+                        if let Some(part) = core(&self.source, [at, x]) {
+                            loose.push(self.session.unit(part, None, Doubt));
+                        }
+                        at = y;
+                    }
+                    if let Some(rest) = core(&self.source, [at, u.s[1]]) {
+                        loose.push(self.session.unit(rest, None, Doubt));
+                    }
+                }
+                return false;
+            }
+            if u.t.is_some_and(&hit) {
+                u.reset(Doubt)
+            }
+            true
+        });
+        Arc::make_mut(&mut self.units).extend(loose);
+        Arc::make_mut(&mut self.orphans).retain(|&r| !hit(r));
+        self.cuts = Arc::default();
         self.tickets = Arc::default();
     }
 
@@ -144,55 +170,35 @@ impl Document {
         {
             return Err(INVALID.into());
         }
-        let mut add = vec![];
+        let mut add = Vec::with_capacity(ranges.len());
+        let sources: Vec<_> = ranges.iter().map(|r| r.0).collect();
         for (s, t) in ranges {
-            let affected = self
-                .units
-                .iter()
-                .filter(|u| overlap(u.s, s) || u.t.zip(t).is_some_and(|(a, b)| overlap(a, b)));
-            let mut affected = affected.peekable();
-            let same = affected.peek().is_some_and(|u| {
-                core(&self.source, u.s) == Some(s) && u.t.and_then(|v| core(&self.target, v)) == t
-            });
-            if same
-                && t.is_some()
-                && action == "align"
-                && affected.peek().is_some_and(|u| u.trust())
-            {
+            let prior = self
+                .slice(s)
+                .first()
+                .filter(|u| core(&self.source, u.s) == Some(s));
+            if let Some(held) = prior.filter(|u| action == "align" && u.t == t && u.trust()) {
+                add.push((*held).clone());
                 continue;
             }
-            let id = affected
-                .find(|u| core(&self.source, u.s) == Some(s))
-                .map(|u| u.record.id.clone());
-            self.disconnect(Some(s), t);
-            let (t, origin) = if action == "release" {
-                (
-                    None,
-                    if t.is_some() || ink(&self.target, whole(&self.target)) {
-                        Doubt
-                    } else {
-                        Pending
-                    },
-                )
-            } else {
-                (
-                    t,
-                    match (action, t) {
-                        ("omit", None) => Omitted,
-                        ("pending", None) => Ready,
-                        ("confirm", Some(_)) => Imported,
-                        ("align", Some(_)) => Hand,
-                        ("align", None) => Pending,
-                        _ => return Err(INVALID.into()),
-                    },
-                )
+            let id = prior.map(|u| u.record.id.clone());
+            let origin = match (action, t) {
+                ("release", _) => Doubt,
+                ("omit", None) => Omitted,
+                ("pending", None) => Ready,
+                ("confirm", Some(_)) => Imported,
+                ("align", Some(_)) => Hand,
+                ("align", None) => Pending,
+                _ => return Err(INVALID.into()),
             };
+            let t = t.filter(|_| origin != Doubt);
             let mut u = self.session.unit(s, t, origin);
             if let Some(id) = id {
                 Arc::make_mut(&mut u.record).id = id
             }
             add.push(u);
         }
+        self.disconnect(&sources, &targets, true);
         Arc::make_mut(&mut self.units).extend(add);
         self.fill();
         self.inferred = false;
@@ -271,7 +277,6 @@ impl Document {
                 target,
                 trusted: u.trust(),
                 crossed: false,
-                group: u.record.group.clone(),
             };
             while result
                 .last()
@@ -285,13 +290,12 @@ impl Document {
                 ];
                 row.crossed = true;
                 row.trusted = false;
-                row.group = None;
             }
             if let Some(last) = result.last_mut() {
                 let stop = stops.partition_point(|&s| s < last.source[1]);
                 if !row.crossed
                     && !last.crossed
-                    && (paragraphs || row.group.is_some() && row.group == last.group)
+                    && paragraphs
                     && stops.get(stop).is_none_or(|&s| s > row.source[0])
                     && continuous(&self.source, last.source[1], source[0])
                     && continuous(&self.target, last.target[1], target[0])
