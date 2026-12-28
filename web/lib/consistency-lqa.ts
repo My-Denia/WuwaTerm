@@ -319,13 +319,6 @@ export type SourceInconsistencyIssue = {
   segmentIndices: number[];
 };
 
-export type TermbaseDriftSegment = {
-  segmentIndex: number;
-  sourceSpan: Span | null;
-  targetSpan: Span | null;
-  observedRenderings: string[];
-};
-
 export type TermbaseDriftIssue = {
   kind: 'termbase_drift';
   id: string;
@@ -335,7 +328,7 @@ export type TermbaseDriftIssue = {
   expectedTarget: string;
   entryKind: TermbaseEntry['kind'];
   segmentIndices: number[];
-  segments: TermbaseDriftSegment[];
+  segments: RenderingVariantOccurrence[];
 };
 
 export type ConsistencyIssue = SourceInconsistencyIssue | TermbaseDriftIssue;
@@ -619,7 +612,7 @@ export async function scanConsistencySegments(
   for (const [idxStr, snapIndices] of Object.entries(report.drifts)) {
     const sent = sentEntries[Number(idxStr)];
     if (!sent || snapIndices.length === 0) continue;
-    const drifted: TermbaseDriftSegment[] = [];
+    const drifted: RenderingVariantOccurrence[] = [];
     const segmentIndices: number[] = [];
     for (const snapIdx of snapIndices) {
       const seg = segments[snapIdx];
@@ -628,7 +621,6 @@ export async function scanConsistencySegments(
         segmentIndex: seg.index,
         sourceSpan: locateJumpSpan(seg.sourceStart, seg.source, sent.source),
         targetSpan: segmentSpan(seg.targetStart, seg.target),
-        observedRenderings: [],
       });
       segmentIndices.push(seg.index);
     }

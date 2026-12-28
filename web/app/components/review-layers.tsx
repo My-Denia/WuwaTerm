@@ -3,7 +3,11 @@
 // Layer 1 (deterministic structure checks) and targeted review layers. Layer 2 is the semantic
 // track in semantic-workbench.tsx. Nothing here is saved: results live in the controller's session state only (no browser storage).
 import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
+import { directionOf } from '../../lib/direction.js';
+import { findOfficialTermCollision } from '../../lib/consistency-lqa';
 import type {
+  OfficialTermIndex,
+  RenderingVariantOccurrence,
   ConsistencyIssue,
   ConsistencyPropagationRequest,
   ConsistencyScanResult,
@@ -38,7 +42,7 @@ import { usesSharedQuota } from '../../lib/ui-runtime';
 import type { PoolView } from '../../lib/runtime-store';
 import type { UiLanguage } from '../../lib/ui-language';
 import { currentSubtitleQaView, isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
-import type { PairView, Span } from '../../lib/workbench-model';
+import type { Draft, PairView, Span } from '../../lib/workbench-model';
 import type { SegmentStatusRow } from '../../lib/workbench-segment-filter';
 
 /** Segments with findings listed at most; the rest are counted. */
@@ -628,140 +632,111 @@ export function RepairAction({ doc, snapshot, lang, pool, segmentIndex, targetSp
   </>;
 }
 
-const CONSISTENCY_SHOWN = 40;
-const CONSISTENCY_JUMPS_SHOWN = 6;
+type ReviewLocation = (side: 'source' | 'target', span: Span) => void;
 
-/**
- * Pure client-side 0-LLM cross-segment consistency LQA panel with single-step undoable
- * selective propagation. Stays completely silent (`null`) when there are no conflicts.
- */
+/** Small groups have direct jumps. A long list or several hits inside one
+ * segment need an occurrence number, not a repeated list of segment labels. */
+function Places({ lang, name, places, locate, draft }: {
+  lang: UiLanguage;
+  name: string;
+  places: readonly RenderingVariantOccurrence[];
+  locate: ReviewLocation;
+  draft: Draft;
+}) {
+  const c = msg(lang).consistency;
+  const [position, setPosition] = useState('1');
+  function jump({ sourceSpan, targetSpan }: RenderingVariantOccurrence) {
+    if (sourceSpan) locate('source', sourceSpan);
+    if (targetSpan) locate('target', targetSpan);
+  }
+  const label = (p: RenderingVariantOccurrence) => fill(c.jumpSegment, { n: p.segmentIndex + 1 });
+  if (places.length <= 3 && new Set(places.map(p => p.segmentIndex)).size === places.length) {
+    return <>{places.map(p => <button type="button" className="text-button" key={p.segmentIndex}
+      onClick={() => jump(p)}>{label(p)}</button>)}</>;
+  }
+  const current = places[Number(position) - 1];
+  return <>
+    <input type="number" inputMode="numeric" min={1} max={places.length}
+      aria-label={fill(c.occurrence, { name })} value={position}
+      onChange={event => setPosition(event.target.value)}
+      onKeyDown={event => { if (event.key === 'Enter' && current) { event.preventDefault(); jump(current); } }} />
+    <span className="track-note">/ {places.length}</span>
+    <button type="button" className="text-button" disabled={!current}
+      onClick={() => current && jump(current)}>{current ? label(current) : c.locate}</button>
+    {current && <div className="consistency-context">
+      {(['source', 'target'] as const).map(side => {
+        const span = side === 'source' ? current.sourceSpan : current.targetSpan;
+        const context = span && span.text.length <= 120 && compactScalarContext(draft[side], span, 36);
+        return context ? <div className="review-excerpt" key={side}>
+          {context.before.split(/[\n\r]/u).at(-1)}<mark>{context.hit}</mark>{context.after.split(/[\n\r]/u)[0]}
+        </div> : null;
+      })}
+    </div>}
+  </>;
+}
+
 export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
-  lang,
-  locate,
-  scan,
-  scanError = false,
-  onPreview,
-  active = true,
+  lang, locate, scan, draft, official, scanError = false, onPreview, active,
 }: {
   lang: UiLanguage;
-  locate: (side: 'source' | 'target', span: Span) => void;
+  locate: ReviewLocation;
   scan: ConsistencyScanResult;
+  draft: Draft;
+  official: OfficialTermIndex;
   scanError?: boolean;
   onPreview: (request: ConsistencyPropagationRequest) => void;
-  active?: boolean;
+  active: boolean;
 }) {
-  if (!active || (!scan.issues.length && !scanError && !scan.truncated)) return null;
-  const c = msg(lang).consistency;
-  const shown = scan.issues.slice(0, CONSISTENCY_SHOWN);
-
-  const formatSegmentList = (indices: readonly number[]) =>
-    indices.map(index => String(index + 1)).join(c.segmentJoiner);
-
-  const jumpToSegment = (sourceSpan: Span | null, targetSpan: Span | null) => {
-    if (targetSpan) locate('target', targetSpan);
-    else if (sourceSpan) locate('source', sourceSpan);
-  };
-
-  const renderIssue = (issue: ConsistencyIssue) => {
-    if (issue.kind === 'source_rendering_inconsistency') {
-      const variantsText = issue.variants
-        .map(v => fill(c.variantSummary, {
-          target: v.display,
-          segments: formatSegmentList(v.segmentIndices),
-          count: v.count,
-        }))
-        .join(c.variantJoiner);
-
-      return <article className="structure-segment consistency-item" key={issue.id} data-consistency-kind="inconsistency">
-        <p className="result-summary">
-          <span className="rule-badge">{c.sourceInconsistencyBadge}</span>{' '}
-          {fill(c.inconsistencySummary, { source: issue.source, n: issue.variants.length, variants: variantsText })}
-        </p>
-        <div className="consistency-variants">
-          {issue.variants.map(variant => {
-            const visibleOccs = variant.occurrences.slice(0, CONSISTENCY_JUMPS_SHOWN);
-            const extraOccs = variant.occurrences.length - visibleOccs.length;
-            return <div className="consistency-variant-row" key={variant.key}>
-              <div className="consistency-jumps">
-                <button
-                  type="button"
-                  className="secondary-button"
-                  onClick={() => onPreview({ kind: issue.kind, source: issue.source, chosenTarget: variant.display })}
-                >
-                  {fill(c.unifyTo, { target: variant.display })}
-                </button>
-                {visibleOccs.map(occ => (
-                  <button
-                    type="button"
-                    className="text-button"
-                    key={`${occ.segmentIndex}-${occ.sourceSpan?.start}-${occ.targetSpan?.start}`}
-                    onClick={() => jumpToSegment(occ.sourceSpan, occ.targetSpan)}
-                  >
-                    {fill(c.jumpSegment, { n: occ.segmentIndex + 1 })}
-                  </button>
-                ))}
-                {extraOccs > 0 && <span className="track-note">{fill(c.jumpMore, { n: extraOccs })}</span>}
-              </div>
-            </div>;
-          })}
-        </div>
-      </article>;
+  const [selected, select] = useState({ source: '', index: 0 });
+  const groups = useMemo(() => {
+    const byName = new Map<string, ConsistencyIssue[]>();
+    if (active) for (const issue of scan.issues) {
+      const same = byName.get(issue.source);
+      if (same) same.push(issue);
+      else byName.set(issue.source, [issue]);
     }
-
-    const visibleSegs = issue.segments.slice(0, CONSISTENCY_JUMPS_SHOWN);
-    const extraSegs = issue.segments.length - visibleSegs.length;
-    return <article className="structure-segment consistency-item" key={issue.id} data-consistency-kind="termbase_drift">
-      <p className="result-summary">
-        <span className="rule-badge">{c.termbaseDriftBadge}</span>{' '}
-        {fill(c.termbaseDriftSummary, {
-          source: issue.source,
-          target: issue.expectedTarget,
-          segments: formatSegmentList(issue.segmentIndices),
-        })}
-      </p>
-      <div className="consistency-jumps">
-        <button
-          type="button"
-          className="secondary-button"
-          onClick={() => onPreview(issue)}
-        >
-          {fill(c.applyTermbase, { target: issue.expectedTarget })}
-        </button>
-        {visibleSegs.map(seg => (
-          <button
-            type="button"
-            className="text-button"
-            key={seg.segmentIndex}
-            onClick={() => jumpToSegment(seg.sourceSpan, seg.targetSpan)}
-          >
-            {fill(c.jumpSegment, { n: seg.segmentIndex + 1 })}
-          </button>
-        ))}
-        {extraSegs > 0 && <span className="track-note">{fill(c.jumpMore, { n: extraSegs })}</span>}
-      </div>
-    </article>;
-  };
-
-  // An empty section here would still put a divider above the first real one.
-  if (!scan.issues.length && !scan.truncated && !scanError) return null;
-  return <section className="layer-panel layer-consistency" aria-labelledby={scan.issues.length > 0 ? 'consistency-lqa-title' : undefined} data-layer="consistency">
-    {scan.issues.length > 0 && <div className="track-head">
+    return byName;
+  }, [active, scan.issues]);
+  if (!active || (!groups.size && !scanError && !scan.truncated)) return null;
+  const c = msg(lang).consistency;
+  const names = [...groups.keys()];
+  const source = groups.has(selected.source) ? selected.source : names[Math.min(selected.index, names.length - 1)];
+  const term = source && findOfficialTermCollision({ source, direction: directionOf(draft) }, official);
+  const places = { lang, locate, draft };
+  return <section className="layer-panel layer-consistency" aria-labelledby="consistency-lqa-title" data-layer="consistency">
+    <div className="track-head">
       <h3 id="consistency-lqa-title">{fill(c.title, { n: scan.issues.length })}</h3>
-      <p className="track-note">{c.note}</p>
-    </div>}
-    {scan.truncated && (
-      <p className="track-note" role="status" data-consistency-truncated="true">
-        {c.scanTruncated}
-      </p>
-    )}
-    {scanError && (
-      <p className="track-note" role="alert">
-        {c.scanFailed}
-      </p>
-    )}
-    {shown.map(renderIssue)}
-    {scan.issues.length > shown.length && (
-      <p className="track-note">{fill(c.moreIssues, { shown: shown.length, total: scan.issues.length })}</p>
-    )}
+      {source && <p className="track-note">{c.note}</p>}
+    </div>
+    {scan.truncated && <p className="track-note" role="status" data-consistency-truncated="true">{c.scanTruncated}</p>}
+    {scanError && <p className="track-note" role="alert">{c.scanFailed}</p>}
+    {names.length > 1 && <select aria-label={c.pick} value={source}
+      onChange={({ target }) => select({ source: target.value, index: target.selectedIndex })}>
+      {names.map(name => <option key={name} value={name}>{name}</option>)}
+    </select>}
+    {term && <p className="track-note">{term.zh && term.en && <strong>{fill(c.candidate, { zh: term.zh, en: term.en })} </strong>}{c.compare}</p>}
+    {source && groups.get(source)?.map(issue => {
+      const variants = issue.kind === 'source_rendering_inconsistency';
+      const choices = variants
+        ? issue.variants.map(v => ({
+            key: v.key, target: v.display, places: v.occurrences,
+            request: { kind: issue.kind, source, chosenTarget: v.display },
+          }))
+        : [{ key: issue.id, target: issue.expectedTarget, places: issue.segments, request: issue }];
+      return <article key={issue.id} className="structure-segment consistency-item"
+        data-consistency-kind={variants ? 'inconsistency' : 'termbase_drift'}>
+        <p className="result-summary">{variants
+          ? fill(c.inconsistencySummary, { source, n: choices.length })
+          : fill(c.termbaseDriftSummary, { source, target: issue.expectedTarget })}</p>
+        {choices.map(choice => <div key={choice.key} className="consistency-jumps">
+          {term || scan.truncated || scanError
+            ? <strong>{choice.target}</strong>
+            : <button type="button" className="secondary-button" onClick={() => onPreview(choice.request)}>
+                {fill(c.unifyTo, { target: choice.target })}
+              </button>}
+          <Places {...places} name={choice.target} places={choice.places} />
+        </div>)}
+      </article>;
+    })}
   </section>;
 });

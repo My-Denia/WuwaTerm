@@ -45,9 +45,12 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
   useEffect(() => {
     if (!scan || stale || pending || done || preview || scan.truncated) return;
     let active = true;
-    // Rejoin the saved ID to the completed full-termbase scan. Never reuse old segment IDs.
-    const drift = request.kind === 'termbase_drift' ? scan.termbaseDrifts.find(d => d.entryId === request.entryId) : null;
-    const selection = request.kind === 'termbase_drift' ? { ...request, segmentIndices: drift?.segmentIndices ?? [] } : request;
+    // Rejoin the choice to this scan, including after a retry. A mention in
+    // prose is not an observation of the spelling the reader wants to fix.
+    const issue = request.kind === 'termbase_drift'
+      ? scan.termbaseDrifts.find(d => d.entryId === request.entryId)
+      : scan.inconsistencies.find(d => d.source === request.source && d.variants.some(v => v.display === request.chosenTarget));
+    const selection = { ...request, segmentIndices: issue?.segmentIndices ?? [] };
     void doc.previewConsistencyFix(selection, official).then(value => {
       if (active) setPreview(value);
     }, () => { if (active) setFailed(true); });

@@ -483,7 +483,9 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
         termTrack={termTrack}
         layers={<>
           <StructureLayer doc={doc} snapshot={snapshot} lang={lang} locate={onJumpTo} active={reviewActive} />
-          <ConsistencyLqaLayer lang={lang} locate={onJumpTo} scan={consistencyScan} scanError={consistencyScanError} onPreview={openPreview} active={reviewActive} />
+          <ConsistencyLqaLayer key={snapshot.documentEpoch} lang={lang} locate={onJumpTo}
+            draft={snapshot.draft} official={tools.knownOfficialTerms} scan={consistencyScan}
+            scanError={consistencyScanError} onPreview={openPreview} active={open && reviewActive} />
           <TargetedReviewLayer doc={doc} snapshot={snapshot} lang={lang} pool={pool} locate={onJumpTo} active={reviewActive} />
         </>}
         segmentFilter={(
