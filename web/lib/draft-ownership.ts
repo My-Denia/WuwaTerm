@@ -183,14 +183,9 @@ export function sameOwnershipForPairing(before: Draft, after: Draft) {
 
 export const noticesToSay = (draft: Draft): readonly Notice[] => documentOf(draft).overview.notices;
 
-const states = new WeakMap<object, TranslationState>();
-
-/** The `translation_state` a manuscript file keeps of the draft (contracts/manuscript-v8). */
+/** Save on demand. Undo already retains the native snapshot for each revision. */
 export function translationStateFor(draft: Draft): TranslationState {
-  const doc = documentOf(draft);
-  let state = states.get(doc.revision);
-  if (!state) states.set(doc.revision, state = encodeState(doc, false));
-  return state;
+  return encodeState(documentOf(draft), false);
 }
 
 /**
