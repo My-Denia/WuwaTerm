@@ -3,8 +3,8 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
-import { documentOf } from '../../../lib/draft-ownership';
-import { scalarOffset } from '../../../lib/workbench-model';
+import { documentOf, hasDocument } from '../../../lib/draft-ownership';
+import { spanAt } from '../../../lib/editor-coords';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -231,10 +231,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
     omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
-  function span(side: 'source' | 'target', [a, b]: Range): Span {
-    const at = offsets(shown[side]);
-    return { start: scalarOffset(a), end: scalarOffset(b), text: shown[side].slice(at.unit(a), at.unit(b)) };
-  }
+  const span = (side: Side, coordinates: Range) => spanAt(offsets(shown[side]), coordinates);
   const range = (side: Side, includePeer = false) => {
     if (!lanes || !selected) return (side === 'source' ? sourceEditor : targetEditor).current?.selection() ?? null;
     const lane = lanes[side === 'source' ? 0 : 1];
@@ -592,6 +589,18 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const resumeClosed = !quick && doc.translationClosed(pool, 'resume');
   const translationClosedNotice = translationClosed && (quick || resumeClosed) && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
+  const busy = semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading';
+  const unchanged = useMemo(() => {
+    if (!hasDocument(draft)) return null;
+    const { unchanged: hint, count } = documentOf(draft).info;
+    if (!hint) return null;
+    return {
+      part: { index: hint.index, sourceSpan: spanAt(offsets(draft.source), hint.source), targetSpan: spanAt(offsets(draft.target), hint.target) },
+      single: count === 1,
+    };
+  }, [draft]);
+  const part = unchanged?.part;
+  const retryHere = !quick && part && !unchanged?.single && part.sourceSpan.end - part.sourceSpan.start <= SEGMENT_LIMIT;
   const translateButton = !quick && !canResumeRun && (!!source.trim() || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
@@ -614,6 +623,19 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     });
   };
   const sm = semanticMsg(lang);
+  const compare = part && !busy && <div className="long-translate" data-testid="unchanged-passage">
+    <p role="status">{sm.unchanged}</p>
+    <div className="actions">
+      <button type="button" onClick={() => {
+        if (doc.getSnapshot().draft !== draft) return;
+        onJumpTo('source', part.sourceSpan);
+        onJumpTo('target', part.targetSpan);
+      }}>{sm.compareUnchanged}</button>
+      {retryHere && <button type="button" className="secondary-button" disabled={doc.translationClosed(pool, part)}
+        onClick={() => { if (doc.getSnapshot().draft === draft) onTranslateSegment(part); }}>{sm.segRetranslate}</button>}
+      <button type="button" className="text-button" onClick={() => doc.recordConfirmedTargetProtection({ unchangedIn: draft })}>{sm.keepUnchanged}</button>
+    </div>
+  </div>;
   const mismatchNotice = !reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
     {manualDetail?.kind === 'order'
       ? fill(sm.mismatchOrderInEditor, { n: manualDetail.n })
@@ -623,7 +645,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     <button type="button" className="text-button" onClick={showManualSplits}>{sm.mismatchOpen}</button>
   </p>;
   const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={resumeClosed} copied={copied}
-    onCopy={onCopyTranslation} translate={longSource && translateButton} mismatch={mismatchNotice}>{reviewToggle}</TranslateRun>;
+    onCopy={onCopyTranslation} translate={longSource && !retryHere && translateButton} mismatch={<>{compare}{mismatchNotice}</>}>{reviewToggle}</TranslateRun>;
   const viewTools = <>
     <button
       type="button"
@@ -687,6 +709,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           </button>
         )}
         <MoreActions label={w.toolsMore} testId="tools-menu">
+          {retryHere && translateButton}
           {!quick && (
             <button
               type="button"
@@ -829,6 +852,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           </button>
         </div>
       )}
+      {quick && compare}
       {quick && translationClosedNotice}
       {reviewOpen && pool.kind !== 'off' && (usesSharedQuota() || reviewsClosed) && <div className="review-quota">
         {pool.kind === 'success' ? <>
@@ -844,18 +868,18 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
           {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
-          {!longSource && translatePrimary && translateButton}
+          {!longSource && !retryHere && translatePrimary && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
         {(holdsWork || historyLength > 0 || redoCount > 0) && <>
           <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
           <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
         </>}
-        {!longSource && !translatePrimary && translateButton}
+        {!longSource && !retryHere && !translatePrimary && translateButton}
       </div>
       {(!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing key={snapshot.resetSignal} doc={doc} lang={lang} draft={draft}
         pairingOpen={pairingOpen} setPairing={setPairing}
-        disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
+        disabled={busy}
         sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
         onTranslateSegment={onTranslateSegment} pool={pool} />}
     </form>

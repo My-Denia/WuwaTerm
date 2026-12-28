@@ -1,5 +1,5 @@
 import { memorySlots } from '../lib/tm-segment.ts';
-import { planOf } from '../lib/draft-ownership.ts';
+import { documentOf, planOf } from '../lib/draft-ownership.ts';
 
 function pairText(controller, s, t, action) {
   const { source, target } = controller.getSnapshot().draft;
@@ -418,6 +418,38 @@ test('reopened v3/v4 manuscript: live-basis probe -> term check -> extend on cha
   heldSemantic.resolve();
   await flushMicrotasks();
   assert.equal(doc.getSnapshot().semantic.results.length, 2);
+  doc.dispose();
+});
+
+test('unchanged delivery is a local approval, survives reopening and never resumes or confirms a different draft', async () => {
+  const route = documentRoute(text => text);
+  const make = () => createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost });
+  const doc = make();
+  const line = '他跟着守卫走过潮湿的暗巷。'.repeat(96);
+  doc.editText('source', line + '\n\n' + line);
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  const hint = c => documentOf(c.getSnapshot().draft).info.unchanged;
+  assert.equal(hint(doc).index, 0);
+  assert.equal(doc.resumableTranslate(), null);
+  const shown = doc.getSnapshot().draft;
+  doc.recordConfirmedTargetProtection({ unchangedIn: shown });
+  assert.equal(hint(doc).index, 1);
+  doc.recordConfirmedTargetProtection({ unchangedIn: shown });
+  doc.undo();
+  assert.equal(hint(doc).index, 0);
+  doc.redo();
+  const other = make();
+  const opened = await other.importFile(fileFromText('check.json', doc.save().content));
+  assert.equal(opened.status, 'imported');
+  assert.deepEqual(hint(other), hint(doc));
+  assert.equal(hint(other).index, 1);
+  assert.deepEqual(memorySlots(other.getSnapshot().draft).map(row => row.protected), [true, false]);
+  other.recordConfirmedTargetProtection({ unchangedIn: other.getSnapshot().draft });
+  assert.equal(hint(other), undefined);
+  assert.equal(other.getSnapshot().draft.target, shown.target);
+  assert.equal(route.calls.length, 2);
+  other.dispose();
   doc.dispose();
 });
 
