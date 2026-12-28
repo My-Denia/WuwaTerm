@@ -12,6 +12,43 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 - [`crates/wuwaterm-text-kernel-py/`](../crates/wuwaterm-text-kernel-py/): PyO3 extension building the `_wuwaterm_text_kernel` Python module (maturin builds the wheel; its `pyproject.toml` declares maturin as build backend with `features = ["extension-module"]` and `module-name = "_wuwaterm_text_kernel"`; the `extension-module` feature enables PyO3 `abi3-py311`, so one wheel covers Python 3.11-3.14).
 - [`crates/wuwaterm-text-kernel-wasm/`](../crates/wuwaterm-text-kernel-wasm/): `wasm32-unknown-unknown` `cdylib` plus a zero-bundler ESM wrapper ([`js/index.mjs`](../crates/wuwaterm-text-kernel-wasm/js/index.mjs)) and TypeScript definitions ([`js/index.d.mts`](../crates/wuwaterm-text-kernel-wasm/js/index.d.mts)) for Browser, Web Worker, and Node.js runtimes.
 
+## Bilingual manuscripts
+
+Both editor bindings expose `manuscript-units-v1`. Python gets it from the
+0.4.8 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
+HTTP service still needs only the document planner. It does not retain
+editor sessions.
+
+A manuscript has a durable ID and ordered source units. Each unit has its
+own ID, source range, optional target range, provenance and any recorded
+confirmation. A unit can cover several paragraphs or part of one. Text
+and coordinates can change independently of identity. The ID generator
+belongs to the editing session, so undo followed by a new edit and two
+clients reopening the same file cannot allocate the same new unit ID.
+
+- The editor submits exact changes in Unicode scalar offsets. It retains
+  the returned snapshot alongside its history step. Ropey shares untouched
+  text between snapshots. Clipboard moves can preserve identities once,
+  within the same document. A plain paste cannot.
+- Imported free text may have a proposed order. Only a recorded decision,
+  a trusted bilingual cell or a successful write links the two sides.
+  Uncertain passages remain visible and cannot supply memory or completion.
+  A deliberate omission belongs to the source and survives clearing the
+  translation. Ordinary editing keeps unmodified neighbours intact.
+- A review window may group several units or split an oversized one. It
+  cannot create a new mapping. A request can carry up to 64 confirmed
+  rows. Crossed links remain usable for editing even where a sequential
+  API cannot check them together.
+- The request snapshot records the actual units sent. A reply can follow
+  an unchanged occurrence past edits elsewhere. A replaced source,
+  changed destination or different document cannot accept that reply.
+  Pending requests and automatic write rights never come from a file.
+
+The [integration tests](../crates/wuwaterm-text-kernel/tests/manuscript.rs)
+exercise the same operations as the two bindings. The text kernel keeps
+no I/O or model logic. The UI owns selection, undo order, disk access,
+and deciding when to ask for confirmation.
+
 ## Python Integration (`wuwaterm.native_kernel`)
 
 `src/wuwaterm/native_kernel.py` is the zero-internal-import leaf bridge binding Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):

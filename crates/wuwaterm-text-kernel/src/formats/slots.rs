@@ -5,7 +5,7 @@
 //! scalar intervals `[start, end)`, matching `segmentation-v1`.
 
 use crate::formats::{
-    AlignmentItemDto, MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS, MAX_STRUCTURED_FILE_BYTES,
+    AlignmentItemDto, SlotMap, MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS, MAX_STRUCTURED_FILE_BYTES,
     StructuredError,
 };
 use crate::text_spans::{is_spec_whitespace, paragraph_ranges_chars, segment_core_chars};
@@ -250,14 +250,87 @@ pub(crate) fn valid_alignments(
     true
 }
 
+/// Map trusted occurrences to the original cells, never to the nth
+/// translation. No target ink may be silently dropped. A link covering
+/// several slots is only usable *inside* one cell, never across rows.
+fn resolve_units(
+    units: &[[[usize; 2]; 2]],
+    source: &str,
+    target: &str,
+    counts: impl Iterator<Item = usize>,
+) -> Option<Vec<Option<String>>> {
+    let src: Vec<char> = source.chars().collect();
+    let tgt: Vec<char> = target.chars().collect();
+    let spans = paragraph_ranges_chars(&src);
+    let mut covered = units.iter().map(|p| p[1]).collect::<Vec<_>>();
+    covered.sort_unstable();
+    let blank = |cs: &[char]| cs.iter().all(|&c| is_spec_whitespace(c));
+    let mut at = 0;
+    for [x, y] in covered {
+        if x >= y || y > tgt.len() || !blank(tgt.get(at..x)?) || blank(&tgt[x..y]) {
+            return None;
+        }
+        at = y;
+    }
+    if !blank(&tgt[at..]) {
+        return None;
+    }
+
+    let mut links = units.iter().copied().peekable();
+    let mut result = Vec::with_capacity(spans.len());
+    let mut boundary = 0;
+    for count in counts {
+        boundary += count;
+        while result.len() < boundary {
+            let (a, b) = spans.get(result.len()).copied()?;
+            let (start, end) = segment_core_chars(&src, a, b);
+            if links.peek().is_none_or(|p| p[0][0] >= end) {
+                result.push(None);
+                continue;
+            }
+            let [[s, mut e], [left, mut right]] = links.next()?;
+            if s != start || e <= s {
+                return None;
+            }
+            // A split inside a slot is representable when both sides are
+            // complete and contiguous. Do not bridge an unpaired fragment.
+            while e < end {
+                let [[x, y], [l, r]] = links.next()?;
+                if x >= y || y > end || !blank(src.get(e..x)?) || !blank(tgt.get(right..l)?) {
+                    return None;
+                }
+                e = y;
+                right = r;
+            }
+            let text: String = tgt[left..right].iter().collect();
+            if e == end {
+                result.push(Some(text));
+            } else {
+                let parts = paragraph_texts(&text);
+                let next = result.len() + parts.len();
+                if next > boundary {
+                    return None;
+                }
+                let (a, b) = *spans.get(next.checked_sub(1)?)?;
+                if segment_core_chars(&src, a, b).1 != e {
+                    return None;
+                }
+                result.extend(parts.into_iter().map(Some));
+            }
+        }
+    }
+    (result.len() == spans.len() && links.next().is_none()).then_some(result)
+}
+
 /// Resolve each imported paragraph slot to its verified target string (or `None`
 /// when intentionally untranslated). Fails closed whenever source/target
 /// paragraphs or explicit alignments cannot be uniquely mapped onto the skeleton.
 pub(crate) fn resolve_export_slots(
     source_slots: &[String],
+    counts: impl Iterator<Item = usize>,
     target_text: &str,
     source_text: Option<&str>,
-    alignments: Option<&[AlignmentItemDto]>,
+    alignments: Option<&SlotMap>,
 ) -> Result<Vec<Option<String>>, StructuredError> {
     assert_translatable_text(target_text)?;
     if let Some(src) = source_text {
@@ -281,7 +354,12 @@ pub(crate) fn resolve_export_slots(
         }
     }
 
-    if let Some(items) = alignments {
+    if let Some(SlotMap::Units { units }) = alignments {
+        return source_text
+            .and_then(|s| resolve_units(units, s, target_text, counts))
+            .ok_or_else(|| StructuredError::new("structured_export_alignment_mismatch"));
+    }
+    if let Some(SlotMap::Legacy(items)) = alignments {
         if items.is_empty() {
             if is_spec_blank(target_text) {
                 return Ok(vec![None; expected]);

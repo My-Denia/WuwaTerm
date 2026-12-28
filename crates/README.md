@@ -6,7 +6,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 | Crate | Purpose | Runtime Dependencies |
 | --- | --- | --- |
-| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `structure_check`, `formats`, `anchor`, `consistency_lqa`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr`, `serde`, `serde_json`, `regex`, `unicode-general-category`, `unicode-normalization` |
+| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `manuscript`, `structure_check`, `formats`, `anchor`, `consistency_lqa`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr`, `ropey`, `sha2`, `serde`, `serde_json`, `regex`, `unicode-general-category`, `unicode-normalization` |
 | [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Required PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
 | [`wuwaterm-text-kernel-wasm`](wuwaterm-text-kernel-wasm/) | Optional `wasm32-unknown-unknown` `cdylib` + zero-bundler ESM wrapper (`js/index.mjs`) | `serde`, `serde_json`, core crate |
 
@@ -14,6 +14,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 - Frozen Unicode predicates (`is_spec_whitespace`, `is_py_isspace`, frozen Unicode 15.0.0 `is_py_isdigit` with runtime delta override support)
 - Exact Unicode scalar <-> UTF-16 <-> UTF-8 coordinate conversion and O(N) batch maps
+- [Bilingual manuscript units](../docs/rust-text-kernel.md#bilingual-manuscripts) with immutable snapshots for both workbenches
 - Full `segmentation-v1` and gap-tolerant `segmentation-v1-gaps` (`segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_text`, `pair_segments`, `pair_segments_with_gaps`)
 - `aho-corasick` ContiguousNFA multi-pattern scanner (`MatchKind::Standard`) with streaming UTF-8 scalar tracking (zero allocation on miss), deduplicated CSR payload mapping, and shared O(h log h) / stack-bitmap longest non-overlapping interval selection
 - `fst::Set<Vec<u8>>`-backed CJK lexicon gating (`LexiconGate`, `GatedTermMatcher` with `select_spans_batch`, and batch `ReviewScanner`) operating directly on UTF-8 windows without full-text `Vec<char>` copies

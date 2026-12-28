@@ -13,7 +13,7 @@ use crate::formats::slots::{
     trim_spec,
 };
 use crate::formats::{
-    AlignmentItemDto, BilingualOrder, MAX_STRUCTURED_SEGMENTS, SrtCueMetric, StructuredError,
+    SlotMap, BilingualOrder, MAX_STRUCTURED_SEGMENTS, SrtCueMetric, StructuredError,
 };
 use crate::text_spans::segment_core_chars;
 
@@ -561,9 +561,13 @@ pub(crate) fn resolve_srt_slots(
     parsed: &ParsedSrt<'_>,
     target_text: &str,
     source_text: Option<&str>,
-    alignments: Option<&[AlignmentItemDto]>,
+    alignments: Option<&SlotMap>,
 ) -> Result<Vec<Option<String>>, StructuredError> {
-    resolve_export_slots(&parsed.source_slots, target_text, source_text, alignments)
+    resolve_export_slots(
+        &parsed.source_slots,
+        parsed.cues.iter().filter_map(|c| c.slot_meta.as_ref().map(|m| m.slot_count)),
+        target_text, source_text, alignments,
+    )
 }
 
 /// Resolves SRT target slots and enforces pre-trim leading/trailing newline
@@ -573,7 +577,7 @@ pub(crate) fn resolve_srt_target_slots(
     parsed: &ParsedSrt<'_>,
     target_text: &str,
     source_text: Option<&str>,
-    alignments: Option<&[AlignmentItemDto]>,
+    alignments: Option<&SlotMap>,
 ) -> Result<Vec<Option<String>>, StructuredError> {
     let resolved = resolve_srt_slots(parsed, target_text, source_text, alignments)?;
 

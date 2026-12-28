@@ -1,0 +1,934 @@
+//! Exercise the same delta API both client bindings expose.
+use serde_json::{Value, json};
+use wuwaterm_text_kernel::manuscript::{Document, execute};
+
+const FIRST: &str = "11111111111111111111111111111111";
+const SECOND: &str = "22222222222222222222222222222222";
+
+fn open(s: &str, t: &str) -> Document {
+    execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":s,"target":t}).to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap()
+}
+fn change(d: &Document, a: Value) -> Document {
+    execute(Some(d), &a.to_string()).unwrap().0.unwrap()
+}
+fn read(d: &Document, a: Value) -> Value {
+    let (next, result) = execute(Some(d), &a.to_string()).unwrap();
+    assert!(next.is_none());
+    serde_json::from_str::<Value>(&result).unwrap()[1].take()
+}
+fn saved(d: &Document) -> Value {
+    read(d, json!({"op":"save","draft":false}))
+}
+fn plan(d: &Document) -> Value {
+    read(d, json!({"op":"plan"}))
+}
+
+#[test]
+fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted() {
+    let d = open("甲\n甲", "One\nTwo");
+    let p = plan(&d);
+    assert_eq!(p["done"], json!([]));
+    assert_eq!(p["pending"], json!([]));
+    assert_eq!(p["proposed"].as_array().unwrap().len(), 2);
+    let memory = read(&d, json!({"op":"memory"}));
+    assert!(
+        memory
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e["trusted"] == false && e["fillable"] == false)
+    );
+    let next = change(
+        &d,
+        json!({"op":"align","pairs":p["proposed"],"action":"confirm"}),
+    );
+    assert_eq!(read(&next, json!({"op":"protection","range":[0,7]})), 2);
+    assert!(read(&next, json!({"op":"memory"}))[1]["confirmed"].is_null());
+    let file = saved(&next);
+    let units = &file["units"];
+    assert_ne!(units[0]["record"]["id"], units[1]["record"]["id"]);
+    assert_eq!(
+        saved(&d)["units"][0]["record"]["id"],
+        units[0]["record"]["id"]
+    );
+    let reopen = |s: &str| {
+        execute(
+            None,
+            &json!({"op":"open","key":SECOND,"source":s,"target":"One\nTwo","state":file})
+                .to_string(),
+        )
+    };
+    assert!(reopen("甲\n乙").is_err());
+    let restored = reopen("甲\n甲").unwrap().0.unwrap();
+    assert_eq!(saved(&restored), file);
+    let revised = change(
+        &restored,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"丙"}]}),
+    );
+    assert_eq!(plan(&revised)["unresolved"], json!([[0, 1]]));
+    assert_eq!(plan(&revised)["done"][0]["target"], "Two");
+    assert_eq!(plan(&next)["done"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn bulk_unlink_skip_and_queue_keep_occurrence_boundaries_and_ids() {
+    let d = open("甲\n甲\n甲", "A\nA\nA");
+    let mut d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let ids = |d: &Document| {
+        read(d, json!({"op":"memory"}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let first = ids(&d);
+    for action in ["release", "omit", "pending"] {
+        d = change(
+            &d,
+            json!({"op":"align","action":action,"pairs":[{"source":{"start":0,"end":5}}]}),
+        );
+        assert_eq!(ids(&d), first);
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "A\nA\nA");
+    }
+}
+
+#[test]
+fn one_target_must_never_be_offered_to_two_disjoint_ranges() {
+    let d = open("A\nB\nC", "One");
+    let pair = json!({"source":{"start":2,"end":3}});
+    for action in ["pending", "omit", "release"] {
+        let d = change(&d, json!({"op":"align","pairs":[pair],"action":action}));
+        assert_eq!(plan(&d)["proposed"], json!([]));
+        if action == "omit" {
+            assert_eq!(plan(&d)["omitted"], json!([[2, 3]]))
+        }
+    }
+}
+
+#[test]
+fn a_decision_about_an_arbitrary_span_survives_reopen_and_invalidates_the_old_delivery() {
+    let d = open("👋\nAB\n甲", "");
+    let requested = change(&d, json!({"op":"mark"}));
+    let added = change(
+        &requested,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":0,"text":"C\nD\nE"}]}),
+    );
+    let pair = json!({"source":{"start":0,"end":4},"target":{"start":0,"end":5}});
+    let linked = change(
+        &added,
+        json!({"op":"align","pairs":[pair],"action":"align"}),
+    );
+    assert_eq!(plan(&linked)["done"][0]["target"], "C\nD\nE");
+    let file = saved(&linked);
+    assert_eq!(file["units"].as_array().unwrap().len(), 2);
+    let unlinked = change(
+        &linked,
+        json!({"op":"align","pairs":[pair],"action":"release"}),
+    );
+    // The group no longer exists. The two split occurrences cannot use
+    // its history and the untouched neighbour still has its original id.
+    let split = saved(&unlinked);
+    assert_eq!(split["units"].as_array().unwrap().len(), 3);
+    assert_ne!(
+        split["units"][0]["record"]["id"],
+        file["units"][0]["record"]["id"]
+    );
+    assert_eq!(
+        split["units"][2]["record"]["id"],
+        file["units"][1]["record"]["id"]
+    );
+    assert_eq!(plan(&unlinked)["done"], json!([]));
+    for d in [&linked, &unlinked] {
+        assert_eq!(
+            read(
+                d,
+                json!({"op":"land","range":[5,6],"sent":"甲","text":"hey"})
+            ),
+            Value::Null
+        );
+    }
+    let back = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":"👋\nAB\n甲","target":"C\nD\nE","state":file})
+            .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    assert_eq!(plan(&back), plan(&linked));
+}
+
+#[test]
+fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
+    let d = open("甲\n乙", "");
+    let translate = |d: &Document, t: &str| {
+        change(
+            d,
+            json!({"op":"replace_target","target":t,"units":[
+        {"start":0,"end":3,"left":0,"right":3,"drafted":true}]}),
+        )
+    };
+    let first = translate(&d, "A\nB");
+    let second = translate(&first, "Z\nY");
+    assert_eq!(saved(&d)["document"], saved(&second)["document"]);
+    assert_eq!(
+        saved(&first)["units"][0]["record"]["id"],
+        saved(&second)["units"][0]["record"]["id"]
+    );
+    assert_eq!(saved(&second)["units"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        read(&second, json!({"op":"translations","ranges":[[0,1],[0,3]]})),
+        json!([null, [0, 3]])
+    );
+    let part = change(
+        &second,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":2,"end":3}}]}),
+    );
+    assert_eq!(plan(&part)["pending"], json!([]));
+    assert_eq!(plan(&part)["unresolved"], json!([[2, 3]]));
+    assert_eq!(read(&part, json!({"op":"text","side":"target"})), "Z\nY");
+    assert_eq!(plan(&part)["done"][0]["target"], "Y");
+    assert_eq!(plan(&second)["done"][0]["target"], "Z\nY");
+}
+
+#[test]
+fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
+    let blank = open("甲\r\n乙\r\n丙\r\n丁", "");
+    let d = change(
+        &blank,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":3,"end":4}}]}),
+    );
+    let old = saved(&d);
+    let reuse = json!({"op":"reuse","matches":[[[0,1],null,"one"],[[9,10],null,"four"]]});
+    let d = change(&d, reuse.clone());
+    let p = plan(&d);
+    assert_eq!(p["done"].as_array().unwrap().len(), 2);
+    assert_eq!(p["omitted"], json!([[3, 4]]));
+    assert_eq!(p["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        saved(&d)["units"][3]["record"]["id"],
+        old["units"][3]["record"]["id"]
+    );
+    assert_eq!(saved(&d)["units"][3]["record"]["origin"], "memory");
+    assert!(execute(Some(&d), &reuse.to_string()).is_err());
+    let d = change(&d, json!({"op":"reuse","matches":[[[6,7],null,"three"]]}));
+    assert_eq!(plan(&d)["pending"], json!([]));
+    let blank = change(&d, json!({"op":"replace_target","target":"","units":[]}));
+    assert_eq!(plan(&blank)["omitted"], p["omitted"]);
+
+    let d = open("甲\n甲", "one\ntwo");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":4,"end":7}},
+        {"source":{"start":2,"end":3},"target":{"start":0,"end":3}}]}),
+    );
+    let wrong = json!({"op":"reuse","matches":[[[0,1],[0,3],"X"]]});
+    assert!(execute(Some(&d), &wrong.to_string()).is_err());
+    let d = change(
+        &d,
+        json!({"op":"reuse","matches":[[[0,1],[4,7],"X"],[[2,3],[0,3],"Second"]]}),
+    );
+    assert_eq!(read(&d, json!({"op":"text","side":"target"})), "Second\nX");
+    let slots = read(&d, json!({"op":"memory"}));
+    assert_eq!(slots[0]["target"], json!([7, 8]));
+    assert_eq!(slots[1]["target"], json!([0, 6]));
+}
+
+#[test]
+fn one_line_can_hold_separate_blank_slots_and_excluded_words() {
+    let doc = change(
+        &open("", ""),
+        json!({"op":"open","key":FIRST,"source":"One. Two. Three.","target":"一。",
+        "alignments":[{"source":{"start":0,"end":4},"target":{"start":0,"end":2}},
+        {"source":{"start":5,"end":9},"target":null},{"source":{"start":10,"end":16},"target":null}]}),
+    );
+    let slots = read(&doc, json!({"op":"memory"}));
+    assert_eq!(slots.as_array().unwrap().len(), 3);
+    assert_eq!(slots[1]["fillable"], true);
+    let doc = change(
+        &doc,
+        json!({"op":"reuse","matches":[[[5,9],null,"二。"],[[10,16],null,"三。"]]}),
+    );
+    assert_eq!(
+        read(&doc, json!({"op":"text","side":"target"})),
+        "一。二。三。"
+    );
+    assert_eq!(plan(&doc)["done"].as_array().unwrap().len(), 3);
+
+    let skipped = change(
+        &doc,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":0,"end":16}}]}),
+    );
+    let part = change(
+        &skipped,
+        json!({"op":"align","action":"pending","pairs":[{"source":{"start":5,"end":9}}]}),
+    );
+    assert_eq!(plan(&part)["omitted"], json!([[0, 4], [10, 16]]));
+}
+
+#[test]
+fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
+    for count in [64, 65, 129] {
+        let d = open(
+            &vec!["甲"; count].join("\n"),
+            &vec!["One"; count].join("\n"),
+        );
+        let (doc, value) = execute(
+            Some(&d),
+            &json!({"op":"align", "action":"confirm", "pairs":plan(&d)["proposed"]}).to_string(),
+        )
+        .unwrap();
+        let info: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(info[0]["segmented"], count > 64);
+        let result = read(
+            &doc.unwrap(),
+            json!({"op":"review","limit":1800,"merge":true}),
+        );
+        let rows = result["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        let windows = result["pairs"].as_array().unwrap();
+        assert_eq!(windows.len(), count.div_ceil(64));
+        for (window, chunk) in windows.iter().zip(rows.chunks(64)) {
+            assert_eq!(window["source"]["core_start"], chunk[0]["source"][0]);
+            assert_eq!(
+                window["target"]["core_end"],
+                chunk.last().unwrap()["target"][1]
+            );
+        }
+    }
+}
+
+#[test]
+fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
+    let d = open("甲\n甲\n丙", "A\nB\nC");
+    let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
+    assert!(review(&d, true)["rows"].is_null());
+    let explicit = execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":"甲","target":"A","alignments":[]}).to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    assert_eq!(review(&explicit, true)["rows"], json!([]));
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let merged = review(&d, true);
+    assert_eq!(merged["pairs"].as_array().unwrap().len(), 1);
+    assert_eq!(review(&d, false)["pairs"].as_array().unwrap().len(), 3);
+    assert_eq!(merged["rows"].as_array().unwrap().len(), 3);
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
+        {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}]}),
+    );
+    let r = review(&d, true);
+    assert_eq!(r["reasons"], json!(["order_crossed", null]));
+    assert_eq!(r["pairs"][0]["status"], "needs_manual_split");
+    assert_eq!(r["pairs"][1]["status"], "ready");
+    assert_eq!(r["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
+}
+
+#[test]
+fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
+    let d = open("甲乙\n丙", "");
+    let d = change(&d, json!({"op":"mark"}));
+    let d = change(
+        &d,
+        json!({"op":"land","range":[0,2],"sent":"甲乙","text":"First"}),
+    );
+    assert_eq!(
+        read(&d, json!({"op":"translations","ranges":[[0,4],[0,2]]})),
+        json!([null, [0, 5]])
+    );
+    for (source, over) in [([0, 4], [0, 5]), ([0, 2], [1, 5]), ([3, 4], [0, 5])] {
+        let write = json!({"op":"write","source":source,"over":over,"written":"Other"});
+        assert!(execute(Some(&d), &write.to_string()).is_err());
+    }
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":2,"text":"戊"}]}),
+    );
+    let d = change(&d, json!({"op":"mark"}));
+    assert_eq!(
+        read(
+            &d,
+            json!({"op":"land","range":[0,1],"sent":"甲","text":"Part"})
+        ),
+        Value::Null
+    );
+    let d = change(
+        &d,
+        json!({"op":"write","source":[0,2],"over":[0,5],"written":"Correct"}),
+    );
+    assert_eq!(plan(&d)["done"][0]["target"], "Correct");
+    let pasted = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":2,"text":"\nForeign\n"}]}),
+    );
+    assert_eq!(plan(&pasted)["done"], json!([]));
+    assert_eq!(read(&pasted, json!({"op":"memory"}))[0]["trusted"], false);
+}
+
+#[test]
+fn an_intact_cut_block_moves_its_repeated_occurrences_once_by_offset() {
+    let d = open("A\nA\nB", "First\nSecond\nLast");
+    let d = change(
+        &d,
+        json!({"op":"align","pairs":plan(&d)["proposed"],"action":"confirm"}),
+    );
+    let prior = saved(&d);
+    for (side, end, at, text) in [
+        ("source", 4, 1, "\nA\nA"),
+        ("target", 13, 4, "\nFirst\nSecond"),
+    ] {
+        let moved = change(
+            &d,
+            json!({"op":"edit","edits":[
+                {"side":side,"start":0,"end":end,"text":"","transfer":"cut1"},
+                {"side":side,"start":at,"end":at,"text":text,"transfer":"cut1"}
+            ]}),
+        );
+        let now = saved(&moved);
+        assert_eq!(plan(&moved)["done"].as_array().unwrap().len(), 3);
+        for i in 0..3 {
+            let j = if side == "source" { (i + 1) % 3 } else { i };
+            assert_eq!(
+                prior["units"][i]["record"]["id"],
+                now["units"][j]["record"]["id"]
+            );
+        }
+        let repeated = change(
+            &moved,
+            json!({"op":"edit","edits":[
+                {"side":side,"start":0,"end":0,"text":format!("{}\n",text)}
+            ]}),
+        );
+        assert_eq!(plan(&repeated)["done"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[test]
+fn removing_the_only_words_of_an_inner_line_does_not_certify_the_result() {
+    let d = open("A\nB\nC", "a\nb\nc");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[{"source":{"start":0,"end":5},"target":{"start":0,"end":5}}]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":3,"text":""}]}),
+    );
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(plan(&d)["unresolved"], json!([[0, 5]]));
+}
+
+#[test]
+fn a_stale_selection_and_a_stale_legacy_row_cannot_certify_new_words() {
+    let pair =
+        json!({"source":{"start":0,"end":1,"text":"X"},"target":{"start":0,"end":1,"text":"Y"}});
+    let d = open("A", "Y");
+    let align = json!({"op":"align","pairs":[pair],"action":"align"});
+    assert!(execute(Some(&d), &align.to_string()).is_err());
+    let input = json!({"op":"open","key":FIRST,"source":"A","target":"Y","alignments":[pair]});
+    let imported = execute(None, &input.to_string()).unwrap().0.unwrap();
+    assert_eq!(plan(&imported)["unresolved"], json!([[0, 1]]));
+    assert_eq!(plan(&imported)["proposed"], json!([]));
+}
+
+#[test]
+fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_its_own_evidence() {
+    let d = open("甲\n甲", "");
+    let d = change(
+        &d,
+        json!({"op":"reuse","matches":[[[0,1],null,"T"],[[2,3],null,"T"]]}),
+    );
+    let first = read(&d, json!({"op":"receipt","start":0}));
+    let second = read(&d, json!({"op":"receipt","start":2}));
+    assert_ne!(first["receipt"], second["receipt"]);
+    let edited = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":3,"text":"new"}]}),
+    );
+    let rows = read(&edited, json!({"op":"memory"}));
+    assert!(rows[0]["previous"].is_null());
+    assert_eq!(rows[1]["previous"], "T");
+    assert_eq!(rows[1]["receipt"], second["receipt"]);
+    let confirmed = change(
+        &edited,
+        json!({"op":"approve","ids":[rows[1]["id"]],"direction":"zh-en"}),
+    );
+    assert!(read(&confirmed, json!({"op":"memory"}))[1]["previous"].is_null());
+    let rerun = change(
+        &d,
+        json!({"op":"write","source":[2,3],"over":[2,3],"written":"T"}),
+    );
+    let next = read(&rerun, json!({"op":"memory"}));
+    assert_eq!(next[1]["id"], rows[1]["id"]);
+    assert_ne!(next[1]["receipt"], second["receipt"]);
+    assert_eq!(next[0]["receipt"], first["receipt"]);
+    let saved = saved(&edited).to_string();
+    assert!(!saved.contains("receipt") && !saved.contains("correction_from"));
+}
+
+#[test]
+fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph() {
+    let s = "A\nA";
+    let t = "X\nX";
+    let d = change(
+        &open(s, ""),
+        json!({"op":"replace_target","target":t,"units":[
+            {"start":0,"end":1,"left":0,"right":1,"drafted":true},
+            {"start":2,"end":3,"left":2,"right":3,"drafted":true}
+        ]}),
+    );
+    let first = &saved(&d)["units"][0]["record"]["id"];
+    let confirmed = change(
+        &d,
+        json!({"op":"approve","ids":[first],"direction":"en-zh"}),
+    );
+    let p = read(&confirmed, json!({"op":"protection"}));
+    assert_eq!(p[0]["origin"], "manual"); // two separate units inside a single v6 paragraph
+    assert_eq!(
+        read(&confirmed, json!({"op":"protection","range":[2,3]})),
+        0
+    );
+    assert_eq!(
+        read(&confirmed, json!({"op":"protection","range":[0,1]})),
+        1
+    );
+    let d = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":s,"target":t,"state":saved(&confirmed)})
+            .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    let d = change(
+        &d,
+        json!({"op":"restore_protection","entries":p,"version":3}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":2,"text":"","transfer":"cut2"},{"side":"source","start":1,"end":1,"text":"\nA","transfer":"cut2"}]}),
+    );
+    let rows = read(&d, json!({"op":"memory"}));
+    assert!(rows[0]["confirmed"].is_null());
+    assert_eq!(rows[1]["id"], *first);
+    assert_eq!(rows[1]["confirmed"], "en-zh");
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":1,"text":"Y"}]}),
+    );
+    let rows = read(&d, json!({"op":"memory"}));
+    assert!(rows[1]["confirmed"].is_null());
+    assert_eq!(rows[1]["protected"], true);
+    assert!(
+        execute(
+            Some(&d),
+            &json!({"op":"approve","ids":[first,"gone"],"direction":"en-zh"}).to_string()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_legacy_target_hash_protects_unpaired_text_without_supplying_a_partner() {
+    use sha2::{Digest, Sha256};
+    let d = open("a\n\nb", "One\n\nTwo");
+    let e = json!({"target_index":0,"target_hash":format!("{:x}",Sha256::digest(b"Two")),"origin":"confirmed",
+        "source_hash":format!("{:x}",Sha256::digest(b"b")),"direction":"en-zh"});
+    let d = change(&d, json!({"op":"restore_protection","entries":[e]}));
+    let p = read(&d, json!({"op":"protection"}));
+    assert_eq!(p[0]["target_index"], 1);
+    assert_eq!(p[0]["origin"], "confirmed");
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(plan(&d)["pending"], json!([]));
+}
+
+#[test]
+fn export_uses_confirmed_occurrences_and_never_a_paragraph_zip() {
+    use wuwaterm_text_kernel::formats::formats_export_v1_json;
+    let raw = "source,target\n甲,\n甲,\n";
+    let source = "甲\n\n甲";
+    let target = "💠\n\nB";
+    let export = |slots: Value| -> Value {
+        let r = json!({"kind":"csv","raw":raw,"source":source,"target":target,"alignments":slots});
+        serde_json::from_str(&formats_export_v1_json(&r.to_string())).unwrap()
+    };
+    let d = open(source, target);
+    let slot_map = |doc: &Document| read(doc, json!({"op":"slots"}));
+    assert_eq!(export(slot_map(&d))["ok"], false);
+    let mut links = plan(&d)["proposed"].take();
+    let a = links[0]["target"].take();
+    links[0]["target"] = links[1]["target"].take();
+    links[1]["target"] = a;
+    let paired = change(&d, json!({"op":"align","pairs":links,"action":"align"}));
+    assert_eq!(read(&paired, json!({"op":"legacy"})), Value::Null);
+    assert_eq!(
+        export(slot_map(&paired))["data"]["content"],
+        "source,target\n甲,B\n甲,💠\n"
+    );
+    let stale = change(
+        &paired,
+        json!({"op":"align","action":"release","pairs":[{"source":{"start":0,"end":1}}]}),
+    );
+    assert_eq!(export(slot_map(&stale))["ok"], false);
+    // One long answer spanning two cells never certifies two individual rows.
+    assert_eq!(export(json!({"units":[[[0,4],[0,4]]]}))["ok"], false);
+    assert_eq!(
+        export(json!({"units":[[[0,1],[0,4]],[[3,4],[3,4]]]}))["ok"],
+        false
+    );
+}
+
+#[test]
+fn dispatched_ranges_prevent_cross_cell_and_unrequested_writes() {
+    let d = open("甲\n\n乙\n\n丙", "");
+    assert_eq!(plan(&d)["pending"].as_array().unwrap().len(), 1);
+    let slots = read(&d, json!({"op":"plan","split":true}));
+    let cells = slots["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| json!([r["start"], r["end"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(cells, vec![json!([0, 1]), json!([3, 4]), json!([6, 7])]);
+    let d = change(&d, json!({"op":"mark","ranges":&cells[..2]}));
+    for (range, sent) in [([0, 4], "甲\n\n乙"), ([6, 7], "丙")] {
+        assert_eq!(
+            read(
+                &d,
+                json!({"op":"land","range":range,"sent":sent,"text":"X"})
+            ),
+            Value::Null
+        );
+    }
+    let d = change(
+        &d,
+        json!({"op":"land","range":[0,1],"sent":"甲","text":"A"}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"land","range":[3,4],"sent":"乙","text":"B"}),
+    );
+    assert_eq!(read(&d, json!({"op":"text","side":"target"})), "A\n\nB");
+    assert_eq!(plan(&d)["pending"][0]["start"], 6);
+}
+
+#[test]
+fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
+    let d = open("甲\n\n乙\n\n丙", "One.\n\nTwo.\n\nThree.");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let changed = |start, end| {
+        change(
+            &d,
+            json!({"op":"edit","edits":[
+                {"side":"target","start":start,"end":end,"text":""}
+            ]}),
+        )
+    };
+    let guessed = changed(7, 13);
+    let exact = changed(6, 12);
+    let free = change(
+        &d,
+        json!({"op":"edit","edits":[
+            {"side":"target","start":7,"end":13,"text":"","inferred":true}
+        ]}),
+    );
+    assert_eq!(plan(&free)["done"], plan(&guessed)["done"]);
+    for doc in [&guessed, &exact] {
+        assert_eq!(
+            read(doc, json!({"op":"text","side":"target"})),
+            "One.\n\nThree."
+        );
+    }
+    assert_eq!(plan(&guessed)["done"].as_array().unwrap().len(), 1);
+    assert_eq!(plan(&exact)["done"][1]["target"], "Three.");
+    let d = open("A\nA\nB", "a1\na2\nb");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":2,"end":4,"text":"","inferred":true}]}),
+    );
+    let p = plan(&d);
+    assert_eq!(p["done"].as_array().unwrap().len(), 1);
+    assert_eq!(p["done"][0]["target"], "b");
+    assert!(!p["unresolved"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn text_alone_cannot_restore_a_cut_id() {
+    let d = open("A\nB", "a\nb");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    for (cut, paste) in [
+        (None, None),
+        (Some("id"), None),
+        (Some("id"), Some("different")),
+    ] {
+        let d = change(
+            &d,
+            json!({"op":"edit","edits":[
+              {"side":"source","start":0,"end":2,"text":"","transfer":cut},
+              {"side":"source","start":1,"end":1,"text":"\nA","transfer":paste}
+            ]}),
+        );
+        assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 1);
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "a\nb");
+    }
+}
+
+#[test]
+fn alignment_lanes_include_unassigned_text_and_follow_explicit_order() {
+    let d = open("A\nA", "X\nY\nZ");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1},"target":{"start":4,"end":5}},
+            {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}
+        ]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["other"], 2);
+    assert_eq!(lanes[0][1]["other"], 0);
+    assert_eq!(
+        lanes[1][1],
+        json!({"span":[2,3],"other":null,"kind":"loose"})
+    );
+    assert_eq!(lanes[1][2]["other"], 0);
+    assert!(plan(&d)["pending"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn imported_target_proposals_keep_the_authors_inline_source_split() {
+    let d = change(
+        &open("AB", ""),
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1}},{"source":{"start":1,"end":2}}
+        ]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"replace_target","target":"First\nSecond","units":[]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["kind"], "proposal");
+    assert_eq!(lanes[0][1]["other"], 1);
+    assert_eq!(lanes[1][1]["span"], json!([6, 12]));
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(read(&d, json!({"op":"memory"}))[1]["trusted"], false);
+}
+
+#[test]
+fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
+    let d = change(
+        &open("A\n\nA\n\nB", ""),
+        json!({"op":"replace_target","target":"X\n\nY\n\nZ","units":[
+            {"start":0,"end":4,"left":0,"right":4,"drafted":true},
+            {"start":6,"end":7,"left":6,"right":7,"drafted":true}
+        ]}),
+    );
+    let layout = read(&d, json!({"op":"layout"}));
+    assert_eq!(layout[0][0]["divisions"], 2);
+    let original = read(&d, json!({"op":"memory"}));
+    assert_eq!(original.as_array().unwrap().len(), 2);
+    let split = change(
+        &d,
+        json!({"op":"align","action":"order","pairs":[
+            {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
+        ]}),
+    );
+    let rows = read(&split, json!({"op":"memory"}));
+    assert_eq!(rows[2], original[1]);
+    assert_eq!(rows[0]["target"], json!([0, 1]));
+    assert_eq!(rows[1]["target"], json!([3, 4]));
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    assert_ne!(rows[0]["id"], original[0]["id"]);
+    assert_eq!(rows[1]["automatic"], false);
+    assert_eq!(rows[0]["origin"], "machine");
+    assert_eq!(rows[0]["protected"], false);
+    assert!(rows[0]["receipt"].is_null());
+    let approved = change(
+        &d,
+        json!({"op":"approve","ids":[original[0]["id"]],"direction":"en-zh"}),
+    );
+    let protected = change(
+        &approved,
+        json!({"op":"align","action":"order","pairs":[
+            {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
+        ]}),
+    );
+    let children = read(&protected, json!({"op":"memory"}));
+    for child in &children.as_array().unwrap()[..2] {
+        assert_eq!(child["protected"], true);
+        assert!(child["confirmed"].is_null());
+        assert!(child["receipt"].is_null());
+    }
+    let restored = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
+        "target":"X\n\nY\n\nZ","state":saved(&split)})
+        .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    // File handoff keeps identity and provenance, not permission to
+    // overwrite the untouched reply from another editor session.
+    assert_eq!(saved(&restored), saved(&split));
+    let after = read(&restored, json!({"op":"memory"}));
+    assert_eq!(after[2]["automatic"], false);
+    assert!(after[2]["receipt"].is_null());
+}
+
+#[test]
+fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pending() {
+    let d = open("One\nTwo\nThree\nFour", "二\n三\n四");
+    let action = |a, b| {
+        json!({"op":"align","action":"order","pairs":[{
+            "source":{"start":a,"end":b},"target":{"start":0,"end":5}
+        }]})
+    };
+    for invalid in [action(0, 18), action(5, 18), action(4, 16)] {
+        assert!(execute(Some(&d), &invalid.to_string()).is_err());
+    }
+    let d = change(&d, action(4, 18));
+    assert_eq!(plan(&d)["pending"][0]["end"], 3);
+    assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
+    let layout = read(&d, json!({"op":"layout"}));
+    assert_eq!(layout[0][0]["kind"], "pending");
+    assert_eq!(layout[1][0]["other"], 1);
+    let ids = read(&d, json!({"op":"memory"}));
+    let again = change(&d, action(4, 18));
+    assert_eq!(read(&again, json!({"op":"memory"})), ids);
+}
+
+#[test]
+fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
+    let d = open("A\nB", "One\nTwo");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let before = read(&d, json!({"op":"memory"}));
+    for (side, end, text) in [("source", 3, "A\nC"), ("target", 7, "One\nIII")] {
+        let next = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":side,"start":0,"end":end,"text":text,"pasted":true,"transfer":"a-cut-in-another-document"}]}),
+        );
+        assert_eq!(plan(&next)["done"], json!([]));
+        let after = read(&next, json!({"op":"memory"}));
+        assert_eq!(before[0]["id"] == after[0]["id"], side == "target");
+        assert_eq!(saved(&d)["document"], saved(&next)["document"]);
+    }
+}
+
+#[test]
+fn clearing_an_uncertain_import_frees_the_same_units_but_not_omissions() {
+    let d = open("a\nb\nc\nd", "A\nB\nC\nD");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":6,"end":7},"target":null}]}),
+    );
+    let first = read(&d, json!({"op":"memory"}));
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":7,"text":"A\nC"}]}),
+    );
+    let held = read(&d, json!({"op":"memory"}));
+    assert!(
+        held.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["fillable"] == false)
+    );
+    for text in ["", "\n "] {
+        let empty = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":"target","start":0,"end":3,"text":text}]}),
+        );
+        let rows = read(&empty, json!({"op":"memory"}));
+        for i in 0..4 {
+            assert_eq!(rows[i]["id"], first[i]["id"]);
+            assert_eq!(rows[i]["fillable"], i < 3);
+        }
+        assert_eq!(rows[3]["origin"], "omitted");
+        assert!(plan(&empty)["unresolved"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn vacancies_and_unverified_translations_are_different() {
+    let ranges = json!({"op":"translations","ranges":[[0,1],[2,3],[0,3]]});
+    assert_eq!(read(&open("A\nB", ""), ranges.clone()), json!([[], [], []]));
+    for t in ["One", "One\nTwo"] {
+        assert_eq!(
+            read(&open("A\nB", t), ranges.clone()),
+            json!([null, null, null])
+        );
+    }
+}
+
+#[test]
+fn appending_a_letter_expires_the_old_prefix_without_invalidating_the_next_reply() {
+    for (at, text) in [(3, "s"), (0, "a")] {
+        let d = change(
+            &open("Cat\n\nDog", ""),
+            json!({"op":"mark","ranges":[[0,3],[5,8]]}),
+        );
+        let d = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":"source","start":at,"end":at,"text":text}]}),
+        );
+        assert_eq!(read(&d, json!({"op":"preview","range":[0,3]})), Value::Null);
+        assert_eq!(
+            read(
+                &d,
+                json!({"op":"land","range":[0,3],"sent":"Cat","text":"猫"})
+            ),
+            Value::Null
+        );
+        let placement = read(&d, json!({"op":"preview","range":[5,8],"text":"狗"}));
+        assert_eq!(placement["source"], json!([6, 9]));
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "");
+        let done = change(
+            &d,
+            json!({"op":"land","range":[5,8],"sent":"Dog","text":"狗"}),
+        );
+        assert_eq!(
+            read(&done, json!({"op":"text","side":"target"})),
+            placement["written"]
+        );
+        assert_eq!(plan(&done)["pending"][0]["end"], 4);
+    }
+}

@@ -89,6 +89,33 @@ pub(crate) struct ParsedDelimited<'a> {
 }
 
 impl ParsedDelimited<'_> {
+    /// Carry a complete column's actual row boundaries through import. A
+    /// partially filled column already supplies explicit rows with gaps.
+    pub(super) fn cell_pairs(&self) -> Vec<super::CellPair> {
+        if self.initial_target.is_empty() || self.alignments.is_some() {
+            return vec![];
+        }
+        let mut source = self.source_slots.iter();
+        let (mut s, mut t) = (0, 0);
+        self.entries
+            .iter()
+            .map(|row| {
+                let (start, left) = (s, t);
+                for target in &row.original_target_slots {
+                    // parse_delimited checked both cells' slot counts before joining.
+                    s += count_utf8_scalars(source.next().unwrap().as_bytes()) + 2;
+                    t += count_utf8_scalars(target.as_bytes()) + 2;
+                }
+                super::CellPair {
+                    start,
+                    end: s - 2,
+                    left,
+                    right: t - 2,
+                }
+            })
+            .collect()
+    }
+
     /// Detach from the input buffer so the parse can be cached across calls.
     pub(crate) fn into_owned(self) -> ParsedDelimited<'static> {
         ParsedDelimited {

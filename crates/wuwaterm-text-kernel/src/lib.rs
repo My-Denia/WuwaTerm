@@ -18,6 +18,7 @@ pub mod anchor;
 pub mod consistency_lqa;
 pub mod formats;
 pub mod gating;
+pub mod manuscript;
 pub mod segmentation;
 #[cfg(feature = "structure-check")]
 pub mod structure_check;
@@ -34,6 +35,7 @@ pub const PROOFSHEET_EXPORT_VERSION: &str = formats::PROOFSHEET_EXPORT_VERSION;
 
 #[cfg(feature = "structure-check")]
 pub const KERNEL_CAPABILITIES: &[&str] = &[
+    "manuscript-units-v1",
     segmentation::SEGMENTATION_VERSION,
     segmentation::GAP_SEGMENTATION_VERSION,
     structure_check::STRUCTURE_CHECK_VERSION,
@@ -46,6 +48,7 @@ pub const KERNEL_CAPABILITIES: &[&str] = &[
 
 #[cfg(not(feature = "structure-check"))]
 pub const KERNEL_CAPABILITIES: &[&str] = &[
+    "manuscript-units-v1",
     segmentation::SEGMENTATION_VERSION,
     segmentation::GAP_SEGMENTATION_VERSION,
     formats::STRUCTURED_FORMATS_VERSION,
