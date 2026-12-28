@@ -22,7 +22,8 @@ pub const STATUS_NEEDS_MANUAL_SPLIT: &str = "needs_manual_split";
 pub const STATUS_UNTRANSLATED: &str = "untranslated";
 pub const STATUS_UNPAIRED_TARGET: &str = "unpaired_target";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PairStatus {
     Ready,
     NeedsManualSplit,
@@ -59,7 +60,7 @@ pub struct Segment {
     pub hard_cut: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct Region {
     pub start: usize,
     pub end: usize,
@@ -67,7 +68,7 @@ pub struct Region {
     pub core_end: usize,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub struct SegmentPair {
     pub index: usize,
     pub status: PairStatus,
@@ -654,10 +655,12 @@ fn finish_pairs(
     tgt_chars: &[char],
     pairs: Vec<RawPair>,
     limit: usize,
+    merge: bool,
 ) -> Vec<SegmentPair> {
     let mut merged: Vec<RawPair> = Vec::with_capacity(pairs.len());
     for pair in pairs {
-        if let Some(prev) = merged.last_mut()
+        if merge
+            && let Some(prev) = merged.last_mut()
             && prev.status == PairStatus::Ready
             && pair.status == PairStatus::Ready
             && !prev.hard_cut
@@ -773,7 +776,7 @@ pub fn pair_chars(
         }
     }
 
-    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit))
+    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit, true))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -921,18 +924,123 @@ pub fn pair_chars_with_gaps(
 
     let (src_spans, tgt_spans) = alignment_spans(src_chars, tgt_chars, a)?;
     if !spans_leave_gaps(src_chars, tgt_chars, &src_spans, &tgt_spans) {
-        let regions = build_aligned_regions(src_chars.len(), tgt_chars.len(), &src_spans, &tgt_spans);
+        let regions =
+            build_aligned_regions(src_chars.len(), tgt_chars.len(), &src_spans, &tgt_spans);
         let mut pairs: Vec<RawPair> = Vec::new();
         for r in drop_empty_pairs(src_chars, tgt_chars, &regions) {
             pairs.extend(classify_region_pair(src_chars, tgt_chars, r, limit, true));
         }
         return Ok((
-            finish_pairs(src_chars, tgt_chars, pairs, limit),
+            finish_pairs(src_chars, tgt_chars, pairs, limit, true),
             SEGMENTATION_VERSION,
         ));
     }
 
-    let items = gap_items(src_chars, tgt_chars, &src_spans, &tgt_spans);
+    Ok(pair_regions(
+        src_chars,
+        tgt_chars,
+        &src_spans,
+        &tgt_spans,
+        limit,
+        true,
+        &[],
+    ))
+}
+
+/// A known translation unit can be larger than a single review request.
+/// Prefer paragraph or line cuts with support on both sides, then the
+/// ordinary sentence splitter. Approximate cuts never become unit identities.
+fn review_region(
+    s: &[char],
+    t: &[char],
+    r: (usize, usize, usize, usize),
+    limit: usize,
+) -> Vec<RawPair> {
+    let (a, b, x, y) = r;
+    let mut pairs = classify_region_pair(s, t, r, limit, true);
+    if !pairs
+        .iter()
+        .any(|p| p.status == PairStatus::NeedsManualSplit || p.hard_cut)
+    {
+        return pairs;
+    }
+    let lines = |text: &[char]| {
+        let mut out = vec![];
+        let mut start = 0;
+        let mut gap = false;
+        for (i, &c) in text.iter().enumerate() {
+            if matches!(c, '\n' | '\r') {
+                gap = true
+            }
+            if !is_spec_whitespace(c) && gap {
+                if has_non_ws(text, start, i) {
+                    out.push((start, i));
+                    start = i
+                }
+                gap = false;
+            }
+        }
+        out.push((start, text.len()));
+        out
+    };
+    for lines_only in [false, true] {
+        let split = |chars: &[char]| {
+            if lines_only {
+                lines(chars)
+            } else {
+                paragraph_ranges_chars(chars)
+            }
+        };
+        let left = split(&s[a..b]);
+        let right = split(&t[x..y]);
+        if left.len() > 1 && left.len() == right.len() {
+            pairs.clear();
+            for ((i, j), (k, l)) in left.into_iter().zip(right) {
+                let part = (a + i, a + j, x + k, x + l);
+                let more = classify_region_pair(s, t, part, limit, true);
+                if more
+                    .iter()
+                    .any(|p| p.status == PairStatus::NeedsManualSplit)
+                {
+                    pairs.extend(fallback_pairs(
+                        s,
+                        t,
+                        (part.0, part.1),
+                        (part.2, part.3),
+                        limit,
+                    ));
+                } else {
+                    pairs.extend(more)
+                }
+            }
+            return pairs;
+        }
+    }
+    if pairs
+        .iter()
+        .any(|p| p.status == PairStatus::NeedsManualSplit)
+    {
+        return fallback_pairs(s, t, (a, b), (x, y), limit);
+    }
+    pairs
+}
+
+/// Shared partition for legacy explicit alignments and live documents.
+/// Known and crossed ranges are in source order. A crossed region remains
+/// one unsendable block for review even when the user paired it exactly.
+pub(crate) fn pair_regions(
+    src_chars: &[char],
+    tgt_chars: &[char],
+    src_spans: &[SpanBounds],
+    tgt_spans: &[Option<SpanBounds>],
+    limit: usize,
+    merge: bool,
+    decisions: &[(bool, bool)],
+) -> (Vec<SegmentPair>, &'static str) {
+    if !has_non_ws(src_chars, 0, src_chars.len()) && !has_non_ws(tgt_chars, 0, tgt_chars.len()) {
+        return (Vec::new(), SEGMENTATION_VERSION);
+    }
+    let items = gap_items(src_chars, tgt_chars, src_spans, tgt_spans);
     let m = items.len();
     let build_bounds = |extract: fn(&GapItem) -> Option<SpanBounds>, length: usize| -> Vec<usize> {
         let mut out = vec![0usize; m + 1];
@@ -960,13 +1068,33 @@ pub fn pair_chars_with_gaps(
         let last = k + 1 >= kept.len();
         let region = (
             if k == 0 { 0 } else { r.0 },
-            if last { src_chars.len() } else { kept[k + 1].1.0 },
+            if last {
+                src_chars.len()
+            } else {
+                kept[k + 1].1.0
+            },
             if k == 0 { 0 } else { r.2 },
-            if last { tgt_chars.len() } else { kept[k + 1].1.2 },
+            if last {
+                tgt_chars.len()
+            } else {
+                kept[k + 1].1.2
+            },
         );
         if kind == GapItemKind::Aligned {
-            pairs.extend(classify_region_pair(src_chars, tgt_chars, region, limit, true));
-            continue;
+            let index = src_spans.partition_point(|span| span.1 <= region.0);
+            match decisions.get(index) {
+                Some((_, true)) => {}
+                Some((true, false)) => {
+                    pairs.extend(review_region(src_chars, tgt_chars, region, limit));
+                    continue;
+                }
+                _ => {
+                    pairs.extend(classify_region_pair(
+                        src_chars, tgt_chars, region, limit, true,
+                    ));
+                    continue;
+                }
+            }
         }
         let s_len = core_len(src_chars, region.0, region.1);
         let t_len = core_len(tgt_chars, region.2, region.3);
@@ -987,10 +1115,15 @@ pub fn pair_chars_with_gaps(
         });
     }
 
-    Ok((
-        finish_pairs(src_chars, tgt_chars, pairs, limit),
-        GAP_SEGMENTATION_VERSION,
-    ))
+    let version = if items.iter().any(|item| item.kind == GapItemKind::Gap) {
+        GAP_SEGMENTATION_VERSION
+    } else {
+        SEGMENTATION_VERSION
+    };
+    (
+        finish_pairs(src_chars, tgt_chars, pairs, limit, merge),
+        version,
+    )
 }
 
 fn split_at(

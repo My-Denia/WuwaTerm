@@ -242,3 +242,30 @@ fn one_line_can_hold_separate_blank_slots_and_excluded_words() {
     );
     assert_eq!(plan(&part)["omitted"], json!([[0, 4], [10, 16]]));
 }
+
+#[test]
+fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
+    let d = open("甲\n甲\n丙", "A\nB\nC");
+    let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
+    assert_eq!(review(&d, true)["rows"], json!([]));
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let merged = review(&d, true);
+    assert_eq!(merged["pairs"].as_array().unwrap().len(), 1);
+    assert_eq!(review(&d, false)["pairs"].as_array().unwrap().len(), 3);
+    assert_eq!(merged["rows"].as_array().unwrap().len(), 3);
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
+        {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}]}),
+    );
+    let r = review(&d, true);
+    assert_eq!(r["reasons"], json!(["order_crossed", null]));
+    assert_eq!(r["pairs"][0]["status"], "needs_manual_split");
+    assert_eq!(r["pairs"][1]["status"], "ready");
+    assert_eq!(r["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
+}
