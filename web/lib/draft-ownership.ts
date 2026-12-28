@@ -6,7 +6,6 @@ import {
   type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
-import type { KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
 import type { Draft } from './workbench-model.ts';
 
@@ -210,11 +209,6 @@ export function sameOwnershipForPairing(before: Draft, after: Draft) {
     || (!usesOwnershipForPairing(before) && !usesOwnershipForPairing(after));
 }
 
-export function ownershipRows(draft: DraftLike, options: { groupParagraphs?: boolean } = {}): KnownRow[] | null {
-  if (!usesOwnershipForPairing(draft)) return null;
-  const stops = (draft.alignments ?? []).flatMap(a => [a.source.start, a.source.end]);
-  return documentOf(draft).query({ op: 'rows', paragraphs: options.groupParagraphs !== false, stops });
-}
 export const noticesToSay = (draft: Draft): readonly Notice[] => planOf(draft).notices;
 
 const states = new WeakMap<Document, TranslationState>();

@@ -3,9 +3,8 @@
 // text kernel (`consistency-lqa-v1`, 0.3.0), plus synchronous session
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
-import { segmentInputs, spliceTargetSpan, type RuntimeRecord } from './long-review.ts';
-import { remapForSplice, validAlignments } from './manuscript.js';
-import { alignmentsLeaveGaps } from './segmentation.ts';
+import { spliceTargetSpan, type RuntimeRecord } from './long-review.ts';
+import { remapForSplice } from './manuscript.js';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -16,7 +15,7 @@ import {
   cleanControlText,
   scalarCount,
 } from './text-surface-helpers.ts';
-import { segmentParagraphs } from './tm-segment.ts';
+import { memorySlots } from './tm-segment.ts';
 import type {
   AnchorHarvest,
   LqaSkipReason,
@@ -410,73 +409,14 @@ export type ConsistencyPropagationResult = {
 
 // ---- Segment extraction ----
 
-/**
- * Extracts translated `(source, target)` segments with exact document-level Unicode scalar spans.
- * Preserves 1-to-1 paragraph granularity when paragraphs align (even under the 2,000-char API
- * chunk ceiling) and honors explicit alignments when present.
- */
+/** A consistency correction may change text. Never compare by paragraph
+ * number or apply one occurrence's evidence to an unconfirmed neighbour. */
 export function extractConsistencySegments(draft: Draft): ConsistencySegment[] {
   if (!draft.source.trim() || !draft.target.trim()) return [];
-
-  if (!draft.alignments || draft.alignments.length === 0) {
-    const sParas = segmentParagraphs(draft.source);
-    const tParas = segmentParagraphs(draft.target);
-    if (sParas.length > 0 && sParas.length === tParas.length) {
-      const out: ConsistencySegment[] = [];
-      for (let i = 0; i < sParas.length; i += 1) {
-        const sp = sParas[i]!;
-        const tp = tParas[i]!;
-        if (!sp.text.trim() || !tp.text.trim()) continue;
-        out.push({
-          index: i,
-          source: sp.text,
-          target: tp.text,
-          sourceStart: sp.coreStart,
-          sourceEnd: sp.coreEnd,
-          targetStart: tp.coreStart,
-          targetEnd: tp.coreEnd,
-        });
-      }
-      return out;
-    }
-  } else if (
-    validAlignments(draft.alignments, draft.source, draft.target)
-    && !alignmentsLeaveGaps(draft.source, draft.target, draft.alignments)
-  ) {
-    const out: ConsistencySegment[] = [];
-    for (let i = 0; i < draft.alignments.length; i += 1) {
-      const align = draft.alignments[i]!;
-      if (!align.target) continue;
-      if (!align.source.text.trim() || !align.target.text.trim()) continue;
-      out.push({
-        index: i,
-        source: align.source.text,
-        target: align.target.text,
-        sourceStart: align.source.start,
-        sourceEnd: align.source.end,
-        targetStart: align.target.start,
-        targetEnd: align.target.end,
-      });
-    }
-    return out;
-  }
-
-  const { items } = segmentInputs(draft);
-  const out: ConsistencySegment[] = [];
-  for (const item of items) {
-    if (item.pair.status !== 'ready') continue;
-    if (!item.sourceCore.trim() || !item.targetCore.trim()) continue;
-    out.push({
-      index: item.pair.index,
-      source: item.sourceCore,
-      target: item.targetCore,
-      sourceStart: item.range.source_start,
-      sourceEnd: item.range.source_end,
-      targetStart: item.range.target_start,
-      targetEnd: item.range.target_end,
-    });
-  }
-  return out;
+  return memorySlots(draft).flatMap(({ index, sourceSpan: s, targetSpan: t }) => t ? [{
+    index, source: s.text, target: t.text,
+    sourceStart: s.start, sourceEnd: s.end, targetStart: t.start, targetEnd: t.end,
+  }] : []);
 }
 
 // ---- Snapshot adapter & jump span helpers ----
