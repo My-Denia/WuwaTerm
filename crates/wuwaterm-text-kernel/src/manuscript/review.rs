@@ -165,16 +165,27 @@ impl Document {
                 .find(|u| core(&self.source, u.s) == Some(s))
                 .map(|u| u.record.id.clone());
             self.disconnect(Some(s), t);
-            if action == "release" {
-                continue;
-            }
-            let origin = match (action, t) {
-                ("omit", None) => Omitted,
-                ("pending", None) => Ready,
-                ("confirm", Some(_)) => Imported,
-                ("align", Some(_)) => Hand,
-                ("align", None) => Pending,
-                _ => return Err(INVALID.into()),
+            let (t, origin) = if action == "release" {
+                (
+                    None,
+                    if t.is_some() || ink(&self.target, whole(&self.target)) {
+                        Doubt
+                    } else {
+                        Pending
+                    },
+                )
+            } else {
+                (
+                    t,
+                    match (action, t) {
+                        ("omit", None) => Omitted,
+                        ("pending", None) => Ready,
+                        ("confirm", Some(_)) => Imported,
+                        ("align", Some(_)) => Hand,
+                        ("align", None) => Pending,
+                        _ => return Err(INVALID.into()),
+                    },
+                )
             };
             let mut u = self.session.unit(s, t, origin);
             if let Some(id) = id {

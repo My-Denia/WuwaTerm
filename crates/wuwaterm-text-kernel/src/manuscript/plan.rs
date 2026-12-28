@@ -298,6 +298,8 @@ impl Document {
         let mut i = 0;
         let mut prev = None;
         let mut floor = 0;
+        let mut gap_end = 0;
+        let mut contested = false;
         while i < items.len() {
             let unit = &items[i];
             let [a, b] = unit.s;
@@ -357,7 +359,30 @@ impl Document {
                 }
                 let last = items[end - 1].s[1];
                 let span = [a, last];
-                if unit.record.origin == Doubt {
+                if gap_end <= i {
+                    gap_end = end;
+                    while gap_end < items.len() && items[gap_end].t.is_none() {
+                        gap_end += 1
+                    }
+                    // Two disconnected source gaps cannot both propose the
+                    // one unassigned stretch between the same target anchors.
+                    contested = items[i..gap_end]
+                        .chunk_by(|a, b| a.record.origin == b.record.origin)
+                        .filter(|g| matches!(g[0].record.origin, Pending | Doubt))
+                        .take(2)
+                        .count()
+                        > 1;
+                }
+                let after = items.get(gap_end).and_then(|u| {
+                    u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
+                });
+                let free = [
+                    prev.map_or(0, |p| p[1]),
+                    after.map_or(t.len_chars(), |p| p[1]),
+                ];
+                if unit.record.origin == Doubt
+                    || contested && unit.record.origin == Pending && ink(t, free)
+                {
                     warn(&mut plan, s, span, "ambiguous");
                     plan.unresolved.push(span);
                 } else {
@@ -366,9 +391,6 @@ impl Document {
                     } else {
                         items[i - 1].s[1].max(line_start(s, a))
                     };
-                    let after = items[end..].iter().find_map(|u| {
-                        u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
-                    });
                     self.gap(
                         &mut plan,
                         span,

@@ -131,7 +131,10 @@ impl Document {
                 continue;
             };
             let units = Arc::make_mut(&mut self.units);
-            if indices.len() > 1 || repeated.contains(&self.cuts[indices[0]].text) {
+            if indices.len() > 1
+                || repeated.contains(&self.cuts[indices[0]].text)
+                || self.cuts[indices[0]].unit.t.is_none()
+            {
                 if side == Source {
                     units.push(self.session.unit(span, None, Doubt))
                 } else {
@@ -431,13 +434,22 @@ impl Document {
                         return true;
                     }
                 }
-                if many || lo == hi && breaks(insert).count() > 1 && writing {
+                let unanchored_cut =
+                    removed && includes(span, r) && prior.slice(lo..hi).chars().any(line_break);
+                if many || lo == hi && breaks(insert).count() > 1 && writing || unanchored_cut {
                     // A newly inserted paragraph through a single pair has
                     // no image in the target. Keep both texts for review.
                     if let Some(t) = unit.t {
                         Arc::make_mut(&mut self.orphans).push(t);
                     }
                     unit.reset(Doubt);
+                    if unanchored_cut {
+                        Arc::make_mut(&mut self.cuts).push(Cut {
+                            side,
+                            text: text(&prior, r).trim_matches(space).into(),
+                            unit: unit.clone(),
+                        });
+                    }
                     return true;
                 }
                 Arc::make_mut(&mut unit.record)
@@ -494,6 +506,8 @@ impl Document {
         if !program && writing {
             if self.cuts.iter().any(|c| c.side == side) {
                 self.restore_cut(side, after);
+                // A later paste cannot claim an old, unconsumed cut.
+                Arc::make_mut(&mut self.cuts).retain(|c| c.side != side);
                 fill = true;
             }
             if !was_linked && self.target.len_chars() != 0 {
