@@ -183,7 +183,9 @@ export async function openInspectorTab(page, tab) {
 
 /** The review's list of parts, which folds up again when another tab was open. */
 export async function openParts(page) {
-  await openInspectorTab(page, 'review');
+  if (!await page.locator('#workspace-inspector').isVisible()) await page.getByTestId('review-toggle').click();
+  const review = page.locator('[data-inspector-tab="review"]');
+  if (await review.getAttribute('aria-selected') !== 'true') await review.click();
   const parts = page.locator('.segment-panel > details');
   await expect(async () => {
     if (await parts.getAttribute('open') === null) await parts.locator('summary').first().click();

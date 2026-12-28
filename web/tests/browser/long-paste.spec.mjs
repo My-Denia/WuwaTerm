@@ -115,6 +115,10 @@ test('a paused translation has one way to continue and a scrolled source box is 
   await expect(pending).toBeVisible();
   await expect(pending).toHaveAttribute('data-segment-count', '2');
   await pending.click();
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await page.locator('[data-inspector-tab="terms"]').click();
+  await openParts(page);
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
   await show.click();
   await expect(page.getByTestId('segment-filter-bar')).toHaveCount(0);
   await openParts(page);

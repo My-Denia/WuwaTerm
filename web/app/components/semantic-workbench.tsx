@@ -1053,12 +1053,14 @@ export function SemanticWorkbench(props: Props) {
       </div>}
       {rows.length === 0 && deferredSemantic.results.length > 0 && <p>{s.emptyAll}</p>}
     </details>}
-    {showSegments && <section className="segment-panel" aria-label={s.segmentsAria}>
+    {/* A hidden tab has no projection. Keep the user's filter mounted until
+        the next visible projection says this document no longer has parts. */}
+    {(showSegments || !panelActive) && <section className="segment-panel" aria-label={s.segmentsAria} hidden={!showSegments}>
       <details className="review-section" open={partsOpen} onToggle={e => setPartsOpen(e.currentTarget.open)}>
         <summary><h3>{s.segmentsTitle}</h3></summary>
       {run.kind !== 'translate' && <p className="track-note segment-progress">{semanticOn ? fill(s.progress, { done: reviewedCount, total: ready.length }) : fill(s.termProgress, { done: termCounts.current, total: ready.length })}{progress.failed ? fill(s.progressFailed, { n: progress.failed }) : ''}{progress.skipped ? fill(s.progressSkipped, { n: progress.skipped }) : ''}{semanticOn && long ? ` · ${fill(s.termProgress, { done: termCounts.current, total: ready.length })}` : ''}{long && termCounts.saved ? fill(s.termProgressSaved, { n: termCounts.saved }) : ''}{long && termCounts.stale ? fill(s.termProgressStale, { n: termCounts.stale }) : ''}{long && termCounts.finished ? fill(s.termProgressFinished, { n: termCounts.finished }) : ''}</p>}
       {props.segmentFilter}
-      <SegmentChips
+      {showSegments && <SegmentChips
         lang={lang}
         views={chipViews}
         deferredDraft={deferredDraft}
@@ -1083,7 +1085,7 @@ export function SemanticWorkbench(props: Props) {
           setSplitOpen(index);
           if (index !== null) requestAnimationFrame(() => splitRef.current?.scrollIntoView({ block: 'nearest' }));
         }}
-      />
+      />}
       </details>
     </section>}
   </>;
