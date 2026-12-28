@@ -3,9 +3,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  setSharedTextKernelClientOverride,
-} from '../lib/structure-worker-client.ts';
-import {
   applyConsistencyPatchesToDraft,
   buildOfficialTermIndex,
   collectSessionOfficialTerms,
@@ -16,6 +13,7 @@ import {
   scanConsistencyLqa,
   sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
+import { Document } from '../lib/ownership.ts';
 import { documentOf, setDocument } from '../lib/draft-ownership.ts';
 import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
@@ -401,42 +399,28 @@ test('making a name the same everywhere leaves the confirmed paragraphs, and onl
   }
 });
 
-test('anchor extraction failure marks scan truncated instead of silently listing only first_segment', async () => {
-  const draft = makeDraft(
-    '心：第一句。\n\n心：第二句。\n\n心：第三句。',
-    'Heart: First.\n\nHsin: Second.\n\nHeart: Third.',
-    'en',
-  );
-  setSharedTextKernelClientOverride({
-    lqaScan: async () => ({
-      ok: true,
-      result: {
-        scan: {
-          ok: true,
-          data: {
-            direction: 'en',
-            variants: {
-              心: {
-                heart: { target: 'Heart', count: 2, first_segment: 0 },
-                hsin: { target: 'Hsin', count: 1, first_segment: 1 },
-              },
-            },
-            drifts: {},
-            collisions: [],
-            truncated: false,
-          },
-        },
-        anchors: { ok: false, error: { code: 'anchor_limit' } },
-      },
-    }),
-  });
-  try {
-    const scan = await scanConsistencyLqa(draft);
-    assert.equal(scan.truncated, true);
-    assert.equal(scan.inconsistencies.length, 1);
-  } finally {
-    setSharedTextKernelClientOverride(null);
-  }
+test('a grouped speaker block keeps every observed spelling after intervening mentions and gaps', async () => {
+  const first = '🌓我听到心了。\r\n心：来了。\r\n心：再会。';
+  const answer = '🌓I heard Hsin.\r\nHeart: Here.\r\nHsin: Bye.';
+  const source = first + '\n\n待译\n\n心：再来。';
+  const target = answer + '\n\nHsin: Back.';
+  const a = [...first].length, b = [...answer].length;
+  const draft = { source, target, direction: 'en' };
+  setDocument(draft, Document.seed(source, target, [
+    { start: 0, end: a, left: 0, right: b, drafted: true },
+    { start: a + 6, end: [...source].length, left: b + 2, right: [...target].length, drafted: true },
+  ]));
+  const scan = await scanConsistencyLqa(draft);
+  assert.equal(scan.truncated, false);
+  const [issue] = scan.inconsistencies;
+  assert.deepEqual(issue.segmentIndices, [0, 2]);
+  const [hsin, heart] = issue.variants;
+  assert.deepEqual(hsin.segmentIndices, [0, 2]);
+  assert.deepEqual(hsin.occurrences.map(o => [o.sourceSpan.start, o.targetSpan.start, o.targetSpan.text]), [
+    [16, 30, 'Hsin'], [a + 6, b + 2, 'Hsin'],
+  ]);
+  assert.deepEqual(heart.occurrences[0].sourceSpan, { start: 9, end: 10, text: '心' });
+  assert.deepEqual(heart.occurrences[0].targetSpan, { start: 16, end: 21, text: 'Heart' });
 });
 
 test('official collision preview and planning only select segments whose source contains the term', async () => {

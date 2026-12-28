@@ -11,7 +11,6 @@ import type {
   LqaPlanSelectionRequest,
   StructureKernelWorkerFailureReason,
   TextKernelLqaScanReply,
-  TextKernelLqaScanResult,
   TextKernelWorkerRequest,
   TextKernelWorkerResponse,
 } from './structure-kernel.worker.ts';
@@ -39,7 +38,6 @@ import {
   STRUCTURE_CHECK_VERSION,
   SUBTITLE_QA_VERSION,
   loadKernel,
-  type AnchorHarvest,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -72,8 +70,8 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = '9b09458ffc3e6f3558249773764145fadbab15a3';
-export const STRUCTURE_KERNEL_WASM_SHA256 = 'e955650055526e2de745951997d5e1f25ffd42e2d3e9d230eea4e4dde1128149';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '6debb38acd93569007b75068a6bf52e553f1c573';
+export const STRUCTURE_KERNEL_WASM_SHA256 = '7d7be094746216ad372009f3d4ea6f312cef557636885e52a774ff9d119687a6';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
@@ -118,10 +116,7 @@ export type StructureKernelClient = {
   formatsValidateSlots(request: FormatsValidateSlotsRequest, signal?: AbortSignal): Promise<TextKernelOutcome<FormatsResult<FormatsValidateSlotsData>>>;
   rfc4180ParseRows(request: Rfc4180ParseRowsRequest, signal?: AbortSignal): Promise<TextKernelOutcome<FormatsResult<Rfc4180ParseRowsData>>>;
   rfc4180FormatRows(request: Rfc4180FormatRowsRequest, signal?: AbortSignal): Promise<TextKernelOutcome<FormatsResult<Rfc4180FormatRowsData>>>;
-  lqaScan(
-    request: LqaSnapshot,
-    options?: { includeAnchorsOnConflict?: boolean; signal?: AbortSignal },
-  ): Promise<TextKernelOutcome<TextKernelLqaScanResult>>;
+  lqaScan(request: LqaSnapshot, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaReport>>>;
   lqaPlan(request: LqaPlanRequest, signal?: AbortSignal, snapshotKey?: string): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
   /** Plans on the session named by `sessionKey`; `handle_miss` when it is gone. */
   lqaPlanSelection(selection: LqaPlanSelectionRequest, sessionKey: string, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
@@ -364,23 +359,11 @@ export function createStructureKernelClient(options: StructureKernelClientOption
     rfc4180FormatRows(request: Rfc4180FormatRowsRequest, signal?: AbortSignal) {
       return send<FormatsResult<Rfc4180FormatRowsData>>(base => ({ ...base, op: 'rfc4180_format_rows', request }), signal);
     },
-    lqaScan(request: LqaSnapshot, scanOptions = {}) {
-      return send<TextKernelLqaScanReply>(
-        base => ({
-          ...base,
-          op: 'lqa_scan',
-          request,
-          includeAnchorsOnConflict: scanOptions.includeAnchorsOnConflict === true,
-        }),
-        scanOptions.signal,
-      ).then(outcome => {
+    lqaScan(request: LqaSnapshot, signal?: AbortSignal) {
+      return send<TextKernelLqaScanReply>(base => ({ ...base, op: 'lqa_scan', request }), signal).then(outcome => {
         if (!outcome.ok) return outcome;
         lqaSessionKey = outcome.result.sessionKey;
-        const result: TextKernelLqaScanResult = {
-          scan: outcome.result.scan,
-          anchors: outcome.result.anchors,
-        };
-        return { ok: true as const, result };
+        return { ok: true as const, result: outcome.result.scan };
       });
     },
     lqaPlan(request: LqaPlanRequest, signal?: AbortSignal, snapshotKey?: string) {
@@ -505,13 +488,6 @@ async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
     if (directKernelPromise === promise) directKernelPromise = null;
     throw error;
   }
-}
-
-function hasInconsistencyConflict(report: LqaReport): boolean {
-  for (const variantMap of Object.values(report.variants)) {
-    if (Object.keys(variantMap).length >= 2) return true;
-  }
-  return false;
 }
 
 function canUseBrowserWorker(): boolean {
@@ -815,26 +791,11 @@ export function wasmRfc4180FormatRows(
   );
 }
 
-export async function wasmLqaScan(
-  request: LqaSnapshot,
-  options: { includeAnchorsOnConflict?: boolean; signal?: AbortSignal } = {},
-): Promise<TextKernelLqaScanResult> {
+export function wasmLqaScan(request: LqaSnapshot, signal?: AbortSignal): Promise<ReviewResult<LqaReport>> {
   return runSharedOp(
-    client => client.lqaScan(request, options),
-    async kernel => {
-      const { result: scan } = await scanLqaSession(directSessions, kernel, request);
-      let anchors: ReviewResult<AnchorHarvest[]> | null = null;
-      if (options.includeAnchorsOnConflict && scan.ok && hasInconsistencyConflict(scan.data)) {
-        anchors = kernel.anchorExtract({
-          segments: request.segments.map(seg => ({
-            source_text: seg.source,
-            target_text: seg.target,
-          })),
-        });
-      }
-      return { scan, anchors };
-    },
-    options.signal,
+    client => client.lqaScan(request, signal),
+    async kernel => (await scanLqaSession(directSessions, kernel, request)).result,
+    signal,
   );
 }
 

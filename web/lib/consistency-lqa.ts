@@ -18,7 +18,6 @@ import {
 } from './text-surface-helpers.ts';
 import { memorySlots } from './tm-segment.ts';
 import type {
-  AnchorHarvest,
   LqaSkipReason,
   LqaSnapshot,
   RenderingPair,
@@ -298,9 +297,6 @@ export type ConsistencySegment = {
 
 export type RenderingVariantOccurrence = {
   segmentIndex: number;
-  /** Distinct raw rendering surfaces observed in this segment for this variant. */
-  surfaces: string[];
-  count: number;
   sourceSpan: Span | null;
   targetSpan: Span | null;
 };
@@ -411,7 +407,7 @@ export type ConsistencyPropagationResult = {
 /** A consistency correction may change text. Never compare by paragraph
  * number or apply one occurrence's evidence to an unconfirmed neighbour. */
 export function extractConsistencySegments(draft: Draft): ConsistencySegment[] {
-  if (!draft.source.trim() || !draft.target.trim()) return [];
+  if (!documentOf(draft).info.linked) return [];
   return memorySlots(draft).flatMap(({ index, sourceSpan: s, targetSpan: t }) => t ? [{
     index, source: s.text, target: t.text,
     sourceStart: s.start, sourceEnd: s.end, targetStart: t.start, targetEnd: t.end,
@@ -538,25 +534,14 @@ function buildLqaSnapshot(
   };
 }
 
-/** Matches an anchor rendering surface back to the kernel's `variants[sourceKey]` bucket key. */
-function matchVariantKey(
-  rawTarget: string,
-  variantEntries: readonly [string, { target: string; count: number; first_segment: number }][],
-): string | null {
-  for (const [key, item] of variantEntries) {
-    if (item.target === rawTarget) return key;
-  }
-  const lower = normalizeSourceKey(rawTarget);
-  for (const [key, item] of variantEntries) {
-    if (normalizeSourceKey(item.target) === lower || key === lower) return key;
-  }
-  const stripped = lower.replace(/[^\w\u4e00-\u9fff\u2150-\u218f\u2460-\u24ff\u2776-\u2793]+/gu, ' ').replace(WHITESPACE_RUN_RE, ' ').trim();
-  if (stripped) {
-    for (const [key] of variantEntries) {
-      if (key === stripped) return key;
-    }
-  }
-  return null;
+/** The scan locates the actual speaker or title, even after an
+ * unrelated mention of the same word in this translation unit. */
+function observedSpan(base: ScalarOffset, text: string, start: number, end: number): Span {
+  const at = offsets(text);
+  return {
+    start: scalarOffset(base + start), end: scalarOffset(base + end),
+    text: text.slice(at.unit(start), at.unit(end)),
+  };
 }
 
 // ---- Core 0-LLM WASM Consistency Scanner ----
@@ -575,10 +560,7 @@ export async function scanConsistencySegments(
   }
 
   const { snapshot, sentEntries } = buildLqaSnapshot(segments, direction, options);
-  const { scan, anchors } = await wasmLqaScan(snapshot, {
-    includeAnchorsOnConflict: true,
-    signal: options.signal,
-  });
+  const scan = await wasmLqaScan(snapshot, options.signal);
   if (!scan.ok) {
     if (scan.error.code === 'request_limit') {
       return {
@@ -592,87 +574,32 @@ export async function scanConsistencySegments(
     throw new Error(`consistency_lqa_scan_failed:${scan.error.code}`);
   }
   const report = scan.data;
-  const anchorsIncomplete = anchors !== null && (!anchors.ok || anchors.data.length !== segments.length);
-  const anchorList: AnchorHarvest[] | null = anchors && anchors.ok && !anchorsIncomplete ? anchors.data : null;
-
-  // (a) Same-source rendering inconsistencies (>= 2 substantively distinct variants).
-  const conflictingEntries = Object.entries(report.variants)
-    .map(([sourceKey, variantMap]) => [sourceKey, Object.entries(variantMap)] as const)
-    .filter(([, variantEntries]) => variantEntries.length >= 2);
-
-  // Index anchor renderings in a single O(N) pass across segments instead of rescanning all segments per conflict.
-  const anchorsBySourceKey = new Map<string, Array<{ snapIdx: number; rawSrc: string; rawTgt: string }>>();
-  if (anchorList && conflictingEntries.length > 0) {
-    const conflictingKeys = new Set(conflictingEntries.map(([sourceKey]) => sourceKey));
-    for (let snapIdx = 0; snapIdx < anchorList.length; snapIdx += 1) {
-      if (!segments[snapIdx]) continue;
-      for (const [rawSrc, rawTgt] of anchorList[snapIdx]!.renderings) {
-        const key = normalizeSourceKey(rawSrc);
-        if (!conflictingKeys.has(key)) continue;
-        let bucket = anchorsBySourceKey.get(key);
-        if (!bucket) {
-          bucket = [];
-          anchorsBySourceKey.set(key, bucket);
-        }
-        bucket.push({ snapIdx, rawSrc, rawTgt });
-      }
-    }
-  }
-
   const inconsistencies: SourceInconsistencyIssue[] = [];
-  for (const [sourceKey, variantEntries] of conflictingEntries) {
-    let sourceDisplay: string | null = null;
-    const perVariantSegs = new Map<string, Map<number, { surfaces: string[]; count: number }>>();
-    for (const [vKey] of variantEntries) perVariantSegs.set(vKey, new Map());
-
-    const matchedAnchors = anchorsBySourceKey.get(sourceKey);
-    if (matchedAnchors) {
-      for (const { snapIdx, rawSrc, rawTgt } of matchedAnchors) {
-        if (!sourceDisplay) sourceDisplay = rawSrc;
-        const vKey = matchVariantKey(rawTgt, variantEntries);
-        if (!vKey) continue;
-        const segMap = perVariantSegs.get(vKey)!;
-        const prev = segMap.get(snapIdx);
-        if (prev) {
-          prev.count += 1;
-          if (!prev.surfaces.includes(rawTgt)) prev.surfaces.push(rawTgt);
-        } else {
-          segMap.set(snapIdx, { surfaces: [rawTgt], count: 1 });
-        }
-      }
-    }
-
-    const displaySource = sourceDisplay ?? sourceKey;
+  for (const [sourceKey, variantMap] of Object.entries(report.variants)) {
+    const entries = Object.entries(variantMap);
+    if (entries.length < 2) continue;
     const allSegs = new Set<number>();
+    let displaySource = sourceKey;
+    let first = Infinity;
     const variants: RenderingVariant[] = [];
-
-    for (const [vKey, meta] of variantEntries) {
-      const segMap = perVariantSegs.get(vKey)!;
-      if (segMap.size === 0 && segments[meta.first_segment]) {
-        segMap.set(meta.first_segment, { surfaces: [meta.target], count: meta.count });
-      }
-      const sorted = [...segMap.entries()].sort((a, b) => a[0] - b[0]);
-      const segmentIndices: number[] = [];
+    for (const [key, meta] of entries) {
+      const seen = new Set<number>();
       const occurrences: RenderingVariantOccurrence[] = [];
-      for (const [snapIdx, rec] of sorted) {
-        const seg = segments[snapIdx]!;
-        segmentIndices.push(seg.index);
+      for (const [pos, a, b, x, y] of meta.positions!) {
+        const seg = segments[pos]!;
+        const sourceSpan = observedSpan(seg.sourceStart, seg.source, a, b);
+        if (sourceSpan.start < first) {
+          displaySource = sourceSpan.text;
+          first = sourceSpan.start;
+        }
+        seen.add(seg.index);
         allSegs.add(seg.index);
         occurrences.push({
-          segmentIndex: seg.index,
-          surfaces: rec.surfaces,
-          count: rec.count,
-          sourceSpan: locateJumpSpan(seg.sourceStart, seg.source, displaySource),
-          targetSpan: locateJumpSpan(seg.targetStart, seg.target, rec.surfaces[0] ?? meta.target),
+          segmentIndex: seg.index, sourceSpan,
+          targetSpan: observedSpan(seg.targetStart, seg.target, x, y),
         });
       }
-      variants.push({
-        key: vKey,
-        display: meta.target,
-        count: meta.count,
-        segmentIndices,
-        occurrences,
-      });
+      variants.push({ key, display: meta.target, count: meta.count, segmentIndices: [...seen], occurrences });
     }
 
     variants.sort((a, b) => (b.count - a.count) || ((a.segmentIndices[0] ?? 0) - (b.segmentIndices[0] ?? 0)));
@@ -725,7 +652,7 @@ export async function scanConsistencySegments(
     inconsistencies,
     termbaseDrifts,
     scannedSegments: segments.length,
-    truncated: report.truncated || anchorsIncomplete,
+    truncated: report.truncated,
   };
 }
 

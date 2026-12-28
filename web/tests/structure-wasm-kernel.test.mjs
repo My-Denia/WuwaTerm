@@ -788,10 +788,10 @@ test('structure kernel worker reuses one LQA session and one formats document ac
         { source: '心：走了。', target: 'Hsin: Gone.' },
       ],
     };
-    const scan = await send({ op: 'lqa_scan', request: snapshot, includeAnchorsOnConflict: true });
+    const scan = await send({ op: 'lqa_scan', request: snapshot });
     assert.equal(scan.ok, true);
     assert.equal(scan.result.scan.ok, true);
-    assert.ok(scan.result.anchors?.ok, 'conflicting variants still get per-segment anchor renderings');
+    assert.deepEqual(scan.result.scan.data.variants['心'].hsin.positions, [[1, 0, 1, 0, 4]]);
     assert.equal(typeof scan.result.sessionKey, 'string');
 
     const plan = await send({
