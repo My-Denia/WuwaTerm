@@ -177,7 +177,11 @@ test('a saved v6 manuscript reopens with its skeleton and protection, keeps swit
     const imported = doc.getSnapshot();
     assert.equal(imported.formatEnvelope.raw, scenario.raw, scenario.name);
     if (scenario.columns) assert.deepEqual(imported.formatEnvelope.columns, scenario.columns, scenario.name);
-    doc.editText('target', scenario.target);
+    doc.editText('target', scenario.target, { typed: {
+      base: imported.draft.target, hand: true, pasted: true,
+      ranges: [{ from: 0, to: imported.draft.target.length, insert: scenario.target }],
+    } });
+    assert.ok(doc.confirmOrder(doc.getSnapshot().draft), scenario.name);
     const saved = doc.save();
     const v6 = JSON.parse(saved.content);
     assert.equal(v6.format, 'wuwaterm-manuscript-v8', scenario.name);
@@ -358,12 +362,11 @@ test('an older file that lists 512 paragraphs says nothing of its others', async
 
 test('more confirmed paragraphs than a file lists are saved, and all are protected when it is opened again', async () => {
   const numbers = Array.from({ length: 700 }, (_, i) => i + 1);
-  const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
-  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
-  await doc.startTranslateRun();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(doc.getSnapshot().run.phase, 'done');
+  doc.editText('target', numbers.map(n => `Line ${n}.`).join('\n\n'));
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
+  assert.equal(rowsOf(doc).length, 700);
   const rows = rowsOf(doc).slice(100);
   doc.recordConfirmedTargetProtection(rows);
   const held = rows.map(row => row.index);

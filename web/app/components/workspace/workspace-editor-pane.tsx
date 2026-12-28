@@ -222,6 +222,10 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
   const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
     ? lanes?.[1][unit.other] : null;
   const commands = <>
+    {unit?.divisions && paired && <button type="button" className="secondary-button" disabled={busy}
+      onClick={() => {
+        if (doc.recordAlignment(span('source', unit.span), span('target', paired.span), 'order', shown)) setPick(undefined);
+      }}>{fill(m.pairDivide, { n: unit.divisions })}</button>}
     {unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT &&
       <button type="button" disabled={busy || translationClosed} onClick={() => {
         if (doc.getSnapshot().draft !== shown) return;

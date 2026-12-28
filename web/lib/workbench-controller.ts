@@ -1071,8 +1071,8 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | null {
-    return tmResumableTranslate(this.host, d, last);
+  resumableTranslate(d: Draft = this.state.draft): 'known' | null {
+    return tmResumableTranslate(d);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
   canRestorePreviousTranslation(): boolean {

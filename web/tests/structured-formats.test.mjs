@@ -133,8 +133,12 @@ test('WorkbenchController routes structured vs reserved JSON, protects edits on 
   assert.equal(kvOutcome.status, 'needs_confirm_structured');
   doc.replaceWithStructured(kvOutcome.pendingStructured);
   doc.editText('target', 'Jinhsi');
+  assert.equal(await doc.exportStructured(), null, 'raw pasted sides need an explicit link');
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
   const kvExport = await doc.exportStructured();
   assert.equal(kvExport?.content, '{"id": 9007199254740993, "hero": "Jinhsi"}');
+  doc.undo();
+  assert.equal(await doc.exportStructured(), null, 'undo also withdraws slot approval');
   doc.undo();
   doc.undo();
   assert.equal(doc.getSnapshot().structuredFormat?.kind, 'srt');
@@ -485,6 +489,7 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
   assert.equal(currentSubtitleQaView(doc.getSnapshot()).status, 'loading');
 
   doc.editText('target', '一二三四五六七八九十一二三四五六七八\n\nEcho');
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
   assert.equal(currentSubtitleQaView(doc.getSnapshot()).status, 'loading');
 
   // Out-of-order async QA replies & preset switching mid-flight during proofsheet export (success & failure).

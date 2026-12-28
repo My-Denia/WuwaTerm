@@ -46,6 +46,8 @@ test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
   assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
+  // Edit each known CSV cell. A whole-side paste would discard the file's mapping.
+  doc.editText('target', 'Jinhsi the Magistrate\n\nEcho');
   doc.editText('target', 'Jinhsi the Magistrate\n\nEcho the construct');
   doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐', targetText: 'Jinhsi the Magistrate' }]);
   assert.equal(

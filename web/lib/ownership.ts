@@ -53,7 +53,7 @@ export type DoneRow = {
 };
 
 export type AlignmentCell = {
-  span: Span; other: number | null;
+  span: Span; other: number | null; divisions?: number;
   kind: 'proposal' | 'linked' | 'uncertain' | 'omitted' | 'loose' | 'pending' | 'changed';
 };
 export type Splice = { side: Side; start: number; end: number; text: string; transfer?: string; pasted?: boolean; inferred?: boolean };

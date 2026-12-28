@@ -79,8 +79,8 @@ test('a payload without the state is written as before, and a save is never lowe
 /** What a page knows of the translation of its draft. */
 function known(controller) {
   const { draft } = controller.getSnapshot();
-  const { pending, done, notices } = planOf(draft);
-  return { source: draft.source, target: draft.target, pending, done, notices, resume: controller.resumableTranslate() };
+  const { pending, done, notices, proposed, unresolved } = planOf(draft);
+  return { source: draft.source, target: draft.target, pending, done, notices, proposed, unresolved, resume: controller.resumableTranslate() };
 }
 
 /** `controller`, saved and opened by a new page: both must know the same, and save the same bytes. */
@@ -192,14 +192,18 @@ test('a file opened while a translation is already running takes its place', asy
   controller.dispose();
 });
 
-test('a source paragraph deleted on one side and a translation on the other leaves what waited waiting in a new page', async () => {
+test('opposite deletions leave a disputed pair, never a vacancy or a translation on reopen', async () => {
   const controller = createWorkbenchController({ initialMode: 'manuscript' });
   await controller.importFile(fileOf(translatedFile('第一段原文。\n\n第二段原文。', 'First paragraph.\n\nSecond paragraph.')));
   controller.editText('source', '第二段原文。');
   controller.editText('target', 'First paragraph.');
   const held = await reopened(controller);
-  assert.deepEqual(held.pending.map(({ start, end }) => [start, end]), [[0, 6]]);
-  assert.equal(held.resume, 'known');
+  assert.deepEqual(held.pending, []);
+  assert.deepEqual(held.done, []);
+  assert.deepEqual(held.unresolved, [[0, 6]]);
+  assert.equal(held.resume, null);
+  assert.equal(controller.recordAlignment({ start: 0, end: 6, text: held.source }, null, 'pending'), true);
+  assert.equal((await reopened(controller)).resume, 'known');
   controller.dispose();
 });
 
@@ -212,7 +216,7 @@ test('an unsure pairing stays unsure in a new page instead of being paired in or
     alignments: [{ source: { start: 0, end: 5, text: '甲地很远。' }, target: { start: 0, end: 4, text: 'Far.' } }],
   })));
   const held = await reopened(controller);
-  assert.deepEqual([held.notices.map(notice => notice.kind), held.done.map(row => row.target), held.resume], [['short'], ['Far.'], 'ask']);
+  assert.deepEqual([held.notices.map(notice => notice.kind), held.done.map(row => row.target), held.resume], [['short'], ['Far.'], null]);
   controller.dispose();
 });
 
@@ -221,11 +225,24 @@ test('right after a translation, a paragraph left waiting by hand is offered lik
   const controller = createWorkbenchController({ initialMode: 'manuscript', streamPost: route.streamPost });
   controller.editText('source', '甲地。\n\n乙地。\n\n丙地。');
   await controller.translateInReview();
-  // The third paragraph's translation is given to the second by hand.
-  assert.equal(controller.recordAlignment({ start: 5, end: 8, text: '乙地。' }, { start: 16, end: 22, text: 'T(丙地。)' }), true);
+  const draft = controller.getSnapshot().draft;
+  assert.equal(planOf(draft).done.length, 1, 'one reply for the whole text');
+  const span = side => ({ start: 0, end: draft[side].length, text: draft[side] });
+  assert.ok(controller.recordAlignment(span('source'), span('target'), 'order'));
+  const split = await reopened(controller);
+  assert.deepEqual(split.done.map(row => row.target), ['T(甲地。)', 'T(乙地。)', 'T(丙地。)']);
+  assert.equal(route.calls.length, 1, 'splitting is local');
+  controller.undo();
+  assert.equal((await reopened(controller)).done.length, 1);
+  controller.redo();
+  // Reassignment displaces the third occurrence. A missing answer cannot
+  // be inferred while another target is still in the manuscript.
+  assert.ok(controller.recordAlignment({ start: 5, end: 8, text: '乙地。' }, { start: 16, end: 22, text: 'T(丙地。)' }));
+  assert.deepEqual((await reopened(controller)).unresolved, [[10, 13]]);
+  assert.ok(controller.recordAlignment({ start: 10, end: 13, text: '丙地。' }, null, 'pending'));
   assert.equal((await reopened(controller)).resume, 'known');
-  // Paired by sentence order again, one to one, a paragraph added since is all that waits.
-  controller.resetAlignments();
+  controller.undo();
+  controller.undo();
   controller.editText('source', '甲地。\n\n乙地。\n\n丙地。\n\n丁地。');
   assert.equal((await reopened(controller)).resume, 'known');
   controller.dispose();
@@ -241,28 +258,20 @@ test('a file read from its paragraphs is saved as not yet said, and a new page s
   controller.dispose();
 });
 
-test('a leftover translation stands for a new paragraph only once reworded, and is then named although the pairing is no longer known', async () => {
-  const route = documentRoute(text => text.split('\n\n').map(line => `T(${line})`).join('\n\n'));
-  const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
+test('rewording a leftover translation does not bind it to a new source until confirmed', async () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
   const draft = () => doc.getSnapshot().draft;
-  const said = () => noticesToSay(draft()).map(({ kind, first }) => `${kind}:${first}`);
-  // Two texts put side by side say nothing: nobody has said which part translates which.
-  doc.editText('source', '甲地。\n\n乙地。');
-  doc.editText('target', '甲。\n\n乙。');
-  assert.deepEqual(said(), []);
-
-  doc.editText('target', '');
-  await doc.startTranslateRun();
-  while (isRunActive(doc.getSnapshot().run)) await new Promise(resolve => setTimeout(resolve, 5));
-  doc.editText('target', `${draft().target} 改过`);
-  doc.resetAlignments();
+  await doc.importFile(fileOf(translatedFile('甲地。\n\n乙地。', '甲。\n\n乙。')));
   doc.editText('source', '甲地。');
   doc.editText('source', '甲地。\n\n丁村有塔。');
-  assert.equal(planOf(draft()).pending.length, 1);
-  // Reworded since its paragraph went, it is a translation of the new one, which will not be translated.
-  doc.editText('target', `${draft().target} 又改`);
-  assert.deepEqual(planOf(draft()).pending, []);
-  assert.deepEqual(said(), ['manual:3']);
+  doc.editText('target', '甲。\n\n乙。 又改');
+  const held = await reopened(doc);
+  assert.deepEqual(held.done.map(row => row.target), ['甲。']);
+  assert.deepEqual(held.pending, []);
+  assert.deepEqual(held.unresolved, [[5, 10]]);
+  assert.ok(doc.recordAlignment({ start: 5, end: 10, text: '丁村有塔。' },
+    { start: 4, end: draft().target.length, text: '乙。 又改' }));
+  assert.deepEqual((await reopened(doc)).done.map(row => row.target), ['甲。', '乙。 又改']);
   doc.dispose();
 });
 
@@ -273,10 +282,13 @@ test('two pasted texts say where their paragraphs stopped lining up', () => {
   doc.editText('target', 'A.\n\nB. Hill.');
   doc.editText('target', 'A.\n\nB.\n\nHill.');
   doc.editText('source', '甲地。\n\n乙地。\n\n丙山。');
-  // Every word is still there on both sides.
-  assert.deepEqual(said(), []);
+  // Equal counts offer a preview only. The text in each row is still unchecked.
+  assert.deepEqual(said(), ['counted:1-5']);
+  assert.equal(planOf(doc.getSnapshot().draft).proposed.length, 3);
+  assert.deepEqual(planOf(doc.getSnapshot().draft).done, []);
   doc.editText('target', 'A.\n\nHill.');
-  assert.deepEqual(said(), ['mismatch:3-5']);
+  assert.deepEqual(said(), ['short:1-5']);
+  assert.deepEqual(planOf(doc.getSnapshot().draft).proposed, []);
   doc.dispose();
 });
 

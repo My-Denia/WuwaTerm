@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, documentOf, isTranslated, pairingKnown, planOf,
+  canTranslatePart, documentOf, isTranslated, planOf,
   sameOwnershipForPairing, setDocument, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -45,7 +45,6 @@ import {
   slice,
   type TranslateRunPlan,
   type WorkbenchHost,
-  type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
@@ -115,20 +114,10 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
     && plan.expectedTarget === d.target && run.items.every(item => item.status === 'done');
 }
 
-/** Unlinked text cannot be resumed by choosing a number of missing paragraphs. */
-export function resumableTranslate(
-  host: WorkbenchHost,
-  d: Draft = host.getState().draft,
-  last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
-): 'known' | null {
-  if (!d.source.trim() || !d.target.trim()) return null;
-  // Where something says which part translates which, what waits says whether this translation is finished.
-  const known = pairingKnown(d);
-  if (!known && holdsFinishedTranslation(host, d)) return null;
-  if (!planOf(d).pending.length) return null;
-  // A quick result left over from another source is not the start of this one.
-  if (!known && last && last.text === d.target && last.source !== d.source) return null;
-  return 'known';
+/** An unfinished run may be retried independently. A new run may only
+ * fill the locations the current manuscript still offers. */
+export function resumableTranslate(d: Draft): 'known' | null {
+  return d.target.trim() && planOf(d).pending.length ? 'known' : null;
 }
 
 /**

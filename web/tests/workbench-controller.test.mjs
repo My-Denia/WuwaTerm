@@ -627,6 +627,9 @@ test('a retranslated segment tells Core which terms the user decided', async () 
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: route.streamPost });
   await doc.importFile(fileFromText('v3.json', readFileSync(fileURLToPath(new URL('../contracts/manuscript-v3/valid-v3-all-parts.json', import.meta.url)), 'utf8')));
   await doc.translatePair(2);
+  assert.equal(route.calls.length, 0, 'a legacy review window has no write permission');
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
+  await doc.translatePair(2);
   assert.ok(route.calls[0].body.choices.some(c => c.choice === 'official_pair' && c.rendering));
   assert.ok(route.calls[0].body.choices.some(c => c.choice === 'not_a_term'));
   doc.dispose();
