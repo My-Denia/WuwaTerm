@@ -88,8 +88,19 @@ fn seam(left: &str, right: &str) -> &'static str {
     }
 }
 
-fn last_break(s: &str) -> &str {
-    breaks(s).last().unwrap_or("\n")
+fn separator(s: &str) -> &str {
+    // Keep one or two adjacent line breaks, including intact CRLFs.
+    let Some(i) = s.find(['\n', '\r']) else {
+        return "\n";
+    };
+    let tail = &s[i..];
+    let first = breaks(tail).next().unwrap();
+    let n = first.len();
+    &tail[..if tail[n..].starts_with(first) {
+        n * 2
+    } else {
+        n
+    }]
 }
 
 fn line_start(body: &Rope, n: usize) -> usize {
@@ -121,9 +132,16 @@ impl Document {
 
     /// The only place that proposes order. It returns a preview, never
     /// claims an unrecorded translation is finished or usable as evidence.
-    fn gap(&self, plan: &mut Plan, range: Span, before: Option<Span>, after: Option<Span>) {
+    fn gap(
+        &self,
+        plan: &mut Plan,
+        range: Span,
+        start: usize,
+        before: Option<Span>,
+        after: Option<Span>,
+    ) {
         let (s, t) = (&self.source, &self.target);
-        let [a, b] = range;
+        let [_, b] = range;
         let lo = before.map_or(0, |prev| prev[1]);
         let hi = after.map_or(t.len_chars(), |next| next[1]);
         if lo > hi
@@ -137,8 +155,7 @@ impl Document {
             return;
         }
         if let Some(written) = core(t, [lo, hi]) {
-            let orphan = self.orphans.iter().any(|&o| includes(o, written));
-            if !orphan {
+            {
                 let foreign = self
                     .units
                     .iter()
@@ -177,7 +194,7 @@ impl Document {
             let gap = text(s, [b, next[0]]);
             if !ink(t, [lo, hi]) && gap.contains(['\n', '\r']) {
                 let have = text(t, [lo, at]);
-                let sep = last_break(&gap);
+                let sep = separator(&gap);
                 if let Some(rest) = have.strip_suffix(sep) {
                     if before.is_none() || rest.contains(['\n', '\r']) {
                         at -= sep.chars().count()
@@ -187,8 +204,11 @@ impl Document {
                 at = hi
             }
         }
-        let start = before.map_or(a, |v| v[0].max(line_start(s, a)));
-        let end = if after.is_none() { s.len_chars() } else { b };
+        let end = if !ink(s, [b, s.len_chars()]) {
+            s.len_chars()
+        } else {
+            b
+        };
         plan.pending.push(Slot {
             start,
             end,
@@ -277,14 +297,19 @@ impl Document {
                 if x < floor {
                     warn(&mut plan, s, unit.s, "order")
                 }
+                let first = if i == 0 {
+                    0
+                } else {
+                    items[i - 1].s[1].max(line_start(s, a))
+                };
                 if unit.stale() {
                     if unit.record.origin == Machine && !self.protected([x, y]) {
                         let after = items.get(end).and_then(|u| u.t.map(|r| [u.s[0], r[0]]));
                         plan.pending.push(Slot {
-                            start: a,
+                            start: first,
                             end: b,
-                            at: x,
-                            replace: Some([x, y]),
+                            at: core(t, [x, y]).unwrap()[0],
+                            replace: core(t, [x, y]),
                             before: prev,
                             after,
                         });
@@ -313,7 +338,7 @@ impl Document {
                         .push(self.done_row([a, last], [x, y], &items[i..end]));
                 }
                 floor = floor.max(y);
-                prev = Some([last, y]);
+                prev = Some([core(s, [a, last]).unwrap()[1], core(t, [x, y]).unwrap()[1]]);
             } else if unit.record.origin == Omitted {
                 plan.omitted.push(unit.s);
             } else {
@@ -326,21 +351,15 @@ impl Document {
                     warn(&mut plan, s, span, "ambiguous");
                     plan.unresolved.push(span);
                 } else {
-                    let before = if i == 0 {
-                        None
+                    let start = if i == 0 {
+                        0
                     } else {
-                        Some([items[i - 1].s[1], prev.map_or(0, |p| p[1])])
+                        items[i - 1].s[1].max(line_start(s, a))
                     };
-                    let after = items.get(end).map(|u| {
-                        [
-                            u.s[0],
-                            items[end..]
-                                .iter()
-                                .find_map(|v| v.t)
-                                .map_or(t.len_chars(), |p| p[0]),
-                        ]
+                    let after = items[end..].iter().find_map(|u| {
+                        u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
                     });
-                    self.gap(&mut plan, span, before, after);
+                    self.gap(&mut plan, span, start, prev, after);
                 }
             }
             i = end;
@@ -426,13 +445,13 @@ impl Document {
         let left_ink = !left.trim_matches(space).is_empty();
         let right_ink = !right.trim_matches(space).is_empty();
         if left_ink && !continuation && !prefix.contains(['\n', '\r']) {
-            prefix.insert_str(0, last_break(&before))
+            prefix.insert_str(0, separator(&before))
         }
         if right_ink
             && !suffix.contains(['\n', '\r'])
             && (slot.after.is_none() || after.contains(['\n', '\r']))
         {
-            suffix.push_str(last_break(&after))
+            suffix.push_str(separator(&after))
         }
         if t.chars_at(x)
             .take(suffix.chars().count())
@@ -511,6 +530,13 @@ impl Document {
             .iter()
             .find(|u| core(&self.source, u.s) == core(&self.source, s))
             .map(|u| u.record.id.clone());
+        if x == y
+            && self.units.iter().filter_map(|u| u.t).any(|[a, b]| {
+                a < x && x < b && ink(&self.target, [a, x]) && ink(&self.target, [x, b])
+            })
+        {
+            return Err(INVALID.into());
+        }
         let tickets = self.tickets.clone();
         self.disconnect(Some(s), (x < y).then_some(over));
         self.splice(Target, over, written, false, true);

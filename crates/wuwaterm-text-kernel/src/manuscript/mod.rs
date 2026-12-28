@@ -385,6 +385,7 @@ impl Document {
         };
         let units = Arc::make_mut(&mut self.units);
         for (s, t) in pairs {
+            let t = core(&self.target, t).unwrap();
             let mut unit = self.session.unit(s, Some(t), origin);
             let data = Arc::make_mut(&mut unit.record);
             data.group = group.clone();
