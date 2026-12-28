@@ -960,7 +960,7 @@ footer div { display:flex; gap:20px; }
 .context-edit-range, .context-edit-pager { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .context-edit-range { font-size:13px; color:var(--muted); }
 .context-apply-list { min-height:72px; overflow-y:auto; overscroll-behavior:contain; border-block:1px solid var(--line); }
-.context-apply-list .context-apply-row { display:flex; gap:8px; align-items:baseline; cursor:pointer; padding:10px 6px; margin:0; font-size:14px; line-height:1.55; }
+.context-apply-list .context-apply-row { display:flex; gap:8px; align-items:baseline; cursor:pointer; padding:10px 6px; margin:0; font-size:14px; line-height:1.55; font-weight:400; }
 .context-apply-row + .context-apply-row { border-top:1px solid var(--line); }
 .context-apply-row:has(:checked) { background:var(--raised); }
 .context-apply-row small { font-variant-numeric:tabular-nums; color:var(--muted); }

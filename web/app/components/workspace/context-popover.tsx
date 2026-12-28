@@ -672,7 +672,7 @@ function TargetCorrection({
               }} />
             <small>{index + 1}</small>
             <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
-              {replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
+              {selected.has(index) && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
               {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
           </label>;
         })}

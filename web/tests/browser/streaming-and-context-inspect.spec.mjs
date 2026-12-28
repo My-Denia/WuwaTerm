@@ -238,6 +238,7 @@ for (const [label, viewport] of [
     const original = lines.join('\n\n');
     const from = original.indexOf('Echo was');
     await fillEditor(page, '#review-target', original);
+    await expectEditorValue(page, '#review-target', original);
     await setEditorSelection(page, '#review-target', from, from + 4);
     await page.getByTestId('inspect-selection').click();
     await expect(popover).toBeVisible();
@@ -247,6 +248,7 @@ for (const [label, viewport] of [
     await page.getByTestId('context-apply-toggle').click();
     await replacement.fill('A reverberation');
     await expect(preview.locator('input:checked')).toHaveCount(1);
+    await expect(preview.locator('ins')).toHaveCount(1);
     const current = preview.locator('[aria-current=true]');
     await expect(current).toContainText('was only a sound');
     await expect(current.locator('ins')).toBeInViewport();
