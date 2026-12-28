@@ -20,7 +20,7 @@ import {
   setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { isLong, reviewAlignments, sameAlignments } from './long-review.ts';
+import { carryChecks, isLong, reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -505,6 +505,8 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
+  const state = host.getState();
+  const long = carryChecks(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
     phase: 'idle',
@@ -513,7 +515,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
     error: null,
     generation: host.rt.docGeneration,
     inFlight: false,
-    semantic: step.semantic,
+    semantic: long === step.semantic.long ? step.semantic : { ...step.semantic, long },
     contextTrimmed: false,
     tmReceipt: null,
   });
