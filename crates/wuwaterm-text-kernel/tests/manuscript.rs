@@ -48,6 +48,8 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
         &d,
         json!({"op":"align","pairs":p["proposed"],"action":"confirm"}),
     );
+    assert_eq!(read(&next, json!({"op":"protection","range":[0,7]})), 2);
+    assert!(read(&next, json!({"op":"memory"}))[1]["confirmed"].is_null());
     let file = saved(&next);
     let units = &file["units"];
     assert_ne!(units[0]["record"]["id"], units[1]["record"]["id"]);
@@ -246,7 +248,15 @@ fn one_line_can_hold_separate_blank_slots_and_excluded_words() {
 fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let d = open("甲\n甲\n丙", "A\nB\nC");
     let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
-    assert_eq!(review(&d, true)["rows"], json!([]));
+    assert!(review(&d, true)["rows"].is_null());
+    let explicit = execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":"甲","target":"A","alignments":[]}).to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    assert_eq!(review(&explicit, true)["rows"], json!([]));
     let d = change(
         &d,
         json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
@@ -415,10 +425,12 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
 fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph() {
     let s = "A\nA";
     let t = "X\nX";
-    let d = open(s, t);
     let d = change(
-        &d,
-        json!({"op":"align","pairs":plan(&d)["proposed"],"action":"confirm"}),
+        &open(s, ""),
+        json!({"op":"replace_target","target":t,"units":[
+            {"start":0,"end":1,"left":0,"right":1,"drafted":true},
+            {"start":2,"end":3,"left":2,"right":3,"drafted":true}
+        ]}),
     );
     let first = &saved(&d)["units"][0]["record"]["id"];
     let confirmed = change(
@@ -669,27 +681,39 @@ fn imported_target_proposals_keep_the_authors_inline_source_split() {
 
 #[test]
 fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
-    let d = change(&open("A\n\nA\n\nB", ""),
+    let d = change(
+        &open("A\n\nA\n\nB", ""),
         json!({"op":"replace_target","target":"X\n\nY\n\nZ","units":[
             {"start":0,"end":4,"left":0,"right":4,"drafted":true},
             {"start":6,"end":7,"left":6,"right":7,"drafted":true}
-        ]}));
+        ]}),
+    );
     let layout = read(&d, json!({"op":"layout"}));
     assert_eq!(layout[0][0]["divisions"], 2);
     let original = read(&d, json!({"op":"memory"}));
     assert_eq!(original.as_array().unwrap().len(), 2);
-    let split = change(&d, json!({"op":"align","action":"order","pairs":[
-        {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
-    ]}));
+    let split = change(
+        &d,
+        json!({"op":"align","action":"order","pairs":[
+            {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
+        ]}),
+    );
     let rows = read(&split, json!({"op":"memory"}));
-    assert_eq!(rows[2],original[1]);
-    assert_eq!(rows[0]["target"],json!([0,1]));
-    assert_eq!(rows[1]["target"],json!([3,4]));
+    assert_eq!(rows[2], original[1]);
+    assert_eq!(rows[0]["target"], json!([0, 1]));
+    assert_eq!(rows[1]["target"], json!([3, 4]));
     assert_ne!(rows[0]["id"], rows[1]["id"]);
     assert_ne!(rows[0]["id"], original[0]["id"]);
-    assert_eq!(rows[1]["automatic"],false);
-    let restored = execute(None,&json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
-        "target":"X\n\nY\n\nZ","state":saved(&split)}).to_string()).unwrap().0.unwrap();
+    assert_eq!(rows[1]["automatic"], false);
+    let restored = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
+        "target":"X\n\nY\n\nZ","state":saved(&split)})
+        .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
     // File handoff keeps identity and provenance, not permission to
     // overwrite the untouched reply from another editor session.
     assert_eq!(saved(&restored), saved(&split));
@@ -743,9 +767,12 @@ fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
 #[test]
 fn vacancies_and_unverified_translations_are_different() {
     let ranges = json!({"op":"translations","ranges":[[0,1],[2,3],[0,3]]});
-    assert_eq!(read(&open("A\nB", ""), ranges.clone()), json!([[],[],[]]));
+    assert_eq!(read(&open("A\nB", ""), ranges.clone()), json!([[], [], []]));
     for t in ["One", "One\nTwo"] {
-        assert_eq!(read(&open("A\nB", t), ranges.clone()), json!([null,null,null]));
+        assert_eq!(
+            read(&open("A\nB", t), ranges.clone()),
+            json!([null, null, null])
+        );
     }
 }
 
