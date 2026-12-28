@@ -22,6 +22,16 @@ fn read(d: &Document, a: Value) -> Value {
     assert!(next.is_none());
     serde_json::from_str::<Value>(&result).unwrap()[1].take()
 }
+fn reuse(d: &Document, matches: Value, expected: Value) -> Document {
+    let (next, result) = execute(
+        Some(d),
+        &json!({"op":"reuse","matches":matches}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()[1], expected);
+    next.unwrap()
+}
+
 fn saved(d: &Document) -> Value {
     read(d, json!({"op":"save","draft":false}))
 }
@@ -203,6 +213,38 @@ fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
 }
 
 #[test]
+fn memory_writes_on_both_sides_of_a_replacement_share_the_original_coordinates() {
+    let base = change(
+        &open("甲\n\n乙\n\n丙\n\n丁", "B"),
+        json!({"op":"align","action":"align","pairs":[{"source":{"start":3,"end":4},"target":{"start":0,"end":1}}]}),
+    );
+    let before = saved(&base);
+    let next = reuse(
+        &base,
+        json!([
+            [[0, 1], null, "🌙"],
+            [[3, 4], [0, 1], "two"],
+            [[6, 7], null, "C"],
+            [[9, 10], null, "D"]
+        ]),
+        json!([[0, 0, "🌙\n\n"], [0, 1, "two"], [1, 1, "\n\nC\n\nD"]]),
+    );
+    assert_eq!(
+        read(&next, json!({"op":"text","side":"target"})),
+        "🌙\n\ntwo\n\nC\n\nD"
+    );
+    assert_eq!(plan(&next)["pending"], json!([]));
+    let saved = saved(&next);
+    for (i, target) in [[0, 1], [3, 6], [8, 9], [11, 12]].iter().enumerate() {
+        assert_eq!(
+            saved["units"][i]["record"]["id"],
+            before["units"][i]["record"]["id"]
+        );
+        assert_eq!(saved["units"][i]["t"], json!(target));
+    }
+}
+
+#[test]
 fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
     let blank = open("甲\r\n乙\r\n丙\r\n丁", "");
     let d = change(
@@ -210,8 +252,8 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
         json!({"op":"align","action":"omit","pairs":[{"source":{"start":3,"end":4}}]}),
     );
     let old = saved(&d);
-    let reuse = json!({"op":"reuse","matches":[[[0,1],null,"one"],[[9,10],null,"four"]]});
-    let d = change(&d, reuse.clone());
+    let prefill = json!([[[0, 1], null, "one"], [[9, 10], null, "four"]]);
+    let d = reuse(&d, prefill.clone(), json!([[0, 0, "one\r\nfour"]]));
     let p = plan(&d);
     assert_eq!(p["done"].as_array().unwrap().len(), 2);
     assert_eq!(p["omitted"], json!([[3, 4]]));
@@ -221,7 +263,13 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
         old["units"][3]["record"]["id"]
     );
     assert_eq!(saved(&d)["units"][3]["record"]["origin"], "memory");
-    assert!(execute(Some(&d), &reuse.to_string()).is_err());
+    assert!(
+        execute(
+            Some(&d),
+            &json!({"op":"reuse","matches":prefill}).to_string()
+        )
+        .is_err()
+    );
     let d = change(&d, json!({"op":"reuse","matches":[[[6,7],null,"three"]]}));
     assert_eq!(plan(&d)["pending"], json!([]));
     let blank = change(&d, json!({"op":"replace_target","target":"","units":[]}));
@@ -236,9 +284,10 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
     );
     let wrong = json!({"op":"reuse","matches":[[[0,1],[0,3],"X"]]});
     assert!(execute(Some(&d), &wrong.to_string()).is_err());
-    let d = change(
+    let d = reuse(
         &d,
-        json!({"op":"reuse","matches":[[[0,1],[4,7],"X"],[[2,3],[0,3],"Second"]]}),
+        json!([[[0, 1], [4, 7], "X"], [[2, 3], [0, 3], "Second"]]),
+        json!([[0, 3, "Second"], [4, 7, "X"]]),
     );
     assert_eq!(read(&d, json!({"op":"text","side":"target"})), "Second\nX");
     let slots = read(&d, json!({"op":"memory"}));

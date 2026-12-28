@@ -3,11 +3,12 @@ use super::*;
 /// Ascending replacements in the original text. The right boundary of one
 /// change is the anchor for the following unchanged run. The two sides of
 /// a reviewed range have opposite affinity at an insertion.
-struct Changes(Vec<[usize; 4]>);
+pub(super) struct Changes(Vec<[usize; 4]>);
 
 impl Changes {
-    fn new(edits: Vec<[usize; 3]>) -> Result<Self> {
-        let mut runs = Vec::with_capacity(edits.len());
+    pub(super) fn new(edits: impl IntoIterator<Item = [usize; 3]>) -> Result<Self> {
+        let edits = edits.into_iter();
+        let mut runs = Vec::with_capacity(edits.size_hint().0);
         let (mut old, mut new) = (0, 0);
         for [a, b, len] in edits {
             if a < old || b < a || b > usize::MAX / 2 {
@@ -24,6 +25,15 @@ impl Changes {
             old = b;
         }
         Ok(Self(runs))
+    }
+
+    pub(super) fn start(&self, i: usize) -> usize {
+        self.0[i][2]
+    }
+
+    pub(super) fn untouched(&self, span: Span) -> Option<Span> {
+        let (a, b, hit) = self.position(span).ok()?;
+        (!hit).then_some([a, b])
     }
 
     fn position(&self, [a, b]: Span) -> Result<(usize, usize, bool)> {
