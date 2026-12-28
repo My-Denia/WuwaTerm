@@ -157,6 +157,8 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                     .collect::<Vec<_>>(),
             );
         }
+        Action::Asked => return read(doc.asked()),
+        Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
         Action::Receipt { start } => return read(doc.receipt(start)),
         Action::Reuse { matches } => {
