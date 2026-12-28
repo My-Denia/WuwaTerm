@@ -62,7 +62,13 @@ dropped.
   `old_text_unavailable` at the next re-review and returns to needing reconfirmation; the
   decision itself is kept.
 - A `semantic_history` snapshot includes only segments whose current slice still equals the
-  content that was sent to Core, at most 64 segments.
+  content that was sent to Core, at most 64 segments. The saved ordinal is for
+  display. On open the latest snapshot must match both texts and direction.
+  Both scalar ranges must identify the same ready review window. The report
+  revisions and issue IDs are verified against that window before display.
+  Opening the file makes no review request. Saved suggestions are marked as
+  history. They do not count as current coverage in the workbench or Markdown
+  report, or prevent a new check at the user's request.
 - Processing the same occurrence again replaces the earlier decision for it.
 - At 128 decisions the workbench refuses a new decision and says so.
 - Precedents and request context are never written into the manuscript.

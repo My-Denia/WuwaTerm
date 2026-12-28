@@ -14,7 +14,7 @@ const span = (text, start, end) => ({ start, end, text: Array.from(text).slice(s
 
 async function setup(source, target, issueSpec) {
   const result = {
-    id: 'r1', segmentKey: 'k', index: 0, sentSource: source, sentTarget: target, imported: false,
+    id: 'r1', direction: 'zh', sentSource: source, sentTarget: target, imported: false,
     report: { term_basis: { dictionary_revision: HEX, matcher_revision: HEX }, issues: [] },
     doc: { source, target, sourceRevision: await revisionOf(source), targetRevision: await revisionOf(target) },
     region: { source: { start: 0, end: Array.from(source).length }, target: { start: 0, end: Array.from(target).length } },

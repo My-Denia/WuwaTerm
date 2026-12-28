@@ -62,16 +62,12 @@ export function mapRegion(region, splice) {
   if (splice === null || splice === undefined) return { start: region.start, end: region.end };
   const { start: s, oldEnd, newEnd } = splice;
   const point = (p, isEnd) => {
-    if (p <= s) return p;
+    if (p < s || (p === s && isEnd)) return p;
     if (p >= oldEnd) return p + (newEnd - oldEnd);
     return isEnd ? newEnd : s;
   };
   const start = point(region.start, false);
   return { start, end: Math.max(start, point(region.end, true)) };
-}
-
-export function segmentKey(direction, sourceCore, targetCore) {
-  return JSON.stringify([direction, sourceCore, targetCore]);
 }
 
 // ---- precedents and context ----
@@ -422,26 +418,6 @@ export function semanticTextsWithinBudget({ payload, candidates, currentTexts })
       dropped++;
     }
   }
-}
-
-/** Reference snapshot of the segments whose current text still equals what was sent. */
-export function historySnapshot({ source, target, direction, segments }) {
-  const s = scalars(source);
-  const t = scalars(target);
-  const ok = (chars, region, sent) => Number.isSafeInteger(region?.start) && Number.isSafeInteger(region?.end)
-    && region.start >= 0 && region.start <= region.end && region.end <= chars.length
-    && chars.slice(region.start, region.end).join('') === sent;
-  const kept = segments
-    .filter(seg => ok(s, seg.sourceRegion, seg.sentSource) && ok(t, seg.targetRegion, seg.sentTarget))
-    .sort((a, b) => a.segment_index - b.segment_index)
-    .slice(0, 64)
-    .map(seg => ({
-      segment_index: seg.segment_index,
-      source_start: seg.sourceRegion.start, source_end: seg.sourceRegion.end,
-      target_start: seg.targetRegion.start, target_end: seg.targetRegion.end,
-      report: seg.report,
-    }));
-  return kept.length === 0 ? null : { source, target, direction, segments: kept };
 }
 
 export const EXPORT_STATUSES = Object.freeze(['pending', 'accepted', 'adjusted', 'ignored', 'needs_reconfirmation', 'previously_applied', 'stale']);

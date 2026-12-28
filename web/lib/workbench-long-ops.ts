@@ -266,7 +266,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   const placed = state.semantic.placed.find(item => item.id === command.placedId);
   if (!placed) return { applied: false, reason: 'missing' };
   const result = state.semantic.results.find(item => item.id === placed.resultId);
-  if (!result) return { applied: false, reason: 'missing' };
+  if (!result?.doc) return { applied: false, reason: 'missing' };
 
   const startDraft = state.draft;
   const startEpoch = host.rt.documentEpoch;

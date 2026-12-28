@@ -14,7 +14,7 @@ import { REPORT_V4, REPORT_V5, REVIEW_FEATURE_AMBIGUOUS_MENTION, recoverSpan, va
 import { revisionOf } from './review-report.js';
 import { SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse, verifySemanticReviewIdentity } from './semantic-review.js';
 import { contextBefore, fitRequestBody, initialRun, nextToSend, runReducer, selectPrecedents } from './semantic-run.js';
-import { addSegmentResult, decisionFor, placeSemanticResult } from './semantic-state.js';
+import { addSegmentResult, checkedThisSession, decisionFor, placeSemanticResult } from './semantic-state.js';
 import type { UiLanguage } from './ui-language.ts';
 import type {
   Decision, Draft, LongCtx, Pair, PairView, RunItem, RunKind, RunState,
@@ -170,19 +170,23 @@ export function precedentItems(host: WorkbenchHost, d: Draft, state: SemanticSta
 async function placeSemantic(
   host: WorkbenchHost,
   sentDoc: Draft, pair: Pair, sentSource: string, sentTarget: string,
-  report: SemanticReport, key: string, canApply: () => boolean,
+  report: SemanticReport, canApply: () => boolean,
 ): Promise<boolean> {
-  const [sourceRevision, targetRevision] = await Promise.all([revisionOf(sentDoc.source), revisionOf(sentDoc.target)]);
+  let doc = null;
+  if (report.issues.length) {
+    const [sourceRevision, targetRevision] = await Promise.all([revisionOf(sentDoc.source), revisionOf(sentDoc.target)]);
+    doc = { source: sentDoc.source, target: sentDoc.target, sourceRevision, targetRevision };
+  }
   if (!canApply()) return false;
-  const current = host.getState().draft;
   const placement = placeSemanticResult({
-    id: host.uid(), sentDoc, current, pair, sentSource, sentTarget, report, key, sourceRevision, targetRevision,
+    id: host.uid(), sentDoc, current: host.getState().draft, pair, sentSource, sentTarget, report, doc,
   });
-  if (!placement || !canApply()) return false;
-  host.applySemantic(state => addSegmentResult(state, placement.result, placement.placed, [
-    { revision: sourceRevision, text: sentDoc.source },
-    { revision: targetRevision, text: sentDoc.target },
-  ]) as SemanticState);
+  if (!placement) return false;
+  const texts = doc ? [
+    { revision: doc.sourceRevision, text: doc.source },
+    { revision: doc.targetRevision, text: doc.target },
+  ] : [];
+  host.applySemantic(state => addSegmentResult(state, placement.result, placement.placed, texts) as SemanticState);
   return true;
 }
 
@@ -232,7 +236,7 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
     }
     const ok = await placeSemantic(
       host,
-      d, found.pair, found.sCore, found.tCore, report, found.key,
+      d, found.pair, found.sCore, found.tCore, report,
       () => live() && (host.getState().basis === sentBasis || sameV3Basis(host.getState().basis, sentBasis)),
     );
     if (!live()) return;
@@ -334,8 +338,8 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
 
 export function startSemanticRun(host: WorkbenchHost, only?: PairView[], lang?: UiLanguage): void {
   if (lang) host.setState({ lang });
-  const list = only ?? host.viewsFor().items.filter(v => v.pair.status === 'ready' && !v.result);
-  startBatch(host, 'semantic', list.map(v => ({ key: v.itemKey, index: v.pair.index })));
+  const list = only ?? host.viewsFor().items.filter(v => v.pair.status === 'ready' && !checkedThisSession(v.result));
+  startBatch(host, 'semantic', list.map(v => ({ key: String(v.pair.index), index: v.pair.index })));
 }
 
 export function startTermRun(host: WorkbenchHost, onlyIndices?: readonly number[]): void {

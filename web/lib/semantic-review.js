@@ -222,7 +222,7 @@ function validIssue(issue, sourceChars, targetChars) {
  * @param {unknown} body
  * @param {unknown} source
  * @param {unknown} target
- * @returns {body is SemanticReport & { source_revision: string, target_revision: string }}
+ * @returns {body is SemanticReport}
  */
 export function validSemanticReviewResponse(body, source, target) {
   if (!exactKeys(body, RESPONSE_KEYS) || typeof source !== 'string' || typeof target !== 'string') return false;
@@ -271,7 +271,7 @@ export async function semanticIssueId(category, sourceRevision, targetRevision, 
  * The response belongs to exactly the texts that were sent, and every id is
  * bound to its occurrence. The fingerprint is not recomputed: it needs Python's
  * casefold, and it only finds candidates.
- * @param {SemanticReport & { source_revision: string, target_revision: string }} body
+ * @param {SemanticReport} body
  * @param {string} source
  * @param {string} target
  * @returns {Promise<boolean>}
