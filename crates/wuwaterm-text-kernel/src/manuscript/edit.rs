@@ -459,7 +459,9 @@ impl Document {
             } else {
                 // Replacing an entire target by differently segmented text
                 // cannot confer ownership of any new line.
-                if many || includes(r, span) && breaks(&original).count() != breaks(&now).count() {
+                if many
+                    || breaks(&original).count() != breaks(&now).count() && !words(&original, &now)
+                {
                     unit.reset(Doubt);
                     return true;
                 }
