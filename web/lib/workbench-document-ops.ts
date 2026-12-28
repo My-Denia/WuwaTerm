@@ -73,7 +73,7 @@ function keptPick(state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'draft'>): Dr
   return state.workspaceMode === 'quick' ? state.draft.direction : null;
 }
 
-export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = ''): void {
+export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = '', pairing?: PairAction): void {
   const state = host.getState();
   const before = state.draft;
   const { history } = host.pushUndo();
@@ -83,7 +83,7 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docGeneration += 1;
   if (next.alignments?.length && next.alignments !== before.alignments) startDocument(next);
   else followDraft(before, next);
-  const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
+  const nextSemantic = mapSemanticEdit(state.semantic, before, next, undefined, pairing) as SemanticState;
   host.setState({
     history,
     phase: 'idle',
@@ -254,7 +254,7 @@ export function recordAlignment(
   editDraft(host, next, {
     confirm: 'alignmentRecorded', order: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
     pending: 'alignmentWaiting', omit: 'alignmentSkipped',
-  }[action]);
+  }[action], action);
   return true;
 }
 
