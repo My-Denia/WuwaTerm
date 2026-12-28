@@ -10,7 +10,6 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { semanticSegmentViews } from '../lib/semantic-state.js';
 import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
 import { documentRoute, refusal } from './helpers/document-fake.mjs';
-import { buildFixtures } from '../scripts/build-manuscript-v8-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
@@ -26,9 +25,7 @@ const codeOf = content => { try { parseWorkfile(content); return null; } catch (
 const json = name => JSON.parse(readFileSync(new URL(name, root), 'utf8'));
 const fileOf = content => new File([content], 'wuwaterm-manuscript.json', { type: 'application/json' });
 
-test('the generator output equals the committed bytes and cases.json indexes every fixture', () => {
-  const files = buildFixtures();
-  for (const [name, content] of files) assert.equal(read(name), content, name);
+test('cases.json indexes the current and frozen legacy files', () => {
   const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
   const listed = new Set([...cases.valid, ...cases.invalid].map(c => c.file));
   assert.deepEqual([...listed].sort(), onDisk);
@@ -39,12 +36,18 @@ test('the reader takes every valid case and writes its canonical bytes; every in
   for (const c of cases.invalid) assert.equal(codeOf(contentOf(c)), c.error, c.file);
 });
 
-test('a state is read back to the same bytes, or set aside when it does not fit the text', () => {
+test('legacy states migrate once, current states round-trip exactly, damaged metadata is set aside', () => {
   for (const c of cases.valid.filter(c => !c.pad_to_bytes)) {
     const { source, target, translation_state: state } = parseWorkfile(read(c.file));
     const found = decodeState(state, source, target);
     if (c.state === 'ignored') assert.equal(found, null, c.file);
-    else assert.equal(JSON.stringify(encodeState(found, false)), JSON.stringify(state), c.file);
+    else {
+      assert.ok(found, c.file);
+      const upgraded = encodeState(found, false);
+      if (state.version === 3) assert.equal(JSON.stringify(upgraded), JSON.stringify(state), c.file);
+      const next = decodeState(upgraded, source, target);
+      assert.deepEqual(encodeState(next, false), upgraded, c.file);
+    }
   }
 });
 

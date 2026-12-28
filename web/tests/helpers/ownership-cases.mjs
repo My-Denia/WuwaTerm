@@ -36,6 +36,9 @@ export function played(item) {
       assert.equal(result === null, step.expect_none ?? false);
       if (result === null) break;
       doc = result;
+    } else if (op === 'confirm_order') {
+      assert.ok(plan(doc).proposed.length);
+      doc = realign(doc, plan(doc).proposed, 'confirm');
     } else if (op === 'plan') doc = plan(doc, step.missing ? { missing: step.missing } : undefined).document;
     else if (op === 'save') doc = decodeState(encodeState(doc, false), doc.source, doc.target);
     else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text, hand: step.hand }]);
@@ -69,6 +72,8 @@ export function playedLines(item) {
   for (const { op, ...step } of item.edits) {
     const doc = documentOf(draft);
     if (op === 'undo') draft = undo.pop();
+    else if (op === 'confirm_order') next(realign(doc, plan(doc).proposed, 'confirm'));
+    else if (op === 'missing') next(plan(doc, { missing: step }).document);
     else if (op === 'machine') next(mark(plan(standing(doc, null)), (sent = doc.source)));
     else if (op === 'land') next(land(doc, sent, sent, step.start, step.end, step.text));
     else if (op === 'retranslate') {
