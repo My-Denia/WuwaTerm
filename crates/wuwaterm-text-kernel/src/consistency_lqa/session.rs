@@ -18,17 +18,20 @@ impl LqaSession {
     /// Parse a snapshot and run the analysis once.
     ///
     /// The request is the same strict snapshot object the stateless scan
-    /// accepts, without `include_anchor_renderings` (that is a scan option).
+    /// accepts, without the optional review details.
     pub fn open(input: &str) -> Result<Self, &'static str> {
         let doc: Snapshot = parse_request(input)?;
         let analysis = scan::analyze(&doc)?;
         Ok(Self { doc, analysis })
     }
 
-    /// Scan the cached analysis. Accepts `{ "include_anchor_renderings": bool }`.
+    /// Project the requested details from the cached analysis.
     pub fn scan_json(&self, input: &str) -> String {
         envelope(parse_request::<ScanOptions>(input).map(|options| {
-            scan::scan_with_analysis(&self.analysis, options.include_anchor_renderings)
+            self.analysis
+                .report
+                .clone()
+                .details(&self.doc, &self.analysis.local, options)
         }))
     }
 

@@ -307,20 +307,27 @@ fn annotation(line: &str) -> Option<(&str, &str)> {
     proper(latin, 1).then_some((latin, m.get(2)?.as_str()))
 }
 
-fn brackets(a: &str, b: &str) -> Option<Pair> {
-    let pair = match (whole(a), whole(b)) {
+// Each result must borrow its own side, even when only one side
+// contains the bilingual annotation. Review uses the actual spans.
+fn brackets<'a>(a: &'a str, b: &'a str) -> Option<(&'a str, &'a str)> {
+    fn matched<'a>(line: &'a str, label: &str) -> Option<&'a str> {
+        let start = line.find(label)?;
+        Some(&line[start..start + label.len()])
+    }
+    Some(match (whole(a), whole(b)) {
         (Some((x, y)), Some((u, v))) if x == u => (y, v),
         (Some((x, y)), Some((u, v))) if y == v || (x == v && y == u) => (x, u),
         _ => match (annotation(a), annotation(b)) {
             (Some((x, y)), Some((u, v))) if x == u => (y, v),
-            (Some((x, y)), None) if b.contains(y) => (x, y),
-            (Some((x, y)), None) if b.contains(x) => (y, x),
-            (None, Some((x, y))) if a.contains(y) => (y, x),
-            (None, Some((x, y))) if a.contains(x) => (x, y),
+            (Some((x, y)), None) => matched(b, y)
+                .map(|v| (x, v))
+                .or_else(|| matched(b, x).map(|v| (y, v)))?,
+            (None, Some((x, y))) => matched(a, y)
+                .map(|u| (u, x))
+                .or_else(|| matched(a, x).map(|u| (u, y)))?,
             _ => return None,
         },
-    };
-    Some((pair.0.into(), pair.1.into()))
+    })
 }
 
 fn title(line: &str) -> Option<&str> {
@@ -344,7 +351,7 @@ fn title(line: &str) -> Option<&str> {
 }
 
 // Keep all local observations for review. Only the ledger applies first-wins.
-pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
+pub(crate) fn candidates<'a>(source: &'a str, target: &'a str) -> Vec<(&'a str, &'a str)> {
     if source.lines().count() != target.lines().count() {
         return vec![];
     }
@@ -352,20 +359,20 @@ pub(crate) fn candidates(source: &str, target: &str) -> Vec<Pair> {
     let aligned = source.lines().zip(target.lines());
     for (a, b) in aligned.clone() {
         if let (Some(x), Some(y)) = (speaker(a), speaker(b)) {
-            pairs.push((x.into(), y.into()))
+            pairs.push((x, y))
         }
     }
     for (a, b) in aligned.clone() {
         if let (Some((x, p)), Some((y, q))) = (quoted(a), quoted(b)) {
             if p || q || proper(x, 2) || proper(y, 2) {
-                pairs.push((x.into(), y.into()))
+                pairs.push((x, y))
             }
         }
     }
     pairs.extend(aligned.clone().filter_map(|(a, b)| brackets(a, b)));
     for (a, b) in aligned {
         if let (Some(x), Some(y)) = (title(a), title(b)) {
-            pairs.push((x.into(), y.into()))
+            pairs.push((x, y))
         }
     }
     pairs
@@ -402,9 +409,10 @@ fn harvest(input: Input) -> Result<Harvest, &'static str> {
         .map(|(s, _)| source_key(s))
         .collect();
     let verified = official_pairs
-        .into_iter()
-        .filter(|(s, t)| source_text.contains(s) && target_text.contains(t));
-    let side = |s: String| {
+        .iter()
+        .filter(|(s, t)| source_text.contains(s) && target_text.contains(t))
+        .map(|(s, t)| (s.as_str(), t.as_str()));
+    let side = |s: &str| {
         s.trim()
             .chars()
             .take(60)
