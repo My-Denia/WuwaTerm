@@ -1,5 +1,122 @@
 use super::*;
 
+/// A review window may cover several units. Its result cannot follow a
+/// matching string into a different occurrence. During editing we only
+/// need the ranges the editor moved. A saved file may predate that edit
+/// history, so only that path accepts the stored source fingerprints.
+#[derive(Deserialize)]
+pub(super) struct ReviewMap {
+    old: Vec<Span>,
+    new: Vec<Span>,
+    splice: Option<[usize; 3]>,
+    saved: Option<(Vec<String>, Vec<String>)>,
+    current: Option<usize>,
+    completed: Vec<usize>,
+}
+
+impl ReviewMap {
+    pub(super) fn resolve(self) -> Result<Value> {
+        let mut old = self.old;
+        let new = self.new;
+        if old
+            .iter()
+            .chain(&new)
+            .any(|&[a, b]| a > b || b > usize::MAX / 2)
+        {
+            return Err(INVALID.into());
+        }
+        let mut cursor = self.current.and_then(|i| old.get(i)).map(|s| s[0]);
+        if let Some([start, end, to]) = self.splice {
+            if start > end || start > to || to > usize::MAX / 2 || self.saved.is_some() {
+                return Err(INVALID.into());
+            }
+            cursor = cursor.map(|p| {
+                if p < start {
+                    p
+                } else {
+                    to + p.saturating_sub(end)
+                }
+            });
+            for range in &mut old {
+                // An edit inside the source invalidates the check. At the
+                // boundaries the existing content, not the insertion, moves.
+                *range = if start < range[1] && end > range[0] {
+                    [0, 0]
+                } else {
+                    edit::mapped(*range, [start, end], to - start).unwrap_or_default()
+                };
+            }
+        }
+        let mut locations = HashMap::new();
+        for (i, &[a, b]) in old.iter().enumerate().filter(|(_, s)| s[0] < s[1]) {
+            locations
+                .entry(a)
+                .and_modify(|v| *v = None)
+                .or_insert(Some((i, b)));
+        }
+        let mut owner = vec![None; new.len()];
+        let mut used = vec![false; old.len()];
+        if let Some((before, after)) = &self.saved
+            && (before.len() != old.len() || after.len() != new.len())
+        {
+            return Err(INVALID.into());
+        }
+        for (j, &[a, b]) in new.iter().enumerate() {
+            if a < b
+                && let Some(Some((i, stop))) = locations.remove(&a)
+                && (b == stop || self.saved.as_ref().is_some_and(|(x, y)| x[i] == y[j]))
+            {
+                owner[j] = Some(i);
+                used[i] = true;
+            }
+        }
+        if let Some((before, after)) = &self.saved {
+            // Count the whole input, including already assigned occurrences.
+            // Matching the last two leftovers can turn a new copy into a
+            // deleted paragraph's reviewed translation.
+            let mut unique = HashMap::new();
+            for (i, key) in before.iter().enumerate() {
+                unique
+                    .entry(key)
+                    .and_modify(|v| *v = None)
+                    .or_insert(Some(i));
+            }
+            let mut seen = HashSet::new();
+            for key in after {
+                if !seen.insert(key) {
+                    unique.remove(key);
+                }
+            }
+            for (j, key) in after.iter().enumerate() {
+                if owner[j].is_none()
+                    && let Some(&Some(i)) = unique.get(key)
+                    && !used[i]
+                    && old[i][0] < old[i][1]
+                    && new[j][0] < new[j][1]
+                {
+                    owner[j] = Some(i);
+                }
+            }
+        }
+        let current = self
+            .current
+            .and_then(|i| owner.iter().position(|v| *v == Some(i)))
+            .or_else(|| {
+                let pos = cursor?;
+                new.iter()
+                    .position(|s| s[1] > pos)
+                    .or_else(|| new.len().checked_sub(1))
+            });
+        let done: HashSet<_> = self.completed.into_iter().collect();
+        let completed: Vec<_> = owner
+            .iter()
+            .enumerate()
+            .filter_map(|(j, i)| i.filter(|k| done.contains(k)).map(|_| j))
+            .collect();
+        Ok(json!({"owner":owner,"current":current,"completed":completed}))
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Row {
     source: Span,
