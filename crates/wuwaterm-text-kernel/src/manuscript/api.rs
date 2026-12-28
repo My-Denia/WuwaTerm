@@ -29,11 +29,15 @@ enum Action {
     },
     Plan {
         missing: Option<Span>,
+        #[serde(default)]
+        split: bool,
     },
     Segments {
         pairs: Vec<Pair>,
     },
-    Mark,
+    Mark {
+        ranges: Option<Vec<Span>>,
+    },
     Asked,
     Land {
         range: Span,
@@ -181,15 +185,19 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
         Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
-        Action::Plan { missing: None } => return read(doc.plan(true)),
+        Action::Plan {
+            missing: None,
+            split,
+        } => return read(doc.detailed_plan(split)),
         Action::Plan {
             missing: Some([start, count]),
+            split,
         } => {
             new.answer(start, count)?;
-            let result = encode(new.plan(true))?;
+            let result = encode(new.detailed_plan(split))?;
             return next(new, result);
         }
-        Action::Mark => new.mark(),
+        Action::Mark { ranges } => new.mark(ranges)?,
         Action::Land {
             range,
             sent,
