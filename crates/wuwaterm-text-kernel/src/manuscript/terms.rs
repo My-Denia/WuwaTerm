@@ -82,11 +82,19 @@ impl Place {
 }
 
 fn normalize(mut s: String, english: bool) -> String {
-    if !s.is_ascii() && is_nfkc_quick(s.chars()) != IsNormalized::Yes {
+    // Plain English and Han text with ideographic punctuation is already
+    // NFKC and only its ASCII bytes have case. Any other scalar (including
+    // combining marks or fullwidth forms) sends the entire string through
+    // the Unicode path so normalization never breaks a combining sequence.
+    let plain = s.is_ascii()
+        || s.chars().all(|c| {
+            c.is_ascii() || crate::gating::is_cjk(c) || matches!(c, '\u{3001}'..='\u{3029}')
+        });
+    if !plain && is_nfkc_quick(s.chars()) != IsNormalized::Yes {
         s = s.nfkc().collect();
     }
     if english {
-        if !s.is_ascii() {
+        if !plain && !s.is_ascii() {
             return s.to_lowercase();
         }
         s.make_ascii_lowercase();
@@ -207,7 +215,7 @@ impl Terms {
             for m in &g.members {
                 let p = &self.places[m.index];
                 if p.verdict != Verdict::NotEvaluated {
-                    let rendering = p.target.map(|t| text(&doc.target, t));
+                    let rendering = p.target.map(|[a, b]| doc.target.slice(a..b));
                     if let Some(other) = &first {
                         different |= other != &rendering;
                     } else {
@@ -249,4 +257,21 @@ fn whole_word(body: &str, start: usize, end: usize) -> bool {
                 .strip_prefix(suffix)
                 .is_some_and(|s| !s.chars().next().is_some_and(char::is_alphanumeric))
         })
+}
+
+#[test]
+fn review_normalization_agrees_with_unicode_for_mixed_scripts() {
+    let plain: String = ('\0'..='\u{7f}')
+        .chain('\u{3001}'..='\u{3029}')
+        .chain('\u{3400}'..='\u{9fff}')
+        .collect();
+    for input in [
+        plain.as_str(),
+        "Écho E\u{301}cho ÉＣＨＯ ㈠",
+        "Rover、漂泊者。",
+    ] {
+        let expected: String = input.nfkc().collect();
+        assert_eq!(normalize(input.into(), false), expected);
+        assert_eq!(normalize(input.into(), true), expected.to_lowercase());
+    }
 }
