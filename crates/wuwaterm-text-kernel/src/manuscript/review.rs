@@ -1,14 +1,73 @@
 use super::*;
 
-/// A review window may cover several units. Its result cannot follow a
-/// matching string into a different occurrence. During editing we only
-/// need the ranges the editor moved. A saved file may predate that edit
-/// history, so only that path accepts the stored source fingerprints.
+/// Ascending replacements in the original text. The right boundary of one
+/// change is the anchor for the following unchanged run. The two sides of
+/// a reviewed range have opposite affinity at an insertion.
+struct Changes(Vec<[usize; 4]>);
+
+impl Changes {
+    fn new(edits: Vec<[usize; 3]>) -> Result<Self> {
+        let mut runs = Vec::with_capacity(edits.len());
+        let (mut old, mut new) = (0, 0);
+        for [a, b, len] in edits {
+            if a < old || b < a || b > usize::MAX / 2 {
+                return Err(INVALID.into());
+            }
+            let start = new + (a - old);
+            new = start
+                .checked_add(len)
+                .filter(|n| *n <= usize::MAX / 2)
+                .ok_or(INVALID)?;
+            if a != b || len != 0 {
+                runs.push([a, b, start, new]);
+            }
+            old = b;
+        }
+        Ok(Self(runs))
+    }
+
+    fn position(&self, [a, b]: Span) -> Result<(usize, usize, bool)> {
+        if a > b || b > usize::MAX / 2 {
+            return Err(INVALID.into());
+        }
+        let i = self.0.partition_point(|&[_, end, ..]| end <= a);
+        let shift = |p: usize, index: usize| {
+            if index == 0 {
+                p
+            } else {
+                let [_, end, _, to] = self.0[index - 1];
+                to + p.saturating_sub(end)
+            }
+        };
+        if let Some(&[start, _, from, _]) = self.0.get(i)
+            && start < b
+        {
+            let last = self.0.partition_point(|&[start, ..]| start < b);
+            return Ok((shift(a, i).min(from), shift(b, last), true));
+        }
+        Ok((shift(a, i), shift(b, i), false))
+    }
+}
+
+/// Map review ranges through the same transaction as their text. A touched
+/// range retains its location for navigation, never permission to apply it.
+pub(super) fn positions(
+    edits: Vec<[usize; 3]>,
+    ranges: Vec<Span>,
+) -> Result<Vec<(usize, usize, bool)>> {
+    let changes = Changes::new(edits)?;
+    ranges.into_iter().map(|r| changes.position(r)).collect()
+}
+
+/// A saved file may predate the editor's history. Only reopening can use
+/// the stored source fingerprints to recover a moved review window.
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct ReviewMap {
     old: Vec<Span>,
     new: Vec<Span>,
-    splice: Option<[usize; 3]>,
+    #[serde(default)]
+    edits: Vec<[usize; 3]>,
     saved: Option<(Vec<String>, Vec<String>)>,
     current: Option<usize>,
     completed: Vec<usize>,
@@ -18,34 +77,19 @@ impl ReviewMap {
     pub(super) fn resolve(self) -> Result<Value> {
         let mut old = self.old;
         let new = self.new;
-        if old
-            .iter()
-            .chain(&new)
-            .any(|&[a, b]| a > b || b > usize::MAX / 2)
+        if new.iter().any(|&[a, b]| a > b || b > usize::MAX / 2)
+            || (!self.edits.is_empty() && self.saved.is_some())
         {
             return Err(INVALID.into());
         }
-        let mut cursor = self.current.and_then(|i| old.get(i)).map(|s| s[0]);
-        if let Some([start, end, to]) = self.splice {
-            if start > end || start > to || to > usize::MAX / 2 || self.saved.is_some() {
-                return Err(INVALID.into());
+        let changes = Changes::new(self.edits)?;
+        let mut cursor = None;
+        for (i, range) in old.iter_mut().enumerate() {
+            let (a, b, hit) = changes.position(*range)?;
+            if self.current == Some(i) {
+                cursor = Some(a);
             }
-            cursor = cursor.map(|p| {
-                if p < start {
-                    p
-                } else {
-                    to + p.saturating_sub(end)
-                }
-            });
-            for range in &mut old {
-                // An edit inside the source invalidates the check. At the
-                // boundaries the existing content, not the insertion, moves.
-                *range = if start < range[1] && end > range[0] {
-                    [0, 0]
-                } else {
-                    edit::mapped(*range, [start, end], to - start).unwrap_or_default()
-                };
-            }
+            *range = if hit { [0, 0] } else { [a, b] };
         }
         let mut locations = HashMap::new();
         for (i, &[a, b]) in old.iter().enumerate().filter(|(_, s)| s[0] < s[1]) {
