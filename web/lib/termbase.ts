@@ -10,6 +10,9 @@ import type {
   ContractTermbaseEntryV1, ContractTermbaseV1, TermbaseDirection, TermbaseKind,
 } from './generated/termbase-contract.ts';
 
+import { buildSurfaceRegExp } from './text-surface-helpers.ts';
+import { offsets } from './text-offsets.js';
+
 export { TERMBASE_FORMAT, TERMBASE_DIRECTION_VALUES, TERMBASE_KIND_VALUES };
 export type { TermbaseDirection, TermbaseKind };
 export type TermbaseEntry = ContractTermbaseEntryV1;
@@ -483,18 +486,6 @@ export function inferDirection(text: string): TermbaseDirection {
 
 export { inferAutoTranslationDirection } from './direction.js';
 
-// A word character for boundary purposes: a letter, digit or underscore that is not CJK, since CJK text has no spaces.
-const WORD = String.raw`(?!\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul})[\p{L}\p{N}_]`;
-const WORD_AT_START = new RegExp(`^${WORD}`, 'u');
-const WORD_AT_END = new RegExp(`${WORD}$`, 'u');
-const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&');
-
-function surfaceRegExp(surface: string): RegExp {
-  const before = WORD_AT_START.test(surface) ? `(?<!${WORD})` : '';
-  const after = WORD_AT_END.test(surface) ? `(?!${WORD})` : '';
-  return new RegExp(`${before}${escapeRegExp(surface)}${after}`, 'giu');
-}
-
 /**
  * The entries of one direction whose source surface occurs literally in `text`, case-insensitively and, where the surface
  * begins or ends with a letter or digit, only as a whole word. Offsets are scalar offsets into the scanned text. Matched
@@ -509,25 +500,13 @@ export function matchTermbase(entries: readonly TermbaseEntry[], text: string, d
     scanned = scanned.slice(0, MATCH_TEXT_LIMIT);
     if (/[\uD800-\uDBFF]$/.test(scanned)) scanned = scanned.slice(0, -1);
   }
-  const ascii = !/[^\u0000-\u007f]/.test(scanned);
-  // UTF-16 index to scalar offset; only a text with astral characters needs the table.
-  const scalarAt = ascii ? (index: number) => index : (() => {
-    const offsets = new Map<number, number>();
-    let scalar = 0;
-    for (let unit = 0; unit < scanned.length; scalar += 1) {
-      offsets.set(unit, scalar);
-      unit += scanned.codePointAt(unit)! > 0xffff ? 2 : 1;
-    }
-    offsets.set(scanned.length, scalar);
-    return (index: number) => offsets.get(index) ?? scalar;
-  })();
-
+  const { point: scalarAt } = offsets(scanned);
   const matches: TermbaseMatch[] = [];
   for (const entry of entries) {
     if (entry.direction !== direction) continue;
     const spans: TermbaseSpan[] = [];
     let count = 0;
-    for (const hit of scanned.matchAll(surfaceRegExp(entry.source))) {
+    for (const hit of scanned.matchAll(buildSurfaceRegExp(entry.source, true))) {
       count += 1;
       if (spans.length < MATCH_SPANS_PER_ENTRY) {
         const start = hit.index!;
