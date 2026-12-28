@@ -5,7 +5,6 @@ import {
   LOCAL_DRAFT_KEY,
   LOCAL_DRAFT_MAX_WAIT_MS,
   clearAllDrafts,
-  removeHeldDraft,
   deleteUnheldDrafts,
   holdDraft,
   isLocalDraftEnabled,
@@ -16,7 +15,6 @@ import {
   setLocalDraftEnabled,
   type HeldDraft,
   type LocalDraftRecord,
-  writeDraft,
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
@@ -116,7 +114,7 @@ function takeDraft(runtime: DraftRuntime, source: LocalDraftRecord | string, set
 function removeCurrent(runtime: DraftRuntime): Promise<boolean> {
   runtime.lastSaved = null;
   runtime.options.onSavedCanonicalChange(null);
-  return runtime.lock?.then(removeHeldDraft) ?? Promise.resolve(true);
+  return runtime.lock?.then<boolean>(held => held?.remove() ?? true) ?? Promise.resolve(true);
 }
 
 function stopTimers(runtime: DraftRuntime): void {
@@ -166,12 +164,14 @@ async function saveCurrent(
   }
   if (text === runtime.lastSaved || text === runtime.cleared) return;
 
+  // Undo can return to the last confirmed bytes before this write
+  // finishes. They are no longer safe to skip or to leave unguarded.
+  runtime.lastSaved = null;
+  runtime.options.onSavedCanonicalChange(null);
   setView(prev => ({ ...prev, status: 'saving' }));
   const held = await (runtime.lock ?? takeDraft(runtime, text, setView));
   if (!held || runtime.seq !== seq) return;
-  const result = held.stored?.text === text
-    ? { ok: true as const, savedAt: held.stored.savedAt }
-    : await writeDraft(held, text);
+  const result = await held.write(text);
   if (runtime.seq !== seq) return;
   if (result.ok) {
     runtime.lastSaved = text;
