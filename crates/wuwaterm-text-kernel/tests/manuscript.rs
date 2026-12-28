@@ -1,0 +1,134 @@
+//! Exercise the same delta API both client bindings expose.
+use serde_json::{Value, json};
+use wuwaterm_text_kernel::manuscript::{Document, execute};
+
+const FIRST: &str = "11111111111111111111111111111111";
+const SECOND: &str = "22222222222222222222222222222222";
+
+fn open(s: &str, t: &str) -> Document {
+    execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":s,"target":t}).to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap()
+}
+fn change(d: &Document, a: Value) -> Document {
+    execute(Some(d), &a.to_string()).unwrap().0.unwrap()
+}
+fn read(d: &Document, a: Value) -> Value {
+    let (next, result) = execute(Some(d), &a.to_string()).unwrap();
+    assert!(next.is_none());
+    serde_json::from_str::<Value>(&result).unwrap()[1].take()
+}
+fn saved(d: &Document) -> Value {
+    read(d, json!({"op":"save","draft":false}))
+}
+fn plan(d: &Document) -> Value {
+    read(d, json!({"op":"plan"}))
+}
+
+#[test]
+fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted() {
+    let d = open("甲\n甲", "One\nTwo");
+    let p = plan(&d);
+    assert_eq!(p["done"], json!([]));
+    assert_eq!(p["pending"], json!([]));
+    assert_eq!(p["proposed"].as_array().unwrap().len(), 2);
+    let memory = read(&d, json!({"op":"memory","ranges":[[0,1],[2,3]]}));
+    assert!(
+        memory
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|e| e[3] == false && e[4] == false)
+    );
+    let next = change(
+        &d,
+        json!({"op":"align","pairs":p["proposed"],"action":"confirm"}),
+    );
+    let file = saved(&next);
+    let units = &file["units"];
+    assert_ne!(units[0]["record"]["id"], units[1]["record"]["id"]);
+    assert_eq!(
+        saved(&d)["units"][0]["record"]["id"],
+        units[0]["record"]["id"]
+    );
+    let reopen = |s: &str| {
+        execute(
+            None,
+            &json!({"op":"open","key":SECOND,"source":s,"target":"One\nTwo","state":file})
+                .to_string(),
+        )
+    };
+    assert!(reopen("甲\n乙").is_err());
+    let restored = reopen("甲\n甲").unwrap().0.unwrap();
+    assert_eq!(saved(&restored), file);
+    let revised = change(
+        &restored,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"丙"}]}),
+    );
+    assert_eq!(plan(&revised)["unresolved"], json!([[0, 1]]));
+    assert_eq!(plan(&revised)["done"][0]["target"], "Two");
+    assert_eq!(plan(&next)["done"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn one_target_must_never_be_offered_to_two_disjoint_ranges() {
+    let d = open("A\nB\nC", "One");
+    let pair = json!({"source":{"start":2,"end":3}});
+    for action in ["pending", "omit", "release"] {
+        let d = change(&d, json!({"op":"align","pairs":[pair],"action":action}));
+        assert_eq!(plan(&d)["proposed"], json!([]));
+        assert_eq!(plan(&d)["short"], json!([]));
+        if action == "omit" {
+            assert_eq!(plan(&d)["omitted"], json!([[2, 3]]))
+        }
+    }
+}
+
+#[test]
+fn a_decision_about_an_arbitrary_span_survives_reopen_and_invalidates_the_old_delivery() {
+    let d = open("👋\nAB\n甲", "");
+    let requested = change(&d, json!({"op":"mark"}));
+    let added = change(
+        &requested,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":0,"text":"C\nD\nE"}]}),
+    );
+    let pair = json!({"source":{"start":0,"end":4},"target":{"start":0,"end":5}});
+    let linked = change(
+        &added,
+        json!({"op":"align","pairs":[pair],"action":"align"}),
+    );
+    assert_eq!(plan(&linked)["done"][0]["target"], "C\nD\nE");
+    let file = saved(&linked);
+    assert_eq!(file["units"].as_array().unwrap().len(), 2);
+    let unlinked = change(
+        &linked,
+        json!({"op":"align","pairs":[pair],"action":"release"}),
+    );
+    assert_eq!(
+        saved(&unlinked)["units"][0]["record"]["id"],
+        file["units"][0]["record"]["id"]
+    );
+    assert_eq!(plan(&unlinked)["done"], json!([]));
+    for d in [&linked, &unlinked] {
+        assert_eq!(
+            read(
+                d,
+                json!({"op":"land","range":[5,6],"sent":"甲","text":"hey"})
+            ),
+            Value::Null
+        );
+    }
+    let back = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":"👋\nAB\n甲","target":"C\nD\nE","state":file})
+            .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    assert_eq!(plan(&back), plan(&linked));
+}

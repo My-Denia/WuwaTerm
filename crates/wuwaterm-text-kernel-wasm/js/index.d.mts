@@ -595,7 +595,12 @@ export class FormatsDocumentHandle {
   free(): void;
 }
 
+/** An opaque reference. Keep the reference itself for undo, never serialize it. */
+export interface ManuscriptSnapshot { readonly kernel: WuwaTermTextKernel; readonly handle: number }
 export class WuwaTermTextKernel {
+  constructor(instance: WebAssembly.Instance);
+  manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
+    [ManuscriptSnapshot | null, [Info | null, Value]];
   version(): KernelVersionInfo;
   anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
   lqaScan(request: LqaScanRequest): ReviewResult<LqaReport>;
