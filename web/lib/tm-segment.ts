@@ -63,7 +63,9 @@ export type MemorySlot = {
 };
 
 type Coordinates = [number, number];
-type NativeRow = [number, Coordinates[], Coordinates[], boolean, boolean, boolean, unknown, boolean];
+type NativeRow = {
+  source: Coordinates; target: Coordinates | null; origin: string; trusted: boolean; fillable: boolean;
+};
 const byDocument = new WeakMap<Document, { slots: MemorySlot[]; targets: MemorySlot[] }>();
 
 function memoryView(draft: Draft) {
@@ -76,14 +78,13 @@ function memoryView(draft: Draft) {
     start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)),
   });
   const slots = doc.query<NativeRow[]>({ op: 'memory' }).map((row, index): MemorySlot => {
-    const [, sources, targets, ready, clean, cut, , omitted] = row;
-    const s = span(source, sources[0]!);
-    const t = ready ? span(target, targets[0]!) : null;
+    const s = span(source, row.source);
+    const t = row.trusted && row.target ? span(target, row.target) : null;
     return {
       index, source: { ...s, index, coreStart: s.start, coreEnd: s.end },
       sourceSpan: s, targetSpan: t, sourceText: s.text, targetText: t?.text ?? '',
-      aligned: clean, targetCoreStart: t?.start ?? null, targetCoreEnd: t?.end ?? null,
-      partial: cut || (!ready && targets.length > 0), omitted,
+      aligned: row.trusted || row.fillable, targetCoreStart: t?.start ?? null, targetCoreEnd: t?.end ?? null,
+      partial: !row.trusted && !!row.target, omitted: row.origin === 'omitted',
     };
   });
   const targets = slots.filter(s => s.targetSpan).sort((a, b) => a.targetSpan!.start - b.targetSpan!.start);

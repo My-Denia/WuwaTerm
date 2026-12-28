@@ -50,7 +50,7 @@ import {
   type WorkbenchSnapshot,
 } from '../../lib/workbench-controller';
 import { shallowEqual, useWorkbenchSelector } from '../../lib/use-workbench-selector';
-import { buildSegmentStatusRows, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../lib/workbench-segment-filter';
+import { buildSegmentStatusRows, captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../lib/workbench-segment-filter';
 import { scalarOffset, type Draft, type Finding, type PairView, type PendingStructuredImport, type PendingWorkfile, type Resolution, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import {
   INITIAL_CONCORDANCE_PERSISTED,
@@ -595,13 +595,7 @@ function OpenWorkspace() {
     [quick, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
   const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
-    () => ({
-      documentEpoch: effectiveReviewDraft.documentEpoch,
-      sourceRevision: effectiveReviewDraft.sourceRevision,
-      targetRevision: effectiveReviewDraft.targetRevision,
-      direction: directionOf(effectiveReviewDraft.draft),
-      alignments: effectiveReviewDraft.draft.alignments,
-    }),
+    () => captureSegmentRowSnapshotStamp(effectiveReviewDraft),
     [effectiveReviewDraft],
   );
   const segmentRowsStale = !isSegmentRowSnapshotCurrent(
@@ -1234,13 +1228,7 @@ function OpenWorkspace() {
           }}
           onExportProofsheet={delimiter => {
             const proofsheetStamp: SegmentRowSnapshotStamp = consistencyMatchesLive && consistencyState !== null
-              ? {
-                  documentEpoch: consistencyState.documentEpoch,
-                  sourceRevision: consistencyState.sourceRevision,
-                  targetRevision: consistencyState.targetRevision,
-                  direction: directionOf(consistencyState.draft),
-                  alignments: consistencyState.draft.alignments,
-                }
+              ? captureSegmentRowSnapshotStamp(consistencyState)
               : segmentRowStamp;
             const proofsheetStale = !isSegmentRowSnapshotCurrent(
               { documentEpoch, sourceRevision, targetRevision, draft },
