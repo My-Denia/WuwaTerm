@@ -304,8 +304,7 @@ impl Document {
             let unit = &items[i];
             let [a, b] = unit.s;
             let mut end = i + 1;
-            if let Some([x, mut y]) = unit.t {
-                let mut last = b;
+            if let Some([x, y]) = unit.t {
                 if x < floor {
                     warn(&mut plan, s, unit.s, "order")
                 }
@@ -331,26 +330,11 @@ impl Document {
                         warn(&mut plan, s, unit.s, "rewrite");
                     }
                 } else if detail {
-                    while let Some(next) = items.get(end) {
-                        let Some([l, r]) = next.t else { break };
-                        if next.stale()
-                            || l < y
-                            || next.record.group.is_none()
-                            || next.record.group != unit.record.group
-                            || ink(t, [y, l])
-                            || ink(s, [last, next.s[0]])
-                        {
-                            break;
-                        }
-                        last = next.s[1];
-                        y = r;
-                        end += 1;
-                    }
                     plan.done
-                        .push(self.done_row([a, last], [x, y], &items[i..end]));
+                        .push(self.done_row(unit.s, [x, y], &items[i..end]));
                 }
                 floor = floor.max(y);
-                prev = Some([core(s, [a, last]).unwrap()[1], core(t, [x, y]).unwrap()[1]]);
+                prev = Some([core(s, unit.s).unwrap()[1], y]);
             } else if unit.record.origin == Omitted {
                 plan.omitted.push(unit.s);
             } else {
@@ -577,25 +561,31 @@ impl Document {
             return Err(INVALID.into());
         }
         let tickets = self.tickets.clone();
-        self.disconnect(Some(s), (x < y).then_some(over));
+        self.disconnect(
+            &[s],
+            if x < y {
+                std::slice::from_ref(&over)
+            } else {
+                &[]
+            },
+            false,
+        );
         self.splice(Target, over, written, false, true);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
         let n = self.units.len();
         self.attach(s, inside, if human { Memory } else { Machine }, refs, None);
-        if let Some(id) = id.filter(|_| self.units.len() == n + 1) {
+        if let Some(id) = id {
             Arc::make_mut(&mut Arc::make_mut(&mut self.units)[n].record).id = id;
         }
         self.fill();
-        {
-            self.tickets = Arc::new(
-                tickets
-                    .iter()
-                    .flat_map(|&v| super::edit::remap_ticket(v, s, s[1] - s[0]))
-                    .collect(),
-            );
-        }
+        self.tickets = Arc::new(
+            tickets
+                .iter()
+                .flat_map(|&v| super::edit::remap_ticket(v, s, s[1] - s[0]))
+                .collect(),
+        );
         Ok(())
     }
 

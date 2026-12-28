@@ -132,3 +132,37 @@ fn a_decision_about_an_arbitrary_span_survives_reopen_and_invalidates_the_old_de
     .unwrap();
     assert_eq!(plan(&back), plan(&linked));
 }
+
+#[test]
+fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
+    let d = open("甲\n乙", "");
+    let translate = |d: &Document, t: &str| {
+        change(
+            d,
+            json!({"op":"replace_target","target":t,"units":[
+        {"start":0,"end":3,"left":0,"right":3,"drafted":true}]}),
+        )
+    };
+    let first = translate(&d, "A\nB");
+    let second = translate(&first, "Z\nY");
+    assert_eq!(saved(&d)["document"], saved(&second)["document"]);
+    assert_eq!(
+        saved(&first)["units"][0]["record"]["id"],
+        saved(&second)["units"][0]["record"]["id"]
+    );
+    assert_eq!(saved(&second)["units"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        read(&second, json!({"op":"translations","ranges":[[0,1],[0,3]]})),
+        json!([null, [0, 3]])
+    );
+    let part = change(
+        &second,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":2,"end":3}}]}),
+    );
+    assert_eq!(plan(&part)["pending"], json!([]));
+    assert_eq!(plan(&part)["unresolved"], json!([[2, 3]]));
+    assert_eq!(read(&part, json!({"op":"text","side":"target"})), "Z\nY");
+    assert_eq!(plan(&part)["done"][0]["target"], "Y");
+    assert_eq!(plan(&second)["done"][0]["target"], "Z\nY");
+}

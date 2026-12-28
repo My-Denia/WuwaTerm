@@ -16,6 +16,10 @@ enum Action {
         #[serde(default)]
         confirmed: Vec<Span>,
     },
+    ReplaceTarget {
+        target: String,
+        units: Vec<Seed>,
+    },
     Edit {
         edits: Vec<edit::Edit>,
     },
@@ -136,6 +140,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Lines => return read(doc.lines()),
         Action::Asked => return read(doc.asked()),
         Action::Approve { marks } => new.approve(marks)?,
+        Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Edit { edits } => {
             new.edits(edits)?;
             if doc.guarded() && !new.guarded() {

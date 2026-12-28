@@ -86,7 +86,6 @@ impl Document {
                 || !ink(&self.source, u.s)
                 || !id_ok(&data.id)
                 || !seen.insert(&data.id)
-                || data.group.as_deref().is_some_and(|id| !id_ok(id))
                 || matches!(data.origin, Machine | Hand | Imported | Memory) != u.t.is_some()
                 || (u.t.is_none() && (u.stale() || data.draft.is_some() || !data.refs.is_empty()))
                 || data.origin == Machine && data.draft.is_some()
@@ -249,7 +248,6 @@ impl Document {
                 b.read(&self.target)?,
                 human != 0,
                 refs,
-                self.session.id(),
             ));
         }
         let mut links = vec![];
@@ -258,7 +256,7 @@ impl Document {
             let k = match &owner {
                 Owner::Unit(k) | Owner::Part(k, ..) => *k,
             };
-            let (source, target, base, human, refs, group) = kept.get(k).ok_or(INVALID)?;
+            let (source, target, base, human, refs) = kept.get(k).ok_or(INVALID)?;
             let (said, written, draft) = match owner {
                 Owner::Unit(_) => (source.clone(), target.clone(), base.clone()),
                 Owner::Part(_, s, t, b) => (
@@ -267,7 +265,9 @@ impl Document {
                     b.read(&self.target)?,
                 ),
             };
-            if old.flags & 5 != 0 {
+            // Old positional matches stored no proof of authorship. Keep
+            // recorded human edits and model baselines in the same file.
+            if old.flags != 0 && !*human && draft.is_none() {
                 continue;
             }
             let (a, b) = (from[i], to[i]);
@@ -302,7 +302,6 @@ impl Document {
                 },
             );
             let r = Arc::make_mut(&mut u.record);
-            r.group = Some(group.clone());
             if !said
                 .as_deref()
                 .is_some_and(|v| words(v, &text(&self.source, s)))
@@ -331,7 +330,7 @@ impl Document {
         }
         self.units = Arc::new(disjoint);
         self.orphans = Arc::new(orphans);
-        self.inferred = old.flags & 5 != 0;
+        self.inferred = old.flags != 0;
         self.fill();
         Ok(())
     }
