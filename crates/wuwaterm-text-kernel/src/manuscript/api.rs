@@ -58,6 +58,9 @@ enum Action {
         ranges: Vec<Span>,
     },
     Memory,
+    Receipt {
+        start: usize,
+    },
     Reuse {
         matches: Vec<(Span, Option<Span>, String)>,
     },
@@ -144,6 +147,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             );
         }
         Action::Memory => return read(doc.memory()),
+        Action::Receipt { start } => return read(doc.receipt(start)),
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);
