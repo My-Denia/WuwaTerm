@@ -245,6 +245,38 @@ fn one_line_can_hold_separate_blank_slots_and_excluded_words() {
 }
 
 #[test]
+fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
+    for count in [64, 65, 129] {
+        let d = open(
+            &vec!["甲"; count].join("\n"),
+            &vec!["One"; count].join("\n"),
+        );
+        let (doc, value) = execute(
+            Some(&d),
+            &json!({"op":"align", "action":"confirm", "pairs":plan(&d)["proposed"]}).to_string(),
+        )
+        .unwrap();
+        let info: Value = serde_json::from_str(&value).unwrap();
+        assert_eq!(info[0]["segmented"], count > 64);
+        let result = read(
+            &doc.unwrap(),
+            json!({"op":"review","limit":1800,"merge":true}),
+        );
+        let rows = result["rows"].as_array().unwrap();
+        assert_eq!(rows.len(), count);
+        let windows = result["pairs"].as_array().unwrap();
+        assert_eq!(windows.len(), count.div_ceil(64));
+        for (window, chunk) in windows.iter().zip(rows.chunks(64)) {
+            assert_eq!(window["source"]["core_start"], chunk[0]["source"][0]);
+            assert_eq!(
+                window["target"]["core_end"],
+                chunk.last().unwrap()["target"][1]
+            );
+        }
+    }
+}
+
+#[test]
 fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let d = open("甲\n甲\n丙", "A\nB\nC");
     let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
