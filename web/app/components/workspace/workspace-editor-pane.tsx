@@ -169,54 +169,106 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const shown = useDeferredValue(draft);
   const { proposed, unresolved, omitted } = planOf(shown);
   const busy = disabled || shown !== draft;
-  const lanes = useMemo(() => open
-    ? documentOf(shown).query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' }) : null, [open, shown]);
+  type Side = 'source' | 'target';
   type Range = [number, number];
+  const columns = useRef<HTMLDivElement>(null);
+  const layout = useMemo(() => {
+    if (!open) return null;
+    const lanes = documentOf(shown).query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' });
+    const attention: [Side, number][] = [];
+    lanes[0].forEach(({ kind }, i) => {
+      if (kind === 'changed' || kind === 'uncertain' || kind === 'proposal') attention.push(['source', i]);
+    });
+    lanes[1].forEach(({ kind }, i) => { if (kind === 'loose') attention.push(['target', i]); });
+    // One scroll surface only when the kernel actually shows each row
+    // opposite its partner. Equal paragraph counts alone say nothing.
+    const together = lanes[0].length === lanes[1].length && lanes[0].every((cell, i) => cell.other === i);
+    return { lanes, attention, together };
+  }, [open, shown]);
+  const lanes = layout?.lanes;
   const [pick, setPick] = useState<{ draft: typeof draft; source?: Range; target?: Range }>();
   const selected = pick?.draft === shown && (pick.source || pick.target) ? pick : null;
+  const oneSide = selected && (!selected.source || !selected.target) ? (selected.source ? 'source' : 'target') : null;
+  const singlePick = oneSide && selected?.[oneSide];
+  const cell = singlePick && lanes && singlePick[0] === singlePick[1]
+    ? lanes[oneSide === 'source' ? 0 : 1][singlePick[0]] : null;
+  const peer = cell?.other == null ? null : { side: oneSide === 'source' ? 'target' : 'source', index: cell.other };
+  const otherSide = peer?.side;
+  const otherIndex = peer?.index;
+  useEffect(() => {
+    if (otherSide && !layout?.together) {
+      columns.current?.querySelector(`[data-side="${otherSide}"] [aria-current="true"]`)?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [layout, otherSide, otherIndex]);
+  function nextGap() {
+    if (!layout?.attention.length) return;
+    const at = layout.attention.findIndex(([side, i]) => selected?.[side]?.[1] === i);
+    const [side, i] = layout.attention[(at + 1) % layout.attention.length]!;
+    setPick({ draft: shown, [side]: [i, i] });
+    columns.current?.querySelector<HTMLButtonElement>(`[data-side="${side}"] li:nth-child(${i + 1}) button`)?.focus();
+  }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
     omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
   function span(side: 'source' | 'target', [a, b]: Range): Span {
     const at = offsets(shown[side]);
     return { start: scalarOffset(a), end: scalarOffset(b), text: shown[side].slice(at.unit(a), at.unit(b)) };
   }
-  const range = (side: 'source' | 'target') => {
+  const range = (side: Side, includePeer = false) => {
     if (!lanes || !selected) return (side === 'source' ? sourceEditor : targetEditor).current?.selection() ?? null;
     const lane = lanes[side === 'source' ? 0 : 1];
+    if (includePeer && peer?.side === side) return span(side, lane[peer.index]!.span);
     const r = selected[side];
     return r ? span(side, [lane[r[0]]!.span[0], lane[r[1]]!.span[1]]) : null;
   };
   function record(action: 'align' | 'order' | 'release' | 'pending' | 'omit') {
-    if (doc.recordAlignment(range('source'), range('target'), action, shown)) setPick(undefined);
+    if (doc.recordAlignment(range('source', action === 'align'), range('target', action === 'align'), action, shown)) setPick(undefined);
   }
   function locate() {
     if (doc.getSnapshot().draft !== shown) return;
     for (const side of ['source', 'target'] as const) {
-      const place = range(side);
+      const place = range(side, true);
       if (place) onJumpTo(side, place);
-      else (side === 'source' ? sourceEditor : targetEditor).current?.setCaret(scalarOffset(0), shown[side]);
+      else {
+        const editor = (side === 'source' ? sourceEditor : targetEditor).current;
+        const old = editor?.selection();
+        if (old) editor?.setCaret(old.end, shown[side]);
+      }
     }
     setPick(undefined);
   }
   function column(side: 'source' | 'target', lane: AlignmentCell[], title: string) {
     const r = selected?.[side];
-    return <div><strong>{title} · {lane.length}</strong>
-      <ol aria-label={title}>{lane.map((cell, i) => {
+    return <ol aria-label={title} data-side={side} style={layout?.together && lane.length ? { gridRow: `1 / span ${lane.length}` } : undefined}>
+      {lane.map((cell, i) => {
         const active = !!r && r[0] <= i && i <= r[1];
+        const related = peer?.side === side && peer.index === i;
         const [a, b] = cell.span;
+        const cut = !related && !(active && r?.[0] === r?.[1]) && b - a > 160;
         return <li key={a}>
-          <button type="button" className="secondary-button" aria-pressed={active} disabled={busy}
+          <button type="button" className="secondary-button" aria-pressed={active} aria-current={related || undefined}
+            disabled={busy} tabIndex={i === (r?.[0] ?? (peer?.side === side ? peer.index : 0)) ? 0 : -1}
+            onKeyDown={e => {
+              if (e.altKey || e.ctrlKey || e.metaKey || e.nativeEvent.isComposing) return;
+              const j = e.key === 'ArrowDown' ? i + 1 : e.key === 'ArrowUp' ? i - 1
+                : e.key === 'Home' ? 0 : e.key === 'End' ? lane.length - 1 : -1;
+              if (j < 0 || j >= lane.length) return;
+              e.preventDefault();
+              if (e.shiftKey) {
+                const anchor = !r ? i : i === r[0] ? r[1] : r[0];
+                setPick({ ...selected, draft: shown, [side]: [Math.min(anchor, j), Math.max(anchor, j)] });
+              }
+              e.currentTarget.closest('ol')?.children[j]?.querySelector('button')?.focus();
+            }}
             onClick={() => {
               const value: Range | undefined = active ? undefined
                 : r && r[0] === r[1] ? [Math.min(r[0], i), Math.max(r[0], i)] : [i, i];
               setPick({ ...selected, draft: shown, [side]: value });
             }}>
             <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ↔ ' + (cell.other + 1)}</span>
-            <span dir="auto">{span(side, [a, Math.min(b, a + 160)]).text}{b - a > 160 ? '…' : ''}</span>
+            <span dir="auto">{span(side, [a, cut ? a + 160 : b]).text}{cut ? '…' : ''}</span>
           </button>
         </li>;
-      })}</ol>
-    </div>;
+      })}</ol>;
   }
   const summary = proposed.length ? s.compareOrder : unresolved.length
     ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
@@ -224,8 +276,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
   const single = !selected && lanes?.[0].length === 1 && lanes[0][0]?.divisions ? lanes[0][0] : null;
   const index = selected?.source?.[0];
-  const unit = typeof index === 'number' && index === selected?.source?.[1] && !selected?.target && lanes
-    ? lanes[0][index] : null;
+  const unit = oneSide === 'source' ? cell : null;
   const divide = single ?? unit;
   const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
     ? lanes?.[1][unit.other] : null;
@@ -235,6 +286,8 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
         if (target && doc.recordAlignment(span('source', divide.span), span('target', target.span), 'order', shown)) setPick(undefined);
       }}>{fill(m.pairDivide, { n: divide.divisions })}</button>;
   const commands = <>
+    {peer && (cell?.kind === 'proposal' || cell?.kind === 'changed') &&
+      <button type="button" disabled={busy} onClick={() => record('align')}>{m.confirmThisPair}</button>}
     {unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT &&
       <button type="button" disabled={busy || translationClosed} onClick={() => {
         if (doc.getSnapshot().draft !== shown) return;
@@ -257,15 +310,24 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       {!!omitted.length && <span>{fill(m.skippedCount, { n: omitted.length })}</span>}
     </div>
     <div id="pair-list" hidden={!open}>
-      <p>{m.alignmentIntro}</p>
-      {lanes && <div className="pair-lanes">
-        {column('source', lanes[0], m.sourceLabel)}
-        {column('target', lanes[1], m.targetLabel)}
-      </div>}
+      {layout && lanes && <>
+        <div className="pair-guide">
+          <span>{m.alignmentIntro}</span>
+          {!!layout.attention.length && <button type="button" className="text-button" disabled={busy} onClick={nextGap}>
+            {fill(m.pairNext, { n: layout.attention.length })}</button>}
+        </div>
+        <div className="pair-titles">
+          <strong>{m.sourceLabel} · {lanes[0].length}</strong><strong>{m.targetLabel} · {lanes[1].length}</strong>
+        </div>
+        <div ref={columns} className="pair-lanes" data-together={layout.together}>
+          {column('source', lanes[0], m.sourceLabel)}
+          {column('target', lanes[1], m.targetLabel)}
+        </div>
+      </>}
       <div className="pair-actions">
         {!selected && proposed.length > 0 && <button type="button" disabled={busy}
           onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
-        {selected && <button type="button" className="secondary-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
+        {selected && <button type="button" className="text-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
         {splitGroup}
         {selected ? commands : <details className="pair-selection">
           <summary>{m.pairSelection}</summary>

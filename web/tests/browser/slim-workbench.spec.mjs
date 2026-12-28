@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fill } from '../../lib/messages.ts';
 import { BASE, S, SE, downloadFrom, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
-import { expectEditorContains, expectEditorValue, fillEditor, lane, openPairs } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor, lane, openPairs, readEditorSelection } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
@@ -119,6 +119,45 @@ for (const size of SIZES) {
 }
 
 for (const size of SIZES) {
+  test(`follow the actual partner through long lines, crossed pairs and undo at ${size.width}px`, async ({ page }, testInfo) => {
+    const rec = await open(page, size);
+    await openManuscript(page, { review: false });
+    const source = '今汐抵达今州。\n\n漂泊者停下脚步。\n\n今汐抵达今州。';
+    const target = 'Jinhsi reached Jinzhou. '.repeat(8) + 'It was raining.\n\nThe Rover stopped.\n\nJinhsi reached Jinzhou.';
+    const file = serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [], history: [] });
+    await page.getByLabel('选择稿件文件').setInputFiles({ name: 'story.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+    await openPairs(page);
+    const left = lane(page, 'source');
+    const right = lane(page, 'target');
+    const act = name => page.getByRole('button', { name, exact: true }).click();
+    await expect(left).toHaveCount(3);
+    await expect(right.first()).not.toContainText('raining');
+    await page.locator('.pair-tools').screenshot({ path: testInfo.outputPath(`compare-${size.width}.png`), animations: 'disabled' });
+    await act('下一处待核对（3）');
+    await expect(left.first()).toHaveAttribute('aria-pressed', 'true');
+    await expect(right.first()).toHaveAttribute('aria-current', 'true');
+    await expect(right.first()).toContainText('raining');
+    const positions = await page.locator('.pair-lanes li').evaluateAll(rows => rows.map(row => row.getBoundingClientRect().top));
+    expect(positions.slice(0, 3)).toEqual(positions.slice(3));
+    await act('确认这一对');
+    await expect(left.first()).toContainText('已对应 ↔ 1');
+    await act('下一处待核对（2）');
+    await expect(left.nth(1)).toHaveAttribute('aria-pressed', 'true');
+    await right.last().click();
+    await act('配成一组');
+    await expect(left.nth(1)).toContainText('已对应 ↔ 3');
+    await left.nth(1).click();
+    await expect(right.last()).toHaveAttribute('aria-current', 'true');
+    await page.locator('.pair-tools').screenshot({ path: testInfo.outputPath(`crossed-${size.width}.png`), animations: 'disabled' });
+    await act('定位到正文');
+    await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(target.lastIndexOf('Jinhsi'));
+    await act('撤销修订');
+    await expect(left.nth(1)).toContainText('待确认 ↔ 2');
+    await expectEditorValue(page, '#review-source', source);
+    await expectEditorValue(page, '#review-target', target);
+    expect(rec.translations).toHaveLength(0);
+  });
+
   test(`pair repeated passages across splits, undo and reopen at ${size.width}px`, async ({ page }) => {
     const rec = await open(page, size);
     await openManuscript(page, { review: false });
