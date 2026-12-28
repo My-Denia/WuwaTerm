@@ -31,9 +31,6 @@ enum Action {
         #[serde(default)]
         split: bool,
     },
-    Segments {
-        pairs: Vec<Pair>,
-    },
     Mark {
         ranges: Option<Vec<Span>>,
     },
@@ -192,7 +189,6 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             return next(new, encode(writes)?);
         }
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
-        Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
             range,
