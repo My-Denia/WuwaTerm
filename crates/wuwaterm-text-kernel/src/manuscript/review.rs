@@ -11,7 +11,7 @@ pub(super) struct Row {
 
 #[derive(Serialize)]
 pub(super) struct Review {
-    rows: Vec<Row>,
+    rows: Option<Vec<Row>>,
     pairs: Vec<crate::segmentation::SegmentPair>,
     version: &'static str,
     reasons: Vec<Option<&'static str>>,
@@ -235,9 +235,9 @@ impl Document {
                 ("release", _) => Doubt,
                 ("omit", None) => Omitted,
                 ("pending", None) => Ready,
-                ("order", Some(_)) if self.slice(s).iter().any(Unit::protected) => Hand,
-                ("confirm" | "order", Some(_)) => Imported,
-                ("align", Some(_)) => Hand,
+                // A user-supplied translation is protected before confirmation.
+                // Pairing it must not silently grant permission to edit it.
+                ("confirm" | "order" | "align", Some(_)) => Hand,
                 ("align", None) => Pending,
                 _ => return Err(INVALID.into()),
             };
@@ -361,9 +361,8 @@ impl Document {
         let mut rows = self.review_rows();
         // An unaligned import may be checked as plain text. This never
         // supplies evidence for memory, a resume or a replacement.
-        let (pairs, version) = if rows.is_empty()
-            || (self.inferred && self.units.iter().all(|u| u.record.origin == Pending))
-        {
+        let unpaired = rows.is_empty() || self.units.iter().all(|u| u.record.origin == Pending);
+        let (pairs, version) = if unpaired {
             rows.clear();
             (
                 pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
@@ -388,7 +387,9 @@ impl Document {
         }
         rows.retain(|r| r.trusted && !r.crossed);
         Ok(Review {
-            rows,
+            // Core's review API distinguishes automatic checks (null)
+            // from an explicit refusal to match any terms by order ([]).
+            rows: (!(unpaired && self.inferred)).then_some(rows),
             pairs,
             version,
             reasons,
