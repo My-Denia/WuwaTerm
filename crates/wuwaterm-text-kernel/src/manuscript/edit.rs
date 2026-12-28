@@ -82,7 +82,16 @@ impl Document {
         if !self.cuts.iter().any(|c| c.side == side) {
             return;
         }
-        let rows = rows(self.body(side), inserted, false);
+        let Some(content) = core(self.body(side), inserted) else {
+            return;
+        };
+        let rows = if self.cuts.iter().any(|c| {
+            c.side == side && self.body(side).slice(content[0]..content[1]) == c.text.as_str()
+        }) {
+            vec![content]
+        } else {
+            rows(self.body(side), inserted, false)
+        };
         if rows.is_empty() {
             return;
         }
@@ -90,6 +99,14 @@ impl Document {
         for (i, c) in self.cuts.iter().enumerate() {
             if c.side == side {
                 by_text.entry(c.text.clone()).or_default().push(i)
+            }
+        }
+        let mut repeated = HashSet::new();
+        let mut once = HashSet::new();
+        for &span in &rows {
+            let s = text(self.body(side), span);
+            if !once.insert(s.clone()) {
+                repeated.insert(s);
             }
         }
         let mut used = HashSet::new();
@@ -105,7 +122,7 @@ impl Document {
                 continue;
             };
             let units = Arc::make_mut(&mut self.units);
-            if indices.len() > 1 {
+            if indices.len() > 1 || repeated.contains(&self.cuts[indices[0]].text) {
                 if side == Source {
                     units.push(self.session.unit(span, None, Doubt))
                 } else {
@@ -234,11 +251,24 @@ impl Document {
         // At an inline seam keep typing with the word on its left. A new
         // line is a new occurrence, not an extension of either paragraph.
         let mut owner = None;
-        if !program && writing {
+        let moving = writing
+            && self
+                .cuts
+                .iter()
+                .any(|c| c.side == side && c.text == insert.trim_matches(space));
+        if !program && !moving && (writing || (n > 0 && !insert.contains(['\r', '\n']))) {
             if touched.len() == 1 {
                 owner = Some(touched[0])
             } else if touched.is_empty() && !insert.contains(['\r', '\n']) {
-                owner = left.or(right);
+                owner = left
+                    .filter(|&i| {
+                        let Some(span) = self.units[i].range(side) else {
+                            return false;
+                        };
+                        let end = core(&prior, span).unwrap()[1];
+                        !prior.slice(end..lo).chars().any(line_break)
+                    })
+                    .or(right);
                 if let (Some(l), Some(next)) = (left, right) {
                     if side == Source && self.units[next].t.is_none() && self.units[l].t.is_some() {
                         owner = Some(next)
@@ -301,8 +331,12 @@ impl Document {
                 return true;
             }
 
-            let Some(next) = next.and_then(|range| core(body, range)) else {
-                if !program && removed && unit.t.is_some() && includes(r, span) {
+            let Some(next) = next.filter(|&v| ink(body, v)) else {
+                if !program
+                    && removed
+                    && unit.t.is_some()
+                    && includes(r, core(&prior, span).unwrap())
+                {
                     Arc::make_mut(&mut self.cuts).push(Cut {
                         side,
                         text: text(&prior, span).trim_matches(space).into(),
@@ -320,26 +354,72 @@ impl Document {
                 unit.reset(if many { Doubt } else { Pending });
                 return true;
             };
+            let next = if side == Target {
+                core(body, next).unwrap()
+            } else {
+                next
+            };
             unit.set(side, next);
             if unit.t.is_none() && unit.record.origin != Omitted {
                 return true;
             }
             let original = text(&prior, span);
             let now = text(body, next);
-            if words(&original, &now) {
+            if original.trim_matches(space) == now.trim_matches(space) {
                 return true;
             }
             if unit.record.origin == Omitted {
                 unit.reset(Pending);
                 return true;
             }
-            let rec = Arc::make_mut(&mut unit.record);
             if side == Source {
-                let then = rec.before.get_or_insert(original);
-                if words(then, &now) {
-                    rec.before = None;
+                let then = unit
+                    .record
+                    .before
+                    .as_deref()
+                    .unwrap_or(&original)
+                    .trim_matches(space);
+                let live = now.trim_matches(space);
+                if live == then && !then.is_empty() {
+                    Arc::make_mut(&mut unit.record).before = None;
+                    return true;
                 }
+                if insert.contains(['\n', '\r']) && !then.is_empty() {
+                    // Enter at the edge of an unchanged passage detaches the
+                    // newly typed paragraph. Only the original keeps its id.
+                    let core = core(body, next).unwrap();
+                    let left = live
+                        .strip_prefix(then)
+                        .is_some_and(|rest| rest.starts_with(line_break));
+                    let right = live
+                        .strip_suffix(then)
+                        .is_some_and(|rest| rest.ends_with(line_break));
+                    if left != right {
+                        let len = then.chars().count();
+                        unit.s = if left {
+                            [core[0], core[0] + len]
+                        } else {
+                            [core[1] - len, core[1]]
+                        };
+                        Arc::make_mut(&mut unit.record).before = None;
+                        fill = true;
+                        return true;
+                    }
+                }
+                if many || lo == hi && breaks(insert).count() > 1 && writing {
+                    // A newly inserted paragraph through a single pair has
+                    // no image in the target. Keep both texts for review.
+                    if let Some(t) = unit.t {
+                        Arc::make_mut(&mut self.orphans).push(t);
+                    }
+                    unit.reset(Doubt);
+                    return true;
+                }
+                Arc::make_mut(&mut unit.record)
+                    .before
+                    .get_or_insert(original);
             } else {
+                let rec = Arc::make_mut(&mut unit.record);
                 if rec.origin == Machine {
                     rec.draft = Some(original)
                 }
@@ -367,7 +447,8 @@ impl Document {
             && writing
             && !program
             && owner.is_none()
-            && !insert.contains(['\n', '\r'])
+            && !self.tickets.is_empty()
+            && !insert.trim_matches(space).contains(['\r', '\n'])
         {
             self.accept_typing(after);
         }
@@ -389,6 +470,7 @@ impl Document {
                 continue;
             }
             if u.record.origin != Pending
+                || !self.tickets.iter().any(|m| includes(m.at, u.s))
                 || ink(&self.target, [end, written[0]])
                 || !self.orphans.is_empty()
             {
