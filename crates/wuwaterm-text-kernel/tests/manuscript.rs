@@ -910,6 +910,55 @@ fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph
 }
 
 #[test]
+fn only_the_legacy_list_is_capped_and_late_confirmations_displace_manual_rows() {
+    let t = ["重"; 520].join("\n\n");
+    let units: Vec<_> = (0..520)
+        .map(|i| {
+            let x = i * 3;
+            json!({"start":x,"end":x+1,"left":x,"right":x+1,"human":true})
+        })
+        .collect();
+    let doc = change(
+        &open(&t, ""),
+        json!({"op":"replace_target","target":t,"units":units}),
+    );
+    let state = saved(&doc);
+    let ids: Vec<_> = state["units"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| &u["record"]["id"])
+        .collect();
+    let approve =
+        |ids: &[&Value]| change(&doc, json!({"op":"approve","ids":ids,"direction":"zh-en"}));
+    let mixed = approve(&ids[517..]);
+    assert_eq!(
+        read(
+            &mixed,
+            json!({"op":"protection","count":true,"listed":true})
+        ),
+        520
+    );
+    let full = read(&mixed, json!({"op":"protection"}));
+    let full = full.as_array().unwrap();
+    assert_eq!(full.len(), 520);
+    let listed = |d: &Document| read(d, json!({"op":"protection","listed":true}));
+    let expected = [&full[..509], &full[517..]].concat();
+    assert_eq!(listed(&mixed), json!(expected));
+    let all = approve(&ids[3..]);
+    let list = listed(&all);
+    assert_eq!(list[0]["target_index"], 3);
+    assert_eq!(list[511]["target_index"], 514);
+    assert_eq!(list[511]["origin"], "confirmed");
+    // Same ordering for old, unpaired confirmations. No created links.
+    let loose = change(
+        &open("", &t),
+        json!({"op":"restore_protection","entries":full}),
+    );
+    assert_eq!(listed(&loose), listed(&mixed));
+}
+
+#[test]
 fn a_legacy_target_hash_protects_unpaired_text_without_supplying_a_partner() {
     use sha2::{Digest, Sha256};
     let d = open("a\n\nb", "One\n\nTwo");
