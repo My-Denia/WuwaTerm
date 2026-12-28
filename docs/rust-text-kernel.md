@@ -48,6 +48,11 @@ clients reopening the same file cannot allocate the same new unit ID.
   positions inside those bounds with their own layout, clamping in gaps.
   With no links they can follow scroll fraction. This read has no effect
   on confirmation, review or reuse.
+- `review_origins` is only needed on undo or redo when a later check
+  could fill an empty record. It identifies the ordered source units
+  covered in full. Two identical passages have distinct keys. An interval
+  cutting through a unit is ineligible. A key is never saved and never
+  replaces content, input and choice checks.
 - `review_map` moves review choices and progress with the surviving
   source ranges. A boundary insertion precedes the old occurrence. A
   saved file without the editor's transaction can also recover a shifted
