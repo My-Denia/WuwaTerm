@@ -491,7 +491,10 @@ export interface LqaAnchorRenderings {
 }
 export interface LqaReport {
   direction: "en" | "zh";
-  variants: Record<string, Record<string, { target: string; count: number; first_segment: number }>>;
+  variants: Record<string, Record<string, {
+    target: string; count: number; first_segment: number;
+    positions?: [segment: number, sourceStart: number, sourceEnd: number, targetStart: number, targetEnd: number][];
+  }>>;
   drifts: Record<string, number[]>;
   collisions: number[];
   truncated: boolean;
@@ -499,9 +502,11 @@ export interface LqaReport {
 }
 export interface LqaScanRequest extends LqaSnapshot {
   include_anchor_renderings?: boolean;
+  include_positions?: boolean;
 }
 export interface LqaScanOptions {
   includeAnchorRenderings?: boolean;
+  includePositions?: boolean;
 }
 export interface LqaPlanRequest {
   snapshot: LqaSnapshot;

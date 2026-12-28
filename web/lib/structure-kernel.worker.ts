@@ -25,7 +25,6 @@ import {
   STRUCTURE_CHECK_VERSION,
   SUBTITLE_QA_VERSION,
   loadKernel,
-  type AnchorHarvest,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -67,13 +66,8 @@ export type StructureCheckWorkerRequest = TextKernelWorkerBaseRequest & {
   maxFindings: number;
 };
 
-export type TextKernelLqaScanResult = {
-  scan: ReviewResult<LqaReport>;
-  anchors: ReviewResult<AnchorHarvest[]> | null;
-};
-
-/** Scan reply: the report plus the identity of the LQA session that produced it. */
-export type TextKernelLqaScanReply = TextKernelLqaScanResult & { sessionKey: string };
+/** A conflict location always comes from the scan that produced it. */
+export type TextKernelLqaScanReply = { scan: ReviewResult<LqaReport>; sessionKey: string };
 
 /** Selection fields of a plan; the snapshot is omitted when `sessionKey` names a live session. */
 export type LqaPlanSelectionRequest = {
@@ -97,7 +91,7 @@ export type TextKernelWorkerRequest =
   | (TextKernelWorkerBaseRequest & { op: 'formats_validate_slots'; request: FormatsValidateSlotsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_parse_rows'; request: Rfc4180ParseRowsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_format_rows'; request: Rfc4180FormatRowsRequest })
-  | (TextKernelWorkerBaseRequest & { op: 'lqa_scan'; request: LqaSnapshot; includeAnchorsOnConflict?: boolean })
+  | (TextKernelWorkerBaseRequest & { op: 'lqa_scan'; request: LqaSnapshot })
   | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelectionRequest; snapshot?: LqaSnapshot; snapshotKey?: string; sessionKey?: string });
 
 /** Legacy alias preserved for callers importing the structure-check request type. */
@@ -124,7 +118,6 @@ export type TextKernelWorkerResult =
   | FormatsResult<Rfc4180FormatRowsData>
   | TextKernelLqaScanReply
   | ReviewResult<LqaPlanWithoutExpectedTarget>
-  | ReviewResult<AnchorHarvest[]>
   | Record<string, never>;
 
 export type TextKernelWorkerResponse<T = TextKernelWorkerResult> =
@@ -238,13 +231,6 @@ async function ensureKernel(
   }
 }
 
-function hasInconsistencyConflict(report: LqaReport): boolean {
-  for (const variantMap of Object.values(report.variants)) {
-    if (Object.keys(variantMap).length >= 2) return true;
-  }
-  return false;
-}
-
 const sessions = createKernelSessions();
 
 async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernelWorkerRequest): Promise<TextKernelWorkerResult> {
@@ -317,19 +303,7 @@ async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernel
   if (op === 'lqa_scan') {
     const scanReq = req as Extract<TextKernelWorkerRequest, { op: 'lqa_scan' }>;
     const { result: scan, sessionKey } = await scanLqaSession(sessions, kernel, scanReq.request);
-    let anchors: ReviewResult<AnchorHarvest[]> | null = null;
-    if (scanReq.includeAnchorsOnConflict && scan.ok && hasInconsistencyConflict(scan.data)) {
-      // Kept as a separate anchorExtract: the Web consumer maps renderings back
-      // to their segment index, and `anchor_renderings` is a flat de-duplicated
-      // pair list without segment identity (see the PR body).
-      anchors = kernel.anchorExtract({
-        segments: scanReq.request.segments.map(seg => ({
-          source_text: seg.source,
-          target_text: seg.target,
-        })),
-      });
-    }
-    return { scan, anchors, sessionKey };
+    return { scan, sessionKey };
   }
   if (op === 'lqa_plan') {
     const planReq = req as Extract<TextKernelWorkerRequest, { op: 'lqa_plan' }>;

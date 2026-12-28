@@ -14,7 +14,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { Document, plan, realign, type PairAction } from './ownership.ts';
+import { Document, realign, type PairAction } from './ownership.ts';
 import {
   setDocument, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
@@ -235,11 +235,10 @@ export function recordAlignment(
     host.setState({ notice: both ? 'alignmentHint' : 'selectSourceFirst' });
     return false;
   }
-  const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: both ? target : null }];
-  if (!pairs.length) return false;
   const next: Draft = { ...draft, alignments: null };
   try {
-    setDocument(next, realign(doc, pairs, action));
+    setDocument(next, action === 'confirm' ? doc.change({ op: 'confirm_order' })
+      : realign(doc, [{ source: source!, target: both ? target : null }], action));
   } catch {
     host.setState({ notice: 'alignmentInvalid' });
     return false;

@@ -694,7 +694,7 @@ export const ConsistencyLqaLayer = memo(function ConsistencyLqaLayer({
                   <button
                     type="button"
                     className="text-button"
-                    key={occ.segmentIndex}
+                    key={`${occ.segmentIndex}-${occ.sourceSpan?.start}-${occ.targetSpan?.start}`}
                     onClick={() => jumpToSegment(occ.sourceSpan, occ.targetSpan)}
                   >
                     {fill(c.jumpSegment, { n: occ.segmentIndex + 1 })}
