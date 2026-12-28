@@ -292,7 +292,7 @@ export async function scanLqaSession(
   snapshot: LqaSnapshot,
 ): Promise<{ result: ReviewResult<LqaReport>; sessionKey: string }> {
   const key = await lqaSnapshotKey(snapshot);
-  return { result: withLqaSession(sessions, kernel, key, snapshot, handle => handle.scan()), sessionKey: key };
+  return { result: withLqaSession(sessions, kernel, key, snapshot, handle => handle.scan({ includePositions: true })), sessionKey: key };
 }
 
 /** Plans on the cached session when `sessionKey` still names it; `null` means fall back. */
