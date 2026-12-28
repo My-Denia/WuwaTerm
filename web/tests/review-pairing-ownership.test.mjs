@@ -9,6 +9,7 @@ import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
 import { pairSegments } from '../lib/segmentation.ts';
+import { editorKernel } from '../lib/structure-worker-client.ts';
 import { structurePlan, structureViews } from '../lib/structure-layer.ts';
 import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
 import { documentResponse } from './helpers/document-fake.mjs';
@@ -261,7 +262,7 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   v1Doc.dispose();
 });
 
-test('oversized known blocks prefer matching line boundaries and hard_cut fragments report whole-document omissions consistently in UI and export', async () => {
+test('oversized pairs use matching line boundaries and preserve per-place findings when split', async () => {
   // Matching 15-vs-15 lines with unequal sentence counts -> 0 hard_cut.
   const sLines = Array.from({ length: 15 }, (_, i) => `第${i + 1}条记录编号${100 + i}，内容保持完整。`).join('\n');
   const tLines = Array.from({ length: 15 }, (_, i) => `Entry #${100 + i} describes the patrol route in Jinzhou. Additional detail for line ${i + 1} adds a second sentence to keep sentence counts unequal across the paragraph.`).join('\n');
@@ -276,7 +277,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   assert.ok(lineItems.length >= 2 && lineItems.every(it => it.pair.status === 'ready' && !it.pair.hard_cut));
   lineDoc.dispose();
 
-  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) splits via fallbackPairs (proportionalCut=true).
+  // Single oversized unit (>1800 chars, unequal paragraph & sentence counts) requires a forced split.
   const src = `${'尤诺与漂泊者在今州城，查看记录1.2并继续巡查。'.repeat(25)}\n\n${'共鸣者检查档案1,000。'.repeat(20)}`;
   const tgt = `${'Yunuo and Rover inspect log 1.2 in Jinzhou and continue patrol. '.repeat(40)}Extra note.\n\n${'Resonator reviews archive 1,000. '.repeat(25)}\n\nExtra trailing paragraph.`;
   const doc = createWorkbenchController({
@@ -288,43 +289,10 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   await doc.translateInReview();
   const draft = doc.getSnapshot().draft;
   const items = segmentInputs(draft).items;
-  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.pair.hard_cut && it.proportionalCut));
+  assert.ok(items.length >= 2 && items.every(it => it.pair.status === 'ready' && it.pair.hard_cut));
 
-  // Hard-cut fragments suppress numbers present elsewhere in the whole opposite side ('1.2'),
-  // but KEEP genuine whole-document omissions ('999') and genuine unexpected numbers ('888') plus placeholders.
-  const plan = structurePlan(draft);
-  const views = structureViews(draft, {
-    phase: 'done',
-    results: {
-      [plan.items[0].key]: {
-        findings: [
-          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '1.2' }, target_span: null },
-          { rule_id: 'number_missing', source_span: { start: 0, end: 1, text: '1' }, target_span: null },
-          { rule_id: 'number_missing', source_span: { start: 0, end: 3, text: '999' }, target_span: null },
-          { rule_id: 'placeholder_missing', source_span: { start: 0, end: 3, text: '{0}' }, target_span: null },
-        ],
-        omitted: 0,
-        layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
-      },
-      [plan.items[1].key]: {
-        findings: [
-          { rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '1.2' } },
-          { rule_id: 'number_unexpected', source_span: null, target_span: { start: 0, end: 3, text: '888' } },
-        ],
-        omitted: 0,
-        layout: { source_paragraphs: 1, target_paragraphs: 1, source_lines: 1, target_lines: 1 },
-      },
-    },
-    skipped: 0,
-    checks: ['numbers', 'placeholders'],
-    error: null,
-  });
-  assert.equal(views.every(v => v.hardCut), true);
-  assert.deepEqual(views[0].result.findings.map(f => `${f.rule_id}:${f.source_span?.text}`), ['number_missing:1', 'number_missing:999', 'placeholder_missing:{0}']);
-  assert.deepEqual(views[1].result.findings.map(f => `${f.rule_id}:${f.target_span?.text}`), ['number_unexpected:888']);
-
-  // UI (termSegments) and export (exportSegments) agree identically on proportionalCut findings:
-  // '漂泊者 -> Rover' (present elsewhere in target) is suppressed; '尤诺 -> Iuno' (absent from whole target) is kept in both.
+  // A hit in another cut or another occurrence cannot settle this one.
+  // Both the interactive list and the export preserve Core's unanswered places.
   const long = doc.getSnapshot().semantic.long;
   const rec0 = {
     ...long.records[0],
@@ -363,15 +331,15 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   const ctx = { draft, basis: null };
   const uiFindings = termSegments(testLong, ctx)[0].report.findings.map(f => f.source_span.text);
   const expFindings = exportSegments(testLong, ctx)[0].findings.map(f => f.source_span.text);
-  assert.deepEqual(uiFindings, ['尤诺']);
+  assert.deepEqual(uiFindings, ['漂泊者', '尤诺']);
   assert.deepEqual(expFindings, uiFindings);
   doc.dispose();
 
   // Multi-alignment draft with an oversized mismatched alignment keeps ownership lookup via real `draft` in structurePlan (CE4).
-  const a1Src = `${'甲一，继续巡查。'.repeat(160)}`;
-  const a1Tgt = `${'Alpha one. Extra sentence. '.repeat(90)}`;
-  const a2Src = '乙二。';
-  const a2Tgt = 'Beta two.';
+  const a1Src = '提高 10% {0}。' + '甲一，继续巡查。'.repeat(160);
+  const a1Tgt = 'Increased by 20%. ' + 'Alpha one. Extra sentence. '.repeat(90);
+  const a2Src = '乙二。10% 20%';
+  const a2Tgt = 'Beta two. 10% 20%';
   const ce4Source = `${a1Src}\n\n${a2Src}`;
   const ce4Target = `${a1Tgt}\n\n${a2Tgt}`;
   const ce4Draft = {
@@ -388,7 +356,24 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
     { start: a1Src.length + 2, end: ce4Source.length, left: a1Tgt.length + 2, right: ce4Target.length, drafted: true },
   ]);
   setDocument(ce4Draft, ce4Owned);
-  assert.equal(structurePlan(ce4Draft).items.length, 3);
+  const plan = structurePlan(ce4Draft);
+  assert.equal(plan.items.length, 3);
+  // Both numbers occur in the second, unrelated unit. Neither occurrence
+  // answers the 10% / 20% mismatch at the start of the first unit.
+  const { segments, checks } = editorKernel().checkStructureBatch(
+    plan.items.map(({ id, source, target }) => ({ segment_id: id, source, target })),
+    { maxFindings: 16, includeUtf16: false },
+  );
+  const views = structureViews(ce4Draft, {
+    phase: 'done', checks, skipped: 0, error: null,
+    results: Object.fromEntries(plan.items.map(({ key }, i) => [key, segments[i]])),
+  });
+  assert.deepEqual(views.map(v => v.hardCut), [true, true, false]);
+  const found = views[0].result.findings;
+  assert.ok(found.some(f => f.rule_id === 'number_missing' && f.source_span.text === '10%'));
+  assert.ok(found.some(f => f.rule_id === 'number_unexpected' && f.target_span.text === '20%'));
+  assert.ok(found.some(f => f.rule_id === 'placeholder_missing' && f.source_span.text === '{0}'));
+  assert.deepEqual(views.at(-1).result.findings, []);
 });
 
 test('translating around hand-aligned paragraphs pairs and checks the manuscript as translating it at once does, and a paragraph moved elsewhere still prompts', async () => {

@@ -5,7 +5,7 @@ import { msg } from '../../lib/messages.ts';
 import { parseWorkfile } from '../../lib/manuscript.js';
 import { hash } from '../fixtures/manuscript.mjs';
 import { S, downloadFrom, fill, fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
-import { expectEditorValue, readEditorValue } from '../helpers/editor.mjs';
+import { confirmOrder, expectEditorValue, readEditorSelection, readEditorValue } from '../helpers/editor.mjs';
 import { camellyaManuscript, denseManuscript, termGroupReport, tunerManuscript } from '../helpers/term-group-fixture.mjs';
 
 const M = msg('zh');
@@ -52,6 +52,23 @@ test('the group summary combines equal word pairs while each category stays sele
   await expect(first.locator('[data-choice-view]')).toContainText('Camellya');
 });
 
+test('a missing name can take the reader to the confirmed passage without offering it as a replaceable hit', async ({ page }) => {
+  const rec = await open(page);
+  const manuscript = camellyaManuscript({ withMismatch: false });
+  manuscript.target = '🌸 ' + manuscript.target;
+  await load(page, manuscript, 4);
+  await confirmOrder(page);
+  await check(page, rec, 4);
+  const place = groupOf(page, '椿').locator('article[data-verdict="needs_review"]');
+  await expect(place.locator('.target-excerpt')).toContainText('The traveler turned back.');
+  await expect(place.getByRole('button', { name: M.review.jumpTarget, exact: true })).toHaveCount(0);
+  await place.getByRole('button', { name: S.locatePaired, exact: true }).click();
+  const offset = manuscript.target.indexOf('The traveler');
+  await expect.poll(() => readEditorSelection(page, '#review-target')).toEqual({ start: offset, end: offset, text: '' });
+  await expectEditorValue(page, '#review-target', manuscript.target);
+  expect(rec.reviews).toHaveLength(4);
+});
+
 test('the term view groups findings by term: places, segments, the translation used, a status and a reason for what was not evaluated', async ({ page }) => {
   const rec = await open(page);
   await load(page, camellyaManuscript(), 5);
@@ -91,6 +108,7 @@ test('the term view groups findings by term: places, segments, the translation u
   const noHit = places(camellya).nth(1);
   await expect(noHit.locator('.excerpt-labeled').first().locator('mark')).toHaveText('椿');
   await expect(noHit.locator('.target-excerpt')).not.toBeEmpty();
+  await expect(noHit.getByRole('button', { name: S.locatePaired, exact: true })).toHaveCount(0);
   await expect(noHit.locator('.occurrence-translation')).toHaveText(S.occurrenceNoHit);
 
   // The status filter: each button counts the groups that hold a place of its kind, and what is shown is exactly that count.

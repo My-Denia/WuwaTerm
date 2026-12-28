@@ -83,7 +83,7 @@ test('the term view keeps ambiguous names out of the groups and lists them on th
   const { judged, ambiguous } = L.splitAmbiguousSegments(L.termSegments(long, ctx));
   assert.ok(judged.every(s => s.report.findings.every(f => f.reason !== 'ambiguous_mention')));
   assert.deepEqual(ambiguous.map(s => s.report.findings.map(f => f.source_span.text)), [['椿'], ['椿']]);
-  const groups = L.groupTermOccurrences(judged, draft.source, draft.target, draft.direction);
+  const groups = L.groupTermOccurrences(judged, draft);
   assert.equal(groups.some(g => g.surface === '椿'), false);
   assert.equal(L.termGroupCounts(groups).not_evaluated, 0);
 });

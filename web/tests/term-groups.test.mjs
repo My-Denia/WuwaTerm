@@ -37,6 +37,17 @@ const choice = (span, kind, candidate, confirmed, view) => ({
   source_span: span, choice: kind, candidate: kind === 'official_pair' ? candidate : null, offered: [], confirmed, ...(view ? { view } : {}),
 });
 
+// Unchecked passages belong to the same native document, after the checked cores.
+function reviewGroups(segments, source, target, direction, unchecked = []) {
+  const draft = { source, target, direction, alignments: null };
+  const ranges = unchecked.map(({ index, sourceCore }) => {
+    const start = scalars(draft.source).length + 2;
+    draft.source += '\n\n' + sourceCore;
+    return { index, source: [start, start + scalars(sourceCore).length] };
+  });
+  return L.groupTermOccurrences(segments, draft, ranges);
+}
+
 const SOURCE = '椿站在声骸旁边。香椿很好吃。椿回头看了看。';
 const TARGET = 'Camellya stood beside the Echo. Toon is tasty. She looked back.';
 
@@ -60,7 +71,7 @@ test('a group counts its places, names the segments and tallies what the transla
   const segments = [segment(0, 'current', SOURCE, TARGET, [
     ['椿', 0, 'verified_constraint', 'Camellya'], ['椿', 1, 'not_evaluated', null, 0, [camellya], { reason: 'not_a_term' }], ['椿', 2, 'needs_review', null],
   ])];
-  const groups = L.groupTermOccurrences(segments, SOURCE, TARGET, 'en');
+  const groups = reviewGroups(segments, SOURCE, TARGET, 'en');
   assert.equal(groups.length, 1);
   const [group] = groups;
   assert.equal(group.surface, '椿');
@@ -81,54 +92,54 @@ test('a group counts its places, names the segments and tallies what the transla
 test('Camellya x2 and no hit x1 is inconsistent until every place is decided; a homograph that is not a term stays out of the way', () => {
   const find = [['椿', 0, 'verified_constraint', 'Camellya'], ['椿', 2, 'verified_constraint', 'Camellya', 0], ['椿', 1, 'needs_review', null]];
   const segments = [segment(0, 'current', SOURCE, TARGET, find)];
-  const [group] = L.groupTermOccurrences(segments, SOURCE, TARGET, 'en');
+  const [group] = reviewGroups(segments, SOURCE, TARGET, 'en');
   assert.deepEqual(group.renderings, [{ text: 'Camellya', count: 2, kind: 'hit' }, { text: null, count: 1, kind: 'none' }]);
   assert.equal(group.status, 'inconsistent');
   // Every place has a confirmed choice that applies: confirmed.
   const decided = (view = 'applies') => [0, 1, 2].map(nth => choice(spanOf(SOURCE, '椿', nth), 'official_pair', camellya, true, view));
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, find, decided())], SOURCE, TARGET, 'en')[0].status, 'confirmed');
+  assert.equal(reviewGroups([segment(0, 'current', SOURCE, TARGET, find, decided())], SOURCE, TARGET, 'en')[0].status, 'confirmed');
   // The same choices waiting for the next check: decided, not yet in force: pending.
-  assert.equal(L.groupTermOccurrences([segment(0, 'stale', SOURCE, TARGET, find, decided('waiting'))], SOURCE, TARGET, 'en')[0].status, 'pending');
+  assert.equal(reviewGroups([segment(0, 'stale', SOURCE, TARGET, find, decided('waiting'))], SOURCE, TARGET, 'en')[0].status, 'pending');
   // One place decided and the others not: still inconsistent.
   const one = [choice(spanOf(SOURCE, '椿', 1), 'not_a_term', null, true, 'applies')];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, find, one)], SOURCE, TARGET, 'en')[0].status, 'inconsistent');
+  assert.equal(reviewGroups([segment(0, 'current', SOURCE, TARGET, find, one)], SOURCE, TARGET, 'en')[0].status, 'inconsistent');
   // The place with no hit marked not a term and a pair adopted at the others: no longer inconsistent, and not pending.
   const rest = [0, 1, 2].map(nth => (nth === 1 ? one[0] : choice(spanOf(SOURCE, '椿', nth), 'official_pair', camellya, true, 'applies')));
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, find, rest)], SOURCE, TARGET, 'en')[0].status, 'confirmed');
+  assert.equal(reviewGroups([segment(0, 'current', SOURCE, TARGET, find, rest)], SOURCE, TARGET, 'en')[0].status, 'confirmed');
 });
 
 test('Tuner x2 and a second Chinese rendering x1; the status of a conflict, an unconfirmed choice, a stale segment and no evaluation', () => {
   const source = 'Tune the Tuner. The Tuner hums. Ask the Tuner.';
   const target = '调整调谐器。调谐器在嗡嗡响。问问调音师。';
   const find = [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA, tunerB]], ['Tuner', 1, 'verified_constraint', '调谐器', 1, [tunerA, tunerB]], ['Tuner', 2, 'verified_constraint', '调音师', 0, [tunerA, tunerB]]];
-  const [group] = L.groupTermOccurrences([segment(0, 'current', source, target, find)], source, target, 'zh');
+  const [group] = reviewGroups([segment(0, 'current', source, target, find)], source, target, 'zh');
   assert.deepEqual(group.renderings, [{ text: '调谐器', count: 2, kind: 'hit' }, { text: '调音师', count: 1, kind: 'hit' }]);
   assert.equal(group.status, 'inconsistent');
   assert.equal(group.candidates.length, 2);
   // A confirmed_conflict that no choice settles is inconsistent even with one rendering.
   const conflict = [['Tuner', 0, 'confirmed_conflict', '调音师', 0, [tunerA]]];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, conflict)], source, target, 'zh')[0].status, 'inconsistent');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, conflict)], source, target, 'zh')[0].status, 'inconsistent');
   // Verified, one rendering: confirmed. The same in a stale segment or in a saved one this session has not checked against the live
   // basis, with an unconfirmed choice, or with a needs_review: pending.
   const verified = [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]]];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, verified)], source, target, 'zh')[0].status, 'confirmed');
-  assert.equal(L.groupTermOccurrences([segment(0, 'stale', source, target, verified)], source, target, 'zh')[0].status, 'pending');
-  assert.equal(L.groupTermOccurrences([segment(0, 'saved', source, target, verified)], source, target, 'zh')[0].status, 'pending');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, verified)], source, target, 'zh')[0].status, 'confirmed');
+  assert.equal(reviewGroups([segment(0, 'stale', source, target, verified)], source, target, 'zh')[0].status, 'pending');
+  assert.equal(reviewGroups([segment(0, 'saved', source, target, verified)], source, target, 'zh')[0].status, 'pending');
   const unconfirmed = [choice(spanOf(source, 'Tuner', 0), 'official_pair', tunerA, false, 'needs_reconfirmation')];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, verified, unconfirmed)], source, target, 'zh')[0].status, 'pending');
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, [['Tuner', 0, 'needs_review', null, 0, [tunerA]]])], source, target, 'zh')[0].status, 'pending');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, verified, unconfirmed)], source, target, 'zh')[0].status, 'pending');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, [['Tuner', 0, 'needs_review', null, 0, [tunerA]]])], source, target, 'zh')[0].status, 'pending');
   // Nothing evaluated: not_evaluated, with its reason, and a decision on it settles it.
   const unevaluated = [['Tuner', 0, 'not_evaluated', null, 0, [tunerA], { reason: 'ambiguous_repeat' }]];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, unevaluated)], source, target, 'zh')[0].status, 'not_evaluated');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, unevaluated)], source, target, 'zh')[0].status, 'not_evaluated');
   const notATerm = [choice(spanOf(source, 'Tuner', 0), 'not_a_term', null, true, 'applies')];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, unevaluated, notATerm)], source, target, 'zh')[0].status, 'confirmed');
+  assert.equal(reviewGroups([segment(0, 'current', source, target, unevaluated, notATerm)], source, target, 'zh')[0].status, 'confirmed');
 });
 
 test('a saved result is to do until the live basis makes it current: saved, current and stale on the same 椿 -> Camellya data', () => {
   const source = '椿站在这里。';
   const target = 'Camellya stood here.';
   const verified = [['椿', 0, 'verified_constraint', 'Camellya']];
-  const group = state => L.groupTermOccurrences([segment(0, state, source, target, verified)], source, target, 'en')[0];
+  const group = state => reviewGroups([segment(0, state, source, target, verified)], source, target, 'en')[0];
 
   // Reopened before the live check: the place and the translation used are still shown, but the group waits and says so.
   const saved = group('saved');
@@ -161,19 +172,19 @@ test('a saved result is to do until the live basis makes it current: saved, curr
   // A confirmed not_a_term at a saved place is the user's decision, and it still waits for the live check: saved, not settled.
   const notATerm = [choice(spanOf(source, '椿'), 'not_a_term', null, true, 'applies')];
   const unevaluated = [['椿', 0, 'not_evaluated', null, 0, [camellya], { reason: 'not_a_term' }]];
-  const savedNotATerm = L.groupTermOccurrences([segment(0, 'saved', source, target, unevaluated, notATerm)], source, target, 'en')[0];
+  const savedNotATerm = reviewGroups([segment(0, 'saved', source, target, unevaluated, notATerm)], source, target, 'en')[0];
   assert.deepEqual([savedNotATerm.status, savedNotATerm.pendingCount, savedNotATerm.confirmedCount, savedNotATerm.savedCount], ['pending', 1, 0, 1]);
   // The same decision on a current result settles the place.
-  const currentNotATerm = L.groupTermOccurrences([segment(0, 'current', source, target, unevaluated, notATerm)], source, target, 'en')[0];
+  const currentNotATerm = reviewGroups([segment(0, 'current', source, target, unevaluated, notATerm)], source, target, 'en')[0];
   assert.deepEqual([currentNotATerm.status, currentNotATerm.pendingCount, currentNotATerm.confirmedCount], ['confirmed', 0, 1]);
   // A confirmed choice that applies at a saved place does not settle it either; the same choice on a current place does.
   const adopted = [choice(spanOf(source, '椿'), 'official_pair', camellya, true, 'applies')];
-  const savedAdopted = L.groupTermOccurrences([segment(0, 'saved', source, target, verified, adopted)], source, target, 'en')[0];
+  const savedAdopted = reviewGroups([segment(0, 'saved', source, target, verified, adopted)], source, target, 'en')[0];
   assert.deepEqual([savedAdopted.occurrences[0].attention, savedAdopted.status, savedAdopted.pendingCount], ['pending', 'pending', 1]);
-  const currentAdopted = L.groupTermOccurrences([segment(0, 'current', source, target, verified, adopted)], source, target, 'en')[0];
+  const currentAdopted = reviewGroups([segment(0, 'current', source, target, verified, adopted)], source, target, 'en')[0];
   assert.deepEqual([currentAdopted.occurrences[0].attention, currentAdopted.status], ['settled', 'confirmed']);
   // A confirmed conflict stays the more urgent trait of a saved group, and it is still to do.
-  const conflict = L.groupTermOccurrences([segment(0, 'saved', source, target, [['椿', 0, 'confirmed_conflict', 'Camellya']])], source, target, 'en')[0];
+  const conflict = reviewGroups([segment(0, 'saved', source, target, [['椿', 0, 'confirmed_conflict', 'Camellya']])], source, target, 'en')[0];
   assert.deepEqual([conflict.status, conflict.pendingCount, conflict.savedCount, conflict.occurrences[0].attention], ['inconsistent', 1, 1, 'conflict']);
   assert.equal(L.filterTermGroups([conflict], 'pending').length, 1);
 
@@ -181,7 +192,7 @@ test('a saved result is to do until the live basis makes it current: saved, curr
   // filter shows that place, not the checked one.
   const docSource = `${source}\n\n${source}`;
   const docTarget = `${target}\n\n${target}`;
-  const [mixed] = L.groupTermOccurrences([
+  const [mixed] = reviewGroups([
     segment(0, 'current', source, target, verified, [], { source: 0, target: 0 }),
     segment(1, 'saved', source, target, verified, [], { source: scalars(`${source}\n\n`).length, target: scalars(`${target}\n\n`).length }),
   ], docSource, docTarget, 'en');
@@ -196,7 +207,7 @@ test('English singular and plural surfaces merge only when they share a candidat
   const source = 'The Tuner and the Tuners. A tuner too.';
   const target = '调谐器和调谐器们。还有调谐器。';
   const same = [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]], ['Tuners', 0, 'verified_constraint', '调谐器', 1, [tunerA]], ['tuner', 0, 'verified_constraint', '调谐器', 2, [tunerA]]];
-  const merged = L.groupTermOccurrences([segment(0, 'current', source, target, same)], source, target, 'zh');
+  const merged = reviewGroups([segment(0, 'current', source, target, same)], source, target, 'zh');
   assert.equal(merged.length, 1);
   assert.equal(merged[0].occurrenceCount, 3);
   assert.equal(merged[0].surface, 'Tuner', 'the surface used most, then the first one seen');
@@ -204,13 +215,29 @@ test('English singular and plural surfaces merge only when they share a candidat
   assert.equal(merged[0].occurrences.length, 3, 'tuner and Tuner are one surface; Tuners is the plural');
   // Different candidate sets: two groups. (A plural of a different term is not folded into the singular.)
   const different = [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]], ['Tuners', 0, 'verified_constraint', '调谐器', 1, [tunerB]]];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', source, target, different)], source, target, 'zh').length, 2);
+  assert.equal(reviewGroups([segment(0, 'current', source, target, different)], source, target, 'zh').length, 2);
   // Chinese source: the same surface is one group, a longer surface another (红椿蕊 is not 椿).
   const zh = '椿看着红椿蕊。';
-  const zhGroups = L.groupTermOccurrences([segment(0, 'current', zh, 'Camellya looked at the red camellia stamen.', [
+  const zhGroups = reviewGroups([segment(0, 'current', zh, 'Camellya looked at the red camellia stamen.', [
     ['椿', 0, 'verified_constraint', 'Camellya'], ['红椿蕊', 0, 'not_evaluated', null, 0, [camellya], { reason: 'ordinary_word' }],
   ])], zh, 'Camellya looked at the red camellia stamen.', 'en');
   assert.deepEqual(zhGroups.map(g => g.surface).sort(), ['椿', '红椿蕊'].sort());
+});
+
+test('one official Echo cannot certify another occurrence in an unchecked passage', () => {
+  const source = 'Echoes and Echo';
+  const target = '声骸';
+  const checked = [segment(0, 'current', source, target, [['Echoes', 0, 'verified_constraint', '声骸', 0, [echo]]])];
+  const [partial] = reviewGroups(checked, source, target, 'zh', [
+    { index: 1, sourceCore: 'Echo2' }, { index: 2, sourceCore: 'One Ｅｃｈｏ.' },
+  ]);
+  assert.equal(partial.status, 'pending');
+  assert.deepEqual(partial.unverifiedSegments, [3]);
+  const missing = segment(1, 'current', source, target, [['Echo', 0, 'needs_review', null, 0, [echo]]]);
+  const groups = reviewGroups([...checked, missing], source, target, 'zh');
+  assert.deepEqual(groups.map(g => [g.status, g.occurrenceCount]), [['inconsistent', 2]]);
+  missing.report.findings[0].candidates_truncated = true;
+  assert.equal(reviewGroups([...checked, missing], source, target, 'zh').length, 2);
 });
 
 test('a place carries about 36 scalars of context on each side, whole-text spans, and a target excerpt when there is no hit', () => {
@@ -218,7 +245,7 @@ test('a place carries about 36 scalars of context on each side, whole-text spans
   const source = `${lead}椿站在这里。${Array.from({ length: 80 }, (_, i) => `后${i}`).join('')}`;
   const target = `${Array.from({ length: 30 }, (_, i) => `Sentence ${i}.`).join(' ')}`;
   const offset = { source: 0, target: 0 };
-  const [group] = L.groupTermOccurrences([segment(0, 'current', source, target, [['椿', 0, 'needs_review', null]], [], offset)], source, target, 'en');
+  const [group] = reviewGroups([segment(0, 'current', source, target, [['椿', 0, 'needs_review', null]], [], offset)], source, target, 'en');
   const [place] = group.occurrences;
   assert.equal(scalars(place.sourceContext.before).length, L.GROUP_CONTEXT_RADIUS);
   assert.equal(place.sourceContext.hit, '椿');
@@ -226,10 +253,11 @@ test('a place carries about 36 scalars of context on each side, whole-text spans
   assert.equal(place.sourceContext.clippedAfter, true);
   assert.ok(L.GROUP_CONTEXT_RADIUS >= 28 && L.GROUP_CONTEXT_RADIUS <= 48);
   assert.equal(place.targetContext, null);
-  assert.ok(place.targetExcerpt && place.targetExcerpt.text.length > 0 && place.targetExcerpt.approximate === true, 'the target side is never blank');
-  assert.match(place.targetExcerpt.text, /^Sentence \d+\.$/u);
+  assert.equal(place.targetExcerpt.pairedStart, null, 'an imported target has no confirmed link');
+  assert.equal(place.targetExcerpt.clipped, true);
+  assert.ok(place.targetExcerpt.text.startsWith('Sentence 0.'), 'show a passage excerpt, never a guessed sentence');
   // With a hit, the target has a context and no excerpt.
-  const [hit] = L.groupTermOccurrences([segment(0, 'current', source, target, [['椿', 0, 'verified_constraint', 'Sentence 0']])], source, target, 'en')[0].occurrences;
+  const [hit] = reviewGroups([segment(0, 'current', source, target, [['椿', 0, 'verified_constraint', 'Sentence 0']])], source, target, 'en')[0].occurrences;
   assert.equal(hit.targetExcerpt, null);
   assert.equal(hit.targetContext.hit, 'Sentence 0');
   assert.equal(hit.translation, 'Sentence 0');
@@ -237,7 +265,7 @@ test('a place carries about 36 scalars of context on each side, whole-text spans
   const doc = `第一段。\n\n${source}`;
   const docTarget = `First.\n\n${target}`;
   const shifted = segment(1, 'current', source, target, [['椿', 0, 'verified_constraint', 'Sentence 0']], [], { source: scalars('第一段。\n\n').length, target: scalars('First.\n\n').length });
-  const [at] = L.groupTermOccurrences([shifted], doc, docTarget, 'en')[0].occurrences;
+  const [at] = reviewGroups([shifted], doc, docTarget, 'en')[0].occurrences;
   assert.equal(at.segmentIndex, 1);
   assert.equal(at.segmentNumber, 2);
   assert.equal(at.coreSource.start, 80 * 0 + scalars(lead).length);
@@ -250,14 +278,14 @@ test('groups are ordered by urgency, then by where they first stand', () => {
   const source = '声骸在前。椿在后。';
   const target = 'The Echo first. Camellya after.';
   const segments = [segment(0, 'current', source, target, [['声骸', 0, 'verified_constraint', 'Echo', 0, [echo]], ['椿', 0, 'needs_review', null]])];
-  assert.deepEqual(L.groupTermOccurrences(segments, source, target, 'en').map(g => [g.surface, g.status]), [['椿', 'pending'], ['声骸', 'confirmed']]);
+  assert.deepEqual(reviewGroups(segments, source, target, 'en').map(g => [g.surface, g.status]), [['椿', 'pending'], ['声骸', 'confirmed']]);
 });
 
 test('the traits behind the status: every place is in one of three counts, and a group with one place to check is still found under pending', () => {
   const find = [
     ['椿', 0, 'verified_constraint', 'Camellya'], ['椿', 1, 'not_evaluated', null, 0, [camellya], { reason: 'not_a_term' }], ['椿', 2, 'needs_review', null],
   ];
-  const [group] = L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, find)], SOURCE, TARGET, 'en');
+  const [group] = reviewGroups([segment(0, 'current', SOURCE, TARGET, find)], SOURCE, TARGET, 'en');
   assert.equal(group.status, 'inconsistent', 'the most urgent trait names the group');
   assert.equal(group.inconsistent, true);
   assert.deepEqual([group.pendingCount, group.notEvaluatedCount, group.confirmedCount], [1, 1, 1]);
@@ -265,13 +293,13 @@ test('the traits behind the status: every place is in one of three counts, and a
   assert.deepEqual(group.unverifiedSegments, []);
   // A decided place leaves its count: the not_evaluated one marked not a term is settled, the verified one with no choice is nothing to do.
   const decided = [choice(spanOf(SOURCE, '椿', 1), 'not_a_term', null, true, 'applies')];
-  const [after] = L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, find, decided)], SOURCE, TARGET, 'en');
+  const [after] = reviewGroups([segment(0, 'current', SOURCE, TARGET, find, decided)], SOURCE, TARGET, 'en');
   assert.deepEqual([after.pendingCount, after.notEvaluatedCount, after.confirmedCount], [1, 0, 2]);
   assert.equal(after.notEvaluated, 1, 'Core still did not evaluate it');
   // A conflict nobody settled and a stale segment both need an action.
   const conflict = [['椿', 0, 'confirmed_conflict', 'Camellya'], ['椿', 1, 'verified_constraint', 'Camellya', 0]];
-  assert.equal(L.groupTermOccurrences([segment(0, 'current', SOURCE, TARGET, conflict)], SOURCE, TARGET, 'en')[0].pendingCount, 1);
-  assert.equal(L.groupTermOccurrences([segment(0, 'stale', SOURCE, TARGET, conflict)], SOURCE, TARGET, 'en')[0].pendingCount, 2);
+  assert.equal(reviewGroups([segment(0, 'current', SOURCE, TARGET, conflict)], SOURCE, TARGET, 'en')[0].pendingCount, 1);
+  assert.equal(reviewGroups([segment(0, 'stale', SOURCE, TARGET, conflict)], SOURCE, TARGET, 'en')[0].pendingCount, 2);
 });
 
 test('the filters count groups by the traits they hold, and what a count says is what the filter shows', () => {
@@ -284,7 +312,7 @@ test('the filters count groups by the traits they hold, and what a count says is
     ['声骸', 0, 'not_evaluated', null, 0, [echo], { reason: 'no_target_region' }], ['声骸', 1, 'not_evaluated', null, 0, [echo], { reason: 'no_target_region' }],
     ['今汐', 0, 'verified_constraint', 'Jinhsi', 0, [{ ...camellya, candidate_id: hash('jinhsi'), zh: '今汐', en: 'Jinhsi' }]],
   ];
-  const groups = L.groupTermOccurrences([segment(0, 'current', source, target, find)], source, target, 'en');
+  const groups = reviewGroups([segment(0, 'current', source, target, find)], source, target, 'en');
   assert.deepEqual(groups.map(g => [g.surface, g.status]), [['椿', 'inconsistent'], ['声骸', 'not_evaluated'], ['今汐', 'confirmed']]);
   assert.deepEqual(L.termGroupCounts(groups), { unresolved: 2, all: 3, inconsistent: 1, pending: 1, not_evaluated: 1, confirmed: 1 });
   // Unresolved hides confirmed groups and collapses confirmed places inside mixed groups.
@@ -305,8 +333,8 @@ test('the filters count groups by the traits they hold, and what a count says is
   const counts = L.termGroupCounts(groups);
   for (const f of L.TERM_GROUP_FILTERS) assert.equal(L.filterTermGroups(groups, f).length, counts[f], f);
   // One segment selected: counts and lists follow the same scope. 椿 has no place there, so the filters that need one drop it.
-  const two = [segment(0, 'current', source, target, find), segment(1, 'current', '声骸三。', 'The Echo three.', [['声骸', 0, 'verified_constraint', 'Echo', 0, [echo]]], [], { source: 0, target: 0 })];
-  const scoped = L.groupTermOccurrences(two, `${source}声骸三。`, `${target}The Echo three.`, 'en');
+  const two = [segment(0, 'current', source, target, find), segment(1, 'current', '声骸三。', 'The Echo three.', [['声骸', 0, 'verified_constraint', 'Echo', 0, [echo]]], [], { source: scalars(source).length, target: scalars(target).length })];
+  const scoped = reviewGroups(two, `${source}声骸三。`, `${target}The Echo three.`, 'en');
   const inSecond = L.termGroupCounts(scoped, 1);
   assert.deepEqual(inSecond, { unresolved: 0, all: 1, inconsistent: 0, pending: 0, not_evaluated: 0, confirmed: 0 });
   for (const f of L.TERM_GROUP_FILTERS) assert.equal(L.filterTermGroups(scoped, f, { segment: 1 }).length, inSecond[f], f);
@@ -317,10 +345,10 @@ test('a ready segment without a result that holds the term keeps its group from 
   const target = '调整调谐器。调谐器在嗡嗡响。';
   const verified = [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]], ['Tuner', 1, 'verified_constraint', '调谐器', 1, [tunerA]]];
   const checked = [segment(0, 'current', source, target, verified)];
-  assert.equal(L.groupTermOccurrences(checked, source, target, 'zh')[0].status, 'confirmed');
+  assert.equal(reviewGroups(checked, source, target, 'zh')[0].status, 'confirmed');
   // Segment 2 was edited and has no result; its source holds the Tuner (a plural and another case too).
   const holds = [{ index: 1, sourceCore: 'She asked the tuners for help.' }];
-  const [group] = L.groupTermOccurrences(checked, source, target, 'zh', holds);
+  const [group] = reviewGroups(checked, source, target, 'zh', holds);
   assert.deepEqual(group.unverifiedSegments, [2]);
   assert.equal(group.status, 'pending');
   assert.equal(group.pendingCount, 0, 'no place of the group needs an action: the segment has none yet');
@@ -328,19 +356,19 @@ test('a ready segment without a result that holds the term keeps its group from 
   assert.deepEqual(L.filterTermGroups([group], 'pending').map(g => [g.occurrences.length, g.hidden]), [[0, 2]], 'its head says why; the places open on request');
   // A segment without the term, a longer English word and the same term in another group do not count.
   const others = [{ index: 1, sourceCore: 'Nothing of interest. Tuneful sounds.' }, { index: 2, sourceCore: 'Intuners and tunerless.' }];
-  assert.deepEqual(L.groupTermOccurrences(checked, source, target, 'zh', others)[0].unverifiedSegments, []);
-  assert.equal(L.groupTermOccurrences(checked, source, target, 'zh', others)[0].status, 'confirmed');
+  assert.deepEqual(reviewGroups(checked, source, target, 'zh', others)[0].unverifiedSegments, []);
+  assert.equal(reviewGroups(checked, source, target, 'zh', others)[0].status, 'confirmed');
   // A Chinese source matches as a substring; the spellings of a merged group all count.
   const zhSource = '椿看着椿。';
-  const zhGroup = L.groupTermOccurrences([segment(0, 'current', zhSource, 'Camellya looked at Camellya.', [['椿', 0, 'verified_constraint', 'Camellya', 0], ['椿', 1, 'verified_constraint', 'Camellya', 1]])],
+  const zhGroup = reviewGroups([segment(0, 'current', zhSource, 'Camellya looked at Camellya.', [['椿', 0, 'verified_constraint', 'Camellya', 0], ['椿', 1, 'verified_constraint', 'Camellya', 1]])],
     zhSource, 'Camellya looked at Camellya.', 'en', [{ index: 1, sourceCore: '香椿很好吃。' }, { index: 2, sourceCore: '今汐。' }])[0];
   assert.deepEqual(zhGroup.unverifiedSegments, [2]);
   const plural = 'The Tuner and the Tuners.';
-  const merged = L.groupTermOccurrences([segment(0, 'current', plural, '调谐器和调谐器们。', [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]], ['Tuners', 0, 'verified_constraint', '调谐器', 1, [tunerA]]])],
+  const merged = reviewGroups([segment(0, 'current', plural, '调谐器和调谐器们。', [['Tuner', 0, 'verified_constraint', '调谐器', 0, [tunerA]], ['Tuners', 0, 'verified_constraint', '调谐器', 1, [tunerA]]])],
     plural, '调谐器和调谐器们。', 'zh', [{ index: 1, sourceCore: 'TUNERS everywhere.' }])[0];
   assert.deepEqual(merged.unverifiedSegments, [2]);
   // No unchecked list, nothing changes (the argument is optional).
-  assert.deepEqual(L.groupTermOccurrences(checked, source, target, 'zh')[0].unverifiedSegments, []);
+  assert.deepEqual(reviewGroups(checked, source, target, 'zh')[0].unverifiedSegments, []);
 });
 
 test('uncheckedTermSegments lists the ready segments that hold no result, with their source cores; a segment that has one is left out', () => {
@@ -352,7 +380,7 @@ test('uncheckedTermSegments lists the ready segments that hold no result, with t
   assert.deepEqual(items.map(i => i.pair.status), ['ready', 'ready', 'ready', 'ready', 'needs_manual_split']);
   // Nothing was checked: the four ready segments, not the one that needs a manual split.
   assert.deepEqual(L.uncheckedTermSegments(long, ctx).map(u => u.index), [0, 1, 2, 3]);
-  assert.equal(L.uncheckedTermSegments(long, ctx)[1].sourceCore, items[1].sourceCore);
+  assert.deepEqual(L.uncheckedTermSegments(long, ctx)[1].source, [items[1].range.source_start, items[1].range.source_end]);
   // A segment that has a result is not listed.
   const { records } = L.withReviewRecords(long, draft);
   const checked = { ...long, records: records.map((r, i) => (i === 1 ? { ...r, result: { findings: [], truncated: false } } : r)) };
@@ -437,7 +465,7 @@ test('the dense v4 fixture opens into groups: 椿 places across segments, five r
   const ctx = { draft, basis: null };
   const segments = L.termSegments(long, ctx);
   assert.deepEqual(segments.map(x => [x.index, x.state]), [[1, 'saved'], [2, 'saved']].map(([i, st]) => [i, long.records[i].status === 'stale' ? 'stale' : st]));
-  const groups = L.groupTermOccurrences(segments, draft.source, draft.target, 'en');
+  const groups = reviewGroups(segments, draft.source, draft.target, 'en');
   const camellyaGroup = groups.find(g => g.surface === '椿');
   assert.equal(camellyaGroup.occurrenceCount, 123 + 2 + 33);
   assert.deepEqual(camellyaGroup.segments, [2, 3]);
