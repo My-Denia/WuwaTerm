@@ -688,3 +688,23 @@ fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pendi
     let again = change(&d, action(4, 18));
     assert_eq!(read(&again, json!({"op":"memory"})), ids);
 }
+
+#[test]
+fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
+    let d = open("A\nB", "One\nTwo");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let before = read(&d, json!({"op":"memory"}));
+    for (side, end, text) in [("source", 3, "A\nC"), ("target", 7, "One\nIII")] {
+        let next = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":side,"start":0,"end":end,"text":text,"pasted":true}]}),
+        );
+        assert_eq!(plan(&next)["done"], json!([]));
+        let after = read(&next, json!({"op":"memory"}));
+        assert_eq!(before[0]["id"] == after[0]["id"], side == "target");
+        assert_eq!(saved(&d)["document"], saved(&next)["document"]);
+    }
+}
