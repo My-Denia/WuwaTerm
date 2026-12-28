@@ -20,7 +20,8 @@ import {
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { Draft, PendingWorkfile } from '../../../lib/workbench-model';
+import type { CanonicalInput } from '../../../lib/canonical-worker-client';
+import type { PendingWorkfile } from '../../../lib/workbench-model';
 
 export type LocalDraftStatus =
   | 'off'
@@ -57,7 +58,7 @@ type UseLocalDraftOptions = {
   quick: boolean;
   documentEpoch: number;
   holdsWork: boolean;
-  draft: Draft;
+  saveInput: CanonicalInput | null;
   canonical: string | null;
   computeCanonicalAsync: () => Promise<string | null>;
   saveView: string;
@@ -74,7 +75,9 @@ type DraftRuntime = {
   seq: number;
   enabled: boolean;
   lastSaved: string | null;
-  cleared: string | null;
+  // A clear can precede serialization. Remember that exact edit until its
+  // file is available, then compare bytes as usual (including after undo).
+  cleared: CanonicalInput | string | null;
 };
 
 type SetView = Dispatch<SetStateAction<LocalDraftView>>;
@@ -121,8 +124,8 @@ async function saveCurrent(
   setActiveId: Dispatch<SetStateAction<string>>,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, canonical, computeCanonicalAsync, saveView } = runtime.options;
-  if (!runtime.enabled || quick || !holdsWork || !runtime.activeId) return;
+  const { quick, holdsWork, saveInput, canonical, computeCanonicalAsync, saveView } = runtime.options;
+  if (!runtime.enabled || quick || !holdsWork || !runtime.activeId || saveInput === runtime.cleared) return;
   stopTimers(runtime);
   const seq = ++runtime.seq;
   const targetId = runtime.activeId;
@@ -173,7 +176,7 @@ async function saveCurrent(
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, draft, canonical, saveView } = options;
+  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, saveView } = options;
   const [activeId, setActiveId] = useState('');
   const [view, setView] = useState<LocalDraftView>({
     supported: true,
@@ -345,8 +348,9 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       return;
     }
 
-    const dirty = canonical === null || (canonical !== runtime.lastSaved && canonical !== runtime.cleared);
-    if (!dirty) {
+    if (saveInput === runtime.cleared && canonical !== null) runtime.cleared = canonical;
+    const alreadyHandled = canonical !== null && (canonical === runtime.lastSaved || canonical === runtime.cleared);
+    if (saveInput === runtime.cleared || alreadyHandled) {
       stopTimers(runtime);
       return;
     }
@@ -369,7 +373,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
         void saveCurrent(runtime, setActiveId, setView);
       }, LOCAL_DRAFT_DEBOUNCE_MS);
     }
-  }, [view.enabled, quick, documentEpoch, holdsWork, draft, canonical, saveView]);
+  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, saveView]);
 
   /** Rule 2: point the page at the restored record and let the normal save path verify or write it. */
   const completeRestore = (summary: LocalDraftSummary) => {
@@ -461,6 +465,7 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       stopTimers(runtime);
       const seq = ++runtime.seq;
       const ownId = runtime.activeId;
+      runtime.cleared = canonical ?? saveInput;
       void Promise.all([deleteDraft(ownId), deleteUnheldDrafts()]).then(([ownOk, others]) => {
         if (runtime.seq !== seq || !runtime.enabled) return;
         if (!ownOk || !others.ok) {
@@ -468,7 +473,6 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
           refreshRecoverable(ownId);
           return;
         }
-        runtime.cleared = runtime.options.canonical;
         runtime.lastSaved = null;
         runtime.options.onSavedCanonicalChange(null);
         setView(prev => ({ ...prev, savedAt: null, status: 'cleared', recoverable: [] }));
