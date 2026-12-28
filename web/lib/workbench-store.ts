@@ -137,7 +137,7 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
  * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
+export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint; splices?: DraftEditSplices };
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
 export type WorkbenchPost = (
@@ -275,6 +275,8 @@ export type WorkbenchSnapshot = {
   /** Monotonic per-side raw-text revision counters used to validate editor EditRangeHint ranges. */
   sourceRevision: number;
   targetRevision: number;
+  /** Only for projecting a command into a still-mounted editor. Never saved. */
+  editorWrite?: { base: Draft; edits: DraftEditSplices; undo?: boolean };
   resetSignal: number;
   documentEpoch: number;
   generation: number;

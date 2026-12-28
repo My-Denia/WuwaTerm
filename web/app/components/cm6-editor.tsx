@@ -43,7 +43,8 @@ import {
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
-import type { EditorEdit, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
+import { changesOf } from '../../lib/draft-ownership';
+import type { EditorEdit, EditorWrite, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
 
 export type Cm6HandoffState = {
   focused: boolean;
@@ -53,6 +54,7 @@ export type Cm6HandoffState = {
 
 export type Cm6EditorProps = {
   id: string;
+  write?: EditorWrite;
   value: string;
   valueRevision?: number;
   placeholder?: string;
@@ -855,8 +857,32 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       return;
     }
     const normalized = normalizeLineBreaks(props.value);
-    const current = view.state.doc.toString();
+    const prior = lastViewRawRef.current;
     lastViewRawRef.current = props.value;
+    const write = props.write;
+    if (pendingPos === null && write?.edits.length && write.base === prior) {
+      const [before, after] = write.undo ? [props.value, prior] : [prior, props.value];
+      const mapper = createRawTextMapper(before);
+      const changes = changesOf(write.edits, after)?.map(({ start, oldEnd, inserted }) => ({
+        from: mapper.scalarToDomUtf16(start), to: mapper.scalarToDomUtf16(oldEnd), insert: normalizeLineBreaks(inserted),
+      }));
+      if (changes?.every(c => c.from !== null && c.to !== null)) {
+        const specs = changes.map(({ from, to, insert }) => ({ from: from!, to: to!, insert }));
+        const base = write.undo ? view.state.toText(normalized) : view.state.doc;
+        const forward = ChangeSet.of(specs, base.length);
+        const edits = write.undo ? forward.invert(base) : forward;
+        // A single undo step can include several deliveries. Only use a
+        // transaction when it exactly describes this view's transition.
+        if (edits.length === view.state.doc.length) {
+          const tr = view.state.update({ changes: edits, annotations: externalSync.of(true) });
+          if (tr.newDoc.toString() === normalized) {
+            view.dispatch(tr);
+            return;
+          }
+        }
+      }
+    }
+    const current = view.state.doc.toString();
     if (normalized === current) {
       if (pendingPos !== null) {
         const pos = Math.max(0, Math.min(current.length, pendingPos));
@@ -895,7 +921,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       selection: EditorSelection.range(nextAnchor, nextHead),
       annotations: externalSync.of(true),
     });
-  }, [props.value, suppressScrollBriefly]);
+  }, [props.value, props.write, suppressScrollBriefly]);
 
   // Sync verified inline highlights incrementally.
   useEffect(() => {

@@ -4,7 +4,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { Document as Manuscript } from '../../lib/ownership';
-import type { ScalarOffset, Span } from '../../lib/workbench-model';
+import type { ScalarOffset, Span, Splice } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
@@ -69,8 +69,11 @@ export type EditorHighlightClickInfo = {
   anchorRect: EditorAnchorRect;
 };
 
+export type EditorWrite = { base: string; edits: readonly Splice[]; undo?: boolean };
+
 type Props = {
   id: string;
+  write?: EditorWrite;
   value: string;
   /** Monotonic controller revision of `value`, forwarded to CM6 so verified incremental edit ranges carry their base revision. */
   valueRevision?: number;
@@ -619,6 +622,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         id={props.id}
         value={props.value}
         valueRevision={props.valueRevision}
+        write={props.write}
         placeholder={props.placeholder}
         disabled={props.disabled}
         describedBy={props.describedBy}

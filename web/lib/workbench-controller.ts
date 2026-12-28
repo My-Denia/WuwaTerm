@@ -467,6 +467,7 @@ export class WorkbenchController {
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
       followDraft(prev.draft, update.draft);
+      patch.editorWrite = update.editorWrite;
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
@@ -732,7 +733,9 @@ export class WorkbenchController {
         source: changesOf(splices?.source, next.source),
         target: changesOf(splices?.target, next.target),
       }));
-      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, applied ?? splices) as SemanticState;
+      splices = applied ?? splices;
+      if (push && splices) history[history.length - 1].splices = splices;
+      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
       contextTrimmed = false;
     }
@@ -743,6 +746,7 @@ export class WorkbenchController {
     this.setState({
       history,
       draft: nextDraft,
+      editorWrite: splices && { base: before.draft, edits: splices },
       semantic: nextSemantic,
       contextTrimmed,
       phase,
