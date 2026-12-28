@@ -314,7 +314,7 @@ impl Document {
                     items[i - 1].s[1].max(line_start(s, a))
                 };
                 if unit.stale() {
-                    if unit.record.origin == Machine && !self.protected([x, y]) {
+                    if unit.record.origin == Machine && !unit.protected() {
                         let after = items.get(end).and_then(|u| u.t.map(|r| [u.s[0], r[0]]));
                         plan.pending.push(Slot {
                             start: first,
@@ -764,7 +764,7 @@ impl Document {
             }
             self.disconnect(&sources, &[], false);
             self.target = Rope::from_str(&target);
-            self.approvals = Arc::default();
+            self.detached = Arc::default();
             self.inferred = false;
             for (r, id) in writes.iter().zip(ids) {
                 let t = [
