@@ -47,7 +47,7 @@ pub(super) struct Plan {
     done: Vec<Done>,
     short: Vec<Short>,
     unresolved: Vec<Span>,
-    proposed: Vec<Pair>,
+    pub(super) proposed: Vec<Pair>,
     omitted: Vec<Span>,
 }
 
@@ -117,28 +117,6 @@ fn line_start(body: &Rope, n: usize) -> usize {
 }
 
 impl Document {
-    fn gaps(&self, s: Span, t: Span) -> (Vec<Span>, Vec<Span>) {
-        let src = rows(&self.source, s, true);
-        let multi = src
-            .iter()
-            .any(|&[a, b]| self.source.slice(a..b).chars().any(line_break));
-        let mut written = rows(
-            &self.target,
-            t,
-            multi
-                || src.len() != rows(&self.source, s, false).len()
-                || breaks(&text(&self.source, s)).count() > src.len().saturating_sub(1),
-        );
-        if multi
-            && written.len() > 1
-            && written.len() == rows(&self.target, t, false).len()
-            && breaks(&text(&self.target, t)).count() == written.len() - 1
-        {
-            written = vec![[written[0][0], written.last().unwrap()[1]]];
-        }
-        (src, written)
-    }
-
     /// The only place that proposes order. It returns a preview, never
     /// claims an unrecorded translation is finished or usable as evidence.
     fn gap(
@@ -170,7 +148,14 @@ impl Document {
                     .units
                     .iter()
                     .any(|u| u.t.is_some_and(|span| overlap(span, written)));
-                let (src, tgt) = self.gaps(range, written);
+                // Source boundaries already exist. In particular a manual
+                // split inside a paragraph must survive a target import.
+                let src: Vec<_> = self
+                    .slice(range)
+                    .iter()
+                    .map(|u| core(s, u.s).unwrap())
+                    .collect();
+                let tgt = rows(t, written, true);
                 let kind = if foreign || self.orphans.iter().any(|&o| overlap(o, written)) {
                     "ambiguous"
                 } else if src.len() > tgt.len() {

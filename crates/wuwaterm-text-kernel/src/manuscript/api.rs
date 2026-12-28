@@ -62,6 +62,7 @@ enum Action {
         ranges: Vec<Span>,
     },
     Memory,
+    Layout,
     Slots,
     Legacy,
     Receipt {
@@ -164,6 +165,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Asked => return read(doc.asked()),
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
+        Action::Layout => return read(doc.layout()),
         Action::Slots => return read(doc.slots()),
         Action::Legacy => return read(doc.legacy_rows()),
         Action::Receipt { start } => return read(doc.receipt(start)),
