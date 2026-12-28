@@ -6,6 +6,11 @@ pub(super) struct Edit {
     start: usize,
     end: usize,
     text: String,
+    /// One local clipboard operation. Plain text or a different clipboard
+    /// cannot restore an identity, even if every character is identical.
+    transfer: Option<String>,
+    #[serde(default)]
+    inferred: bool,
 }
 
 /// Map surviving content through a replacement. The two outer endpoints
@@ -52,12 +57,37 @@ impl Document {
             side,
             start,
             end,
-            text,
+            mut text,
+            transfer,
+            inferred,
         } in edits
         {
-            let r = [start, end];
+            let mut r = [start, end];
             if start > end || end > self.body(side).len_chars() {
                 return Err(INVALID.into());
+            }
+            // A prefix-first diff without an editor selection cannot tell
+            // which copy was inserted or deleted. Enclose every equivalent
+            // position before mapping units or pending request tickets.
+            if inferred && start > 0 && (text.is_empty() || start == end) {
+                let body = self.body(side);
+                let equal = if text.is_empty() {
+                    body.chars_at(start)
+                        .reversed()
+                        .zip(body.chars_at(end).reversed())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                } else {
+                    body.chars_at(start)
+                        .reversed()
+                        .zip(text.chars().rev().cycle())
+                        .take_while(|(a, b)| a == b)
+                        .count()
+                };
+                if equal != 0 {
+                    r[0] -= equal;
+                    text.insert_str(0, &body.slice(r[0]..start).to_string());
+                }
             }
             if side == Source {
                 let n = text.chars().count();
@@ -68,7 +98,7 @@ impl Document {
                         .collect(),
                 );
             }
-            self.splice(side, r, &text, false);
+            self.splice(side, r, &text, false, transfer.filter(|s| !s.is_empty()));
         }
         Ok(())
     }
@@ -100,7 +130,14 @@ impl Document {
 
     /// A model write or an explicit pair is a range operation, never a
     /// simulated paste. It must not borrow a neighbouring occurrence.
-    pub(super) fn splice(&mut self, side: Side, r: Span, insert: &str, program: bool) {
+    pub(super) fn splice(
+        &mut self,
+        side: Side,
+        r: Span,
+        insert: &str,
+        program: bool,
+        transfer: Option<String>,
+    ) {
         let [lo, hi] = r;
         let n = insert.chars().count();
         let prior = self.body(side).clone();
@@ -171,9 +208,9 @@ impl Document {
             && touched
                 .iter()
                 .all(|&i| includes(r, self.units[i].range(side).unwrap()))
-            && prior_cut
-                .as_ref()
-                .is_some_and(|c| !c.units.is_empty() && c.text == insert.trim_matches(space));
+            && prior_cut.as_ref().is_some_and(|c| {
+                Some(&c.transfer) == transfer.as_ref() && c.text == insert.trim_matches(space)
+            });
         if !program && !moving && (writing || (n > 0 && !insert.contains(['\r', '\n']))) {
             if touched.len() == 1 {
                 owner = Some(touched[0])
@@ -195,37 +232,15 @@ impl Document {
             }
         }
 
-        // Preserve only unique whole unchanged rows in a replacement of
-        // several units. There's no "line i must still mean line i" rule.
-        let mut retained = HashMap::new();
-        let many = touched.len() > 1 && !program && writing && !moving;
-        if many {
-            let mut fresh = HashMap::new();
-            for span in rows(body, after, false) {
-                fresh
-                    .entry(text(body, span))
-                    .and_modify(|p| *p = None)
-                    .or_insert(Some(span));
-            }
-            let mut owners = HashMap::new();
-            for &i in &touched {
-                let range = self.units[i].range(side).unwrap();
-                if includes(r, range) {
-                    owners
-                        .entry(text(&prior, range).trim_matches(space).to_owned())
-                        .and_modify(|v| *v = None)
-                        .or_insert(Some(i));
-                }
-            }
-            for (word, i) in owners {
-                if let (Some(i), Some(Some(range))) = (i, fresh.get(&word)) {
-                    retained.insert(i, *range);
-                }
-            }
-        }
+        // A deletion that cuts through both neighbours has no certified
+        // correspondence. E.g. removing "Two" from "Two / Three" may be
+        // reported as removing "wo / T". Never certify "T" and "hree".
+        let whole_units = touched
+            .iter()
+            .all(|&i| includes(r, core(&prior, self.units[i].range(side).unwrap()).unwrap()));
+        let many = touched.len() > 1 && !program && !moving && (writing || !whole_units);
 
         let mut taken = vec![];
-        let mut partial = false;
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
         let mut fill = side == Source && writing && owner.is_none();
@@ -235,10 +250,6 @@ impl Document {
             let Some(span) = unit.range(side) else {
                 return true;
             };
-            if let Some(&keep) = retained.get(&index) {
-                unit.set(side, keep);
-                return true;
-            }
             let mut next = mapped(span, r, n);
             let extend = owner == Some(index);
             if extend {
@@ -254,7 +265,7 @@ impl Document {
             let Some(next) = next.filter(|&v| ink(body, v)) else {
                 if !program
                     && removed
-                    && unit.t.is_some()
+                    && (unit.t.is_some() || unit.record.origin == Omitted)
                     && includes(r, core(&prior, span).unwrap())
                 {
                     let mut held = unit.clone();
@@ -263,9 +274,7 @@ impl Document {
                 }
                 if side == Source {
                     if let Some(t) = unit.t {
-                        if !many {
-                            Arc::make_mut(&mut self.orphans).push(t)
-                        }
+                        Arc::make_mut(&mut self.orphans).push(t)
                     }
                     return false;
                 }
@@ -342,7 +351,6 @@ impl Document {
                 }
                 let unanchored_cut =
                     removed && includes(span, r) && prior.slice(lo..hi).chars().any(line_break);
-                partial |= unanchored_cut;
                 if many || lo == hi && breaks(insert).count() > 1 && writing || unanchored_cut {
                     // A newly inserted paragraph through a single pair has
                     // no image in the target. Keep both texts for review.
@@ -385,7 +393,7 @@ impl Document {
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
-        if !taken.is_empty() || partial {
+        if !taken.is_empty() {
             let old = old.unwrap();
             let mut copied = HashSet::new();
             if side == Source {
@@ -417,32 +425,15 @@ impl Document {
                     u.reset(Doubt)
                 }
             }
-            let value = text(&prior, old);
-            if let Some(other) = prior_cut.as_ref().filter(|p| p.text == value) {
-                // Consecutive identical cuts do not identify a clipboard
-                // owner. Neither target can safely be ordered again.
-                if side == Target {
-                    let ids: HashSet<_> = other
-                        .units
-                        .iter()
-                        .chain(&taken)
-                        .map(|u| &u.record.id)
-                        .collect();
-                    for u in items.iter_mut().filter(|u| ids.contains(&u.record.id)) {
-                        u.reset(Doubt);
-                    }
-                }
-                taken.clear();
+            if let Some(transfer) = transfer.filter(|_| whole_units) {
+                self.cut = Some(Arc::new(Cut {
+                    transfer,
+                    side,
+                    text: text(&prior, old),
+                    from: old[0],
+                    units: taken,
+                }));
             }
-            if !copied.is_empty() || partial {
-                taken.clear();
-            }
-            self.cut = Some(Arc::new(Cut {
-                side,
-                text: value,
-                from: old[0],
-                units: taken,
-            }));
         }
         // A separator edit or an inline correction of a *different* unit
         // on the same side leaves the detached block intact. An edit of
