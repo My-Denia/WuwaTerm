@@ -346,8 +346,8 @@ impl Document {
             i = end;
         }
         if detail && !self.orphans.is_empty() {
-            if let Some(d) = plan.done.first() {
-                warn(&mut plan, s, [d.start, d.end], "mismatch")
+            if let Some(span) = plan.done.first().map(|d| [d.start, d.end]) {
+                warn(&mut plan, s, span, "mismatch")
             }
         }
         plan
