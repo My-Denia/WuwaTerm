@@ -47,7 +47,9 @@ type StructureUnit = {
   hardCut: boolean;
 };
 
-const unitCache = new WeakMap<object, readonly StructureUnit[]>();
+// A revision survives in undo history. Its transient check inputs need only
+// survive consumers in the same render or command.
+const unitCache = new WeakMap<object, WeakRef<readonly StructureUnit[]>>();
 
 /**
  * Layer 1 units of a draft, derived from the single pairing source (`labelledPairs` / `segmentInputs`).
@@ -90,8 +92,10 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
 
 function structureUnits(draft: Draft): readonly StructureUnit[] {
   const { revision } = documentOf(draft);
-  let units = unitCache.get(revision);
-  if (!units) unitCache.set(revision, units = computeStructureUnits(draft));
+  const cached = unitCache.get(revision)?.deref();
+  if (cached) return cached;
+  const units = computeStructureUnits(draft);
+  unitCache.set(revision, new WeakRef(units));
   return units;
 }
 
@@ -127,8 +131,9 @@ export type StructureView = {
 const shift = (span: StructureSpan | null, by: number): Span | null =>
   (span === null ? null : { start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text });
 
-/** The Layer 1 view of every segment of the draft under `structure`, in segment order. */
+/** Once results exist, keep all segment positions, including unchecked ones. */
 export function structureViews(draft: Draft, structure: StructureState): StructureView[] {
+  if (!Object.keys(structure.results).length) return [];
   return structureUnits(draft).map(unit => {
     const stored = structure.results[unit.key];
     return {
