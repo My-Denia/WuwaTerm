@@ -368,8 +368,14 @@ impl Document {
                     return true;
                 }
                 let rec = Arc::make_mut(&mut unit.record);
-                if rec.origin == Machine {
-                    rec.draft = Some(original)
+                // Remember an actual edit, never a previous occurrence of
+                // these words. The first edit of a model answer also keeps
+                // its original wording for document context.
+                if rec.correction_from.is_none() {
+                    rec.correction_from = Some(original.into());
+                    if rec.origin == Machine {
+                        rec.draft = rec.correction_from.clone()
+                    }
                 }
                 rec.origin = Hand;
             }

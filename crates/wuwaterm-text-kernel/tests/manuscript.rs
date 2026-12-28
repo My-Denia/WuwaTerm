@@ -376,3 +376,38 @@ fn a_stale_selection_and_a_stale_legacy_row_cannot_certify_new_words() {
     assert_eq!(plan(&imported)["unresolved"], json!([[0, 1]]));
     assert_eq!(plan(&imported)["proposed"], json!([]));
 }
+
+#[test]
+fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_its_own_evidence() {
+    let d = open("甲\n甲", "");
+    let d = change(
+        &d,
+        json!({"op":"reuse","matches":[[[0,1],null,"T"],[[2,3],null,"T"]]}),
+    );
+    let first = read(&d, json!({"op":"receipt","start":0}));
+    let second = read(&d, json!({"op":"receipt","start":2}));
+    assert_ne!(first["receipt"], second["receipt"]);
+    let edited = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":3,"text":"new"}]}),
+    );
+    let rows = read(&edited, json!({"op":"memory"}));
+    assert!(rows[0]["previous"].is_null());
+    assert_eq!(rows[1]["previous"], "T");
+    assert_eq!(rows[1]["receipt"], second["receipt"]);
+    let confirmed = change(
+        &edited,
+        json!({"op":"approve","marks":[[[2,5],{"origin":"confirmed"}]]}),
+    );
+    assert!(read(&confirmed, json!({"op":"memory"}))[1]["previous"].is_null());
+    let rerun = change(
+        &d,
+        json!({"op":"write","source":[2,3],"over":[2,3],"written":"T"}),
+    );
+    let next = read(&rerun, json!({"op":"memory"}));
+    assert_eq!(next[1]["id"], rows[1]["id"]);
+    assert_ne!(next[1]["receipt"], second["receipt"]);
+    assert_eq!(next[0]["receipt"], first["receipt"]);
+    let saved = saved(&edited).to_string();
+    assert!(!saved.contains("receipt") && !saved.contains("correction_from"));
+}

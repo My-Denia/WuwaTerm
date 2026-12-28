@@ -60,12 +60,18 @@ struct Reference {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
-    id: String,
+    id: Arc<str>,
     origin: Origin,
+    // The source occurrence outlives a retranslation. A receipt belongs to
+    // one particular answer. Neither session-only field goes to disk.
+    #[serde(skip)]
+    receipt: Option<Arc<str>>,
+    #[serde(skip)]
+    correction_from: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     before: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    draft: Option<String>,
+    draft: Option<Arc<str>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     refs: Vec<Reference>,
 }
@@ -105,6 +111,8 @@ impl Unit {
         r.before = None;
         r.draft = None;
         r.refs.clear();
+        r.receipt = None;
+        r.correction_from = None;
     }
 }
 
@@ -197,11 +205,14 @@ impl Session {
         )
     }
     fn unit(&self, s: Span, t: Option<Span>, origin: Origin) -> Unit {
+        let id: Arc<str> = self.id().into();
         Unit {
             s,
             t,
             record: Arc::new(Record {
-                id: self.id(),
+                receipt: matches!(origin, Machine | Memory).then(|| id.clone()),
+                correction_from: None,
+                id,
                 origin,
                 before: None,
                 draft: None,
@@ -387,7 +398,9 @@ impl Document {
         let mut unit = self.session.unit(s, Some(t), origin);
         let data = Arc::make_mut(&mut unit.record);
         data.refs = refs;
-        data.draft = baseline.filter(|b| *b != text(&self.target, t));
+        data.draft = baseline
+            .filter(|b| *b != text(&self.target, t))
+            .map(Into::into);
         if data.origin == Machine && data.draft.is_some() {
             data.origin = Hand
         }
