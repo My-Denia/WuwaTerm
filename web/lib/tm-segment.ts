@@ -4,7 +4,7 @@ import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
-import { scalarOffset, type Draft, type ScalarOffset, type Span } from './workbench-model.ts';
+import { scalarOffset, type Draft, type PromptReferenceRecord, type ScalarOffset, type Span } from './workbench-model.ts';
 
 export type TmSegment = {
   index: number;
@@ -75,6 +75,24 @@ export function receiptAt(draft: Draft, start: number) {
 }
 
 const byDocument = new WeakMap<object, MemorySlot[]>();
+
+/** Follow the live deliveries, never the wording or original row number. */
+export function* liveReferences(
+  draft: Draft,
+  whole: PromptReferenceRecord | null,
+  parts: Readonly<Record<string, PromptReferenceRecord>>,
+) {
+  if (!whole?.receipt && !Object.keys(parts).length) return;
+  const doc = documentOf(draft);
+  if (!doc.info.linked) return;
+  const receipts = byDocument.get(doc.revision)?.map(row => row.receipt)
+    ?? doc.query<string[]>({ op: 'receipts' });
+  if (whole?.receipt && receipts.includes(whole.receipt)) yield whole;
+  for (const key of receipts) {
+    const record = key && parts[key];
+    if (record) yield record;
+  }
+}
 
 function span(at: ReturnType<typeof offsets>, [a, b]: Coordinates): Span {
   return { start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)) };

@@ -54,8 +54,7 @@ export type OfficialTermIndex = {
 export type SessionOfficialTermSources = {
   reports?: readonly Pick<Snapshot, 'direction' | 'report'>[] | null;
   longRecords?: readonly Pick<RuntimeRecord, 'direction' | 'result' | 'report'>[] | null;
-  documentPromptReference?: Pick<PromptReferenceRecord, 'references'> | null;
-  segmentPromptReferences?: Readonly<Record<string, Pick<PromptReferenceRecord, 'references'>>> | null;
+  promptReferences?: Iterable<Pick<PromptReferenceRecord, 'references'>>;
   lookupMatches?: readonly { zh: string; en: string }[] | null;
 };
 
@@ -228,9 +227,9 @@ export function collectSessionOfficialTerms(sources: SessionOfficialTermSources)
     }
   }
 
-  const pushPromptRefRecord = (record: Pick<PromptReferenceRecord, 'references'> | null | undefined) => {
-    const items = record?.references?.items;
-    if (!Array.isArray(items)) return;
+  for (const record of sources.promptReferences ?? []) {
+    const items = record.references?.items;
+    if (!Array.isArray(items)) continue;
     for (const item of items) {
       if (item.kind !== 'locked_term' && item.kind !== 'dictionary_reference') continue;
       const src = item.source?.trim() ?? '';
@@ -247,11 +246,6 @@ export function collectSessionOfficialTerms(sources: SessionOfficialTermSources)
         ...(src ? { source: src, direction } : {}),
       });
     }
-  };
-
-  pushPromptRefRecord(sources.documentPromptReference);
-  if (sources.segmentPromptReferences) {
-    for (const record of Object.values(sources.segmentPromptReferences)) pushPromptRefRecord(record);
   }
 
   if (sources.lookupMatches && sources.lookupMatches.length > 0) {

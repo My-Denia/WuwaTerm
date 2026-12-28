@@ -235,14 +235,14 @@ test('collectSessionOfficialTerms, NFKC findOfficialTermCollision, and extractCo
         }],
       },
     }],
-    documentPromptReference: {
+    promptReferences: [{
       references: {
         items: [
           { kind: 'locked_term', source: '今汐', zh: '今汐', en: 'Jinhsi' },
           { kind: 'user_glossary', source: '大保底', zh: '大保底', en: 'Hard Pity' },
         ],
       },
-    },
+    }],
     lookupMatches: [{ zh: '守岸人', en: 'Shorekeeper' }],
   });
 
