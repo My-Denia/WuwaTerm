@@ -26,6 +26,11 @@ and coordinates can change independently of identity. The ID generator
 belongs to the editing session, so undo followed by a new edit and two
 clients reopening the same file cannot allocate the same new unit ID.
 
+- Pairing navigation and synchronized scrolling use the same inspected
+  links on both clients. The PyO3 snapshot exposes each lane as a native
+  sequence so reading a few rows needs no serialized layout. Consistency
+  checks request only the original indices and ranges of trusted pairs
+  and their protection flags. A gap never renumbers a later occurrence.
 - The editor submits exact changes in Unicode scalar offsets. It retains
   the returned snapshot alongside its history step. Ropey shares untouched
   text between snapshots. Clipboard moves can preserve identities once,

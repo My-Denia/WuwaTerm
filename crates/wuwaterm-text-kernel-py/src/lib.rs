@@ -3,10 +3,10 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use pyo3::exceptions::PyValueError;
+use pyo3::exceptions::{PyIndexError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString, PyTuple};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyInt, PyMapping, PySequence, PyString, PyTuple};
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
@@ -26,6 +26,7 @@ use wuwaterm_text_kernel::gating::{
     REVIEW_KIND_EXACT, REVIEW_KIND_NFKC, REVIEW_KIND_PLURAL, ReviewMatcher, ReviewPattern,
     SelectedSpan,
 };
+use wuwaterm_text_kernel::manuscript::{Cell, Document, ReviewLink};
 use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, GAP_SEGMENTATION_VERSION, HARD_CUT_WINDOW, SEGMENT_LIMIT,
     SEGMENTATION_VERSION, STATUS_NEEDS_MANUAL_SPLIT, STATUS_READY, STATUS_UNPAIRED_TARGET,
@@ -936,7 +937,64 @@ fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
 /// A snapshot owns its shared ropes. Python undo references keep exactly
 /// the snapshots still in use, without a process-wide document registry.
 #[pyclass(frozen)]
-struct Manuscript(wuwaterm_text_kernel::manuscript::Document);
+struct Manuscript(Document);
+
+/// QListView/QTableView can ask for any visible row in any order. Keep the
+/// two immutable vectors native and materialize only the rows Qt requests.
+#[pyclass(frozen, sequence)]
+struct PairingLane(Vec<Cell>);
+
+#[pymethods]
+impl PairingLane {
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+
+    fn __getitem__<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyDict>> {
+        let cell = self
+            .0
+            .get(index)
+            .ok_or_else(|| PyIndexError::new_err("no such row"))?;
+        let row = PyDict::new(py);
+        row.set_item("span", cell.span)?;
+        row.set_item("kind", cell.kind)?;
+        row.set_item("other", cell.other)?;
+        if let Some(n) = cell.divisions {
+            row.set_item("divisions", n)?;
+        }
+        Ok(row)
+    }
+
+    fn first_row(&self, top: Option<usize>) -> Option<usize> {
+        if let Some(at) = top {
+            let i = self.0.partition_point(|c| c.span[1] <= at);
+            return (i < self.0.len()).then_some(i);
+        }
+        self.0
+            .iter()
+            .position(|c| !matches!(c.kind, "linked" | "omitted"))
+    }
+}
+
+type PairingView = ((PairingLane, PairingLane), usize, bool, Vec<(usize, usize)>);
+
+#[pymethods]
+impl Manuscript {
+    fn pairing(&self) -> PairingView {
+        let view = self.0.pairing();
+        let [left, right] = view.lanes;
+        (
+            (PairingLane(left), PairingLane(right)),
+            view.proposals,
+            view.together,
+            view.attention,
+        )
+    }
+
+    fn review_links(&self) -> Vec<ReviewLink> {
+        self.0.review_links()
+    }
+}
 
 #[pyfunction]
 fn manuscript(input: &str, current: Option<&Manuscript>) -> PyResult<(Option<Manuscript>, String)> {
