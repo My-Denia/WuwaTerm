@@ -18,6 +18,7 @@ pub mod anchor;
 pub mod consistency_lqa;
 pub mod formats;
 pub mod gating;
+pub mod manuscript;
 pub mod segmentation;
 #[cfg(feature = "structure-check")]
 pub mod structure_check;

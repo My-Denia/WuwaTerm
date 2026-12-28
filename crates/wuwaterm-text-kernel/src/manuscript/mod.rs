@@ -1,0 +1,458 @@
+//! Immutable bilingual manuscript. A unit is an occurrence, not a string or
+//! an editor position. Edits move its two ranges; only an explicit decision
+//! or a checked translation can create a correspondence. All ranges are
+//! half-open Unicode scalar offsets, including at the WASM boundary.
+use crate::text_spans::is_py_isspace as space;
+use ropey::Rope;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+mod api;
+mod edit;
+mod plan;
+mod review;
+mod state;
+
+pub use api::execute;
+type Span = [usize; 2];
+type Result<T> = std::result::Result<T, String>;
+const INVALID: &str = "invalid manuscript range or state";
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Side {
+    Source,
+    Target,
+}
+use Side::*;
+
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
+#[serde(rename_all = "lowercase")]
+enum Origin {
+    Pending,
+    Machine,
+    Hand,
+    Memory,
+    Imported,
+    Omitted,
+    Doubt,
+}
+use Origin::*;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(deny_unknown_fields)]
+struct Reference {
+    kind: String,
+    source: String,
+    target: String,
+}
+
+/// Large and unchanged through ordinary position shifts. Missing 'before'
+/// means the live source is current. A stale source is never carried as
+/// evidence, nor written into a file. 'draft' is only the underlying model
+/// wording of an edited translation.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    id: String,
+    origin: Origin,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    draft: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    refs: Vec<Reference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Unit {
+    s: Span,
+    t: Option<Span>,
+    record: Arc<Record>,
+}
+
+impl Unit {
+    fn range(&self, side: Side) -> Option<Span> {
+        if side == Source { Some(self.s) } else { self.t }
+    }
+    fn set(&mut self, side: Side, range: Span) {
+        if side == Source {
+            self.s = range
+        } else {
+            self.t = Some(range)
+        }
+    }
+    fn stale(&self) -> bool {
+        self.record.before.is_some()
+    }
+    fn human(&self) -> bool {
+        matches!(self.record.origin, Hand | Memory)
+    }
+    fn trust(&self) -> bool {
+        self.t.is_some() && !self.stale() && self.record.origin != Doubt
+    }
+    fn reset(&mut self, origin: Origin) {
+        self.t = None;
+        let r = Arc::make_mut(&mut self.record);
+        r.origin = origin;
+        r.before = None;
+        r.draft = None;
+        r.refs.clear();
+        r.group = None;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+struct Range {
+    start: usize,
+    end: usize,
+}
+impl Range {
+    fn span(self) -> Span {
+        [self.start, self.end]
+    }
+}
+impl From<Span> for Range {
+    fn from([start, end]: Span) -> Self {
+        Self { start, end }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct Pair {
+    source: Range,
+    target: Option<Range>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Seed {
+    start: usize,
+    end: usize,
+    left: usize,
+    right: usize,
+    baseline: Option<String>,
+    #[serde(default)]
+    refs: Vec<Reference>,
+    #[serde(default)]
+    human: bool,
+    #[serde(default)]
+    drafted: bool,
+}
+
+#[derive(Clone)]
+struct Approval {
+    range: Span,
+    kept: Value,
+}
+
+/// Session-only evidence of a cut, never an inference from the nth
+/// occurrence of matching text. Survives undo. Cannot travel with a file.
+#[derive(Clone)]
+struct Cut {
+    side: Side,
+    text: String,
+    unit: Unit,
+}
+
+#[derive(Clone, Copy)]
+struct Ticket {
+    at: Span,
+    sent: usize,
+}
+
+/// The client supplies a fresh random namespace on each open. The counter
+/// belongs to the session, not the undo stack: branching cannot reuse an id.
+struct Session {
+    key: String,
+    next: AtomicUsize,
+}
+impl Session {
+    fn id(&self) -> String {
+        format!(
+            "{}-{:x}",
+            self.key,
+            self.next.fetch_add(1, Ordering::Relaxed)
+        )
+    }
+    fn unit(&self, s: Span, t: Option<Span>, origin: Origin) -> Unit {
+        Unit {
+            s,
+            t,
+            record: Arc::new(Record {
+                id: self.id(),
+                origin,
+                before: None,
+                draft: None,
+                refs: vec![],
+                group: None,
+            }),
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct Document {
+    id: Arc<str>,
+    session: Arc<Session>,
+    source: Rope,
+    target: Rope,
+    units: Arc<Vec<Unit>>,
+    // Disconnected target intervals left behind by a deleted source.
+    orphans: Arc<Vec<Span>>,
+    approvals: Arc<Vec<Approval>>,
+    cuts: Arc<Vec<Cut>>,
+    tickets: Arc<Vec<Ticket>>,
+    inferred: bool,
+}
+
+fn overlap([a, b]: Span, [c, d]: Span) -> bool {
+    a < d && c < b
+}
+fn includes([a, b]: Span, [c, d]: Span) -> bool {
+    a <= c && d <= b
+}
+fn fits(body: &Rope, [a, b]: Span) -> bool {
+    a < b && b <= body.len_chars()
+}
+fn text(body: &Rope, [a, b]: Span) -> String {
+    body.slice(a..b).to_string()
+}
+fn whole(body: &Rope) -> Span {
+    [0, body.len_chars()]
+}
+fn core(body: &Rope, [a, b]: Span) -> Option<Span> {
+    if !fits(body, [a, b]) {
+        return None;
+    }
+    let slice = body.slice(a..b);
+    let first = slice.chars().position(|c| !space(c))?;
+    let last = slice
+        .chars_at(b - a)
+        .reversed()
+        .take_while(|c| space(*c))
+        .count();
+    Some([a + first, b - last])
+}
+fn ink(body: &Rope, span: Span) -> bool {
+    fits(body, span) && body.slice(span[0]..span[1]).chars().any(|c| !space(c))
+}
+fn words(a: &str, b: &str) -> bool {
+    a.chars()
+        .filter(|&c| !space(c))
+        .eq(b.chars().filter(|&c| !space(c)))
+}
+fn line_break(c: char) -> bool {
+    c == '\n' || c == '\r'
+}
+fn breaks(s: &str) -> impl Iterator<Item = &str> {
+    s.match_indices(['\n', '\r']).filter_map(move |(i, c)| {
+        if c == "\n" && s[..i].ends_with('\r') {
+            None
+        } else if c == "\r" && s[i + 1..].starts_with('\n') {
+            Some("\r\n")
+        } else {
+            Some(c)
+        }
+    })
+}
+
+/// Visible rows. Paragraphs use blank lines when present; otherwise rows.
+/// CRLF is a single break, even across rope chunks.
+fn rows(body: &Rope, [a, b]: Span, paragraphs: bool) -> Vec<Span> {
+    if a >= b {
+        return vec![];
+    }
+    let mut out: Vec<Span> = vec![];
+    let (mut prev, mut gap, mut separated) = ('\0', 0, false);
+    let mut cuts = vec![];
+    for (i, c) in body.slice(a..b).chars().enumerate() {
+        if line_break(c) && !(prev == '\r' && c == '\n') {
+            gap += 1;
+        }
+        if !space(c) {
+            if gap > 0 || out.is_empty() {
+                if !out.is_empty() && gap >= 2 {
+                    cuts.push(out.len());
+                    separated = true;
+                }
+                out.push([i + a, i + a + 1]);
+            } else {
+                out.last_mut().unwrap()[1] = a + i + 1;
+            }
+            gap = 0;
+        }
+        prev = c;
+    }
+    if !paragraphs || !separated {
+        return out;
+    }
+    cuts.push(out.len());
+    let mut left = 0;
+    cuts.into_iter()
+        .map(|right| {
+            let span = [out[left][0], out[right - 1][1]];
+            left = right;
+            span
+        })
+        .collect()
+}
+
+impl Document {
+    fn body(&self, side: Side) -> &Rope {
+        if side == Source {
+            &self.source
+        } else {
+            &self.target
+        }
+    }
+    fn empty(key: String, source: String, target: String) -> Result<Self> {
+        if !state::key_ok(&key) {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            id: Arc::from(key.as_str()),
+            session: Arc::new(Session {
+                key,
+                next: AtomicUsize::new(1),
+            }),
+            source: Rope::from_str(&source),
+            target: Rope::from_str(&target),
+            units: Arc::default(),
+            orphans: Arc::default(),
+            approvals: Arc::default(),
+            cuts: Arc::default(),
+            tickets: Arc::default(),
+            inferred: false,
+        })
+    }
+
+    /// Seed only ranges actually reported by Core/TM. Equal-length lines
+    /// inside a single Core result share its provenance and can be edited
+    /// locally. A user-selected span, including n:m, is always indivisible.
+    fn seed(&mut self, seeds: Vec<Seed>) -> Result<()> {
+        let (mut s_end, mut t_end) = (0, 0);
+        for seed in seeds {
+            let (s, t) = ([seed.start, seed.end], [seed.left, seed.right]);
+            if s[0] < s_end || t[0] < t_end || !ink(&self.source, s) || !ink(&self.target, t) {
+                return Err(INVALID.into());
+            }
+            s_end = s[1];
+            t_end = t[1];
+            self.attach(
+                s,
+                t,
+                if seed.human {
+                    Hand
+                } else if seed.drafted {
+                    Machine
+                } else {
+                    Imported
+                },
+                seed.refs,
+                seed.baseline,
+            );
+        }
+        self.fill();
+        Ok(())
+    }
+    fn attach(
+        &mut self,
+        s: Span,
+        t: Span,
+        origin: Origin,
+        refs: Vec<Reference>,
+        baseline: Option<String>,
+    ) {
+        let source = rows(&self.source, s, false);
+        let target = rows(&self.target, t, false);
+        let split = origin == Machine
+            && source.len() > 1
+            && source.len() == target.len()
+            && baseline.is_none();
+        let group = split.then(|| self.session.id());
+        let pairs = if split {
+            source.into_iter().zip(target).collect::<Vec<_>>()
+        } else {
+            vec![(s, t)]
+        };
+        let units = Arc::make_mut(&mut self.units);
+        for (s, t) in pairs {
+            let mut unit = self.session.unit(s, Some(t), origin);
+            let data = Arc::make_mut(&mut unit.record);
+            data.group = group.clone();
+            data.refs = refs.clone();
+            data.draft = baseline.clone().filter(|b| *b != text(&self.target, t));
+            if data.origin == Machine && data.draft.is_some() {
+                data.origin = Hand
+            }
+            units.push(unit);
+        }
+    }
+
+    /// Claim uncovered source only. No word tokenization or inference
+    /// from target offsets. All visible source occurs exactly once.
+    fn fill(&mut self) {
+        let items = Arc::make_mut(&mut self.units);
+        items.sort_by_key(|u| u.s);
+        let mut at = 0;
+        let mut extra = vec![];
+        for end in items
+            .iter()
+            .map(|u| u.s)
+            .chain([[self.source.len_chars(); 2]])
+        {
+            if let Some(s) = core(&self.source, [at, end[0]]) {
+                for span in rows(&self.source, s, true) {
+                    extra.push(self.session.unit(span, None, Pending));
+                }
+            }
+            at = end[1];
+        }
+        if !extra.is_empty() {
+            items.extend(extra);
+            items.sort_by_key(|u| u.s);
+        }
+    }
+    fn reopen(&mut self, alignments: Option<Vec<Pair>>, confirmed: Vec<Span>) -> Result<()> {
+        let proposed = alignments.is_none();
+        let mut occupied = vec![];
+        for p in alignments.unwrap_or_default() {
+            let Some(t) = p.target else { continue };
+            let (Some(a), Some(b)) = (
+                core(&self.source, p.source.span()),
+                core(&self.target, t.span()),
+            ) else {
+                continue;
+            };
+            occupied.push((a, b));
+        }
+        if !occupied.is_empty() {
+            let seeds = occupied
+                .into_iter()
+                .map(|([start, end], [left, right])| Seed {
+                    start,
+                    end,
+                    left,
+                    right,
+                    drafted: false,
+                    human: confirmed.iter().any(|r| overlap(*r, [left, right])),
+                    baseline: None,
+                    refs: vec![],
+                })
+                .collect();
+            self.seed(seeds)?;
+        } else {
+            self.fill();
+            self.inferred = proposed && ink(&self.target, whole(&self.target));
+        }
+        Ok(())
+    }
+}
