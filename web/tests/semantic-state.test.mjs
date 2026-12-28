@@ -97,3 +97,23 @@ test('every edit reconciles the long state, including a direction change that le
     state.long.records.map(() => 'pending'));
   assert.equal(longHoldsWork(fresh.long), false);
 });
+
+test('an actual issue keeps its boundary affinities through successive edits and rejects stale offsets', () => {
+  const state = emptySemantic();
+  const target = 'alpha beta gamma';
+  const span = { start: 6, end: 10, text: 'beta' };
+  state.placed.push({ live: { source_span: null, target_span: span, suggestion_span: span }, stale: false });
+  const edit = (old, from, to, splices) => mapSemanticEdit(old, { source: '', target: from }, { source: '', target: to }, splices);
+  const before = 'alpha 🌙beta gamma';
+  const both = 'alpha 🌙beta! gamma';
+  const moved = edit(edit(state, target, before), before, both);
+  const place = moved.placed[0];
+  assert.equal(place.stale, false);
+  assert.deepEqual(place.live.target_span, { start: 7, end: 11, text: 'beta' });
+  assert.deepEqual(place.live.target_span, place.live.suggestion_span);
+  const lost = edit(moved, both, 'alpha 🌙béta! gamma').placed[0];
+  assert.equal(lost.stale, true);
+  assert.equal(lost.live.suggestion_span, null);
+  const wrong = edit(state, target, target + '!', { target: [{ start: 0, oldEnd: 0, newEnd: 1 }] });
+  assert.equal(wrong.placed[0].stale, true);
+});

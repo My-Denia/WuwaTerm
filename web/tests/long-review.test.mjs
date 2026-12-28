@@ -683,7 +683,7 @@ test('Pasting an identical review window preserves only the original decisions',
   for (const side of ['source', 'target']) {
     const copy = before[side].split('\n\n')[0] + '\n\n';
     after[side] = copy + before[side];
-    splices[side] = { start: 0, oldEnd: 0, newEnd: copy.length };
+    splices[side] = [{ start: 0, oldEnd: 0, newEnd: copy.length }];
   }
   const edited = L.reconcileLong(opened, before, after, splices);
   assert.deepEqual(edited.progress.completed, [1, 2]);
@@ -731,8 +731,8 @@ test('Explicit edit splices disambiguate deleting the first of two identical par
   const sEnd = Array.from(dup).length + 2;
   const tEnd = Array.from(tdup).length + 2;
   const reconciled = L.reconcileLong(long, draft, after, {
-    source: { start: 0, oldEnd: sEnd, newEnd: 0 },
-    target: { start: 0, oldEnd: tEnd, newEnd: 0 },
+    source: [{ start: 0, oldEnd: sEnd, newEnd: 0 }],
+    target: [{ start: 0, oldEnd: tEnd, newEnd: 0 }],
   });
   assert.deepEqual(reconciled.records.map(r => r.choices.map(c => [c.choice, c.confirmed])), [[['not_a_term', true]], []]);
   assert.equal(reconciled.records[0].status, 'done');
@@ -783,8 +783,7 @@ test('reconcileLong and semanticSegmentViews handle a 500-segment single-charact
   const beforeSemantic = { ...emptySemantic(), long, results: semanticResults };
 
   const splices = {
-    source: { start: srcs[0].length, oldEnd: srcs[0].length, newEnd: srcs[0].length + 1 },
-    target: null,
+    source: [{ start: srcs[0].length, oldEnd: srcs[0].length, newEnd: srcs[0].length + 1 }],
   };
   const t0 = performance.now();
   const afterSemantic = mapSemanticEdit(beforeSemantic, before, after, splices);

@@ -51,7 +51,8 @@ export type PrecedentChoice = 'official_pair' | 'not_a_term' | 'user_rendering';
 
 export type Span = { start: ScalarOffset; end: ScalarOffset; text: string };
 export type Splice = { start: ScalarOffset; oldEnd: ScalarOffset; newEnd: ScalarOffset };
-export type DraftEditSplices = { readonly source?: Splice | null; readonly target?: Splice | null };
+/** Simultaneous, ascending edits in the original text. Each newEnd is local to its splice. */
+export type DraftEditSplices = { readonly source?: readonly Splice[]; readonly target?: readonly Splice[] };
 export type Alignment = { source: Span; target: Span | null };
 export type Region = { start: ScalarOffset; end: ScalarOffset };
 export type PairRegion = { start: ScalarOffset; end: ScalarOffset; core_start: ScalarOffset; core_end: ScalarOffset };

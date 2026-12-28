@@ -9,7 +9,8 @@ import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
 import { offsets, scalarLength } from './editor-coords.ts';
 import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
-import { diffSplice, shiftSpan } from './semantic-run.js';
+import { reviewEdits } from './semantic-run.js';
+import { reviewPositions } from './ownership.ts';
 import {
   GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION,
 } from './segmentation.ts';
@@ -640,7 +641,7 @@ function reviewMap(
   old: readonly RuntimeRecord[],
   items: readonly SegmentInput[],
   progress: { current: number | null; completed: number[] } | undefined,
-  change: DraftEditSplices['source'] | 'open',
+  change: number[][] | 'open',
 ) {
   if (!old.length) return { owner: [], current: null, completed: [] };
   const opening = change === 'open';
@@ -649,7 +650,7 @@ function reviewMap(
     old: old.map(r => [r.source_start, r.source_end]),
     new: items.map(({ range: r }) => [r.source_start, r.source_end]),
     ...(progress ?? { current: null, completed: [] }),
-    splice: change && !opening ? [change.start, change.oldEnd, change.newEnd] : null,
+    edits: opening ? [] : change,
     saved: opening ? [old.map(r => r.source_hash), items.map(r => r.sourceHash)] : null,
   });
 }
@@ -787,8 +788,8 @@ export function reconcileLong(
   }
   const { items } = segmentInputs(after);
   const old = long.records;
-  const splice = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
-  const { owner, current, completed } = reviewMap(after, old, items, long.progress, splice);
+  const edits = reviewEdits(before.source, after.source, splices?.source);
+  const { owner, current, completed } = reviewMap(after, old, items, long.progress, edits);
   let records: RuntimeRecord[] = items.map((item, j) => {
     const k = owner[j];
     if (k == null) return pendingRecord(j, item);
@@ -813,28 +814,23 @@ export function reconcileLong(
     return { ...moved, ...BLANK, target_hash: item.targetHash, prior };
   });
   const used = new Set(owner);
-  old.forEach((r, k) => {
-    if (used.has(k)) return;
-    for (const c of r.choices) {
-      const span = shiftSpan(
-        { start: r.source_start + c.source_span.start, end: r.source_start + c.source_span.end, text: c.source_span.text },
-        splice,
-      );
-      const j = span ? items.findIndex(item => item.range.source_start <= span.start && span.end <= item.range.source_end) : -1;
-      const into = j >= 0 ? records[j] : undefined;
-      const relative: Span | null = span && into ? {
-        start: scalarOffset(span.start - into.source_start),
-        end: scalarOffset(span.end - into.source_start),
-        text: span.text,
-      } : null;
-      if (!into || !relative || !readsIn(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
-        || into.choices.some(x => sameSpan(x.source_span, relative))) {
-        history.push(historyEntry(c, r.source_hash));
-        continue;
-      }
-      records = replaceAt(records, j, { ...into, choices: [...into.choices, { ...orderChoice(c), source_span: relative, confirmed: false }] });
+  const loose = old.flatMap((r, k) => used.has(k) ? [] : r.choices.map(choice => ({ r, choice })));
+  const moved = reviewPositions(edits, loose.map(({ r, choice: { source_span: s } }) =>
+    [r.source_start + s.start, r.source_start + s.end]));
+  for (const [i, { r, choice }] of loose.entries()) {
+    const [start, end, hit] = moved[i]!;
+    const j = hit ? -1 : items.findIndex(item => item.range.source_start <= start && end <= item.range.source_end);
+    const into = records[j];
+    const relative: Span | undefined = into && {
+      start: scalarOffset(start - into.source_start), end: scalarOffset(end - into.source_start), text: choice.source_span.text,
+    };
+    if (!into || !relative || !readsIn(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
+      || into.choices.some(x => sameSpan(x.source_span, relative))) {
+      history.push(historyEntry(choice, r.source_hash));
+      continue;
     }
-  });
+    records[j] = { ...into, choices: [...into.choices, { ...orderChoice(choice), source_span: relative, confirmed: false }] };
+  }
   if (directionOf(before) !== directionOf(after)) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
   return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
 }

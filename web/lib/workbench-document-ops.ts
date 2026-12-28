@@ -133,18 +133,19 @@ export function editText(
   // A verified editor range identifies which occurrence changed. Review
   // spans must follow the same occurrence as the manual alignment.
   const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
-  // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
-  const replacedAll = side === 'source' && !!before.source && (rangeHint
+  const { typed } = options;
+  // An editor can bracket a set of disjoint changes by the entire draft.
+  // Only a single full selection (or clearing) replaces the source.
+  const replacedAll = side === 'source' && !!before.source && (typed?.ranges.length ?? 1) <= 1 && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
   const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: null };
-  const { typed } = options;
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
   const net = from === before ? splice : diffSplice(from[side], value);
-  followDraft(from, next, () => ({
+  const applied = followDraft(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
@@ -188,11 +189,9 @@ export function editText(
   }
   const fromBase = open !== null && open.mapped === state.semantic;
   const semanticBefore = fromBase ? open.base : before;
-  const semanticSplice = fromBase && from === before ? diffSplice(open.base[side], value) : net;
-  const splices = {
-    source: side === 'source' ? semanticSplice : null,
-    target: side === 'target' ? semanticSplice : null,
-  };
+  // Reuse the very same checked ranges. If an IME started on another
+  // snapshot only the complete composition can be compared to its base.
+  const splices = semanticBefore === from ? applied : undefined;
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
@@ -281,7 +280,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
     draft: nextDraft,
-    ...(outcome.splice ? { splices: { target: outcome.splice } } : {}),
+    ...(outcome.splice ? { splices: { target: [outcome.splice] } } : {}),
     notice: message,
     remember: true,
     extraPatch: () => {
@@ -440,7 +439,7 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   };
   followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
   const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
-    target: targetSplice,
+    target: [targetSplice],
   }) as SemanticState;
   host.setState({
     history,
@@ -941,7 +940,7 @@ export function applyTargetSpansReplacement(
   }
   editText(host, 'target', applied.nextText, {
     coalesce: false,
-    changes: spans.map(span => ({ start: span.start, oldEnd: span.end, inserted: replacement })),
+    changes: applied.changes,
   });
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }

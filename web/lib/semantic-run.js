@@ -30,44 +30,19 @@ export function diffSplice(before, after) {
   return { start: old.point(first), oldEnd: old.point(before.length - tail), newEnd: next.point(after.length - tail) };
 }
 
-/** Coordinates only: where the span sits after the edit, or null when the edit touches it. */
-export function shiftSpan(span, splice) {
-  if (span === null || span === undefined) return null;
-  if (splice === null || splice === undefined) return { start: span.start, end: span.end, text: span.text };
-  const { start: s, oldEnd, newEnd } = splice;
-  if (span.end <= s) return { start: span.start, end: span.end, text: span.text };
-  if (oldEnd <= span.start) {
-    const delta = newEnd - oldEnd;
-    return { start: span.start + delta, end: span.end + delta, text: span.text };
+/** Use exact transactions when present, falling back to one changed range only for plain text. */
+export function reviewEdits(before, after, changes) {
+  if (changes === undefined) {
+    const change = diffSplice(before, after);
+    changes = change ? [change] : [];
   }
-  return null;
+  return changes.map(({ start, oldEnd, newEnd }) => [start, oldEnd, newEnd - start]);
 }
 
-function sliceEquals(text, span) {
+export function sliceEquals(text, span) {
   const at = offsets(text);
   return span.start >= 0 && span.end <= at.length
     && text.slice(at.unit(span.start), at.unit(span.end)) === span.text;
-}
-
-/** Map a span through one edit and check it still reads the same in newText. */
-export function mapSpan(span, splice, newText) {
-  if (span === null || span === undefined) return null;
-  if (splice === null || splice === undefined) return span;
-  const mapped = shiftSpan(span, splice);
-  return mapped !== null && sliceEquals(newText, mapped) ? mapped : null;
-}
-
-/** A region boundary always maps: inside the edit, start goes to the edit start and end to its new end. */
-export function mapRegion(region, splice) {
-  if (splice === null || splice === undefined) return { start: region.start, end: region.end };
-  const { start: s, oldEnd, newEnd } = splice;
-  const point = (p, isEnd) => {
-    if (p < s || (p === s && isEnd)) return p;
-    if (p >= oldEnd) return p + (newEnd - oldEnd);
-    return isEnd ? newEnd : s;
-  };
-  const start = point(region.start, false);
-  return { start, end: Math.max(start, point(region.end, true)) };
 }
 
 // ---- precedents and context ----
@@ -360,32 +335,6 @@ export function runProgress(state) {
 /** A segment report's issues in whole-document coordinates, tagged with the segment index. */
 export function placeSegmentIssues({ report, pair }) {
   return report.issues.map(issue => toDocumentIssue(issue, pair));
-}
-
-function through(span, splices, finalText) {
-  if (span === null || span === undefined) return null;
-  let mapped = span;
-  for (const splice of splices ?? []) {
-    mapped = shiftSpan(mapped, splice);
-    if (mapped === null) return null;
-  }
-  return sliceEquals(finalText, mapped) ? mapped : null;
-}
-
-/**
- * Follow an issue through the edits made since it was reported. Splices are
- * applied in order (coordinates only); the text is checked once, against the
- * current text. A span that cannot be followed makes the issue stale.
- */
-export function liveIssue(issue, { sourceSplices, targetSplices, source, target }) {
-  const sourceSpan = through(issue.source_span, sourceSplices, source);
-  const targetSpan = through(issue.target_span, targetSplices, target);
-  const original = issue.suggestion?.target_span ?? null;
-  const suggestionSpan = through(original, targetSplices, target);
-  const stale = (issue.source_span != null && sourceSpan === null)
-    || (issue.target_span != null && targetSpan === null)
-    || (original !== null && suggestionSpan === null);
-  return { ...issue, live: { source_span: sourceSpan, target_span: targetSpan, suggestion_span: suggestionSpan }, stale };
 }
 
 /**

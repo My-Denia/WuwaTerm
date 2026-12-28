@@ -113,6 +113,13 @@ export class Document {
   }
 }
 
+/** Scalar coordinates in the original text, never the intermediate drafts. */
+export function reviewPositions(edits: readonly number[][], ranges: readonly number[][]): [number, number, boolean][] {
+  if (!ranges.length) return [];
+  return editorKernel().manuscript<Info, [number, number, boolean][]>(null,
+    { op: 'review_positions', edits, ranges })[1][1];
+}
+
 function replace(before: string, a: number, b: number, text: string) {
   const index = offsets(before);
   return before.slice(0, index.unit(a)) + text + before.slice(index.unit(b));

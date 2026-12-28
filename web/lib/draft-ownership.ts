@@ -1,13 +1,13 @@
 // An editor history step retains the exact native snapshot for that draft.
 // Neither undo nor a cross-tab restore replays text matching.
-import type { TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './editor-coords.ts';
 import {
   Document, edit, offsets, plan, strip, translation_of,
   type Notice, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
-import type { Draft, PairView, TranslationPart } from './workbench-model.ts';
+import { scalarOffset, type Draft, type PairView, type TranslationPart, type DraftEditSplices, type Splice as RangeEdit } from './workbench-model.ts';
 
 type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 
@@ -87,21 +87,42 @@ function exact(before: string, after: string, changes: readonly TextChange[]) {
   return after.length - b === before.length - a && after.startsWith(before.slice(a), b);
 }
 
-export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): void {
+export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
   if (documents.has(after)) return;
   const changes = known?.();
   const edits: Splice[] = [];
+  const accepted: { source?: RangeEdit[]; target?: RangeEdit[] } = {};
   for (const side of ['source', 'target'] as const) {
     const [a, b] = [before[side], after[side]];
     if (a === b) continue;
     const supplied = changes?.[side];
-    if (supplied && exact(a, b, supplied)) edits.push(...splices(side, supplied));
-    else {
+    if (supplied && exact(a, b, supplied)) {
+      edits.push(...splices(side, supplied));
+      accepted[side] = supplied.map(({ start, oldEnd, inserted }) => ({
+        start: scalarOffset(start), oldEnd: scalarOffset(oldEnd), newEnd: scalarOffset(start + scalarLength(inserted)),
+      }));
+    } else {
       const splice = diffSplice(a, b);
-      if (splice) edits.push(...splices(side, [{ ...changeOf(splice, b), inferred: true }]));
+      if (splice) {
+        edits.push(...splices(side, [{ ...changeOf(splice, b), inferred: true }]));
+        accepted[side] = [splice];
+      }
     }
   }
   setDocument(after, edit(documentOf(before), edits, after));
+  return accepted;
+}
+
+/** Read disjoint replacements from the result using their original offsets. */
+export function changesOf(splices: readonly RangeEdit[] | undefined, after: string): TextChange[] | undefined {
+  if (!splices) return undefined;
+  const at = offsets(after);
+  let delta = 0;
+  return splices.map(({ start, oldEnd, newEnd }) => {
+    const inserted = after.slice(at.unit(start + delta), at.unit(newEnd + delta));
+    delta += newEnd - oldEnd;
+    return { start, oldEnd, inserted };
+  });
 }
 
 export function editedByHand(draft: Draft, source?: Range, target?: Range): boolean {

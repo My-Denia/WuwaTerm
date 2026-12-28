@@ -2,7 +2,7 @@ import { lane, openPairs } from '../helpers/editor.mjs';
 // Resumable long-manuscript term review (contracts/manuscript-v3/SPEC.md, "Runtime: reopening and re-checking").
 // Every request count below is derived from a SPEC step, named beside it. Synthetic text only; the routes are local fakes.
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openReview, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { candidate } from '../fixtures/manuscript.mjs';
@@ -447,7 +447,11 @@ test('a handled semantic suggestion stays handled after saving a v3 manuscript, 
   expect(rec2.semantic).toHaveLength(0);
   await expect(again.getByRole('button', { name: `${S.statusHandled} 1`, exact: true })).toBeVisible();
   // Edit the first segment away from its issues, then review it again: the ignore is carried, not raised again.
-  await fillEditor(again, '#review-target', [`${lines[0]} Extra.`, lines[1]].join('\n\n'));
+  // Type at the end of the first passage. A select-all replacement is a
+  // different operation and must not carry permission across pasted text.
+  await setEditorSelection(again, '#review-target', lines[0].length);
+  await again.keyboard.insertText(' Extra.');
+  await expectEditorValue(again, '#review-target', [`${lines[0]} Extra.`, lines[1]].join('\n\n'));
   await chip(again, 0).getByRole('button', { name: S.segReview, exact: true }).click();
   await expect.poll(() => rec2.semantic.length).toBe(1);
   // The re-review merge settles asynchronously: pending 3 (the new omission and segment 2's two issues), handled 1.
