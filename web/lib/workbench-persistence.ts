@@ -3,10 +3,9 @@ import { exportSegments, isLong, segmentInputs } from './long-review.ts';
 import { SEMANTIC_REVIEW_VERSION, verifySemanticReviewIdentity } from './semantic-review.js';
 import { addSegmentResult, checkedThisSession, currentResults, emptySemantic, historySnapshot, issueStatus, placeSemanticResult } from './semantic-state.js';
 import { revisionOf } from './review-report.js';
-import type { Decision, Direction, Draft, LongCtx, LongState, ScalarOffset, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
+import type { Decision, Direction, Draft, ScalarOffset, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
 
 const uid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
-export const longExportRows = (long: LongState, ctx: LongCtx) => exportSegments(long, ctx);
 
 // ---- manuscript and export helpers (used by the review workbench) ----
 
@@ -79,7 +78,7 @@ export function semanticWorkfileParts<T extends { source: string; target: string
  * session, else the report rebuilt from the saved record (SPEC "Compact term result": request_id null, no sources).
  */
 export function semanticExport(draft: Draft, semantic: SemanticState, basis: SessionBasis, features: readonly string[] | null = []) {
-  const segments = isLong(draft) ? longExportRows(semantic.long, { draft, basis, features }) : [];
+  const segments = isLong(draft) ? exportSegments(semantic.long, { draft, basis, features }) : [];
   const terms = segments.length ? {
     segment_term_reports: segments.map(({ index, stale, source_start, source_end, target_start, target_end, report }) => ({ segment: index + 1, stale, source_start, source_end, target_start, target_end, report })),
   } : {};

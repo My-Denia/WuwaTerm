@@ -1298,45 +1298,13 @@ export function workfileParts(long: LongState, draft: Draft, ctx: { basis: Sessi
  * derived `state`, `stale` (not current), core ranges, the report (the live one, else expandResult) and the findings in whole-text
  * positions.
  */
-/** Whether `needle` appears anywhere in `whole` (word-bounded case-insensitive for English/ASCII terms, substring for Han). */
-function termPresentInText(whole: string, needle: string, isEn: boolean): boolean {
-  const trimmed = needle.trim();
-  if (!trimmed) return false;
-  if (!isEn && !/^[A-Za-z0-9]/.test(trimmed)) return whole.includes(trimmed);
-  return new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmed)}(?![A-Za-z0-9])`, 'i').test(whole);
-}
-
-/**
- * On proportional hard-cut segments, boundary position is approximate so a missing-term finding (`needs_review` with
- * `target_span === null`) is suppressed only when a candidate translation appears elsewhere in the whole target.
- * Shared by UI (`termSegments`) and export (`exportSegments`) so both report the same findings.
- */
-export function filterProportionalCutFindings<T extends { verdict: Verdict; target_span: Span | null; candidates: readonly Pick<Candidate, 'zh' | 'en'>[] }>(
-  findings: readonly T[],
-  draft: Pick<Draft, 'source' | 'target' | 'direction'>,
-): T[] {
-  const isEn = directionOf(draft) === 'en';
-  return findings.filter(f => {
-    if (f.verdict !== 'needs_review' || f.target_span !== null || f.candidates.length === 0) return true;
-    return !f.candidates.some(c => termPresentInText(draft.target, isEn ? c.en : c.zh, isEn));
-  });
-}
-
 export function exportSegments(long: LongState, ctx: Context): ExportSegmentRow[] {
   const { items } = segmentInputs(ctx.draft);
-  const shiftNonNull = (span: Span, offset: number): Span => ({
-    start: scalarOffset(span.start + offset),
-    end: scalarOffset(span.end + offset),
-    text: span.text,
-  });
   return long.records.flatMap((record, i): ExportSegmentRow[] => {
     const item = items[i];
     if (!record.result || !item) return [];
     const state = stateOf(record, item, ctx);
-    const rawReport = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
-    const report = item.proportionalCut
-      ? { ...rawReport, findings: filterProportionalCutFindings(rawReport.findings, ctx.draft) }
-      : rawReport;
+    const report = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
     // `truncated` and each finding's `candidates_truncated` go with the rows, so an export never reads complete when findings or
     // candidates were left out.
     return [{
@@ -1348,8 +1316,8 @@ export function exportSegments(long: LongState, ctx: Context): ExportSegmentRow[
       report,
       findings: report.findings.map(f => ({
         verdict: f.verdict,
-        source_span: shiftNonNull(f.source_span, record.source_start),
-        target_span: f.target_span === null ? null : shiftNonNull(f.target_span, record.target_start),
+        source_span: shift(f.source_span, record.source_start),
+        target_span: f.target_span === null ? null : shift(f.target_span, record.target_start),
         candidates: f.candidates.map(c => ({ zh: c.zh, en: c.en })),
         candidates_truncated: f.candidates_truncated === true,
         ...(Object.hasOwn(f, 'reason') && f.reason !== undefined ? { reason: f.reason } : {}),
@@ -1380,7 +1348,7 @@ export type TermSegment = {
   source_end: ScalarOffset;
   target_start: ScalarOffset;
   target_end: ScalarOffset;
-  report: { findings: TermFindingItem[] };
+  report: { findings: TermFindingItem[]; truncated: boolean };
   choices: Array<Choice & { view?: ChoiceView }>;
 };
 
@@ -1395,7 +1363,7 @@ export type Snippet = {
 export type Excerpt = {
   text: string;
   clipped: boolean;
-  approximate: boolean;
+  pairedStart: ScalarOffset | null;
 };
 
 export type Rendering = {
@@ -1450,42 +1418,33 @@ export type TermGroup = {
 };
 
 /** A ready segment with no term result (never checked, or edited since), whose source core may hold a term of a group. */
-export type UncheckedSegment = {
-  index: SegmentIndex;
-  sourceCore: string;
-};
-
-/** An unchecked segment with its Unicode-compatible text, normalized once for every group of one pass. */
-type FoldedUnchecked = { index: SegmentIndex; core: string };
+export type UncheckedSegment = { index: SegmentIndex; source: [ScalarOffset, ScalarOffset] };
 
 /** Scalars of context on each side of a hit in a group occurrence. */
 export const GROUP_CONTEXT_RADIUS = 36;
 const EXCERPT_SCALARS = 96;
-const URGENCY: TermGroup['status'][] = ['inconsistent', 'pending', 'not_evaluated', 'confirmed'];
 
 /**
  * The segments that hold a term result, in the shape groupTermOccurrences takes: every record with a result (pending ones have none),
  * with its derived freshness (`saved` while the session basis is unknown, `current`, or `stale`), its core ranges, the report (the live
  * one, else the one rebuilt from the record) and its choices with their `view`.
  */
-export function termSegments(long: LongState, ctx: Context): TermSegment[] {
+export function termSegments(long: LongState, ctx: Context, views?: readonly { record: RecordView | null }[]): TermSegment[] {
   const { items } = segmentInputs(ctx.draft);
   return long.records.flatMap((record, index): TermSegment[] => {
     const item = items[index];
     if (!record.result || !item) return [];
-    const state = stateOf(record, item, ctx);
-    const view = recordView(long, index, ctx);
-    const rawReport = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
-    // Proportional hard-cut fragments from ownership refinement do not align sentence-by-sentence; keep missing-term alerts only when absent from the whole target.
-    const report = item.proportionalCut
-      ? { ...rawReport, findings: filterProportionalCutFindings(rawReport.findings, ctx.draft) }
-      : rawReport;
+    const view = views?.[index]?.record ?? recordView(long, index, ctx);
+    if (!view) return [];
+    // A repeat in another part of the article is no evidence for this
+    // occurrence, including when the API had to check a long unit in parts.
+    const report = record.report ?? expandResult(record, item.sourceCore, item.targetCore);
     return [{
       index: segmentIndex(index),
-      state: state === 'pending' ? 'stale' : state,
+      state: view.state === 'pending' ? 'stale' : view.state,
       ...item.range,
       report,
-      choices: view ? view.choices : record.choices,
+      choices: view.choices,
     }];
   });
 }
@@ -1514,24 +1473,9 @@ export function splitAmbiguousSegments(segments: readonly TermSegment[]): { judg
 export function uncheckedTermSegments(long: LongState, ctx: Context): UncheckedSegment[] {
   const { items } = segmentInputs(ctx.draft);
   return items.flatMap((item, index): UncheckedSegment[] => {
-    return item.pair.status === 'ready' && !long.records[index]?.result ? [{ index: segmentIndex(index), sourceCore: item.sourceCore }] : [];
+    return item.pair.status === 'ready' && !long.records[index]?.result ? [{ index: segmentIndex(index), source: [item.range.source_start, item.range.source_end] }] : [];
   });
 }
-
-const NFKC = (text: string): string => text.normalize('NFKC');
-// Direction names the language of the translation: `zh` translates into Chinese, so its source is English.
-const english = (direction: Direction): boolean => direction === 'zh';
-// Surface identity inside a group: Unicode-compatible, and for an English source also case-insensitive.
-const surfaceKey = (surface: string, direction: Direction): string => (english(direction) ? NFKC(surface).toLowerCase() : NFKC(surface));
-// English plural folding, only to merge surfaces that already share a candidate set: Echoes/Echo, Tuners/Tuner, Entries/Entry.
-function foldPlural(word: string): string {
-  if (/(ss|us|is)$/u.test(word)) return word;
-  if (word.length > 3 && word.endsWith('ies')) return `${word.slice(0, -3)}y`;
-  if (word.length > 3 && /(ches|shes|xes|sses|zes)$/u.test(word)) return word.slice(0, -2);
-  if (word.length > 2 && word.endsWith('s')) return word.slice(0, -1);
-  return word;
-}
-const candidateKey = (candidates: readonly Candidate[]): string => [...new Set(candidates.map(c => c.candidate_id))].sort().join(',');
 
 /** One displayed row per spelling (also the Japanese and Korean one where a view shows them), at the place of its first,
  *  with that first row's other fields and every category represented. */
@@ -1553,188 +1497,95 @@ export function summarizeTermCandidates<T extends { zh: string; en: string; cate
 
 const needsAction = (o: Occurrence): boolean => o.attention === 'pending' || o.attention === 'conflict';
 export const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
-// The 1-based numbers of the unchecked segments whose source core holds any of the spellings. A Chinese source is a substring match (a
-// longer word that contains the term matches too: the segment is only said to need its check). An English source is a whole word,
-// case-insensitive, with a plural ending allowed, as the plural merge of the groups does.
-function uncheckedHolding(spellings: readonly string[], unchecked: readonly FoldedUnchecked[], direction: Direction): number[] {
-  const forms = spellings.map(name => NFKC(name)).filter(Boolean);
-  if (forms.length === 0 || unchecked.length === 0) return [];
-  const word = english(direction)
-    ? new RegExp(`(?<![\\p{L}\\p{N}])(?:${forms.map(escapeRegExp).join('|')})(?:es|s)?(?![\\p{L}\\p{N}])`, 'iu') : null;
-  return unchecked.filter(u => (word ? word.test(u.core) : forms.some(f => u.core.includes(f))))
-    .map(u => u.index + 1).sort((a, b) => a - b);
-}
-
 function contextOf(at: TextIndex, start: number, end: number, expected: string): Snippet | null {
   if (end > at.length || slice(at, start, end) !== expected) return null;
   const from = Math.max(0, start - GROUP_CONTEXT_RADIUS);
   const to = Math.min(at.length, end + GROUP_CONTEXT_RADIUS);
   return { before: slice(at, from, start), hit: expected, after: slice(at, end, to), clippedBefore: from > 0, clippedAfter: to < at.length };
 }
-// The sentence of a core that sits where the hit sits in its own core, by relative position: an estimate, said so by `approximate`.
-// Shown when the finding has no target span, so a place with no hit still shows the translation around it.
-function sentenceExcerpt(targetCore: string, ratio: number): Excerpt | null {
-  const chars = scalars(targetCore);
-  if (chars.length === 0) return null;
-  const sentences: [number, number][] = [];
-  let from = 0;
-  chars.forEach((ch, i) => {
-    if (/[。．.！？!?\n]/u.test(ch) || i === chars.length - 1) {
-      if (i + 1 > from) sentences.push([from, i + 1]);
-      from = i + 1;
-    }
-  });
-  const at = Math.min(chars.length - 1, Math.max(0, Math.floor(ratio * chars.length)));
-  const [start, end] = sentences.find(([a, b]) => a <= at && at < b) ?? [0, chars.length];
-  const trimmed = sliceOf(chars, start, end).trim();
-  if (!trimmed) return null;
-  const list = scalars(trimmed);
-  return { text: list.length > EXCERPT_SCALARS ? `${sliceOf(list, 0, EXCERPT_SCALARS)}` : trimmed, clipped: list.length > EXCERPT_SCALARS, approximate: true };
-}
+type ReviewedGroup = {
+  members: { index: number; key: string; attention: Occurrence['attention']; passage: [ScalarOffset, ScalarOffset] | null }[];
+  status: TermGroup['status'];
+  pending: number;
+  unevaluated: number;
+  saved: number;
+  unchecked: number[];
+};
 
-/**
- * Every finding of the given segments, grouped by source term and read one occurrence at a time. Pure; sends nothing.
- *
- * - **Group.** By the finding's source surface (NFKC; case-insensitive when the source is English). English surfaces that differ
- *   only by a plural ending (Tuner and Tuners) merge when their groups hold the same, non-empty set of candidates. `occurrences`
- *   are in text order; `segments` are the 1-based numbers of the segments that hold one.
- * - **Renderings.** What the target actually used at each evaluated occurrence: the text of its target span (`kind` hit), or `null` for
- *   no hit (`none`), a count per distinct rendering, most used first (`Camellya ×2`, no hit ×1). The occurrences Core did not evaluate
- *   are not a miss of the term: they come last as one entry of `kind` not_evaluated.
- * - **Status**, the most urgent that applies. An occurrence is *decided* when it has a confirmed choice.
- *   `inconsistent`: an undecided `confirmed_conflict`, or two or more distinct renderings among the evaluated occurrences while one of
- *   them is undecided. `pending`: a `needs_review`, a saved result this session has not checked against the live basis yet, a stale
- *   result, a choice that waits for the next check or needs reconfirmation, or a segment without a result that holds the term
- *   (`unverifiedSegments`). `not_evaluated`: an occurrence Core did not evaluate that the user has not decided. Otherwise `confirmed`.
- *   The traits behind it are separate: `inconsistent`, and the places in each state (`pendingCount`: conflict or pending;
- *   `notEvaluatedCount`; `confirmedCount`: settled or nothing to do), so a filter by state matches a group that holds such a place
- *   whatever its status is. A group with a saved place is never `confirmed` until the live basis makes that segment `current`;
- *   `savedCount` says how many of its places are still on a saved result.
- * - **Unverified segments.** `unchecked` lists the ready segments that have no result; the 1-based numbers of those whose source core
- *   holds one of the group's spellings (as a substring; for an English source as a whole word, case-insensitive, plural included).
- *   Their places are not in the group yet, so the group is never `confirmed` while any of them stands.
- * - **Occurrence.** The segment it is in, the whole-text and core spans, a context of about 36 scalars each side around the hit in the
- *   source and the target (when the target has no hit, `targetExcerpt`, a sentence of that segment's translation at the same relative
- *   position, so the target side is never blank), the translation used, the verdict and `reason`, the freshness of its segment and the
- *   user's choice at that place. `finding` is the segment's finding itself, for chooseTerm.
- */
+const shift = (span: Span, by: number): Span => ({
+  start: scalarOffset(span.start + by), end: scalarOffset(span.end + by), text: span.text,
+});
+
+/** The native document knows which occurrence owns each range. A paired passage
+ * can help a reader look for a missing term but can never be a replacement span. */
 export function groupTermOccurrences(
-  segments: readonly TermSegment[],
-  source: string,
-  target: string,
-  direction: Direction,
-  unchecked: readonly UncheckedSegment[] = [],
+  segments: readonly TermSegment[], draft: Draft, unchecked: readonly UncheckedSegment[] = [],
 ): TermGroup[] {
-  const s = offsets(source);
-  const t = offsets(target);
-  // Normalized once per pass: every group asks every unchecked segment again.
-  const foldedUnchecked: FoldedUnchecked[] = unchecked.map(u => ({ index: u.index, core: NFKC(u.sourceCore) }));
-  const exact = new Map<string, { surface: string; items: Occurrence[] }>();
-  for (const seg of segments) {
-    const sourceLength = seg.source_end - seg.source_start;
-    for (const finding of seg.report.findings) {
-      const shift = (span: Span, offset: number): Span => ({
-        start: scalarOffset(span.start + offset),
-        end: scalarOffset(span.end + offset),
-        text: span.text,
-      });
-      const docSource = shift(finding.source_span, seg.source_start);
-      const docTarget = finding.target_span === null ? null : shift(finding.target_span, seg.target_start);
-      const choice = seg.choices.find(c => c.source_span.start === finding.source_span.start && c.source_span.end === finding.source_span.end) ?? null;
-      const verdict = finding.verdict;
-      let attention: Occurrence['attention'] = 'ok';
-      // A saved result was computed under another session's basis and this one has not checked it against the current dictionary and
-      // matcher yet, so it waits: it never reads as settled or as nothing to do. A confirmed conflict is still the more urgent trait.
-      if (seg.state === 'saved') attention = verdict === 'confirmed_conflict' ? 'conflict' : 'pending';
-      else if (choice?.confirmed && (choice.view === undefined || choice.view === 'applies') && seg.state !== 'stale') attention = 'settled';
-      else if (choice && (!choice.confirmed || choice.view === 'waiting' || choice.view === 'needs_reconfirmation')) attention = 'pending';
-      else if (seg.state === 'stale') attention = 'pending';
-      else if (verdict === 'confirmed_conflict') attention = 'conflict';
-      else if (verdict === 'needs_review') attention = 'pending';
-      else if (verdict === 'not_evaluated') attention = 'not_evaluated';
-      const occurrence: Occurrence = {
-        key: `${seg.index}:${finding.source_span.start}:${finding.source_span.end}`,
-        segmentIndex: seg.index,
-        segmentNumber: seg.index + 1,
-        finding,
-        docSource,
-        docTarget,
-        coreSource: finding.source_span,
-        coreTarget: finding.target_span,
-        sourceContext: contextOf(s, docSource.start, docSource.end, docSource.text),
-        targetContext: docTarget ? contextOf(t, docTarget.start, docTarget.end, docTarget.text) : null,
-        targetExcerpt: docTarget ? null : sentenceExcerpt(slice(t, seg.target_start, seg.target_end), sourceLength > 0 ? finding.source_span.start / sourceLength : 0),
-        translation: finding.target_span ? finding.target_span.text : null,
-        verdict,
-        reason: verdict === 'not_evaluated' && typeof finding.reason === 'string' ? finding.reason : null,
-        candidates: finding.candidates,
-        freshness: seg.state,
-        choice,
-        attention,
-      };
-      const key = surfaceKey(finding.source_span.text, direction);
-      const group = exact.get(key);
-      if (group) group.items.push(occurrence); else exact.set(key, { surface: finding.source_span.text, items: [occurrence] });
-    }
-  }
-  // Plural merge: only between surfaces of an English source that share one candidate set.
-  const merged = new Map<string, { surfaces: Map<string, Occurrence[]> }>();
-  for (const [key, { items }] of exact) {
-    const set = candidateKey(items.flatMap(o => o.candidates));
-    const into = english(direction) && set ? `${foldPlural(key)}|${set}` : key;
-    const holder = merged.get(into) ?? { surfaces: new Map<string, Occurrence[]>() };
-    holder.surfaces.set(key, items);
-    merged.set(into, holder);
-  }
-  const groups: TermGroup[] = [...merged.entries()].map(([key, { surfaces }]) => {
-    const all = [...surfaces.values()].flat().sort((a, b) => a.docSource.start - b.docSource.start || a.docSource.end - b.docSource.end);
+  const positions = segments.flatMap(seg => seg.report.findings.map(finding => {
+    const docSource = shift(finding.source_span, seg.source_start);
+    const docTarget = finding.target_span && shift(finding.target_span, seg.target_start);
+    const choice = seg.choices.find(c => sameSpan(c.source_span, finding.source_span)) ?? null;
+    return { seg, finding, docSource, docTarget, choice };
+  }));
+  if (!positions.length) return [];
+  const english = directionOf(draft) === 'zh';
+  const groups = documentOf(draft).query<ReviewedGroup[]>({
+    op: 'term_groups', english,
+    unchecked: unchecked.map(u => [u.index, u.source]),
+    places: positions.map(({ docSource, docTarget, finding, seg, choice }) => ({
+      source: [docSource.start, docSource.end],
+      target: docTarget && [docTarget.start, docTarget.end],
+      verdict: finding.verdict, state: seg.state, confirmed: choice?.confirmed,
+      candidates: english && !finding.candidates_truncated
+        ? finding.candidates.map(c => [c.candidate_id, c.en]) : undefined,
+    })),
+  });
+  const source = offsets(draft.source);
+  const target = offsets(draft.target);
+  return groups.map(group => {
     const counts = new Map<string, number>();
-    for (const o of all) counts.set(o.coreSource.text, (counts.get(o.coreSource.text) ?? 0) + 1);
-    const names = [...counts.entries()].sort((a, b) => b[1] - a[1]);
-    const evaluated = all.filter(o => o.verdict !== 'not_evaluated');
-    const renderings: Rendering[] = [];
-    for (const o of evaluated) {
-      const at = renderings.findIndex(r => r.text === o.translation);
-      if (at >= 0) renderings[at].count += 1; else renderings.push({ text: o.translation, count: 1, kind: o.translation === null ? 'none' : 'hit' });
-    }
-    renderings.sort((a, b) => b.count - a.count);
-    // Not evaluated is not a miss: Core did not look at those places (香椿 is not 椿), so they are counted apart, last.
-    const notEvaluated = all.length - evaluated.length;
-    if (notEvaluated > 0) renderings.push({ text: null, count: notEvaluated, kind: 'not_evaluated' });
-    const undecidedEvaluated = evaluated.some(o => !o.choice?.confirmed);
-    const distinct = new Set(evaluated.map(o => o.translation)).size;
-    const inconsistent = all.some(o => o.attention === 'conflict') || (distinct >= 2 && undecidedEvaluated);
-    const pendingCount = all.filter(needsAction).length;
-    const notEvaluatedCount = all.filter(o => o.attention === 'not_evaluated').length;
-    const savedCount = all.filter(o => o.freshness === 'saved').length;
-    const unverifiedSegments = uncheckedHolding([...names.map(([name]) => name)], foldedUnchecked, direction);
-    const status: TermGroup['status'] = inconsistent ? 'inconsistent'
-      : pendingCount > 0 || unverifiedSegments.length > 0 ? 'pending'
-        : notEvaluatedCount > 0 ? 'not_evaluated' : 'confirmed';
-    const candidates: Candidate[] = [];
-    for (const o of all) for (const c of o.candidates) if (!candidates.some(x => x.candidate_id === c.candidate_id)) candidates.push(c);
+    const hits = new Map<string | null, number>();
+    const options = new Map<string, Candidate>();
+    let notEvaluated = 0;
+    const occurrences = group.members.map(({ index, key, attention, passage }): Occurrence => {
+      const { seg, finding, docSource, docTarget, choice } = positions[index]!;
+      counts.set(docSource.text, (counts.get(docSource.text) ?? 0) + 1);
+      const translation = docTarget?.text ?? null;
+      if (finding.verdict === 'not_evaluated') notEvaluated++;
+      else hits.set(translation, (hits.get(translation) ?? 0) + 1);
+      for (const c of finding.candidates) options.set(c.candidate_id, c);
+      let targetExcerpt: Excerpt | null = null;
+      if (!docTarget) {
+        const [a, b] = passage ?? [seg.target_start, seg.target_end];
+        const end = Math.min(b, a + EXCERPT_SCALARS);
+        const text = slice(target, a, end).trim();
+        if (text) targetExcerpt = { text, clipped: b > end, pairedStart: passage?.[0] ?? null };
+      }
+      return {
+        key, attention, segmentIndex: seg.index, segmentNumber: seg.index + 1, finding, docSource, docTarget,
+        coreSource: finding.source_span, coreTarget: finding.target_span,
+        sourceContext: contextOf(source, docSource.start, docSource.end, docSource.text),
+        targetContext: docTarget && contextOf(target, docTarget.start, docTarget.end, docTarget.text),
+        targetExcerpt, translation, verdict: finding.verdict, reason: finding.reason ?? null,
+        candidates: finding.candidates, freshness: seg.state, choice,
+      };
+    });
+    const surfaces = [...counts.keys()].sort((a, b) => counts.get(b)! - counts.get(a)!);
+    const renderings = [...hits].map(([text, count]): Rendering => ({
+      text, count, kind: text === null ? 'none' : 'hit',
+    })).sort((a, b) => b.count - a.count);
+    if (notEvaluated) renderings.push({ text: null, count: notEvaluated, kind: 'not_evaluated' });
     return {
-      key,
-      surface: names[0][0],
-      surfaces: names.map(([name]) => name),
-      candidates,
-      occurrenceCount: all.length,
-      segments: [...new Set(all.map(o => o.segmentNumber))].sort((a, b) => a - b),
-      renderings,
-      status,
-      inconsistent,
-      pendingCount,
-      notEvaluatedCount,
-      confirmedCount: all.length - pendingCount - notEvaluatedCount,
-      savedCount,
-      unverifiedSegments,
-      notEvaluated,
-      occurrences: all,
+      key: surfaces[0]!, surface: surfaces[0]!, surfaces, candidates: [...options.values()],
+      occurrenceCount: occurrences.length, segments: [...new Set(occurrences.map(o => o.segmentNumber))],
+      renderings, status: group.status, inconsistent: group.status === 'inconsistent',
+      pendingCount: group.pending, notEvaluatedCount: group.unevaluated,
+      confirmedCount: occurrences.length - group.pending - group.unevaluated, savedCount: group.saved,
+      unverifiedSegments: group.unchecked.map(i => i + 1), notEvaluated, occurrences,
     };
   });
-  return groups.sort((a, b) => URGENCY.indexOf(a.status) - URGENCY.indexOf(b.status)
-    || a.occurrences[0].docSource.start - b.occurrences[0].docSource.start);
 }
+
 
 export const TERM_GROUP_FILTERS = ['unresolved', 'all', 'inconsistent', 'pending', 'not_evaluated', 'confirmed'] as const;
 export type TermGroupFilter = (typeof TERM_GROUP_FILTERS)[number];

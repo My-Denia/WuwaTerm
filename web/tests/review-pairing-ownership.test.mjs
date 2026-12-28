@@ -323,8 +323,8 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   assert.deepEqual(views[0].result.findings.map(f => `${f.rule_id}:${f.source_span?.text}`), ['number_missing:1', 'number_missing:999', 'placeholder_missing:{0}']);
   assert.deepEqual(views[1].result.findings.map(f => `${f.rule_id}:${f.target_span?.text}`), ['number_unexpected:888']);
 
-  // UI (termSegments) and export (exportSegments) agree identically on proportionalCut findings:
-  // '漂泊者 -> Rover' (present elsewhere in target) is suppressed; '尤诺 -> Iuno' (absent from whole target) is kept in both.
+  // A hit in another cut or another occurrence cannot settle this one.
+  // Both the interactive list and the export preserve Core's unanswered places.
   const long = doc.getSnapshot().semantic.long;
   const rec0 = {
     ...long.records[0],
@@ -363,7 +363,7 @@ test('oversized known blocks prefer matching line boundaries and hard_cut fragme
   const ctx = { draft, basis: null };
   const uiFindings = termSegments(testLong, ctx)[0].report.findings.map(f => f.source_span.text);
   const expFindings = exportSegments(testLong, ctx)[0].findings.map(f => f.source_span.text);
-  assert.deepEqual(uiFindings, ['尤诺']);
+  assert.deepEqual(uiFindings, ['漂泊者', '尤诺']);
   assert.deepEqual(expFindings, uiFindings);
   doc.dispose();
 
