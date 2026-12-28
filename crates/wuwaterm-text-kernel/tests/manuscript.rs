@@ -521,3 +521,37 @@ fn export_uses_confirmed_occurrences_and_never_a_paragraph_zip() {
         false
     );
 }
+
+#[test]
+fn dispatched_ranges_prevent_cross_cell_and_unrequested_writes() {
+    let d = open("甲\n\n乙\n\n丙", "");
+    assert_eq!(plan(&d)["pending"].as_array().unwrap().len(), 1);
+    let slots = read(&d, json!({"op":"plan","split":true}));
+    let cells = slots["pending"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| json!([r["start"], r["end"]]))
+        .collect::<Vec<_>>();
+    assert_eq!(cells, vec![json!([0, 1]), json!([3, 4]), json!([6, 7])]);
+    let d = change(&d, json!({"op":"mark","ranges":&cells[..2]}));
+    for (range, sent) in [([0, 4], "甲\n\n乙"), ([6, 7], "丙")] {
+        assert_eq!(
+            read(
+                &d,
+                json!({"op":"land","range":range,"sent":sent,"text":"X"})
+            ),
+            Value::Null
+        );
+    }
+    let d = change(
+        &d,
+        json!({"op":"land","range":[0,1],"sent":"甲","text":"A"}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"land","range":[3,4],"sent":"乙","text":"B"}),
+    );
+    assert_eq!(read(&d, json!({"op":"text","side":"target"})), "A\n\nB");
+    assert_eq!(plan(&d)["pending"][0]["start"], 6);
+}
