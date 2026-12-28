@@ -23,7 +23,7 @@ import { draftSlot, translateDocument } from './document-stream.ts';
 import { carryChecks, isLong, reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
-import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
+import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
@@ -648,7 +648,7 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
     importedCanonical: null,
     structuredFormat: null,
     notice,
-  }, freshSemantic(textDraft) as SemanticState);
+  }, emptySemantic() as SemanticState);
 }
 
 export function replaceWithStructured(host: WorkbenchHost, pending: PendingStructuredImport): void {
@@ -674,7 +674,7 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     formatEnvelope: pending.formatEnvelope,
     notice: pending.notice,
     workspaceMode: 'manuscript',
-  }, freshSemantic(nextDraft) as SemanticState);
+  }, emptySemantic() as SemanticState);
 }
 
 export async function setStructuredCsvColumns(

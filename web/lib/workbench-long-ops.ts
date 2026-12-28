@@ -25,7 +25,7 @@ import {
   restoreHistoryEntry,
   reviseSegmentTarget,
   segmentInputs,
-  setCurrent,
+  setCurrent, withReviewRecords,
   setFinished,
   spliceTargetSpan,
   summarizeRepairPreview,
@@ -505,7 +505,7 @@ export function removeTermHistoryEntry(host: WorkbenchHost, position: number): b
 
 export function selectLongSegment(host: WorkbenchHost, index: number | null): void {
   host.commit({
-    semantic: state => ({ ...state, long: setCurrent(state.long, index) }),
+    semantic: state => ({ ...state, long: setCurrent(index === null ? state.long : withReviewRecords(state.long, host.getState().draft), index) }),
     remember: false,
   });
 }

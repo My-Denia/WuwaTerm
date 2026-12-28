@@ -528,13 +528,15 @@ fixtures `valid-v3-hash-not-current.json` and `valid-v3-inputs-not-current.json`
    decisions are never dropped for size. If the file is still too large, the save fails with
    `workfile_too_large`.
 
-In long mode, the writer stores a record for every segment when there are at most 512 of
-them, and otherwise only records that say something, up to 512 (see "Records"). When any
+An unchecked manuscript with no choices, check results or review cursor may leave
+`segments` empty. Every window then reads as pending and none counts as finished.
+Once the writer stores segment state it keeps a record for every segment when there are
+at most 512, and otherwise only records that say something, up to 512 (see "Records"). When any
 record or history choice is written, or when the payload exceeds 1 MiB, the manuscript
 saves as v3 and old clients cannot open it. A reopened v3 file without segment state and
 without history choices is written back as v2 or v1 (fixture `valid-v3-from-v2.json`).
 
-**Records.** In long mode, at save time, the writer stores one record per segment of
+**Records.** When saving segment state, the writer stores one record per segment of
 the current segmentation-v1 pairing, using the current `alignments`, in order:
 
 - If a done or stale record's content changed since its result, the record becomes

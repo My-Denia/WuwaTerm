@@ -18,7 +18,7 @@ import {
 } from '../lib/consistency-lqa.ts';
 import { documentOf, setDocument } from '../lib/draft-ownership.ts';
 import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
-import { freshSemantic } from '../lib/semantic-state.js';
+import { emptySemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
@@ -62,7 +62,7 @@ async function applyAll(doc, request, { officialTerms = [] } = {}) {
 }
 
 function loadDraft(doc, draft) {
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
 }
 
 test('WASM LQA scan detects cross-segment inconsistencies, strict DNT drift, and NFKC official collision suppression', async () => {
@@ -305,7 +305,7 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const doc = createWorkbenchController({ disableLocalStructureWorker: true });
   doc.setTermbaseEntries(entries);
   const load = draft => doc.replaceWithWorkfile({
-    draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null,
+    draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null,
   });
   load(guarded(draft, 12));
   const index = buildOfficialTermIndex([]);
@@ -456,7 +456,7 @@ test('official collision preview and planning only select segments whose source 
   const doc = createWorkbenchController({ disableLocalStructureWorker: true });
   doc.setTermbaseEntries([entry]);
   const load = next => doc.replaceWithWorkfile({
-    draft: next, choices: [], reports: [], semantic: freshSemantic(next), importedBody: null,
+    draft: next, choices: [], reports: [], semantic: emptySemantic(), importedBody: null,
   });
   load(guarded(draft, 3));
 
@@ -519,7 +519,7 @@ test('ASCII source terms respect kernel word boundaries in collision previews an
 
   const doc = createWorkbenchController({ disableLocalStructureWorker: true });
   doc.setTermbaseEntries([entry]);
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
   const preview = await doc.previewConsistencyFix(request, index);
   assert.equal(preview.collision.en, '猫');
   assert.deepEqual(preview.plan.patches, []);

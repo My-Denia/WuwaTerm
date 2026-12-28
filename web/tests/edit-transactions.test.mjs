@@ -10,7 +10,7 @@ import {
 } from '../lib/manuscript.js';
 import * as L from '../lib/long-review.ts';
 import { diffSplice } from '../lib/semantic-run.js';
-import { freshSemantic } from '../lib/semantic-state.js';
+import { emptySemantic } from '../lib/semantic-state.js';
 import { applyDomChangesToRawWithRange, normalizeLineBreaks } from '../lib/editor-coords.ts';
 import { MAX_UNDO, TYPING_COALESCE_MS, createWorkbenchController } from '../lib/workbench-controller.ts';
 
@@ -52,7 +52,7 @@ function stepClock(start = 1_700_000_000_000) {
 
 /** Load `draft` as a new document through the public replacement path (one protected undo step, fresh semantic state). */
 function load(doc, draft) {
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
 }
 
 /** A controller holding `draft`; trace depths count only steps after this load. */
@@ -518,7 +518,7 @@ test('a repeated insertion moves the existing review suggestion with its aligned
     alignments: [{ source: { start: 0, end: 1, text: '甲' }, target: { start: 0, end: 1, text: 'a' } }],
   };
   const { doc } = loaded(draft);
-  const semantic = freshSemantic(draft);
+  const semantic = emptySemantic();
   semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
   doc.editText('target', 'aaa', {
