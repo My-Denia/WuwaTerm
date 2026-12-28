@@ -815,7 +815,8 @@ const manyFile = parts => canonicalV3({ ...ALL, ...MANY, choices: [], history: [
 test('Writing: of more than 512 segments a file holds the records that say something, each found at its segment again', () => {
   const at = 517;
   let long = L.longFromWorkfile({ ...MANY });
-  assert.equal(long.records.length, 520);
+  assert.equal(long.records.length, 0);
+  assert.equal(L.termPlan(long, ctx(MANY, B)).due, 520);
   assert.deepEqual(L.workfileParts(long, MANY, { basis: B }).segments, []);
   long = check(long, at, ctx(MANY, B), RESULTS[0]).long;
   long = L.chooseTerm(long, { index: at, finding: RESULTS[0].findings[0], candidate: PLACE }, ctx(MANY, B)).long;
@@ -832,7 +833,8 @@ test('Writing: of more than 512 segments a file holds the records that say somet
 
 test('Writing: of more than 512 results a file holds first those with a choice and those marked finished', () => {
   let long = L.longFromWorkfile({ ...MANY });
-  long = { ...long, records: long.records.map(checkedLike(check(long, 0, ctx(MANY, B), RESULTS[0]).long.records[0])) };
+  long = check(long, 0, ctx(MANY, B), RESULTS[0]).long;
+  long = { ...long, records: long.records.map(checkedLike(long.records[0])) };
   long = L.chooseTerm(long, { index: 519, finding: RESULTS[0].findings[0], candidate: PLACE }, ctx(MANY, B)).long;
   long = L.setFinished(long, 518, true);
   const reopened = L.longFromWorkfile(parseWorkfile(manyFile(L.workfileParts(long, MANY, { basis: B }))));
@@ -854,7 +856,8 @@ test('a long manuscript pasted with its translation is saved and opened again, h
     doc.editText('source', side(n => `第${n}句。${'她接着说了很长的一段话。'.repeat(5)}`));
     doc.editText('target', side(n => `Line ${n}. ${'She went on for a long while. '.repeat(4).trim()}`));
     const { draft, semantic } = doc.getSnapshot();
-    assert.equal(semantic.long.records.length > 512, size === 10_000);
+    assert.equal(semantic.long.records.length, 0);
+    assert.equal(L.segmentInputs(draft).items.length > 512, size === 10_000);
     const file = doc.save();
     assert.ok(file, `${size}: ${JSON.stringify(doc.getSnapshot().error)}`);
     assert.equal(doc.getSnapshot().notice, 'saved');
@@ -864,7 +867,8 @@ test('a long manuscript pasted with its translation is saved and opened again, h
     assert.equal(status, 'imported');
     const again = reopened.getSnapshot();
     assert.deepEqual([again.draft.source, again.draft.target], [draft.source, draft.target]);
-    assert.equal(again.semantic.long.records.length, semantic.long.records.length);
+    assert.equal(again.semantic.long.records.length, 0);
+    assert.deepEqual(L.termPlan(again.semantic.long, ctx(again.draft, B)), L.termPlan(semantic.long, ctx(draft, B)));
   }
 });
 
@@ -873,9 +877,10 @@ test('every save says so when it leaves check results out', () => {
   doc.editText('source', MANY.source);
   doc.editText('target', MANY.target);
   const { semantic } = doc.getSnapshot();
-  const like = checkedLike(check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long.records[0]);
+  const first = check(semantic.long, 0, ctx(doc.getSnapshot().draft, B), RESULTS[0]).long;
+  const like = checkedLike(first.records[0]);
   for (const [checked, more] of [[512, ''], [513, '+someChecks']]) {
-    const records = semantic.long.records.map((record, i) => (i < checked ? like(record) : record));
+    const records = first.records.map((record, i) => (i < checked ? like(record) : record));
     doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
     assert.ok(doc.save());
     assert.equal(doc.getSnapshot().notice, `saved${more}`);

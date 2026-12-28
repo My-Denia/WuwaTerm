@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { planOf, pairingKnown, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
-import { exportSegments, segmentInputs, termSegments } from '../lib/long-review.ts';
+import { exportSegments, segmentInputs, termPlan, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
 import { encodeState } from '../lib/ownership-state.ts';
@@ -81,7 +81,9 @@ test('translated oversized paragraphs with unequal sentence counts and paragraph
   const reopenedOut = segmentInputs(reopened.getSnapshot().draft);
   assert.equal(reopenedOut.items.filter(it => it.pair.status !== 'ready').length, 0);
   assert.equal(reopenedOut.items.length, ownOut.items.length);
-  assert.equal(reopened.getSnapshot().semantic.long.records.length, reopenedOut.items.length);
+  const state = reopened.getSnapshot();
+  assert.equal(state.semantic.long.records.length, 0);
+  assert.equal(termPlan(state.semantic.long, { draft: state.draft, basis: null }).due, reopenedOut.items.length);
 
   doc.dispose();
   pasted.dispose();

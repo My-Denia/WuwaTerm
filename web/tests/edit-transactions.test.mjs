@@ -199,8 +199,7 @@ const EMPTY_RESULT = { truncated: false, evaluated: 1, not_evaluated: 0, finding
 function checkedLong(draft) {
   let long = L.longFromWorkfile(draft);
   const context = { draft, basis: BASIS };
-  for (let i = 0; i < long.records.length; i++) {
-    const it = L.segmentInputs(draft).items[i];
+  for (const [i, it] of L.segmentInputs(draft).items.entries()) {
     const report = {
       ...L.expandResult({ source_hash: it.sourceHash, target_hash: it.targetHash, basis: BASIS, result: EMPTY_RESULT }, it.sourceCore, it.targetCore),
       request_id: `long-${i}`,
