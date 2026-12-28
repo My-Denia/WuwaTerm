@@ -256,17 +256,6 @@ impl Document {
             });
         }
         let prior_cut = self.cut.take().filter(|c| c.side == side);
-        let body = if side == Source {
-            &mut self.source
-        } else {
-            &mut self.target
-        };
-        if lo < hi {
-            body.remove(lo..hi)
-        }
-        if n != 0 {
-            body.insert(lo, insert)
-        }
         let mut touched = vec![];
         let (mut left, mut right) = (None, None);
         for (i, u) in self.units.iter().enumerate() {
@@ -340,6 +329,17 @@ impl Document {
             .all(|&i| includes(r, core(&prior, self.units[i].range(side).unwrap()).unwrap()));
         let many = touched.len() > 1 && !program && !moving && (writing || !whole_units);
 
+        let body = if side == Source {
+            &mut self.source
+        } else {
+            &mut self.target
+        };
+        if lo < hi {
+            body.remove(lo..hi)
+        }
+        if n != 0 {
+            body.insert(lo, insert)
+        }
         let mut taken = vec![];
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
