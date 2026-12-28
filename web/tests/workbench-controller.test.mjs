@@ -562,6 +562,40 @@ test('React workbench views do not assemble commit/commitLong/reconcile/domain m
   }
 });
 
+test('re-pairing invalidates a checked passage even if neither editor changed, and undo restores it', async () => {
+  const doc = createWorkbenchController({
+    initialCapabilities: ['semantic-review-v1'],
+    post: async (_, body) => jsonResponse(await semanticResponse(body, [{
+      category: 'meaning_shift', source: [0, 2], target: [0, 5], confidence: 'high',
+      suggestion: { target: [0, 5], replacement: 'Dawn', term_effect: 'none' },
+    }])),
+  });
+  const target = 'Night.\nMist.';
+  load(doc, { source: '黎明。\n晨雾。', target, alignments: null, direction: 'en' });
+  doc.startSemanticRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+  const placedId = doc.getSnapshot().semantic.placed[0].id;
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
+  assert.equal(doc.getSnapshot().semantic.placed[0].stale, false);
+  for (const action of ['release', 'omit', 'pending', 'align']) {
+    pairText(doc, '黎明。', 'Mist.', action);
+    assert.equal(doc.getSnapshot().semantic.placed[0].stale, true);
+    for (const kind of ['accepted', 'adjusted']) {
+      const answer = await doc.applySemanticDecision({ placedId, kind, text: 'Daybreak' });
+      assert.equal(answer.applied, false);
+    }
+    assert.equal(doc.getSnapshot().draft.target, target);
+    assert.equal(doc.getSnapshot().semantic.decisions.length, 0);
+    doc.undo();
+    assert.equal(doc.getSnapshot().semantic.placed[0].stale, false);
+  }
+  const choices = await Promise.all(['ignored', 'accepted'].map(kind => doc.applySemanticDecision({ placedId, kind })));
+  assert.equal(choices.filter(answer => answer.applied).length, 1);
+  assert.equal((await doc.applySemanticDecision({ placedId, kind: 'accepted' })).applied, false);
+  assert.equal(doc.getSnapshot().semantic.decisions.length, 1);
+  doc.dispose();
+});
+
 test('semantic decision commands: accept, adjust, ignore, precedent toggle, undo and reconcileState atomicity', async () => {
   const clock = makeClock(1_700_000_000_000);
   const semanticBodies = [];
