@@ -1,3 +1,4 @@
+import { inferAutoTranslationDirection } from './direction.js';
 import { FRAME_SEPARATOR } from './sse-frame.js';
 import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAuth, sensitiveToUpstream, unitFits } from './hosted-core.js';
 import {
@@ -1188,19 +1189,34 @@ export async function proxyDocumentTranslationRequest({
     counts.set(text, index + 1);
     return { text, index };
   };
+  const unitText = ({ start, end }) => {
+    while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
+    while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
+    return end > start && end - start <= 2_000 ? sourceChars.slice(start, end).join('') : '';
+  };
   const received = [];
-  if (run) {
+  // A selected passage has its own run. Other completed passages supply
+  // context only. An edit to a namesake must not renumber this receipt.
+  const selected = input.max_units === undefined && input.scope?.length === 1
+    && input.scope[0].end - input.scope[0].start === pending.count;
+  if (run && !selected) {
     for (const [i, range] of pending.done.entries()) {
-      let { start, end } = range;
-      while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
-      while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
-      if (end > start && end - start <= 2_000) {
-        const unit = occurrence(sourceChars.slice(start, end).join(''));
+      const text = unitText(range);
+      if (text) {
+        const unit = occurrence(text);
         if (input.to && i >= pending.done.length - 512) received.push(unit);
       }
     }
   }
-  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received });
+  // Only claim an exact retry if all pending text fits in one range.
+  // Core remains authoritative for its boundaries and direction at settlement.
+  const [scope] = ranges.scope;
+  let single = null;
+  if (run && ranges.scope.length === 1 && pending.count <= 2_000 && scope.end - scope.start === pending.count) {
+    const text = unitText(scope);
+    if (text) single = { text, direction: input.to || inferAutoTranslationDirection(input.source), index: counts.get(text) ?? 0 };
+  }
+  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received, single });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
   const { paidOnly } = admission;

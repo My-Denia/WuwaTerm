@@ -365,8 +365,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const validInput = useMemo(() => !longDocument && !!source.trim() && !!target.trim(),
     [longDocument, source, target]);
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
-  const translationClosed = pool.kind === 'success' && (!pool.data.translation_enabled
-    || ((pool.data.translations.remaining === 0 || pool.data.characters.remaining === 0) && !doc.translationPending()));
+  const translationClosed = doc.translationClosed(pool);
   const sourceCompatible = !!latest?.trusted && latest.source === source && latest.direction === direction;
   const comparison = useMemo(() => (latest && previous ? compareReports(previous, latest) : null), [previous, latest]);
   const basisChanged = useMemo(
@@ -1126,7 +1125,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         if (pending.kind === 'retranslate') {
           importDialog.current?.close();
           setPendingImport(null);
-          if (doc.getSnapshot().draft !== pending.draft || translationClosed) return;
+          if (doc.getSnapshot().draft !== pending.draft || doc.translationClosed(pool, pending.segment)) return;
           void (pending.segment ? doc.translatePair(pending.segment, pending.draft) : doc.retranslate());
         }
         else if (pending.kind === 'text') replaceWithText(pending.text);

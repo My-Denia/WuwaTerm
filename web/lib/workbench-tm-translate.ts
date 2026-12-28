@@ -4,7 +4,7 @@
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
   canTranslatePart, documentOf, isTranslated, planOf,
-  sameOwnershipForPairing, setDocument, translationPart,
+  sameOwnershipForPairing, setDocument, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -29,7 +29,6 @@ import {
   type TmEntry,
   type TmSimilarIndex,
 } from './translation-memory.ts';
-import { newTranslationNumber } from './translation-number.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
   Draft, DraftEditSplices, PairView, TranslationPart, PromptReferenceRecord, RunItem, RunState, SemanticState, Splice,
@@ -957,11 +956,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       drafts: false,
     });
     if (gone()) return;
-    const numbers = host.rt.pairNumbers.get(d) ?? new Map<number, string>();
-    host.rt.pairNumbers.set(d, numbers);
-    const number = numbers.get(range.start) ?? newTranslationNumber();
-    numbers.set(range.start, number);
-    const result = await translateDocument(host.streamPost, body, abort.signal, {}, number);
+    const [key] = translationKeys(d, [part]);
+    const retry = host.rt.translationNumber.pair(key ? directionOf(d) + '.' + key : null);
+    const result = await translateDocument(host.streamPost, body, abort.signal, {}, retry.number);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;
     const segment = result.ok ? result.segment : null;
@@ -991,7 +988,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
       return;
     }
-    numbers.delete(range.start);
+    retry.finish();
     host.rt.pairRequest = null;
     const nextDraft = { ...latest, target: fill.document.target, alignments: null };
     setDocument(nextDraft, fill.document);

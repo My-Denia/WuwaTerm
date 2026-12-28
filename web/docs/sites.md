@@ -575,10 +575,23 @@ Translation characters are charged with the result, so nothing is ever refunded:
   changing segmentation can change which receipt a later copy uses. The same unit under the same number takes one of those instead of
   a new charge, on any Worker instance and after a restart. Other text, another number
   or a request without one is charged.
+- A single passage translated from the pairing or review panel has its own
+  number. Other occurrences in the request supply context. They do not change
+  its receipt. Tab and browser storage match an interrupted passage by the
+  native digest of its document, units, source, target and relative links,
+  plus direction. Moving it through other edits or saving and reopening the
+  manuscript can retain that number. No text or receipt is added to the file
+  for recovery. Successful delivery removes the number, so asking again is
+  fresh work. Blocked browser storage limits this to the current page.
 - What was charged can still be fetched when the day is used up. A translation with a
   receipt the page does not have the text for is admitted without room for more
-  characters, and beyond the 30 requests as well: 30 more a day for the whole site
-  (`resends_used`), which send only units already charged for.
+  characters, and beyond the 30 requests as well. The 30 daily resend requests
+  for the whole site (`resends_used`) can send only paid units. An exact
+  receipt for the entire pending range uses this allowance from the start,
+  preserving the normal daily request count. Multi-unit requests can contain
+  new work and still use ordinary request slots. All attempts count against
+  the short windows. A resend can call Core again. The site receipt gives
+  no guarantee about a model provider's usage or bill.
 - Receipts end with the UTC day. After three resends the unit is refused instead of
   starting a new charge. The row can hold the entire public daily character allowance
   as one-character units. At the storage cap a new keyed charge is refused until rollover.
