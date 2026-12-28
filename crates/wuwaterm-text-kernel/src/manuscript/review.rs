@@ -245,7 +245,7 @@ impl Document {
     /// Only built when the user opens the alignment view. Include every
     /// piece of unclaimed target text, even if all sources were translated.
     pub(super) fn layout(&self) -> [Vec<Cell>; 2] {
-        let plan = self.plan(false);
+        let plan = self.plan(plan::View::Layout);
         let mut proposals = plan.proposed.iter().peekable();
         let mut source = Vec::with_capacity(self.units.len());
         let mut targets = Vec::new();
@@ -734,7 +734,7 @@ impl Document {
             previous: u.record.correction_from.as_deref().filter(|_| trusted),
             fillable: target.is_none()
                 && pending
-                    .get_or_insert_with(|| self.plan(false))
+                    .get_or_insert_with(|| self.plan(plan::View::Slots))
                     .allows(source),
         }
     }

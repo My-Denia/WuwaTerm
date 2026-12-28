@@ -27,6 +27,7 @@ enum Action {
         pairs: Vec<Pair>,
         action: String,
     },
+    Overview,
     Plan {
         #[serde(default)]
         split: bool,
@@ -130,9 +131,10 @@ impl Document {
 }
 fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
     let segmented = doc.segmented();
+    let (pending, resumable) = doc.progress();
     let info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
-        "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
+        "pending":pending,"resumable":resumable});
     Ok((Some(doc), format!("[{info},{result}]")))
 }
 fn read<T: Serialize>(value: T) -> Result<(Option<Document>, String)> {
@@ -197,7 +199,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                         let at = doc.translation(s)?;
                         if at.is_empty()
                             && !plan
-                                .get_or_insert_with(|| doc.plan(false))
+                                .get_or_insert_with(|| doc.plan(plan::View::Slots))
                                 .allows(core(&doc.source, s)?)
                         {
                             return None;
@@ -236,6 +238,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
         Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
+        Action::Overview => return read(doc.overview()),
         Action::Plan { split } => return read(doc.detailed_plan(split)),
         Action::Mark { ranges, over } => new.mark(ranges, over)?,
         Action::Land {

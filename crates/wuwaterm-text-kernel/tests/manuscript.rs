@@ -5,17 +5,43 @@ use wuwaterm_text_kernel::manuscript::{Document, execute};
 const FIRST: &str = "11111111111111111111111111111111";
 const SECOND: &str = "22222222222222222222222222222222";
 
+// Every transition in these editor traces must tell the same story as
+// dispatch, even if the client never asks for completed text or evidence.
+fn checked((next, reply): (Option<Document>, String)) -> Document {
+    let d = next.unwrap();
+    let info = &serde_json::from_str::<Value>(&reply).unwrap()[0];
+    let full = plan(&d);
+    let pending = full["pending"].as_array().unwrap();
+    let counts = read(&d, json!({"op":"overview"}));
+    assert_eq!(info["resumable"], !pending.is_empty());
+    assert_eq!(
+        info["pending"],
+        !pending.is_empty() || full["unresolved"] != json!([])
+    );
+    assert_eq!(
+        counts,
+        json!({
+            "proposed":full["proposed"].as_array().unwrap().len(),
+            "omitted":full["omitted"].as_array().unwrap().len(),
+            "unresolved":full["unresolved"].as_array().unwrap().len(),
+            "notices":full["notices"],
+            "insert":pending.iter().any(|p| p.get("replace").is_none()),
+            "replace":pending.iter().any(|p| p.get("replace").is_some())
+        })
+    );
+    d
+}
 fn open(s: &str, t: &str) -> Document {
-    execute(
-        None,
-        &json!({"op":"open","key":FIRST,"source":s,"target":t}).to_string(),
+    checked(
+        execute(
+            None,
+            &json!({"op":"open","key":FIRST,"source":s,"target":t}).to_string(),
+        )
+        .unwrap(),
     )
-    .unwrap()
-    .0
-    .unwrap()
 }
 fn change(d: &Document, a: Value) -> Document {
-    execute(Some(d), &a.to_string()).unwrap().0.unwrap()
+    checked(execute(Some(d), &a.to_string()).unwrap())
 }
 fn read(d: &Document, a: Value) -> Value {
     let (next, result) = execute(Some(d), &a.to_string()).unwrap();
@@ -29,7 +55,7 @@ fn reuse(d: &Document, matches: Value, expected: Value) -> Document {
     )
     .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&result).unwrap()[1], expected);
-    next.unwrap()
+    checked((next, result))
 }
 
 fn saved(d: &Document) -> Value {

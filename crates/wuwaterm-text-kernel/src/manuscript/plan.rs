@@ -32,8 +32,17 @@ pub(super) struct Done {
     refs: Vec<Reference>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    Slots,
+    Overview,
+    Layout,
+    Full,
+}
 #[derive(Default, Serialize)]
 pub(super) struct Plan {
+    #[serde(skip)]
+    proposal_count: usize,
     pending: Vec<Slot>,
     notices: Vec<Notice>,
     done: Vec<Done>,
@@ -110,79 +119,123 @@ fn line_start(body: &Rope, n: usize) -> usize {
     body.line_to_char(body.char_to_line(n))
 }
 
+// One decision per linked unit or contiguous unpaired region. The action
+// bar can stop at the first safe write without asking for any translations,
+// proposals, warnings or insertion coordinates.
+enum Work {
+    Done,
+    Replace,
+    Omit,
+    Review(&'static str),
+    Compare(Span),
+    Insert(Option<Span>, Option<Span>),
+}
+
 impl Document {
-    /// The only place that proposes order. It returns a preview, never
-    /// claims an unrecorded translation is finished or usable as evidence.
-    fn gap(
-        &self,
-        plan: &mut Plan,
-        range: Span,
-        start: usize,
-        chosen: bool,
-        before: Option<Span>,
-        after: Option<Span>,
-    ) {
-        let (s, t) = (&self.source, &self.target);
-        let [_, b] = range;
-        let lo = before.map_or(0, |prev| prev[1]);
-        let hi = after.map_or(t.len_chars(), |next| next[1]);
-        if lo > hi
-            || (before.is_some()
-                && after.is_some()
-                && text(s, [before.unwrap()[0], after.unwrap()[0]]).contains(['\n', '\r'])
-                && !text(t, [lo, hi]).contains(['\n', '\r']))
-        {
-            warn(plan, s, range, "blocked");
-            plan.unresolved.push(range);
-            return;
-        }
-        if let Some(written) = core(t, [lo, hi]) {
-            if !chosen {
-                let foreign = self
-                    .units
-                    .iter()
-                    .any(|u| u.t.is_some_and(|span| overlap(span, written)));
-                // Source boundaries already exist. In particular a manual
-                // split inside a paragraph must survive a target import.
-                let src: Vec<_> = self
-                    .slice(range)
-                    .iter()
-                    .map(|u| core(s, u.s).unwrap())
-                    .collect();
-                let tgt = rows(t, written, true);
-                let kind = if foreign || self.orphans.iter().any(|&o| overlap(o, written)) {
-                    "ambiguous"
-                } else if src.len() > tgt.len() {
-                    "short"
-                } else if src.len() == tgt.len() {
-                    plan.proposed
-                        .extend(src.into_iter().zip(tgt).map(|(source, target)| Pair {
-                            source: source.into(),
-                            target: Some(target.into()),
-                        }));
-                    "counted"
+    fn work(&self) -> impl Iterator<Item = (usize, Span, Work)> + '_ {
+        let (s, t, items) = (&self.source, &self.target, &self.units);
+        let (mut i, mut gap_end, mut contested) = (0, 0, false);
+        let mut previous: Option<(Span, usize)> = None;
+        std::iter::from_fn(move || {
+            let first = i;
+            let u = items.get(first)?;
+            i += 1;
+            if let Some([_, y]) = u.t {
+                previous = Some((u.s, y));
+                let w = if !u.stale() {
+                    Work::Done
+                } else if u.record.origin == Machine && !u.protected() {
+                    Work::Replace
                 } else {
-                    "align"
+                    Work::Review("rewrite")
                 };
-                plan.unresolved.push(range);
-                warn(plan, s, range, kind);
-                return;
+                return Some((first, u.s, w));
+            }
+            let origin = u.record.origin;
+            if origin == Omitted {
+                return Some((first, u.s, Work::Omit));
+            }
+            while i < items.len() && items[i].record.origin == origin {
+                i += 1
+            }
+            let span = [u.s[0], items[i - 1].s[1]];
+            if gap_end <= first {
+                gap_end = i;
+                while gap_end < items.len() && items[gap_end].t.is_none() {
+                    gap_end += 1
+                }
+                // Two disconnected gaps cannot both propose the same target.
+                contested = items[first..gap_end]
+                    .chunk_by(|a, b| a.record.origin == b.record.origin)
+                    .filter(|g| matches!(g[0].record.origin, Pending | Doubt))
+                    .take(2)
+                    .count()
+                    > 1;
+            }
+            let before = previous.map(|(source, y)| [core(s, source).unwrap()[1], y]);
+            let after = items.get(gap_end).and_then(|u| {
+                u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
+            });
+            let lo = before.map_or(0, |p| p[1]);
+            let hi = after.map_or(t.len_chars(), |p| p[1]);
+            let w = if origin == Doubt || contested && origin == Pending && ink(t, [lo, hi]) {
+                Work::Review("ambiguous")
+            } else if lo > hi
+                || before.zip(after).is_some_and(|(l, r)| {
+                    s.slice(l[0]..r[0]).chars().any(line_break)
+                        && !t.slice(lo..hi).chars().any(line_break)
+                })
+            {
+                Work::Review("blocked")
+            } else if origin != Ready && ink(t, [lo, hi]) {
+                Work::Compare([lo, hi])
+            } else {
+                Work::Insert(before, after)
+            };
+            Some((first, span, w))
+        })
+    }
+
+    pub(super) fn progress(&self) -> (bool, bool) {
+        let mut pending = false;
+        for (_, _, work) in self.work() {
+            match work {
+                Work::Done | Work::Omit => (),
+                Work::Replace | Work::Insert(..) => return (true, true),
+                Work::Compare(_) | Work::Review(_) => pending = true,
             }
         }
-        let at = self.gap_at(b, before, after);
-        let end = if !ink(s, [b, s.len_chars()]) {
-            s.len_chars()
-        } else {
-            b
-        };
-        plan.pending.push(Slot {
-            start,
-            end,
-            at,
-            replace: None,
-            before,
-            after,
-        });
+        (pending, false)
+    }
+
+    // Only the pairing view and the full plan need candidate coordinates.
+    fn compare(&self, plan: &mut Plan, range: Span, free: Span, pairs: bool) -> &'static str {
+        let written = core(&self.target, free).unwrap();
+        if self
+            .units
+            .iter()
+            .any(|u| u.t.is_some_and(|span| overlap(span, written)))
+            || self.orphans.iter().any(|&o| overlap(o, written))
+        {
+            return "ambiguous";
+        }
+        let src = self.slice(range);
+        let tgt = rows(&self.target, written, true);
+        match src.len().cmp(&tgt.len()) {
+            std::cmp::Ordering::Greater => "short",
+            std::cmp::Ordering::Less => "align",
+            std::cmp::Ordering::Equal => {
+                plan.proposal_count += src.len();
+                if pairs {
+                    plan.proposed
+                        .extend(src.iter().zip(tgt).map(|(u, target)| Pair {
+                            source: core(&self.source, u.s).unwrap().into(),
+                            target: Some(target.into()),
+                        }));
+                }
+                "counted"
+            }
+        }
     }
 
     fn gap_at(&self, b: usize, before: Option<Span>, after: Option<Span>) -> usize {
@@ -228,113 +281,107 @@ impl Document {
         }
     }
 
-    pub(super) fn plan(&self, detail: bool) -> Plan {
+    // Binding queries, editing, preview and actual delivery all follow work().
+    // Only dispatch needs the text of completed translations and their evidence.
+    pub(super) fn plan(&self, view: View) -> Plan {
         let mut plan = Plan::default();
-        let (s, t) = (&self.source, &self.target);
-        let items = &self.units;
-        let mut i = 0;
-        let mut prev = None;
+        let describe = matches!(view, View::Overview | View::Full);
+        let s = &self.source;
         let mut floor = 0;
-        let mut gap_end = 0;
-        let mut contested = false;
-        while i < items.len() {
-            let unit = &items[i];
-            let [a, b] = unit.s;
-            let mut end = i + 1;
+        let mut first_done = None;
+        for (i, span, work) in self.work() {
+            let unit = &self.units[i];
             if let Some([x, y]) = unit.t {
-                if x < floor {
-                    warn(&mut plan, s, unit.s, "order")
-                }
-                let first = if i == 0 {
-                    0
-                } else {
-                    items[i - 1].s[1].max(line_start(s, a))
-                };
-                if unit.stale() {
-                    if unit.record.origin == Machine && !unit.protected() {
-                        let after = items.get(end).and_then(|u| u.t.map(|r| [u.s[0], r[0]]));
-                        plan.pending.push(Slot {
-                            start: first,
-                            end: b,
-                            at: core(t, [x, y]).unwrap()[0],
-                            replace: core(t, [x, y]),
-                            before: prev,
-                            after,
-                        });
-                        warn(&mut plan, s, unit.s, "changed");
-                    } else {
-                        plan.unresolved.push(unit.s);
-                        warn(&mut plan, s, unit.s, "rewrite");
-                    }
-                } else if detail {
-                    plan.done.push(self.done_row(unit, [x, y]));
+                if describe && x < floor {
+                    warn(&mut plan, s, span, "order")
                 }
                 floor = floor.max(y);
-                prev = Some([core(s, unit.s).unwrap()[1], y]);
-            } else if unit.record.origin == Omitted {
-                plan.omitted.push(unit.s);
-            } else {
-                while end < items.len() && items[end].record.origin == unit.record.origin {
-                    end += 1;
-                }
-                let last = items[end - 1].s[1];
-                let span = [a, last];
-                if gap_end <= i {
-                    gap_end = end;
-                    while gap_end < items.len() && items[gap_end].t.is_none() {
-                        gap_end += 1
-                    }
-                    // Two disconnected source gaps cannot both propose the
-                    // one unassigned stretch between the same target anchors.
-                    contested = items[i..gap_end]
-                        .chunk_by(|a, b| a.record.origin == b.record.origin)
-                        .filter(|g| matches!(g[0].record.origin, Pending | Doubt))
-                        .take(2)
-                        .count()
-                        > 1;
-                }
-                let after = items.get(gap_end).and_then(|u| {
-                    u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
-                });
-                let free = [
-                    prev.map_or(0, |p| p[1]),
-                    after.map_or(t.len_chars(), |p| p[1]),
-                ];
-                if unit.record.origin == Doubt
-                    || contested && unit.record.origin == Pending && ink(t, free)
-                {
-                    warn(&mut plan, s, span, "ambiguous");
-                    plan.unresolved.push(span);
+            }
+            let start = || {
+                if i == 0 {
+                    0
                 } else {
-                    let start = if i == 0 {
-                        0
-                    } else {
-                        items[i - 1].s[1].max(line_start(s, a))
-                    };
-                    self.gap(
-                        &mut plan,
-                        span,
-                        start,
-                        unit.record.origin == Ready,
-                        prev,
-                        after,
-                    );
+                    self.units[i - 1].s[1].max(line_start(s, span[0]))
                 }
+            };
+            let kind = match work {
+                Work::Done => {
+                    first_done.get_or_insert(span);
+                    if view == View::Full {
+                        plan.done.push(self.done_row(unit, unit.t.unwrap()));
+                    }
+                    continue;
+                }
+                Work::Omit => {
+                    plan.omitted.push(span);
+                    continue;
+                }
+                Work::Replace => {
+                    let over = core(&self.target, unit.t.unwrap()).unwrap();
+                    plan.pending.push(Slot {
+                        start: start(),
+                        end: span[1],
+                        at: over[0],
+                        replace: Some(over),
+                        before: None,
+                        after: None,
+                    });
+                    "changed"
+                }
+                Work::Insert(before, after) => {
+                    let b = span[1];
+                    plan.pending.push(Slot {
+                        start: start(),
+                        end: if ink(s, [b, s.len_chars()]) {
+                            b
+                        } else {
+                            s.len_chars()
+                        },
+                        at: self.gap_at(b, before, after),
+                        replace: None,
+                        before,
+                        after,
+                    });
+                    continue;
+                }
+                Work::Review(kind) => {
+                    plan.unresolved.push(span);
+                    kind
+                }
+                Work::Compare(free) => {
+                    plan.unresolved.push(span);
+                    if view == View::Slots {
+                        continue;
+                    }
+                    self.compare(&mut plan, span, free, view != View::Overview)
+                }
+            };
+            if describe {
+                warn(&mut plan, s, span, kind)
             }
-            i = end;
         }
-        if detail && !self.orphans.is_empty() {
-            if let Some(span) = plan.done.first().map(|d| [d.start, d.end]) {
-                warn(&mut plan, s, span, "mismatch")
-            }
+        if describe
+            && !self.orphans.is_empty()
+            && let Some(span) = first_done
+        {
+            warn(&mut plan, s, span, "mismatch")
         }
         plan
+    }
+
+    pub(super) fn overview(&self) -> Value {
+        let p = self.plan(View::Overview);
+        json!({
+            "notices": p.notices, "unresolved":p.unresolved.len(), "omitted":p.omitted.len(),
+            "proposed":p.proposal_count, "insert":p.pending.iter().any(|slot|slot.replace.is_none()),
+            "replace":p.pending.iter().any(|slot|slot.replace.is_some())
+        })
     }
 
     // File slots and TM prefills need separate replies. Plain prose may
     // still be translated together, then kept as one bilingual unit.
     pub(super) fn detailed_plan(&self, split: bool) -> Plan {
-        let mut plan = self.plan(true);
+        let mut plan = self.plan(View::Full);
         if split || self.units.iter().any(|u| u.record.origin == Memory) {
             for slot in std::mem::take(&mut plan.pending) {
                 let units = self.slice([slot.start, slot.end]);
@@ -374,7 +421,7 @@ impl Document {
             }]);
             return Ok(());
         }
-        let pending = self.plan(false).pending;
+        let pending = self.plan(View::Slots).pending;
         let mut tickets = vec![];
         if let Some(ranges) = ranges {
             let mut end = 0;
@@ -406,7 +453,7 @@ impl Document {
         Ok(())
     }
     pub(super) fn asked(&self) -> bool {
-        self.plan(false)
+        self.plan(View::Slots)
             .unresolved
             .iter()
             .any(|&s| self.tickets.iter().any(|t| overlap(t.at, s)))
@@ -594,7 +641,7 @@ impl Document {
                 after: None,
             }
         } else {
-            self.plan(false)
+            self.plan(View::Slots)
                 .pending
                 .into_iter()
                 .find(|p| includes([p.start, p.end], source))?
@@ -666,7 +713,7 @@ impl Document {
         let plan = matches
             .iter()
             .any(|(_, t, _)| t.is_none())
-            .then(|| self.plan(false));
+            .then(|| self.plan(View::Slots));
         let mut ready = Vec::with_capacity(matches.len());
         let mut sources = Vec::with_capacity(matches.len());
         let mut prev = 0;
