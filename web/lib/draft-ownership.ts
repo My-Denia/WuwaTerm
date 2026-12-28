@@ -1,34 +1,27 @@
-// Which text of each state of the manuscript is translated (lib/ownership.ts). It is kept beside the draft objects, so
-// undo and redo bring back what held in that state; it is never stored. Offsets are Unicode scalars. Zero React imports.
+// An editor history step retains the exact native snapshot for that draft.
+// Neither undo nor a cross-tab restore replays text matching.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, Parts, _keys, _line_at, _ranges, _whole, edit, keeping, offsets, plan, realign, replace_pair, SPACE, spliced, stand, strip,
-  target_lines, paragraphPairs, type DoneRow, type Notice, type NoticeKind, type Owner, type Piece, type Plan, type Ref, type Rewrite,
-  type Rule, type Splice, type SeedUnit, type Unit,
+  Document, edit, offsets, plan, realign, replace_pair, stand, strip,
+  type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
-import { textParagraphs, WHITESPACE, type KnownRow } from './segmentation.ts';
+import { textParagraphs, type KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
-import { scalarOffset, type Alignment, type Draft } from './workbench-model.ts';
+import type { Draft } from './workbench-model.ts';
 
 type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 
 type Side = 'source' | 'target';
 type Range = { start: number; end: number };
-
-/**
- * One replaced stretch of a text: what `inserted` took the place of, in the text before the edit. `compared`: read from the
- * lines of the translation a replacement wrote over. `hand`, `whole`: as in `Splice`.
- */
 export type TextChange = {
-  start: number; oldEnd: number; inserted: string; rewrite?: Rewrite; compared?: boolean; hand?: boolean; whole?: boolean;
+  start: number; oldEnd: number; inserted: string; hand?: boolean;
 };
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
 // Null: not worked out yet; the draft is read from its own texts when something needs it.
 const documents = new WeakMap<DraftLike, Document | null>();
-const plans = new WeakMap<Document, Plan>();
 let revisionSeq = 0;
 const revisions = new WeakMap<DraftLike, number>();
 const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSeq);
@@ -61,20 +54,14 @@ export function startDocument(draft: DraftLike): void {
   }
 }
 
-export function planOf(draft: Draft): Plan {
-  const doc = documentOf(draft);
-  let found = plans.get(doc);
-  if (!found) plans.set(doc, found = plan(doc));
-  return found;
-}
-
+export const planOf = (draft: Draft) => plan(documentOf(draft));
 /** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
 export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
 
 /** Whether nothing of the source is left to translate or to ask about. */
 export const isTranslated = (draft: Draft): boolean => {
-  const { pending, short } = planOf(draft);
-  return !pending.length && !short.length;
+  const { pending, unresolved } = planOf(draft);
+  return !pending.length && !unresolved.length;
 };
 
 /**
@@ -84,7 +71,7 @@ export const isTranslated = (draft: Draft): boolean => {
 export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): { draft: Draft; notices: Notice[] } {
   const next = { ...draft };
   const { document, notices } = plan(documentOf(draft), { missing });
-  setDocument(next, document.with({ inferred: false }));
+  setDocument(next, document);
   return { draft: next, notices: notices.filter(isTaken) };
 }
 
@@ -100,426 +87,73 @@ export function changeOf(splice: { start: number; oldEnd: number; newEnd: number
   return { start: splice.start, oldEnd: splice.oldEnd, inserted: after.slice(at.unit(splice.start), at.unit(splice.newEnd)) };
 }
 
-/** The changes when only line breaks and spaces differ, as after joining, splitting or converting lines; else null. */
-function spacingChanges(before: string, after: string): TextChange[] | null {
-  const past = (text: string, from: number) => {
-    let end = from;
-    while (end < text.length && SPACE.test(text[end]!)) end += 1;
-    return end;
-  };
-  const at = offsets(before);
-  const changes: TextChange[] = [];
-  for (let i = 0, j = 0; ; i += 1, j += 1) {
-    const [a, b] = [past(before, i), past(after, j)];
-    const run = after.slice(j, b);
-    if (before.slice(i, a) !== run) changes.push({ start: at.point(i), oldEnd: at.point(a), inserted: run });
-    if (a === before.length && b === after.length) return changes;
-    if (before[a] !== after[b]) return null;
-    [i, j] = [a, b];
-  }
+// CodeMirror changes are simultaneous in the previous text. Send the
+// descending ranges as one native operation without materializing each draft.
+function splices(side: Side, changes: readonly TextChange[]): Splice[] {
+  return Array.from(changes, ({ start, oldEnd, inserted, hand }) =>
+    ({ side, start, end: oldEnd, text: inserted, hand })).reverse();
 }
 
-const BREAK = /\r\n|\r|\n/;
-
-/**
- * Where lines of `a` and `b` stayed, as `[in a, in b, how many]` in order: Python's difflib.SequenceMatcher, which the
- * Windows client compares lines with. A `junk` line never starts a match but may extend one, and so does a line said
- * often in a text of 200 lines or more.
- */
-function matchingLines(
-  a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
-): [number, number, number][] {
-  const places = new Map<string, number[]>();
-  b.forEach((line, j) => {
-    const found = places.get(line);
-    if (found) found.push(j);
-    else places.set(line, [j]);
-  });
-  if (junk) for (const line of places.keys()) if (junk(line)) places.delete(line);
-  if (b.length >= 200) {
-    const popular = Math.floor(b.length / 100) + 1;
-    for (const [line, found] of places) if (found.length > popular) places.delete(line);
-  }
-  const found = a.map(line => places.get(line) ?? []);
-  // How long the run of matching lines ending at each line of `b` is, for the line of `a` before and for this one, with
-  // a mark saying which search and line wrote it: a long text is searched once per block, and must not allocate for each.
-  const lengths = [new Int32Array(b.length), new Int32Array(b.length)] as const;
-  const marks = [new Float64Array(b.length), new Float64Array(b.length)] as const;
-  let searches = 0;
-  const blocks: [number, number, number][] = [];
-  // The last number is the longest run the block can hold: a part of a block has none longer than the block's own.
-  const queue: [number, number, number, number, number][] = [[0, a.length, 0, b.length, a.length]];
-  while (queue.length) {
-    const [alo, ahi, blo, bhi, longest] = queue.pop()!;
-    let [i, j, size] = [alo, blo, 0];
-    searches += 1;
-    for (let x = alo; x < ahi && size < longest; x += 1) {
-      const mark = searches * (a.length + 1) + x;
-      const [now, above] = [x & 1, 1 - (x & 1)] as [0 | 1, 0 | 1];
-      for (const y of found[x]!) {
-        if (y < blo) continue;
-        if (y >= bhi) break;
-        const length = y && marks[above][y - 1] === mark - 1 ? lengths[above][y - 1]! + 1 : 1;
-        marks[now][y] = mark;
-        lengths[now][y] = length;
-        if (length > size) [i, j, size] = [x - length + 1, y - length + 1, length];
-      }
-    }
-    const run = size;
-    // Other lines first, then junk on each side of what they gave.
-    for (const wanted of junk ? [false, true] : [false]) {
-      const fits = (x: number, y: number) => a[x] === b[y] && (!junk || junk(b[y]!) === wanted);
-      while (i > alo && j > blo && fits(i - 1, j - 1)) [i, j, size] = [i - 1, j - 1, size + 1];
-      while (i + size < ahi && j + size < bhi && fits(i + size, j + size)) size += 1;
-    }
-    if (!size) continue;
-    blocks.push([i, j, size]);
-    if (alo < i && blo < j) queue.push([alo, i, blo, j, run]);
-    if (i + size < ahi && j + size < bhi) queue.push([i + size, ahi, j + size, bhi, run]);
-  }
-  return blocks.sort((p, q) => p[0] - q[0]);
+export function edited(doc: Document, side: Side, changes: readonly TextChange[]) {
+  return edit(doc, splices(side, changes));
 }
 
-/**
- * `matchingLines`, with each run it found replaced compared once more on its own, as the Windows client does: a short
- * sentence said often all through a long text ("Yes.") would otherwise count as rewritten along with its neighbours.
- * Do not anchor on such lines in a long run outright: one removed or added pairs every row after it with a neighbour's
- * translation.
- */
-function stayedLines(
-  a: readonly string[], b: readonly string[], junk?: (line: string) => boolean,
-): [number, number, number][] {
-  const stayed: [number, number, number][] = [];
-  let [i, k] = [0, 0];
-  for (const [j, m, size] of [...matchingLines(a, b, junk), [a.length, b.length, 0] as const]) {
-    if (i < j && k < m) {
-      for (const [x, y, n] of matchingLines(a.slice(i, j), b.slice(k, m), junk)) stayed.push([i + x, k + y, n]);
-    }
-    if (size) stayed.push([j, m, size]);
-    [i, k] = [j + size, m + size];
+function exact(before: string, after: string, changes: readonly TextChange[]) {
+  const from = offsets(before);
+  let a = 0;
+  let b = 0;
+  for (const { start, oldEnd, inserted } of changes) {
+    const x = from.unit(start);
+    if (x < a || oldEnd < start || oldEnd > from.length || !after.startsWith(before.slice(a, x), b)) return false;
+    b += x - a;
+    if (!after.startsWith(inserted, b)) return false;
+    b += inserted.length;
+    a = from.unit(oldEnd);
   }
-  return stayed;
+  return after.length - b === before.length - a && after.startsWith(before.slice(a), b);
 }
 
-/**
- * `[start, end, text]` turning `before` into `after` a run of changed lines at a time, so that a line that stayed keeps
- * its owners: a shared "。" must not pass a new sentence off as the old one, nor an untouched line count as rewritten.
- * Lines are compared without their breaks, which may be of either kind.
- *
- * `translation`: the lines are translations, each to stay with its own paragraph. A blank line matches nothing, or a
- * paragraph would be handed to whatever now stands in its place; and a run rewritten line for line is taken one line at
- * a time, or none of them could be translated again on its own.
- */
-function lineSplices(before: string, after: string, translation = false): [number, number, string, Rewrite?][] {
-  // line, break, line, ..., line
-  const [a, b] = [before.split(/(\r\n|\r|\n)/), after.split(/(\r\n|\r|\n)/)];
-  const starts = (parts: string[]) => parts.reduce((found, part) => (found.push(found.at(-1)! + part.length), found), [0]);
-  const [at, bt] = [starts(a), starts(b)];
-  const [x, y] = [a.filter((_, i) => i % 2 === 0), b.filter((_, i) => i % 2 === 0)];
-  const splices: [number, number, string, Rewrite?][] = [];
-  const blank = (line: string) => !strip(line);
-  /** Line `n` stays as line `m`: only its break may differ, and by as little as it does, so it stays one break. */
-  const keep = (n: number, m: number) => {
-    if (n >= x.length - 1 || m >= y.length - 1 || a[2 * n + 1] === b[2 * m + 1]) return;
-    const [was, now] = [a[2 * n + 1]!, b[2 * m + 1]!];
-    const found = diffSplice(was, now)!;
-    splices.push([at[2 * n + 1]! + found.start, at[2 * n + 1]! + found.oldEnd, now.slice(found.start, found.newEnd)]);
-  };
-  let [i, k] = [0, 0];
-  const stayed = stayedLines(x, y, translation ? blank : undefined);
-  for (const [j, m, size] of [...stayed, [x.length, y.length, 0] as const]) {
-    if (translation && i < j && j - i === m - k && x.slice(i, j).every((line, n) => blank(line) === blank(y[k + n]!))) {
-      for (let n = i, o = k; n < j; n += 1, o += 1) {
-        if (x[n] !== y[o]) splices.push([at[2 * n]!, at[2 * n + 1]!, y[o]!, 'line']);
-        keep(n, o);
-      }
-    } else if (i < j && k < m) {
-      splices.push([at[2 * i]!, at[2 * j - 1]!, after.slice(bt[2 * k]!, bt[2 * m - 1]!), translation ? 'run' : undefined]);
-      keep(j - 1, m - 1);
-    } else if (i < j) {
-      splices.push(j < x.length ? [at[2 * i]!, at[2 * j]!, ''] : [i ? at[2 * i - 1]! : 0, before.length, '']);
-    } else if (k < m) {
-      splices.push(i < x.length ? [at[2 * i]!, at[2 * i]!, after.slice(bt[2 * k]!, bt[2 * m]!)]
-        : [before.length, before.length, after.slice(k ? bt[2 * k - 1]! : 0)]);
-    }
-    for (let n = 0; n < size; n += 1) keep(j + n, m + n);
-    [i, k] = [j + size, m + size];
-  }
-  return splices;
-}
-
-/**
- * The changes of one side with what replaces lines by other lines compared as lines. A break typed into a line of the
- * translation replaces no line of it, so there only what is replaced counts; on the source also what arrives.
- */
-function byLines(side: Side, before: string, changes: readonly TextChange[]): readonly TextChange[] {
-  const at = offsets(before);
-  const crossesLines = ({start, oldEnd, inserted}: TextChange) => oldEnd > start && !!inserted
-    && ((side === 'source' && BREAK.test(inserted)) || BREAK.test(before.slice(at.unit(start), at.unit(oldEnd))));
-  // Ordinary edits need neither line boundaries nor grouping. If a rewrite
-  // spans lines, neighbouring changes may participate in that same rewrite.
-  if (!changes.some(crossesLines)) return changes;
-  const groups: { first: number; last: number; lines: boolean; held: { from: number; to: number; change: TextChange }[] }[] = [];
-  for (const change of changes) {
-    const [from, to] = [at.unit(change.start), at.unit(change.oldEnd)];
-    const [start, last] = _line_at(before, from, to);
-    const lines = crossesLines(change);
-    const held = { from, to, change };
-    const group = groups.at(-1);
-    // Changes on the same lines are compared together.
-    if (group && start <= group.last) {
-      group.last = Math.max(group.last, last);
-      group.lines ||= lines;
-      group.held.push(held);
-    } else groups.push({ first: start, last, lines, held: [held] });
-  }
-  return groups.flatMap(({ first, last, lines, held }) => {
-    if (!lines) return held.map(item => item.change);
-    const whole = _whole(before, held[0]!.from, held[0]!.to);
-    let [now, pos] = ['', first];
-    for (const { from, to, change } of held) {
-      now += before.slice(pos, from) + change.inserted;
-      pos = to;
-    }
-    return lineSplices(before.slice(first, last), now + before.slice(pos, last), side === 'target')
-      .map(([from, to, inserted, rewrite]) => ({
-        start: at.point(first + from), oldEnd: at.point(first + to), inserted, rewrite, compared: side === 'target', whole,
-      }));
-  });
-}
-
-/** The changes of one side when all that is known is the two texts. */
-function readChanges(side: Side, before: string, after: string): readonly TextChange[] {
-  const spacing = spacingChanges(before, after);
-  if (spacing) return spacing;
-  if (side === 'source') {
-    const at = offsets(before);
-    return lineSplices(before, after).map(([from, to, inserted]) => ({ start: at.point(from), oldEnd: at.point(to), inserted }));
-  }
-  const splice = diffSplice(before, after);
-  return splice ? byLines(side, before, [changeOf(splice, after)]) : [];
-}
-
-/**
- * The changes of one side as one edit. They are given ascending in the old text. What only removes goes first, so that
- * text moved in one step, as a line moved up or down is, is gone before it arrives and is recognised where it lands.
- * Lines of the translation written over go in as the Windows client puts them in: from the last one, as they come.
- */
-function apply(doc: Document, side: Side, changes: readonly TextChange[], write: typeof spliced = edit): Document {
-  const asTheyCome = changes.some(change => change.compared);
-  const removals: Splice[] = [], rest: Splice[] = [];
-  // Disjoint original ranges arrive in order. Only preceding deletions
-  // shift a replacement, and compared lines keep their original positions.
-  let removed = 0;
-  for (const { start, oldEnd, inserted, rewrite, hand, whole } of changes) {
-    if (!asTheyCome && !inserted) {
-      removals.push({ side, start, end: oldEnd, text: '', rewrite, whole });
-      removed += oldEnd - start;
-    } else {
-      rest.push({ side, start: start - removed, end: oldEnd - removed, text: inserted, rewrite, hand, whole });
-    }
-  }
-  return write(doc, removals.reverse().concat(rest.reverse()));
-}
-
-/** The document after the changes an editor reports for one side of it. */
-export function edited(doc: Document, side: Side, changes: readonly TextChange[]): Document {
-  return apply(doc, side, byLines(side, doc[side], changes));
-}
-
-/** Carry what is translated over one edit of the draft. A draft already known keeps its own. */
 export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): void {
   if (documents.has(after)) return;
-  let doc = documentOf(before);
-  const changes = before.source === after.source && before.target === after.target ? undefined : known?.();
+  const changes = known?.();
+  const edits: Splice[] = [];
   for (const side of ['source', 'target'] as const) {
-    if (before[side] === after[side]) continue;
-    const given = changes?.[side];
-    let next = given ? edited(doc, side, given) : null;
-    if (next?.[side] !== after[side]) next = apply(doc, side, readChanges(side, before[side], after[side]));
-    doc = next;
-  }
-  documents.set(after, doc);
-  touch(after);
-}
-
-/** The user aligned by hand: only the pairs that differ are made anew. No text changes. */
-export function alignDraft(before: Draft, after: Draft): void {
-  const doc = documentOf(before);
-  if (!after.alignments) return;
-  // Pairing one paragraph does not make another pair anew that text was moved into since.
-  const old = pairsOf(before.alignments);
-  const broken = brokenPairs(doc, old, true);
-  const fresh = pairsOf(after.alignments).filter(row => !old.includes(row));
-  const rows = after.alignments.filter(row => !old.some((held, i) => held === row && broken.has(i)));
-  let next = realign(doc, rows);
-  // With a line of another pair among its own, it looked like a pair that is held already.
-  if (brokenPairs(next, fresh, true).size) next = realign(releaseRows(next, fresh), rows);
-  documents.set(after, next);
-  touch(after);
-}
-
-/**
- * The user dropped hand alignments. While rows remain, only what a dropped one paired lets go; with none left, the draft
- * is read by its paragraphs, as the saved file would be. No text changes.
- */
-export function unalignDraft(before: Draft, after: Draft): void {
-  const doc = documentOf(before);
-  const left = after.alignments;
-  const free = releaseRows(doc, pairsOf(before.alignments).filter(row => !left?.includes(row)));
-  const next = left?.length ? free : byParagraphs(doc, free);
-  documents.set(after, left === null && next !== doc ? next.with({ inferred: !!after.target.trim() }) : next);
-  touch(after);
-}
-
-type AlignedRow = Alignment & { target: Range };
-const pairsOf = (alignments: Draft['alignments']) => (alignments ?? []).filter((row): row is AlignedRow => row.target !== null);
-
-/** The document with nothing in `rows` paired to anything. */
-function releaseRows(doc: Document, rows: readonly PairRanges[]): Document {
-  const [source, target] = [offsets(doc.source), offsets(doc.target)];
-  return release(doc, rows.map(row => ({ start: source.unit(row.source.start), end: source.unit(row.source.end) })),
-    rows.map(row => ({ start: target.unit(row.target.start), end: target.unit(row.target.end) })));
-}
-
-/** `parts` with nothing in `ranges` (UTF-16, ascending) paired to anything. */
-function unpaired(parts: Iterable<Piece>, ranges: readonly Range[], original: boolean): Piece[] {
-  const out: Piece[] = [];
-  let at = 0;
-  let next = 0;
-  for (const part of parts) {
-    const end = at + part.text.length;
-    for (let from = at; from < end;) {
-      while (next < ranges.length && ranges[next]!.end <= from) next += 1;
-      const range = ranges[next];
-      const inside = !!range && range.start <= from;
-      const to = Math.min(end, range ? (inside ? range.end : range.start) : end);
-      const text = part.text.slice(from - at, to - at);
-      out.push(inside ? { ...part, text, owners: [], original, mixed: false, offset: 0 }
-        : { ...part, text, offset: part.offset + from - at });
-      from = to;
+    const [a, b] = [before[side], after[side]];
+    if (a === b) continue;
+    const supplied = changes?.[side];
+    if (supplied && exact(a, b, supplied)) edits.push(...splices(side, supplied));
+    else {
+      const splice = diffSplice(a, b);
+      if (splice) edits.push(...splices(side, [changeOf(splice, b)]));
     }
-    at = end;
   }
-  return out;
+  setDocument(after, edit(documentOf(before), edits, after));
 }
 
-const release = (doc: Document, source: readonly Range[], target: readonly Range[]): Document => (
-  doc.with({ src: Parts.of(unpaired(doc.src, source, false)), tgt: Parts.of(unpaired(doc.tgt, target, true)) }));
-
-/**
- * The document once hand alignments give way to paragraph pairing, as the Windows client does it: those pairs, each
- * keeping where its words came from. The held one unless the paragraphs match one to one: pairing a prefix of them could
- * leave translated text to be translated again, and so could pairing by number what `free`, the document without the
- * alignments, knows to stand elsewhere.
- */
-function byParagraphs(doc: Document, free: Document): Document {
-  const rows = paragraphPairs(doc);
-  if (!rows.length || brokenPairs(free, rows, false).size) return doc;
-  return realign(doc, rows, true);
+export function alignDraft(before: Draft, after: Draft) {
+  const fresh = after.alignments?.filter(row => !before.alignments?.includes(row)) ?? [];
+  setDocument(after, realign(documentOf(before), fresh));
 }
 
-/**
- * Whether part of the translation, or of its range `target` for the range `source`, is a person's: written or chosen, or
- * standing there with nothing to say where it is from.
- */
+export function unalignDraft(before: Draft, after: Draft) {
+  const dropped = before.alignments?.filter(row => !after.alignments?.includes(row)) ?? [];
+  setDocument(after, realign(documentOf(before), dropped, 'release'));
+}
+
 export function editedByHand(draft: Draft, source?: Range, target?: Range): boolean {
-  const over = (start: number, end: number, range?: Range) => !range || (start < range.end && range.start < end);
-  // A translation is a person's as a whole once a word of it is, also in a range that still reads as a machine wrote it.
-  const doc = documentOf(draft);
-  if (target && target_lines(doc).every(line => line.by === 'machine' || !over(line.start, line.end, target))) return false;
-  if (planOf(draft).done.some(row => row.origin === 'human' && over(row.start, row.end, source))) return true;
-  const { point } = offsets(draft.target);
-  let at = 0;
-  return [...doc.tgt].some(({ text, original, owners }) => (
-    over(point(at), point(at += text.length), target) && (!original || !owners.length) && !!strip(text)));
+  const span = (r?: Range) => r && [r.start, r.end];
+  return documentOf(draft).query({ op: 'edited', source: span(source), target: span(target) });
 }
 
-// Read the same evidence before and after saving. A model unit survives
-// editing even when its old text is omitted. A chosen human pair has original target pieces, plain typing does not.
-function wroteHere(draft: DraftLike): boolean {
-  const doc = documents.get(draft);
-  if (!doc || doc.inferred) return false;
-  for (const run of doc.src.runs) for (const { unit } of run.keys) {
-    if (!unit.human || unit.baseline !== null) return true;
-  }
-  if (!doc.src.runs.some(run => run.keys.size)) return false;
-  const live = _keys(doc.src);
-  return doc.tgt.runs.some(run => run.keys.size && run.items.some(p => p.original && p.owners.some(key => live.has(key))));
-}
-
-/**
- * A translation the model or the memory (`human`) put into the translation box by the change `change`, standing at `at`
- * afterwards, for the source range `source`.
- */
 export function writePair(
   doc: Document, change: TextChange, source: Range, at: Range, refs: readonly Ref[] = [], human = false,
-): Document {
-  const next = apply(doc, 'target', [change], spliced);
-  const points = offsets(next.target);
-  const text = next.target.slice(points.unit(at.start), points.unit(at.end));
-  return keeping(doc, replace_pair(next, source.start, source.end, at.start, at.end, text, refs, human));
+) {
+  return replace_pair(doc, source.start, source.end, change.start, change.oldEnd, change.inserted, refs, human, [at.start, at.end]);
 }
 
-/**
- * The other translated parts when one segment of the review view is translated. A segment there can be cut differently from
- * the unit that wrote it, so each row is one of the view's segments, and what is known of it is read from the words in it.
- */
-export function segmentRows(draft: Draft, segments: readonly { source: Range; target: Range; text: string }[]): DoneRow[] {
-  const doc = documentOf(draft);
-  const at = offsets(draft.target);
-  const parts = [...doc.tgt];
-  return segments.map(({ source, target, text }) => {
-    const [from, to] = [at.unit(target.start), at.unit(target.end)];
-    const current = draft.target.slice(from, to);
-    const owners = new Set<Owner>();
-    const beyond = new Set<Owner>();
-    let typed = false;
-    // The words as the model wrote them: each stretch of one owner gives way to what it was written as.
-    let written = '';
-    let gap = '';
-    let running: Owner | null = null;
-    let known = true;
-    let position = 0;
-    // Lists already counted, outside the segment and in it.
-    const [outside, inside] = [new Set<readonly Owner[]>(), new Set<readonly Owner[]>()];
-    for (const part of parts) {
-      const [start, end] = [position, position + part.text.length];
-      position = end;
-      if (end <= from || start >= to) {
-        if (!outside.has(part.owners)) for (const owner of part.owners) beyond.add(owner);
-        outside.add(part.owners);
-        continue;
-      }
-      const piece = part.text.slice(Math.max(0, from - start), to - start);
-      if (SPACE.test(part.text[0]!)) {
-        gap += piece;
-        continue;
-      }
-      const owner = part.owners[0] ?? null;
-      if (!inside.has(part.owners)) for (const each of part.owners) owners.add(each);
-      inside.add(part.owners);
-      if (!owner || !part.original || part.mixed) typed = true;
-      if (!owner || owner !== running) written += gap + (owner?.baseline ?? piece);
-      known &&= owner === null || owner.baseline !== null;
-      running = owner;
-      gap = '';
-    }
-    // What an owner that reaches past the segment was written as cannot be cut to it.
-    const baseline = known && [...owners].every(owner => !beyond.has(owner)) && strip(written) !== strip(current)
-      ? strip(written) : undefined;
-    const human = typed || baseline !== undefined || [...owners].some(owner => owner.unit.human);
-    const refs = new Map([...owners].filter(owner => strip(owner.unit.source) === strip(text))
-      .flatMap(owner => owner.unit.refs).map(ref => [JSON.stringify([ref.kind, ref.source, ref.target]), ref]));
-    return {
-      start: source.start,
-      end: source.end,
-      target: strip(current),
-      origin: human ? 'human' as const : 'machine' as const,
-      ...(baseline === undefined ? {} : { baseline }),
-      ...(refs.size ? { refs: [...refs.values()] } : {}),
-    };
-  });
+type PairRanges = { source: Range; target: Range };
+export function segmentRows(draft: Draft, segments: readonly (PairRanges & { text: string })[]): DoneRow[] {
+  return documentOf(draft).query({ op: 'segments', pairs: segments.map(({ source, target }) => ({ source, target })) });
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */
@@ -574,133 +208,40 @@ export function isUnsaid(draft: DraftLike): boolean {
  * and not only the paragraphs. A saved file keeps both and not which page wrote the words, so this decides alike before
  * a save and after reopening.
  */
-export const pairingKnown = (draft: Draft): boolean => draft.alignments !== null || wroteHere(draft);
+export const pairingKnown = (draft: Draft) => draft.alignments !== null || documentOf(draft).info.linked;
 
-const SEG_WS = new Set<number>(WHITESPACE);
+export type PairDoubts = { apart: ReadonlySet<number>; partial: ReadonlySet<number> };
+const doubts = new WeakMap<Draft, { doc: Document; found: PairDoubts }>();
 
-/** Whether `text.slice(a, b)` contains only segmentation whitespace and fewer than two newlines (no blank-line break, no ink). */
-function sameParagraphGap(text: string, a: number, b: number): boolean {
-  let newlines = 0;
-  for (let i = a; i < b; i += 1) {
-    const code = text.charCodeAt(i);
-    if (!SEG_WS.has(code)) return false;
-    if (code === 0x0a && ++newlines >= 2) return false;
-  }
-  return true;
-}
-
-/** What the record says against taking a paragraph of the source and the translation it is paired with for a pair. */
-export type PairDoubts = {
-  /** Paragraphs whose paired text is not their translation, or not only or not all of it. */
-  apart: ReadonlySet<number>;
-  /** Paragraphs with lines that have a translation and lines still waiting for one. */
-  partial: ReadonlySet<number>;
-};
-type PairRanges = { source: Range; target: Range };
-/** Where an owner's text stands, by the index of the range (-1: in none): words of the pair it was made with, and words typed among them since. */
-type Homes = Map<Owner, { kept: Set<number>; typed: Set<number> }>;
-const doubts = new WeakMap<Document, { alignments: Draft['alignments']; found: PairDoubts }>();
-
-function homes(doc: Document, side: Side, ranges: readonly Range[]): Homes {
-  const text = doc[side];
-  const { point } = offsets(text);
-  const found: Homes = new Map();
-  let i = 0;
-  const places = (from: number, to: number): number[] => {
-    const [start, end] = [point(from), point(to)];
-    const at = [];
-    for (let k = i; k < ranges.length && ranges[k]!.start < end; k += 1) if (start < ranges[k]!.end) at.push(k);
-    // A line that a range ends within stands on both sides of its end.
-    if (at.length !== 1 || start < ranges[at[0]!]!.start || ranges[at[0]!]!.end < end) at.push(-1);
-    return at;
-  };
-  for (const [from, to, { owners, mixed }] of _ranges(side === 'source' ? doc.src : doc.tgt)) {
-    const words = strip(text.slice(from, to));
-    // Text written over several lines at once may be of any of them.
-    if (mixed || !words) continue;
-    const start = text.indexOf(words, from);
-    while (i < ranges.length && ranges[i]!.end <= point(start)) i += 1;
-    const line = places(start, start + words.length);
-    for (const owner of owners) {
-      let home = found.get(owner);
-      if (!home) found.set(owner, home = { kept: new Set(), typed: new Set() });
-      // Joined with other text, its own words still tell where they are.
-      const own = strip(owner[side]);
-      const at = own && !own.includes(words) ? words.indexOf(own) : -1;
-      const joined = at >= 0 && words.indexOf(own, at + 1) < 0;
-      for (const place of joined ? places(start + at, start + at + own.length) : line) home[joined || own.includes(words) ? 'kept' : 'typed'].add(place);
-    }
-  }
-  return found;
-}
-
-/**
- * Which of `pairs` (ascending on both sides) hold a translation of source text outside them, or miss a translation of
- * their own that stands outside. `whole`: also those with a translation of source text that is gone, or a paragraph that
- * translates nothing of the pair.
- */
-function brokenPairs(doc: Document, pairs: readonly PairRanges[], whole: boolean): Set<number> {
-  const broken = new Set<number>();
-  const from = homes(doc, 'source', pairs.map(pair => pair.source));
-  for (const [owner, there] of homes(doc, 'target', pairs.map(pair => pair.target))) {
-    const here = from.get(owner);
-    if (!here && !(whole && there.kept.size)) continue;
-    const [own, its] = [here, there].map(home => (home?.kept.size ? home.kept : home?.typed ?? new Set<number>()));
-    const common = [...own!].filter(i => its!.has(i)).length;
-    // Words of the pair on both sides stand in the same ranges; where one side is written anew, one range in common will do.
-    if (here?.kept.size && there.kept.size ? common === own!.size && common === its!.size : common) continue;
-    for (const i of [...own!, ...there.kept, ...there.typed]) if (i >= 0) broken.add(i);
-  }
-  if (!whole) return broken;
-  const paragraphs = textParagraphs(doc.target).map(p => ({ start: p.coreStart, end: p.coreEnd }));
-  let translating: ReadonlySet<number> | undefined;
-  let i = 0;
-  for (const [index, { target }] of pairs.entries()) {
-    while (i < paragraphs.length && paragraphs[i]!.end <= target.start) i += 1;
-    let k = i;
-    while (k < paragraphs.length && paragraphs[k]!.start < target.end) k += 1;
-    // Numbered pairs hold one paragraph each: the text is read again only for a pair with several.
-    if (k - i < 2) continue;
-    translating ??= new Set([...homes(doc, 'target', paragraphs)].flatMap(([owner, { kept, typed }]) => (from.has(owner) ? [...kept, ...typed] : [])));
-    let own = 0;
-    for (let at = i; at < k; at += 1) if (translating.has(at)) own += 1;
-    if (own && own < k - i) broken.add(index);
-  }
-  return broken;
-}
-
-/**
- * Two texts with as many paragraphs may still not answer each other one by one: a paragraph was moved, or two were joined
- * and another cut. A person's alignment makes a pair whatever the record said; text moved into it or out of it since does not.
- */
+/** Project native unit status onto the paragraphs used by the review list. */
 export function pairDoubts(draft: Draft): PairDoubts {
   const doc = documentOf(draft);
-  const alignments = draft.alignments?.length ? draft.alignments : null;
-  const known = doubts.get(doc);
-  if (known && known.alignments === alignments) return known.found;
-  const [source, target] = [textParagraphs(draft.source), textParagraphs(draft.target)];
-  let apart = new Set<number>();
-  if (doc.uncertain) {
-    // Which text answers which is not known; there is nothing to hold against the numbers.
-  } else if (alignments) {
-    const pairs = pairsOf(alignments);
-    apart = overlapping(source, [...brokenPairs(doc, pairs, true)].sort((a, b) => a - b).map(i => pairs[i]!.source));
-  } else if (target.length && (source.length === 1 || source.length === target.length)) {
-    // One paragraph is paired with the whole translation.
-    const last = target.at(-1)!;
-    apart = brokenPairs(doc, source.map((range, i) => ({
-      source: range, target: source.length === 1 ? { start: 0, end: last.end } : target[i]!,
-    })), true);
-  }
-  const { done, pending } = planOf(draft);
+  const known = doubts.get(draft);
+  if (doc === known?.doc) return known.found;
+  const source = textParagraphs(draft.source);
+  const target = textParagraphs(draft.target);
+  const pairs = draft.alignments?.length
+    ? draft.alignments.filter((row): row is typeof row & { target: Range } => !!row.target)
+    : target.length && (source.length === 1 || source.length === target.length)
+      ? source.map((s, i) => ({
+          source: { start: s.coreStart, end: s.coreEnd },
+          target: { start: target[i]!.coreStart, end: (source.length === 1 ? target.at(-1)! : target[i]!).coreEnd },
+        })) : [];
+  const { done, pending, unresolved } = plan(doc);
   const translated = overlapping(source, done);
-  const partial = new Set([...overlapping(source, pending.filter(slot => !slot.replace))].filter(i => translated.has(i)));
+  const apart = overlapping(source, unresolved.map(([start, end]) => ({ start, end })));
+  if (pairs.length) {
+    const held = new Set(doc.query<DoneRow[]>({ op: 'segments', pairs }).map(row => row.start));
+    const invalid = pairs.filter(p => !held.has(p.source.start)).map(p => p.source);
+    for (const i of overlapping(source, invalid)) apart.add(i);
+  }
+  const gaps = overlapping(source, pending.filter(slot => !slot.replace));
+  const partial = new Set([...gaps].filter(i => translated.has(i)));
   const found = { apart, partial };
-  doubts.set(doc, { alignments, found });
+  doubts.set(draft, { doc, found });
   return found;
 }
 
-/** The paragraphs that `ranges` (ascending) reach into. */
 function overlapping(paragraphs: readonly { coreStart: number; coreEnd: number }[], ranges: readonly Range[]): Set<number> {
   const found = new Set<number>();
   let i = 0;
@@ -711,205 +252,24 @@ function overlapping(paragraphs: readonly { coreStart: number; coreEnd: number }
   return found;
 }
 
-/** Whether writing `pair` anew would take the place of the translation of other text, or leave a part of its own elsewhere. */
-export function isBrokenPair(draft: Draft, pair: PairRanges): boolean {
-  const doc = documentOf(draft);
-  return !doc.uncertain && brokenPairs(doc, [pair], false).size > 0;
+export function isBrokenPair(draft: Draft, pair: PairRanges) {
+  return !documentOf(draft).query<DoneRow[]>({ op: 'segments', pairs: [pair] }).length;
 }
 
-export function usesOwnershipForPairing(draft: DraftLike): boolean {
-  return (!!draft.source.trim() || !!draft.target.trim()) && wroteHere(draft);
+export function usesOwnershipForPairing(draft: DraftLike) {
+  return documentOf(draft).info.linked;
+}
+export function sameOwnershipForPairing(before: Draft, after: Draft) {
+  return before === after || documentOf(before) === documentOf(after)
+    || (!usesOwnershipForPairing(before) && !usesOwnershipForPairing(after));
 }
 
-/** Whether two drafts share the same ownership basis for review pairing (used by reconcileLong's fast no-op check). */
-export function sameOwnershipForPairing(before: Draft, after: Draft): boolean {
-  if (before === after) return true;
-  const a = usesOwnershipForPairing(before);
-  const b = usesOwnershipForPairing(after);
-  if (a !== b) return false;
-  return !a || documentOf(before) === documentOf(after);
-}
-
-// [start, end, hasOriginal, firstInk, lastInk, inkCount]
-type SideSpan = [number, number, boolean, number, number, number];
-type SideScan = { spans: ReadonlyMap<Owner, SideSpan>; tainted: ReadonlySet<Owner>; hasInk: boolean; hasOriginal: boolean };
-/** Kept per text: a keystroke leaves the other side as it was. */
-const scans = new WeakMap<Parts, SideScan>();
-
-/** Where each owner of one side stands, and the owners that cannot be told apart from what is around them. */
-function scanSide(parts: Parts): SideScan {
-  const known = scans.get(parts);
-  if (known) return known;
-  const spans = new Map<Owner, SideSpan>();
-  const tainted = new Set<Owner>();
-  // Many lines may share one list of thousands: read it once.
-  const mixed = new Set<readonly Owner[]>();
-  let ink = 0;
-  let hasOriginal = false;
-  for (const [pos, end, p] of _ranges(parts)) {
-    if (p.mixed) {
-      if (!mixed.has(p.owners)) for (const o of p.owners) tainted.add(o);
-      mixed.add(p.owners);
-    } else if (p.owners.length) {
-      if (p.original) hasOriginal = true;
-      for (const o of p.owners) {
-        const cur = spans.get(o);
-        if (cur) { cur[1] = end; cur[2] ||= p.original; cur[4] = ink; cur[5] += 1; }
-        else spans.set(o, [pos, end, p.original, ink, ink, 1]);
-      }
-    }
-    ink += 1;
-  }
-  for (const [o, s] of spans) if (s[4] - s[3] + 1 !== s[5]) tainted.add(o);
-  const scan = { spans, tainted, hasInk: ink > 0, hasOriginal };
-  scans.set(parts, scan);
-  return scan;
-}
-
-/**
- * Known correspondence rows read from the draft's ownership Document, or null when the draft has no trustworthy ownership
- * record. Used only to refine `needs_manual_split` blocks produced by `pairSegments` / `pairSegmentsWithGaps`:
- * - Excludes `mixed` (multi-line paste/rewrite) owners and any owner whose span sandwiches unowned visible text or
- *   another owner on either side (preventing silent overwrite of user-inserted paragraphs).
- * - Merges target-order-crossing spans into `crossed: true` rows.
- * - Drops non-original multi-paragraph rewrites to gaps, and returns null when no trustworthy rows survive.
- * - Groups adjacent same-paragraph rows when `groupParagraphs` is true (or within one unit when false), never across the ends
- *   of a hand-aligned row.
- */
-export function ownershipRows(
-  draft: DraftLike,
-  options: { groupParagraphs?: boolean } = {},
-): KnownRow[] | null {
+export function ownershipRows(draft: DraftLike, options: { groupParagraphs?: boolean } = {}): KnownRow[] | null {
   if (!usesOwnershipForPairing(draft)) return null;
-  const doc = documentOf(draft);
-  if (doc.uncertain) return null;
-
-  const groupParagraphs = options.groupParagraphs !== false;
-  const tgt = scanSide(doc.tgt);
-  const src = scanSide(doc.src);
-  if (tgt.hasInk && !tgt.hasOriginal) return null;
-  const tgtSpans = tgt.spans;
-  const srcSpans = src.spans;
-  const hasTargetInk = tgt.hasInk;
-  const hasSourceInk = src.hasInk;
-
-  const from = offsets(doc.source);
-  const to = offsets(doc.target);
-  type Row = {
-    sStart: number; sEnd: number; tStart: number; tEnd: number;
-    hasSrcOriginal: boolean; hasTgtOriginal: boolean; crossed: boolean; unit: Unit | null;
-  };
-  const raw: Row[] = [];
-  for (const [o, [a, b, sOrig]] of srcSpans) {
-    if (src.tainted.has(o) || tgt.tainted.has(o)) continue;
-    const t = tgtSpans.get(o);
-    if (!t) continue;
-    raw.push({
-      sStart: from.point(a),
-      sEnd: from.point(b),
-      tStart: to.point(t[0]),
-      tEnd: to.point(t[1]),
-      hasSrcOriginal: sOrig,
-      hasTgtOriginal: t[2],
-      crossed: false,
-      unit: o.unit,
-    });
-  }
-  raw.sort((a, b) => a.sStart - b.sStart || a.sEnd - b.sEnd || a.tStart - b.tStart);
-
-  // Merge source-overlapping rows first.
-  const bySource: Row[] = [];
-  for (const r of raw) {
-    const prev = bySource.at(-1);
-    if (prev && r.sStart < prev.sEnd) {
-      if (r.tStart < prev.tStart && r.tEnd !== prev.tEnd) prev.crossed = true;
-      prev.sEnd = Math.max(prev.sEnd, r.sEnd);
-      prev.tStart = Math.min(prev.tStart, r.tStart);
-      prev.tEnd = Math.max(prev.tEnd, r.tEnd);
-      prev.hasSrcOriginal ||= r.hasSrcOriginal;
-      prev.hasTgtOriginal ||= r.hasTgtOriginal;
-      if (prev.unit !== r.unit) prev.unit = null;
-    } else {
-      bySource.push(r);
-    }
-  }
-
-  // Stack-merge target-overlapping or order-crossed rows in O(N).
-  const ordered: Row[] = [];
-  for (const r of bySource) {
-    let cur = r;
-    while (ordered.length && cur.tStart < ordered.at(-1)!.tEnd) {
-      const top = ordered.pop()!;
-      const sameTarget = cur.tStart === top.tStart && cur.tEnd === top.tEnd;
-      cur = {
-        sStart: Math.min(top.sStart, cur.sStart),
-        sEnd: Math.max(top.sEnd, cur.sEnd),
-        tStart: Math.min(top.tStart, cur.tStart),
-        tEnd: Math.max(top.tEnd, cur.tEnd),
-        hasSrcOriginal: top.hasSrcOriginal || cur.hasSrcOriginal,
-        hasTgtOriginal: top.hasTgtOriginal || cur.hasTgtOriginal,
-        crossed: top.crossed || cur.crossed || !sameTarget,
-        unit: top.unit === cur.unit ? top.unit : null,
-      };
-    }
-    ordered.push(cur);
-  }
-
-  // Drop non-original multi-paragraph rewrites (e.g. pasting 1 line over several paragraphs or inserting a new
-  // source paragraph inside a single-line paragraph) so they stay gaps.
-  const kept = ordered.filter(row => {
-    if (row.crossed || (row.hasSrcOriginal && row.hasTgtOriginal)) return true;
-    const sp = textParagraphs(doc.source.slice(from.unit(row.sStart), from.unit(row.sEnd))).length;
-    const tp = textParagraphs(doc.target.slice(to.unit(row.tStart), to.unit(row.tEnd))).length;
-    if (!row.hasTgtOriginal && (sp !== 1 || tp !== 1)) return false;
-    if (!row.hasSrcOriginal && sp !== 1) return false;
-    return true;
-  });
-  if (hasSourceInk && hasTargetInk && !kept.length) return null;
-
-  // Group adjacent lines inside the same blank-line paragraph (or within one unit when unmerged). A row aligned by hand
-  // that starts or ends between two lines keeps them apart.
-  const grouped: Row[] = [];
-  const ends = (draft.alignments ?? []).flatMap(a => [a.source.start, a.source.end]);
-  let next = 0;
-  for (const row of kept) {
-    const prev = grouped.at(-1);
-    while (prev && next < ends.length && ends[next]! < prev.sEnd) next += 1;
-    const allow = (groupParagraphs || (prev !== undefined && prev.unit !== null && prev.unit === row.unit))
-      && !(next < ends.length && ends[next]! <= row.sStart);
-    if (prev && allow
-      && sameParagraphGap(doc.source, from.unit(prev.sEnd), from.unit(row.sStart))
-      && sameParagraphGap(doc.target, to.unit(prev.tEnd), to.unit(row.tStart))) {
-      prev.sEnd = row.sEnd;
-      prev.tEnd = row.tEnd;
-      prev.hasSrcOriginal ||= row.hasSrcOriginal;
-      prev.hasTgtOriginal ||= row.hasTgtOriginal;
-      prev.crossed ||= row.crossed;
-      if (prev.unit !== row.unit) prev.unit = null;
-    } else {
-      grouped.push(row);
-    }
-  }
-
-  return grouped.map(r => ({
-    source: [scalarOffset(r.sStart), scalarOffset(r.sEnd)],
-    target: [scalarOffset(r.tStart), scalarOffset(r.tEnd)],
-    trusted: r.hasTgtOriginal,
-    ...(r.crossed ? { crossed: true } : {}),
-  }));
+  const stops = (draft.alignments ?? []).flatMap(a => [a.source.start, a.source.end]);
+  return documentOf(draft).query({ op: 'rows', paragraphs: options.groupParagraphs !== false, stops });
 }
-
-// Until it is known which part translates which, translation taken for a part of two texts that merely pair is no news.
-// Beside pairs already held it is.
-const NO_NEWS: ReadonlySet<NoticeKind> = new Set(['manual', 'kept']);
-
-/** The plan's notices the page says: whatever cannot be told, stands in another order or will not be translated, always. */
-export function noticesToSay(draft: Draft): readonly Notice[] {
-  const { notices } = planOf(draft);
-  if (pairingKnown(draft) || !notices.some(({ kind }) => NO_NEWS.has(kind))) return notices;
-  const beside = [...documentOf(draft).src].some(part => part.owners.length > 0);
-  return notices.filter(({ kind }) => !NO_NEWS.has(kind) || (beside && kind === 'manual'));
-}
+export const noticesToSay = (draft: Draft): readonly Notice[] => planOf(draft).notices;
 
 const states = new WeakMap<Document, TranslationState>();
 

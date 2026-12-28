@@ -7,10 +7,10 @@ import {
   confirmTranslation, openProtection, paragraphProtectionOf, protectedLines, sameProtection, standing,
 } from '../../lib/workbench-protection.ts';
 
-/** The pieces spell the two texts they index. */
+/** Transactions keep the editor and the shared model in sync. */
 export function consistent(doc) {
-  assert.equal(Array.from(doc.src, part => part.text).join(''), doc.source);
-  assert.equal(Array.from(doc.tgt, part => part.text).join(''), doc.target);
+  assert.equal(doc.query({ op: 'text', side: 'source' }), doc.source);
+  assert.equal(doc.query({ op: 'text', side: 'target' }), doc.target);
 }
 
 /** The document the scenario ends with. */

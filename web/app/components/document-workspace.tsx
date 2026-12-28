@@ -7,7 +7,7 @@ import {
   type ConsistencyScanResult,
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
-import { warmupTextKernel } from '../../lib/structure-worker-client';
+import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
 import type { TermbaseEntry } from '../../lib/termbase';
 import {
   FILTERS, filterFindings, findingVerdictCounts, reconcileActiveId,
@@ -133,6 +133,29 @@ const selectWorkspaceReview = (s: WorkbenchSnapshot) => ({
  * manuscript mode (a long text, an imported manuscript, or the user's choice) keeps the texts, history, caret and IME state.
  */
 export function DocumentWorkspace() {
+  const { lang } = useUiLanguage();
+  const [status, setStatus] = useState<'opening' | 'failed' | 'ready'>('opening');
+  useEffect(() => {
+    if (status !== 'opening') return;
+    let active = true;
+    prepareEditorKernel().then(
+      () => { if (active) setStatus('ready'); },
+      () => { if (active) setStatus('failed'); },
+    );
+    return () => { active = false; };
+  }, [status]);
+  if (status === 'ready') return <OpenWorkspace />;
+  const zh = lang === 'zh';
+  if (status === 'failed') return (
+    <section role="alert">
+      <p>{zh ? '编辑器未能载入。保存的草稿仍在原处。' : 'The editor could not load. Your saved drafts are unchanged.'}</p>
+      <button type="button" onClick={() => setStatus('opening')}>{zh ? '重新打开' : 'Try again'}</button>
+    </section>
+  );
+  return <p role="status">{zh ? '正在打开翻译工作台…' : 'Opening the translation workspace…'}</p>;
+}
+
+function OpenWorkspace() {
   const { lang } = useUiLanguage();
   const runtime = useRuntimeStore();
   const { pool, capabilities: runtimeCapabilities } = useRuntime();

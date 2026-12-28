@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, isBrokenPair, isUnsaid, planOf, startDocument } from './draft-ownership.ts';
+import { changeOf, editedByHand, followDraft, isBrokenPair, startDocument } from './draft-ownership.ts';
 import type { Rule } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -601,7 +601,6 @@ export class WorkbenchController {
     if (nextPatch.draft) {
       startDocument(nextPatch.draft);
     }
-    const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
@@ -611,10 +610,7 @@ export class WorkbenchController {
       importedCanonical: null,
       downloadedCanonical: null,
       ...nextPatch,
-      // Paired by lines, one paragraph's translation can be taken for the next one's. With nothing left to translate
-      // there is no press to say it at, so it is said on opening.
-      handNotices: opened && documentOf(opened).by_line && !planOf(opened).pending.length
-        ? { source: opened.source, notices: planOf(opened).notices.filter(notice => notice.kind === 'kept') } : null,
+      handNotices: null,
       phase: 'idle',
       translating: false,
       translationStream: null,

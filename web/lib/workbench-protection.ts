@@ -5,7 +5,7 @@
 import { directionOf } from './direction.js';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { MAX_PROTECTED_PARAGRAPHS, validFormatEnvelope } from './manuscript.js';
-import { decodeState, writtenByHand, type TranslationState } from './ownership-state.ts';
+import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { guarded, MANUAL, stand, target_lines, Document, type Line } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
 import type { Direction, Draft, FormatEnvelopeV6, LongState, ParagraphProtectionEntry } from './workbench-model.ts';
@@ -266,7 +266,7 @@ export function listedProtection(
   const held = heldBy([...left], segmentParagraphs(target), lines);
   return {
     entries: entries.filter(entry => !left.has(entry)),
-    state: writtenByHand(state, lines.filter((line, i) => held[i] && line.by === 'machine')),
+    state: encodeState(read, false, lines.filter((line, i) => held[i] && line.by === 'machine')),
   };
 }
 

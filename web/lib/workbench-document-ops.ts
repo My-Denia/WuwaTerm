@@ -19,7 +19,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { proposedPairs } from './ownership.ts';
+import { plan, realign } from './ownership.ts';
 import {
   setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
@@ -270,9 +270,10 @@ export function confirmOrder(host: WorkbenchHost, shown: Draft): void {
   const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
   if (draft !== shown || draft.alignments !== null || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return;
   const doc = documentOf(draft);
-  if (!proposedPairs(doc).length) return;
+  const { proposed } = plan(doc);
+  if (!proposed.length) return;
   const next = { ...draft };
-  setDocument(next, doc.with({ inferred: false }));
+  setDocument(next, realign(doc, proposed, 'confirm'));
   editDraft(host, next, 'alignmentRecorded');
 }
 
