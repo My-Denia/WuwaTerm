@@ -73,8 +73,6 @@ enum Action {
         target: Option<Span>,
     },
     Protection {
-        #[serde(default)]
-        structured: bool,
         range: Option<Span>,
         #[serde(default)]
         count: bool,
@@ -169,12 +167,11 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
-            structured,
             range,
             count,
             listed,
         } => {
-            return read(doc.projection(structured, range, count, listed));
+            return read(doc.projection(range, count, listed));
         }
         Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
         Action::Approve { ids, direction } => new.approve(ids, direction)?,

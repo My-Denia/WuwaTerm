@@ -175,13 +175,7 @@ impl Document {
     /// A conservative v6 projection. Mixed paragraphs never pretend that a
     /// single confirmation covers all their text. The v3 units keep every
     /// decision, independently of this old field's 512-entry ceiling.
-    pub(super) fn projection(
-        &self,
-        structured: bool,
-        range: Option<Span>,
-        count: bool,
-        listed: bool,
-    ) -> Value {
+    pub(super) fn projection(&self, range: Option<Span>, count: bool, listed: bool) -> Value {
         if let Some(r) = range {
             return json!(
                 self.units
@@ -190,14 +184,9 @@ impl Document {
                     .count()
             );
         }
-        let guarded = structured
-            || !self.detached.is_empty()
-            || !self.orphans.is_empty()
-            || self
-                .units
-                .iter()
-                .any(|u| u.protected() || matches!(u.record.origin, Machine | Doubt));
-        if !guarded || self.target.len_chars() == 0 {
+        // Older clients have no pending-pair state. Protect loose ink in
+        // that projection without treating it as a known translation.
+        if self.target.len_chars() == 0 {
             return if count { json!(0) } else { json!([]) };
         }
         let targets = self.targets();
