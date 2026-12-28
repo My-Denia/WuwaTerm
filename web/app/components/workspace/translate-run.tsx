@@ -93,7 +93,6 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   pairTranslating: s.pairTranslating,
   tmPreparing: s.tmPreparing,
   lastTranslation: s.lastTranslation,
-  handNotices: s.handNotices,
   // Whether the previous translation can still be restored depends on the latest undo step.
   undoTop: s.history.at(-1)?.serial,
 });
@@ -111,7 +110,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   /** The way into the review, beside copying the result. */
   children?: ReactNode;
 }) {
-  const { draft, run, now, pairTranslating, tmPreparing, lastTranslation, handNotices } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
+  const { draft, run, now, pairTranslating, tmPreparing, lastTranslation } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, lastTranslation, run }), [draft, lastTranslation, run]);
@@ -128,13 +127,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     [deferred, doc, runActive],
   );
   // What was not translated, or left to the user, by line.
-  const notices = useMemo(() => {
-    // What the press took as done shows from the start of the run: an edit of the source during it ends the line numbers.
-    const hand = handNotices?.source === deferred.draft.source ? handNotices.notices : [];
-    // Fewer paragraphs than the source is asked about, not told.
-    const current = runActive ? [] : noticesToSay(deferred.draft).filter(({ kind }) => kind !== 'short' && kind !== 'counted');
-    return deferred.draft.target.trim() ? [...hand, ...current] : [];
-  }, [deferred.draft, handNotices, runActive]);
+  const notices = useMemo(() => runActive || !deferred.draft.target.trim() ? []
+    : noticesToSay(deferred.draft).filter(({ kind }) => kind !== 'short' && kind !== 'counted'),
+  [deferred.draft, runActive]);
   const translating = run.kind === 'translate';
   // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
   const resumeRun = doc.canResumeTranslateRun();

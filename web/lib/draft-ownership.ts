@@ -2,8 +2,8 @@
 // Neither undo nor a cross-tab restore replays text matching.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, edit, offsets, plan, replace_pair, strip, translation_of,
-  type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
+  Document, edit, offsets, plan, strip, translation_of,
+  type DoneRow, type Notice, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
@@ -54,9 +54,6 @@ export function startDocument(draft: DraftLike): void {
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
-/** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
-export const isTaken = ({ kind }: Notice): boolean => kind === 'manual';
-
 /** Whether nothing of the source is left to translate or to ask about. */
 export const isTranslated = (draft: Draft): boolean => {
   const { pending, unresolved } = planOf(draft);
@@ -67,11 +64,10 @@ export const isTranslated = (draft: Draft): boolean => {
  * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
  * own: undone, it is asked again.
  */
-export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): { draft: Draft; notices: Notice[] } {
-  const next = { ...draft };
-  const { document, notices } = plan(documentOf(draft), { missing });
-  setDocument(next, document);
-  return { draft: next, notices: notices.filter(isTaken) };
+export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): Draft {
+  const next = { ...draft, alignments: null };
+  setDocument(next, plan(documentOf(draft), { missing }).document);
+  return next;
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
@@ -134,12 +130,6 @@ export function editedByHand(draft: Draft, source?: Range, target?: Range): bool
   return documentOf(draft).query({ op: 'edited', source: span(source), target: span(target) });
 }
 
-export function writePair(
-  doc: Document, change: TextChange, source: Range, at: Range, refs: readonly Ref[] = [], human = false,
-) {
-  return replace_pair(doc, source.start, source.end, change.start, change.oldEnd, change.inserted, refs, human, [at.start, at.end]);
-}
-
 type PairRanges = { source: Range; target: Range };
 export function segmentRows(draft: Draft, segments: readonly (PairRanges & { text: string })[]): DoneRow[] {
   return documentOf(draft).query({ op: 'segments', pairs: segments.map(({ source, target }) => ({ source, target })) });
@@ -158,43 +148,18 @@ export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUn
   setDocument(draft, doc);
 }
 
-/** Whether `held` calls some text translated that is still waiting. */
-function overstates(held: NonNullable<Draft['alignments']>, found: Plan, source: string): boolean {
-  const at = offsets(source);
-  return held.some(row => !!row.target && found.pending.some(slot => {
-    const [a, b] = [Math.max(slot.start, row.source.start), Math.min(slot.end, row.source.end)];
-    return a < b && !!strip(source.slice(at.unit(a), at.unit(b)));
-  }));
-}
-
-/**
- * The alignments of a copy without the translation state. It has nothing else to say what is translated, so there none
- * may call untranslated text translated.
- */
+/** v1-v7 compatibility projection. Never drives an edit, resume or structured export. */
 export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
-  const held = draft.alignments;
-  return held !== null && draft.target.trim() && overstates(held, planOf(draft), draft.source) ? null : held;
+  return documentOf(draft).query({ op: 'legacy' });
 }
 
-export function isUnsaid(draft: DraftLike): boolean {
-  return documents.get(draft)?.inferred ?? (draft.alignments === null && !!draft.target.trim());
-}
-
-/**
- * Whether it is known which part translates which: a person paired them, or this page's translations or the file say so
- * and not only the paragraphs. A saved file keeps both and not which page wrote the words, so this decides alike before
- * a save and after reopening.
- */
-export const pairingKnown = (draft: Draft) => draft.alignments !== null || documentOf(draft).info.linked;
+export const pairingKnown = (draft: Draft) => documentOf(draft).info.linked;
 
 export function isBrokenPair(draft: Draft, pair: PairRanges) {
   const target = translation_of(documentOf(draft), pair.source.start, pair.source.end);
   return target?.[0] !== pair.target.start || target?.[1] !== pair.target.end;
 }
 
-export function usesOwnershipForPairing(draft: DraftLike) {
-  return documentOf(draft).info.linked;
-}
 export function sameOwnershipForPairing(before: Draft, after: Draft) {
   return before === after || documentOf(before) === documentOf(after);
 }

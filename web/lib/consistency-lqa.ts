@@ -3,8 +3,9 @@
 // text kernel (`consistency-lqa-v1`, 0.3.0), plus synchronous session
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
-import { spliceTargetSpan, type RuntimeRecord } from './long-review.ts';
-import { remapForSplice } from './manuscript.js';
+import type { RuntimeRecord } from './long-review.ts';
+import { documentOf, setDocument } from './draft-ownership.ts';
+import { edit, offsets } from './ownership.ts';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -890,163 +891,34 @@ export async function planConsistencyPropagationFromExtraction(
 }
 
 const ISOLATED_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-const ANY_SURROGATE_RE = /[\uD800-\uDFFF]/;
 
-/**
- * Applies a set of non-overlapping document-level target patches so earlier
- * offsets remain exact, remapping any explicit alignments along the way.
- * When no explicit alignments are present, resolves scalar offsets and splices
- * the target in a single linear pass instead of copying the full string per patch.
- */
+/** Apply only the exact set that was previewed, as one undo step. */
 export function applyConsistencyPatchesToDraft(
   draft: Draft,
   patches: readonly ConsistencySegmentPatch[],
-): {
-  draft: Draft;
-  singleSplice: Splice | null;
-  appliedCount: number;
-  appliedSegments: number[];
-} {
-  if (patches.length === 0) {
-    return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
+): { draft: Draft; singleSplice: Splice | null; appliedCount: number; appliedSegments: number[] } {
+  const unchanged = { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
+  if (!patches.length) return unchanged;
+  const at = offsets(draft.target);
+  const edits = [];
+  let previous = at.length;
+  for (const { docSpan: { start, end, text }, replacement } of [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start)) {
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || start >= end || end > previous
+      || typeof replacement !== 'string' || !replacement.trim() || ISOLATED_SURROGATE_RE.test(replacement)
+      || text === replacement || draft.target.slice(at.unit(start), at.unit(end)) !== text) return unchanged;
+    edits.push({ side: 'target' as const, start, end, text: replacement });
+    previous = start;
   }
-
-  if (!draft.alignments?.length) {
-    const target = draft.target;
-    const bmpOnly = !ANY_SURROGATE_RE.test(target);
-    // Reversed first: of two that start together the one given first still wins below.
-    const byStartAsc = [...patches].reverse().sort((a, b) => a.docSpan.start - b.docSpan.start);
-
-    type LocatedPatch = {
-      patch: ConsistencySegmentPatch;
-      startUtf16: number;
-      endUtf16: number;
-    };
-    const valid: LocatedPatch[] = [];
-    let cursorUtf16 = 0;
-    let cursorScalar = 0;
-
-    const advanceToScalar = (wanted: number): number | null => {
-      if (!Number.isSafeInteger(wanted) || wanted < 0) return null;
-      if (bmpOnly) return wanted <= target.length ? wanted : null;
-      if (wanted < cursorScalar) {
-        cursorUtf16 = 0;
-        cursorScalar = 0;
-      }
-      while (cursorScalar < wanted && cursorUtf16 < target.length) {
-        const code = target.charCodeAt(cursorUtf16);
-        cursorUtf16 += (code >= 0xd800 && code <= 0xdbff && cursorUtf16 + 1 < target.length
-          && target.charCodeAt(cursorUtf16 + 1) >= 0xdc00 && target.charCodeAt(cursorUtf16 + 1) <= 0xdfff) ? 2 : 1;
-        cursorScalar += 1;
-      }
-      return cursorScalar === wanted ? cursorUtf16 : null;
-    };
-
-    for (const patch of byStartAsc) {
-      if (
-        typeof patch.replacement !== 'string'
-        || !patch.replacement.trim()
-        || ISOLATED_SURROGATE_RE.test(patch.replacement)
-        || patch.docSpan.text === patch.replacement
-      ) {
-        continue;
-      }
-      const startUtf16 = advanceToScalar(patch.docSpan.start);
-      const endUtf16 = startUtf16 === null ? null : advanceToScalar(patch.docSpan.end);
-      if (
-        startUtf16 === null
-        || endUtf16 === null
-        || startUtf16 > endUtf16
-        || target.slice(startUtf16, endUtf16) !== patch.docSpan.text
-      ) {
-        continue;
-      }
-      valid.push({ patch, startUtf16, endUtf16 });
-    }
-
-    // Preserve right-to-left overlap precedence: the rightmost valid patch wins.
-    const acceptedReversed: LocatedPatch[] = [];
-    let prevStart = Number.MAX_SAFE_INTEGER;
-    for (let i = valid.length - 1; i >= 0; i -= 1) {
-      const item = valid[i]!;
-      if (item.patch.docSpan.end > prevStart) continue;
-      prevStart = item.patch.docSpan.start;
-      acceptedReversed.push(item);
-    }
-    if (acceptedReversed.length === 0) {
-      return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
-    }
-
-    acceptedReversed.reverse();
-    const parts: string[] = [];
-    const appliedSegments: number[] = [];
-    let lastUtf16 = 0;
-    for (const { patch, startUtf16, endUtf16 } of acceptedReversed) {
-      parts.push(target.slice(lastUtf16, startUtf16), patch.replacement);
-      lastUtf16 = endUtf16;
-      appliedSegments.push(patch.segmentIndex);
-    }
-    parts.push(target.slice(lastUtf16));
-    const nextTarget = parts.join('');
-    appliedSegments.sort((a, b) => a - b);
-    const singleSplice: Splice | null = acceptedReversed.length === 1
-      ? {
-          start: acceptedReversed[0]!.patch.docSpan.start,
-          oldEnd: acceptedReversed[0]!.patch.docSpan.end,
-          newEnd: scalarOffset(acceptedReversed[0]!.patch.docSpan.start + scalarCount(acceptedReversed[0]!.patch.replacement)),
-        }
-      : null;
-    return {
-      draft: { ...draft, target: nextTarget, alignments: draft.alignments },
-      singleSplice,
-      appliedCount: appliedSegments.length,
-      appliedSegments,
-    };
-  }
-
-  const ordered = [...patches].sort((a, b) => b.docSpan.start - a.docSpan.start);
-  let currentTarget = draft.target;
-  let currentAlignments: Draft['alignments'] = draft.alignments;
-  const appliedSegments: number[] = [];
-  let singleSplice: Splice | null = null;
-  let prevStart = Number.MAX_SAFE_INTEGER;
-
-  for (const patch of ordered) {
-    if (patch.docSpan.end > prevStart) continue;
-    const out = spliceTargetSpan(currentTarget, patch.docSpan, patch.replacement);
-    if (out.target === undefined) continue;
-    prevStart = patch.docSpan.start;
-    currentAlignments = remapForSplice(
-      currentAlignments,
-      'target',
-      draft.source,
-      out.target,
-      patch.docSpan.start,
-      patch.docSpan.end,
-      scalarCount(patch.replacement),
-    );
-    currentTarget = out.target;
-    appliedSegments.push(patch.segmentIndex);
-    if (appliedSegments.length === 1) {
-      singleSplice = {
-        start: patch.docSpan.start,
-        oldEnd: patch.docSpan.end,
-        newEnd: out.span.end,
-      };
-    } else {
-      singleSplice = null;
-    }
-  }
-
-  if (appliedSegments.length === 0) {
-    return { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
-  }
-
-  appliedSegments.sort((a, b) => a - b);
+  const document = edit(documentOf(draft), edits);
+  const next = { ...draft, target: document.target, alignments: null };
+  setDocument(next, document);
+  const first = edits[0]!;
   return {
-    draft: { ...draft, target: currentTarget, alignments: currentAlignments },
-    singleSplice,
-    appliedCount: appliedSegments.length,
-    appliedSegments,
+    draft: next,
+    singleSplice: edits.length === 1
+      ? { start: first.start, oldEnd: first.end, newEnd: scalarOffset(first.start + scalarCount(first.text)) }
+      : null,
+    appliedCount: edits.length,
+    appliedSegments: patches.map(p => p.segmentIndex).sort((a,b) => a-b),
   };
 }

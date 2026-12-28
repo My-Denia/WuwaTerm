@@ -8,20 +8,16 @@ export { offsets };
 export type Ref = { kind: string; source: string; target: string };
 type Side = 'source' | 'target';
 type Span = [number, number];
-type Range_ = { start: number; end: number };
 // Python's `str.isspace()`, which is not JavaScript's `\s`: it has U+001C–U+001F and U+0085, and not U+FEFF.
 const OTHER = '\\t\\v\\f\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const WHITE = `${OTHER}\\r\\n`;
 export const SPACE = new RegExp(`[${WHITE}]`);
 const ROWS = new RegExp(`[^${WHITE}](?:[^\\r\\n]*[^${WHITE}])?`, 'g');
 const _NEWLINE = /\r\n|\r|\n/g;
-const INK = new RegExp(`[^${WHITE}]`);
-// A line with nothing but spaces; CRLF is one break, never two.
 const BLANK_LINE = new RegExp(`(?:\\r\\n|\\r(?!\\n)|\\n)[${OTHER}]*(?:\\r\\n|\\r|\\n)`);
 const _LINE = `[${OTHER}]*[^${WHITE}][^\\r\\n]*`;
 const PARAGRAPH = new RegExp(`${_LINE}(?:(?:\\r\\n|\\r|\\n)${_LINE})*`, 'g');
 
-const hasInk = (text: string) => INK.test(text);
 
 export function lstrip(text: string): string {
   let at = 0;
@@ -99,40 +95,6 @@ function _paragraphs(text: string, blank = BLANK_LINE.test(text)): Span[] {
   if (!blank) return _rows(text);
   return Array.from(text.matchAll(PARAGRAPH), m => [m.index, m.index + m[0].length]);
 }
-function _kept(source: string, done: readonly Range_[], pending: readonly Range_[]): Notice[] {
-  const breaks = Array.from(source.matchAll(_NEWLINE), match => match.index);
-  const rows = [...done.map(row => [row.start, row.end, 1]), ...pending.map(slot => [slot.start, slot.end, 0])] as
-    [number, number, number][];
-  const stretches: Notice[] = [];
-  let open = false;
-  for (const [a, b, kept] of rows.sort((x, y) => x[0] - y[0] || x[1] - y[1] || x[2] - y[2])) {
-    if (kept) {
-      const last = bisect(breaks, b - 1) + 1;
-      if (open) stretches.at(-1)!.last = last;
-      else stretches.push({ kind: 'kept', first: bisect(breaks, a) + 1, last });
-    }
-    open = !!kept;
-  }
-  return stretches;
-}
-
-export function kept_notices(source: string, { done, pending }: Plan): Notice[] {
-  const at = offsets(source);
-  const units = ({ start, end }: Range_) => ({ start: at.unit(start), end: at.unit(end) });
-  return _kept(source, done.map(units), pending.map(units));
-}
-const _seam = (before: string, after: string): string => (
-  before.charCodeAt(before.length - 1) < 128 || after.charCodeAt(0) < 128 ? ' ' : '');
-
-/**
- * Core starts the translation of a continuation on one line with a space. It separates the two and is no part of the
- * translation: the seam decides, and none is written where nothing or whitespace already stands `before`.
- */
-export function spacing(before: string, text: string): [string, string] {
-  if (!text.startsWith(' ')) return ['', text];
-  const core = text.slice(1);
-  return [!before || !hasInk(before) ? '' : _seam(before, core), core];
-}
 export type Splice = { side: Side; start: number; end: number; text: string; hand?: boolean };
 export type PairAction = 'align' | 'release' | 'pending' | 'omit' | 'confirm';
 export type Plan = {
@@ -197,9 +159,12 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
   const edits = typeof side === 'string' ? [{ side, start: value as number, end, text }] : side;
   if (!edits.length) return doc;
   if (typeof value === 'object') return doc.change({ op: 'edit', edits }, value);
+  const [snapshot, [info]] = doc.run<null>({ op: 'edit', edits });
   const texts = { source: doc.source, target: doc.target };
-  for (const { side, start, end, text } of edits) texts[side] = replace(texts[side], start, end, text);
-  return doc.change({ op: 'edit', edits }, texts);
+  for (const field of new Set(edits.map(e => e.side))) {
+    texts[field] = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: field })[1][1];
+  }
+  return new Document(texts, snapshot!, info!, doc.request);
 }
 
 const plans = new WeakMap<Document, Plan>();

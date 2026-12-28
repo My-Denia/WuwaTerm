@@ -1,7 +1,6 @@
 // The cursor, review filter and reuse actions address the same native units.
 // No paragraph-count fallback or separate index of inferred translations.
 import { documentOf, setDocument } from './draft-ownership.ts';
-import { remapForSplice, remapForTargetFill } from './manuscript.js';
 import { offsets, reuse, strip, type Document, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
 import { scalarOffset, type Draft, type ScalarOffset, type Span, type Splice } from './workbench-model.ts';
@@ -152,26 +151,14 @@ export function describeTmSegmentAlignment(active: TmActiveSegment): TmSegmentAl
   };
 }
 
-/** Reuse and propagation share a transaction. Only structured and legacy
- * files need an additional coordinate projection for their external rows. */
+/** Apply the choices to their original occurrences as one native edit. */
 export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: string }[]) {
   const current = memorySlots(draft);
   if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot !== current[slot.index])) return null;
   const matches = choices.map(({ slot: { sourceSpan: s, targetSpan: t }, text }): Reuse =>
     [[s.start, s.end], t ? [t.start, t.end] : null, text]);
   const { document, writes } = reuse(documentOf(draft), matches);
-  let { alignments, target } = draft;
-  if (alignments?.length) {
-    for (const { source: [a, b], at, over, prefix, suffix, written } of writes) {
-      const prev = offsets(target);
-      const size = offsets(written).length;
-      target = target.slice(0, prev.unit(at)) + written + target.slice(prev.unit(over?.[1] ?? at));
-      alignments = over
-        ? remapForSplice(alignments, 'target', draft.source, target, at, over[1], size)
-        : remapForTargetFill(alignments, draft.source, target, a, b, at, at + prefix.length, at + size - suffix.length, size);
-    }
-  }
-  const next = { ...draft, target: document.target, alignments };
+  const next = { ...draft, target: document.target, alignments: null };
   setDocument(next, document);
   const one = writes.length === 1 ? writes[0] : null;
   const splice = one ? {

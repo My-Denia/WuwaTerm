@@ -10,8 +10,6 @@ import {
   mentionId,
   reconcileChoices,
   recoverSpan,
-  remapForFreeEdit,
-  remapForSplice,
   validReport,
   validSpan,
 } from './manuscript.js';
@@ -43,7 +41,6 @@ import {
   MAX_CHOICES,
   MAX_UNDO,
   TYPING_COALESCE_MS,
-  alignmentNotice,
   chars,
   detailOf,
   emptyPromptReferencesData,
@@ -128,9 +125,6 @@ export function editText(
   const latest = reports.at(-1) ?? null;
   const sourceDirtyForTranslation = side === 'source' ? Boolean(value.trim() && draft.target.trim()) : false;
   const before = state.draft;
-  const base = open ? open.base : before;
-  const nextSource = side === 'source' ? value : draft.source;
-  const nextTarget = side === 'target' ? value : draft.target;
   // Never pass an incremental range hint during IME composition (or its closing commit against `open.base`),
   // or when the hint's revision does not match the controller's live text revision.
   const currentRevision = side === 'source' ? state.sourceRevision : state.targetRevision;
@@ -140,16 +134,12 @@ export function editText(
   // A verified editor range identifies which occurrence changed. Review
   // spans must follow the same occurrence as the manual alignment.
   const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
-  const alignments = open
-    ? remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget)
-    : splice ? remapForSplice(base.alignments, side, nextSource, nextTarget, splice.start, splice.oldEnd, splice.newEnd - splice.start)
-      : base.alignments;
   // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
   const replacedAll = side === 'source' && !!before.source && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
-  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments };
+  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: null };
   const { typed } = options;
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';
@@ -160,15 +150,12 @@ export function editText(
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
       ? changesFromEditor(typed) : undefined),
   }));
-  // An alignment left the list or lost its translation.
-  const touched = !!alignments && (alignments.length < base.alignments!.length
-    || alignments.some((row, i) => !row.target && base.alignments![i]!.target));
-  const message = alignmentNotice(base.alignments, alignments) ?? (latest ? 'editedText' : '');
+  const message = latest ? 'editedText' : '';
   const now = host.clock.now();
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
   const typing = host.rt.activeTypingTx;
-  const canCoalesce = allowCoalesce && !open && !composing && !touched
+  const canCoalesce = allowCoalesce && !open && !composing
     && typing !== null
     && typing.side === side
     && now - typing.at <= TYPING_COALESCE_MS
@@ -184,7 +171,7 @@ export function editText(
     serial = pushed.serial;
   }
   host.rt.future = [];
-  host.rt.activeTypingTx = allowCoalesce && !composing && !open && !touched && deltaLen <= 1 ? { side, at: now, serial } : null;
+  host.rt.activeTypingTx = allowCoalesce && !composing && !open && deltaLen <= 1 ? { side, at: now, serial } : null;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
   if (preserveTargetStream) {
@@ -230,14 +217,13 @@ export function editText(
   });
 }
 
-/** Alignments are cleared only when the pick changes the effective direction. */
 export function setDirection(host: WorkbenchHost, direction: Draft['direction']): void {
   const { draft } = host.getState();
   const next = { ...draft, direction };
   if (directionOf(next) === directionOf(draft)) {
     followDraft(draft, next);
     host.setState({ draft: next });
-  } else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
+  } else editDraft(host, next, 'directionChanged');
 }
 
 /** One editor history step for any pairing decision. The table in older
@@ -247,7 +233,7 @@ export function recordAlignment(
   host: WorkbenchHost, source: Span | null, target: Span | null,
   action: PairAction = 'align', shown = host.getState().draft,
 ): boolean {
-  const { draft, formatEnvelope, run, pairTranslating, tmPreparing, inFlight } = host.getState();
+  const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
   if (shown !== draft || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return false;
   const doc = documentOf(draft);
   if (action !== 'confirm' && (!source || !source.text.trim() || (action === 'align' && !target?.text.trim()))) {
@@ -256,7 +242,7 @@ export function recordAlignment(
   }
   const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: action === 'align' ? target : null }];
   if (!pairs.length) return false;
-  const next: Draft = { ...draft, alignments: formatEnvelope ? draft.alignments : null };
+  const next: Draft = { ...draft, alignments: null };
   try {
     setDocument(next, realign(doc, pairs, action));
   } catch {
@@ -284,7 +270,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
     target: nextDraft.target, alignments: nextDraft.alignments, applied: true, splice: applied.splice,
     reason: slot.targetSpan ? 'replaced' : 'inserted',
   };
-  const message = alignmentNotice(draft.alignments, nextDraft.alignments) ?? (reports.length ? 'editedText' : '');
+  const message = reports.length ? 'editedText' : '';
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
   );
@@ -439,9 +425,8 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   const state = host.getState();
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const alignments = remapForSplice(draft.alignments, 'target', draft.source, nextTarget, spliceStart, spliceEnd, replacementLength);
-  const next: Draft = { ...draft, target: nextTarget, alignments };
-  const message = alignmentNotice(draft.alignments, alignments) ?? (latest ? 'editedText' : '');
+  const next: Draft = { ...draft, target: nextTarget, alignments: null };
+  const message = latest ? 'editedText' : '';
   const { history } = host.pushUndo();
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
@@ -890,14 +875,14 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
 }
 
 function commitCompletedTranslation(host: WorkbenchHost, pending: PendingCompletedTranslation): void {
-  const { source, alignments, promptRefsOn, reply } = pending;
+  const { source, promptRefsOn, reply } = pending;
   const translated = reply.text;
   // What the translation was made into: the direction the service detected, else the one sent. Never stored as a pick.
   const translatedTo = pending.direction;
   const current = host.getState();
   const before = current.draft;
   const { history } = host.pushUndo();
-  const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
+  const translatedDraft: Draft = { ...before, target: translated, alignments: null };
   const { unit } = pending;
   const kind = reply.kind;
   const requestId = reply.request_id;
@@ -929,7 +914,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     translationStream: null,
     inFlight: false,
     sourceDirtyForTranslation: false,
-    notice: alignments !== null ? 'editedAlignments' : current.workspaceMode === 'quick' ? null : 'translatedInReview',
+    notice: current.workspaceMode === 'quick' ? null : 'translatedInReview',
     lastTranslation: {
       source, text: translated, kind, direction: translatedTo,
       dictionaryMiss: reply.dictionary_miss === true,

@@ -3,15 +3,14 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, changeOf, documentOf, isBrokenPair, isTaken, isTranslated, isUnsaid, pairingKnown, planOf,
-  sameOwnershipForPairing, segmentRows, setDocument, writePair,
+  answered, documentOf, isBrokenPair, isTranslated, pairingKnown, planOf,
+  sameOwnershipForPairing, segmentRows, setDocument,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
-import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
-import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill } from './manuscript.js';
-import { asked, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Rule } from './ownership.ts';
+import { contentHash, segmentInputs } from './long-review.ts';
+import { asked, land, land_over, mark, offsets, replace_pair, strip, type DoneRow, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -37,7 +36,6 @@ import type {
   TmRunReceipt,
 } from './workbench-model.ts';
 import {
-  alignmentNotice,
   chars,
   emptyPromptReferencesData,
   isRunActive,
@@ -54,20 +52,6 @@ import { directionOf } from './direction.js';
 
 const TRANSLATE_RUN_ITEMS = [{ key: 'tr', index: 0 }];
 
-/**
- * The pending ranges as a request names them. With alignments made by hand they are also cut at the rows still without a
- * translation, so that no unit runs two rows together.
- */
-function scopeOf(draft: Draft, pending: readonly Range[]): Range[] {
-  const cuts = (draft.alignments ?? []).flatMap(row => (row.target === null ? [row.source.start, row.source.end] : []));
-  if (!cuts.length) return pending.map(({ start, end }) => ({ start, end }));
-  const source = chars(draft.source);
-  return pending.flatMap(({ start, end }) => {
-    const at = [start, ...cuts.filter(cut => cut > start && cut < end).sort((a, b) => a - b), end];
-    return at.slice(1).flatMap((to, index) => (slice(source, at[index]!, to).trim() ? [{ start: at[index]!, end: to }] : []));
-  });
-}
-
 /** What a new run would translate, and how many units the editor's segments lead it to expect. Core's `start` corrects that. */
 export function buildTranslatePlan(
   host: WorkbenchHost,
@@ -81,7 +65,7 @@ export function buildTranslatePlan(
     return total ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, total } : null;
   }
   const source = chars(d.source);
-  const total = scopeOf(d, current.pending)
+  const total = current.pending
     .reduce((sum, range) => sum + segmentText(slice(source, range.start, range.end)).length, 0);
   return total ? { plan: { ...run, kind: 'resume' }, total } : null;
 }
@@ -101,8 +85,7 @@ const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
 function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
   if (directionOf(draft) !== plan.direction) return false;
   if (plan.staged) {
-    return draft.source === plan.source && draft.target === plan.expectedTarget
-      && sameAlignments(draft.alignments, plan.staged.baseAlignments);
+    return draft === plan.staged.base;
   }
   return !draft.target.trim() || planOf(draft).pending.length > 0;
 }
@@ -272,21 +255,6 @@ export async function documentBlocker(host: WorkbenchHost, source: string): Prom
 
 const translationKind = (kind: string) => (kind === 'noop' || kind === 'exact' || kind === 'fuzzy' || kind === 'llm' ? kind : null);
 
-/** The untranslated rows, cut so that the unit Core delivered has a row of its own to fill. */
-function rowsAround(alignments: NonNullable<Draft['alignments']>, source: string[], unit: Range): NonNullable<Draft['alignments']> {
-  const rows = alignments.flatMap(row => {
-    if (row.target !== null || row.source.end <= unit.start || unit.end <= row.source.start) return [row];
-    const [from, to] = [Math.max(row.source.start, unit.start), Math.min(row.source.end, unit.end)];
-    return [[row.source.start, from], [from, to], [to, row.source.end]].flatMap(([a, b]) => {
-      const [start, end] = core(source, a!, b!);
-      return end > start
-        ? [{ source: { start: scalarOffset(start), end: scalarOffset(end), text: slice(source, start, end) }, target: null }]
-        : [];
-    });
-  });
-  return rows.length > MAX_ALIGNMENTS ? alignments : rows;
-}
-
 // One per request, never used again: undo can bring back the marks of an earlier one.
 let requests = 0;
 
@@ -328,13 +296,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (!live()) return;
   const sentDraft = plan.staged ? plan.staged.draft : host.getState().draft;
   const planned = planOf(sentDraft);
-  // Said once, by the press that takes it in: translation the user wrote, and what an opened manuscript already holds.
-  let hand = planned.notices.filter(notice => isTaken(notice) || notice.kind === 'kept');
-  if (isUnsaid(sentDraft) && planned.pending.length) {
-    hand = [...hand.filter(notice => notice.kind !== 'kept'), ...kept_notices(sentDraft.source, planned)];
-  }
-  if (hand.length) host.setState({ handNotices: { source: sentDraft.source, notices: hand } });
-  const scope = scopeOf(sentDraft, planned.pending);
+  const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
     finishDone();
     return;
@@ -381,7 +343,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
-    const { document: landed, source: [a], at, over, prefix, suffix } = result;
+    const { document: landed, source: [a], at, over } = result;
     // The placement decision already knows which occurrence was written, even when several read alike.
     // land_over verified the live slice against these exact sent coordinates.
     const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
@@ -393,21 +355,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const machineSplice: Splice = {
       start: scalarOffset(at), oldEnd: scalarOffset(over?.[1] ?? at), newEnd: scalarOffset(at + replaceLen),
     };
-    let nextAlignments = workingDraft.alignments;
-    let lostAlignments: ReturnType<typeof alignmentNotice> = null;
-    if (plan.kind === 'blank') nextAlignments = nextAlignments === null ? null : [];
-    else if (nextAlignments?.length) {
-      const rows = over ? nextAlignments : rowsAround(nextAlignments, chars(workingDraft.source), unitCore);
-      nextAlignments = over
-        ? remapForSplice(rows, 'target', workingDraft.source, nextTarget, over[0], over[1], replaceLen)
-        : remapForTargetFill(
-            rows, workingDraft.source, nextTarget, unitCore.start, unitCore.end,
-            machineSplice.start, at + prefix.length, machineSplice.newEnd - suffix.length, replaceLen,
-          );
-      lostAlignments = alignmentNotice(rows, nextAlignments);
-    }
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
-    const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
+    const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: null };
     setDocument(nextDraft, landed);
     const delivery = references && receiptAt(nextDraft, unitCore.start);
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
@@ -440,7 +389,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       draft: nextDraft,
       ...(splices ? { splices } : {}),
       remember: Boolean(staged) || editedSince,
-      notice: lostAlignments ?? (done ? 'sem:translateRunDone' : null),
+      notice: done ? 'sem:translateRunDone' : null,
       extraPatch: () => {
         const liveState = host.getState();
         const stagedRefs = staged?.segmentPromptReferences
@@ -606,13 +555,13 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating) || !draft.source.trim()) return;
   const tmEntries = host.currentTmEntries();
   host.discardInFlight();
-  host.setState({ notice: null, error: null, tmReceipt: null, handNotices: null });
+  host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
     && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { stageUntilFirstSuccess: true })) return;
   const blank = emptyTranslation(draft);
   const built = buildTranslatePlan(host, blank);
   if (!built) return;
-  built.plan.staged = { draft: blank, baseAlignments: draft.alignments };
+  built.plan.staged = { draft: blank, base: draft };
   built.plan.expectedTarget = draft.target;
   host.rt.translateRun = built.plan;
   beginTranslateBatch(host, built);
@@ -623,9 +572,8 @@ export async function startTranslateRun(host: WorkbenchHost, missing?: Rule['mis
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
   const answer = missing && answered(state.draft, missing);
-  const d = answer ? answer.draft : state.draft;
+  const d = answer ?? state.draft;
   if (!d.source.trim()) return;
-  if (state.handNotices || answer) host.setState({ handNotices: answer ? { source: d.source, notices: answer.notices } : null });
   const tmEntries = host.currentTmEntries();
   if (!answer && tmEntries.length > 0 && memorySlots(d).length > 1) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, !d.target.trim());
@@ -954,7 +902,7 @@ export async function startIncrementalTmTranslateRun(
         draft: updatedDraft,
         structure: nextStructure,
         tmReceipt,
-        baseAlignments: startDraft.alignments,
+        base: startDraft,
         ...(recordTmPromptRefs ? {
           segmentPromptReferences: buildReusedPromptRefs(stagedSourceRevision, stagedTargetRevision),
         } : {}),
@@ -1030,8 +978,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   const gone = () => host.rt.disposed || host.rt.documentEpoch !== epoch || abort.signal.aborted;
   const changed = () => {
     const latest = host.getState().draft;
-    if (latest.source === d.source && latest.target === d.target && directionOf(latest) === directionOf(d)
-      && sameAlignments(latest.alignments, d.alignments) && sameOwnershipForPairing(latest, d)) return false;
+    if (directionOf(latest) === directionOf(d) && sameOwnershipForPairing(latest, d)) return false;
     host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
     return true;
   };
@@ -1077,7 +1024,6 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     host.rt.pairNumbers.delete(view.sCore);
     const curState = host.getState();
     const latest = curState.draft;
-    const tc = chars(latest.target);
     const region = view.pair.target;
     const kind = translationKind(segment.kind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segment.prompt_references, kind) : null;
@@ -1099,17 +1045,13 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         requestId: result.start.request_id || null,
       };
     };
-    const note = (nextDraft: Draft, splice: Splice, at: Range) => {
-      setDocument(nextDraft, writePair(documentOf(latest), changeOf(splice, nextDraft.target), range, at,
-        refsFrom(references?.items, directionOf(d))));
-    };
     const commitPair = (nextDraft: Draft, splice: Splice, notice: string) => {
       const pairRecord = buildPairRecord(nextDraft);
       const delivery = pairRecord && receiptAt(nextDraft, range.start);
       host.commit({
         draft: nextDraft,
         splices: { target: splice },
-        notice: alignmentNotice(latest.alignments, nextDraft.alignments) ?? notice,
+        notice,
         ...(pairRecord && delivery ? {
           extraPatch: () => ({
             segmentPromptReferences: {
@@ -1120,40 +1062,26 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
         } : {}),
       });
     };
-    if (isRetranslate) {
-      const [pad] = spacing(slice(tc, Math.max(region.core_start - 1, 0), region.core_start), segment.text);
-      const nextTarget = slice(tc, 0, region.core_start) + pad + said + slice(tc, region.core_end, tc.length);
-      const replacementLen = chars(pad + said).length;
-      const alignments = remapForSplice(latest.alignments, 'target', latest.source, nextTarget, region.core_start, region.core_end, replacementLen);
-      const nextDraft: Draft = { ...latest, target: nextTarget, alignments };
-      const splice: Splice = {
-        start: region.core_start,
-        oldEnd: region.core_end,
-        newEnd: scalarOffset(region.core_start + replacementLen),
-      };
-      note(nextDraft, splice, { start: region.core_start + pad.length, end: region.core_start + replacementLen });
-      commitPair(nextDraft, splice, 'sem:retranslated');
+    if (segment.core_start !== range.start || segment.core_end !== range.end || !said.trim()) {
+      host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
       return;
     }
-    const head = slice(tc, 0, region.start);
-    const ws = slice(tc, region.start, region.end);
-    const tail = slice(tc, region.end, tc.length);
-    const lead = head && !/\n[ \t\r]*\n[ \t\r]*$/u.test(head + ws) ? '\n\n' : '';
-    const trail = tail && !/^[ \t\r]*\n[ \t\r]*\n/u.test(tail) ? '\n\n' : '';
-    const [pad] = spacing((head + ws + lead).slice(-1), segment.text);
-    const nextTarget = head + ws + lead + pad + said + trail + tail;
-    const insertAt = chars(head + ws).length;
-    const coreStart = insertAt + chars(lead + pad).length;
-    const coreEnd = coreStart + chars(said).length;
-    const delta = chars(lead + pad + said + trail).length;
-    const alignments = remapForTargetFill(
-      latest.alignments, latest.source, nextTarget, view.pair.source.start, view.pair.source.end,
-      insertAt, coreStart, coreEnd, delta,
-    );
-    const nextDraft: Draft = { ...latest, target: nextTarget, alignments };
-    const splice: Splice = { start: scalarOffset(insertAt), oldEnd: scalarOffset(insertAt), newEnd: scalarOffset(insertAt + delta) };
-    note(nextDraft, splice, { start: coreStart, end: coreEnd });
-    commitPair(nextDraft, splice, 'sem:translated');
+    const before = documentOf(latest);
+    const evidence = refsFrom(references?.items, directionOf(d));
+    const request = ++requests;
+    const fill = isRetranslate ? null : land_over(mark(planOf(latest), request), request, latest.source,
+      range.start, range.end, segment.text, evidence);
+    if (!isRetranslate && !fill) {
+      host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
+      return;
+    }
+    const start = scalarOffset(fill?.at ?? region.core_start);
+    const oldEnd = scalarOffset(fill ? fill.over?.[1] ?? start : region.core_end);
+    const landed = fill?.document ?? replace_pair(before, range.start, range.end, start, oldEnd, segment.text, evidence);
+    const nextDraft = { ...latest, target: landed.target, alignments: null };
+    setDocument(nextDraft, landed);
+    const newEnd = scalarOffset(oldEnd + offsets(landed.target).length - offsets(latest.target).length);
+    commitPair(nextDraft, { start, oldEnd, newEnd }, isRetranslate ? 'sem:retranslated' : 'sem:translated');
   } catch (cause) {
     if (!gone()) {
       host.commit({ semantic: x => x, notice: cause instanceof NetworkError ? 't:networkFailed' : 't:fallback', remember: false });

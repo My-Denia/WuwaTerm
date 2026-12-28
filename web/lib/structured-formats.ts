@@ -23,7 +23,7 @@ import {
 } from './structure-worker-client.ts';
 import type { UiLanguage } from './ui-language.ts';
 import type {
-  AlignmentItem,
+  AlignmentItem, UnitSlots,
   FormatsParseData,
   FormatsProofsheetData,
   FormatsValidateSlotsData,
@@ -160,7 +160,7 @@ export type StructuredExportOptions = {
   sourceText?: string;
   bilingual?: boolean;
   bilingualOrder?: 'target-first' | 'source-first';
-  alignments?: readonly Alignment[] | null;
+  alignments?: readonly Alignment[] | UnitSlots | null;
   includeSrtMetrics?: boolean;
 };
 
@@ -176,7 +176,7 @@ export type StructuredExportResult = {
 
 export type SubtitleQaOptions = {
   sourceText?: string | null;
-  alignments?: readonly Alignment[] | null;
+  alignments?: readonly Alignment[] | UnitSlots | null;
   preset: SrtQaPreset;
   thresholds?: SrtQaThresholdOverrides | null;
   reportUntranslated?: boolean;
@@ -185,7 +185,7 @@ export type SubtitleQaOptions = {
 
 export type ProofsheetExportOptions = {
   sourceText?: string | null;
-  alignments?: readonly Alignment[] | null;
+  alignments?: readonly Alignment[] | UnitSlots | null;
   segmentNotes?: Readonly<Record<number, string>> | null;
   delimiter?: ProofsheetDelimiter;
   includeBom?: boolean;
@@ -407,22 +407,9 @@ function toWebAlignments(items: AlignmentItem[] | null): Alignment[] | null {
   }));
 }
 
-function toKernelAlignments(items: readonly Alignment[] | null | undefined): AlignmentItem[] | null {
+function toKernelAlignments(items: readonly Alignment[] | UnitSlots | null | undefined): AlignmentItem[] | UnitSlots | null {
   if (!items) return null;
-  return items.map(item => ({
-    source: {
-      start: Number(item.source.start),
-      end: Number(item.source.end),
-      text: item.source.text,
-    },
-    target: item.target
-      ? {
-          start: Number(item.target.start),
-          end: Number(item.target.end),
-          text: item.target.text,
-        }
-      : null,
-  }));
+  return 'units' in items ? items : [...items];
 }
 
 function toEnvelope(data: FormatsParseData, raw: string): StructuredFormatEnvelope {
@@ -709,7 +696,7 @@ export async function validateStructuredSlots(
   targetText: string,
   options: {
     sourceText?: string | null;
-    alignments?: readonly Alignment[] | null;
+    alignments?: readonly Alignment[] | UnitSlots | null;
     expectedRawSha256?: string | null;
     expectedSourceSlotsSha256?: string | null;
   } = {},

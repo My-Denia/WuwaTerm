@@ -1,7 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { readTranslationState } from './draft-ownership.ts';
+import { documentOf, readTranslationState } from './draft-ownership.ts';
 import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -424,7 +424,7 @@ export async function exportStructured(
   try {
     const result = await exportStructuredDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       bilingual: options.bilingual === true,
     });
     const live = host.getState();
@@ -526,7 +526,7 @@ export async function runSubtitleQa(
   try {
     const data = await runSubtitleQaDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       preset,
       ...(options.thresholds !== undefined ? { thresholds: options.thresholds } : {}),
       ...(options.reportUntranslated !== undefined ? { reportUntranslated: options.reportUntranslated } : {}),
@@ -660,7 +660,7 @@ export async function exportProofsheet(
   try {
     const result = await exportProofsheetDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       segmentNotes,
       delimiter,
       includeBom,

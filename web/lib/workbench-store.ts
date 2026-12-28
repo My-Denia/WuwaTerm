@@ -3,7 +3,6 @@
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
 import { alignmentsForCopy, hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
-import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
@@ -132,13 +131,6 @@ export const PRECEDENTS_DEFAULT_ON = true;
 export const chars = (text: string) => Array.from(text);
 export const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
 export const sliceEquals = (text: string, span: Span | null) => !!span && slice(chars(text), span.start, span.end) === span.text;
-
-/**
- * The notice of an edit transaction that touched explicit alignments: `editedAlignments` when it left none of them,
- * `editedAlignmentsPartial` when it took only some out, else null (kept, shifted, resized or emptied-target entries only).
- */
-export const alignmentNotice = (prev: Draft['alignments'], next: Draft['alignments']): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
-  !prev?.length || !next || next.length >= prev.length ? null : next.length ? 'editedAlignmentsPartial' : 'editedAlignments';
 
 /**
  * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
@@ -295,11 +287,6 @@ export type WorkbenchSnapshot = {
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
   segmentDraft: SegmentDraft | null;
-  /**
-   * What the last press said about translation the user wrote: the run takes it in as done, so the draft no longer
-   * reports it afterwards. Holds while the source is the one it names lines of.
-   */
-  handNotices: { source: string; notices: Notice[] } | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -374,8 +361,7 @@ export type TranslateRunPlan = {
     draft: Draft;
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;
-    /** The alignments the run started from; a later change to them ends the staged commit (compared by value, never serialized). */
-    baseAlignments: Draft['alignments'];
+    base: Draft;
     segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
   /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
@@ -618,12 +604,13 @@ export function manuscriptBody(
   // restore the encoded translationState so workfileParts computes the exact same pairing.
   if (state && !hasDocument(nextDraft)) readTranslationState(nextDraft, state);
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
-  const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
+  const alignments = alignmentsForCopy(nextDraft);
+  const draft = state ? nextDraft : { ...nextDraft, alignments };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
   const listed = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft);
   const base = {
-    ...draft,
+    ...draft, alignments,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
