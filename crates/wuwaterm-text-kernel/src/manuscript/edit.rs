@@ -73,7 +73,7 @@ impl Document {
         Ok(())
     }
 
-    /// Only the immediately preceding intact block can be moved. All
+    /// Only one intact block can be moved. All
     /// positions are relative to that block, including repeated words and
     /// multiple translation units on one line. Never search by paragraph.
     fn paste(&mut self, cut: &Cut, start: usize) {
@@ -167,9 +167,10 @@ impl Document {
         // line is a new occurrence, not an extension of either paragraph.
         let mut owner = None;
         let moving = !program
-            && lo == hi
-            && touched.is_empty()
             && writing
+            && touched
+                .iter()
+                .all(|&i| includes(r, self.units[i].range(side).unwrap()))
             && prior_cut
                 .as_ref()
                 .is_some_and(|c| !c.units.is_empty() && c.text == insert.trim_matches(space));
@@ -197,7 +198,7 @@ impl Document {
         // Preserve only unique whole unchanged rows in a replacement of
         // several units. There's no "line i must still mean line i" rule.
         let mut retained = HashMap::new();
-        let many = touched.len() > 1 && !program && writing;
+        let many = touched.len() > 1 && !program && writing && !moving;
         if many {
             let mut fresh = HashMap::new();
             for span in rows(body, after, false) {
@@ -224,6 +225,7 @@ impl Document {
         }
 
         let mut taken = vec![];
+        let mut partial = false;
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
         let mut fill = side == Source && writing && owner.is_none();
@@ -340,6 +342,7 @@ impl Document {
                 }
                 let unanchored_cut =
                     removed && includes(span, r) && prior.slice(lo..hi).chars().any(line_break);
+                partial |= unanchored_cut;
                 if many || lo == hi && breaks(insert).count() > 1 && writing || unanchored_cut {
                     // A newly inserted paragraph through a single pair has
                     // no image in the target. Keep both texts for review.
@@ -375,7 +378,7 @@ impl Document {
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
-        if !taken.is_empty() {
+        if !taken.is_empty() || partial {
             let old = old.unwrap();
             let mut copied = HashSet::new();
             if side == Source {
@@ -408,7 +411,23 @@ impl Document {
                 }
             }
             let value = text(&prior, old);
-            if !copied.is_empty() || prior_cut.as_ref().is_some_and(|p| p.text == value) {
+            if let Some(other) = prior_cut.as_ref().filter(|p| p.text == value) {
+                // Consecutive identical cuts do not identify a clipboard
+                // owner. Neither target can safely be ordered again.
+                if side == Target {
+                    let ids: HashSet<_> = other
+                        .units
+                        .iter()
+                        .chain(&taken)
+                        .map(|u| &u.record.id)
+                        .collect();
+                    for u in items.iter_mut().filter(|u| ids.contains(&u.record.id)) {
+                        u.reset(Doubt);
+                    }
+                }
+                taken.clear();
+            }
+            if !copied.is_empty() || partial {
                 taken.clear();
             }
             self.cut = Some(Arc::new(Cut {
@@ -417,6 +436,16 @@ impl Document {
                 from: old[0],
                 units: taken,
             }));
+        }
+        // A separator edit or an inline correction of a *different* unit
+        // on the same side leaves the detached block intact. An edit of
+        // the partner, a new paste or a program write ends the move.
+        if !program
+            && self.cut.is_none()
+            && !moving
+            && (old.is_none() && !writing || owner.is_some())
+        {
+            self.cut = prior_cut.clone();
         }
         if !program && writing {
             if moving {
