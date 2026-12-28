@@ -67,8 +67,9 @@ impl Document {
                 return Err(INVALID.into());
             }
             // A prefix-first diff without an editor selection cannot tell
-            // which copy was inserted or deleted. Enclose every equivalent
-            // position before mapping units or pending request tickets.
+            // which copy was inserted or deleted. Include a whole earlier
+            // candidate, without touching a neighbour just because its last
+            // punctuation or newline happened to match.
             if inferred && start > 0 && (text.is_empty() || start == end) {
                 let body = self.body(side);
                 let equal = if text.is_empty() {
@@ -85,8 +86,17 @@ impl Document {
                         .count()
                 };
                 if equal != 0 {
-                    r[0] -= equal;
-                    text.insert_str(0, &body.slice(r[0]..start).to_string());
+                    if let Some(earliest) = self
+                        .units
+                        .iter()
+                        .filter_map(|u| u.range(side))
+                        .filter(|&[a, b]| a >= start - equal && b <= start)
+                        .map(|[a, _]| a)
+                        .min()
+                    {
+                        r[0] = earliest;
+                        text.insert_str(0, &body.slice(earliest..start).to_string());
+                    }
                 }
             }
             if side == Source {
@@ -425,7 +435,20 @@ impl Document {
                     u.reset(Doubt)
                 }
             }
-            if let Some(transfer) = transfer.filter(|_| whole_units) {
+            // After consecutive cuts of identical translations, a plain
+            // paste cannot tell which source is missing. Only the clipboard
+            // entry can reinstate one. Do not put both back on the queue.
+            if let Some(c) = prior_cut
+                .as_ref()
+                .filter(|c| side == Target && c.text == text(&prior, old))
+            {
+                let removed: HashSet<_> =
+                    c.units.iter().chain(&taken).map(|u| &u.record.id).collect();
+                for u in items.iter_mut().filter(|u| removed.contains(&u.record.id)) {
+                    u.reset(Doubt)
+                }
+            }
+            if let Some(transfer) = transfer.clone().filter(|_| whole_units) {
                 self.cut = Some(Arc::new(Cut {
                     transfer,
                     side,
@@ -464,7 +487,7 @@ impl Document {
         if side == Source
             && !program
             && !moving
-            && prior_cut.is_some()
+            && (prior_cut.is_some() || (transfer.is_some() && !self.orphans.is_empty()))
             && writing
             && owner.is_none()
         {
