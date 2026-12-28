@@ -655,12 +655,13 @@ fn finish_pairs(
     tgt_chars: &[char],
     pairs: Vec<RawPair>,
     limit: usize,
-    merge_limit: usize,
+    merge: bool,
+    rows: &[SpanBounds],
 ) -> Vec<SegmentPair> {
     let mut merged: Vec<RawPair> = Vec::with_capacity(pairs.len());
-    let mut rows = 0;
+    let mut window_end = usize::MAX;
     for pair in pairs {
-        if rows < merge_limit
+        if merge
             && let Some(prev) = merged.last_mut()
             && prev.status == PairStatus::Ready
             && pair.status == PairStatus::Ready
@@ -671,15 +672,21 @@ fn finish_pairs(
             let (_, s_b) = segment_core_chars(src_chars, pair.s_start, pair.s_end);
             let (t_a, _) = segment_core_chars(tgt_chars, prev.t_start, prev.t_end);
             let (_, t_b) = segment_core_chars(tgt_chars, pair.t_start, pair.t_end);
-            if s_b - s_a <= limit && t_b - t_a <= limit {
+            if s_b <= window_end && s_b - s_a <= limit && t_b - t_a <= limit {
                 prev.s_end = pair.s_end;
                 prev.t_end = pair.t_end;
-                rows += 1;
                 continue;
             }
         }
+        // A long unit can yield hundreds of sentence fragments. Only
+        // document rows count against the API's alignment budget.
+        if merge && rows.len() > crate::formats::MAX_AUTO_ALIGNMENTS {
+            let first = rows.partition_point(|row| row.1 <= pair.s_start);
+            window_end = rows
+                .get(first + crate::formats::MAX_AUTO_ALIGNMENTS)
+                .map_or(usize::MAX, |row| row.0);
+        }
         merged.push(pair);
-        rows = 1;
     }
 
     let result: Vec<SegmentPair> = merged
@@ -779,7 +786,7 @@ pub fn pair_chars(
         }
     }
 
-    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit, usize::MAX))
+    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit, true, &[]))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -934,7 +941,7 @@ pub fn pair_chars_with_gaps(
             pairs.extend(classify_region_pair(src_chars, tgt_chars, r, limit, true));
         }
         return Ok((
-            finish_pairs(src_chars, tgt_chars, pairs, limit, usize::MAX),
+            finish_pairs(src_chars, tgt_chars, pairs, limit, true, &[]),
             SEGMENTATION_VERSION,
         ));
     }
@@ -1129,13 +1136,8 @@ pub(crate) fn pair_regions(
             tgt_chars,
             pairs,
             limit,
-            if !merge {
-                1
-            } else if decisions.is_empty() {
-                usize::MAX
-            } else {
-                crate::formats::MAX_AUTO_ALIGNMENTS
-            },
+            merge,
+            if decisions.is_empty() { &[] } else { src_spans },
         ),
         version,
     )
