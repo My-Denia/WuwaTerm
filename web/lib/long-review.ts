@@ -6,13 +6,12 @@
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
 import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
-import { scalarLength } from './editor-coords.ts';
-import { MAX_ALIGNMENTS, MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
-import type { AlignmentRow } from './ownership.ts';
+import { offsets, scalarLength } from './editor-coords.ts';
+import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
 import { diffSplice, shiftSpan } from './semantic-run.js';
 import {
-  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, type KnownRow,
+  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION,
 } from './segmentation.ts';
 import { sha256Hex } from './sha256.js';
 import {
@@ -192,29 +191,8 @@ const EMPTY_KEY = '[]';
 
 const scalars = (text: string): string[] => Array.from(text);
 const sliceOf = (chars: readonly string[], start: number, end: number): string => chars.slice(start, end).join('');
-const SCALAR_DOC_LIMIT = 2;
-const docScalarCache = new Map<string, string[]>();
-/**
- * The scalars of a whole document text, read-only shared, cached by the text itself (strings are immutable, so a hit is exact). The
- * cache holds one document: its source and its target. A render pass reads both as scalar arrays, and rebuilding them for every pass
- * is a whole-document allocation on each keystroke. A hit moves the text to the end, so typing in the target, which makes a new
- * target text on every keystroke, evicts the target text it replaced and never the source.
- */
-const docScalars = (text: string): readonly string[] => {
-  const cached = docScalarCache.get(text);
-  if (cached !== undefined) {
-    docScalarCache.delete(text);
-    docScalarCache.set(text, cached);
-    return cached;
-  }
-  const list = scalars(text);
-  if (docScalarCache.size >= SCALAR_DOC_LIMIT) {
-    const oldest = docScalarCache.keys().next().value;
-    if (oldest !== undefined) docScalarCache.delete(oldest);
-  }
-  docScalarCache.set(text, list);
-  return list;
-};
+type TextIndex = ReturnType<typeof offsets>;
+const slice = (at: TextIndex, a: number, b: number) => at.text.slice(at.unit(a), at.unit(b));
 const hex = (x: unknown): x is string => typeof x === 'string' && HEX.test(x);
 const replaceAt = <T>(list: readonly T[], i: number, value: T): T[] => list.map((x, j) => (j === i ? value : x));
 const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }): boolean => a.start === b.start && a.end === b.end;
@@ -299,6 +277,8 @@ export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): 
   return (!!draft.source || !!draft.target) && documentOf(draft).info.segmented;
 }
 
+type Link = [ScalarOffset, ScalarOffset, ScalarOffset, ScalarOffset];
+
 /** Both workbenches request the same review windows. A window can merge
  * units or split a large one for checking, without changing their identity. */
 export function labelledPairs(
@@ -306,7 +286,8 @@ export function labelledPairs(
   options: { limit?: number; merge?: boolean } = {},
 ) {
   return documentOf(draft).query<{
-    pairs: Pair[]; version: string; reasons: (ManualReason | null)[]; proportionalCuts: boolean[]; rows: KnownRow[] | null;
+    pairs: Pair[]; version: string; reasons: (ManualReason | null)[]; proportionalCuts: boolean[];
+    whole: Link[] | null; windows: Link[][] | null;
   }>({ op: 'review', limit: options.limit ?? SEGMENT_LIMIT, merge: options.merge !== false });
 }
 
@@ -314,22 +295,18 @@ export function labelledPairs(
 export function extractPairCores(
   draft: Pick<Draft, 'source' | 'target'>,
   pairs: readonly Pair[],
-): {
-  sArr: readonly string[] | null;
-  tArr: readonly string[] | null;
-  cores: { range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string }[];
-} {
-  const sArr = scalarLength(draft.source) === draft.source.length ? null : scalars(draft.source);
-  const tArr = scalarLength(draft.target) === draft.target.length ? null : scalars(draft.target);
-  const cores = pairs.map(pair => {
+) {
+  const s = offsets(draft.source);
+  const t = offsets(draft.target);
+  return pairs.map(pair => {
     const range: SegmentRange = {
       source_start: pair.source.core_start,
       source_end: pair.source.core_end,
       target_start: pair.target.core_start,
       target_end: pair.target.core_end,
     };
-    const sourceCore = sArr ? sliceOf(sArr, range.source_start, range.source_end) : draft.source.slice(range.source_start, range.source_end);
-    const targetCore = tArr ? sliceOf(tArr, range.target_start, range.target_end) : draft.target.slice(range.target_start, range.target_end);
+    const sourceCore = slice(s, range.source_start, range.source_end);
+    const targetCore = slice(t, range.target_start, range.target_end);
     return {
       range,
       sourceCore,
@@ -338,7 +315,6 @@ export function extractPairCores(
       targetHash: contentHash(targetCore),
     };
   });
-  return { sArr, tArr, cores };
 }
 
 /** The pairs of labelledPairs. */
@@ -372,96 +348,26 @@ export function contentHash(core: string): string {
   return hash;
 }
 
-const clip = (span: { start: number; end: number }, from: number, to: number): { start: number; end: number } | null => {
-  const start = Math.max(span.start, from);
-  const end = Math.min(span.end, to);
-  return start < end ? { start, end } : null;
-};
-
-/**
- * The `alignments` list a segment request sends (SPEC "Segment request"), or null when the manuscript's alignments is null. Each
- * alignment is clipped to the cores and rebased; its text is the core slice; one whose source or non-null target misses its core is
- * left out. Keys in the order source, target and start, end, text.
- */
-export function alignmentList(
-  alignments: readonly AlignmentRow[] | null,
-  source: string | readonly string[],
-  target: string | readonly string[],
-  range: SegmentRange,
-): Alignment[] | null {
-  if (alignments === null) return null;
-  const sliceText = (input: string | readonly string[], start: number, end: number): string => {
-    if (typeof input !== 'string') return sliceOf(input, start, end);
-    return scalarLength(input) === input.length ? input.slice(start, end) : sliceOf(scalars(input), start, end);
-  };
-  const sArr = typeof source === 'string' && scalarLength(source) !== source.length ? scalars(source) : source;
-  const tArr = typeof target === 'string' && scalarLength(target) !== target.length ? scalars(target) : target;
-  const list: Alignment[] = [];
-  for (const item of alignments) {
-    const sourceRange = clip(item.source, range.source_start, range.source_end);
-    if (sourceRange === null) continue;
-    let targetSide: Span | null = null;
-    if (item.target !== null) {
-      const targetRange = clip(item.target, range.target_start, range.target_end);
-      if (targetRange === null) continue;
-      targetSide = {
-        start: scalarOffset(targetRange.start - range.target_start),
-        end: scalarOffset(targetRange.end - range.target_start),
-        text: sliceText(tArr, targetRange.start, targetRange.end),
-      };
-    }
-    list.push({
-      source: {
-        start: scalarOffset(sourceRange.start - range.source_start),
-        end: scalarOffset(sourceRange.end - range.source_start),
-        text: sliceText(sArr, sourceRange.start, sourceRange.end),
-      },
-      target: targetSide,
-    });
-  }
-  return list;
+/** Only materialise text when a request or the file needs it. The document
+ * supplies the applicable spans in local Unicode scalar offsets, already
+ * clipped to both cores. Preserve field order for the v3 request digest. */
+function requestAlignments(links: Link[] | null, source: string, target: string): Alignment[] | null {
+  if (links === null) return null;
+  if (!links.length) return [];
+  const s = offsets(source);
+  const t = offsets(target);
+  return links.map(([a, b, x, y]) => ({
+    source: { start: a, end: b, text: slice(s, a, b) },
+    target: { start: x, end: y, text: slice(t, x, y) },
+  }));
 }
 
-/** `"automatic"` for null alignments, else the SHA-256 of the list's minified JSON (`[]` included). Same arguments as alignmentList. */
-export function alignmentInput(
-  alignments: readonly Alignment[] | null,
-  source: string | readonly string[],
-  target: string | readonly string[],
-  range: SegmentRange,
-): string {
-  const list = alignmentList(alignments, source, target, range);
-  return list === null ? 'automatic' : sha256Hex(JSON.stringify(list));
-}
-
-/**
- * Clip the native review window to its core. Only a plain-text check can
- * omit the list and delegate pairing to Core. An explicit list stays explicit.
- */
-function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange, sourceCore: string, targetCore: string): Alignment[] | null {
-  if (rows === null) return null;
-  if (rows.length > MAX_ALIGNMENTS) throw new RangeError('review window exceeds the alignment limit');
-  const from = range.source_start;
-  const to = range.target_start;
-  return alignmentList(
-    rows.map(({ source, target }) => ({
-      source: { start: source[0] - from, end: source[1] - from }, target: target && { start: target[0] - to, end: target[1] - to },
-    })),
-    sourceCore, targetCore,
-    { source_start: scalarOffset(0), source_end: scalarOffset(range.source_end - from), target_start: scalarOffset(0), target_end: scalarOffset(range.target_end - to) },
-  );
-}
-
-/** The `alignments` a review of the whole draft sends, as `segmentInputs` reads them for one segment. */
 export function reviewAlignments(draft: Draft): Alignment[] | null {
-  if (isLong(draft)) return [];
-  return requestAlignments(labelledPairs(draft).rows, {
-    source_start: scalarOffset(0), source_end: scalarOffset(scalarLength(draft.source)),
-    target_start: scalarOffset(0), target_end: scalarOffset(scalarLength(draft.target)),
-  }, draft.source, draft.target);
+  return isLong(draft) ? [] : segmentInputs(draft).whole;
 }
 
 type Origins = { keys: (string | null)[]; index: Map<string, number> };
-type ReviewInputs = { long: boolean; items: SegmentInput[]; version: string; origins(): Origins };
+type ReviewInputs = { whole: Alignment[] | null; long: boolean; items: SegmentInput[]; version: string; origins(): Origins };
 const infoCache = new WeakMap<object, ReviewInputs>();
 
 /**
@@ -476,19 +382,10 @@ export function segmentInputs(
   const cached = infoCache.get(revision);
   if (cached) return cached;
   const labelled = labelledPairs(draft);
-  const { cores } = extractPairCores(draft, labelled.pairs);
-  const { rows } = labelled;
-  let first = 0;
+  const cores = extractPairCores(draft, labelled.pairs);
   const items: SegmentInput[] = labelled.pairs.map((pair, idx) => {
     const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[idx]!;
-    // Rows and segments both ascend: each search goes on from the last.
-    let within: readonly KnownRow[] | null = null;
-    if (rows) {
-      while (first < rows.length && rows[first]!.source[1] <= range.source_start) first += 1;
-      let last = first;
-      while (last < rows.length && rows[last]!.source[0] < range.source_end) last += 1;
-      within = rows.slice(first, last);
-    }
+    const within = labelled.windows === null ? null : labelled.windows[idx]!;
     const manualReason = labelled.reasons[idx];
     const proportionalCut = labelled.proportionalCuts[idx];
     // Only a check and a save ask for these two, and this runs on every keystroke.
@@ -501,7 +398,7 @@ export function segmentInputs(
       targetCore,
       sourceHash,
       targetHash,
-      get alignments() { return alignments === undefined ? alignments = requestAlignments(within, range, sourceCore, targetCore) : alignments; },
+      get alignments() { return alignments === undefined ? alignments = requestAlignments(within, sourceCore, targetCore) : alignments; },
       get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
       ...(manualReason ? { manualReason } : {}),
       ...(proportionalCut ? { proportionalCut: true } : {}),
@@ -509,12 +406,14 @@ export function segmentInputs(
   });
   // Only needed when a result crosses a revision (editing or history).
   let origins: Origins | undefined;
+  let whole: Alignment[] | null | undefined;
   const value = {
+    get whole() { return whole === undefined ? whole = requestAlignments(labelled.whole, draft.source, draft.target) : whole; },
     long: isLong(draft), items, version: labelled.version,
     origins() {
       if (!origins) {
         const keys = documentOf(draft).query<(string | null)[]>({
-          op: 'review_origins', ranges: items.map(({ range }) => [range.source_start, range.source_end]),
+          op: 'review_keys', ranges: items.map(({ range: r }) => [[r.source_start, r.source_end], [r.target_start, r.target_end]]),
         });
         const index = new Map<string, number>();
         keys.forEach((key, i) => { if (key) index.set(key, i); });
@@ -953,15 +852,12 @@ export function reviewIndex(
   if (sent?.pair.status !== status) return null;
   const now = segmentInputs(to);
   if (before === now) return sent.pair.index;
-  if (documentOf(from).info.id !== documentOf(to).info.id) return null;
   const key = before.origins().keys[index];
   if (!key) return null;
   const at = now.origins().index.get(key);
   if (at === undefined) return null;
   const current = now.items[at];
-  return current?.pair.status === status && current.sourceHash === sent.sourceHash
-    && current.targetHash === sent.targetHash && current.alignmentInput === sent.alignmentInput
-    ? current.pair.index : null;
+  return current?.pair.status === status ? current.pair.index : null;
 }
 
 /** A review may finish after the undo snapshot was taken. Keep only the
@@ -1669,13 +1565,11 @@ function uncheckedHolding(spellings: readonly string[], unchecked: readonly Fold
     .map(u => u.index + 1).sort((a, b) => a - b);
 }
 
-// The text around a span, read from the scalar array (a long text is not rescanned per occurrence); null when the span does not read
-// `expected` there.
-function contextOf(chars: readonly string[], start: number, end: number, expected: string): Snippet | null {
-  if (end > chars.length || sliceOf(chars, start, end) !== expected) return null;
+function contextOf(at: TextIndex, start: number, end: number, expected: string): Snippet | null {
+  if (end > at.length || slice(at, start, end) !== expected) return null;
   const from = Math.max(0, start - GROUP_CONTEXT_RADIUS);
-  const to = Math.min(chars.length, end + GROUP_CONTEXT_RADIUS);
-  return { before: sliceOf(chars, from, start), hit: expected, after: sliceOf(chars, end, to), clippedBefore: from > 0, clippedAfter: to < chars.length };
+  const to = Math.min(at.length, end + GROUP_CONTEXT_RADIUS);
+  return { before: slice(at, from, start), hit: expected, after: slice(at, end, to), clippedBefore: from > 0, clippedAfter: to < at.length };
 }
 // The sentence of a core that sits where the hit sits in its own core, by relative position: an estimate, said so by `approximate`.
 // Shown when the finding has no target span, so a place with no hit still shows the translation around it.
@@ -1731,8 +1625,8 @@ export function groupTermOccurrences(
   direction: Direction,
   unchecked: readonly UncheckedSegment[] = [],
 ): TermGroup[] {
-  const s = docScalars(source);
-  const t = docScalars(target);
+  const s = offsets(source);
+  const t = offsets(target);
   // Normalized once per pass: every group asks every unchecked segment again.
   const foldedUnchecked: FoldedUnchecked[] = unchecked.map(u => ({ index: u.index, core: NFKC(u.sourceCore) }));
   const exact = new Map<string, { surface: string; items: Occurrence[] }>();
@@ -1769,7 +1663,7 @@ export function groupTermOccurrences(
         coreTarget: finding.target_span,
         sourceContext: contextOf(s, docSource.start, docSource.end, docSource.text),
         targetContext: docTarget ? contextOf(t, docTarget.start, docTarget.end, docTarget.text) : null,
-        targetExcerpt: docTarget ? null : sentenceExcerpt(sliceOf(t, seg.target_start, seg.target_end), sourceLength > 0 ? finding.source_span.start / sourceLength : 0),
+        targetExcerpt: docTarget ? null : sentenceExcerpt(slice(t, seg.target_start, seg.target_end), sourceLength > 0 ? finding.source_span.start / sourceLength : 0),
         translation: finding.target_span ? finding.target_span.text : null,
         verdict,
         reason: verdict === 'not_evaluated' && typeof finding.reason === 'string' ? finding.reason : null,

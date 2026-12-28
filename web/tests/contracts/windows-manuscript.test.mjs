@@ -188,9 +188,7 @@ def v3_runtime(operation, payload):
     records = importlib.import_module('wuwaterm_client.segment_records')
     segmentation = importlib.import_module('wuwaterm_client.segmentation')
     if operation == 'alignment_inputs':
-        return [records.alignment_input(payload['alignments'], payload['source'], payload['target'],
-                                        (r['source_start'], r['source_end']), (r['target_start'], r['target_end']))
-                for r in payload['segments']]
+        return [records.plan_request(payload, r['index'], None).alignment_input for r in payload['segments']]
     pairs = segmentation.pair_segments(payload['source'], payload['target'], alignments=payload['alignments'])
     parts = records.normalize(payload, pairs)
     return {'segments': parts.segments, 'segment_choice_history': parts.history, 'progress': parts.progress}
@@ -673,7 +671,8 @@ test('both consumers reject every invalid v3 fixture with its code, including 12
 test('Windows computes the stored alignment input digest of the explicit-alignments fixture, as Web does', () => {
   const x = parseWorkfile(readV3('valid-v3-explicit-alignments.json'));
   assert.ok(Array.isArray(x.alignments) && x.alignments.length > 0);
-  const web = x.segments.map(r => L.alignmentInput(x.alignments, x.source, x.target, r));
+  const web = L.segmentInputs(draftOf(x)).items.map(item => item.alignmentInput);
+  assert.equal(web.length, x.segments.length);
   assert.ok(web.every(value => /^[0-9a-f]{64}$/u.test(value)));
   assert.deepEqual(windows({ operation: 'alignment_inputs', payload: x }).result, web);
   const live = x.segments.filter(r => r.status !== 'pending');

@@ -12,13 +12,13 @@
     },
     {
       "name": "wuwaterm_text_kernel_wasm.wasm",
-      "sha256": "e574ce9ac4e1bfa227ecee8734ec541ca4e85428550998039be4532ba227d8fd",
-      "size": 2185379
+      "sha256": "0e1f6d2607b34e251fdc72524f7345fba1375a3f7580f34d938cc68ef0a27066",
+      "size": 2190425
     }
   ],
   "kernel_version": "0.4.0",
   "name": "wuwaterm-text-kernel-wasm",
-  "source_commit": "86773fe716970d8ec402c5bfa1ee2f4e17ccb828",
+  "source_commit": "31840fed3e8f7f68e012a5429ef4fa2f46bb4758",
   "target": "wasm32-unknown-unknown",
   "version": "1.0.5"
 }
