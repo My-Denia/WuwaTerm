@@ -2,9 +2,7 @@
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  buildReplacementPreviews,
   extractContextExcerpt,
-  findSurfaceOccurrences,
   isAdoptedPair,
   normMatch,
   resolveInspectDirection,
@@ -17,14 +15,18 @@ import { useRuntimeStore } from '../../../lib/runtime-provider';
 import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } from '../../../lib/termbase';
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
-import type { Span } from '../../../lib/workbench-model';
+import { findScalarSpans } from '../../../lib/text-surface-helpers';
+import { compactScalarContext } from '../../../lib/review-navigation.js';
+import type { Draft, Span } from '../../../lib/workbench-model';
 import type { EditorAnchorRect } from '../editor-surface';
 
 export type ContextInspectTrigger = {
   key: number;
+  draft: Draft;
   surface: string;
   side: 'source' | 'target';
   span: Span | null;
+  targetSpan?: Span;
   anchorRect: EditorAnchorRect | null;
 };
 
@@ -44,8 +46,7 @@ type FourStateBadge =
 type Props = {
   lang: UiLanguage;
   trigger: ContextInspectTrigger;
-  source: string;
-  target: string;
+  stale: boolean;
   direction: 'en' | 'zh';
   autoDirection: boolean;
   quick: boolean;
@@ -67,8 +68,7 @@ type Props = {
 export function ContextPopover({
   lang,
   trigger,
-  source,
-  target,
+  stale,
   direction,
   autoDirection,
   quick,
@@ -87,6 +87,7 @@ export function ContextPopover({
   const popoverRef = useRef<HTMLDivElement>(null);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
 
+  const { source, target } = trigger.draft;
   const surface = trigger.surface.trim();
   const inspectDirection = useMemo(
     () => resolveInspectDirection(trigger.side, direction, quick && autoDirection, surface),
@@ -102,11 +103,6 @@ export function ContextPopover({
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   const [applyOpen, setApplyOpen] = useState(false);
-  const [applySearch, setApplySearch] = useState(() => (trigger.side === 'target' ? surface : ''));
-  const [applyReplacement, setApplyReplacement] = useState('');
-  const [uncheckedSpans, setUncheckedSpans] = useState<Record<string, boolean>>({});
-  const [applyResultText, setApplyResultText] = useState<string | null>(null);
-
   // Move keyboard focus into the popover on open; dismiss on Escape or outside click.
   useEffect(() => {
     closeBtnRef.current?.focus({ preventScroll: true });
@@ -190,43 +186,13 @@ export function ContextPopover({
     return provenance ?? (state.dictionaryUnavailable ? 'dictionary_unavailable' : 'unverified_kb_down');
   }, [state, hasUserConfirmed]);
 
-  // Preferred target rendering suggestion for the "Apply in document" preview tool.
-  const suggestedReplacement = useMemo(() => {
-    if (state.kind !== 'ready') return '';
-    const data = state.data;
-    const docTargetIsEn = direction === 'en';
-    if (data.official) return docTargetIsEn ? data.official.en : data.official.zh;
-    if (localMatches.termbase[0]) {
-      const entry = localMatches.termbase[0];
-      return entry.kind === 'do_not_translate' ? entry.source : entry.target;
-    }
-    if (localMatches.tm[0]) return localMatches.tm[0].target_text;
-    if (data.dossiers[0]) return docTargetIsEn ? data.dossiers[0].en : data.dossiers[0].zh;
-    if (data.senses[0]) return docTargetIsEn ? data.senses[0].en_norm : data.senses[0].surface;
-    return '';
-  }, [state, direction, localMatches]);
-
-  const effectiveReplacement = applyReplacement || suggestedReplacement;
-
-  const sourceOccurrences = useMemo(() => findSurfaceOccurrences(source, surface, 20), [source, surface]);
-  const targetOccurrences = useMemo(() => {
-    const needle = trigger.side === 'target' ? surface : (effectiveReplacement || surface);
-    return findSurfaceOccurrences(target, needle, 20);
-  }, [target, trigger.side, surface, effectiveReplacement]);
-
-  const replacementPreviews = useMemo(
-    () => (applyOpen && applySearch.trim() && effectiveReplacement
-      ? buildReplacementPreviews(target, applySearch, effectiveReplacement, 30)
-      : []),
-    [applyOpen, target, applySearch, effectiveReplacement],
-  );
-
-  const selectedReplacementSpans = useMemo(
-    () => replacementPreviews
-      .filter(item => !uncheckedSpans[`${item.span.start}:${item.span.end}`])
-      .map(item => item.span),
-    [replacementPreviews, uncheckedSpans],
-  );
+  // Evidence can arrive while the reader is already typing a correction.
+  // Only offer the official rendering, never a whole memory or the first search result.
+  const official = state.kind === 'ready' ? state.data.official : null;
+  const rendering = official ? (direction === 'en' ? official.en : official.zh) : '';
+  const targetTerm = trigger.side === 'target' ? surface : rendering || surface;
+  const sourceOccurrences = useMemo(() => findScalarSpans(source, surface), [source, surface]);
+  const targetOccurrences = useMemo(() => findScalarSpans(target, targetTerm), [target, targetTerm]);
 
   useLayoutEffect(() => {
     const card = popoverRef.current;
@@ -297,26 +263,6 @@ export function ContextPopover({
     }
   }
 
-  function openApplyPreview(seedReplacement?: string) {
-    if (seedReplacement) setApplyReplacement(seedReplacement);
-    if (!applySearch) {
-      setApplySearch(trigger.side === 'target' ? surface : (targetOccurrences[0]?.text ?? ''));
-    }
-    setUncheckedSpans({});
-    setApplyResultText(null);
-    setApplyOpen(prev => !prev);
-  }
-
-  function confirmApplyReplacements() {
-    if (!effectiveReplacement || selectedReplacementSpans.length === 0) return;
-    const outcome = onApplyTargetSpans(selectedReplacementSpans, effectiveReplacement);
-    if (outcome.appliedCount > 0) {
-      setApplyResultText(fill(c.applyDone, { n: outcome.appliedCount }));
-      setUncheckedSpans({});
-      if (outcome.firstSpan) onJumpTo('target', outcome.firstSpan);
-    }
-  }
-
   return (
     <div className="context-popover-layer" data-testid="context-popover-layer">
       <div className="context-popover-backdrop" aria-hidden="true" onClick={onClose} />
@@ -346,6 +292,10 @@ export function ContextPopover({
               </span>
             </div>
           </div>
+          {!!target.trim() && <button type="button" className="secondary-button context-edit"
+            data-testid="context-apply-toggle" aria-expanded={applyOpen} onClick={() => setApplyOpen(!applyOpen)}>
+            {applyOpen ? c.applyInDocHide : c.applyInDocToggle}
+          </button>}
           <button
             ref={closeBtnRef}
             type="button"
@@ -358,7 +308,10 @@ export function ContextPopover({
           </button>
         </div>
 
-        <div className="context-popover-body">
+        {applyOpen ? (
+          <TargetCorrection lang={lang} trigger={trigger} stale={stale} rendering={rendering}
+            targetTerm={targetTerm} hits={targetOccurrences} onApplyTargetSpans={onApplyTargetSpans} onJumpTo={onJumpTo} />
+        ) : <div className="context-popover-body">
           {state.kind === 'loading' && (
             <p className="lookup-empty" role="status" data-testid="context-popover-loading">{c.loading}</p>
           )}
@@ -577,7 +530,7 @@ export function ContextPopover({
 
               <section className="context-section" data-testid="context-occurrences-section">
                 <h3>{c.occurrencesHeading}</h3>
-                {sourceOccurrences.length === 0 && targetOccurrences.length === 0 ? (
+                {stale ? <p role="status">{c.applyStale}</p> : sourceOccurrences.length === 0 && targetOccurrences.length === 0 ? (
                   <p className="context-meta-line">{c.occurrencesNone}</p>
                 ) : (
                   <>
@@ -610,106 +563,130 @@ export function ContextPopover({
                 )}
               </section>
 
-              <section className="context-section" data-testid="context-apply-section">
-                <div className="term-actions">
-                  <button
-                    type="button"
-                    className="secondary-button"
-                    data-testid="context-apply-toggle"
-                    disabled={!target.trim()}
-                    onClick={() => openApplyPreview()}
-                  >
-                    {applyOpen ? c.applyInDocHide : c.applyInDocToggle}
-                  </button>
-                  {!state.data.official && (
-                    <button
-                      type="button"
-                      className="secondary-button"
-                      onClick={() => onPromoteToTermbase({
-                        source: trigger.side === 'source' ? surface : '',
-                        target: trigger.side === 'target' ? surface : effectiveReplacement,
-                        direction,
-                        kind: 'preferred_term',
-                      })}
-                    >
-                      {c.addToTermbase}
-                    </button>
-                  )}
-                </div>
-                {!target.trim() && <p className="context-meta-line">{c.applyNoTarget}</p>}
-                {applyOpen && target.trim() && (
-                  <div className="context-apply-preview" data-testid="context-apply-preview">
-                    <label>
-                      {c.applySearchLabel}
-                      <input
-                        type="text"
-                        value={applySearch}
-                        onChange={e => {
-                          setApplySearch(e.target.value);
-                          setUncheckedSpans({});
-                          setApplyResultText(null);
-                        }}
-                      />
-                    </label>
-                    <label>
-                      {c.applyReplacementLabel}
-                      <input
-                        type="text"
-                        value={effectiveReplacement}
-                        onChange={e => {
-                          setApplyReplacement(e.target.value);
-                          setApplyResultText(null);
-                        }}
-                      />
-                    </label>
-                    {replacementPreviews.length === 0 ? (
-                      <p className="context-meta-line">{c.applyPreviewEmpty}</p>
-                    ) : (
-                      <>
-                        <p className="context-meta-line">
-                          {fill(c.applyPreviewSummary, { n: replacementPreviews.length })}
-                        </p>
-                        <div className="context-apply-list">
-                          {replacementPreviews.map(item => {
-                            const spanKey = `${item.span.start}:${item.span.end}`;
-                            const checked = !uncheckedSpans[spanKey];
-                            return (
-                              <label className="inline-check context-apply-row" key={spanKey}>
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  onChange={e => setUncheckedSpans(prev => ({ ...prev, [spanKey]: !e.target.checked }))}
-                                />
-                                <span>
-                                  <del>{item.beforeExcerpt}</del> → <ins>{item.afterExcerpt}</ins>
-                                </span>
-                              </label>
-                            );
-                          })}
-                        </div>
-                        <button
-                          type="button"
-                          className="primary-button context-apply-confirm"
-                          data-testid="context-apply-confirm"
-                          disabled={selectedReplacementSpans.length === 0 || !effectiveReplacement}
-                          onClick={confirmApplyReplacements}
-                        >
-                          {fill(c.applyConfirm, { n: selectedReplacementSpans.length })}
-                        </button>
-                      </>
-                    )}
-                    {applyResultText && (
-                      <p className="termbase-promote-status" role="status" data-testid="context-apply-done">
-                        {applyResultText}
-                      </p>
-                    )}
-                  </div>
-                )}
-              </section>
+              {!state.data.official && (
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => onPromoteToTermbase({
+                    source: trigger.side === 'source' ? surface : '',
+                    target: trigger.side === 'target' ? surface : '',
+                    direction,
+                    kind: 'preferred_term',
+                  })}
+                >
+                  {c.addToTermbase}
+                </button>
+              )}
             </>
           )}
-        </div>
+        </div>}
       </div>
     </div>
   );
+}
+
+const PAGE_SIZE = 6;
+
+function TargetCorrection({
+  lang, trigger, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
+}: Pick<Props, 'lang' | 'trigger' | 'stale' | 'onApplyTargetSpans' | 'onJumpTo'> & {
+  rendering: string; targetTerm: string; hits: readonly Span[];
+}) {
+  const c = msg(lang).contextInspect;
+  const target = trigger.draft.target;
+  const origin = trigger.side === 'target' ? trigger.span : trigger.targetSpan;
+  const [query, setQuery] = useState(origin?.text.trim() ?? '');
+  const [replacement, setReplacement] = useState(rendering === query ? '' : rendering);
+  const [picks, setPicks] = useState<Set<number> | null>(null);
+  const [page, setPage] = useState<number | null>(null);
+  const [result, setResult] = useState<number | null>(null);
+  const search = query.trim();
+  const matches = useMemo(() => search === targetTerm ? hits : findScalarSpans(target, search),
+    [search, targetTerm, hits, target]);
+  const anchor = search === origin?.text.trim() ? origin : null;
+  const focus = useMemo(() => anchor
+    ? matches.findIndex(hit => hit.start >= anchor.start && hit.end <= anchor.end)
+    : matches.length === 1 ? 0 : -1, [anchor, matches]);
+  const start = page ?? Math.floor(Math.max(focus, 0) / PAGE_SIZE) * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, matches.length);
+  const selected = picks ?? new Set(focus < 0 ? [] : [focus]);
+  const checked = Array.from(selected, index => matches[index]!).filter(hit => hit.text !== replacement);
+  const all = selected.size === matches.length;
+  const active = useRef<HTMLLabelElement>(null);
+  useLayoutEffect(() => {
+    if (page === null) active.current?.scrollIntoView({ block: 'nearest' });
+  }, [focus, page]);
+
+  function apply() {
+    if (stale || !replacement.trim() || !checked.length) return;
+    const outcome = onApplyTargetSpans(checked, replacement);
+    setResult(outcome.appliedCount);
+    if (outcome.firstSpan) onJumpTo('target', outcome.firstSpan);
+  }
+
+  if (stale || result !== null) return (
+    <div className="context-popover-body" role="status" data-testid="context-apply-done">
+      {result ? fill(c.applyDone, { n: result }) : c.applyStale}
+    </div>
+  );
+
+  return <div className="context-popover-body context-apply-preview" data-testid="context-apply-preview">
+    <div className="context-edit-fields">
+      <label>{c.applySearchLabel}
+        <input type="text" value={query} onChange={e => {
+          setQuery(e.target.value);
+          setPage(null);
+          setPicks(null);
+        }} />
+      </label>
+      <label>{c.applyReplacementLabel}
+        <input type="text" value={replacement} onChange={e => setReplacement(e.target.value)} />
+      </label>
+    </div>
+    {!!rendering && rendering !== replacement && rendering !== query &&
+      <button type="button" className="text-button context-offer" onClick={() => setReplacement(rendering)}>
+        {fill(c.applyOfficial, { term: rendering })}
+      </button>}
+    {!matches.length ? <p className="context-meta-line">{search ? c.applyPreviewEmpty : c.applySearchHint}</p> : <>
+      <div className="context-edit-range">
+        <span aria-live="polite">{fill(c.applyPreviewSummary, { start: start + 1, end, n: matches.length })}</span>
+        {matches.length > 1 && <button type="button" className="text-button"
+          onClick={() => setPicks(new Set(all ? [] : matches.keys()))}>{all ? c.applyClear : c.applyAll}</button>}
+      </div>
+      <div key={start} className="context-apply-list">
+        {matches.slice(start, end).map((hit, offset) => {
+          const index = start + offset;
+          const snippet = compactScalarContext(target, hit, 19);
+          if (!snippet) return null;
+          const changed = hit.text !== replacement;
+          const before = snippet.before.slice(snippet.before.lastIndexOf('\n') + 1);
+          const after = snippet.after.split('\n', 1)[0];
+          return <label className="inline-check context-apply-row" key={hit.start}
+            ref={index === focus ? active : null} aria-current={index === focus || undefined}>
+            <input type="checkbox" checked={changed && selected.has(index)} disabled={!changed}
+              onChange={e => {
+                const next = new Set(selected);
+                if (e.target.checked) next.add(index);
+                else next.delete(index);
+                setPicks(next);
+              }} />
+            <small>{index + 1}</small>
+            <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
+              {selected.has(index) && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
+              {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
+          </label>;
+        })}
+      </div>
+      <div className="context-edit-pager">
+        {matches.length > PAGE_SIZE && <button type="button" className="text-button" disabled={!start}
+          onClick={() => setPage(start - PAGE_SIZE)}>{c.applyPrev}</button>}
+        <button type="button" className="primary-button context-apply-confirm" data-testid="context-apply-confirm"
+          disabled={!checked.length || !replacement.trim()} onClick={apply}>
+          {fill(c.applyConfirm, { n: checked.length })}
+        </button>
+        {matches.length > PAGE_SIZE && <button type="button" className="text-button" disabled={end === matches.length}
+          onClick={() => setPage(end)}>{c.applyNext}</button>}
+      </div>
+    </>}
+  </div>;
 }

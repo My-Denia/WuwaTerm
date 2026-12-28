@@ -755,6 +755,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     side: 'source' | 'target';
     span: Span | null;
     anchorRect: ContextInspectTrigger['anchorRect'];
+    targetSpan?: Span;
   }) => {
     const cleaned = input.surface.trim();
     if (!cleaned || Array.from(cleaned).length > 200) return;
@@ -763,13 +764,15 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       resetSignal,
       trigger: {
         key: inspectSeqRef.current,
+        draft: doc.getSnapshot().draft,
         surface: cleaned,
         side: input.side,
         span: input.span,
         anchorRect: input.anchorRect,
+        targetSpan: input.targetSpan,
       },
     });
-  }, [resetSignal]);
+  }, [doc, resetSignal]);
   const inspectSelection = useCallback((preferred: 'source' | 'target') => {
     const spans = { source: sourceEditor.current?.selection() ?? null, target: targetEditor.current?.selection() ?? null };
     const side = spans[preferred] ? preferred : (spans[preferred === 'source' ? 'target' : 'source'] ? (preferred === 'source' ? 'target' : 'source') : preferred);
@@ -801,8 +804,9 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       side,
       span: { start: info.highlight.start, end: info.highlight.end, text: surface },
       anchorRect: info.anchorRect,
+      targetSpan: deferred.draft === doc.getSnapshot().draft ? info.highlight.targetSpan : undefined,
     });
-  }, [openContextInspect]);
+  }, [openContextInspect, doc, deferred.draft]);
   const openConcordanceFromSelection = useCallback(() => {
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const targetFocused = Boolean(activeEl && activeEl.closest?.('[data-editor-id="review-target"], #review-target'));
@@ -1252,8 +1256,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         key={activeInspectTrigger.key}
         lang={lang}
         trigger={activeInspectTrigger}
-        source={source}
-        target={target}
+        stale={draft !== activeInspectTrigger.draft}
         direction={direction}
         autoDirection={draft.direction === null}
         quick={quick}
@@ -1264,7 +1267,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         onClose={() => setInspectState(null)}
         onJumpTo={jumpTo}
         onPromoteToTermbase={termbase.promoteToTermbase}
-        onApplyTargetSpans={(spans, replacement) => doc.applyTargetSpansReplacement(spans, replacement)}
+        onApplyTargetSpans={(spans, replacement) => doc.getSnapshot().draft === activeInspectTrigger.draft
+          ? doc.applyTargetSpansReplacement(spans, replacement) : { appliedCount: 0, firstSpan: null }}
       />
     )}
   </section>;

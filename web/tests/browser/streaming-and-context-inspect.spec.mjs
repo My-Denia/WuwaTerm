@@ -216,7 +216,14 @@ for (const [label, viewport] of [
     await expect(page.getByTestId('context-official-section')).toContainText('音骸');
     // Preview-before-apply replaces selected target occurrence cleanly and stays undoable.
     await page.getByTestId('context-apply-toggle').click();
-    await page.getByTestId('context-apply-preview').locator('input[type="text"]').first().fill('sound shell');
+    // The checked pair already identifies the exact target, even from a source mark.
+    const preview = page.getByTestId('context-apply-preview');
+    await expect(preview.locator('input[type="text"]').first()).toHaveValue('sound shell');
+    const replacement = preview.locator('input[type="text"]').last();
+    await expect(replacement).toHaveValue('Echo');
+    await replacement.clear();
+    await expect(page.getByTestId('context-apply-confirm')).toBeDisabled();
+    await replacement.fill('Echo');
     await expect(page.getByTestId('context-apply-confirm')).toBeEnabled();
     await expect(popover).toBeInViewport({ ratio: 1 });
     await page.getByTestId('context-apply-confirm').click();
@@ -226,14 +233,31 @@ for (const [label, viewport] of [
     await expect(popover).toHaveCount(0);
 
     // Inspect selection from target box in zh->en mode -> verify direction flipped to 'zh'!
-    await fillEditor(page, '#review-target', 'Echo appears.');
-    await setEditorSelection(page, '#review-target', 0, 4);
+    const lines = Array.from({ length: 64 }, (_, i) => '🌙 ' + (i + 1) + '. Echo appears.');
+    lines[42] = '🌙 43. Echo was only a sound.';
+    const original = lines.join('\n\n');
+    const from = original.indexOf('Echo was');
+    await fillEditor(page, '#review-target', original);
+    await expectEditorValue(page, '#review-target', original);
+    await setEditorSelection(page, '#review-target', from, from + 4);
     await page.getByTestId('inspect-selection').click();
     await expect(popover).toBeVisible();
     await expect(page.getByTestId('context-inspect-direction')).toHaveAttribute('data-direction', 'zh');
+    await expect(page.getByTestId('context-official-section')).toBeVisible();
     expect(inspectRequests.at(-1)).toMatchObject({ surface: 'Echo', direction: 'zh' });
+    await page.getByTestId('context-apply-toggle').click();
+    await replacement.fill('A reverberation');
+    await expect(preview.locator('input:checked')).toHaveCount(1);
+    await expect(preview.locator('ins')).toHaveCount(1);
+    const current = preview.locator('[aria-current=true]');
+    await expect(current).toContainText('was only a sound');
+    await expect(current.locator('ins')).toBeInViewport();
+    await page.getByTestId('context-apply-confirm').click();
+    await expectEditorValue(page, '#review-target', original.replace('Echo was', 'A reverberation was'));
     await page.keyboard.press('Escape');
     await expect(popover).toHaveCount(0);
+    await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+    await expectEditorValue(page, '#review-target', original);
     expect(await storageState(page)).toEqual({ local: 0, session: 0, idb: 0 });
   });
 }
