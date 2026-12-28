@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changesOf, editedByHand, followDraft, canTranslatePart, translationPart, startDocument } from './draft-ownership.ts';
+import { changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -279,7 +279,6 @@ export class WorkbenchController {
       inflight: null,
       translateRun: null,
       translationNumber: translationNumber(!isLocalCore()),
-      pairNumbers: new WeakMap(),
       pairRequest: null,
       waitTimeout: null,
       waitInterval: null,
@@ -1086,8 +1085,19 @@ export class WorkbenchController {
     return translateInReviewDocument(this.host, { ...options, replace: true });
   }
   /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
-  translationPending(start?: number): boolean {
-    return start === undefined ? this.rt.translationNumber.pending() : !!this.rt.pairNumbers.get(this.state.draft)?.has(start);
+  translationPending(): boolean { return this.rt.translationNumber.pending(); }
+
+  pendingPairs(draft: Draft, views: readonly (PairView | TranslationPart)[]) {
+    const pending = new Set<number>();
+    const numbers = this.rt.translationNumber.pendingPairs();
+    if (numbers.size) {
+      const parts = views.map(translationPart).filter(part => part !== null);
+      const prefix = directionOf(draft) + '.';
+      translationKeys(draft, parts).forEach((key, i) => {
+        if (key && numbers.has(prefix + key)) pending.add(parts[i]!.sourceSpan.start);
+      });
+    }
+    return pending;
   }
   translatePair(viewOrIndex: PairView | TranslationPart | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
 }

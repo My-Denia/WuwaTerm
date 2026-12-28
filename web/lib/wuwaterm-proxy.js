@@ -1189,7 +1189,11 @@ export async function proxyDocumentTranslationRequest({
     return { text, index };
   };
   const received = [];
-  if (run) {
+  // A selected passage has its own run. Other completed passages supply
+  // context only. An edit to a namesake must not renumber this receipt.
+  const selected = input.max_units === undefined && input.scope?.length === 1
+    && input.scope[0].end - input.scope[0].start === pending.count;
+  if (run && !selected) {
     for (const [i, range] of pending.done.entries()) {
       let { start, end } = range;
       while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;

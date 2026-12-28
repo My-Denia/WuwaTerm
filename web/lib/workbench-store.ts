@@ -414,8 +414,6 @@ export type WorkbenchRuntimeState = {
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
   translationNumber: ReturnType<typeof translationNumber>;
-  /** A retry belongs to one occurrence in the same draft, never to a repeated string. */
-  pairNumbers: WeakMap<Draft, Map<number, string>>;
   pairRequest: { abort(): void; current(draft: Draft): boolean } | null;
   waitTimeout: unknown;
   waitInterval: unknown;

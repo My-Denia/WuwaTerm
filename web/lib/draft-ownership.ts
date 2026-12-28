@@ -142,6 +142,14 @@ export function translationPart(item: PairView | TranslationPart): TranslationPa
   };
 }
 
+/** Same document, occurrences, original wording and relative links, even after a shift or a save. */
+export function translationKeys(draft: Draft, parts: readonly TranslationPart[]): (string | null)[] {
+  return documentOf(draft).query({
+    op: 'review_keys',
+    ranges: parts.map(({ sourceSpan: s, targetSpan: t }) => [[s.start, s.end], t ? [t.start, t.end] : [0, 0]]),
+  });
+}
+
 /** A translation that replaced the whole box: the translation of `units`. */
 export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUnit[]): void {
   // A reply with nothing to pair leaves the box to be read from its texts.
