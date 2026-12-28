@@ -289,6 +289,24 @@ test('a scoped review follows the original duplicate and never buys a whole pass
         .items.flatMap((v, i) => v.result ? [i] : []);
       const saved = () => JSON.parse(doc.save().content).semantic_history?.at(-1)?.segments.map(r => r.segment_index) ?? [];
       assert.deepEqual(saved(), [1]);
+      // A file can predate the ordinal fix. The exact window still identifies
+      // this copy. A report for different text stays historical.
+      const file = JSON.parse(doc.save().content);
+      const previous = file.semantic_history.at(-1).segments[0];
+      previous.segment_index = 0;
+      const reopen = async () => {
+        const bytes = new TextEncoder().encode(JSON.stringify(file));
+        const other = createWorkbenchController({ initialMode: 'manuscript' });
+        const outcome = await other.importFile({ name: 'draft.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
+        assert.equal(outcome.status, 'imported');
+        const { draft, semantic } = other.getSnapshot();
+        const imported = semanticSegmentViews(draft, semantic, null).items.flatMap((v, i) => v.result?.imported ? [i] : []);
+        other.dispose();
+        return imported;
+      };
+      assert.deepEqual(await reopen(), [1]);
+      previous.report.target_revision = '0'.repeat(64);
+      assert.deepEqual(await reopen(), []);
       change('source', s.length + 2, s.length + 2, s + '\n\n');
       change('target', t.length + 2, t.length + 2, t + '\n\n');
       assert.deepEqual(checked(), [2]);

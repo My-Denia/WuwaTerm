@@ -1,6 +1,6 @@
 import { semanticExportItems, semanticIssuesResolved, semanticTextsWithinBudget } from './semantic-run.js';
 import { exportSegments, isLong, segmentInputs } from './long-review.ts';
-import { SEMANTIC_REVIEW_VERSION } from './semantic-review.js';
+import { SEMANTIC_REVIEW_VERSION, verifySemanticReviewIdentity } from './semantic-review.js';
 import { addSegmentResult, emptySemantic, historySnapshot, issueStatus, placeSemanticResult } from './semantic-state.js';
 import { revisionOf } from './review-report.js';
 import type { Decision, Direction, Draft, LongCtx, LongState, ScalarOffset, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
@@ -41,7 +41,8 @@ export async function semanticFromWorkfile(parsed: WorkfileV2, draft: Draft): Pr
     // ranges in the verified snapshot decide which passage can display it.
     const item = windows.get(seg.source_start);
     if (!item || item.range.source_end !== seg.source_end || item.range.target_start !== seg.target_start
-      || item.range.target_end !== seg.target_end || seg.report.status !== 'complete') continue;
+      || item.range.target_end !== seg.target_end || seg.report.status !== 'complete'
+      || !await verifySemanticReviewIdentity(seg.report, item.sourceCore, item.targetCore)) continue;
     const placement = placeSemanticResult({
       id: uid(), sentDoc: draft, current: draft, pair: item.pair, sentSource: item.sourceCore,
       sentTarget: item.targetCore, report: seg.report, imported: true, doc: seg.report.issues.length ? doc : null,

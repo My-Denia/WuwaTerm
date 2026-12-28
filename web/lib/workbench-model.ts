@@ -104,7 +104,7 @@ export type Issue = {
   rationale: string; suggestion: Suggestion | null; suggestion_withheld: SuggestionWithheldReason | null;
   alternatives: { replacement: string; term_effect: TermEffect }[]; segment_index: SegmentIndex;
 };
-export type SemanticReport = { term_basis: { dictionary_revision: string; matcher_revision: string }; issues: Issue[]; status: SemanticResponseStatus; truncated: boolean; omitted_issues: number; dropped_unanchored: number } & Record<string, unknown>;
+export type SemanticReport = { source_revision: string; target_revision: string; term_basis: { dictionary_revision: string; matcher_revision: string }; issues: Issue[]; status: SemanticResponseStatus; truncated: boolean; omitted_issues: number; dropped_unanchored: number } & Record<string, unknown>;
 export type SegResult = {
   id: string; direction: Direction; invalid?: boolean; sentSource: string; sentTarget: string; report: SemanticReport;
   doc: { source: string; target: string; sourceRevision: string; targetRevision: string } | null;
