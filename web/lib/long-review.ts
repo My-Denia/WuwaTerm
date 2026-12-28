@@ -919,6 +919,36 @@ export function reconcileLong(
   return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
 }
 
+/** A review may finish after the undo snapshot was taken. Keep only the
+ * check for an intact occurrence, never the later user's decisions. */
+export function carryChecks(later: LongState, from: Draft, snapshot: LongState, to: Draft): LongState {
+  if (later === snapshot || !later.records.some(r => r.status === 'done')
+    || !snapshot.records.some(r => r.status === 'pending') || directionOf(from) !== directionOf(to)) return snapshot;
+  const source = documentOf(from);
+  const restored = documentOf(to);
+  if (source.info.id !== restored.info.id) return snapshot;
+  const keys = (doc: typeof source, records: RuntimeRecord[]) => doc.query<(string | null)[]>({
+    op: 'review_origins', ranges: records.map(r => [r.source_start, r.source_end]),
+  });
+  const done = later.records.filter(r => r.status === 'done');
+  const byUnit = new Map<string, RuntimeRecord>();
+  keys(source, done).forEach((key, i) => { if (key) byUnit.set(key, done[i]); });
+  const pending = snapshot.records.filter(r => r.status === 'pending');
+  const items = segmentInputs(to).items;
+  let records = snapshot.records;
+  keys(restored, pending).forEach((key, i) => {
+    const old = key && byUnit.get(key);
+    if (!old) return;
+    const { index, choices } = pending[i];
+    const item = items[index];
+    if (item?.pair.status !== 'ready' || !reusable(old, item, to)
+      || JSON.stringify(choices) !== JSON.stringify(old.choices)) return;
+    if (records === snapshot.records) records = [...records];
+    records[index] = { ...old, ...item.range, index, choices };
+  });
+  return records === snapshot.records ? snapshot : { ...snapshot, records };
+}
+
 // ---- derived state ----
 
 /**

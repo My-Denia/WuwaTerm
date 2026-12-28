@@ -43,7 +43,7 @@ import {
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
-import type { EditorEdit, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle } from './editor-surface';
+import type { EditorEdit, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
 
 export type Cm6HandoffState = {
   focused: boolean;
@@ -258,6 +258,20 @@ function buildDecorations(rawText: string, docLength: number, highlights?: reado
   }
   if (ranges.length === 0) return Decoration.none;
   return Decoration.set(ranges, true);
+}
+
+// CodeMirror indexes rendered line heights, including wrapped paragraphs.
+// Partial selections use their portion of the line. No mirrored DOM or
+// off-screen measurement is needed.
+function readingBounds(view: EditorView, raw: string, [a, b]: [number, number]) {
+  const start = scalarToDomUtf16(raw, a);
+  const end = scalarToDomUtf16(raw, b);
+  if (start === null || end === null || start >= end || end > view.state.doc.length) return null;
+  const y = (pos: number, last: boolean) => {
+    const line = view.lineBlockAt(last ? pos - 1 : pos);
+    return view.documentPadding.top + line.top + line.height * (pos - line.from) / Math.max(1, line.length);
+  };
+  return [y(start, false), y(end, true)];
 }
 
 function readScrollRatio(element: HTMLElement | null): number | null {
@@ -1007,14 +1021,33 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     scrollRatio() {
       return readScrollRatio(viewRef.current?.scrollDOM ?? null);
     },
-    setScrollRatio(ratio: number) {
+    reading(doc, side) {
+      const view = viewRef.current;
+      const raw = latestRaw.current;
+      if (!doc.info.linked || raw !== doc[side] || !view || view.composing || composingActiveRef.current) return;
+      const top = view.scrollDOM.scrollTop;
+      const y = Math.max(0, top - view.documentPadding.top);
+      const block = view.lineBlockAtHeight(y);
+      const pos = block.from + Math.floor(block.length * Math.min(1, Math.max(0, y - block.top) / Math.max(1, block.height)));
+      const at = domUtf16ToScalar(raw, pos);
+      if (at === null) return;
+      const pair = doc.query<[[number, number], [number, number]] | null>({ op: 'reading', side, at });
+      if (!pair) return;
+      const bounds = readingBounds(view, raw, pair[0]);
+      if (!bounds) return;
+      const [a, b] = bounds;
+      const fraction = Math.min(1, Math.max(0, (top - a) / Math.max(1, b - a)));
+      return { text: side === 'source' ? doc.target : doc.source, range: pair[1], fraction };
+    },
+    setScrollRatio(ratio: number, reading?: ReadingPosition) {
       const view = viewRef.current;
       if (!view || composingActiveRef.current || view.composing) return;
       const scroller = view.scrollDOM;
       const max = scroller.scrollHeight - scroller.clientHeight;
       if (max <= 0) return;
-      const clamped = Math.min(1, Math.max(0, ratio));
-      const nextTop = Math.round(clamped * max);
+      const bounds = reading && reading.text === latestRaw.current ? readingBounds(view, reading.text, reading.range) : null;
+      const position = bounds && reading ? bounds[0] + (bounds[1] - bounds[0]) * reading.fraction : ratio * max;
+      const nextTop = Math.round(Math.max(0, Math.min(max, position)));
       if (Math.abs(scroller.scrollTop - nextTop) < 1) return;
       suppressScrollBriefly();
       scroller.scrollTop = nextTop;
