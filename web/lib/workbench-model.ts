@@ -1,5 +1,5 @@
 import type { EntityProfile } from './entity-profiles.ts';
-import type { StructuredFormatEnvelope } from './structured-formats.ts';
+import type { StructuredFormatEnvelope, StructuredParseResult } from './structured-formats.ts';
 import type {
   ChoiceKind,
   ContractFormatEnvelopeV6,
@@ -82,7 +82,7 @@ export type Choice = {
 };
 export type Resolution = { mention_id: string; choice: ChoiceKind; candidate_id?: string };
 export type Snapshot = Omit<Draft, 'direction'> & { direction: Direction; report: Report; trusted: boolean; resolutions: Resolution[] | null };
-export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; entityProfiles?: EntityProfile[]; sourceDirtyForTranslation?: boolean; importedCanonical?: string | null; downloadedCanonical?: string | null };
+export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; entityProfiles?: EntityProfile[]; importedCanonical?: string | null; downloadedCanonical?: string | null };
 export type AutoPropagateFeedback = {
   undoSerial: number | null;
   sourceSegmentIndex: number;
@@ -139,6 +139,8 @@ export type Commit = (next: {
   notice?: string | null;
   remember?: boolean;
 }) => number | null;
+/** An occurrence can be translated even if it cannot form an ordered review window. */
+export type TranslationPart = { index: number; sourceSpan: Span; targetSpan: Region | null };
 export type PairView = {
   pair: Pair; sCore: string; tCore: string; key: string; itemKey: string; termKey: string;
   result: SegResult | null; edited: boolean; record: RecordView | null; manualReason?: ManualReason;
@@ -156,11 +158,10 @@ export type TmRunReceipt = {
   referenced: number;
   staleOrUnknown: number;
   retranslated: number;
-  pendingRetranslate: number;
   demotedByStructureCheck: number;
   demotedSegmentIndices: number[];
-  modelCalls: number;
-  baselineRequests: number;
+  /** Null if a stream ended without Core reporting usage. */
+  modelCalls: number | null;
   termsDbRevision: string | null;
   gameVersion: string | null;
   structureCheckStatus: 'skipped' | 'passed' | 'findings' | 'unavailable' | 'failed';
@@ -216,12 +217,8 @@ export type PendingWorkfile = {
   notice: string | null;
   fromLocalDraft?: boolean;
 };
-export type PendingStructuredImport = {
-  envelope: StructuredFormatEnvelope;
+export type PendingStructuredImport = StructuredParseResult & {
   formatEnvelope: FormatEnvelopeV6 | null;
-  source: string;
-  target: string;
-  alignments: Alignment[] | null;
   notice: string;
 };
 export type ImportOutcome =
@@ -265,6 +262,7 @@ export type PromptReferencesData = {
 export type PromptReferenceEntryKind = 'quick' | 'single' | 'batch_segment' | 'pair' | 'tm_reuse';
 
 export type PromptReferenceRecord = {
+  receipt?: string;
   scope: 'document' | 'segment';
   segmentIndex: number | null;
   entryKind: PromptReferenceEntryKind;

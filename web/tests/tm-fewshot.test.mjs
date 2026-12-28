@@ -1,3 +1,4 @@
+import { memorySlots } from '../lib/tm-segment.ts';
 // Personal references: TM few-shot retrieval guardrails, and what a translation request carries of the user's glossary
 // and memory.
 import assert from 'node:assert/strict';
@@ -425,7 +426,7 @@ test('each request reads current consent for glossary and similar TM without cha
   // Opted out: the glossary hit Core reported for segment 2 is not sent back either.
   assert.equal(calls[3].done.flatMap(item => item.refs ?? []).some(ref => ref.kind === 'user_glossary'), false);
   // References Core echoed are recorded on the segment they came with.
-  assert.deepEqual(ctrl.getSnapshot().segmentPromptReferences[1]?.references.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
+  assert.deepEqual(segmentEvidence(ctrl.getSnapshot(), 1)?.references.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
 });
 
 test('after opting out, no memory example Core echoed back is sent again', async t => {
@@ -645,6 +646,12 @@ test('multi-unit document requests include glossary terms past 15,000 chars and 
   const pairSource = `${'甲'.repeat(1800)}\n\n${short260}`;
   shortCtrl.editText('source', pairSource);
   shortCtrl.editText('target', `Old 0.\n\n${Array.from({ length: 260 }, () => 'a').join('\n\n')}`);
+  const pairTarget = shortCtrl.getSnapshot().draft.target;
+  const rest = pairTarget.indexOf('\n\n') + 2;
+  assert.ok(shortCtrl.recordAlignment(
+    { start: 1802, end: pairSource.length, text: short260 },
+    { start: rest, end: pairTarget.length, text: pairTarget.slice(rest) },
+  ));
   await shortCtrl.translatePair(1);
   assert.equal(shortRoute.calls[1].body.scope.length, 1);
   assert.equal(shortRoute.calls[1].body.scope[0].end, Array.from(pairSource).length);
@@ -674,4 +681,10 @@ async function waitUntil(predicate, limit = 200) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   assert.fail('condition did not settle in time');
+}
+
+function segmentEvidence(snapshot, index) {
+  const { receipt } = memorySlots(snapshot.draft)[index];
+  assert.ok(receipt);
+  return snapshot.segmentPromptReferences[receipt];
 }

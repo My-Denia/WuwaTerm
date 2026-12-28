@@ -3,9 +3,8 @@
 Status: contract for WuwaTerm-Web and WuwaTerm-Windows. Both parsers and both writers
 implement this file. It changes [`../manuscript-v7/SPEC.md`](../manuscript-v7/SPEC.md)
 only where this file says so. `cases.json` in this directory is the shared fixture
-index. Regenerate the fixtures with
-`node scripts/build-manuscript-v8-fixtures.mjs --write`; without `--write`, the script
-only checks that the committed bytes are current. `schema.json` is the Draft 2020-12
+index. Keep published examples unchanged to exercise older readers' inputs.
+`schema.json` is the Draft 2020-12
 schema of a v8 file alone, cut from `contracts/schemas/manuscript.schema.json` by
 `npm run generate:contracts`.
 
@@ -41,91 +40,65 @@ rules cover the whole text, that object included.
 
 ## `translation_state`
 
-An object with exactly these keys, written in this order. Every length and offset
-counts Unicode scalars.
+### State version 3
 
-| Key | Type | Meaning |
-|---|---|---|
-| `version` | `1` or `2` | Writers write `2` (an owner's `baseline` is non-null only when a model is known to have written it). Readers accept `1` and `2` |
-| `flags` | `0`–`7` | `1`: the paragraphs do not say for certain what belongs to what. `2`: they were paired line by line when the text was opened. `4`: the pairing was read from the paragraphs and no translate press has said which of it is taken as done |
-| `source`, `target` | `[length, attr, …]` | Runs over the whole text of that side |
-| `attrs` | `[[bits, owner, …], …]` | Bit `1`: original, bit `2`: mixed; the owners keep their order; entry 0 is `[0]` |
-| `owners` | `unit` or `[unit, source, target, baseline]` | The short form when the three texts would be written as the unit's three |
-| `units` | `[source, target, baseline, human, source lines, target lines, refs]` | `human` is 0 or 1; `refs` is `[[kind, source, target], …]` |
-| `removed_source`, `removed_target` | `[[text, runs], …]` | Lines cut from a side, with who owned them. Always `[]` in a file |
+The shared text kernel reads state versions 1, 2 and 3. A document opened for
+editing is saved with version 3. Re-serializing the container alone leaves
+older metadata unchanged. All spans are half-open Unicode scalar offsets.
+The state is written in the following order.
 
-A text field is a string, `[offset, length]` into the text of the same side (a baseline
-quotes the translation), or `null`.
+| Key | Meaning |
+|---|---|
+| `version` | `3` |
+| `document` | 128-bit id as 32 hexadecimal digits, retained through saves and recovery |
+| `digest` | Lowercase SHA-256 of both UTF-8 texts in source then target order, each preceded by its byte count as an unsigned 64-bit little-endian integer |
+| `flags` | `0` or `4` for an unconfirmed import |
+| `units` | Source-ordered occurrences, each with `s`, nullable `t` and `record` |
+| `orphans` | Target spans left by removed source occurrences |
 
-### Writing rules
+A source span must contain visible text and every visible source character
+belongs to exactly one unit. Target spans may be reordered. A target character
+can occur in at most one unit or orphan. Unpaired target text remains visible.
 
-Both clients produce the same bytes by these rules.
+An occurrence's `record.id` is an open-session id (32 hexadecimal digits),
+a dash, and a hexadecimal counter. Counters advance across undo branches.
+Opening an existing file creates a fresh namespace for future insertions
+while retaining its document and occurrence ids. Requests, cut buffers,
+editor coordinates and approval handles are local to a session.
 
-1. A run starts at a visible character whose attribute differs; whitespace stays with
-   the run before it; whitespace that opens the text has attribute 0. Whitespace here
-   is the text kernel's set only (the edge blanks of v7 without U+001C–U+001F, U+0085
-   and U+FEFF). Where a blank piece of the ownership module holds one of those, only
-   the kernel blanks that open it join the previous run; the rest starts a run of
-   attribute 0.
-2. Owner numbers follow first appearance over the source runs, the target runs,
-   `removed_source` and `removed_target`; unit numbers follow the owners; attribute
-   numbers follow first appearance.
-3. A text is quoted whenever it can be: take the first owned piece of that owner (for
-   a unit, the earliest over its owners) on that side, step back over the blanks that
-   open the text (the ownership module's blanks, not the kernel's), and write
-   `[offset, length]` if the text stands there. An empty or unknown text cannot be
-   quoted.
-4. Before encoding a file, the writer recovers on the source and then on the
-   translation the lines that planning would recognise again.
-5. JSON is minified; non-ASCII is not escaped.
+| `record.origin` | Meaning |
+|---|---|
+| `machine` | A checked model result |
+| `hand` | A person supplied or revised this translation |
+| `memory` | A reused translation |
+| `imported` | A recorded or explicitly accepted pair of unspecified authorship |
+| `pending` | Source without a partner |
+| `ready` | Explicitly requested for translation |
+| `doubt` | Awaits an alignment decision |
+| `omitted` | Deliberately excluded from translation |
 
-### What a file leaves out
+Only the first four origins carry a target. The presence of `before` marks
+a changed source. An exported file uses the empty string for this marker and
+drops stale references. A local recovery draft can keep the original source
+so an edit back to it restores the pair. `draft` can hold the model wording
+under a hand edit. `refs` lists evidence objects with kind, source and target.
+A model result or explicitly paired selection is one occurrence even when
+it contains several paragraphs. Matching paragraph counts alone do not
+establish independent units.
 
-A manuscript is sent to other people, so it holds no source or translation text that
-is not in the document:
+On a missing or damaged state keep the file texts. Explicit alignment
+records can still be read. Equal paragraph counts may be offered as a
+preview. Accepting them records the pairs in one undoable transaction.
+Until then they confer no completion or reuse rights.
 
-- `removed_source` and `removed_target` are `[]`, and owners, units and attributes that
-  only they referred to are not written.
-- A unit's or owner's source or translation that cannot be quoted is `null`, unless all
-  its non-blank characters (kernel blanks) are exactly those that follow at that place
-  in the document — then it is written as the string. A source is also written as the
-  string when its words are unchanged (its lines moved, split, or had other lines put
-  between them). A unit's source is written this way only while all its owners stand
-  and none is changed.
-- A baseline (the machine's translation before a person changed it) that cannot be
-  quoted is written as a string only while its pair is whole: for an owner, when it
-  still appears in both the source and the target runs; for a unit, when enough of its
-  owners do (as many as its lines when both sides have the same number of lines, else
-  one). Otherwise it is `null`.
+### Legacy input
 
-So a file keeps the machine wording of a translation the user changed, and no other
-deleted or replaced text.
-
-The Windows client also keeps a crash draft of this structure, with the removed lines
-and every text as a string. It is not a manuscript file, and a writer never puts that
-form into one.
-
-### Reading
-
-The whole state is set aside when it has a key the table does not list, the version is
-unknown, the run lengths do not add up to the text, a length is 0, a run list has an odd
-count, an attribute, owner or unit number is out of range, a quoted range leaves the
-text, or a value has the wrong type or size. The manuscript then opens as a v7 file
-would, and the client says the translation progress could not be read. A state never
-stops a manuscript from opening.
-
-A `null` source reads as empty text, which equals no line. A `null` baseline means none.
-In `version: 1` (written before clients separated unknown-origin pairs from model drafts),
-a reader keeps each unit's `baseline` and progress as above, but sets every owner's
-`baseline` to `null` so nothing from a version 1 state is treated as a replaceable model
-draft. A `null` translation of a unit that is not `human` and has a baseline reads as the
-baseline (for an owner, stripped with the ownership module's blanks); any other `null`
-translation reads as empty. Each run is given to the ownership module's splitter, and
-only the visible pieces carry owners and bits.
-
-The layout is shared with `wuwaterm_client/document/state.py` in WuwaTerm-Windows. Its
-`contracts/translation-state.json` holds the shared scenarios with their exact bytes;
-this repository keeps a copy at `tests/fixtures/translation-state.json`.
+State versions 1 and 2 stored run lengths, owner indices, quotations and
+line attributes. They are accepted through a single migration in the
+shared kernel. A v1 owner cannot prove machine authorship. A mixed or
+contested link cannot establish a translation. Incomplete, invalid or
+unsupported states are set aside. The 21 published scenarios and rejected
+inputs in `tests/fixtures/translation-state.json` preserve the old bytes.
 
 ## Writing
 
@@ -141,8 +114,7 @@ alignments would call waiting text translated writes `alignments` as `null`.
 `paragraph_protection` still holds at most 512 entries. Of more, the writer leaves out as
 many as it must, `manual` ones first, then `confirmed` ones, each in the order of the
 list. Where an entry left out protects a line whose words are still a machine's, the
-owners of that line are written with a `null` baseline, so that the state shows the line
-as a person's.
+corresponding units are saved with hand authorship.
 
 The 44 MiB cap includes JSON escaping. A payload over it fails with
 `workfile_too_large`; the writer trims only `semantic_history` (oldest first), never
@@ -186,6 +158,8 @@ duplicate key `workfile_invalid_content`, and an over-44-MiB file
 or sets it aside (`ignored`); `canonical` is what a writer produces from the parsed
 file. All text is synthetic or public game terms.
 
+- `valid-v8-stable-units.json` covers a stale multi-line pair, one-to-many pairing,
+  intentional omission and pending work.
 - `valid-v8-basic.json`: one paragraph as translated, one reworded by hand, one
   waiting.
 - `valid-v8-deleted-source.json`: a deleted source paragraph leaves no text behind.

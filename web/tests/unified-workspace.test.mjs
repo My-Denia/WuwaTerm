@@ -289,6 +289,7 @@ test('a long source keeps the automatic direction and translates by segment; onl
 });
 
 test('translating again asks first, and says how many, where that replaces confirmed or changed paragraphs', async () => {
+  const { translateSeparately } = await import('./helpers/paired.mjs');
   for (const [words, blocks] of [['', 1], ['，灯火渐渐亮起'.repeat(150), 3]]) {
     const { calls, streamPost } = documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.'));
     const doc = controller({ initialMode: 'manuscript', streamPost });
@@ -297,8 +298,7 @@ test('translating again asks first, and says how many, where that replaces confi
       for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
     };
     doc.editText('source', [1, 2, 3].map(n => `第${n}句${words}。`).join('\n\n'));
-    await doc.translateInReview();
-    await settled();
+    await translateSeparately(doc);
     assert.equal(views().length, blocks);
     assert.equal(doc.retranslationReplaces(), 0);
     if (blocks === 1) assert.equal(doc.retranslationNeedsConfirm(), false, 'only this page wrote it');
@@ -356,7 +356,12 @@ test('translating again asks first, and says how many, where that replaces confi
     doc.editText('source', `我的。${words}\n\n第2句${words}。`);
     doc.editText('target', '');
     doc.editText('target', 'My own 😀😀😀.');
-    if (blocks === 3) await doc.startTranslateRun({ start: Array.from(`我的。${words}`).length + 2, count: 1 });
+    const first = `我的。${words}`;
+    assert.ok(doc.recordAlignment(
+      { start: 0, end: Array.from(first).length, text: first },
+      { start: 0, end: Array.from('My own 😀😀😀.').length, text: 'My own 😀😀😀.' },
+    ));
+    await doc.startTranslateRun();
     await settled();
     const ask = () => views().map(view => doc.retranslationNeedsConfirm(view));
     assert.deepEqual(ask(), blocks === 3 ? [true, false] : [true]);
@@ -368,7 +373,7 @@ test('translating again asks first, and says how many, where that replaces confi
   // One translation may stand in two parts: changing a word in one is no reason to ask about the other.
   const doc = controller({ initialMode: 'manuscript', streamPost: documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.')).streamPost });
   doc.editText('source', [1, 2].map(n => `第${n}句${'，灯火渐渐亮起'.repeat(130)}。`).join('\n\n'));
-  await doc.translateInReview();
+  await translateSeparately(doc);
   doc.editText('target', doc.getSnapshot().draft.target.replace('Line 1.', 'Line one.'));
   const { draft, semantic } = doc.getSnapshot();
   assert.deepEqual(semanticSegmentViews(draft, semantic, null).items.map(view => doc.retranslationNeedsConfirm(view)), [true, false]);

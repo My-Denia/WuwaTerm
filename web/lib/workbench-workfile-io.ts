@@ -1,7 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { readTranslationState } from './draft-ownership.ts';
+import { documentOf, readTranslationState } from './draft-ownership.ts';
 import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -17,7 +17,6 @@ import {
   leaveGuardActive,
   manuscriptSaveView,
   parseWorkfile,
-  reconcileChoices,
   sanitizeDuplicateChoices,
   serializeWorkfile,
 } from './manuscript.js';
@@ -56,7 +55,7 @@ import {
   emptySubtitleQa,
   errorFrom,
   manuscriptBody,
-  snapshotMatchesDocument,
+  reviewSelection,
   workPresent,
   type WorkbenchHost,
 } from './workbench-store.ts';
@@ -159,11 +158,8 @@ export async function importFile(
       if (overtaken()) return { status: 'ignored' };
       warmupTextKernel();
       const pendingStructured: PendingStructuredImport = {
-        envelope: parsed.envelope,
+        ...parsed,
         formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
-        source: parsed.source,
-        target: parsed.target,
-        alignments: parsed.alignments,
         notice: structuredImportNotice(parsed.envelope.kind),
       };
       if (shouldConfirmImport(host)) {
@@ -198,11 +194,8 @@ export async function importFile(
         if (overtaken()) return { status: 'ignored' };
         warmupTextKernel();
         const pendingStructured: PendingStructuredImport = {
-          envelope: parsed.envelope,
+          ...parsed,
           formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
-          source: parsed.source,
-          target: parsed.target,
-          alignments: parsed.alignments,
           notice: structuredImportNotice('json'),
         };
         if (shouldConfirmImport(host)) {
@@ -262,7 +255,8 @@ export async function importFile(
       }
     }
     openProtection(nextDraft, hasV6Fields ? value.paragraph_protection ?? [] : [],
-      value.format === WORKFILE_FORMAT_V8 && !stateNotice, nextSemantic.long);
+      value.format === WORKFILE_FORMAT_V8 && !stateNotice ? (value.translation_state as { version: number }).version : null,
+      nextSemantic.long);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({
@@ -429,7 +423,7 @@ export async function exportStructured(
   try {
     const result = await exportStructuredDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       bilingual: options.bilingual === true,
     });
     const live = host.getState();
@@ -531,7 +525,7 @@ export async function runSubtitleQa(
   try {
     const data = await runSubtitleQaDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       preset,
       ...(options.thresholds !== undefined ? { thresholds: options.thresholds } : {}),
       ...(options.reportUntranslated !== undefined ? { reportUntranslated: options.reportUntranslated } : {}),
@@ -665,7 +659,7 @@ export async function exportProofsheet(
   try {
     const result = await exportProofsheetDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: draft.alignments,
+      alignments: documentOf(draft).query({ op: 'slots' }),
       segmentNotes,
       delimiter,
       includeBom,
@@ -712,19 +706,16 @@ function longResultsCurrent(host: WorkbenchHost): boolean {
 }
 
 export function exportResult(host: WorkbenchHost): ExportArtifact {
-  const { draft, choices, imported, reports, semantic, basis, phase } = host.getState();
-  const latest = reports.at(-1) ?? null;
+  const { draft, choices, reports, semantic, basis } = host.getState();
+  const { latest, submitted, reconciled, current } = reviewSelection(host.getState());
   const previous = reports.at(-2) ?? null;
-  const reconciled = reconcileChoices(choices, draft, latest, imported);
-  const ready = reconciled.flatMap(item => (item.resolution ? [item.resolution] : []));
-  const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, draft, ready);
   const comparison = latest && previous ? compareReports(previous, latest) : null;
   const strip = (items: { label: string; reason: string }[]) => items.map(({ label, reason }) => ({ label, reason }));
   const long = segmentInputs(draft).long;
   const resultCurrent = long ? longResultsCurrent(host) : current;
   const content = JSON.stringify({
     format: 'wuwaterm-result-v2',
-    ...draft,
+    ...submitted,
     direction: directionOf(draft),
     status: resultCurrent ? 'current_terminology_check' : 'requires_recheck',
     sentence_meaning_evaluated: false,
@@ -743,12 +734,9 @@ export function exportResult(host: WorkbenchHost): ExportArtifact {
 }
 
 export function exportMarkdown(host: WorkbenchHost, lang: UiLanguage = host.getState().lang): ExportArtifact {
-  const { draft, choices, imported, reports, semantic, basis, phase } = host.getState();
-  const latest = reports.at(-1) ?? null;
+  const { draft, choices, reports, semantic, basis } = host.getState();
+  const { latest, reconciled, current } = reviewSelection(host.getState());
   const previous = reports.at(-2) ?? null;
-  const reconciled = reconcileChoices(choices, draft, latest, imported);
-  const ready = reconciled.flatMap(item => (item.resolution ? [item.resolution] : []));
-  const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, draft, ready);
   const comparison = latest && previous ? compareReports(previous, latest) : null;
   const long = segmentInputs(draft).long;
   const parts = semanticExport(draft, semantic, basis, host.reviewFeatures());

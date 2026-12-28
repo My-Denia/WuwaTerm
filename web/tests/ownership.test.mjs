@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
-import { Document, land_over, mark, numbered, plan, replace_pair, translation_of } from '../lib/ownership.ts';
-import { consistent, played, playedLines } from './helpers/ownership-cases.mjs';
+import { Document, land_over, mark, plan, replace_pair, translation_of } from '../lib/ownership.ts';
+import { consistent, played } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
 
@@ -16,8 +16,11 @@ for (const item of fixture.cases) {
     const doc = played(item);
     const found = plan(doc);
     consistent(found.document);
-    const { translation_of: spans = [], short = [], ...expected } = item.expected;
-    assert.deepEqual(found.short.map(asked => ({ ...asked, ...numbered(doc.source, asked) })), short);
+    const { translation_of: spans = [], unresolved = [], proposed = [], omitted = [], ...expected } = item.expected;
+    assert.deepEqual(found.unresolved, unresolved);
+    assert.deepEqual(found.proposed, proposed);
+    assert.deepEqual(found.omitted, omitted);
+
     for (const [a, b, span] of spans) assert.deepEqual(translation_of(doc, a, b), span);
     assert.ok(found.pending.every(slot => found.done.every(row => slot.end <= row.start || slot.start >= row.end)));
     assert.deepEqual({
@@ -28,18 +31,28 @@ for (const item of fixture.cases) {
       done: found.done,
     }, expected);
     // What is on screen is what a file keeps: opened again, the same is translated, waits and is asked about.
-    const opened = plan(decodeState(encodeState(doc, false), doc.source, doc.target));
-    for (const key of ['pending', 'short', 'done']) assert.deepEqual(opened[key], found[key], key);
+    for (const draft of [false, true]) {
+      const state = encodeState(doc, draft);
+      const restored = decodeState(state, doc.source, doc.target);
+      const opened = plan(restored);
+      for (const key of ['pending', 'done', 'notices', 'unresolved', 'proposed', 'omitted']) assert.deepEqual(opened[key], found[key], key);
+      assert.deepEqual(encodeState(restored, draft), state);
+    }
   });
 }
 
-for (const item of fixture.lines.cases) {
-  test(`who wrote each line: ${item.name}`, () => assert.deepEqual(playedLines(item), item.expected));
+for (const item of fixture.decisions) {
+  test(`unit decisions: ${item.name}`, () => {
+    const doc = played(item);
+    assert.equal(doc.target, item.target_after);
+    assert.deepEqual(doc.query({ op: 'memory' }).map(row => [row.origin, row.target, row.confirmed]), item.units_after);
+    assert.deepEqual(doc.query({ op: 'protection' }).map(e => [e.target_index, e.origin]), item.compatibility);
+  });
 }
 
 test('a segment translated again replaces only its own pair, counted in code points', () => {
   const doc = Document.seed('𠀀\n\n乙', '💠\n\nb', [
-    { start: 0, end: 1, left: 0, right: 1 }, { start: 3, end: 4, left: 3, right: 4 }]);
+    { start: 0, end: 1, left: 0, right: 1 }, { start: 3, end: 4, left: 3, right: 4, drafted: true }]);
   const next = replace_pair(doc, 0, 1, 0, 1, 'new');
   assert.equal(next.target, 'new\n\nb');
   assert.deepEqual(plan(next).done.map(row => [row.start, row.end, row.target, row.origin]),

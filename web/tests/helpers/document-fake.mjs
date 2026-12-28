@@ -29,7 +29,7 @@ export function plan(body) {
  * The frames of one request, in order. A string `translation` answers one pending unit (with `unit_limit` if more wait);
  * a function `(text, unit, index) => string` answers every pending unit up to `body.max_units` in one stream.
  */
-export function frames(body, translation, { requestId = 'req-document', kind = 'llm', drafts = [], extra = {} } = {}) {
+export function frames(body, translation, { requestId = 'req-document', kind = 'llm', drafts = [], extra = {}, modelCalls } = {}) {
   const { all, pending, direction: to } = plan(body);
   const out = [frame('start', { request_id: requestId, direction: to, units: all.length, remaining: pending.length })];
   const source = Array.from(body.source);
@@ -42,7 +42,7 @@ export function frames(body, translation, { requestId = 'req-document', kind = '
     out.push(frame('segment', { ...unit, text: multi ? translation(text, unit, index) : translation, kind, dictionary_miss: false, ...extra }));
   });
   const left = pending.length - delivered.length;
-  out.push(frame('complete', { status: left ? 'partial' : 'done', ...(left ? { reason: 'unit_limit' } : {}), usage: { model_calls: delivered.length } }));
+  out.push(frame('complete', { status: left ? 'partial' : 'done', ...(left ? { reason: 'unit_limit' } : {}), usage: { model_calls: modelCalls ?? (kind === 'llm' ? delivered.length : 0) } }));
   return out;
 }
 

@@ -4,7 +4,7 @@
 import { readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { WORKFILE_FORMAT_V5, WORKFILE_FORMAT_V6, WORKFILE_FORMAT_V7, ENTITY_PROFILE_PRONOUNS } from '../lib/manuscript.js';
+import { WORKFILE_FORMAT_V6, WORKFILE_FORMAT_V7, ENTITY_PROFILE_PRONOUNS } from '../lib/manuscript.js';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const OUT_DIR = join(ROOT, 'contracts', 'manuscript-v7');

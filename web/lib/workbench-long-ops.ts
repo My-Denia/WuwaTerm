@@ -35,7 +35,6 @@ import {
   type TargetedReviewState,
 } from './long-review.ts';
 import { insertParagraphBreak, linesToParagraphs, mergeParagraphs } from './manual-split.ts';
-import { remapForSplice } from './manuscript.js';
 import { makeSemanticDecision } from './semantic-decisions.js';
 import { applySemanticSuggestion } from './semantic-review.js';
 import { isHandled, issueStatus, occurrenceKey, removeDecision, upsertDecision } from './semantic-state.js';
@@ -58,7 +57,7 @@ import {
 } from './workbench-segment-filter.ts';
 import { scalarOffset } from './workbench-model.ts';
 import { validateStructuredSlots } from './structured-formats.ts';
-import { confirmTranslation, holding, protectedLines, sameProtection } from './workbench-protection.ts';
+import { languageDirectionOf } from './workbench-protection.ts';
 import type {
   Decision, Draft, ParagraphCut, Region, SemanticDecisionCommand, SemanticDecisionResult,
   SemanticState, Span, Splice, TermCandidateRef, TermFindingRef, TermOccurrenceAction,
@@ -66,7 +65,7 @@ import type {
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
-import { documentOf, followDraft } from './draft-ownership.ts';
+import { documentOf, setDocument } from './draft-ownership.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -338,7 +337,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
     : {
         ...startDraft,
         target: nextTarget,
-        alignments: remapForSplice(startDraft.alignments, 'target', startDraft.source, nextTarget, spliceStart, spliceEnd, appliedLen),
+        alignments: null,
       };
   const targetSplice = nextTarget === null
     ? null
@@ -423,14 +422,12 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
         return false;
       }
       if (out.target === undefined) return false;
-      const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, action.docTarget.start, action.docTarget.end,
-        chars(replacement).length);
       const targetSplice = {
         start: action.docTarget.start,
         oldEnd: action.docTarget.end,
         newEnd: out.span.end,
       };
-      const nextDraft = { ...d, target: out.target, alignments };
+      const nextDraft = { ...d, target: out.target, alignments: null };
       host.commit({
         draft: nextDraft,
         splices: { target: targetSplice },
@@ -473,14 +470,12 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
     if (out.error !== 'noop') host.commit({ semantic: x => x, notice: 'sem:longReviseInvalid', remember: false });
     return { applied: false, error: out.error };
   }
-  const alignments = remapForSplice(d.alignments, 'target', d.source, out.target, item.range.target_start, item.range.target_end,
-    chars(nextText).length);
   const targetSplice = {
     start: item.range.target_start,
     oldEnd: item.range.target_end,
     newEnd: scalarOffset(item.range.target_start + chars(nextText).length),
   };
-  const nextDraft = { ...d, target: out.target, alignments };
+  const nextDraft = { ...d, target: out.target, alignments: null };
   host.commit({
     draft: nextDraft,
     splices: { target: targetSplice },
@@ -527,7 +522,7 @@ export function splitParagraphs(host: WorkbenchHost, cuts: ParagraphCut[]): bool
     next = { ...next, [cut.side]: updated.text };
   }
   host.commit({
-    draft: { ...next, alignments: d.alignments === null ? null : [] },
+    draft: { ...next, alignments: null },
     ...(cuts.length === 1 && firstSplice ? { splices: { [cuts[0].side]: firstSplice } } : {}),
     notice: 'sem:split',
   });
@@ -539,7 +534,7 @@ export function mergeParagraphsAt(host: WorkbenchHost, side: 'source' | 'target'
   const merged = mergeParagraphs(d[side], gapStart, gapEnd);
   if (!merged) return false;
   host.commit({
-    draft: { ...d, [side]: merged.text, alignments: d.alignments === null ? null : [] },
+    draft: { ...d, [side]: merged.text, alignments: null },
     ...(merged.splice ? { splices: { [side]: merged.splice } } : {}),
     notice: 'sem:merged',
   });
@@ -553,7 +548,7 @@ export function convertLinesToParagraphs(host: WorkbenchHost, scope?: { side: 's
     const t1 = linesToParagraphs(d.target);
     if (!s1 && !t1) return false;
     host.commit({
-      draft: { ...d, source: s1?.text ?? d.source, target: t1?.text ?? d.target, alignments: d.alignments === null ? null : [] },
+      draft: { ...d, source: s1?.text ?? d.source, target: t1?.text ?? d.target, alignments: null },
       notice: 'sem:lines',
     });
     return true;
@@ -561,7 +556,7 @@ export function convertLinesToParagraphs(host: WorkbenchHost, scope?: { side: 's
   const converted = linesToParagraphs(d[scope.side], scope.region ?? null);
   if (!converted) return false;
   host.commit({
-    draft: { ...d, [scope.side]: converted.text, alignments: d.alignments === null ? null : [] },
+    draft: { ...d, [scope.side]: converted.text, alignments: null },
     notice: 'sem:lines',
   });
   return true;
@@ -582,7 +577,7 @@ export async function previewConsistencyFix(
   const collision = findOfficialTermCollision({ source: request.source, direction: directionOf(draft) }, officialTerms);
   if (structuredFormat) {
     const slots = await validateStructuredSlots(structuredFormat, draft.target, {
-      sourceText: draft.source, alignments: draft.alignments,
+      sourceText: draft.source, alignments: doc.query({ op: 'slots' }),
       expectedRawSha256: structuredFormat.rawSha256,
       expectedSourceSlotsSha256: structuredFormat.sourceSlotsSha256,
     });
@@ -590,8 +585,7 @@ export async function previewConsistencyFix(
   }
   const extracted = extractConsistencySegments(draft);
   const segments = new Map(extracted.map(seg => [seg.index, seg]));
-  const protectedSegments = new Set(holding(protectedLines(draft, state.formatEnvelope),
-    extracted.map(seg => ({ start: seg.targetStart, end: seg.targetEnd }))).flatMap((line, i) => (line ? [extracted[i]!.index] : [])));
+  const protectedSegments = new Set(extractAlignedParagraphSlots(draft).filter(slot => slot.protected).map(slot => slot.index));
   // Official terms suppress drift findings. List only segments whose source really contains
   // the term here without submitting a personal replacement for them, even if it equals the
   // official rendering; unrelated segments must never be reported as collisions.
@@ -617,11 +611,7 @@ export async function previewConsistencyFix(
     if (!patches.length || patches.some(p => /[\r\n]/.test(p.oldSurface + p.replacement))) return null;
     const applied = applyConsistencyPatchesToDraft(draft, patches);
     // Reject the whole selection on a failed slice check or overlapping patches.
-    if (applied.appliedCount !== patches.length || (structuredFormat && applied.draft.alignments?.length !== draft.alignments?.length)) return null;
-    followDraft(draft, applied.draft, () => ({
-      target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
-    }));
-    sameProtection(draft, applied.draft, state.formatEnvelope);
+    if (applied.appliedCount !== patches.length) return null;
     const review = new Set<number>();
     if (!isLong(applied.draft)) {
       // The short-document endpoint reviews the whole draft even when local pairing splits it.
@@ -770,15 +760,17 @@ export function autoPropagateConfirmedSegment(
 export function recordConfirmedTargetProtection(
   host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[],
 ): void {
-  const { draft, formatEnvelope, confirmations } = host.getState();
+  const { draft } = host.getState();
   const slots = extractAlignedParagraphSlots(draft);
-  const confirmed = rows.flatMap(({ index, sourceText, targetText }) => {
-    const reads = (slot: typeof slots[number] | undefined) => slot?.sourceText === sourceText && slot.targetText.trim() === targetText.trim();
-    // Paragraphs may have come or gone while the memory was being saved: then only one that alone reads so is meant.
-    const [slot, ...others] = reads(slots[index]) ? [slots[index]] : slots.filter(reads);
-    return slot?.targetSpan && !others.length ? [{ ...slot.targetSpan, source: sourceText }] : [];
+  const direction = languageDirectionOf(directionOf(draft));
+  const ids = rows.flatMap(({ index, sourceText, targetText }) => {
+    const slot = slots[index];
+    return slot?.targetSpan && slot.confirmed !== direction && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
+      ? [slot.id] : [];
   });
-  if (!confirmed.length) return;
-  confirmTranslation(draft, formatEnvelope, confirmed);
-  host.setState({ confirmations: confirmations + 1 });
+  if (!ids.length) return;
+  const next = { ...draft };
+  setDocument(next, documentOf(draft).change({ op: 'approve', ids, direction }));
+  // The text is identical. Preserve reviews and in-flight writes on other units.
+  host.setState({ draft: next, history: host.pushUndo().history });
 }

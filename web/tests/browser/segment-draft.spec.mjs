@@ -181,7 +181,7 @@ test('on a phone the draft stays in view until the reader takes over, and follow
   expect((await tops())[0]).toBe(kept);
 });
 
-test('a retranslation is taken back by undo before anything is written, and by its own button after', async ({ page }) => {
+test('a partial retranslation never replaces the previous text, even after a disconnect and resume', async ({ page }) => {
   const previous = 'Old first paragraph.\n\nOld second paragraph.\n\nOld third paragraph.';
   await openWithHeldStreams(page);
   await fillEditor(page, '#review-target', previous);
@@ -193,7 +193,6 @@ test('a retranslation is taken back by undo before anything is written, and by i
     await page.getByRole('button', { name: M.review.retranslateConfirm, exact: true }).click();
   };
   const draft = page.getByTestId('segment-draft');
-  const restore = page.getByRole('button', { name: semanticMsg('zh').restorePrevious, exact: true });
   const resume = page.getByRole('button', { name: semanticMsg('zh').resumeTranslate, exact: true });
 
   await retranslate();
@@ -212,8 +211,14 @@ test('a retranslation is taken back by undo before anything is written, and by i
   await third.draft('The Shorekeeper');
   await third.drop();
   await expect(resume).toBeVisible();
-  await restore.click();
   await expectEditorValue(page, '#review-target', previous);
-  await expect(restore).toHaveCount(0);
+  await resume.click();
+  await (await heldStream(page, 4)).finish('New second paragraph.');
+  const last = await heldStream(page, 5);
+  await expectEditorValue(page, '#review-target', previous);
+  await last.finish('New third paragraph.');
+  await expectEditorValue(page, '#review-target', 'New first paragraph.\n\nNew second paragraph.\n\nNew third paragraph.');
+  await page.getByRole('button', { name: M.review.undo, exact: true }).click();
+  await expectEditorValue(page, '#review-target', previous);
   await expect(resume).toHaveCount(0);
 });

@@ -65,6 +65,8 @@ export interface AlignmentItem {
   target: AlignmentSpan | null;
 }
 
+export interface UnitSlots { units: [[number, number], [number, number]][] }
+
 export interface TextSpansResult {
   core: [number, number];
   paragraphs: [number, number][];
@@ -232,6 +234,7 @@ export interface FormatsParseData {
   slot_count: number;
   source: string;
   target: string;
+  cell_pairs?: { start: number; end: number; left: number; right: number }[];
   alignments: AlignmentItem[] | null;
   raw_sha256: string;
   source_slots_sha256: string;
@@ -248,7 +251,7 @@ export interface FormatsExportRequest {
   columns?: ColumnSelection | null;
   source?: string | null;
   target: string;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   bilingual?: boolean;
   bilingual_order?: BilingualOrder;
   include_srt_metrics?: boolean;
@@ -272,7 +275,7 @@ export interface FormatsValidateSlotsRequest {
   columns?: ColumnSelection | null;
   source?: string | null;
   target: string;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   expected_raw_sha256?: string | null;
   expected_source_slots_sha256?: string | null;
 }
@@ -365,7 +368,7 @@ export interface SrtQaData {
 export interface SrtQaSelection {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   preset: SrtQaPreset;
   thresholds?: SrtQaThresholdOverrides | null;
   report_untranslated?: boolean;
@@ -390,7 +393,7 @@ export interface ProofsheetQaConfig {
 export interface ProofsheetSelection {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   segment_notes?: Record<number, string> | null;
   delimiter?: ProofsheetDelimiter;
   include_bom?: boolean;
@@ -578,7 +581,7 @@ export class LqaSessionHandle {
 export interface FormatsHandleExportRequest {
   target: string;
   source?: string | null;
-  alignments?: AlignmentItem[] | null;
+  alignments?: AlignmentItem[] | UnitSlots | null;
   bilingual?: boolean;
   bilingual_order?: "target-first" | "source-first";
   include_srt_metrics?: boolean;
@@ -595,7 +598,12 @@ export class FormatsDocumentHandle {
   free(): void;
 }
 
+/** An opaque reference. Keep the reference itself for undo, never serialize it. */
+export interface ManuscriptSnapshot { readonly kernel: WuwaTermTextKernel; readonly handle: number }
 export class WuwaTermTextKernel {
+  constructor(instance: WebAssembly.Instance);
+  manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
+    [ManuscriptSnapshot | null, [Info | null, Value]];
   version(): KernelVersionInfo;
   anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
   lqaScan(request: LqaScanRequest): ReviewResult<LqaReport>;

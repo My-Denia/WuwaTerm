@@ -2,8 +2,8 @@
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fill } from '../../lib/messages.ts';
-import { BASE, S, SE, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
-import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { BASE, S, SE, downloadFrom, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor, lane, openPairs } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
@@ -118,19 +118,80 @@ for (const size of SIZES) {
   });
 }
 
+for (const size of SIZES) {
+  test(`pair repeated passages across splits, undo and reopen at ${size.width}px`, async ({ page }) => {
+    const rec = await open(page, size);
+    await openManuscript(page, { review: false });
+    const a = '甲🙂\n\n甲🙂\n\n乙\n\n丙';
+    const b = 'Same\n\nSame\n\nThird';
+    await fillEditor(page, '#review-source', a);
+    await fillEditor(page, '#review-target', b);
+    await openPairs(page);
+    const sources = lane(page, 'source');
+    const targets = lane(page, 'target');
+    const act = name => page.getByRole('button', { name, exact: true }).click();
+
+    // Two source occurrences to one target. Undo and redo keep the unselected occurrence separate.
+    await sources.first().click();
+    await sources.nth(1).click();
+    await targets.first().click();
+    await act('配成一组');
+    await expect(sources).toHaveCount(3);
+    await act('撤销修订');
+    await expect(sources).toHaveCount(4);
+    await act('重做修订');
+    await expect(sources.first()).toContainText('已对应 ↔ 1');
+    await sources.first().click();
+    await act('解除对应');
+    await expect(sources).toHaveCount(4);
+    await expect(targets).toHaveCount(3);
+
+    // Skip only the second copy, then bind two identical translations to the first.
+    await sources.nth(1).click();
+    await act('跳过选段');
+    await sources.first().click();
+    await targets.first().click();
+    await targets.nth(1).click();
+    await act('配成一组');
+    await expect(targets).toHaveCount(2);
+    await sources.nth(2).click();
+    await targets.last().click();
+    await act('配成一组');
+    await sources.last().click();
+    await act('留待翻译');
+
+    const states = ['已对应 ↔ 1', '已跳过', '已对应 ↔ 2', '待翻译'];
+    await expect(sources).toContainText(states);
+    await expectEditorValue(page, '#review-source', a);
+    await expectEditorValue(page, '#review-target', b);
+    expect(rec.translations).toEqual([]);
+    const saved = await downloadFrom(page, '保存稿件');
+    await page.reload();
+    await expect(page.locator('.pool-strip')).toContainText('/60');
+    await openManuscript(page, { review: false });
+    await page.getByLabel('选择稿件文件').setInputFiles({ name: saved.name, mimeType: 'application/json', buffer: Buffer.from(saved.text) });
+    await openPairs(page);
+    await expect(sources).toContainText(states);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await act(S.resumeTranslate);
+    await expectEditorValue(page, '#review-target', b + '\n\nTranslated 1.');
+    expect(rec.translations.map(body => plan(body).text.trim())).toEqual(['丙']);
+  });
+}
+
 test('a part that has to be split by hand is counted on the closed panel and is the first thing it shows', async ({ page }, testInfo) => {
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
-  // Typed, the first paragraph is the first one's translation: the rest can be translated at once.
+  // Typing or pasting one paragraph gives no information about which of
+  // three sources it belongs to. No translation is offered on that basis.
   await page.locator('#review-target').click();
   await page.keyboard.type('One.');
-  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toBeVisible();
-  await expect(page.getByTestId('ask-missing')).toHaveCount(0);
-  // Put there at once, it may be any of the paragraphs, or all: which are missing is asked, and nothing is sent meanwhile.
+  const pairing = page.locator('button[aria-controls="pair-list"]');
+  await expect(pairing).toContainText('待确认');
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
-  await expect(page.getByTestId('ask-missing')).toContainText(
-    fill(S.translateShort, { from: 1, to: 3, unit: S.translateUnits.paragraph, target: 1 }));
+  await expect(pairing).toContainText('待确认');
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   await expect(toggle(page)).toBeVisible();
   expect(rec.translations).toHaveLength(0);
@@ -158,15 +219,16 @@ test('a part that has to be split by hand is counted on the closed panel and is 
 });
 
 test('missing paragraphs that are not the last ones are chosen, and only they are translated', async ({ page }) => {
-  const unit = S.translateUnits.paragraph;
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   const { source } = longPair(3);
   await fillEditor(page, '#review-source', source);
   await fillEditor(page, '#review-target', 'Kept.');
-  await page.getByRole('button', { name: fill(S.translateNotLast[1], { unit }), exact: true }).click();
-  await page.getByLabel(fill(S.translateMissingStart, { unit }), { exact: true }).selectOption('0');
-  await page.getByLabel(fill(S.translateMissingCount, { unit }), { exact: true }).selectOption('2');
+  await openPairs(page);
+  await lane(page, 'source').nth(2).click();
+  await lane(page, 'target').first().click();
+  await page.getByRole('button', { name: '配成一组', exact: true }).click();
+  await expect(lane(page, 'source').nth(2)).toContainText('已对应 ↔ 1');
   expect(rec.translations).toHaveLength(0);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.\n\nKept.');
@@ -177,13 +239,19 @@ test('a reopened half translation goes on from the next paragraph, and only when
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   const { source } = longPair(3);
-  // What saving a run paused after its first segment leaves in the file: the last paragraphs are missing, the usual answer.
+  // A file with no alignment history cannot assert that the one translation
+  // is the first. Confirm once and leave the rest pending.
   const saved = serializeWorkfile({ source, target: 'Kept.', direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'half.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
   await expectEditorContains(page, '#review-target', 'Kept.');
-  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
-  const next = page.getByRole('button', { name: fill(S.translateFrom, { n: 2, unit: S.translateUnits.paragraph }), exact: true });
+  const next = page.getByRole('button', { name: S.resumeTranslate, exact: true });
+  await expect(next).toHaveCount(0);
+  await openPairs(page);
+  await lane(page, 'source').first().click();
+  await lane(page, 'target').first().click();
+  await page.getByRole('button', { name: '配成一组', exact: true }).click();
   await expect(next).toHaveClass(/primary-button/);
+  expect(rec.translations).toHaveLength(0);
   await next.click();
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
   expect(rec.translations.map(body => plan(body).text)).toEqual(source.split('\n\n').slice(1));
@@ -200,14 +268,16 @@ test('a reopened half translation goes on from the next paragraph, and only when
   await expect(page.getByTestId('ask-missing')).toHaveCount(0);
   await expect(page.locator('.run-phase')).toHaveCount(0);
   expect(rec.translations).toHaveLength(2);
-  // Once words in the merged stretch are also changed, the line-count mismatch notice appears for those lines.
+  // The exact splice is inside the last unit. It retains its partner despite being on the same visual line.
   await page.locator('#review-target').evaluate(el => {
     const view = el.__cm6View ?? el.cmView?.view;
     const at = view.state.doc.toString().indexOf('Translated 2.');
     view.dispatch({ changes: { from: at, to: at + 'Translated 2.'.length, insert: 'Edited 2.' } });
   });
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1. Edited 2.');
-  await expect(page.getByText(fill(S.translateNotices.mismatch, { lines: '3–5' }))).toBeVisible();
+  await openPairs(page);
+  await expect(lane(page, 'source')).toContainText(['已对应 ↔ 1', '已对应 ↔ 2', '已对应 ↔ 3']);
+  await expect(lane(page, 'target').last()).toContainText('Edited 2.');
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   expect(rec.translations).toHaveLength(2);
 });

@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
-import { expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
+import { confirmOrder, expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
 
@@ -538,7 +538,7 @@ test.describe('WC desktop (1440x900)', () => {
     await expect(page.getByTestId('prompt-references-no-model')).toHaveCount(0);
   });
 
-  test('tmReceipt hides no-model banner while pendingRetranslate > 0 and uses neutral wording when dictionary retranslated > 0', async ({ page }) => {
+  test('tmReceipt hides no-model banner during translation and uses neutral wording when dictionary retranslated > 0', async ({ page }) => {
     const dictRev = 'd9f5e4ae' + '1'.repeat(56);
     let releaseTranslate = () => {};
     const translateGate = new Promise(resolve => { releaseTranslate = resolve; });
@@ -602,6 +602,7 @@ test.describe('WC desktop (1440x900)', () => {
     await openManuscript(page);
     await fillEditor(page, '#review-source', `${s1}\n\n${s2}`);
     await fillEditor(page, '#review-target', 'First: Jinhsi Energy Regen +10%.\n\nJinhsi');
+    await confirmOrder(page);
     await setEditorSelection(page, '#review-source', 0, 0);
 
     // Confirm ONLY segment 1 into verified TM.
@@ -618,14 +619,12 @@ test.describe('WC desktop (1440x900)', () => {
 
     const receipt = page.getByTestId('tm-run-receipt');
     await expect(receipt).toBeVisible();
-    await expect(receipt).toHaveAttribute('data-pending-retranslate', '1');
     await expect(receipt).toHaveAttribute('data-model-calls', '0');
-    // While pendingRetranslate > 0, must NOT show any no-model-called conclusion!
+    // Until Core reports usage, must NOT show any no-model-called conclusion!
     await expect(page.getByTestId('tm-receipt-no-model')).toHaveCount(0);
 
-    // Release seg 2 as a server dictionary hit (exact): modelCalls === 0, pendingRetranslate === 0, retranslated === 1.
+    // Release seg 2 as a server dictionary hit (exact): modelCalls === 0, retranslated === 1.
     releaseTranslate();
-    await expect(receipt).toHaveAttribute('data-pending-retranslate', '0');
     await expect(receipt).toHaveAttribute('data-retranslated', '1');
     await expect(receipt).toHaveAttribute('data-model-calls', '0');
     // Must show neutral "本次没有调用模型。" without claiming all segments reused from local TM.
@@ -643,14 +642,11 @@ test.describe('WC desktop (1440x900)', () => {
     await memPanel.getByRole('button', { name: tmMsg.confirmSegmentButton, exact: true }).click();
     await expect(memPanel.getByTestId('my-memory-counts')).toContainText(tmMsg.entryCount.replace('{n}', '2'));
 
-    await page.locator('details.alignment-panel > summary').click();
-    await page.getByRole('button', { name: M_ZH.review.alignmentReset, exact: true }).click();
     await fillEditor(page, '#review-target', '');
     await page.locator('[data-inspector-tab="review"]').click();
     await page.getByRole('button', { name: S_ZH.translateLong, exact: true }).click();
     await expect(receipt).toHaveAttribute('data-reused', '2');
     await expect(receipt).toHaveAttribute('data-retranslated', '0');
-    await expect(receipt).toHaveAttribute('data-pending-retranslate', '0');
     await expect(page.getByTestId('tm-receipt-no-model')).toHaveText(S_ZH.tmReceipt.noModelCalled);
   });
 });

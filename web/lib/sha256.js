@@ -42,11 +42,11 @@ function compress(H, bytes, offset) {
 
 /**
  * Lowercase hexadecimal SHA-256 of the UTF-8 encoding of `text`, with no normalization.
- * @param {string} text
+ * @param {string | Uint8Array} text
  * @returns {string}
  */
 export function sha256Hex(text) {
-  const bytes = encoder.encode(text);
+  const bytes = typeof text === 'string' ? encoder.encode(text) : text;
   const H = new Int32Array(IV);
   const whole = bytes.length - (bytes.length % 64);
   for (let offset = 0; offset < whole; offset += 64) compress(H, bytes, offset);

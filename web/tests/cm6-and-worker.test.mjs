@@ -1,3 +1,4 @@
+import { documentOf } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -86,14 +87,15 @@ test('applyDomChangesToRaw preserves CRLF bytes on untouched paragraphs and keep
     history: [],
   });
   await doc.importFile({ name: 'crlf.json', size: Buffer.byteLength(workfile), arrayBuffer: async () => Buffer.from(workfile) });
-  assert.equal(doc.getSnapshot().draft.alignments.length, 3);
+  assert.equal(documentOf(doc.getSnapshot().draft).query({ op: 'memory' }).length, 3);
   doc.editText('source', nextRaw);
   const after = doc.getSnapshot();
   assert.equal(after.draft.source, '甲一。\r\n\r\n甲二。\r\n\r\n甲三。!');
-  assert.equal(after.draft.alignments.length, 3);
+  const units = documentOf(after.draft).query({ op: 'memory' });
+  assert.equal(units.length, 3);
   const saved = JSON.parse(doc.save().content);
   assert.equal(saved.source, '甲一。\r\n\r\n甲二。\r\n\r\n甲三。!');
-  assert.equal(saved.alignments.length, 3);
+  assert.equal(saved.translation_state.units.length, 3);
   doc.dispose();
 });
 

@@ -3,6 +3,7 @@
 // without polluting official dictionary terms or showing noise on full rewrites.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { memorySlots } from '../lib/tm-segment.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
   CAPABILITY_USER_MEMORY_CONTEXT,
@@ -280,19 +281,25 @@ test('promoting an extracted TM lexical edit writes a non-binding local termbase
   ctrl.edit({ source, target: '', direction: 'en', alignments: null });
   await ctrl.translateInReview();
 
-  const baseline = ctrl.getTranslationBaseline('en', source);
-  assert.ok(baseline);
-  assert.equal(baseline.targetText, 'We gathered at "Dark Coast" first.');
-  assert.equal(baseline.promptReferences?.length, 1);
+  const result = ctrl.getSnapshot();
+  const [unit] = memorySlots(result.draft);
+  assert.equal(unit.previous, null);
+  assert.equal(unit.receipt, result.documentPromptReference.receipt);
+  const refs = result.documentPromptReference.references.items;
+  assert.equal(refs.length, 1);
 
-  // 2. User edits one term ("Dark Coast" -> "Black Shores") and confirms into TM -> extract candidate and promote locally.
   const editedTarget = 'We gathered at "Black Shores" first.';
+  ctrl.edit({ ...result.draft, target: editedTarget });
+  const [edited] = memorySlots(ctrl.getSnapshot().draft);
+  assert.equal(edited.id, unit.id);
+  assert.equal(edited.receipt, unit.receipt);
+  assert.equal(edited.previous, 'We gathered at "Dark Coast" first.');
   const candidate = extractTmLexicalTermCandidate({
     sourceText: source,
-    beforeTarget: baseline.targetText,
+    beforeTarget: edited.previous,
     afterTarget: editedTarget,
     direction: 'en',
-    promptReferences: baseline.promptReferences,
+    promptReferences: refs,
     existingTermbase: [],
   });
   assert.deepEqual(candidate, {
@@ -350,6 +357,6 @@ test('promoting an extracted TM lexical edit writes a non-binding local termbase
 
   // Replacing the document clears session-only translation baselines.
   ctrl.replaceWithText('新文档');
-  assert.equal(ctrl.getTranslationBaseline('en', source), null);
+  assert.equal(memorySlots(ctrl.getSnapshot().draft)[0].previous, null);
   ctrl.dispose();
 });

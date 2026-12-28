@@ -8,30 +8,26 @@ import {
   computeMinimalScalarSplice,
   makeChoice,
   mentionId,
-  reconcileChoices,
   recoverSpan,
-  remapForFreeEdit,
-  remapForSplice,
-  validAlignments,
   validReport,
   validSpan,
 } from './manuscript.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { proposedPairs } from './ownership.ts';
+import { Document, plan, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
+  setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { reviewAlignments } from './long-review.ts';
+import { isLong, reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
-import { formatEnvelopeOf, needsProtection, protectedLines, sameProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
+import { adopt, memorySlots, receiptAt, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -44,7 +40,6 @@ import {
   MAX_CHOICES,
   MAX_UNDO,
   TYPING_COALESCE_MS,
-  alignmentNotice,
   chars,
   detailOf,
   emptyPromptReferencesData,
@@ -54,6 +49,7 @@ import {
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
+  reviewSelection,
   workPresent,
   type ActiveTranslationStream,
   type PendingCompletedTranslation,
@@ -85,7 +81,8 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
-  followDraft(before, next);
+  if (next.alignments?.length && next.alignments !== before.alignments) startDocument(next);
+  else followDraft(before, next);
   const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
   host.setState({
     history,
@@ -126,11 +123,7 @@ export function editText(
   if (!open && value === state.draft[side]) return;
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const sourceDirtyForTranslation = side === 'source' ? Boolean(value.trim() && draft.target.trim()) : false;
   const before = state.draft;
-  const base = open ? open.base : before;
-  const nextSource = side === 'source' ? value : draft.source;
-  const nextTarget = side === 'target' ? value : draft.target;
   // Never pass an incremental range hint during IME composition (or its closing commit against `open.base`),
   // or when the hint's revision does not match the controller's live text revision.
   const currentRevision = side === 'source' ? state.sourceRevision : state.targetRevision;
@@ -140,38 +133,32 @@ export function editText(
   // A verified editor range identifies which occurrence changed. Review
   // spans must follow the same occurrence as the manual alignment.
   const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
-  const alignments = open
-    ? remapForFreeEdit(base.alignments, side, base.source, base.target, nextSource, nextTarget)
-    : splice ? remapForSplice(base.alignments, side, nextSource, nextTarget, splice.start, splice.oldEnd, splice.newEnd - splice.start)
-      : base.alignments;
   // Replacing or emptying the whole source in manuscript review starts a new text, so its pick is dropped.
   const replacedAll = side === 'source' && !!before.source && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
-  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments };
+  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: null };
   const { typed } = options;
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';
-  const from = open && typed?.base === open.base[side] && open.base[other] === before[other] ? open.base : before;
+  const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
+  const net = from === before ? splice : diffSplice(from[side], value);
   followDraft(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
-      ? changesFromEditor(typed) : undefined),
+      ? changesFromEditor(typed) : net ? [{ ...changeOf(net, value), inferred: !rangeHint }] : undefined),
   }));
-  if (options.changes) sameProtection(before, next, state.formatEnvelope);
-  // An alignment left the list or lost its translation.
-  const touched = !!alignments && (alignments.length < base.alignments!.length
-    || alignments.some((row, i) => !row.target && base.alignments![i]!.target));
-  const message = alignmentNotice(base.alignments, alignments) ?? (latest ? 'editedText' : '');
+  const message = latest ? 'editedText' : '';
   const now = host.clock.now();
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
   const typing = host.rt.activeTypingTx;
-  const canCoalesce = allowCoalesce && !open && !composing && !touched
+  const canCoalesce = allowCoalesce && !open && !composing
     && typing !== null
-    && typing.side === side
+    && typing.side === side && !typed?.transfer && !typed?.pasted
+    && (typing.end === splice?.start || typing.end === splice?.oldEnd)
     && now - typing.at <= TYPING_COALESCE_MS
     && deltaLen <= 1
     && top !== undefined
@@ -185,7 +172,8 @@ export function editText(
     serial = pushed.serial;
   }
   host.rt.future = [];
-  host.rt.activeTypingTx = allowCoalesce && !composing && !open && !touched && deltaLen <= 1 ? { side, at: now, serial } : null;
+  host.rt.activeTypingTx = allowCoalesce && !typed?.transfer && !typed?.pasted && !composing && !open && deltaLen <= 1 && splice
+    ? { side, at: now, serial, end: splice.newEnd } : null;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
   if (preserveTargetStream) {
@@ -200,7 +188,7 @@ export function editText(
   }
   const fromBase = open !== null && open.mapped === state.semantic;
   const semanticBefore = fromBase ? open.base : before;
-  const semanticSplice = fromBase ? diffSplice(open.base[side], value) : splice;
+  const semanticSplice = fromBase && from === before ? diffSplice(open.base[side], value) : net;
   const splices = {
     source: side === 'source' ? semanticSplice : null,
     target: side === 'target' ? semanticSplice : null,
@@ -224,117 +212,80 @@ export function editText(
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
     semantic: nextSemantic,
-    sourceDirtyForTranslation,
     notice: message,
     contextTrimmed: false,
     tmReceipt: null,
   });
 }
 
-/** Alignments are cleared only when the pick changes the effective direction. */
 export function setDirection(host: WorkbenchHost, direction: Draft['direction']): void {
   const { draft } = host.getState();
   const next = { ...draft, direction };
-  if (directionOf(next) === directionOf(draft)) host.setState({ draft: next });
-  else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
+  if (directionOf(next) === directionOf(draft)) {
+    followDraft(draft, next);
+    host.setState({ draft: next });
+  } else editDraft(host, next, 'directionChanged');
 }
 
-export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean {
-  const { draft } = host.getState();
-  const a = whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.source)), text: draft.source } : sourceSpan;
-  const b = omit ? null : whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.target)), text: draft.target } : targetSpan;
-  if (!a || (!omit && !b)) {
-    host.setState({ notice: 'alignmentHint' });
+/** One editor history step for any pairing decision. The table in older
+ * workfiles is an input. Native units survive re-pairing and reordering
+ * even when the old ordered list could not represent those links. */
+export function recordAlignment(
+  host: WorkbenchHost, source: Span | null, target: Span | null,
+  action: PairAction = 'align', shown = host.getState().draft,
+): boolean {
+  const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
+  if (shown !== draft || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return false;
+  const doc = documentOf(draft);
+  const both = action === 'align' || action === 'order';
+  if (action !== 'confirm' && (!source || !source.text.trim() || (both && !target?.text.trim()))) {
+    host.setState({ notice: both ? 'alignmentHint' : 'selectSourceFirst' });
     return false;
   }
-  const next = [...(whole ? [] : draft.alignments ?? []), { source: a, target: b }]
-    .sort((x, y) => x.source.start - y.source.start);
-  if (!validAlignments(next, draft.source, draft.target)) {
+  const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: both ? target : null }];
+  if (!pairs.length) return false;
+  const next: Draft = { ...draft, alignments: null };
+  try {
+    setDocument(next, realign(doc, pairs, action));
+  } catch {
     host.setState({ notice: 'alignmentInvalid' });
     return false;
   }
-  const aligned: Draft = { ...draft, alignments: next };
-  alignDraft(draft, aligned);
-  editAlignments(host, aligned, 'alignmentRecorded');
+  editDraft(host, next, {
+    confirm: 'alignmentRecorded', order: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
+    pending: 'alignmentWaiting', omit: 'alignmentSkipped',
+  }[action]);
   return true;
-}
-
-/** Alignments change no text, so no line's protection either. */
-function editAlignments(host: WorkbenchHost, next: Draft, message: string): void {
-  const { draft, formatEnvelope } = host.getState();
-  if (needsProtection(documentOf(draft), formatEnvelope)) sameProtection(draft, next, formatEnvelope);
-  editDraft(host, next, message);
-}
-
-export function confirmOrder(host: WorkbenchHost, shown: Draft): void {
-  const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
-  if (draft !== shown || draft.alignments !== null || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return;
-  const doc = documentOf(draft);
-  if (!proposedPairs(doc).length) return;
-  const next = { ...draft };
-  setDocument(next, doc.with({ inferred: false }));
-  editDraft(host, next, 'alignmentRecorded');
-}
-
-function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {
-  const { draft } = host.getState();
-  const next: Draft = { ...draft, alignments };
-  unalignDraft(draft, next);
-  editAlignments(host, next, message);
-}
-
-export function clearAlignments(host: WorkbenchHost): void {
-  unalign(host, [], 'alignmentsCleared');
-}
-
-export function resetAlignments(host: WorkbenchHost): void {
-  unalign(host, null, 'alignmentsReset');
-}
-
-export function removeAlignment(host: WorkbenchHost, index: number): void {
-  const { alignments } = host.getState().draft;
-  if (alignments) unalign(host, alignments.filter((_, j) => index !== j), 'alignmentRemoved');
 }
 
 export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {
   const state = host.getState();
   const { draft, reports } = state;
-  const sourceSegments = segmentParagraphs(draft.source);
-  if (pairDoubts(draft).apart.has(activeIndex)) {
+  const sourceSegments = memorySlots(draft);
+  const slot = sourceSegments[activeIndex];
+  const applied = slot && adopt(draft, [{ slot, text: suggestionText }]);
+  if (!applied) {
     return { target: draft.target, alignments: draft.alignments, splice: null, applied: false, reason: 'unaligned_target' };
   }
-  const outcome = applySegmentSuggestionResult(draft.target, sourceSegments, activeIndex, suggestionText, {
-    source: draft.source,
-    alignments: draft.alignments,
-  });
-  if (!outcome.applied) return outcome;
-  const alignmentsChanged = JSON.stringify(outcome.alignments) !== JSON.stringify(draft.alignments);
-  if (outcome.target === draft.target && !alignmentsChanged) return outcome;
-  const latest = reports.at(-1) ?? null;
-  const message = alignmentNotice(draft.alignments, outcome.alignments) ?? (latest ? 'editedText' : '');
-  const nextDraft: Draft = { ...draft, target: outcome.target, alignments: outcome.alignments };
+  const nextDraft = applied.draft;
+  const outcome: TmApplySegmentResult = {
+    target: nextDraft.target, alignments: nextDraft.alignments, applied: true, splice: applied.splice,
+    reason: slot.targetSpan ? 'replaced' : 'inserted',
+  };
+  const message = reports.length ? 'editedText' : '';
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
-  const segmentSourceText = sourceSegments[activeIndex]?.text ?? draft.source;
-  // Picked from memory, so it is the user's own translation of that paragraph.
-  const chosen = sourceSegments[Math.min(Math.max(activeIndex, 0), sourceSegments.length - 1)];
-  if (outcome.splice && chosen) {
-    noteChosen(draft, nextDraft, outcome.splice, { start: chosen.coreStart, end: chosen.coreEnd }, suggestionText);
-  }
-  host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
-    targetText: suggestionText,
-    promptReferences: null,
-    origin: 'human',
-  });
+  const segmentSourceText = slot.sourceText;
+  const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
     draft: nextDraft,
     ...(outcome.splice ? { splices: { target: outcome.splice } } : {}),
     notice: message,
     remember: true,
     extraPatch: () => {
-      if (!recordPromptRef) return { tmReceipt: null };
+      if (!delivery) return { tmReceipt: null };
       const segRecord: PromptReferenceRecord = {
         scope: 'segment',
         segmentIndex: activeIndex,
@@ -351,11 +302,12 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
         tmReceipt: null,
         segmentPromptReferences: {
           ...host.getState().segmentPromptReferences,
-          [activeIndex]: segRecord,
+          [delivery.receipt]: segRecord,
         },
       };
       if (sourceSegments.length === 1) {
         patch.documentPromptReference = {
+          receipt: delivery.receipt,
           scope: 'document',
           segmentIndex: null,
           entryKind: 'tm_reuse',
@@ -382,7 +334,7 @@ export function chooseFinding(host: WorkbenchHost, finding: Finding, candidate: 
   const span = recoverSpan(latest.source, finding.source_span, draft.source);
   if (!span) return;
   const selected = makeChoice({
-    source: draft.source, direction: directionOf(draft), alignments: draft.alignments,
+    source: draft.source, direction: directionOf(draft), alignments: reviewAlignments(draft),
     report: latest.report, finding: { ...finding, source_span: span }, candidate,
   });
   const existing = choices.findIndex(c => {
@@ -466,7 +418,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
     && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
-    && JSON.stringify(latest.alignments) === JSON.stringify(draft.alignments)
+    && sameAlignments(latest.alignments, reviewAlignments(draft))
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }
@@ -475,9 +427,8 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   const state = host.getState();
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const alignments = remapForSplice(draft.alignments, 'target', draft.source, nextTarget, spliceStart, spliceEnd, replacementLength);
-  const next: Draft = { ...draft, target: nextTarget, alignments };
-  const message = alignmentNotice(draft.alignments, alignments) ?? (latest ? 'editedText' : '');
+  const next: Draft = { ...draft, target: nextTarget, alignments: null };
+  const message = latest ? 'editedText' : '';
   const { history } = host.pushUndo();
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
@@ -500,7 +451,6 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    sourceDirtyForTranslation: false,
     notice: message,
     contextTrimmed: false,
   });
@@ -599,18 +549,15 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
+  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = state;
   const redoEntry: UndoEntry = {
     draft, choices, imported, semantic, serial: last.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    sourceDirtyForTranslation,
     ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
     ...(clearCheckpoint && cp ? { checkpoint: cp } : {}),
   };
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
-  const restoredSourceDirty = last.sourceDirtyForTranslation
-    ?? (last.draft.source === draft.source && last.draft.target === draft.target ? sourceDirtyForTranslation : false);
   const basePatch: Partial<WorkbenchSnapshot> = {
     draft: last.draft,
     choices: last.choices,
@@ -618,7 +565,6 @@ export function undoStep(host: WorkbenchHost): void {
     history: nextHistory,
     formatEnvelope: last.formatEnvelope ?? null,
     entityProfiles: last.entityProfiles ? last.entityProfiles.map(profile => ({ ...profile })) : [],
-    sourceDirtyForTranslation: restoredSourceDirty,
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
     ...(last.reports ? { reports: last.reports } : {}),
     ...(last.replacedDocument ? {
@@ -639,16 +585,13 @@ export function redoStep(host: WorkbenchHost): boolean {
   const step = host.rt.future.at(-1);
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
-  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
+  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = host.getState();
   const back: UndoEntry = {
     draft, choices, imported, semantic, serial: step.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    sourceDirtyForTranslation,
     ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
-  const restoredSourceDirty = step.sourceDirtyForTranslation
-    ?? (step.draft.source === draft.source && step.draft.target === draft.target ? sourceDirtyForTranslation : false);
   applyStep(host, {
     draft: step.draft,
     choices: step.choices,
@@ -656,7 +599,6 @@ export function redoStep(host: WorkbenchHost): boolean {
     history: [...history.slice(-(MAX_UNDO - 1)), back],
     formatEnvelope: step.formatEnvelope ?? null,
     entityProfiles: step.entityProfiles ? step.entityProfiles.map(profile => ({ ...profile })) : [],
-    sourceDirtyForTranslation: restoredSourceDirty,
     ...(step.reports ? { reports: step.reports } : {}),
     ...(step.replacedDocument ? {
       structuredFormat: step.structuredFormat ?? null,
@@ -686,7 +628,6 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
     documentCheckpoint: null,
     importedCanonical: restored.importedCanonical ?? null,
     downloadedCanonical: restored.downloadedCanonical ?? null,
-    sourceDirtyForTranslation: false,
     notice: 'restoredCheckpoint',
   }, restored.semantic);
   return true;
@@ -704,19 +645,21 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
     documentCheckpoint: checkpoint,
     importedCanonical: null,
     structuredFormat: null,
-    sourceDirtyForTranslation: false,
     notice,
   }, freshSemantic(textDraft) as SemanticState);
 }
 
 export function replaceWithStructured(host: WorkbenchHost, pending: PendingStructuredImport): void {
-  const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
+  const { history: nextHistory, checkpoint } = host.pushDocumentUndo(pending.notice === 'structuredColumnsUpdated' ? 'replace' : 'import');
   const nextDraft: Draft = {
     source: pending.source,
     target: pending.target,
     direction: keptPick(host.getState()),
     alignments: pending.alignments,
   };
+  if (pending.cellPairs?.length) {
+    setDocument(nextDraft, Document.seed(pending.source, pending.target, pending.cellPairs));
+  }
   host.replaceDocumentState({
     draft: nextDraft,
     choices: [],
@@ -727,7 +670,6 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     importedCanonical: null,
     structuredFormat: pending.envelope,
     formatEnvelope: pending.formatEnvelope,
-    sourceDirtyForTranslation: false,
     notice: pending.notice,
     workspaceMode: 'manuscript',
   }, freshSemantic(nextDraft) as SemanticState);
@@ -763,17 +705,14 @@ export async function setStructuredCsvColumns(
       return { status: 'unchanged' };
     }
     const pendingStructured: PendingStructuredImport = {
-      envelope: next.envelope,
+      ...next,
       formatEnvelope: live.formatEnvelope ? formatEnvelopeOf(next.envelope, live.formatEnvelope.raw) : null,
-      source: next.source,
-      target: next.target,
-      alignments: next.alignments,
       notice: 'structuredColumnsUpdated',
     };
     const hasUnsavedColumnEdits = !options.force && (
       live.draft.source !== current.initialSource
       || live.draft.target !== current.initialTarget
-      || protectedLines(live.draft, live.formatEnvelope).length > 0
+      || protectedParagraphs(live.draft) > 0
       || live.entityProfiles.length > 0
       || live.choices.length > 0
       || live.reports.length > 0
@@ -784,27 +723,7 @@ export async function setStructuredCsvColumns(
     if (hasUnsavedColumnEdits) {
       return { status: 'needs_confirm', pendingStructured };
     }
-    const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-    const nextDraft: Draft = {
-      source: pendingStructured.source,
-      target: pendingStructured.target,
-      direction: keptPick(live),
-      alignments: pendingStructured.alignments,
-    };
-    host.replaceDocumentState({
-      draft: nextDraft,
-      choices: [],
-      imported: [],
-      reports: [],
-      history: nextHistory,
-      documentCheckpoint: checkpoint,
-      importedCanonical: null,
-      structuredFormat: pendingStructured.envelope,
-      formatEnvelope: pendingStructured.formatEnvelope,
-      sourceDirtyForTranslation: false,
-      notice: pendingStructured.notice,
-      workspaceMode: 'manuscript',
-    }, freshSemantic(nextDraft) as SemanticState);
+    replaceWithStructured(host, pendingStructured);
     return { status: 'updated' };
   } catch (cause) {
     const live = host.getState();
@@ -831,7 +750,6 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     reports: pending.reports,
     history: nextHistory,
     documentCheckpoint: checkpoint,
-    sourceDirtyForTranslation: false,
     importedCanonical: pending.fromLocalDraft ? null : pending.importedBody,
     structuredFormat: pending.structuredFormat ?? null,
     formatEnvelope: pending.formatEnvelope ?? null,
@@ -855,32 +773,28 @@ export function clearDraft(host: WorkbenchHost): boolean {
     structuredFormat: null,
     formatEnvelope: null,
     entityProfiles: [],
-    sourceDirtyForTranslation: false,
     notice: 'clearedDraft',
   }, emptySemantic() as SemanticState);
   return true;
 }
 
 export async function checkDocument(host: WorkbenchHost, withChoices = true, options: { reviewsClosed?: boolean } = {}): Promise<void> {
-  const { draft, choices, imported, reports } = host.getState();
+  const { draft } = host.getState();
   const { source, target } = draft;
   const direction = directionOf(draft);
-  const validInput = !!source.trim() && !!target.trim() && scalarLength(source) <= 2000 && scalarLength(target) <= 2000;
+  const validInput = !!source.trim() && !!target.trim() && !isLong(draft);
   if (!validInput || options.reviewsClosed) return;
 
-  const latest = reports.at(-1) ?? null;
-  const reconciled = reconcileChoices(choices, draft, latest, imported);
-  const ready = reconciled.flatMap(item => (item.resolution ? [item.resolution] : []));
+  const { latest, submitted, ready } = reviewSelection(host.getState());
 
   host.discardInFlight();
   const mine = host.rt.docGeneration;
   const abort = new AbortController();
   host.rt.docAbort = abort;
   const resolutions = withChoices ? ready : [];
-  const submitted = draft;
   host.setState({ phase: 'loading', notice: null, inFlight: true });
 
-  const alignments = reviewAlignments(draft);
+  const { alignments } = submitted;
   const body = {
     source, target, direction, review_version: 'review-v2',
     ...(alignments === null ? {} : { alignments }),
@@ -946,25 +860,26 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
 }
 
 function commitCompletedTranslation(host: WorkbenchHost, pending: PendingCompletedTranslation): void {
-  const { source, alignments, promptRefsOn, reply } = pending;
+  const { source, promptRefsOn, reply } = pending;
   const translated = reply.text;
   // What the translation was made into: the direction the service detected, else the one sent. Never stored as a pick.
   const translatedTo = pending.direction;
   const current = host.getState();
   const before = current.draft;
   const { history } = host.pushUndo();
-  const translatedDraft: Draft = { ...before, target: translated, alignments: alignments === null ? null : [] };
+  const translatedDraft: Draft = { ...before, target: translated, alignments: null };
   const { unit } = pending;
   const kind = reply.kind;
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
-  noteReplaced(translatedDraft, [{
+  noteReplaced(before, translatedDraft, [{
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
     refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
+    receipt: receiptAt(translatedDraft, unit.core_start)?.receipt,
     scope: 'document',
     segmentIndex: null,
     entryKind: current.workspaceMode === 'quick' ? 'quick' : 'single',
@@ -976,7 +891,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     references: resolvedReferences,
     requestId,
   } : null;
-  const tgtParas = segmentParagraphs(translated);
   host.setState({
     history,
     draft: translatedDraft,
@@ -984,8 +898,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     translating: false,
     translationStream: null,
     inFlight: false,
-    sourceDirtyForTranslation: false,
-    notice: alignments !== null ? 'editedAlignments' : current.workspaceMode === 'quick' ? null : 'translatedInReview',
+    notice: current.workspaceMode === 'quick' ? null : 'translatedInReview',
     lastTranslation: {
       source, text: translated, kind, direction: translatedTo,
       dictionaryMiss: reply.dictionary_miss === true,
@@ -993,22 +906,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     },
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
-  const refItems = resolvedReferences?.items ?? null;
-  host.recordTranslationBaseline(translatedTo, source, {
-    targetText: translated,
-    promptReferences: refItems,
-    origin: 'machine',
-  });
-  const srcParas = segmentParagraphs(source);
-  if (srcParas.length > 1 && srcParas.length === tgtParas.length) {
-    for (let i = 0; i < srcParas.length; i += 1) {
-      host.recordTranslationBaseline(translatedTo, srcParas[i]!.text, {
-        targetText: tgtParas[i]!.text,
-        promptReferences: refItems,
-        origin: 'machine',
-      });
-    }
-  }
 }
 
 export function adoptPendingStreamTranslation(host: WorkbenchHost): boolean {
@@ -1047,9 +944,9 @@ export function applyTargetSpansReplacement(
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
-export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
+export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean; replace?: boolean } = {}): Promise<void> {
   const state = host.getState();
-  const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
+  const { draft, phase, translating, tmPreparing, run, pairTranslating } = state;
   const { source, target, alignments } = draft;
   const direction = directionOf(draft);
   if (
@@ -1060,30 +957,16 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     || isRunActive(run, pairTranslating)
     || options.translationClosed
   ) return;
-  // Over 2,000 characters the same button runs the segment-by-segment translation. A translation the user may have
-  // worked on is replaced only through replaceTranslationByRun, after the caller has asked.
-  if (scalarLength(source) > 2000) {
-    if (!target.trim()) await host.startTranslateRun();
-    else if (state.lastTranslation?.text === target) await host.replaceTranslationByRun();
+  // The same unit plan applies to a reopened file, a fresh edit and an undo.
+  // Replacing means the user explicitly chose the whole manuscript.
+  const replace = !!target.trim() && options.replace;
+  const manuscript = state.workspaceMode === 'manuscript';
+  const priorQuick = !!target.trim() && state.lastTranslation?.text === target;
+  if (scalarLength(source) > 2000 || plan(documentOf(draft)).omitted.length ||
+      (manuscript && (host.currentTmEntries().length && memorySlots(draft).length > 1 || (!replace && target.trim() && !priorQuick)))) {
+    if (replace || priorQuick) await host.replaceTranslationByRun();
+    else await host.startTranslateRun();
     return;
-  }
-  const tmEntries = host.currentTmEntries();
-  if (
-    state.workspaceMode === 'manuscript'
-    && segmentParagraphs(source).length > 1
-    && tmEntries.length > 0
-  ) {
-    if (!target.trim() && alignments === null) {
-      await host.startTranslateRun();
-      return;
-    }
-    if (sourceDirtyForTranslation && !!target.trim()) {
-      const handled = await host.startIncrementalTmTranslateRun(draft, tmEntries, true, {
-        requireReuse: true,
-        stageUntilFirstSuccess: true,
-      });
-      if (handled) return;
-    }
   }
 
   host.discardInFlight();

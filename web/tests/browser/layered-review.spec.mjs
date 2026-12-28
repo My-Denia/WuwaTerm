@@ -141,8 +141,14 @@ test('without the capabilities the layers stay out of the way: no layer 1 panel,
   await expect(page.locator('details.ambiguous-mentions')).toHaveCount(0);
 });
 
-test('layer 1 falls back transparently to POST /api/structure-checks when the local WASM kernel cannot load', async ({ page }) => {
-  await page.route('**/wasm/**', route => route.abort('failed'));
+test('layer 1 falls back transparently to POST /api/structure-checks when the structure worker cannot load', async ({ page }) => {
+  // The editor first verifies its mandatory local module. Block the independent worker.
+  let ready = false;
+  await page.route('**/wasm/**', route => {
+    if (ready) return route.abort('failed');
+    ready = true;
+    return route.continue();
+  });
   const rec = await open(page);
   await fillPair(page, SOURCE, TARGET);
   const layer1 = page.locator('.layer-structure');

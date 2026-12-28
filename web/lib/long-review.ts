@@ -5,15 +5,14 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { ownershipRevision, ownershipRows, sameOwnershipForPairing, usesOwnershipForPairing } from './draft-ownership.ts';
+import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
 import { scalarLength } from './editor-coords.ts';
 import { MAX_ALIGNMENTS, MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import type { AlignmentRow } from './ownership.ts';
 import { scalarToUtf16 } from './review-report.js';
 import { diffSplice, mapRegion, shiftSpan } from './semantic-run.js';
 import {
-  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, alignmentsLeaveGaps, guardPairForRequest,
-  pairKnownRegions, pairSegmentsWithGaps, validateExplicitAlignments, type KnownRow,
+  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, type KnownRow,
 } from './segmentation.ts';
 import { sha256Hex } from './sha256.js';
 import {
@@ -219,7 +218,6 @@ const docScalars = (text: string): readonly string[] => {
   return list;
 };
 const hex = (x: unknown): x is string => typeof x === 'string' && HEX.test(x);
-const longText = (text: string): boolean => text.length > LONG_LIMIT && (text.length > 2 * LONG_LIMIT || scalars(text).length > LONG_LIMIT);
 const replaceAt = <T>(list: readonly T[], i: number, value: T): T[] => list.map((x, j) => (j === i ? value : x));
 const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }): boolean => a.start === b.start && a.end === b.end;
 
@@ -298,150 +296,20 @@ const orderResult = (r: CompactResult): CompactResult => ({
 
 // ---- pairing, hashes and request inputs ----
 
-/** Long mode: either side has more than 2,000 scalars. */
-export function isLong(draft: Pick<Draft, 'source' | 'target'>): boolean {
-  return longText(draft.source) || longText(draft.target);
+/** The native plan respects both the character and confirmed-row limits of a single check. */
+export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
+  return (!!draft.source || !!draft.target) && documentOf(draft).info.segmented;
 }
 
-const shiftRegion = (r: Pair['source'], off: number) => ({
-  start: scalarOffset(r.start + off), end: scalarOffset(r.end + off),
-  core_start: scalarOffset(r.core_start + off), core_end: scalarOffset(r.core_end + off),
-});
-
-const explicitRow = (a: Alignment): KnownRow => (
-  { source: [a.source.start, a.source.end], target: a.target ? [a.target.start, a.target.end] : null, trusted: false });
-
-/**
- * The rows of a block, or null when one of them also lies outside it: how the block pairs is then unknown. `rows` come from the
- * ownership record: ascending and apart on both sides.
- */
-function rowsOfBlock(rows: readonly KnownRow[], { source, target }: Pair): KnownRow[] | null {
-  const first = firstRow(rows, r => r.source[1] > source.start || r.target![1] > target.start);
-  const last = firstRow(rows, r => r.source[0] >= source.end && r.target![0] >= target.end) - 1;
-  if (last < first) return null;
-  const [a, b] = [rows[first]!, rows[last]!];
-  const inside = a.source[0] >= source.start && a.target![0] >= target.start && b.source[1] <= source.end && b.target![1] <= target.end;
-  return inside ? rows.slice(first, last + 1) : null;
-}
-
-/** Index of the first row from which on `holds` is true, or the length. */
-function firstRow(rows: readonly KnownRow[], holds: (row: KnownRow) => boolean): number {
-  let [low, high] = [0, rows.length];
-  while (low < high) {
-    const mid = (low + high) >>> 1;
-    if (holds(rows[mid]!)) high = mid;
-    else low = mid + 1;
-  }
-  return low;
-}
-
-/**
- * The explicit rows of a draft with what the ownership record knows of the text they leave out: a translation landing
- * beside hand alignments adds no row for itself. Null when it knows no more than they do.
- */
-function completedRows(draft: Pick<Draft, 'source' | 'target' | 'alignments'>, pairs: readonly Pair[]): KnownRow[] | null {
-  const owned = ownershipRows(draft);
-  if (!owned) return null;
-  const found = pairs.flatMap(block => {
-    const rows = block.status === 'needs_manual_split' ? rowsOfBlock(owned, block) : null;
-    return rows ? [{ block, rows }] : [];
-  });
-  if (!found.length) return null;
-  const beside = (draft.alignments ?? []).filter(a => (
-    !found.some(({ block }) => a.source.start >= block.source.start && a.source.end <= block.source.end)));
-  return [...beside.map(explicitRow), ...found.flatMap(({ rows }) => rows)].sort((a, b) => a.source[0] - b.source[0]);
-}
-
-/**
- * The one pairing of records, requests and the writer (the workbench's safePairs) with its label: blank texts and a pairing that throws
- * give []; guardPairForRequest only downgrades a ready pair that could not be sent.
- * `pairSegments` / `pairSegmentsWithGaps` is the primary path so clean manuscripts keep byte-identical ranges; only blocks it flags
- * `needs_manual_split` are refined from a trustworthy ownership record when present. `rows` is what the pairs were read from: the
- * draft's alignments, and what the record knows of the text they leave out.
- */
+/** Both workbenches request the same review windows. A window can merge
+ * units or split a large one for checking, without changing their identity. */
 export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
   options: { limit?: number; merge?: boolean } = {},
-): {
-  pairs: Pair[]; version: string; reasons: (ManualReason | undefined)[]; proportionalCuts: boolean[]; rows: readonly KnownRow[] | null;
-} {
-  const { alignments } = draft;
-  const asRead = (pairs: Pair[], version: string) => (
-    { pairs, version, reasons: pairs.map(() => undefined), proportionalCuts: pairs.map(() => false), rows: alignments && alignments.map(explicitRow) });
-  if (!draft.source.trim() && !draft.target.trim()) return asRead([], SEGMENTATION_VERSION);
-  try {
-    const limit = options.limit ?? SEGMENT_LIMIT;
-    const merge = options.merge !== false;
-    let basePairs: Pair[];
-    let version: string;
-    if (!merge) {
-      if (!alignments || alignments.length <= 1 || alignmentsLeaveGaps(draft.source, draft.target, alignments)) {
-        return asRead([], GAP_SEGMENTATION_VERSION);
-      }
-      validateExplicitAlignments(draft.source, draft.target, alignments);
-      const out = pairKnownRegions(draft.source, draft.target, alignments.map(explicitRow), limit, { merge: false });
-      basePairs = out.pairs;
-      version = out.version;
-    } else {
-      const out = pairSegmentsWithGaps(draft.source, draft.target, limit, alignments);
-      basePairs = out.pairs;
-      version = out.version;
-    }
-
-    const asPaired = () => asRead(basePairs.map(p => guardPairForRequest(p, limit)), version);
-    if (!basePairs.some(p => p.status === 'needs_manual_split') || !usesOwnershipForPairing(draft)) return asPaired();
-
-    if (version === GAP_SEGMENTATION_VERSION) {
-      const known = completedRows(draft, basePairs);
-      if (!known) return asPaired();
-      // In one pass over all rows, so that small neighbours join as they do when the whole text is translated at once.
-      const out = pairKnownRegions(draft.source, draft.target, known, limit);
-      return {
-        ...out,
-        pairs: out.pairs.map(p => guardPairForRequest(p, limit)),
-        version,
-        // Which text of a crossed stretch answers which is what the person is asked: no request may claim it.
-        rows: known.filter(row => !row.crossed),
-      };
-    }
-
-    const rows = ownershipRows(draft, { groupParagraphs: merge });
-    if (!rows || !rows.length) return asPaired();
-
-    const sChars = scalarLength(draft.source) === draft.source.length ? null : scalars(draft.source);
-    const tChars = scalarLength(draft.target) === draft.target.length ? null : scalars(draft.target);
-    const sliceSide = (text: string, arr: readonly string[] | null, a: number, b: number) => (arr ? sliceOf(arr, a, b) : text.slice(a, b));
-
-    const outPairs: Pair[] = [];
-    const outReasons: (ManualReason | undefined)[] = [];
-    const outCuts: boolean[] = [];
-
-    for (const p of basePairs) {
-      const held = p.status === 'needs_manual_split' ? rowsOfBlock(rows, p) : null;
-      if (!held) {
-        outPairs.push(guardPairForRequest({ ...p, index: segmentIndex(outPairs.length) }, limit));
-        outReasons.push(undefined);
-        outCuts.push(false);
-        continue;
-      }
-      const subSource = sliceSide(draft.source, sChars, p.source.start, p.source.end);
-      const subTarget = sliceSide(draft.target, tChars, p.target.start, p.target.end);
-      const rebased: KnownRow[] = held.map(r => ({
-        source: [scalarOffset(r.source[0] - p.source.start), scalarOffset(r.source[1] - p.source.start)],
-        target: r.target === null ? null : [scalarOffset(r.target[0] - p.target.start), scalarOffset(r.target[1] - p.target.start)],
-        trusted: r.trusted,
-        ...(r.crossed ? { crossed: true } : {}),
-      }));
-      const refined = pairKnownRegions(subSource, subTarget, rebased, limit, { merge });
-      refined.pairs.forEach((sub, idx) => {
-        const shifted: Pair = { ...sub, index: segmentIndex(outPairs.length), source: shiftRegion(sub.source, p.source.start), target: shiftRegion(sub.target, p.target.start) };
-        outPairs.push(guardPairForRequest(shifted, limit));
-        outReasons.push(refined.reasons[idx]);
-        outCuts.push(!!refined.proportionalCuts[idx]);
-      });
-    }
-    return { pairs: outPairs, version, reasons: outReasons, proportionalCuts: outCuts, rows: alignments && alignments.map(explicitRow) };
-  } catch { return asRead([], SEGMENTATION_VERSION); }
+) {
+  return documentOf(draft).query<{
+    pairs: Pair[]; version: string; reasons: (ManualReason | null)[]; proportionalCuts: boolean[]; rows: KnownRow[] | null;
+  }>({ op: 'review', limit: options.limit ?? SEGMENT_LIMIT, merge: options.merge !== false });
 }
 
 /** Extract core slices and content hashes for each pair of a draft without duplicating BMP/scalar logic. */
@@ -568,11 +436,12 @@ export function alignmentInput(
 }
 
 /**
- * What a request about `range` says of which text answers which: `rows`, clipped to it. Null, and Core pairs by itself, also
- * where they are more than a request takes.
+ * Clip the native review window to its core. Only a plain-text check can
+ * omit the list and delegate pairing to Core. An explicit list stays explicit.
  */
 function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange, sourceCore: string, targetCore: string): Alignment[] | null {
-  if (rows === null || rows.length > MAX_ALIGNMENTS) return null;
+  if (rows === null) return null;
+  if (rows.length > MAX_ALIGNMENTS) throw new RangeError('review window exceeds the alignment limit');
   const from = range.source_start;
   const to = range.target_start;
   return alignmentList(
@@ -586,29 +455,26 @@ function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange
 
 /** The `alignments` a review of the whole draft sends, as `segmentInputs` reads them for one segment. */
 export function reviewAlignments(draft: Draft): Alignment[] | null {
+  if (isLong(draft)) return [];
   return requestAlignments(labelledPairs(draft).rows, {
     source_start: scalarOffset(0), source_end: scalarOffset(scalarLength(draft.source)),
     target_start: scalarOffset(0), target_end: scalarOffset(scalarLength(draft.target)),
   }, draft.source, draft.target);
 }
 
-type DraftInfo = {
-  rev: number;
-  value: { long: boolean; items: SegmentInput[]; version: string };
-};
-const infoCache = new WeakMap<Draft, DraftInfo>();
+const infoCache = new WeakMap<object, { long: boolean; items: SegmentInput[]; version: string }>();
 
 /**
- * Per-pair inputs of a draft, cached per draft object and ownership revision: `long`, the pairing label `version`, and for
+ * Per-pair inputs of a draft, cached per document revision: `long`, the pairing label `version`, and for
  * each pair of corePairs `{pair, range, sourceCore, targetCore, sourceHash, targetHash, alignments, alignmentInput}`, where
  * `alignments` is the list a request sends now (null: omitted) and `range` the core range in record field names.
  */
 export function segmentInputs(
   draft: Draft,
 ): { long: boolean; items: SegmentInput[]; version: string } {
-  const rev = ownershipRevision(draft);
-  const cached = infoCache.get(draft);
-  if (cached && cached.rev === rev) return cached.value;
+  const { revision } = documentOf(draft);
+  const cached = infoCache.get(revision);
+  if (cached) return cached;
   const labelled = labelledPairs(draft);
   const { cores } = extractPairCores(draft, labelled.pairs);
   const { rows } = labelled;
@@ -642,7 +508,7 @@ export function segmentInputs(
     };
   });
   const value = { long: isLong(draft), items, version: labelled.version };
-  infoCache.set(draft, { rev, value });
+  infoCache.set(revision, value);
   return value;
 }
 

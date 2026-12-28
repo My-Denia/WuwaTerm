@@ -2131,6 +2131,65 @@
       }
     },
     "TranslationState": {
+      "oneOf": [
+        { "$ref": "#/$defs/LegacyTranslationState" },
+        { "$ref": "#/$defs/UnitTranslationState" }
+      ]
+    },
+    "UnitTranslationState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "document", "digest", "flags", "units", "orphans"],
+      "properties": {
+        "version": { "const": 3 },
+        "document": { "type": "string", "pattern": "^[0-9a-fA-F]{32}$" },
+        "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "flags": { "enum": [0, 4] },
+        "units": { "type": "array", "items": { "$ref": "#/$defs/BilingualUnit" } },
+        "orphans": { "type": "array", "items": { "$ref": "#/$defs/UnitExtent" } }
+      }
+    },
+    "UnitExtent": {
+      "type": "array",
+      "minItems": 2,
+      "maxItems": 2,
+      "items": { "type": "integer", "minimum": 0 }
+    },
+    "OccurrenceId": { "type": "string", "pattern": "^[0-9a-fA-F]{32}-[0-9a-fA-F]{1,16}$" },
+    "BilingualUnit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["s", "t", "record"],
+      "properties": {
+        "s": { "$ref": "#/$defs/UnitExtent" },
+        "t": { "oneOf": [{ "$ref": "#/$defs/UnitExtent" }, { "type": "null" }] },
+        "record": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["id", "origin"],
+          "properties": {
+            "id": { "$ref": "#/$defs/OccurrenceId" },
+            "origin": { "enum": ["machine", "hand", "memory", "imported", "pending", "ready", "doubt", "omitted"] },
+            "before": { "type": "string" },
+            "draft": { "type": "string" },
+            "refs": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["kind", "source", "target"],
+                "properties": {
+                  "kind": { "type": "string" },
+                  "source": { "type": "string" },
+                  "target": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "LegacyTranslationState": {
       "type": "object",
       "additionalProperties": false,
       "required": ["version", "flags", "source", "target", "attrs", "owners", "units", "removed_source", "removed_target"],

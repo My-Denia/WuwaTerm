@@ -17,15 +17,23 @@ For local use, `npm run build:local` emits a standalone static tree in
 one-time launch link printed by Core. Core sets an HttpOnly session and redirects
 to `/`. The workbench uses same-origin `/v1` routes without a Web proxy or shared
 pool. Initialize the pinned dictionary on first use. Model settings last until
-Core exits. Save manuscripts as `.wuwaterm` files and export confirmed translation
+Core exits. Save the manuscript JSON and export confirmed translation
 memory separately before closing the tab. The static build does not package Core.
+
+For a bilingual import, open **Review pairs** to compare paragraphs.
+Confirm the order once if it matches. Otherwise select passages on each
+side and choose **Pair as one**. **Unlink** preserves the text.
+**Queue for translation** marks work for later. **Skip selection** keeps
+the passage out of the queue. These choices survive a save and reopen in
+clients that read [v8 state version 3](contracts/manuscript-v8/SPEC.md).
+Keep a copy before editing in an older client.
 
 The workbench cannot confirm the download reached disk. By default no manuscript
 data is written to browser storage, so refreshing or closing discards the page;
 link departures ask first when work cannot be restored from the imported
 manuscript, and Back, Forward and reload use the browser's own warning.
 Cancelling leaves the current manuscript, decisions and reports in place. You can opt in to **Auto-save draft in this browser** (off by default) in
-manuscript mode to keep the same `.wuwaterm` manuscript payload (including
+manuscript mode to keep the same manuscript payload (including
 character profiles and adopted translations in the manuscript, never standalone
 My terms or Translation memory) in this browser's IndexedDB only; it saves about
 1 second after pausing and every 5 seconds while typing continuously, is never

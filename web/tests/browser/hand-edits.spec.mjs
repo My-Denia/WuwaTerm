@@ -1,6 +1,6 @@
 // What a person wrote stays theirs: unifying a name skips it, however the paragraph is cut up afterwards.
 import { expect, test } from '@playwright/test';
-import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { lane, openPairs, expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { plan } from '../helpers/document-fake.mjs';
 import { DOCUMENT, S, openWorkbench } from '../helpers/semantic-routes.mjs';
@@ -48,7 +48,7 @@ async function openTranslated(page, more = '') {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkbench(page, {
     capabilities: ['localized-terms-v1', 'localized-terms-candidates-v1', DOCUMENT],
-    translate: body => plan(body).text.split('\n\n').map(text => line(text[4])).join('\n\n'),
+    translate: (body, n) => more && n === 3 ? 'Revised line 3.' : plan(body).text.split('\n\n').map(text => line(text[4])).join('\n\n'),
   });
   await page.route('**/api/terms/localized?*', route => {
     const query = new URL(route.request().url()).searchParams;
@@ -62,6 +62,19 @@ async function openTranslated(page, more = '') {
   await fillEditor(page, '#review-source', [1, 2, 3, 4].map(n => said(n) + more).join('\n\n'));
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, TARGET, [1, 2, 3, 4].map(line).join('\n\n'));
+  // Each delivery has its own identity. Inspect and explicitly divide it before
+  // correcting or approving one of its paragraphs.
+  await openPairs(page);
+  const source = lane(page, 'source');
+  if (more) {
+    await expect(source).toHaveCount(2);
+    await source.nth(1).click();
+    await page.getByRole('button', { name: '按段拆成 2 对', exact: true }).click();
+    await source.first().click();
+  }
+  await page.getByRole('button', { name: more ? '按段拆成 2 对' : '按段拆成 4 对', exact: true }).click();
+  await expect(source).toHaveCount(4);
+  await page.locator('button[aria-controls="pair-list"]').click();
 }
 
 test('a paragraph written over by hand keeps its name after it is cut in two', async ({ page }) => {
@@ -94,7 +107,8 @@ test('a paragraph confirmed in the memory panel keeps its name, and the quick pa
 
   await page.getByRole('button', { name: workspace.modeQuick, exact: true }).click();
   await page.getByRole('button', { name: translation.submitIdle, exact: true }).click();
-  await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '1'));
+  // One confirmed unit and three manually accepted corrections are all protected.
+  await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '4'));
   await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();
   await expectEditorValue(page, TARGET, kept);
   await page.getByRole('button', { name: translation.submitIdle, exact: true }).click();
@@ -118,13 +132,16 @@ test('paragraphs confirmed in the segment list keep their name, and their part i
   const now = names => names.map((name, i) => line(i + 1).replace('Yanyang', name)).join('\n\n');
   await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']));
 
-  await openParts(page);
-  const again = page.getByRole('button', { name: S.segRetranslate, exact: true }).nth(1);
+  // A review window can contain multiple units. Select the third occurrence,
+  // not the whole window, and check that the other three stay intact.
+  await openPairs(page);
+  await lane(page, 'source').nth(2).click();
+  const again = page.getByRole('button', { name: S.segRetranslate + ' ↔ 3', exact: true });
   await again.click();
   await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '1'));
   await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();
   await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']));
   await again.click();
   await page.getByRole('button', { name: review.retranslateConfirm, exact: true }).click();
-  await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yanyang']));
+  await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']).replace(line(3), 'Revised line 3.'));
 });

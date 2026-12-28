@@ -1,3 +1,4 @@
+import { lane, pairAsOne, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor, readEditorValue, openReview } from '../helpers/editor.mjs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
@@ -109,8 +110,7 @@ async function prepare(page) {
   await openManuscript(page);
   await fillEditor(page, '#review-source', A.source);
   await fillEditor(page, '#review-target', A.target);
-  await page.locator('.alignment-panel > summary').click();
-  await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
+  await pairAsOne(page);
   await page.getByRole('button', { name: '检查术语', exact: true }).click();
   await expect(page.locator('.review-current')).toBeVisible();
   await page.getByRole('button', { name: '全部 1', exact: true }).click();
@@ -164,25 +164,20 @@ for (const language of ['zh', 'en']) {
   });
 }
 
-test('editing confirmed alignments keeps their separate reset notice', async ({ page }) => {
+test('editing a confirmed translation updates its unit and clearing it leaves work to translate', async ({ page }) => {
   const { reviews } = await open(page);
   await openManuscript(page);
   await fillEditor(page, '#review-source', A.source);
   await fillEditor(page, '#review-target', A.target);
-  await page.locator('.alignment-panel > summary').click();
-  await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
+  await pairAsOne(page);
   await fillEditor(page, '#review-target', A.target + ' Echo.');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
-  // Edit transaction R4: clearing the translation keeps the alignment's source anchor, now untranslated.
+  await expect(lane(page, 'target')).toContainText(['Jinhsi. Echo.']);
+  await expect(lane(page, 'source')).toContainText(['已对应']);
   await fillEditor(page, '#review-target', '');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
-  await expect(page.locator('.alignment-row')).toContainText('此段不评估');
-  await expect(page.getByText('请重新确认分段对应')).toHaveCount(0);
-  // R3: deleting the aligned source text invalidates the only alignment, with the separate reset notice.
+  await expect(lane(page, 'source')).toContainText(['待翻译']);
+  await expect(lane(page, 'target')).toHaveCount(0);
   await fillEditor(page, '#review-source', '');
-  await expect(page.locator('.notice-state')).toContainText('请重新确认分段对应');
-  await expect(page.locator('.alignment-row')).toHaveCount(0);
+  await expect(page.locator('.pair-tools')).toHaveCount(0);
   expect(reviews).toHaveLength(0);
 });
 
@@ -196,7 +191,8 @@ test('a kept replacement leaves work alone; a replacement and its undo restore t
   await dialog.getByRole('button', { name: '保留当前稿件' }).click();
   await expectEditorValue(page, '#review-source', A.source);
   await expect(page.locator('.choice-records')).toContainText('今汐 / Jinhsi');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
+  await openPairs(page);
+  await expect(lane(page, 'source')).toContainText(['已对应']);
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   const before = await workfile(page);
 
@@ -210,7 +206,8 @@ test('a kept replacement leaves work alone; a replacement and its undo restore t
   expect((await workfile(page, '导出当前结果')).report_is_current).toBe(false);
   await expect(page.locator('.review-current')).toHaveCount(0);
   await expect(page.locator('.choice-records')).toContainText('今汐 / Jinhsi');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
+  await openPairs(page);
+  await expect(lane(page, 'source')).toContainText(['已对应']);
   await expect(page.locator('.review-findings .term-result')).toHaveCount(1);
   // An older undo entry survives the replacement as well.
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
@@ -495,24 +492,18 @@ test('plain-text import, in-review translation, alignment recovery, and choice-r
   await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expectEditorValue(page, '#review-target', B.target);
 
+  // The translation already created a confirmed unit. Re-typing source text
+  // after its full deletion must not silently reclaim the surviving translation.
   await openReview(page);
-  await page.locator('.alignment-panel > summary').click();
-  await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
+  await openPairs(page);
+  await expect(lane(page, 'source')).toContainText(['已对应']);
   await fillEditor(page, '#review-target', B.target + '!');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
-  // Edit transaction R4: clearing the translation keeps the alignment's source anchor as untranslated, so no recovery prompt.
-  await fillEditor(page, '#review-target', '');
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
-  await expect(page.locator('.alignment-row')).toContainText('此段不评估');
-  await expect(page.locator('.alignment-recovery')).toHaveCount(0);
-  await fillEditor(page, '#review-target', B.target + '!');
-  // R3: deleting the aligned source text leaves no alignment, which opens the recovery prompt.
   await fillEditor(page, '#review-source', '');
-  await expect(page.locator('.alignment-recovery')).toBeVisible();
+  await expectEditorValue(page, '#review-target', B.target + '!');
   await fillEditor(page, '#review-source', B.source);
-  await page.getByRole('button', { name: '重新确认全文对应', exact: true }).click();
-  await expect(page.locator('.alignment-recovery')).toHaveCount(0);
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
+  await openPairs(page);
+  await expect(lane(page, 'source').first()).not.toContainText('已对应');
+  await pairAsOne(page);
 
   const saved = fixture(A.source, A.target, A.direction);
   const choice = makeChoice({ ...saved, finding: saved.report.findings[0], candidate: null });

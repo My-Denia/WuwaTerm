@@ -56,6 +56,7 @@ export async function translateDocument(
   signal: AbortSignal,
   on: {
     start?: (event: DocumentStart) => void;
+    usage?: (calls: number) => void;
     unit?: (unit: DocumentUnit) => void | boolean | 'pause';
     draft?: (text: string) => void;
     segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | 'pause' | Promise<void | boolean | 'pause'>;
@@ -79,6 +80,9 @@ export async function translateDocument(
 
   const read = async (block: string) => {
     const { eventName, value } = decodeDocumentFrame(block) as { eventName: string; value: Record<string, unknown> };
+    if (eventName === 'complete' || eventName === 'error') {
+      on.usage?.((value.usage as { model_calls: number }).model_calls);
+    }
     if (eventName === 'start') {
       start = value as DocumentStart;
       on.start?.(start);

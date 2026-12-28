@@ -1,7 +1,8 @@
+import { lane, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { msg } from '../../lib/messages.ts';
-import { downloadFrom, fill, openWorkbench } from '../helpers/semantic-routes.mjs';
+import { downloadFrom, openWorkbench } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
 
 // Edit transactions in the review workbench (contracts/workbench-state/edit-transactions.json): an edit that crosses one
@@ -15,8 +16,8 @@ const ALIGNMENTS = [
   { source: { start: 5, end: 8, text: '甲二。' }, target: { start: 6, end: 10, text: 'Two.' } },
   { source: { start: 10, end: 13, text: '甲三。' }, target: { start: 12, end: 18, text: 'Three.' } },
 ];
-const summary = page => page.locator('.alignment-panel summary');
-const rows = page => page.locator('.alignment-panel .alignment-row');
+const rows = page => lane(page, 'source');
+const paired = page => rows(page).filter({ hasText: '已对应' });
 const undo = page => page.getByRole('button', { name: m.review.undo, exact: true });
 
 async function openAligned(page) {
@@ -25,47 +26,44 @@ async function openAligned(page) {
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'aligned.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expectEditorValue(page, '#review-source', SOURCE);
   await openReview(page);
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
-  await summary(page).click();
+  await openPairs(page);
+  await expect(paired(page)).toHaveCount(3);
 }
 
 test('an edit across one alignment boundary keeps the untouched alignment, and one undo restores the crossed ones', async ({ page }) => {
   await openAligned(page);
   // Deleting '。\n\n甲' joins the first two paragraphs: it crosses the end of 甲一。 and the start of 甲二。 only.
-  await fillEditor(page, '#review-source', '甲一二。\n\n甲三。');
-  await expect(page.locator('.notice-state')).toHaveText(m.notices.editedAlignmentsPartial);
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 1 }));
-  await expect(rows(page)).toHaveCount(1);
-  await expect(rows(page).first()).toContainText('甲三。');
-  await expect(rows(page).first()).toContainText('Three.');
-  await expect(page.locator('.alignment-recovery')).toHaveCount(0);
+  await page.locator('#review-source').evaluate(el => el.__cm6View.dispatch({ changes: { from: 2, to: 6 } }));
+  await expect(paired(page)).toHaveCount(1);
+  await expect(paired(page).first()).toContainText('甲三。');
+  await expect(lane(page, 'target').last()).toContainText('Three.');
+  await expect(rows(page).filter({ hasText: '待确认' })).toHaveCount(2);
 
   // The saved manuscript holds the one kept alignment, shifted to the new text.
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
   expect(saved.source).toBe('甲一二。\n\n甲三。');
-  expect(saved.alignments).toEqual([
+  expect(saved.alignments.filter(a => a.target)).toEqual([
     { source: { start: 6, end: 9, text: '甲三。' }, target: { start: 12, end: 18, text: 'Three.' } },
   ]);
 
   await undo(page).click();
   await expectEditorValue(page, '#review-source', SOURCE);
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
+  await expect(paired(page)).toHaveCount(3);
   await expect(rows(page)).toHaveCount(3);
   await expect(page.locator('.notice-state')).toHaveText(m.notices.undoLocal);
 
   // A deleted translation keeps its source anchor as an untranslated alignment; the others stay.
-  await fillEditor(page, '#review-target', 'One.\n\n\n\nThree.');
+  await page.locator('#review-target').evaluate(el => el.__cm6View.dispatch({ changes: { from: 6, to: 10 } }));
   await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).nth(1)).toContainText('甲二。');
-  await expect(rows(page).nth(1)).toContainText(m.review.alignmentRowOmit);
-  await expect(rows(page).nth(2)).toContainText('Three.');
-  await expect(page.getByText(m.notices.editedAlignmentsPartial)).toHaveCount(0);
-  await expect(page.getByText(m.notices.editedAlignments)).toHaveCount(0);
+  await expect(rows(page).nth(1)).toContainText(m.review.waiting);
+  await expect(rows(page).nth(2)).toContainText('已对应 ↔ 2');
+  await expect(lane(page, 'target').nth(1)).toContainText('Three.');
 
-  // Crossing every entry still leaves none and keeps the existing recovery prompt.
+  // Crossing every entry detaches every translation but keeps the exact words.
   await fillEditor(page, '#review-source', '甲');
-  await expect(page.locator('.notice-state')).toHaveText(m.notices.editedAlignments);
-  await expect(page.locator('.alignment-recovery')).toHaveCount(1);
+  await expect(paired(page)).toHaveCount(0);
+  await expectEditorValue(page, '#review-target', 'One.\n\n\n\nThree.');
 
   const storage = await page.evaluate(async () => ({
     local: localStorage.length,
@@ -95,22 +93,26 @@ test('CM6 local incremental edits (including multi-change and CRLF) remap alignm
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'aligned-crlf.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await expect(page.locator('#review-source[data-editor-surface="cm6"]')).toBeVisible();
   await openReview(page);
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
+  await openPairs(page);
+  await expect(paired(page)).toHaveCount(3);
 
   // Local CM6 single edit and multi-change edit inside paragraph 1:
-  // all 3 alignments stay intact and untouched CRLF separators survive on save.
+  // A changed unit retains its translation but is excluded from trusted legacy links.
   await page.evaluate(() => {
     const view = document.querySelector('#review-source').__cm6View;
     view.dispatch({ changes: { from: 1, to: 1, insert: '甲' } });
   });
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
+  await expect(rows(page).first()).toContainText('原文已改');
+  await expect(paired(page)).toHaveCount(2);
   await page.evaluate(() => {
     const view = document.querySelector('#review-source').__cm6View;
     view.dispatch({ changes: [{ from: 1, to: 1, insert: '乙' }, { from: 3, to: 3, insert: '丙' }] });
   });
-  await expect(summary(page)).toHaveText(fill(m.review.alignmentSummaryCount, { n: 3 }));
+  await expect(rows(page).first()).toContainText('原文已改');
+  await expect(paired(page)).toHaveCount(2);
 
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
   expect(saved.source).toBe('甲乙甲一丙。\r\n\r\n甲二。\r\n\r\n甲三。');
+  expect(saved.alignments[0].target).toBeNull();
   expect(saved.alignments.map(a => a.source.text)).toEqual(['甲乙甲一丙。', '甲二。', '甲三。']);
 });

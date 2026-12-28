@@ -1,7 +1,7 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { applyDomChangesToRaw, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
+import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
@@ -206,7 +206,7 @@ type Selected = { value: string; start: number; end: number };
 const selectionOf = (el: HTMLTextAreaElement): Selected => ({ value: el.value, start: el.selectionStart, end: el.selectionEnd });
 
 /** What an edit of the box replaced, given the selection before it and the caret after; undefined when they do not say. */
-function typedIn(before: Selected | null, el: HTMLTextAreaElement, hand: boolean): TypedChanges | undefined {
+function typedIn(before: Selected | null, el: HTMLTextAreaElement, transfer?: string): TypedChanges | undefined {
   if (!before) return undefined;
   const { value: base, start, end } = before;
   const { value, selectionEnd: caret } = el;
@@ -215,7 +215,7 @@ function typedIn(before: Selected | null, el: HTMLTextAreaElement, hand: boolean
   const to = base.length - kept;
   const insert = value.slice(from, value.length - kept);
   return from <= to && base.slice(0, from) + insert + base.slice(to) === value
-    ? { base, ranges: [{ from, to, insert }], hand }
+    ? { base, ranges: [{ from, to, insert }], transfer }
     : undefined;
 }
 
@@ -259,6 +259,7 @@ function TextareaPane({
   // selected is what an edit replaced, which the two texts alone cannot always tell.
   const selectedRef = useRef<Selected | null>(null);
   const composedRef = useRef<Selected | null>(null);
+  const paste = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -352,16 +353,31 @@ function TextareaPane({
       onCompositionEnd={event => {
         composingRef.current = false;
         submittedRef.current = event.currentTarget.value;
-        const typed = typedIn(composedRef.current, event.currentTarget, true);
+        const typed = typedIn(composedRef.current, event.currentTarget);
         composedRef.current = null;
         onEdit(event.currentTarget.value, { composing: false, ...(typed ? { typed } : {}) });
         onCursorEl(event.currentTarget, event.currentTarget.value);
       }}
+      onCut={event => {
+        const el = event.currentTarget;
+        const before = selectionOf(el);
+        if (el.readOnly || disabled || before.start === before.end) return;
+        const transfer = cutText(event.clipboardData, before.value.slice(before.start, before.end));
+        event.preventDefault();
+        el.setRangeText('', before.start, before.end, 'start');
+        submittedRef.current = el.value;
+        onEdit(el.value, { composing: false, typed: typedIn(before, el, transfer) });
+        onCursorEl(el, el.value);
+      }}
+      onPaste={event => { paste.current = event.clipboardData.getData(cutType); }}
       onChange={event => {
         const open = composingRef.current || (event.nativeEvent as InputEvent).isComposing === true;
         submittedRef.current = event.target.value;
-        const hand = open || (event.nativeEvent as InputEvent).inputType === 'insertText';
-        const typed = typedIn(composedRef.current ?? selectedRef.current, event.target, hand);
+        const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
+        const transfer = pasted ? paste.current : undefined;
+        paste.current = undefined;
+        const typed = typedIn(composedRef.current ?? selectedRef.current, event.target, transfer);
+        if (typed && pasted) typed.pasted = true;
         selectedRef.current = null;
         onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}) });
         onCursorEl(event.target, event.target.value);

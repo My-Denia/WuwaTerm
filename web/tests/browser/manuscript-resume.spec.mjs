@@ -1,3 +1,4 @@
+import { lane, pairAsOne, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
@@ -63,9 +64,8 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   await fillEditor(page1, '#review-target', unicodeTarget);
 
   // Add explicit correspondence (alignment)
-  await page1.locator('.alignment-panel > summary').click();
-  await page1.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
-  await expect(page1.locator('.alignment-row')).toHaveCount(1);
+  await pairAsOne(page1);
+  await expect(lane(page1, 'source')).toHaveCount(1);
 
   // First check -> creates first report in history
   await page1.getByRole('button', { name: '检查术语', exact: true }).click();
@@ -127,8 +127,8 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   // Verify choices, alignments, reports restored
   await expect(page2.locator('.choice-records')).toContainText('今汐 / Jinhsi');
   // Check correspondence restored
-  await page2.locator('.alignment-panel > summary').click();
-  await expect(page2.locator('.alignment-row')).toHaveCount(1);
+  await openPairs(page2);
+  await expect(lane(page2, 'source')).toHaveCount(1);
   // Verify reports are untrusted historical reports (summaryImported)
   await expect(page2.locator('.review-stale')).toContainText('这是文件里的旧报告，重新检查可看当前结果。');
 

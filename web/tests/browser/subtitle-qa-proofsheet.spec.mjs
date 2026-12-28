@@ -3,7 +3,7 @@
 // Every /api route is a local fake; zero live quota or external requests.
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { fillEditor, openReview, readEditorSelection } from '../helpers/editor.mjs';
+import { confirmOrder, fillEditor, openReview, readEditorSelection } from '../helpers/editor.mjs';
 import { downloadFrom, openMoreActions, openWorkbench } from '../helpers/semantic-routes.mjs';
 
 const M = msg('zh');
@@ -85,6 +85,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
     '- 明白，立刻前往今州城支援。',
   ].join('\n\n');
   await fillEditor(page, '#review-target', targetWithIssues);
+  await confirmOrder(page);
 
   const panel = page.getByTestId('subtitle-qa-panel');
   await expect(panel).toBeVisible();
@@ -162,6 +163,7 @@ test('SRT QA renders natural findings without internal codes, recomputes on pres
   await expect(page.getByTestId('structured-format-bar')).toContainText('clean-ep02.srt');
   await openReview(page);
   await fillEditor(page, '#review-target', '今汐抵达今州。\n\n共鸣已开启。');
+  await confirmOrder(page);
   await presetSelect.selectOption('cjk_standard');
 
   const passBar = page.getByTestId('subtitle-qa-pass');
