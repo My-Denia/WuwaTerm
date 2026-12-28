@@ -877,8 +877,15 @@ export function reconcileLong(
       owner[j] = null;
       return pendingRecord(j, item);
     }
-    if (item.pair.status !== 'ready') return pendingRecord(j, item, r.choices.map(unconfirm));
     const moved: RuntimeRecord = { ...r, index: segmentIndex(j), ...item.range };
+    if (item.pair.status !== 'ready') {
+      // Releasing a link can leave both cores intact. Keep the old check
+      // visible as stale until the user edits or closes the draft. It cannot
+      // be sent or counted, and writeRecord strips it on disk.
+      return r.result && r.target_hash === item.targetHash
+        ? { ...moved, status: 'stale', choices: r.choices.map(unconfirm) }
+        : pendingRecord(j, item, r.choices.map(unconfirm));
+    }
     if (r.target_hash === item.targetHash) return moved;
     const prior: Prior | null = r.result
       ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis }
@@ -909,7 +916,7 @@ export function reconcileLong(
     }
   });
   if (directionOf(before) !== directionOf(after)) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
-  return { records, history, progress: { current, completed: completed.filter(j => records[j].result) } };
+  return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
 }
 
 // ---- derived state ----
