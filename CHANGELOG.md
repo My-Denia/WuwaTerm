@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.9 - 2026-12-29
+
+- The shared editor flags a long machine reply that repeats the source.
+  It leaves the passage and any manual choices in place. A reader can
+  compare it, accept it or translate that occurrence again. The check
+  never sends another request on its own.
+- Restoring legacy manuscripts now reads the selected protection records
+  before computing their hashes. The Python text kernel is 0.4.17.
+- [Web 1.1.3](web/releases/1.1.3.md) starts corrections at the selected
+  occurrence and keeps both drafts if another tab edits during recovery.
+  The API, data contract and workfile format are unchanged.
+
 ## 1.0.8 - 2026-12-28
 
 - The shared editor now reports progress without copying completed
