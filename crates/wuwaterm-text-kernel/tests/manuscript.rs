@@ -690,7 +690,12 @@ fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
     assert_eq!(rows[1]["automatic"],false);
     let restored = execute(None,&json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
         "target":"X\n\nY\n\nZ","state":saved(&split)}).to_string()).unwrap().0.unwrap();
-    assert_eq!(read(&restored,json!({"op":"memory"})),rows);
+    // File handoff keeps identity and provenance, not permission to
+    // overwrite the untouched reply from another editor session.
+    assert_eq!(saved(&restored), saved(&split));
+    let after = read(&restored, json!({"op":"memory"}));
+    assert_eq!(after[2]["automatic"], false);
+    assert!(after[2]["receipt"].is_null());
 }
 
 #[test]
