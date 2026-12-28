@@ -6,7 +6,7 @@
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
 import type { EntityProfile } from './entity-profiles.ts';
-import { translationStateFor } from './draft-ownership.ts';
+import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
 import { paragraphProtectionOf } from './workbench-protection.ts';
 import { canonicalOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
@@ -136,19 +136,11 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       return new Promise<string | null>(resolve => {
         pending.set(id, { input, resolve });
         try {
-          // What the page knows about the translated parts does not cross to the worker: it is encoded here.
-          const formatEnvelope = input.formatEnvelope ?? null;
           instance.postMessage({
-            id,
+            ...input, id,
             translationState: translationStateFor(input.draft),
-            draft: input.draft,
-            choices: input.choices,
-            reports: input.reports,
-            semantic: input.semantic,
-            basis: input.basis,
-            formatEnvelope,
             paragraphProtection: paragraphProtectionOf(input.draft),
-            entityProfiles: input.entityProfiles ?? [],
+            legacy: alignmentsForCopy(input.draft),
           });
         } catch {
           pending.delete(id);

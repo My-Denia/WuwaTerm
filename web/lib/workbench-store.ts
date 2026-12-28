@@ -578,6 +578,8 @@ export function cleanSnapshot(snapshot: Snapshot) {
 
 export type WorkfileExtras = {
   formatEnvelope?: FormatEnvelopeV6 | null;
+  /** File boundary projection from a live editor. Null is an actual projection. */
+  legacy?: Draft['alignments'];
   /** Which paragraphs a person edited or confirmed. Left out, it is taken from the draft. */
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
@@ -600,11 +602,13 @@ export function manuscriptBody(
   extras: WorkfileExtras = {},
 ) {
   const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
-  // Off-thread callers (canonical.worker.ts) pass a structuredClone Draft without the main thread's WeakMap entry;
-  // restore the encoded translationState so workfileParts computes the exact same pairing.
-  if (state && !hasDocument(nextDraft)) readTranslationState(nextDraft, state);
-  // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
-  const alignments = alignmentsForCopy(nextDraft);
+  // The worker already has the file projections. Only live review records
+  // need the native editor again to resolve their actual windows.
+  const projected = extras.legacy !== undefined && extras.paragraphProtection !== undefined;
+  if (state && !hasDocument(nextDraft) && (!projected || semantic.results.length || semantic.long.records.length)) {
+    if (!readTranslationState(nextDraft, state)) throw new Error('Cannot restore the manuscript for review');
+  }
+  const alignments = extras.legacy === undefined ? alignmentsForCopy(nextDraft) : extras.legacy;
   const draft = state ? nextDraft : { ...nextDraft, alignments };
   const long = draft === nextDraft || !semantic.long.records.length ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
