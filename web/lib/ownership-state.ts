@@ -13,7 +13,7 @@ export type TranslationState = {
     s: Span; t: Span | null;
     record: {
       id: string; origin: 'machine' | 'hand' | 'memory' | 'imported' | 'pending' | 'ready' | 'doubt' | 'omitted';
-      refs?: Ref[]; draft?: string; before?: string; group?: string;
+      refs?: Ref[]; draft?: string; before?: string;
     };
   }[];
   orphans: Span[];

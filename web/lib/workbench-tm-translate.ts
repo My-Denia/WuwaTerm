@@ -11,7 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
-import { asked, Document, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
+import { asked, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -941,10 +941,12 @@ export async function startIncrementalTmTranslateRun(
         }
         if (nextAlignments.length <= 64 && validAlignments(nextAlignments, startDraft.source, nextTarget)) {
           const candidateDraft: Draft = { ...startDraft, target: nextTarget, alignments: nextAlignments };
-          const reused = Document.seed(startDraft.source, nextTarget, nextAlignments.flatMap(row => (row.target
+          const units = nextAlignments.flatMap(row => (row.target
             ? [{ start: row.source.start, end: row.source.end, left: row.target.start, right: row.target.end, human: true }]
-            : [])));
-          setDocument(candidateDraft, reused);
+            : []));
+          setDocument(candidateDraft, documentOf(startDraft).change({
+            op: 'replace_target', target: nextTarget, units,
+          }, candidateDraft, null));
           if (unreusedScheduled === 0 || buildTranslatePlan(host, candidateDraft) !== null) {
             updatedDraft = candidateDraft;
             appliedReusedUnits = reusedUnits;

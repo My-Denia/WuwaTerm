@@ -2382,9 +2382,6 @@
             "draft": {
               "type": "string"
             },
-            "group": {
-              "$ref": "#/$defs/OccurrenceId"
-            },
             "refs": {
               "type": "array",
               "items": {

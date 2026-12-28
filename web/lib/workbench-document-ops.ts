@@ -235,8 +235,10 @@ export function editText(
 export function setDirection(host: WorkbenchHost, direction: Draft['direction']): void {
   const { draft } = host.getState();
   const next = { ...draft, direction };
-  if (directionOf(next) === directionOf(draft)) host.setState({ draft: next });
-  else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
+  if (directionOf(next) === directionOf(draft)) {
+    followDraft(draft, next);
+    host.setState({ draft: next });
+  } else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
 }
 
 export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean {
@@ -960,7 +962,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
-  noteReplaced(translatedDraft, [{
+  noteReplaced(before, translatedDraft, [{
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
     refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);

@@ -82,8 +82,9 @@ a changed source. An exported file uses the empty string for this marker and
 drops stale references. A local recovery draft can keep the original source
 so an edit back to it restores the pair. `draft` can hold the model wording
 under a hand edit. `refs` lists evidence objects with kind, source and target.
-`group` can associate adjacent lines from one Core result. An explicitly
-paired selection is one occurrence even when it contains several paragraphs.
+A model result or explicitly paired selection is one occurrence even when
+it contains several paragraphs. Matching paragraph counts alone do not
+establish independent units.
 
 On a missing or damaged state keep the file texts. Explicit alignment
 records can still be read. Equal paragraph counts may be offered as a

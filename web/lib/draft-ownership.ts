@@ -157,14 +157,15 @@ export function segmentRows(draft: Draft, segments: readonly (PairRanges & { tex
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */
-export function noteReplaced(draft: Draft, units: readonly SeedUnit[]): void {
+export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUnit[]): void {
   // A reply with nothing to pair leaves the box to be read from its texts.
   const source = offsets(draft.source);
   const target = offsets(draft.target);
   const paired = units.every(unit => strip(draft.source.slice(source.unit(unit.start), source.unit(unit.end)))
     && strip(draft.target.slice(target.unit(unit.left), target.unit(unit.right))));
-  if (!paired) return;
-  const doc = Document.seed(draft.source, draft.target, units);
+  const doc = documentOf(before).change({
+    op: 'replace_target', target: draft.target, units: paired ? units : [],
+  }, draft, null);
   setDocument(draft, doc);
 }
 

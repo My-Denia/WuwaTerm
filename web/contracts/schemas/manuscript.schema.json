@@ -2172,7 +2172,6 @@
             "origin": { "enum": ["machine", "hand", "memory", "imported", "pending", "ready", "doubt", "omitted"] },
             "before": { "type": "string" },
             "draft": { "type": "string" },
-            "group": { "$ref": "#/$defs/OccurrenceId" },
             "refs": {
               "type": "array",
               "items": {
