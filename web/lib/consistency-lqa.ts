@@ -16,7 +16,7 @@ import {
   cleanControlText,
   scalarCount,
 } from './text-surface-helpers.ts';
-import { memorySlots } from './tm-segment.ts';
+import { reviewPairs } from './tm-segment.ts';
 import type {
   LqaSkipReason,
   LqaSnapshot,
@@ -287,6 +287,7 @@ export function officialTargetForDirection(term: KnownOfficialTerm, direction: T
 
 export type ConsistencySegment = {
   index: number;
+  protected?: boolean;
   source: string;
   target: string;
   sourceStart: ScalarOffset;
@@ -342,7 +343,6 @@ export type ConsistencyIssue = SourceInconsistencyIssue | TermbaseDriftIssue;
 export type ConsistencyScanOptions = {
   termbaseEntries?: readonly TermbaseEntry[];
   officialTerms?: OfficialTermIndex | readonly KnownOfficialTerm[] | null;
-  protectedSegments?: ReadonlySet<number> | null;
   signal?: AbortSignal;
 };
 
@@ -407,8 +407,8 @@ export type ConsistencyPropagationResult = {
 /** A consistency correction may change text. Never compare by paragraph
  * number or apply one occurrence's evidence to an unconfirmed neighbour. */
 export function extractConsistencySegments(draft: Draft): ConsistencySegment[] {
-  if (!documentOf(draft).info.linked) return [];
-  return memorySlots(draft).flatMap(({ index, sourceSpan: s, targetSpan: t }) => t ? [{
+  return reviewPairs(draft).flatMap(({ index, sourceSpan: s, targetSpan: t, protected: locked }) => t ? [{
+    protected: locked,
     index, source: s.text, target: t.text,
     sourceStart: s.start, sourceEnd: s.end, targetStart: t.start, targetEnd: t.end,
   }] : []);
@@ -524,7 +524,7 @@ function buildLqaSnapshot(
       segments: segments.map(seg => ({
         source: seg.source,
         target: seg.target,
-        ...(options.protectedSegments?.has(seg.index) ? { protected: true } : {}),
+        ...(seg.protected ? { protected: true } : {}),
       })),
       ...(terms.length > 0 ? { terms } : {}),
       ...(officialPairs.length > 0 ? { official_pairs: officialPairs } : {}),
@@ -664,13 +664,12 @@ export async function scanConsistencySegments(
 export function officialCollisionSkips(
   segments: readonly ConsistencySegment[],
   termSource: string,
-  protectedSegments: ReadonlySet<number>,
 ): ConsistencySkippedSegment[] {
   return segments
     .filter(seg => sourceTermOccursIn(seg.source, termSource))
     .map(seg => ({
       segmentIndex: seg.index,
-      reason: protectedSegments.has(seg.index) ? 'protected' as const : 'official_collision' as const,
+      reason: seg.protected ? 'protected' as const : 'official_collision' as const,
     }));
 }
 

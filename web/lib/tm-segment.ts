@@ -76,6 +76,25 @@ export function receiptAt(draft: Draft, start: number) {
 
 const byDocument = new WeakMap<object, MemorySlot[]>();
 
+function span(at: ReturnType<typeof offsets>, [a, b]: Coordinates): Span {
+  return { start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)) };
+}
+
+/** Reuse an open segment list, but never build the memory table just to
+ * check a translation. Index numbers still name the original units. */
+export function reviewPairs(draft: Draft) {
+  const doc = documentOf(draft);
+  if (!doc.info.linked) return [];
+  const rows = byDocument.get(doc.revision);
+  if (rows) return rows;
+  const source = offsets(draft.source);
+  const target = offsets(draft.target);
+  const links = doc.query<[number, Coordinates, Coordinates, boolean][]>({ op: 'review_links' });
+  return links.map(([index, s, t, locked]) => ({
+    index, sourceSpan: span(source, s), targetSpan: span(target, t), protected: locked,
+  }));
+}
+
 export function memorySlots(draft: Draft): MemorySlot[] {
   if (!draft.source) return [];
   const doc = documentOf(draft);
@@ -83,9 +102,6 @@ export function memorySlots(draft: Draft): MemorySlot[] {
   if (cached) return cached;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
-  const span = (at: typeof source, [a, b]: Coordinates) => ({
-    start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)),
-  });
   const slots = doc.query<NativeRow[]>({ op: 'memory' }).map((row, index): MemorySlot => {
     const s = span(source, row.source);
     const t = row.trusted && row.target ? span(target, row.target) : null;
