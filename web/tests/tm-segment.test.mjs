@@ -10,7 +10,7 @@ import {
   matchTmLookupIndex,
 } from '../lib/translation-memory.ts';
 import {
-  adopt, memorySlots, resolveActiveSegment, segmentParagraphs,
+  adopt, liveReferences, memorySlots, resolveActiveSegment, segmentParagraphs,
 } from '../lib/tm-segment.ts';
 import { documentOf, setDocument, planOf } from '../lib/draft-ownership.ts';
 import { edit, realign } from '../lib/ownership.ts';
@@ -154,6 +154,17 @@ test('the memory panel uses only the delivery for this occurrence, even beside a
   assert.equal(at(draft, 3).targetOffsetUnaligned, true);
   assert.equal(resolveActiveSegment(draft, { kind: 'index', index: 1 }).receipt, null);
   assert.equal(draft.target, both.target);
+
+  const first = { receipt: at(both, 0).receipt };
+  const parts = { [second.receipt]: second };
+  for (const current of [both, draft, both]) {
+    const expected = current === both ? [first, second] : [first];
+    assert.deepEqual([...liveReferences(current, first, parts)], expected);
+    memorySlots(current);
+    assert.deepEqual([...liveReferences(current, first, parts)], expected);
+  }
+  const replaced = take(both, 1, 'A');
+  assert.deepEqual([...liveReferences(replaced, second, parts)], []);
 });
 
 test('skipping a unit and filling the earlier gap keeps its neighbour even past 64 rows', () => {

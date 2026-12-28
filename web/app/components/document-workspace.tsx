@@ -9,7 +9,7 @@ import {
 } from '../../lib/consistency-lqa';
 import { documentOf, hasDocument } from '../../lib/draft-ownership';
 import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
-import { memorySlots } from '../../lib/tm-segment';
+import { liveReferences } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
 import {
   FILTERS, filterFindings, findingVerdictCounts, reconcileActiveId,
@@ -393,18 +393,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       return combined.length === previous.length ? previous : combined;
     });
   }, []);
-  const knownOfficialTerms = useMemo(() => {
-    const live = documentPromptReference || Object.keys(segmentPromptReferences).length
-      ? memorySlots(draft).flatMap(slot => slot.receipt ? [slot.receipt] : []) : [];
-    return collectSessionOfficialTerms({
-      reports,
-      longRecords: semantic.long.records,
-      documentPromptReference: documentPromptReference?.receipt && live.includes(documentPromptReference.receipt)
-        ? documentPromptReference : null,
-      segmentPromptReferences: Object.fromEntries(live.flatMap(k => segmentPromptReferences[k] ? [[k, segmentPromptReferences[k]]] : [])),
-      lookupMatches,
-    });
-  }, [draft, reports, semantic.long.records, documentPromptReference, segmentPromptReferences, lookupMatches]);
+  const knownOfficialTerms = useMemo(() => collectSessionOfficialTerms({
+    reports,
+    longRecords: semantic.long.records,
+    promptReferences: liveReferences(draft, documentPromptReference, segmentPromptReferences),
+    lookupMatches,
+  }), [draft, reports, semantic.long.records, documentPromptReference, segmentPromptReferences, lookupMatches]);
 
   const deferredInput = useMemo(() => ({
     draft,
