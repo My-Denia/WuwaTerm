@@ -14,7 +14,7 @@ type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Side = 'source' | 'target';
 type Range = { start: number; end: number };
 export type TextChange = {
-  start: number; oldEnd: number; inserted: string; hand?: boolean;
+  start: number; oldEnd: number; inserted: string; transfer?: string; inferred?: boolean;
 };
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
@@ -71,9 +71,9 @@ export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): D
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
-export function changesFromEditor({ base, ranges, hand }: TypedChanges): TextChange[] {
+export function changesFromEditor({ base, ranges, transfer }: TypedChanges): TextChange[] {
   const at = offsets(base);
-  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert, hand }));
+  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert, transfer }));
 }
 
 /** The change a splice of a writer made, read from the text it produced. */
@@ -85,8 +85,8 @@ export function changeOf(splice: { start: number; oldEnd: number; newEnd: number
 // CodeMirror changes are simultaneous in the previous text. Send the
 // descending ranges as one native operation without materializing each draft.
 function splices(side: Side, changes: readonly TextChange[]): Splice[] {
-  return Array.from(changes, ({ start, oldEnd, inserted, hand }) =>
-    ({ side, start, end: oldEnd, text: inserted, hand })).reverse();
+  return Array.from(changes, ({ start, oldEnd, inserted, transfer, inferred }) =>
+    ({ side, start, end: oldEnd, text: inserted, transfer, inferred })).reverse();
 }
 
 export function edited(doc: Document, side: Side, changes: readonly TextChange[]) {
@@ -119,7 +119,7 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
     if (supplied && exact(a, b, supplied)) edits.push(...splices(side, supplied));
     else {
       const splice = diffSplice(a, b);
-      if (splice) edits.push(...splices(side, [changeOf(splice, b)]));
+      if (splice) edits.push(...splices(side, [{ ...changeOf(splice, b), inferred: true }]));
     }
   }
   setDocument(after, edit(documentOf(before), edits, after));

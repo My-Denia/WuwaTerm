@@ -1452,6 +1452,7 @@ function scriptedStreams() {
       push(reply('').slice(0, 2).join(''));
       const { unit } = plan(body);
       channel = {
+        body,
         draft: value => push(frame('draft', { start: unit.start, text: value })),
         fail: () => { push(frame('error', { request_id: id, code: 'llm_unavailable', message: 'no', retryable: true, usage: { model_calls: 1 } })); controller.close(); },
         finish: value => { push(reply(value).slice(2).join('')); controller.close(); },
@@ -1853,21 +1854,22 @@ test('a retranslation can be undone at every stage and never mixes with the prev
   assert.notEqual(doc.resumableTranslate(), 'known');
   doc.undo();
 
-  // Cut off after a segment was written: one step brings the previous translation back and ends the run.
+  // A complete first answer belongs to the retry, never to the old file.
   DB.advance(60);
   doc.resumeRun();
   (await next()).finish('New one.');
-  (await second()).cut();
+  const interrupted = await second();
+  interrupted.cut();
   await phase('stopped');
-  assert.equal(doc.canRestorePreviousTranslation(), true);
-  doc.undo();
-  assert.deepEqual(state(), [source, previous, null, null]);
+  assert.deepEqual(state(), [source, previous, 'translate', null]);
+  assert.equal(JSON.parse(doc.save().content).target, previous);
   assert.equal(doc.canRestorePreviousTranslation(), false);
-  assert.notEqual(doc.resumableTranslate(), 'known');
-
-  // Run to the end, the whole replacement is still one step.
-  (await retranslate()).finish('New one.');
-  (await second()).finish('New two.');
+  DB.advance(60);
+  doc.resumeRun();
+  const resumed = await next();
+  assert.deepEqual(resumed.body.scope, interrupted.body.scope);
+  assert.ok(resumed.body.scope[0].start > 0);
+  resumed.finish('New two.');
   await phase('done');
   assert.equal(doc.getSnapshot().draft.target, 'New one.\n\nNew two.');
   // A check started afterwards is not the run this undo ends.

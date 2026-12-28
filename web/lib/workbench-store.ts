@@ -391,7 +391,7 @@ export type WorkbenchRuntimeState = {
   importAttempt: number;
   columnChangeAttempt: number;
   historySerial: number;
-  activeTypingTx: { side: 'source' | 'target'; at: number; serial: number } | null;
+  activeTypingTx: { side: 'source' | 'target'; at: number; serial: number; end: number } | null;
   future: UndoEntry[];
   composition: CompositionState | null;
   documentEpoch: number;

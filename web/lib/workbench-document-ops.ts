@@ -143,12 +143,13 @@ export function editText(
   const { typed } = options;
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';
-  const from = open && typed?.base === open.base[side] && open.base[other] === before[other] ? open.base : before;
+  const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
+  const net = from === before ? splice : diffSplice(from[side], value);
   followDraft(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
-      ? changesFromEditor(typed) : undefined),
+      ? changesFromEditor(typed) : net ? [{ ...changeOf(net, value), inferred: !rangeHint }] : undefined),
   }));
   const message = latest ? 'editedText' : '';
   const now = host.clock.now();
@@ -157,7 +158,8 @@ export function editText(
   const typing = host.rt.activeTypingTx;
   const canCoalesce = allowCoalesce && !open && !composing
     && typing !== null
-    && typing.side === side
+    && typing.side === side && !typed?.transfer
+    && (typing.end === splice?.start || typing.end === splice?.oldEnd)
     && now - typing.at <= TYPING_COALESCE_MS
     && deltaLen <= 1
     && top !== undefined
@@ -171,7 +173,8 @@ export function editText(
     serial = pushed.serial;
   }
   host.rt.future = [];
-  host.rt.activeTypingTx = allowCoalesce && !composing && !open && deltaLen <= 1 ? { side, at: now, serial } : null;
+  host.rt.activeTypingTx = allowCoalesce && !typed?.transfer && !composing && !open && deltaLen <= 1 && splice
+    ? { side, at: now, serial, end: splice.newEnd } : null;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
   if (preserveTargetStream) {
@@ -186,7 +189,7 @@ export function editText(
   }
   const fromBase = open !== null && open.mapped === state.semantic;
   const semanticBefore = fromBase ? open.base : before;
-  const semanticSplice = fromBase ? diffSplice(open.base[side], value) : splice;
+  const semanticSplice = fromBase && from === before ? diffSplice(open.base[side], value) : net;
   const splices = {
     source: side === 'source' ? semanticSplice : null,
     target: side === 'target' ? semanticSplice : null,

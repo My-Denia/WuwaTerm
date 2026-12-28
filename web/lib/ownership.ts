@@ -95,7 +95,7 @@ function _paragraphs(text: string, blank = BLANK_LINE.test(text)): Span[] {
   if (!blank) return _rows(text);
   return Array.from(text.matchAll(PARAGRAPH), m => [m.index, m.index + m[0].length]);
 }
-export type Splice = { side: Side; start: number; end: number; text: string; hand?: boolean };
+export type Splice = { side: Side; start: number; end: number; text: string; transfer?: string; inferred?: boolean };
 export type PairAction = 'align' | 'release' | 'pending' | 'omit' | 'confirm';
 export type Plan = {
   document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[]; short: Short[];

@@ -30,7 +30,7 @@ import {
 import { defaultKeymap } from '@codemirror/commands';
 import { flushCm6Observer } from '../../lib/cm6-observer-adapter';
 import {
-  applyDomChangesToRawWithRange,
+  applyDomChangesToRawWithRange, cutText, cutType,
   createCompositionTracker,
   createRawTextMapper,
   domUtf16ToScalar,
@@ -434,6 +434,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     ]);
 
     let editContext: EventTarget | null = null;
+    let transfer: string | undefined;
     // One composition is one change of the text it started from, however many steps the input method took.
     let composed: { base: string; changes: ChangeSet } | null = null;
     const typedBy = (base: string, changes: ChangeSet): TypedChanges | undefined => {
@@ -442,7 +443,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         edits.push({ fromA, toA, inserted: inserted.toString() });
       });
       const ranges = applyDomChangesToRawWithRange(base, edits)?.ranges;
-      return ranges ? { base, ranges, hand: true } : undefined;
+      return ranges ? { base, ranges } : undefined;
     };
     const composition = createCompositionTracker({
       scheduleFallback(onFire) {
@@ -507,6 +508,18 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
         placeholderComp.current.of(cmPlaceholder(props.placeholder ?? '')),
         contentAttrsComp.current.of(EditorView.contentAttributes.of(contentAttrs)),
         EditorView.domEventHandlers({
+          cut(event, view) {
+            const { selection, readOnly } = view.state;
+            if (!event.clipboardData || readOnly || selection.ranges.length !== 1 || selection.main.empty) return false;
+            const { from, to } = selection.main;
+            transfer = cutText(event.clipboardData, view.state.sliceDoc(from, to));
+            view.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+            return true;
+          },
+          paste(event) {
+            transfer = event.clipboardData?.getData(cutType);
+            return false;
+          },
           click(event, view) {
             const callback = onHighlightClickRef.current;
             if (!callback) return false;
@@ -587,8 +600,10 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             const typed = composed
               ? typedBy(composed.base, composed.changes)
               : applied?.ranges
-                ? { base: prevRaw, ranges: applied.ranges, hand: update.transactions.some(tr => tr.isUserEvent('input.type')) }
+                ? { base: prevRaw, ranges: applied.ranges, transfer: applied.ranges.length === 1
+                  && update.transactions.some(tr => tr.isUserEvent('delete.cut') || tr.isUserEvent('input.paste')) ? transfer : undefined }
                 : undefined;
+            transfer = undefined;
             if (!isComposing) composed = null;
             const edit: EditorEdit = {
               composing: isComposing,
