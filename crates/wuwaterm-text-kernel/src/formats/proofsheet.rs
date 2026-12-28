@@ -25,7 +25,7 @@ use crate::formats::srt_qa::{
     collect_srt_qa_findings, resolve_thresholds,
 };
 use crate::formats::{
-    AlignmentItemDto, ColumnSelection, FormatKind, StructuredError, resolve_kind_and_filename,
+    SlotMap, ColumnSelection, FormatKind, StructuredError, resolve_kind_and_filename,
     serialize_envelope,
 };
 
@@ -152,7 +152,7 @@ pub struct FormatsExportProofsheetRequest {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     #[serde(default)]
     pub segment_notes: Option<BTreeMap<usize, String>>,
     #[serde(default)]
@@ -190,7 +190,7 @@ pub struct FormatsProofsheetData {
 pub(crate) struct ProofsheetOptions<'a> {
     pub target: &'a str,
     pub source: Option<&'a str>,
-    pub alignments: Option<&'a [AlignmentItemDto]>,
+    pub alignments: Option<&'a SlotMap>,
     pub segment_notes: Option<&'a BTreeMap<usize, String>>,
     pub delimiter: ProofsheetDelimiter,
     pub include_bom: bool,
@@ -475,6 +475,8 @@ pub(crate) fn export_slot_sheet(
     validate_notes(options.segment_notes, source_slots.len())?;
     let resolved = resolve_export_slots(
         source_slots,
+        // A row in the proofsheet asserts an individual correspondence.
+        source_slots.iter().map(|_| 1),
         options.target,
         options.source,
         options.alignments,
@@ -541,7 +543,7 @@ pub fn formats_export_proofsheet_v1(
     let options = ProofsheetOptions {
         target: &req.target,
         source: req.source.as_deref(),
-        alignments: req.alignments.as_deref(),
+        alignments: req.alignments.as_ref(),
         segment_notes: req.segment_notes.as_ref(),
         delimiter,
         include_bom,
@@ -597,7 +599,7 @@ pub(crate) struct ProofsheetSessionRequest {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
-    alignments: Option<Vec<AlignmentItemDto>>,
+    alignments: Option<SlotMap>,
     #[serde(default)]
     segment_notes: Option<BTreeMap<usize, String>>,
     #[serde(default)]
@@ -629,7 +631,7 @@ impl ProofsheetSessionRequest {
         Ok(ProofsheetOptions {
             target: &self.target,
             source: self.source.as_deref(),
-            alignments: self.alignments.as_deref(),
+            alignments: self.alignments.as_ref(),
             segment_notes: self.segment_notes.as_ref(),
             delimiter,
             include_bom,

@@ -112,10 +112,7 @@ fn parse_hex4(bytes: &[u8]) -> Option<u16> {
 /// Escapes decoding to NUL, illegal C0 controls (anything in `0x00..=0x1F`
 /// other than `\t`, `\n`, `\r`), or lone UTF-16 surrogates (`0xD800..=0xDFFF`)
 /// fail with `structured_binary_content` once syntax of the literal is verified.
-fn scan_json_string(
-    body: &str,
-    pos: &mut usize,
-) -> Result<(usize, usize, String), StructuredError> {
+fn scan_json_string(body: &str, pos: &mut usize) -> Result<(usize, usize, String), StructuredError> {
     let bytes = body.as_bytes();
     let len = bytes.len();
     let start = *pos;
@@ -390,8 +387,7 @@ pub(crate) fn parse_structured_json<'a>(raw: &'a str) -> Result<ParsedJson<'a>, 
                     let (slots, meta) = split_slots(&value);
                     if !slots.is_empty() {
                         if source_slots.len() + slots.len() > MAX_STRUCTURED_SEGMENTS {
-                            deferred_error =
-                                Some(StructuredError::new("structured_too_many_segments"));
+                            deferred_error = Some(StructuredError::new("structured_too_many_segments"));
                         } else {
                             source_slots.extend(slots);
                             entries.push(JsonLeaf {

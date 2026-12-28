@@ -485,3 +485,39 @@ fn a_legacy_target_hash_protects_unpaired_text_without_supplying_a_partner() {
     assert_eq!(plan(&d)["done"], json!([]));
     assert_eq!(plan(&d)["pending"], json!([]));
 }
+
+#[test]
+fn export_uses_confirmed_occurrences_and_never_a_paragraph_zip() {
+    use wuwaterm_text_kernel::formats::formats_export_v1_json;
+    let raw = "source,target\n甲,\n甲,\n";
+    let source = "甲\n\n甲";
+    let target = "💠\n\nB";
+    let export = |slots: Value| -> Value {
+        let r = json!({"kind":"csv","raw":raw,"source":source,"target":target,"alignments":slots});
+        serde_json::from_str(&formats_export_v1_json(&r.to_string())).unwrap()
+    };
+    let d = open(source, target);
+    let slot_map = |doc: &Document| read(doc, json!({"op":"slots"}));
+    assert_eq!(export(slot_map(&d))["ok"], false);
+    let mut links = plan(&d)["proposed"].take();
+    let a = links[0]["target"].take();
+    links[0]["target"] = links[1]["target"].take();
+    links[1]["target"] = a;
+    let paired = change(&d, json!({"op":"align","pairs":links,"action":"align"}));
+    assert_eq!(read(&paired, json!({"op":"legacy"})), Value::Null);
+    assert_eq!(
+        export(slot_map(&paired))["data"]["content"],
+        "source,target\n甲,B\n甲,💠\n"
+    );
+    let stale = change(
+        &paired,
+        json!({"op":"align","action":"release","pairs":[{"source":{"start":0,"end":1}}]}),
+    );
+    assert_eq!(export(slot_map(&stale))["ok"], false);
+    // One long answer spanning two cells never certifies two individual rows.
+    assert_eq!(export(json!({"units":[[[0,4],[0,4]]]}))["ok"], false);
+    assert_eq!(
+        export(json!({"units":[[[0,1],[0,4]],[[3,4],[3,4]]]}))["ok"],
+        false
+    );
+}

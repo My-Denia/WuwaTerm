@@ -86,7 +86,7 @@ struct SessionExportRequest {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
-    alignments: Option<Vec<AlignmentItemDto>>,
+    alignments: Option<SlotMap>,
     #[serde(default)]
     bilingual: bool,
     #[serde(default)]
@@ -182,7 +182,7 @@ impl FormatsDocument {
         let options = ExportOptions {
             target: &req.target,
             source: req.source.as_deref(),
-            alignments: req.alignments.as_deref(),
+            alignments: req.alignments.as_ref(),
             bilingual: req.bilingual,
             bilingual_order: req.bilingual_order,
             include_srt_metrics: req.include_srt_metrics,
@@ -205,9 +205,9 @@ impl FormatsDocument {
         let req = match super::srt_qa::SrtQaSessionRequest::parse(input) {
             Some(req) => req,
             None => {
-                return serialize_envelope::<super::srt_qa::SrtQaData>(Err(StructuredError::new(
-                    "structured_invalid_request",
-                )));
+                return serialize_envelope::<super::srt_qa::SrtQaData>(Err(
+                    StructuredError::new("structured_invalid_request"),
+                ));
             }
         };
         match &self.parsed {
