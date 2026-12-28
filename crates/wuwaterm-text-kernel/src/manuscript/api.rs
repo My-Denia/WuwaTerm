@@ -65,6 +65,8 @@ enum Action {
         at: usize,
     },
     Layout,
+    Pairing,
+    ReviewLinks,
     Slots,
     Legacy,
     Receipt {
@@ -217,6 +219,8 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Focus { side, at } => return read(doc.focus(side, at)),
         Action::Reading { side, at } => return read(doc.reading(side, at)),
         Action::Layout => return read(doc.layout()),
+        Action::Pairing => return read(doc.pairing()),
+        Action::ReviewLinks => return read(doc.review_links()),
         Action::Slots => return read(doc.slots()),
         Action::Legacy => return read(doc.legacy_rows()),
         Action::Receipt { start } => return read(doc.receipt(start)),

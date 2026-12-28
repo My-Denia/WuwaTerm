@@ -1056,7 +1056,15 @@ fn alignment_lanes_include_unassigned_text_and_follow_explicit_order() {
             {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}
         ]}),
     );
-    let lanes = read(&d, json!({"op":"layout"}));
+    let view = read(&d, json!({"op":"pairing"}));
+    let lanes = &view["lanes"];
+    assert_eq!(view["attention"], json!([[1, 1]]));
+    assert_eq!(view["together"], false);
+    assert_eq!(view["proposals"], 0);
+    assert_eq!(
+        read(&d, json!({"op":"review_links"})),
+        json!([[0, [0, 1], [4, 5], true], [1, [2, 3], [0, 1], true]])
+    );
     assert_eq!(lanes[0][0]["other"], 2);
     assert_eq!(lanes[0][1]["other"], 0);
     assert_eq!(
@@ -1166,6 +1174,10 @@ fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pendi
     let layout = read(&d, json!({"op":"layout"}));
     assert_eq!(layout[0][0]["kind"], "pending");
     assert_eq!(layout[1][0]["other"], 1);
+    assert_eq!(
+        read(&d, json!({"op":"review_links"}))[0],
+        json!([1, [4, 7], [0, 1], true])
+    );
     let ids = read(&d, json!({"op":"memory"}));
     let again = change(&d, action(4, 18));
     assert_eq!(read(&again, json!({"op":"memory"})), ids);

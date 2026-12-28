@@ -22,6 +22,7 @@ mod terms;
 
 pub use api::execute;
 use protection::{Detached, Direction};
+pub use review::{Cell, Pairing, ReviewLink};
 type Span = [usize; 2];
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
