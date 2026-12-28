@@ -254,6 +254,14 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
         read(&d, json!({"op":"focus","side":"source","at":2}))
     );
     assert_eq!(active, read(&d, json!({"op":"focus","at":1})));
+    assert_eq!(
+        read(&d, json!({"op":"reading","side":"source","at":0})),
+        json!([[0, 1], [7, 8]])
+    );
+    assert_eq!(
+        read(&d, json!({"op":"reading","side":"target","at":2})),
+        json!([[0, 6], [2, 3]])
+    );
 }
 
 #[test]
@@ -263,6 +271,9 @@ fn focus_withholds_stale_evidence_and_never_crosses_a_gap() {
         &d,
         json!({"op":"reuse","matches":[[[0,1],null,"🐋"],[[3,4],null,"🐋"]]}),
     );
+    let reading = |d: &Document, at| read(d, json!({"op":"reading","side":"source","at":at}));
+    assert!(reading(&open("甲\n甲", "A\nB"), 0).is_null());
+    assert_eq!(reading(&d, 2), json!([[0, 1], [0, 1]]));
     let focus = |d: &Document, at| read(d, json!({"op":"focus","side":"target","at":at}));
     assert_eq!(focus(&d, 3)["index"], 1);
     assert!(focus(&d, 2).is_null());
@@ -273,6 +284,7 @@ fn focus_withholds_stale_evidence_and_never_crosses_a_gap() {
         json!({"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"乙"}]}),
     );
     assert!(read(&changed, key).is_null());
+    assert_eq!(reading(&changed, 0), json!([[3, 4], [3, 4]]));
     assert_eq!(focus(&changed, 0), json!({"loose":[0,1]}));
     assert_eq!(focus(&changed, 3)["row"], focus(&d, 3)["row"]);
     let row = read(&changed, json!({"op":"focus","at":0}));

@@ -656,6 +656,35 @@ impl Document {
             .collect()
     }
 
+    /// The two extents needed to scroll the other editor. In a gap, the
+    /// viewport can stay at the nearest real edge. Nothing is paired by
+    /// that choice. No text, request planning or review partition is needed.
+    pub(super) fn reading(&self, side: Side, at: usize) -> Option<[Span; 2]> {
+        let units = &self.units;
+        let distance = |u: &&Unit| {
+            let [a, b] = u.range(side).unwrap();
+            (at.abs_diff(at.clamp(a, b)), a != at, a > at)
+        };
+        let trusted = |u: &&Unit| u.trust();
+        let unit = match side {
+            Source => {
+                let i = units.partition_point(|u| u.s[0] <= at);
+                units[..i]
+                    .iter()
+                    .rev()
+                    .find(trusted)
+                    .into_iter()
+                    .chain(units[i..].iter().find(trusted))
+                    .min_by_key(distance)
+            }
+            // Targets need not follow source order. Inspect raw bounds only.
+            Target => units.iter().filter(trusted).min_by_key(distance),
+        }?;
+        let s = core(&self.source, unit.s)?;
+        let t = core(&self.target, unit.t?)?;
+        Some(if side == Source { [s, t] } else { [t, s] })
+    }
+
     /// A source position follows reading order. A target position needs
     /// its own exact owner. A loose passage has no source or neighbours.
     pub(super) fn focus(&self, side: Option<Side>, at: usize) -> Option<Value> {
