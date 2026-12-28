@@ -14,7 +14,7 @@ import { REPORT_V4, REPORT_V5, REVIEW_FEATURE_AMBIGUOUS_MENTION, recoverSpan, va
 import { revisionOf } from './review-report.js';
 import { SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse, verifySemanticReviewIdentity } from './semantic-review.js';
 import { contextBefore, fitRequestBody, initialRun, nextToSend, runReducer, selectPrecedents } from './semantic-run.js';
-import { addSegmentResult, decisionFor, placeSemanticResult } from './semantic-state.js';
+import { addSegmentResult, checkedThisSession, decisionFor, placeSemanticResult } from './semantic-state.js';
 import type { UiLanguage } from './ui-language.ts';
 import type {
   Decision, Draft, LongCtx, Pair, PairView, RunItem, RunKind, RunState,
@@ -338,7 +338,7 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
 
 export function startSemanticRun(host: WorkbenchHost, only?: PairView[], lang?: UiLanguage): void {
   if (lang) host.setState({ lang });
-  const list = only ?? host.viewsFor().items.filter(v => v.pair.status === 'ready' && !v.result);
+  const list = only ?? host.viewsFor().items.filter(v => v.pair.status === 'ready' && !checkedThisSession(v.result));
   startBatch(host, 'semantic', list.map(v => ({ key: String(v.pair.index), index: v.pair.index })));
 }
 

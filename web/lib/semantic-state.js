@@ -41,7 +41,7 @@ function overlaps(a, b) { return a.start < b.end && b.start < a.end; }
 
 /** Use the current windows for both display and persistence. A matching
  * string at a different occurrence must never receive this check. */
-function currentResults(draft, results) {
+export function currentResults(draft, results) {
   const live = new Map();
   if (!results.length) return live;
   const direction = directionOf(draft);
@@ -56,6 +56,11 @@ function currentResults(draft, results) {
       && r.sentSource === sourceCore && r.sentTarget === targetCore) live.set(pair.index, r);
   }
   return live;
+}
+
+/** Saved reports are useful for reading, never evidence of a check in this session. */
+export function checkedThisSession(result) {
+  return !!result && !result.imported;
 }
 
 export function historySnapshot(draft, results) {
@@ -167,7 +172,7 @@ export function mapSemanticEdit(state, before, after, splices) {
   }
   const results = state.results.map(r => ({
     ...r,
-    invalid: r.invalid || (s && !shiftSpan(r.region.source, s)) || (t && !shiftSpan(r.region.target, t)) || false,
+    invalid: Boolean(r.invalid || (s && !shiftSpan(r.region.source, s)) || (t && !shiftSpan(r.region.target, t))),
     region: {
       source: s ? mapRegion(r.region.source, s) : r.region.source,
       target: t ? mapRegion(r.region.target, t) : r.region.target,

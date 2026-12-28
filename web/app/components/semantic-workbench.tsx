@@ -22,7 +22,7 @@ import {
 import { PromptReferencesPanel } from './prompt-references-panel';
 import { RepairPreviewBox } from './review-layers';
 import { RunActions, RunProgress } from './run-status';
-import { isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
+import { checkedThisSession, isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
 import { categoryLabel, categoryList, labelJoiner } from '../../lib/dictionary-labels';
 import { highlightSegments } from '../../lib/review-report.js';
@@ -303,7 +303,7 @@ export function SemanticWorkbench(props: Props) {
       const v = views[index];
       if (v.pair.status === 'ready') {
         readyList.push(v);
-        if (v.result) {
+        if (checkedThisSession(v.result)) {
           reviewed += 1;
         } else {
           pendingList.push(v);
@@ -339,6 +339,9 @@ export function SemanticWorkbench(props: Props) {
     };
   }, [views, long, semanticOn]);
   const { ready, pendingViews, manualViews, longChoices, termCounts, reviewedCount, needsRecheck, uncheckedSegments, estimateChars, hasNonReady } = viewSummary;
+  const startLabel = pendingViews.some(v => v.result?.imported)
+    ? pendingViews.every(v => v.result?.imported) ? s.recheck : s.checkWithHistory
+    : deferredSemantic.results.length ? s.startPending : s.start;
 
   // ---- issue list ----
   const segmentOfPlaced = (p: Placed) => {
@@ -1004,7 +1007,7 @@ export function SemanticWorkbench(props: Props) {
           poolData && (poolData.translations.remaining < pendingViews.length || poolData.characters.remaining < estimateChars) && s.estimateShort,
         ].filter(Boolean).join(lang === 'en' ? ' ' : '')}</p>}
         <div className="actions">
-          <button type="button" className="primary-button" disabled={runActive || pendingViews.length === 0 || translationClosed} onClick={startRunAll}>{deferredSemantic.results.length ? s.startPending : s.start}</button>
+          <button type="button" className="primary-button" disabled={runActive || pendingViews.length === 0 || translationClosed} onClick={startRunAll}>{startLabel}</button>
         </div>
       </>}
       {lastSemanticAction && doc.canUndoLast(lastSemanticAction.marker) && (() => {
@@ -1179,7 +1182,7 @@ const SegmentChips = memo(function SegmentChips({
         {item?.status === 'failed' && !runActive && <button type="button" className="text-button" onClick={() => doc.retryRunItem(item.key)}>{s.segRetry}</button>}
         {record && (record.finished || record.state !== 'pending') && <button type="button" className="text-button" aria-pressed={record.finished}
           onClick={() => onToggleSegmentFinished(view, !record.finished)}>{record.finished ? s.segUnmarkFinished : s.segMarkFinished}</button>}
-        {semanticOn && view.pair.status === 'ready' && !runActive && (view.edited || (!view.result && item?.status !== 'failed')) && !translationClosed
+        {semanticOn && view.pair.status === 'ready' && !runActive && (view.edited || (!checkedThisSession(view.result) && item?.status !== 'failed')) && !translationClosed
           && <button type="button" className="text-button" onClick={() => onStartRunForSegment(view)}>{s.segReview}</button>}
         {view.pair.status === 'untranslated' && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || segmentClosed || sourceCoreLength > SEGMENT_LIMIT} onClick={() => onTranslateSegment(view)}>{s.segTranslate}</button>}
         {view.pair.status === 'ready' && !view.pair.hard_cut && sourceCoreLength <= SEGMENT_LIMIT && <button type="button" className="text-button" disabled={pairTranslating !== null || runActive || segmentClosed} onClick={() => onTranslateSegment(view)}>{s.segRetranslate}</button>}
@@ -1339,7 +1342,7 @@ function IssueCard({ doc, snapshot, lang, pool, s, m, row, source, target, direc
         <button type="button" className="secondary-button" onClick={() => decide('ignored')}>{s.ignore}</button>
       </>}
       {handled && <button type="button" className="secondary-button" disabled={!canUndo} title={canUndo ? undefined : s.undoBlocked} onClick={undo}>{s.undoDecision}</button>}
-      {placed.stale && onReview && <button type="button" className="secondary-button" onClick={onReview}>{s.segReview}</button>}
+      {(placed.stale || row.imported) && onReview && <button type="button" className="secondary-button" onClick={onReview}>{s.segReview}</button>}
       {placed.live.source_span && <button type="button" className="text-button" onClick={() => locateSide('source', placed.live.source_span!)}>{m.review.jumpSource}</button>}
       {placed.live.target_span && <button type="button" className="text-button" onClick={() => locateSide('target', placed.live.target_span!)}>{m.review.jumpTarget}</button>}
       {promoteSource && <button type="button" className="text-button" onClick={() => onPromoteToTermbase({ source: promoteSource, target: promoteTarget, direction })}>{issueInTermbase ? m.termbase.alreadyInTermbase : m.termbase.promoteButton}</button>}

@@ -32,7 +32,9 @@ test('the Markdown report lists semantic issues under a heading that says they m
   expect(markdown).toContain(`## ${md.semanticHeading}`);
   expect(markdown).toContain('可能有误');
   expect(markdown).toContain('已处理 2 条');
-  expect(markdown).toContain('AI 检查段落：1 / 1');
+  // The checked passage was changed by accepting the second suggestion.
+  // Keep all decisions, but the corrected text has not itself been checked.
+  expect(markdown).toContain('AI 检查段落：0 / 1');
   expect(markdown).toContain(md.semanticStatuses.ignored);
   expect(markdown).toContain(md.semanticStatuses.accepted);
   expect(markdown).toContain(md.semanticStatuses.pending);
@@ -51,7 +53,7 @@ test('the result export counts handled issues and never claims sentence meaning 
 });
 
 test('a saved manuscript with an ignored issue comes back as history with the ignore kept, and saves back byte for byte', async ({ page }) => {
-  await handleTrio(page, { accept: false });
+  const rec = await handleTrio(page, { accept: false });
   const saved = (await downloadFrom(page, '保存稿件')).text;
   const file = JSON.parse(saved);
   expect(file.format).toBe('wuwaterm-manuscript-v8');
@@ -70,6 +72,12 @@ test('a saved manuscript with an ignored issue comes back as history with the ig
   await expect(card(page)).toContainText(S.importedBadge);
   await expect(page.locator('.semantic-item .semantic-state')).toHaveText([S.statuses.ignored, S.statuses.pending, S.statuses.pending]);
   expect((await downloadFrom(page, '保存稿件')).text).toBe(saved);
+  expect(rec.semantic).toHaveLength(1);
+  expect((await downloadFrom(page, '导出 Markdown 报告')).text).toContain('AI 检查段落：0 / 1');
+  await page.getByRole('button', { name: S.recheck, exact: true }).click();
+  await expect(card(page)).not.toContainText(S.importedBadge);
+  expect(rec.semantic).toHaveLength(2);
+  expect((await downloadFrom(page, '导出 Markdown 报告')).text).toContain('AI 检查段落：1 / 1');
 });
 
 test('a manuscript with an applied suggestion keeps its decisions through clear and import and saves back byte for byte', async ({ page }) => {

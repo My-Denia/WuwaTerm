@@ -1,7 +1,7 @@
 import { semanticExportItems, semanticIssuesResolved, semanticTextsWithinBudget } from './semantic-run.js';
 import { exportSegments, isLong, segmentInputs } from './long-review.ts';
 import { SEMANTIC_REVIEW_VERSION, verifySemanticReviewIdentity } from './semantic-review.js';
-import { addSegmentResult, emptySemantic, historySnapshot, issueStatus, placeSemanticResult } from './semantic-state.js';
+import { addSegmentResult, checkedThisSession, currentResults, emptySemantic, historySnapshot, issueStatus, placeSemanticResult } from './semantic-state.js';
 import { revisionOf } from './review-report.js';
 import type { Decision, Direction, Draft, LongCtx, LongState, ScalarOffset, SegmentIndex, SemanticReport, SemanticState, SessionBasis } from './workbench-model';
 
@@ -94,9 +94,9 @@ export function semanticExport(draft: Draft, semantic: SemanticState, basis: Ses
     return semanticExportItems({ issues: [{ ...p.issue, stale: p.stale }], statuses: new Map([[p.issue.id, status]]) })[0];
   });
   const resolved = semanticIssuesResolved(statuses) as number;
-  const readyPairs = segmentInputs(draft).items.map(item => item.pair).filter(p => p.status === 'ready');
-  const reviewed = readyPairs.filter(p => semantic.results.some(r => r.region.source.start === p.source.core_start && r.region.target.start === p.target.core_start
-    && r.region.source.end === p.source.core_end && r.region.target.end === p.target.core_end)).length;
+  const live = currentResults(draft, semantic.results);
+  const readyPairs = segmentInputs(draft).items.filter(item => item.pair.status === 'ready');
+  const reviewed = readyPairs.filter(({ pair }) => checkedThisSession(live.get(pair.index))).length;
   return {
     result: { ...terms, semantic_review: { review_version: SEMANTIC_REVIEW_VERSION, origin: 'model', items }, semantic_issues_resolved: resolved },
     markdown: { items, resolved, segments: { total: readyPairs.length, reviewed } },
