@@ -991,6 +991,10 @@ impl Manuscript {
         )
     }
 
+    fn receipts(&self) -> Vec<&str> {
+        self.0.receipts()
+    }
+
     fn review_links(&self) -> Vec<ReviewLink> {
         self.0.review_links()
     }

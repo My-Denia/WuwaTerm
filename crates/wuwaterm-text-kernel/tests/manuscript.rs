@@ -430,6 +430,10 @@ fn focus_withholds_stale_evidence_and_never_crosses_a_gap() {
         json!({"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"乙"}]}),
     );
     assert!(read(&changed, key).is_null());
+    assert_eq!(
+        read(&changed, json!({"op":"receipts"})),
+        json!([focus(&changed, 3)["row"]["receipt"]])
+    );
     assert_eq!(reading(&changed, 0), json!([[3, 4], [3, 4]]));
     assert_eq!(focus(&changed, 0), json!({"loose":[0,1]}));
     assert_eq!(focus(&changed, 3)["row"], focus(&d, 3)["row"]);
@@ -782,6 +786,11 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
     assert_eq!(next[1]["id"], rows[1]["id"]);
     assert_ne!(next[1]["receipt"], second["receipt"]);
     assert_eq!(next[0]["receipt"], first["receipt"]);
+    let ids = |doc: &Document| read(doc, json!({"op":"receipts"}));
+    assert_eq!(ids(&d), json!([first["receipt"], second["receipt"]]));
+    assert_eq!(ids(&edited), ids(&d));
+    assert_eq!(ids(&confirmed), ids(&d));
+    assert_eq!(ids(&rerun), json!([first["receipt"], next[1]["receipt"]]));
     let saved = saved(&edited).to_string();
     assert!(!saved.contains("receipt") && !saved.contains("correction_from"));
 }

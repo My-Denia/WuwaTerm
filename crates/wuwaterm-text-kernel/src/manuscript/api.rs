@@ -67,6 +67,7 @@ enum Action {
     Layout,
     Pairing,
     ReviewLinks,
+    Receipts,
     Slots,
     Legacy,
     Receipt {
@@ -223,6 +224,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::ReviewLinks => return read(doc.review_links()),
         Action::Slots => return read(doc.slots()),
         Action::Legacy => return read(doc.legacy_rows()),
+        Action::Receipts => return read(doc.receipts()),
         Action::Receipt { start } => return read(doc.receipt(start)),
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
