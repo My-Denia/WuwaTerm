@@ -731,8 +731,8 @@ test('Explicit edit splices disambiguate deleting the first of two identical par
   const sEnd = Array.from(dup).length + 2;
   const tEnd = Array.from(tdup).length + 2;
   const reconciled = L.reconcileLong(long, draft, after, {
-    source: { start: 0, oldEnd: sEnd, newEnd: 0 },
-    target: { start: 0, oldEnd: tEnd, newEnd: 0 },
+    source: [{ start: 0, oldEnd: sEnd, newEnd: 0 }],
+    target: [{ start: 0, oldEnd: tEnd, newEnd: 0 }],
   });
   assert.deepEqual(reconciled.records.map(r => r.choices.map(c => [c.choice, c.confirmed])), [[['not_a_term', true]], []]);
   assert.equal(reconciled.records[0].status, 'done');
