@@ -80,8 +80,8 @@ enum Action {
     Reuse {
         matches: Vec<(Span, Option<Span>, String)>,
     },
-    ReviewOrigins {
-        ranges: Vec<Span>,
+    ReviewKeys {
+        ranges: Vec<[Span; 2]>,
     },
     ReviewMap(review::ReviewMap),
     Review {
@@ -118,19 +118,22 @@ enum Action {
 fn encode<T: Serialize>(value: T) -> Result<String> {
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
+impl Document {
+    pub(super) fn segmented(&self) -> bool {
+        use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
+        // A short list of tiny cues can also exceed Core's row capacity.
+        self.source.len_chars().max(self.target.len_chars()) > MAX_ALIGNMENT_SPAN_SCALARS
+            || (self.units.len() > MAX_AUTO_ALIGNMENTS
+                && self
+                    .units
+                    .iter()
+                    .filter(|u| u.trust())
+                    .nth(MAX_AUTO_ALIGNMENTS)
+                    .is_some())
+    }
+}
 fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
-    use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
-    // A short list of very small cues can also exceed Core's request
-    // capacity. Never drop confirmed pairs and fall back to matching by
-    // sentence order just because one request cannot carry them all.
-    let segmented = doc.source.len_chars().max(doc.target.len_chars()) > MAX_ALIGNMENT_SPAN_SCALARS
-        || (doc.units.len() > MAX_AUTO_ALIGNMENTS
-            && doc
-                .units
-                .iter()
-                .filter(|u| u.trust())
-                .nth(MAX_AUTO_ALIGNMENTS)
-                .is_some());
+    let segmented = doc.segmented();
     let info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
         "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
@@ -217,14 +220,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);
         }
-        Action::ReviewOrigins { ranges } => {
-            return read(
-                ranges
-                    .into_iter()
-                    .map(|s| doc.review_origin(s))
-                    .collect::<Vec<_>>(),
-            );
-        }
+        Action::ReviewKeys { ranges } => return read(doc.review_keys(ranges)),
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {

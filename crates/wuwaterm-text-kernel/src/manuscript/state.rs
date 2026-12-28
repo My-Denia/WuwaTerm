@@ -25,15 +25,18 @@ fn id_ok(id: &str) -> bool {
             && index.bytes().all(|c| c.is_ascii_hexdigit())
     })
 }
-fn digest(s: &Rope, t: &Rope) -> String {
+pub(super) fn body_hash(bodies: [ropey::RopeSlice<'_>; 2]) -> Sha256 {
     let mut hash = Sha256::new();
-    for body in [s, t] {
+    for body in bodies {
         hash.update((body.len_bytes() as u64).to_le_bytes());
         for chunk in body.chunks() {
             hash.update(chunk.as_bytes())
         }
     }
-    format!("{:x}", hash.finalize())
+    hash
+}
+fn digest(s: &Rope, t: &Rope) -> String {
+    format!("{:x}", body_hash([s.slice(..), t.slice(..)]).finalize())
 }
 
 impl Document {
