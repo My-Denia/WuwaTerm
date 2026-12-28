@@ -4,7 +4,7 @@ const KEY = 'wuwaterm-unfinished-translation';
 // The server forgets what it charged for at 00:00 UTC, so a number is of no use after its day.
 const today = () => `${Math.floor(Date.now() / 86_400_000)}.`;
 
-export const newTranslationNumber = () => (
+const newTranslationNumber = () => (
   today() + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''));
 
 // A reload must survive another tab finishing. The browser-wide copy is
@@ -22,7 +22,52 @@ function keptNumber(): string | null {
   return null;
 }
 
+// Selected passages have independent retries, even within one manuscript.
+// Keep the native occurrence digest and a random number, never the texts,
+// coordinates or a receipt in the manuscript file.
+const PAIRS = KEY + '-parts';
+function pairs(storage: Storage) {
+  const current = new Map<string, string>();
+  const day = today();
+  const raw = storage.getItem(PAIRS);
+  if (raw) {
+    for (const [key, number] of Object.entries(JSON.parse(raw))) {
+      if (/^(en|zh)\.[a-f0-9]{64}$/u.test(key) && typeof number === 'string'
+          && number.startsWith(day) && /^\d+\.[a-f0-9]{32}$/u.test(number)) current.set(key, number);
+    }
+    if (!current.size) storage.removeItem(PAIRS);
+  }
+  return current;
+}
+
 export function translationNumber(keep: boolean) {
+  const local = new Map<string, string>();
+  const pendingPairs = () => {
+    const numbers = new Map(local);
+    for (const [key, n] of numbers) if (!n.startsWith(today())) numbers.delete(key);
+    if (keep) for (const name of stores) {
+      try {
+        for (const [key, n] of pairs(window[name])) if (!numbers.has(key)) numbers.set(key, n);
+      } catch { /* Storage can be unavailable or contain obsolete data. */ }
+    }
+    return numbers;
+  };
+  const changePair = (key: string, number: string, finish: boolean) => {
+    const update = (entries: Map<string, string>) => {
+      if (!finish) entries.set(key, number);
+      else if (entries.get(key) === number) entries.delete(key);
+    };
+    update(local);
+    if (keep) for (const name of stores) {
+      try {
+        const storage = window[name];
+        const entries = pairs(storage);
+        update(entries);
+        if (entries.size) storage.setItem(PAIRS, JSON.stringify(Object.fromEntries(entries)));
+        else storage.removeItem(PAIRS);
+      } catch { /* Same-page retry works without browser storage. */ }
+    }
+  };
   // Undefined until this page's first request, which goes on with what an earlier page left unfinished.
   let value: string | null | undefined;
   let arrived = false;
@@ -38,8 +83,14 @@ export function translationNumber(keep: boolean) {
     }
   };
   return {
+    pendingPairs,
+    pair(key: string | null) {
+      const number = (key && pendingPairs().get(key)) || newTranslationNumber();
+      if (key) changePair(key, number, false);
+      return { number, finish: () => { if (key) changePair(key, number, true); } };
+    },
     /** Whether something may have been charged for and not have arrived. */
-    pending: () => Boolean(value === undefined ? keep && keptNumber() : value),
+    pending: () => Boolean(value === undefined ? keep && keptNumber() : value?.startsWith(today())),
     /** The number for the next request. */
     take(): string {
       if (value === undefined && keep) value = keptNumber();

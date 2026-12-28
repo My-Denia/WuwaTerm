@@ -1148,6 +1148,7 @@ const SegmentChips = memo(function SegmentChips({
     if (!record.finished) return base;
     return record.state === 'current' ? s.segFinished : record.state === 'stale' ? s.segFinishedRecheck : `${s.segFinished} · ${base}`;
   };
+  const pending = translationClosed && !translationOff ? doc.pendingPairs(deferredDraft, views) : null;
   return <ol className="segment-chips" role="list">
     {views.map(view => {
       const item = runItemsByIndex?.get(view.pair.index);
@@ -1171,7 +1172,7 @@ const SegmentChips = memo(function SegmentChips({
       const sourceCoreLength = view.pair.status === 'untranslated' || (view.pair.status === 'ready' && !view.pair.hard_cut)
         ? scalarLength(view.sCore)
         : 0;
-      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.pair.source.core_start));
+      const segmentClosed = translationOff || (translationClosed && !pending?.has(view));
       const delivery = haveReferences && receiptAt(deferredDraft, view.pair.source.core_start);
       const segRef = delivery && delivery.source[1] === view.pair.source.core_end
         ? deferredSegmentPromptRefs[delivery.receipt] ?? null : null;
