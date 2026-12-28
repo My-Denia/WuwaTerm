@@ -145,7 +145,9 @@ fn parse_timecode(bytes: &[u8], start: usize) -> Option<(u64, usize)> {
     let mut hours: u64 = 0;
     let h_start = i;
     while i < bytes.len() && bytes[i].is_ascii_digit() {
-        hours = hours.checked_mul(10)?.checked_add((bytes[i] - b'0') as u64)?;
+        hours = hours
+            .checked_mul(10)?
+            .checked_add((bytes[i] - b'0') as u64)?;
         i += 1;
     }
     if i == h_start {
@@ -244,8 +246,8 @@ fn match_srt_html_tag(bytes: &[u8], start: usize) -> Option<usize> {
         i += 1;
     }
     let name = &bytes[name_start..i];
-    let is_simple = name.len() == 1
-        && matches!(name[0].to_ascii_lowercase(), b'i' | b'b' | b'u' | b's');
+    let is_simple =
+        name.len() == 1 && matches!(name[0].to_ascii_lowercase(), b'i' | b'b' | b'u' | b's');
     let is_font = name.len() == 4 && name.eq_ignore_ascii_case(b"font");
     if !is_simple && !is_font {
         return None;
@@ -734,7 +736,11 @@ pub(crate) fn export_srt(
         filename: make_output_filename(
             filename,
             ".srt",
-            if bilingual { "-bilingual" } else { "-translated" },
+            if bilingual {
+                "-bilingual"
+            } else {
+                "-translated"
+            },
         ),
         content: out,
         mime_type: "application/x-subrip;charset=utf-8",

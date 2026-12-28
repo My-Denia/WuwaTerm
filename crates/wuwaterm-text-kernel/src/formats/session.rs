@@ -127,6 +127,7 @@ impl FormatsDocument {
             slot_count: source_slots.len(),
             source: String::new(),
             target: String::new(),
+            cell_pairs: Vec::new(),
             alignments: None,
             raw_sha256: sha256_hex(self.raw.as_bytes()),
             source_slots_sha256: sha256_slots_hex(source_slots),
@@ -145,6 +146,7 @@ impl FormatsDocument {
             ParsedFormat::Delimited(parsed) => {
                 data.source = parsed.initial_source.clone();
                 data.target = parsed.initial_target.clone();
+                data.cell_pairs = parsed.cell_pairs();
                 data.alignments = parsed.alignments.clone();
                 data.columns = Some(parsed.columns);
                 data.headers = Some(parsed.headers.clone());
@@ -203,9 +205,9 @@ impl FormatsDocument {
         let req = match super::srt_qa::SrtQaSessionRequest::parse(input) {
             Some(req) => req,
             None => {
-                return serialize_envelope::<super::srt_qa::SrtQaData>(Err(
-                    StructuredError::new("structured_invalid_request"),
-                ));
+                return serialize_envelope::<super::srt_qa::SrtQaData>(Err(StructuredError::new(
+                    "structured_invalid_request",
+                )));
             }
         };
         match &self.parsed {

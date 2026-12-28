@@ -12,8 +12,7 @@ use crate::formats::{
     formats_srt_qa_v1_json,
 };
 
-const CASES_JSON: &str =
-    include_str!("../../../../contracts/structured-formats-v1/cases.json");
+const CASES_JSON: &str = include_str!("../../../../contracts/structured-formats-v1/cases.json");
 #[cfg(feature = "structure-check")]
 const QA_CASES_JSON: &str =
     include_str!("../../../../contracts/structured-formats-v1/qa_cases.json");
@@ -25,10 +24,7 @@ fn assert_expected_fields(case_name: &str, actual: &Value, expected: &Value) {
         let act_val = act_obj.get(key).unwrap_or_else(|| {
             panic!("{case_name}: missing expected key '{key}' in {actual}");
         });
-        assert_eq!(
-            act_val, exp_val,
-            "{case_name}: mismatch on field '{key}'"
-        );
+        assert_eq!(act_val, exp_val, "{case_name}: mismatch on field '{key}'");
     }
 }
 
@@ -47,10 +43,7 @@ fn run_case_suite(cases: &[Value], handler: fn(&str) -> String, suite: &str) {
             );
             assert_expected_fields(name, &resp["error"], exp_err);
         } else {
-            assert_eq!(
-                resp["ok"], true,
-                "{suite}/{name}: expected ok, got {resp}"
-            );
+            assert_eq!(resp["ok"], true, "{suite}/{name}: expected ok, got {resp}");
             assert_eq!(
                 resp["data"]["format_version"], STRUCTURED_FORMATS_VERSION,
                 "{suite}/{name}: format_version mismatch"
@@ -84,10 +77,7 @@ fn run_versioned_suite(
             );
             assert_expected_fields(name, &resp["error"], exp_err);
         } else {
-            assert_eq!(
-                resp["ok"], true,
-                "{suite}/{name}: expected ok, got {resp}"
-            );
+            assert_eq!(resp["ok"], true, "{suite}/{name}: expected ok, got {resp}");
             assert_eq!(
                 resp["data"][version_key], version,
                 "{suite}/{name}: {version_key} mismatch"
@@ -113,7 +103,9 @@ fn golden_structured_formats_contract_fixtures() {
         "export",
     );
     run_case_suite(
-        fixture["validate_cases"].as_array().expect("validate_cases"),
+        fixture["validate_cases"]
+            .as_array()
+            .expect("validate_cases"),
         formats_validate_slots_v1_json,
         "validate",
     );
@@ -196,6 +188,7 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
     assert_eq!(long_complete["ok"], true);
     assert_eq!(long_complete["data"]["target"], "A");
     assert!(long_complete["data"]["alignments"].is_null());
+    assert_eq!(long_complete["data"]["cell_pairs"][0]["end"], 2001);
 
     // 65 half-filled rows exceed MAX_AUTO_ALIGNMENTS (64)
     let mut rows_65 = String::from("source,target\n");
@@ -283,6 +276,24 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
 }
 
 #[test]
+fn bilingual_cells_are_occurrences_even_when_they_repeat_or_span_paragraphs() {
+    let raw = "source,target\n甲,A\n甲,B\n\"乙\n\n丙\",\"💠\n\nC\"\n";
+    let req = serde_json::json!({"raw":raw,"kind":"csv"}).to_string();
+    let direct: Value = serde_json::from_str(&formats_parse_v1_json(&req)).unwrap();
+    let cached: Value =
+        serde_json::from_str(&FormatsDocument::open(&req).unwrap().parse_envelope()).unwrap();
+    assert_eq!(direct, cached);
+    assert_eq!(
+        direct["data"]["cell_pairs"],
+        serde_json::json!([
+            {"start":0,"end":1,"left":0,"right":1},
+            {"start":3,"end":4,"left":3,"right":4},
+            {"start":6,"end":10,"left":6,"right":10}
+        ])
+    );
+}
+
+#[test]
 fn cached_document_matches_stateless_parse_and_export() {
     let fixture: Value = serde_json::from_str(CASES_JSON).expect("valid cases.json");
 
@@ -314,10 +325,8 @@ fn cached_document_matches_stateless_parse_and_export() {
                 for key in ["raw", "kind", "filename", "columns"] {
                     export_request.remove(key);
                 }
-                serde_json::from_str(
-                    &doc.export_json(&Value::Object(export_request).to_string()),
-                )
-                .unwrap()
+                serde_json::from_str(&doc.export_json(&Value::Object(export_request).to_string()))
+                    .unwrap()
             }
             Err(err) => serde_json::json!({ "ok": false, "error": err }),
         };
@@ -342,10 +351,9 @@ fn cached_document_reconfigures_columns_without_the_raw_text() {
         .to_string(),
     ))
     .unwrap();
-    let reconfigured: Value = serde_json::from_str(
-        &doc.reconfigure_json(r#"{"columns":{"source":1,"target":0}}"#),
-    )
-    .unwrap();
+    let reconfigured: Value =
+        serde_json::from_str(&doc.reconfigure_json(r#"{"columns":{"source":1,"target":0}}"#))
+            .unwrap();
     assert_eq!(reconfigured, stateless);
 
     let mut srt = FormatsDocument::open(
@@ -432,7 +440,8 @@ fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
     let qa_selection = without_document_fields(&qa);
     let stateless: Value = serde_json::from_str(&formats_srt_qa_v1_json(&qa.to_string())).unwrap();
     let cached: Value = serde_json::from_str(&document.srt_qa_json(&qa_selection.to_string()))
-        .expect("cached qa envelope");    assert_eq!(cached, stateless);
+        .expect("cached qa envelope");
+    assert_eq!(cached, stateless);
     assert_eq!(stateless["data"]["summary"]["translated_count"], 2);
 
     let sheet = serde_json::json!({
@@ -456,7 +465,8 @@ fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
         &serde_json::json!({ "raw": "src\n甲\n", "filename": "table.csv" }).to_string(),
     )
     .expect("open csv");
-    let rejected: Value = serde_json::from_str(&csv.srt_qa_json(&qa_selection.to_string())).unwrap();
+    let rejected: Value =
+        serde_json::from_str(&csv.srt_qa_json(&qa_selection.to_string())).unwrap();
     assert_eq!(rejected["error"]["code"], "structured_unsupported_type");
     let slot_sheet: Value =
         serde_json::from_str(&csv.proofsheet_json(r#"{"target":"A"}"#)).unwrap();
