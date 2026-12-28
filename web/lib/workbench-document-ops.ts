@@ -120,7 +120,11 @@ export function editText(
     host.rt.activeTypingTx = null;
     return;
   }
-  if (!open && value === state.draft[side]) return;
+  const { typed } = options;
+  // A paste replacing a selection is an edit, even when its letters
+  // match. A duplicate notification or cancelled composition is not.
+  if (!open && value === state.draft[side]
+    && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) return;
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
   const before = state.draft;
@@ -133,13 +137,12 @@ export function editText(
   // A verified editor range identifies which occurrence changed. Review
   // spans must follow the same occurrence as the manual alignment.
   const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
-  const { typed } = options;
   // An editor can bracket a set of disjoint changes by the entire draft.
   // Only a single full selection (or clearing) replaces the source.
   const replacedAll = side === 'source' && !!before.source && (typed?.ranges.length ?? 1) <= 1 && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
-  const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
+  const newText = side === 'source' && value !== before.source && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
   const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: null };
   // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
   const other = side === 'source' ? 'target' : 'source';

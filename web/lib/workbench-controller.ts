@@ -280,7 +280,7 @@ export class WorkbenchController {
       translateRun: null,
       translationNumber: translationNumber(!isLocalCore()),
       pairNumbers: new WeakMap(),
-      pairAbort: null,
+      pairRequest: null,
       waitTimeout: null,
       waitInterval: null,
       waitTarget: null,
@@ -437,8 +437,8 @@ export class WorkbenchController {
     this.rt.docAbort = null;
     this.rt.runAbort?.abort();
     this.rt.runAbort = null;
-    this.rt.pairAbort?.abort();
-    this.rt.pairAbort = null;
+    this.rt.pairRequest?.abort();
+    this.rt.pairRequest = null;
     this.rt.capabilitiesAbort?.abort();
     this.rt.capabilitiesAbort = null;
     this.rt.capabilitiesPromise = null;
@@ -496,17 +496,17 @@ export class WorkbenchController {
     }
   }
 
-  /**
-   * A changed direction makes the request in flight useless, and withdrawing the sharing consent takes back what it
-   * carries: both cut it at once. So does a changed source for a single pair and for a retranslation that replaces as it
-   * goes; a segment run keeps its unit, whose reply lands only if what was sent is still there.
-   */
+  // Only the kernel knows whether a change moved a pair or disturbed it.
   private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
     const directionChanged = next.draft !== prev.draft && directionOf(next.draft) !== directionOf(prev.draft);
     const textChanged = directionChanged || next.draft.source !== prev.draft.source;
     const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
+    const pair = this.rt.pairRequest;
+    if (pair && (revoked || directionChanged || (next.draft !== prev.draft && !pair.current(next.draft)))) {
+      pair.abort();
+      this.setState({ notice: 'sem:segmentChanged' });
+    }
     if (!textChanged && !revoked) return;
-    this.rt.pairAbort?.abort();
     if (!revoked && !this.rt.translateRun?.staged && !directionChanged) return;
     if (revoked && this.rt.docAbort) {
       this.rt.docAbort.abort();
