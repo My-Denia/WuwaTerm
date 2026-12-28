@@ -52,7 +52,7 @@ import {
 } from '../../lib/workbench-controller';
 import { shallowEqual, useWorkbenchSelector } from '../../lib/use-workbench-selector';
 import { buildSegmentStatusRows, captureSegmentRowSnapshotStamp, isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp, type SegmentStatusRow } from '../../lib/workbench-segment-filter';
-import { scalarOffset, type Draft, type Finding, type PairView, type PendingStructuredImport, type PendingWorkfile, type Resolution, type ScalarOffset, type Span } from '../../lib/workbench-model';
+import { scalarOffset, type Draft, type Finding, type PairView, type TranslationPart, type PendingStructuredImport, type PendingWorkfile, type Resolution, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import {
   INITIAL_CONCORDANCE_PERSISTED,
   type ConcordancePersisted,
@@ -1130,7 +1130,7 @@ function OpenWorkspace() {
     if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces() });
     else void doc.translateInReview({ translationClosed });
   };
-  const translateSegment = useCallback((view: PairView) => {
+  const translateSegment = useCallback((view: PairView | TranslationPart) => {
     if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: { view, draft: doc.getSnapshot().draft } });
     else void doc.translatePair(view);
   }, [doc]);
@@ -1167,7 +1167,7 @@ function OpenWorkspace() {
     </header>
     <div className="workspace-grid">
       <div className="manuscript-workspace">
-        <WorkspaceEditorPane onJumpTo={jumpTo}
+        <WorkspaceEditorPane onJumpTo={jumpTo} onTranslateSegment={translateSegment}
           lang={lang} doc={doc} pool={pool} quick={quick}
           promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}

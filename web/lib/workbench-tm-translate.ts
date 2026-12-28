@@ -3,8 +3,8 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  documentOf, isBrokenPair, isTranslated, pairingKnown, planOf,
-  sameOwnershipForPairing, segmentRows, setDocument,
+  canTranslatePart, documentOf, isTranslated, pairingKnown, planOf,
+  sameOwnershipForPairing, setDocument, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
@@ -32,7 +32,7 @@ import {
 import { newTranslationNumber } from './translation-number.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Splice,
+  Draft, DraftEditSplices, PairView, TranslationPart, PromptReferenceRecord, RunItem, RunState, SemanticState, Splice,
   TmRunReceipt,
 } from './workbench-model.ts';
 import {
@@ -941,25 +941,25 @@ export async function startIncrementalTmTranslateRun(
 }
 
 /** `d`: the draft the segment was read from. Nothing is sent, nor placed, once the manuscript is no longer that. */
-export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView | number, d = host.getState().draft): Promise<void> {
+export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView | TranslationPart | number, d = host.getState().draft): Promise<void> {
   const state = host.getState();
-  if (host.rt.disposed || state.pairTranslating !== null) return;
+  if (host.rt.disposed || state.tmPreparing || state.translating || isRunActive(state.run, state.pairTranslating)) return;
   const view = typeof viewOrIndex === 'number'
-    ? host.viewsFor().items.find(v => v.pair.index === viewOrIndex) ?? null
+    ? host.viewsFor().items.find(v => v.pair.index === viewOrIndex)
     : viewOrIndex;
-  if (!view || !view.sCore.trim() || chars(view.sCore).length > SEGMENT_LIMIT) return;
-  const isRetranslate = view.pair.status === 'ready';
-  if (view.pair.status !== 'untranslated' && (!isRetranslate || view.pair.hard_cut)) return;
+  const part = view && translationPart(view);
+  if (!part) return;
+  const { sourceSpan: source, targetSpan: region, index } = part;
+  if (!source.text.trim() || source.end - source.start > SEGMENT_LIMIT) return;
   const epoch = host.rt.documentEpoch;
-  const range = { start: view.pair.source.core_start, end: view.pair.source.core_end };
-  // The result would take the place of another part's translation.
-  if (isRetranslate && isBrokenPair(d, { source: range, target: { start: view.pair.target.core_start, end: view.pair.target.core_end } })) {
+  const range = { start: source.start, end: source.end };
+  if (!canTranslatePart(d, part)) {
     host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
     return;
   }
   const abort = new AbortController();
   host.rt.pairAbort = abort;
-  host.setState({ pairTranslating: view.pair.index, tmReceipt: null });
+  host.setState({ pairTranslating: index, tmReceipt: null });
   const gone = () => host.rt.disposed || host.rt.documentEpoch !== epoch || abort.signal.aborted;
   const changed = () => {
     const latest = host.getState().draft;
@@ -974,25 +974,20 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       host.commit({ semantic: x => x, notice: `t:${blocked}`, remember: false });
       return;
     }
-    // The other segments that already have their translation, cut as the review view cuts them.
-    const others = segmentInputs(d).items
-      .filter(({ pair, sourceCore, targetCore }) => pair.index !== view.pair.index && pair.status === 'ready'
-        && sourceCore.trim() && targetCore.trim())
-      .map(({ pair, sourceCore }) => ({
-        source: { start: pair.source.core_start, end: pair.source.core_end },
-        target: { start: pair.target.core_start, end: pair.target.core_end },
-        text: sourceCore,
-      }));
+    // Keep each occurrence's actual correction and evidence. Review windows
+    // can merge several replies or put a moved unit in an unsendable block.
     const body = documentBody(host, {
       draft: d,
       to: directionOf(d),
       scope: [range],
-      done: segmentRows(d, others),
+      done: planOf(d).done.filter(row => row.end <= range.start || row.start >= range.end),
       drafts: false,
     });
     if (changed()) return;
-    const number = host.rt.pairNumbers.get(view.sCore) ?? newTranslationNumber();
-    host.rt.pairNumbers.set(view.sCore, number);
+    const numbers = host.rt.pairNumbers.get(d) ?? new Map<number, string>();
+    host.rt.pairNumbers.set(d, numbers);
+    const number = numbers.get(range.start) ?? newTranslationNumber();
+    numbers.set(range.start, number);
     const result = await translateDocument(host.streamPost, body, abort.signal, {}, number);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;
@@ -1006,10 +1001,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       return;
     }
     if (changed()) return;
-    host.rt.pairNumbers.delete(view.sCore);
+    numbers.delete(range.start);
     const curState = host.getState();
     const latest = curState.draft;
-    const region = view.pair.target;
     const kind = translationKind(segment.kind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segment.prompt_references, kind) : null;
     // Without the space Core puts before a continuation: it is written only where nothing else separates the two.
@@ -1019,10 +1013,10 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
       return {
         scope: 'segment',
-        segmentIndex: view.pair.index,
+        segmentIndex: index,
         entryKind: 'pair',
         translationKind: kind,
-        sourceText: view.sCore,
+        sourceText: source.text,
         targetText: said,
         sourceRevision: nextSourceRevision,
         targetRevision: nextTargetRevision,
@@ -1054,19 +1048,19 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const before = documentOf(latest);
     const evidence = refsFrom(references?.items, directionOf(d));
     const request = ++requests;
-    const fill = isRetranslate ? null : land_over(mark(planOf(latest), request, [range]), request, latest.source,
+    const fill = region ? null : land_over(mark(planOf(latest), request, [range]), request, latest.source,
       range.start, range.end, segment.text, evidence);
-    if (!isRetranslate && !fill) {
+    if (!region && !fill) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
       return;
     }
-    const start = scalarOffset(fill?.at ?? region.core_start);
-    const oldEnd = scalarOffset(fill ? fill.over?.[1] ?? start : region.core_end);
+    const start = scalarOffset(fill?.at ?? region!.start);
+    const oldEnd = scalarOffset(fill ? fill.over?.[1] ?? start : region!.end);
     const landed = fill?.document ?? replace_pair(before, range.start, range.end, start, oldEnd, segment.text, evidence);
     const nextDraft = { ...latest, target: landed.target, alignments: null };
     setDocument(nextDraft, landed);
     const newEnd = scalarOffset(oldEnd + offsets(landed.target).length - offsets(latest.target).length);
-    commitPair(nextDraft, { start, oldEnd, newEnd }, isRetranslate ? 'sem:retranslated' : 'sem:translated');
+    commitPair(nextDraft, { start, oldEnd, newEnd }, region ? 'sem:retranslated' : 'sem:translated');
   } catch (cause) {
     if (!gone()) {
       host.commit({ semantic: x => x, notice: cause instanceof NetworkError ? 't:networkFailed' : 't:fallback', remember: false });

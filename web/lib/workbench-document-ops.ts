@@ -336,7 +336,7 @@ export function chooseFinding(host: WorkbenchHost, finding: Finding, candidate: 
   const span = recoverSpan(latest.source, finding.source_span, draft.source);
   if (!span) return;
   const selected = makeChoice({
-    source: draft.source, direction: directionOf(draft), alignments: draft.alignments,
+    source: draft.source, direction: directionOf(draft), alignments: reviewAlignments(draft),
     report: latest.report, finding: { ...finding, source_span: span }, candidate,
   });
   const existing = choices.findIndex(c => {
@@ -420,7 +420,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
     && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
-    && JSON.stringify(latest.alignments) === JSON.stringify(draft.alignments)
+    && JSON.stringify(latest.alignments) === JSON.stringify(reviewAlignments(draft))
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }

@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, editedByHand, followDraft, isBrokenPair, startDocument } from './draft-ownership.ts';
+import { changeOf, editedByHand, followDraft, canTranslatePart, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -96,7 +96,7 @@ import {
 } from './workbench-long-ops.ts';
 import type {
   Candidate, CompatibleCopyTarget, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
-  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView,
+  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
   ParagraphCut, PendingStructuredImport, PendingWorkfile, PromptReferenceCall, PromptReferenceEntryKind,
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
   RunKind, RunState, SemanticDecisionCommand, SemanticDecisionResult, SemanticState,
@@ -280,7 +280,7 @@ export class WorkbenchController {
       inflight: null,
       translateRun: null,
       translationNumber: translationNumber(!isLocalCore()),
-      pairNumbers: new Map(),
+      pairNumbers: new WeakMap(),
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -1094,20 +1094,20 @@ export class WorkbenchController {
   startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
   /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
-  retranslationReplaces(view?: PairView): number {
-    return protectedParagraphs(this.state.draft, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
+  retranslationReplaces(view?: PairView | TranslationPart): number {
+    const span = view && translationPart(view)?.targetSpan;
+    return view && !span ? 0 : protectedParagraphs(this.state.draft, span ?? undefined);
   }
   /**
    * Translating again, all or the segment of `view`, would replace what a person confirmed, changed or wrote; or, all of it, a
    * long translation that is not just the last result.
    */
-  retranslationNeedsConfirm(view?: PairView): boolean {
+  retranslationNeedsConfirm(view?: PairView | TranslationPart): boolean {
     const { draft, lastTranslation } = this.state;
     if (view) {
-      const [source, target] = [view.pair.source, view.pair.target].map(side => ({ start: side.core_start, end: side.core_end }));
-      // `translatePair` refuses it.
-      if (isBrokenPair(draft, { source: source!, target: target! })) return false;
-      return this.retranslationReplaces(view) > 0 || editedByHand(draft, source, target);
+      const part = translationPart(view);
+      if (!part?.targetSpan || !canTranslatePart(draft, part)) return false;
+      return this.retranslationReplaces(part) > 0 || editedByHand(draft, part.sourceSpan, part.targetSpan);
     }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
       || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
@@ -1117,10 +1117,10 @@ export class WorkbenchController {
     return chars(this.state.draft.source).length > 2000 ? this.replaceTranslationByRun() : this.translateInReview(options);
   }
   /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
-  translationPending(segmentSource?: string): boolean {
-    return segmentSource === undefined ? this.rt.translationNumber.pending() : this.rt.pairNumbers.has(segmentSource);
+  translationPending(start?: number): boolean {
+    return start === undefined ? this.rt.translationNumber.pending() : !!this.rt.pairNumbers.get(this.state.draft)?.has(start);
   }
-  translatePair(viewOrIndex: PairView | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
+  translatePair(viewOrIndex: PairView | TranslationPart | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
 }
 
 export function createWorkbenchController(options?: WorkbenchControllerOptions): WorkbenchController {

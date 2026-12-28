@@ -1,6 +1,7 @@
 'use client';
 
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
 import { documentOf, planOf } from '../../../lib/draft-ownership';
 import { scalarOffset } from '../../../lib/workbench-model';
@@ -16,7 +17,7 @@ import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-s
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { protectedParagraphs } from '../../../lib/workbench-protection';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
-import type { CompatibleCopyTarget, ScalarOffset, Span } from '../../../lib/workbench-model';
+import type { CompatibleCopyTarget, ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
   type EditorEdit,
@@ -114,6 +115,7 @@ type Props = {
   sourceHighlights: readonly EditorHighlight[] | null | undefined;
   targetHighlights: readonly EditorHighlight[] | null | undefined;
   omittedHighlights?: number;
+  onTranslateSegment: (part: TranslationPart) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   sourceEditor: RefObject<EditorSurfaceHandle | null>;
   targetEditor: RefObject<EditorSurfaceHandle | null>;
@@ -151,8 +153,8 @@ type Props = {
 
 /** Read editor selections on demand. Opening the list is the only action
  * that materialises previews for the manuscript. */
-const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEditor, onJumpTo, disabled }:
-  Pick<Props, 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo'> & {
+const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, translationClosed }:
+  Pick<Props, 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'translationClosed'> & {
     draft: WorkbenchSnapshot['draft']; disabled: boolean;
   }) {
   const m = msg(lang).review;
@@ -214,7 +216,17 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
     ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
   const both = !selected || !!(selected.source && selected.target);
   const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
+  const index = selected?.source?.[0];
+  const unit = typeof index === 'number' && index === selected?.source?.[1] && !selected?.target && lanes
+    ? lanes[0][index] : null;
+  const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
+    ? lanes?.[1][unit.other] : null;
   const commands = <>
+    {unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT &&
+      <button type="button" disabled={busy || translationClosed} onClick={() => {
+        if (doc.getSnapshot().draft !== shown) return;
+        onTranslateSegment({ index, sourceSpan: span('source', unit.span), targetSpan: paired ? span('target', paired.span) : null });
+      }}>{paired ? s.segRetranslate + ' ↔ ' + (unit.other! + 1) : s.segTranslate}</button>}
     {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
     {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
@@ -290,6 +302,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   targetHighlights,
   omittedHighlights = 0,
   onJumpTo,
+  onTranslateSegment,
   sourceEditor,
   targetEditor,
   fileBox,
@@ -685,7 +698,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {quick && translationClosedNotice}
       {!quick && !!source.trim() && !markdownPreview && <Pairing doc={doc} lang={lang} draft={draft}
         disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
-        sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo} />}
+        sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
+        onTranslateSegment={onTranslateSegment} translationClosed={translationClosed} />}
       {reviewOpen && pool.kind !== 'off' && (usesSharedQuota() || reviewsClosed) && <div className="review-quota">
         {pool.kind === 'success' ? <>
           {usesSharedQuota() && <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>}

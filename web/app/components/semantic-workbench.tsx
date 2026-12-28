@@ -1,5 +1,7 @@
 'use client';
 
+import { pairingKnown } from '../../lib/draft-ownership';
+
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
@@ -567,7 +569,7 @@ export function SemanticWorkbench(props: Props) {
   );
   // The controller reads the run for this answer: what it finished or left off counts as much as the texts.
   const resumableText = useMemo(
-    () => panelActive && !translateBlankLong && (long || !!deferredDraft.alignments?.length)
+    () => panelActive && !translateBlankLong && (long || pairingKnown(deferredDraft))
       && !!run && doc.resumableTranslate(deferredDraft) === 'known',
     [panelActive, translateBlankLong, long, doc, deferredDraft, run],
   );
@@ -1167,7 +1169,7 @@ const SegmentChips = memo(function SegmentChips({
       const sourceCoreLength = view.pair.status === 'untranslated' || (view.pair.status === 'ready' && !view.pair.hard_cut)
         ? scalarLength(view.sCore)
         : 0;
-      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.sCore));
+      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.pair.source.core_start));
       const delivery = haveReferences && receiptAt(deferredDraft, view.pair.source.core_start);
       const segRef = delivery && delivery.source[1] === view.pair.source.core_end
         ? deferredSegmentPromptRefs[delivery.receipt] ?? null : null;

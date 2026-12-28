@@ -3,11 +3,11 @@
 import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, edit, offsets, plan, strip, translation_of,
-  type DoneRow, type Notice, type Splice, type SeedUnit,
+  type Notice, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
-import type { Draft } from './workbench-model.ts';
+import type { Draft, PairView, TranslationPart } from './workbench-model.ts';
 
 type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 
@@ -120,9 +120,16 @@ export function editedByHand(draft: Draft, source?: Range, target?: Range): bool
   return documentOf(draft).query({ op: 'edited', source: span(source), target: span(target) });
 }
 
-type PairRanges = { source: Range; target: Range };
-export function segmentRows(draft: Draft, segments: readonly (PairRanges & { text: string })[]): DoneRow[] {
-  return documentOf(draft).query({ op: 'segments', pairs: segments.map(({ source, target }) => ({ source, target })) });
+/** Review chips and the pairing list both address the actual source range. */
+export function translationPart(item: PairView | TranslationPart): TranslationPart | null {
+  if (!('pair' in item)) return item;
+  const { index, source, target, status, hard_cut } = item.pair;
+  if (status !== 'untranslated' && (status !== 'ready' || hard_cut)) return null;
+  return {
+    index,
+    sourceSpan: { start: source.core_start, end: source.core_end, text: item.sCore },
+    targetSpan: status === 'ready' ? { start: target.core_start, end: target.core_end } : null,
+  };
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */
@@ -145,9 +152,11 @@ export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
 
 export const pairingKnown = (draft: Draft) => documentOf(draft).info.linked;
 
-export function isBrokenPair(draft: Draft, pair: PairRanges) {
-  const target = translation_of(documentOf(draft), pair.source.start, pair.source.end);
-  return target?.[0] !== pair.target.start || target?.[1] !== pair.target.end;
+export function canTranslatePart(draft: Draft, { sourceSpan: s, targetSpan: t }: TranslationPart) {
+  const at = offsets(draft.source);
+  if (s.end > at.length || draft.source.slice(at.unit(s.start), at.unit(s.end)) !== s.text) return false;
+  const target = translation_of(documentOf(draft), s.start, s.end);
+  return t ? target?.[0] === t.start && target[1] === t.end : target?.length === 0;
 }
 
 export function sameOwnershipForPairing(before: Draft, after: Draft) {

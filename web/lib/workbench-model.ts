@@ -139,6 +139,8 @@ export type Commit = (next: {
   notice?: string | null;
   remember?: boolean;
 }) => number | null;
+/** An occurrence can be translated even if it cannot form an ordered review window. */
+export type TranslationPart = { index: number; sourceSpan: Span; targetSpan: Region | null };
 export type PairView = {
   pair: Pair; sCore: string; tCore: string; key: string; itemKey: string; termKey: string;
   result: SegResult | null; edited: boolean; record: RecordView | null; manualReason?: ManualReason;

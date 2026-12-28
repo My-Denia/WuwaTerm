@@ -335,6 +335,7 @@ test('single-unit review and pair translations keep a delivered segment even if 
     // Pair retranslation uses the same single-unit path and must also keep the delivered segment.
     ctrl.editText('source', `${'甲'.repeat(1100)}。\n\n${'乙'.repeat(1100)}。`);
     ctrl.editText('target', 'Old A.\n\nOld B.');
+    assert.ok(ctrl.confirmOrder(ctrl.getSnapshot().draft));
     await ctrl.translatePair(1);
     assert.equal(ctrl.getSnapshot().draft.target, 'Old A.\n\nJinhsi arrives.');
     assert.equal(ctrl.getSnapshot().error, null);

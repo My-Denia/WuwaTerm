@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setDocument } from '../lib/draft-ownership.ts';
 import { Document } from '../lib/ownership.ts';
-import { describeTmSegmentAlignment, resolveActiveSegment, segmentParagraphs } from '../lib/tm-segment.ts';
+import { memorySlots, describeTmSegmentAlignment, resolveActiveSegment, segmentParagraphs } from '../lib/tm-segment.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
@@ -14,20 +14,16 @@ const TARGET = 'A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD. Dee.';
 
 /** A manuscript this page translated. What it asks for after that comes back as `Anew.` */
 async function translated(source = SOURCE, target = TARGET) {
-  const say = new Map(source.split('\n\n').map((text, i) => [text, target.split('\n\n')[i]]));
-  const { streamPost, calls } = documentRoute(text => text.split('\n\n').map(p => say.get(p) ?? 'Anew.').join('\n\n'));
+  const { streamPost, calls } = documentRoute(() => 'Anew.');
   const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost, initialCapabilities: ['document-translation-v1'] });
   doc.editText('source', source);
-  await doc.translateInReview();
-  for (let i = 0; i < 200 && doc.getSnapshot().draft.target !== target; i += 1) await new Promise(done => setTimeout(done, 2));
-  assert.equal(doc.getSnapshot().draft.target, target);
-  // Exercise the edits with an independently reported result for each
-  // paragraph. One whole reply does not certify its internal boundaries.
+  doc.editText('target', target);
+  // One reported reply per occurrence. A whole-document reply would not
+  // certify the same boundaries even with the same paragraph count.
   const targets = segmentParagraphs(target);
   setDocument(doc.getSnapshot().draft, Document.seed(source, target, segmentParagraphs(source).map((s, i) => ({
     start: s.coreStart, end: s.coreEnd, left: targets[i].coreStart, right: targets[i].coreEnd, drafted: true,
   }))));
-  say.clear();
   return { doc, calls };
 }
 const draftOf = doc => doc.getSnapshot().draft;
@@ -153,7 +149,8 @@ test('one part is translated again only in place of its own translation', async 
     for (const edit of edits) edit(doc);
     const before = draftOf(doc).target;
     const sent = calls.length;
-    const view = doc.host.viewsFor().items.find(({ pair, sCore }) => pair.status === 'ready' && sCore.startsWith(part));
+    const view = name === 'a moved translation, paired by hand' ? memorySlots(draftOf(doc))[0]
+      : doc.host.viewsFor().items.find(({ pair, sCore }) => pair.status === 'ready' && sCore.startsWith(part));
     if (!result && view) assert.equal(doc.retranslationNeedsConfirm(view), false, `${name}: no question before a refusal`);
     await doc.translatePair(view);
     assert.equal(short(draftOf(doc).target), short(result?.join('\n\n') ?? before), name);
@@ -161,4 +158,32 @@ test('one part is translated again only in place of its own translation', async 
     if (view) assert.equal(doc.getSnapshot().notice, result ? 'sem:retranslated' : 'sem:segmentApart', name);
     doc.dispose();
   }
+});
+
+test('retry follows the chosen occurrence, including identical sentences in different manuscripts', async t => {
+  const calls = [];
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript', initialCapabilities: ['document-translation-v1'],
+    streamPost: async (_, body, { run }) => {
+      calls.push([body.scope[0].start, run]);
+      throw new Error('dropped before receipt');
+    },
+  });
+  t.after(() => doc.dispose());
+  doc.editText('source', '甲。\n\n甲。');
+  doc.editText('target', 'One.\n\nTwo.');
+  const units = () => memorySlots(draftOf(doc));
+  await doc.translatePair(units()[0]);
+  assert.equal(calls.length, 0, 'an unconfirmed target is not vacant');
+  assert.ok(doc.confirmOrder(draftOf(doc)));
+  const first = units()[0];
+  for (const slot of [first, units()[1], first]) await doc.translatePair(slot);
+  assert.deepEqual(calls.map(([a]) => a), [0, 4, 0]);
+  assert.ok(calls[0][1]);
+  assert.equal(calls[2][1], calls[0][1]);
+  assert.notEqual(calls[1][1], calls[0][1]);
+  doc.editText('source', '甲。\n\n乙。');
+  await doc.translatePair(units()[0]);
+  assert.equal(calls.length, 4);
+  assert.notEqual(calls[3][1], calls[0][1]);
 });
