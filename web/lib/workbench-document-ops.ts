@@ -134,11 +134,9 @@ export function editText(
   // spans must follow the same occurrence as the manual alignment.
   const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
   const { typed } = options;
-  // Ordinary single-range input can report unchanged leading and trailing text.
-  // As in Qt, narrow it inside that selection. Keep clipboard and disjoint
-  // ranges exactly as issued, including when the two ends of a draft changed.
-  const single = !!rangeHint && typed?.base === before[side] && typed.ranges.length === 1 && !typed.pasted && !typed.transfer;
-  const replacedAll = side === 'source' && !!before.source && (typed?.ranges.length ?? 1) <= 1 && (rangeHint && !single
+  // An editor can bracket a set of disjoint changes by the entire draft.
+  // Only a single full selection (or clearing) replaces the source.
+  const replacedAll = side === 'source' && !!before.source && (typed?.ranges.length ?? 1) <= 1 && (rangeHint
     ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
     : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
   const newText = side === 'source' && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
@@ -148,7 +146,7 @@ export function editText(
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
   const net = from === before ? splice : diffSplice(from[side], value);
   const applied = followDraft(from, next, () => ({
-    [side]: options.changes ?? (!single && typed && typed.base === from[side]
+    [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
       ? changesFromEditor(typed) : net ? [{ ...changeOf(net, value), inferred: !rangeHint }] : undefined),
