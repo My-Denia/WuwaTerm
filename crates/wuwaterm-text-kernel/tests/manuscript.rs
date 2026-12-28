@@ -1097,14 +1097,14 @@ fn a_copy_does_not_inherit_the_original_review_even_if_every_word_matches() {
     assert_eq!(
         map(json!({
             "op":"review_map","old":before,"new":after,
-            "splice":[0,0,6],"current":0,"completed":[0,1]
+            "edits":[[0,0,6]],"current":0,"completed":[0,1]
         })),
         json!({"owner":[null,0,1],"current":1,"completed":[1,2]})
     );
     assert_eq!(
         map(json!({
             "op":"review_map","old":after,"new":before,
-            "splice":[0,6,0],"current":0,"completed":[0,2]
+            "edits":[[0,6,0]],"current":0,"completed":[0,2]
         })),
         json!({"owner":[1,2],"current":0,"completed":[1]})
     );
@@ -1187,4 +1187,57 @@ fn term_groups_follow_occurrences_and_complete_evidence() {
         prior[0]["members"][0]["key"],
         shifted[0]["members"][0]["key"]
     );
+}
+
+#[test]
+fn a_batch_preserves_review_between_replacements() {
+    let project = |input: Value| {
+        let (next, result) = execute(None, &input.to_string()).unwrap();
+        assert!(next.is_none());
+        serde_json::from_str::<Value>(&result).unwrap()[1].take()
+    };
+    // Insert two before B, delete C and rewrite a letter inside D.
+    let edits = json!([[4, 4, 2], [8, 12, 0], [13, 14, 2]]);
+    let positions = project(json!({
+        "op":"review_positions","edits":edits,
+        "ranges":[[0,4],[4,8],[8,12],[12,16],[16,20],[1,17],[9,14],[4,4]]
+    }));
+    assert_eq!(
+        positions,
+        json!([
+            [0, 4, false],
+            [6, 10, false],
+            [10, 10, true],
+            [10, 15, true],
+            [15, 19, false],
+            [1, 16, true],
+            [10, 13, true],
+            [6, 6, false]
+        ])
+    );
+    let owner = project(json!({
+        "op":"review_map","edits":edits,
+        "old":[[0,4],[4,8],[8,12],[12,16],[16,20]],
+        "new":[[0,4],[4,6],[6,10],[10,15],[15,19]],
+        "current":1,"completed":[0,1,2,3,4]
+    }));
+    assert_eq!(
+        owner,
+        json!({
+            "owner":[0,null,1,null,4],"current":2,"completed":[0,2,4]
+        })
+    );
+    for bad in [
+        json!([[1, 4, 0], [3, 5, 2]]),
+        json!([[4, 3, 0]]),
+        json!([[7, 8, 0], [1, 2, 1]]),
+    ] {
+        assert!(
+            execute(
+                None,
+                &json!({"op":"review_positions","edits":bad,"ranges":[]}).to_string()
+            )
+            .is_err()
+        );
+    }
 }
