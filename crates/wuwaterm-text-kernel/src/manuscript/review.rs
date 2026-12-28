@@ -98,11 +98,26 @@ impl Document {
             .iter()
             .map(|a| (a.range, a.kept.clone()))
             .collect();
+        let mut confirmed = vec![];
         for (range, kept) in marks {
             if !fits(&self.target, range) {
                 return Err(INVALID.into());
             }
+            if kept.get("origin").and_then(Value::as_str) == Some("confirmed") {
+                confirmed.push(range);
+            }
             entries.insert(range, kept);
+        }
+        if !confirmed.is_empty() {
+            confirmed.sort();
+            for u in Arc::make_mut(&mut self.units) {
+                if let Some(t) = u.t.filter(|_| u.record.correction_from.is_some()) {
+                    let i = confirmed.partition_point(|r| r[1] <= t[0]);
+                    if confirmed.get(i).is_some_and(|&r| overlap(r, t)) {
+                        Arc::make_mut(&mut u.record).correction_from = None;
+                    }
+                }
+            }
         }
         let mut entries: Vec<Approval> = entries
             .into_iter()
@@ -360,6 +375,19 @@ impl Document {
         })
     }
 
+    /// The editor can show a particular call's metadata without projecting
+    /// every pair each time a piece arrives. Ignore indentation at the seam.
+    pub(super) fn receipt(&self, start: usize) -> Option<Value> {
+        let i = self.units.partition_point(|u| u.s[1] <= start);
+        let u = self.units.get(i)?;
+        let key = u.record.receipt.as_ref()?;
+        let source = core(&self.source, u.s)?;
+        if start > source[0] || ink(&self.source, [start, source[0]]) {
+            return None;
+        }
+        Some(json!({"index":i,"receipt":key,"source":source,"target":core(&self.target,u.t?)?}))
+    }
+
     /// The same occurrence drives navigation, manual adoption, propagation
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
@@ -376,7 +404,8 @@ impl Document {
                     "target":target,
                     "origin":u.record.origin,
                     "trusted":u.trust(),
-                    "draft":u.record.draft,
+                    "receipt":u.record.receipt,
+                    "previous":u.record.correction_from,
                     "fillable":target.is_none() && plan.allows(source)
                 })
             })

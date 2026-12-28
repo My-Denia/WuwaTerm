@@ -309,7 +309,7 @@ impl Document {
                 r.before = Some(String::new())
             }
             if edited {
-                r.draft = draft.filter(|v| !words(v, &live))
+                r.draft = draft.filter(|v| !words(v, &live)).map(Into::into)
             }
             if r.before.is_none() {
                 r.refs = refs.clone()
