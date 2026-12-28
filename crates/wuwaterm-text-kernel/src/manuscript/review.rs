@@ -3,10 +3,10 @@ use super::*;
 /// Ascending replacements in the original text. The right boundary of one
 /// change is the anchor for the following unchanged run. The two sides of
 /// a reviewed range have opposite affinity at an insertion.
-struct Changes(Vec<[usize; 4]>);
+pub(super) struct Changes(pub(super) Vec<[usize; 4]>);
 
 impl Changes {
-    fn new(edits: Vec<[usize; 3]>) -> Result<Self> {
+    pub(super) fn new(edits: Vec<[usize; 3]>) -> Result<Self> {
         let mut runs = Vec::with_capacity(edits.len());
         let (mut old, mut new) = (0, 0);
         for [a, b, len] in edits {
@@ -24,6 +24,11 @@ impl Changes {
             old = b;
         }
         Ok(Self(runs))
+    }
+
+    pub(super) fn untouched(&self, span: Span) -> Option<Span> {
+        let (a, b, hit) = self.position(span).ok()?;
+        (!hit).then_some([a, b])
     }
 
     fn position(&self, [a, b]: Span) -> Result<(usize, usize, bool)> {

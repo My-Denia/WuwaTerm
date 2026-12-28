@@ -39,6 +39,12 @@ clients reopening the same file cannot allocate the same new unit ID.
   source neighbours. A target cursor needs a current link. Loose text
   and whitespace between passages never inherit a nearby receipt.
   Batch reuse and consistency checks can still request the full table.
+- `reuse` validates all memory choices against one original snapshot and
+  returns the new snapshot and `[start, end, inserted]` changes in ascending
+  original target coordinates. Several units can share one insertion. Use
+  these same changes for review marks and undo, even for crossed links.
+  Only the inserted text crosses the binding. Live request tickets end
+  with the transaction. The persisted manuscript format is unchanged.
 - A review window may group several units or split an oversized one. It
   cannot create a new mapping. A request can carry up to 64 confirmed
   rows. Crossed links remain usable for editing even where a sequential

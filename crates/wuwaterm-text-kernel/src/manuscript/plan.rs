@@ -43,11 +43,14 @@ pub(super) struct Plan {
 }
 
 impl Plan {
-    pub(super) fn allows(&self, s: Span) -> bool {
+    fn insertion_slot(&self, s: Span) -> Option<&Slot> {
         let i = self.pending.partition_point(|p| p.end <= s[0]);
         self.pending
             .get(i)
-            .is_some_and(|p| p.replace.is_none() && includes([p.start, p.end], s))
+            .filter(|p| p.replace.is_none() && includes([p.start, p.end], s))
+    }
+    pub(super) fn allows(&self, s: Span) -> bool {
+        self.insertion_slot(s).is_some()
     }
 }
 
@@ -166,25 +169,7 @@ impl Document {
                 return;
             }
         }
-        let mut at = if after.is_none() {
-            hi
-        } else {
-            lo.max(line_start(t, hi))
-        };
-        if let Some(next) = after {
-            let gap = text(s, [b, next[0]]);
-            if !ink(t, [lo, hi]) && gap.contains(['\n', '\r']) {
-                let have = text(t, [lo, at]);
-                let sep = separator(&gap);
-                if let Some(rest) = have.strip_suffix(sep) {
-                    if before.is_none() || rest.contains(['\n', '\r']) {
-                        at -= sep.chars().count()
-                    }
-                }
-            } else if ink(t, [at, hi]) {
-                at = hi
-            }
-        }
+        let at = self.gap_at(b, before, after);
         let end = if !ink(s, [b, s.len_chars()]) {
             s.len_chars()
         } else {
@@ -198,6 +183,29 @@ impl Document {
             before,
             after,
         });
+    }
+
+    fn gap_at(&self, b: usize, before: Option<Span>, after: Option<Span>) -> usize {
+        let (s, t) = (&self.source, &self.target);
+        let Some(next) = after else {
+            return t.len_chars();
+        };
+        let lo = before.map_or(0, |prev| prev[1]);
+        let hi = next[1];
+        let mut at = lo.max(line_start(t, hi));
+        let gap = text(s, [b, next[0]]);
+        if !ink(t, [lo, hi]) && gap.contains(['\n', '\r']) {
+            let have = text(t, [lo, at]);
+            let sep = separator(&gap);
+            if let Some(rest) = have.strip_suffix(sep) {
+                if before.is_none() || rest.contains(['\n', '\r']) {
+                    at -= sep.chars().count()
+                }
+            }
+        } else if ink(t, [at, hi]) {
+            at = hi
+        }
+        at
     }
 
     fn done_row(&self, unit: &Unit, target: Span) -> Done {
@@ -612,141 +620,161 @@ impl Document {
     }
 }
 
-/// All memory writes are a single transaction. A missing target permits
-/// insertion only, never replacement. A replacement must name the exact
-/// live target of a closed, current set of units. Ranges on a returned
-/// write refer to the text just before that write, in source order.
+/// One transaction for all memory matches. The source order of the choices
+/// need not be their target order. Return only the replacements, ascending
+/// in the original target, so both editors can follow the very same ranges.
 impl Document {
     pub(super) fn reuse(
         &mut self,
         matches: Vec<(Span, Option<Span>, String)>,
-    ) -> Result<Vec<Landing>> {
+    ) -> Result<Vec<(usize, usize, String)>> {
         if matches.is_empty() {
             return Err(INVALID.into());
         }
-        let mut writes = Vec::with_capacity(matches.len());
-        let plan = self.plan(false);
-        let mut prev = 0;
+        let plan = matches
+            .iter()
+            .any(|(_, t, _)| t.is_none())
+            .then(|| self.plan(false));
+        let mut ready = Vec::with_capacity(matches.len());
         let mut sources = Vec::with_capacity(matches.len());
-        for &(s, t, ref word) in &matches {
-            if s[0] < prev
-                || core(&self.source, s) != Some(s)
-                || word.trim_matches(space).is_empty()
-            {
+        let mut prev = 0;
+        for &(s, t, ref value) in &matches {
+            let word = value.trim_matches(space);
+            if s[0] < prev || core(&self.source, s) != Some(s) || word.is_empty() {
                 return Err(INVALID.into());
             }
-            let valid = match t {
-                Some(t) => {
-                    self.slice(s).iter().all(Unit::trust)
-                        && self.translation(s).as_deref() == Some(t.as_slice())
+            let slot = match t {
+                Some(t)
+                    if self.slice(s).iter().all(Unit::trust)
+                        && self.translation(s).as_deref() == Some(t.as_slice()) =>
+                {
+                    None
                 }
-                None => plan.allows(s),
+                Some(_) => return Err(INVALID.into()),
+                None => Some(
+                    plan.as_ref()
+                        .and_then(|p| p.insertion_slot(s))
+                        .ok_or(INVALID)?,
+                ),
             };
-            if !valid {
-                return Err(INVALID.into());
-            }
+            ready.push((s, t, word, slot));
             sources.push(s);
             prev = s[1];
         }
-        // Prefilling an empty manuscript (including partial reuse) needs
-        // no per-match replanning or shifting of later target positions.
-        if !ink(&self.target, whole(&self.target)) {
-            let ids: Vec<_> = sources
-                .iter()
-                .map(|&s| {
-                    self.slice(s)
-                        .first()
-                        .filter(|u| core(&self.source, u.s) == Some(s))
-                        .map(|u| u.record.id.clone())
-                })
-                .collect();
-            let mut target = String::new();
-            let mut at = 0;
-            let mut previous = None;
-            for (source, _, value) in matches {
-                let word = value.trim_matches(space);
-                let prefix = if let Some(last) = previous {
-                    let gap = text(&self.source, [last, source[0]]);
+
+        // Resolve every insertion against its actual neighbours. Work in
+        // target order so a later change never moves an earlier translation.
+        let size = self.target.len_chars();
+        ready.sort_by_key(|&(_, t, _, slot)| {
+            t.unwrap_or_else(|| [slot.and_then(|p| p.after).map_or(size, |r| r[1]); 2])
+        });
+        let mut added: Vec<Unit> = Vec::with_capacity(ready.len());
+        let mut edits: Vec<[usize; 3]> = vec![];
+        let mut blank = (!ink(&self.target, whole(&self.target))).then(String::new);
+        let (mut old, mut live) = (0usize, 0usize);
+        let mut previous_gap = None;
+        for (s, t, word, slot) in ready {
+            let pos = |x: usize| x.checked_sub(old).map(|p| live + p).ok_or(INVALID);
+            let key = slot.map(|p| (p.before, p.after));
+            let len = word.chars().count();
+            let from = if let Some(body) = &mut blank {
+                if let Some(prev) = added.last() {
+                    let gap = text(&self.source, [prev.s[1], s[0]]);
                     let line: String = breaks(&gap[gap.trim_end_matches(space).len()..])
                         .take(2)
                         .collect();
-                    if line.is_empty() && gap.chars().any(space) {
-                        seam(&target, word).into()
+                    let join = if line.is_empty() && gap.chars().any(space) {
+                        seam(body, word)
                     } else {
-                        line
-                    }
-                } else {
-                    String::new()
-                };
-                let written = format!("{prefix}{word}");
-                target.push_str(&written);
-                let over = (at == 0 && self.target.len_chars() != 0).then(|| whole(&self.target));
-                writes.push(Landing {
-                    source,
-                    at,
-                    over,
-                    written,
-                    prefix,
-                    suffix: String::new(),
-                });
-                at += writes.last().unwrap().written.chars().count();
-                previous = Some(source[1]);
-            }
-            self.disconnect(&sources, &[], false);
-            self.target = Rope::from_str(&target);
-            self.detached = Arc::default();
-            self.inferred = false;
-            for (r, id) in writes.iter().zip(ids) {
-                let t = [
-                    r.at + r.prefix.chars().count(),
-                    r.at + r.written.chars().count(),
-                ];
-                let mut u = self.session.unit(r.source, Some(t), Memory);
-                if let Some(id) = id {
-                    Arc::make_mut(&mut u.record).id = id
+                        line.as_str()
+                    };
+                    body.push_str(join);
+                    live += join.chars().count();
                 }
-                Arc::make_mut(&mut self.units).push(u);
-            }
-            self.fill();
-        } else {
-            self.mark(None)?;
-            for (source, over, value) in matches {
-                let word = value.trim_matches(space);
-                if over.is_some() {
-                    let [a, b]: Span = self
-                        .translation(source)
-                        .ok_or(INVALID)?
-                        .try_into()
-                        .map_err(|_| INVALID)?;
-                    self.write(
-                        source,
-                        [a, b],
-                        word,
-                        [a, a + word.chars().count()],
-                        vec![],
-                        true,
-                    )?;
-                    writes.push(Landing {
-                        source,
-                        at: a,
-                        over: Some([a, b]),
-                        written: word.to_owned(),
-                        prefix: String::new(),
-                        suffix: String::new(),
-                    });
+                body.push_str(word);
+                live += len;
+                live - len
+            } else {
+                let ([x, y], prefix, suffix) = if let Some([a, b]) = t {
+                    ([pos(a)?, pos(b)?], String::new(), String::new())
                 } else {
-                    let sent = text(&self.source, source);
-                    let r = self
-                        .land(source, &sent, word, vec![], true)
-                        .ok_or(INVALID)?;
-                    if r.over.is_some() {
+                    let mut gap = slot.ok_or(INVALID)?.clone();
+                    if previous_gap == key {
+                        let u = added.last().ok_or(INVALID)?;
+                        gap.before = Some([u.s[1], u.t.ok_or(INVALID)?[1]]);
+                    } else if let Some(p) = &mut gap.before {
+                        p[1] = pos(p[1])?;
+                    }
+                    if let Some(p) = &mut gap.after {
+                        p[1] = pos(p[1])?;
+                    }
+                    gap.at = self.gap_at(gap.end, gap.before, gap.after);
+                    let (x, pre, post) = self.insertion(&gap, s, word);
+                    ([x, x], pre, post)
+                };
+                let written = format!("{prefix}{word}{suffix}");
+                let count = written.chars().count();
+                if x < live || x == live && x == y && previous_gap == key {
+                    // The last insertion may have included the separator
+                    // after this one. Both belong to the same old position.
+                    if x != y
+                        || previous_gap != key
+                        || x < added.last().ok_or(INVALID)?.t.ok_or(INVALID)?[1]
+                    {
                         return Err(INVALID.into());
                     }
-                    writes.push(r)
+                    edits.last_mut().ok_or(INVALID)?[2] += count;
+                    live += count;
+                } else {
+                    let a = old + (x - live);
+                    old = a + (y - x);
+                    edits.push([a, old, count]);
+                    live = x + count;
                 }
+                if x < y {
+                    self.target.remove(x..y);
+                }
+                self.target.insert(x, &written);
+                x + prefix.chars().count()
+            };
+            let mut u = self.session.unit(s, Some([from, from + len]), Memory);
+            if let Some(old) = self
+                .slice(s)
+                .first()
+                .filter(|u| core(&self.source, u.s) == Some(s))
+            {
+                Arc::make_mut(&mut u.record).id = old.record.id.clone();
             }
-            self.tickets = Arc::default();
+            added.push(u);
+            previous_gap = key;
         }
-        Ok(writes)
+        if let Some(body) = blank {
+            self.inferred = false;
+            self.target = Rope::from_str(&body);
+            edits.push([0, size, live]);
+        }
+        let changes = review::Changes::new(edits)?;
+        self.disconnect(&sources, &[], false);
+        for u in Arc::make_mut(&mut self.units) {
+            if let Some(t) = u.t {
+                u.t = Some(changes.untouched(t).ok_or(INVALID)?);
+            }
+        }
+        let shift = |r: &mut Span| {
+            let Some(next) = changes.untouched(*r) else {
+                return false;
+            };
+            *r = next;
+            true
+        };
+        Arc::make_mut(&mut self.orphans).retain_mut(shift);
+        Arc::make_mut(&mut self.detached).retain_mut(|e| shift(&mut e.range));
+        Arc::make_mut(&mut self.units).extend(added);
+        self.fill();
+        Ok(changes
+            .0
+            .into_iter()
+            .map(|[a, b, x, y]| (a, b, text(&self.target, [x, y])))
+            .collect())
     }
 }
