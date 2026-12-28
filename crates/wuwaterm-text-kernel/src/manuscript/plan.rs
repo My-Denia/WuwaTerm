@@ -579,16 +579,11 @@ impl Document {
         (seam(&self.target.char(x - 1).to_string(), word), word)
     }
 
-    pub(super) fn land(
-        &mut self,
-        range: Span,
-        sent: &str,
-        translated: &str,
-        refs: Vec<Reference>,
-        human: bool,
-    ) -> Option<Landing> {
+    /// A draft placement is a read. It consumes no ticket, id or receipt
+    /// and never constructs a second manuscript with a pretend translation.
+    pub(super) fn preview(&self, range: Span, translated: &str) -> Option<Landing> {
         let [start, end] = range;
-        if start >= end || translated.trim_matches(space).is_empty() {
+        if start >= end {
             return None;
         }
         let ticket = self
@@ -599,7 +594,7 @@ impl Document {
             ticket.at[0] + (start - ticket.sent),
             ticket.at[0] + (end - ticket.sent),
         ];
-        if !ink(&self.source, source) || text(&self.source, source) != sent {
+        if !ink(&self.source, source) {
             return None;
         }
         let slot = self
@@ -619,16 +614,6 @@ impl Document {
             self.insertion(&slot, source, translated)
         };
         let written = format!("{prefix}{word}{suffix}");
-        let first = at + prefix.chars().count();
-        self.write(
-            source,
-            slot.replace.unwrap_or([at, at]),
-            &written,
-            [first, first + word.chars().count()],
-            refs,
-            human,
-        )
-        .ok()?;
         Some(Landing {
             source,
             at,
@@ -637,6 +622,36 @@ impl Document {
             prefix,
             suffix,
         })
+    }
+
+    pub(super) fn land(
+        &mut self,
+        range: Span,
+        sent: &str,
+        translated: &str,
+        refs: Vec<Reference>,
+        human: bool,
+    ) -> Option<Landing> {
+        if translated.trim_matches(space).is_empty() {
+            return None;
+        }
+        let place = self.preview(range, translated)?;
+        let [a, b] = place.source;
+        if self.source.slice(a..b) != sent {
+            return None;
+        }
+        let first = place.at + place.prefix.chars().count();
+        let word = translated.strip_prefix(' ').unwrap_or(translated);
+        self.write(
+            place.source,
+            place.over.unwrap_or([place.at, place.at]),
+            &place.written,
+            [first, first + word.chars().count()],
+            refs,
+            human,
+        )
+        .ok()?;
+        Some(place)
     }
 }
 
