@@ -784,6 +784,44 @@ fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
 }
 
 #[test]
+fn clearing_an_uncertain_import_frees_the_same_units_but_not_omissions() {
+    let d = open("a\nb\nc\nd", "A\nB\nC\nD");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":6,"end":7},"target":null}]}),
+    );
+    let first = read(&d, json!({"op":"memory"}));
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":7,"text":"A\nC"}]}),
+    );
+    let held = read(&d, json!({"op":"memory"}));
+    assert!(
+        held.as_array()
+            .unwrap()
+            .iter()
+            .all(|r| r["fillable"] == false)
+    );
+    for text in ["", "\n "] {
+        let empty = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":"target","start":0,"end":3,"text":text}]}),
+        );
+        let rows = read(&empty, json!({"op":"memory"}));
+        for i in 0..4 {
+            assert_eq!(rows[i]["id"], first[i]["id"]);
+            assert_eq!(rows[i]["fillable"], i < 3);
+        }
+        assert_eq!(rows[3]["origin"], "omitted");
+        assert!(plan(&empty)["unresolved"].as_array().unwrap().is_empty());
+    }
+}
+
+#[test]
 fn vacancies_and_unverified_translations_are_different() {
     let ranges = json!({"op":"translations","ranges":[[0,1],[2,3],[0,3]]});
     assert_eq!(read(&open("A\nB", ""), ranges.clone()), json!([[], [], []]));
