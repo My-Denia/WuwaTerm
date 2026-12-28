@@ -573,6 +573,13 @@ fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
     };
     let guessed = changed(7, 13);
     let exact = changed(6, 12);
+    let free = change(
+        &d,
+        json!({"op":"edit","edits":[
+            {"side":"target","start":7,"end":13,"text":"","inferred":true}
+        ]}),
+    );
+    assert_eq!(plan(&free)["done"], plan(&guessed)["done"]);
     for doc in [&guessed, &exact] {
         assert_eq!(
             read(doc, json!({"op":"text","side":"target"})),
