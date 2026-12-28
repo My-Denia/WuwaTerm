@@ -531,7 +531,7 @@ test('a repeated insertion moves the existing review suggestion with its aligned
 });
 
 test('a single disjoint edit keeps the middle review finished and its suggestion actionable, also after redo', () => {
-  for (const side of ['source', 'target']) {
+  for (const [side, picker] of [['source', false], ['target', false], ['target', true]]) {
     const draft = { ...LONG_DRAFT };
     const { doc } = loaded(draft);
     const semantic = emptySemantic();
@@ -540,9 +540,17 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
     semantic.placed.push({ live: { source_span: source, target_span: target, suggestion_span: target }, stale: false });
     doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
     const base = draft[side];
-    const ranges = [{ from: 10, to: 11, insert: '🌙夜' }, { from: 4000, to: 4001, insert: '' }];
+    const ranges = [{ from: 10, to: 11, insert: '🌙夜' }, { from: 4000, to: 4001, insert: picker ? '🌙夜' : '' }];
     const next = ranges.reduceRight((s, { from, to, insert }) => s.slice(0, from) + insert + s.slice(to), base);
-    doc.editText(side, next, { typed: { base, ranges }, coalesce: false });
+    if (picker) {
+      const picked = doc.applyTargetSpansReplacement([
+        { start: 4000, end: 4001, text: 'd' }, { start: 10, end: 11, text: 'a' },
+      ], '🌙夜');
+      assert.deepEqual(picked, { appliedCount: 2, firstSpan: { start: 10, end: 12, text: '🌙夜' } });
+    } else {
+      doc.editText(side, next, { typed: { base, ranges }, coalesce: false });
+    }
+    assert.equal(doc.getSnapshot().draft[side], next);
     const check = () => {
       const { semantic: { long, placed }, draft: edited } = doc.getSnapshot();
       assert.deepEqual(states(long, edited), ['pending', 'current+finished', 'current+finished', 'pending']);

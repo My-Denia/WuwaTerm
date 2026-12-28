@@ -939,7 +939,7 @@ export function applyTargetSpansReplacement(
   }
   editText(host, 'target', applied.nextText, {
     coalesce: false,
-    changes: spans.map(span => ({ start: span.start, oldEnd: span.end, inserted: replacement })),
+    changes: applied.changes,
   });
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
