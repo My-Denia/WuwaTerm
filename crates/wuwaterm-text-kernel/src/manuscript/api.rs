@@ -61,9 +61,9 @@ enum Action {
     Reuse {
         matches: Vec<(Span, Option<Span>, String)>,
     },
-    Rows {
-        paragraphs: bool,
-        stops: Vec<usize>,
+    Review {
+        limit: usize,
+        merge: bool,
     },
     Edited {
         source: Option<Span>,
@@ -139,7 +139,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);
         }
-        Action::Rows { paragraphs, stops } => return read(doc.rows(paragraphs, &stops)),
+        Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
         Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Lines => return read(doc.lines()),

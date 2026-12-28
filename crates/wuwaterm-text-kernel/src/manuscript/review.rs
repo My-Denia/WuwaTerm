@@ -11,14 +11,20 @@ pub(super) struct Line<'a> {
 #[derive(Serialize)]
 pub(super) struct Row {
     source: Span,
-    target: Span,
+    target: Option<Span>,
     trusted: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     crossed: bool,
 }
 
-fn continuous(body: &Rope, a: usize, b: usize) -> bool {
-    a <= b && !ink(body, [a, b]) && breaks(&text(body, [a, b])).take(2).count() < 2
+#[derive(Serialize)]
+pub(super) struct Review {
+    rows: Vec<Row>,
+    pairs: Vec<crate::segmentation::SegmentPair>,
+    version: &'static str,
+    reasons: Vec<Option<&'static str>>,
+    #[serde(rename = "proportionalCuts")]
+    cuts: Vec<bool>,
 }
 
 impl Document {
@@ -268,52 +274,84 @@ impl Document {
         ink(&self.target, [at, t[1]])
     }
 
-    pub(super) fn rows(&self, paragraphs: bool, stops: &[usize]) -> Vec<Row> {
-        let mut result: Vec<Row> = vec![];
+    /// A review partition is a view, never a source of correspondence.
+    /// Only ordered spans can be expressed in a sequential Core request.
+    /// Keep crossed, manually paired occurrences intact for other actions.
+    fn review_rows(&self) -> Vec<Row> {
+        let mut out: Vec<Row> = Vec::new();
+        let mut anchors: Vec<usize> = Vec::new();
         for u in self.units.iter() {
-            let (Some(source), Some(target)) = (
-                core(&self.source, u.s),
-                u.t.and_then(|t| core(&self.target, t)),
-            ) else {
-                continue;
-            };
+            let source = core(&self.source, u.s).unwrap();
             let mut row = Row {
                 source,
-                target,
+                target: u.t.and_then(|t| core(&self.target, t)),
                 trusted: u.trust(),
                 crossed: false,
             };
-            while result
-                .last()
-                .is_some_and(|last| last.target[1] > row.target[0])
-            {
-                let last = result.pop().unwrap();
-                row.source[0] = last.source[0];
-                row.target = [
-                    row.target[0].min(last.target[0]),
-                    row.target[1].max(last.target[1]),
-                ];
-                row.crossed = true;
-                row.trusted = false;
-            }
-            if let Some(last) = result.last_mut() {
-                let stop = stops.partition_point(|&s| s < last.source[1]);
-                if !row.crossed
-                    && !last.crossed
-                    && paragraphs
-                    && stops.get(stop).is_none_or(|&s| s > row.source[0])
-                    && continuous(&self.source, last.source[1], source[0])
-                    && continuous(&self.target, last.target[1], target[0])
-                {
-                    last.source[1] = source[1];
-                    last.target[1] = target[1];
-                    last.trusted &= row.trusted;
-                    continue;
+            if let Some(mut t) = row.target {
+                while let Some(&i) = anchors.last() {
+                    let last = &out[i];
+                    let prev = last.target.unwrap();
+                    if prev[1] <= t[0] {
+                        break;
+                    }
+                    row.source[0] = last.source[0];
+                    row.crossed = true;
+                    row.trusted = false;
+                    t = [prev[0].min(t[0]), prev[1].max(t[1])];
+                    out.truncate(i);
+                    anchors.pop();
                 }
+                row.target = Some(t);
+                anchors.push(out.len());
             }
-            result.push(row);
+            out.push(row);
         }
-        result
+        out
+    }
+
+    pub(super) fn review(&self, limit: usize, merge: bool) -> Result<Review> {
+        use crate::segmentation::{SEGMENTATION_VERSION, pair_chars, pair_regions};
+        if limit == 0 {
+            return Err(INVALID.into());
+        }
+        let s: Vec<char> = self.source.chars().collect();
+        let t: Vec<char> = self.target.chars().collect();
+        let mut rows = self.review_rows();
+        // An unaligned import may be checked as plain text. This never
+        // supplies evidence for memory, a resume or a replacement.
+        let (pairs, version) =
+            if rows.is_empty() || (self.inferred && rows.iter().all(|row| row.target.is_none())) {
+                rows.clear();
+                (
+                    pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
+                    SEGMENTATION_VERSION,
+                )
+            } else {
+                let src: Vec<_> = rows.iter().map(|r| r.source.into()).collect();
+                let tgt: Vec<_> = rows.iter().map(|r| r.target.map(Into::into)).collect();
+                let decisions: Vec<_> = rows.iter().map(|r| (r.trusted, r.crossed)).collect();
+                pair_regions(&s, &t, &src, &tgt, limit, merge, &decisions)
+            };
+        let mut reasons = Vec::with_capacity(pairs.len());
+        let mut cuts = Vec::with_capacity(pairs.len());
+        let mut i = 0;
+        for pair in &pairs {
+            while i < rows.len() && rows[i].source[1] <= pair.source.core_start {
+                i += 1
+            }
+            let row = rows.get(i).filter(|r| r.source[0] < pair.source.core_end);
+            reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
+            cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
+        }
+        rows.retain(|r| r.trusted && !r.crossed);
+        Ok(Review {
+            rows,
+            pairs,
+            version,
+            reasons,
+            cuts,
+        })
     }
 
     /// The same occurrence drives navigation, manual adoption, propagation
