@@ -53,7 +53,12 @@ clients reopening the same file cannot allocate the same new unit ID.
 - A memory lookup at the caret reads the selected unit and its two
   source neighbours. A target cursor needs a current link. Loose text
   and whitespace between passages never inherit a nearby receipt.
-  Batch reuse and consistency checks can still request the full table.
+  Batch reuse requests the full table. Consistency checks read trusted
+  ranges with their write protection. To check translation evidence against
+  the current source, `receipts` returns just the live delivery identifiers
+  in reading order. Replacing a translation changes its receipt even if
+  its text stays identical. Editing a target can leave the original reference
+  available for comparison. It does not certify the revised wording.
 - `reuse` validates all memory choices against one original snapshot and
   returns the new snapshot and `[start, end, inserted]` changes in ascending
   original target coordinates. Several units can share one insertion. Use

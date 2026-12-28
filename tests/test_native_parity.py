@@ -125,6 +125,11 @@ def test_native_pairing_reads_only_displayed_cells_on_the_inspected_snapshot():
     assert confirmed.review_links() == [(0, [0, 2], [0, 1], True), (1, [3, 4], [2, 3], True)]
     assert confirmed.pairing()[0][0].first_row(None) is None
     assert left[1]["kind"] == "proposal"
+    assert doc.receipts() == confirmed.receipts() == []
+    draft, _ = mod.manuscript(json.dumps(dict(op="open", key="b" * 32, source="甲", target="")), None)
+    landed, _ = mod.manuscript('{"op":"reuse","matches":[[[0,1],null,"A"]]}', draft)
+    _, response = mod.manuscript('{"op":"receipt","start":0}', landed)
+    assert landed.receipts() == [json.loads(response)[1]["receipt"]]
 
 
 def _require_native_module():

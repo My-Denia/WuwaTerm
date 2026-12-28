@@ -759,12 +759,18 @@ impl Document {
             .collect()
     }
 
+    /// Filter the session's evidence by delivery identity in reading order.
+    /// No paragraph text, coordinates or translation plan are needed.
+    pub fn receipts(&self) -> Vec<&str> {
+        self.units.iter().filter_map(Unit::receipt).collect()
+    }
+
     /// The editor can show a particular call's metadata without projecting
     /// every pair each time a piece arrives. Ignore indentation at the seam.
     pub(super) fn receipt(&self, start: usize) -> Option<Value> {
         let i = self.units.partition_point(|u| u.s[1] <= start);
         let u = self.units.get(i)?;
-        let key = u.record.receipt.as_ref().filter(|_| u.trust())?;
+        let key = u.receipt()?;
         let source = core(&self.source, u.s)?;
         if start > source[0] || ink(&self.source, [start, source[0]]) {
             return None;
@@ -779,6 +785,7 @@ impl Document {
         let source = core(&self.source, u.s).unwrap();
         let target = u.t.and_then(|t| core(&self.target, t));
         let trusted = u.trust();
+        let receipt = u.receipt();
         MemoryRow {
             id: &u.record.id,
             source,
@@ -787,8 +794,8 @@ impl Document {
             trusted,
             protected: u.protected(),
             confirmed: u.record.confirmed,
-            automatic: trusted && !u.human() && u.record.receipt.is_some(),
-            receipt: u.record.receipt.as_deref().filter(|_| trusted),
+            automatic: !u.human() && receipt.is_some(),
+            receipt,
             previous: u.record.correction_from.as_deref().filter(|_| trusted),
             fillable: target.is_none()
                 && pending
