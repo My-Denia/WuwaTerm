@@ -115,6 +115,9 @@ impl Unit {
     fn trust(&self) -> bool {
         self.t.is_some() && !self.stale() && self.record.origin != Doubt
     }
+    fn receipt(&self) -> Option<&str> {
+        self.record.receipt.as_deref().filter(|_| self.trust())
+    }
     fn reset(&mut self, origin: Origin) {
         self.t = None;
         let r = Arc::make_mut(&mut self.record);
