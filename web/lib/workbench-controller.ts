@@ -425,23 +425,26 @@ export class WorkbenchController {
   dispose(): void {
     this.rt.disposed = true;
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
-    clearWaitTimers(this.host);
-    this.rt.docGeneration += 1;
-    this.rt.runGeneration += 1;
-    this.rt.documentEpoch += 1;
+    this.stopDocumentWork();
     this.rt.importAttempt += 1;
     this.rt.reconcileGeneration += 1;
+    this.rt.capabilitiesAbort?.abort();
+    this.rt.capabilitiesAbort = null;
+    this.rt.capabilitiesPromise = null;
+  }
+
+  // Stop work before notifying listeners about a different document. A
+  // cancelled request and its notices both belong to the previous one.
+  private stopDocumentWork(): void {
+    this.rt.documentEpoch += 1;
+    this.rt.docGeneration += 1;
+    this.abortRunInternal();
     this.rt.activeStream?.abort.abort();
     this.rt.activeStream = null;
     this.rt.docAbort?.abort();
     this.rt.docAbort = null;
-    this.rt.runAbort?.abort();
-    this.rt.runAbort = null;
     this.rt.pairRequest?.abort();
     this.rt.pairRequest = null;
-    this.rt.capabilitiesAbort?.abort();
-    this.rt.capabilitiesAbort = null;
-    this.rt.capabilitiesPromise = null;
     this.rt.structureAbort?.abort();
     this.rt.structureAbort = null;
     this.rt.structureWorker?.dispose();
@@ -454,11 +457,6 @@ export class WorkbenchController {
     this.rt.proofsheetExportSeq += 1;
     this.rt.targetedAbort?.abort();
     this.rt.targetedAbort = null;
-    this.rt.tmPrepareAbort?.abort();
-    this.rt.tmPrepareAbort = null;
-    this.rt.tmPrepareGeneration += 1;
-    this.rt.inflight = null;
-    this.rt.translateRun = null;
   }
 
   private setState(update: Partial<WorkbenchSnapshot>): void {
@@ -576,14 +574,8 @@ export class WorkbenchController {
     const previousStructured = this.state.structuredFormat;
     this.rt.activeTypingTx = null;
     this.rt.composition = null;
-    this.rt.activeStream?.abort.abort();
-    this.rt.activeStream = null;
-    this.rt.docAbort?.abort();
-    this.rt.docAbort = null;
-    this.rt.docGeneration += 1;
     this.rt.columnChangeAttempt += 1;
-    this.abortRunInternal();
-    this.rt.documentEpoch += 1;
+    this.stopDocumentWork();
     if (nextPatch.draft) {
       startDocument(nextPatch.draft);
     }
@@ -620,23 +612,11 @@ export class WorkbenchController {
       documentPromptReference: null,
       segmentPromptReferences: {},
     });
-    this.rt.structureAbort?.abort();
-    this.rt.structureAbort = null;
-    this.rt.structureWorker?.dispose();
-    this.rt.structureWorker = null;
-    this.rt.subtitleQaAbort?.abort();
-    this.rt.subtitleQaAbort = null;
-    this.rt.subtitleQaSeq += 1;
-    this.rt.proofsheetExportAbort?.abort();
-    this.rt.proofsheetExportAbort = null;
-    this.rt.proofsheetExportSeq += 1;
     // The document the cached kernel handle belonged to is gone (or was
     // replaced); free its slot instead of leaving it to the next acquire.
     if (previousStructured && this.state.structuredFormat !== previousStructured) {
       releaseStructuredDocument(previousStructured);
     }
-    this.rt.targetedAbort?.abort();
-    this.rt.targetedAbort = null;
   }
 
   private pushUndo(): { history: UndoEntry[]; serial: number } {

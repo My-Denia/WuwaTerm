@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorContains, expectEditorNotValue, expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorNotValue, expectEditorValue, fillEditor, openReview, setEditorSelection } from '../helpers/editor.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fixture as savedFixture } from '../fixtures/manuscript.mjs';
 import { DOCUMENT, S, failure, fill, openWorkbench, fillPair, longPair, plan, zhParagraph, enParagraph } from '../helpers/semantic-routes.mjs';
@@ -20,6 +20,7 @@ for (const failed of [false, true]) {
     if (failed) options.translateFailures = { 1: { status: 502, body: { reason: 'upstream_network_error' } } };
     const rec = await openWorkbench(page, options);
     const source = '她看见三只鸟。';
+    const pending = page.waitForRequest(req => new URL(req.url()).pathname === '/api/documents/translations');
     await fillEditor(page, '#review-source', source);
     await page.getByRole('button', { name: S.segTranslate, exact: true }).click();
     await expect.poll(() => rec.translations.length).toBe(1);
@@ -27,14 +28,36 @@ for (const failed of [false, true]) {
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'same-text.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
     await expect(page.locator('.notice-state')).toContainText('稿件已打开');
-    const response = page.waitForResponse(result => new URL(result.url()).pathname === '/api/documents/translations');
+    const request = await pending;
     release();
-    await response;
+    await request.response(); // A cancelled stream may have no response.
     await page.waitForTimeout(150);
     await expectEditorValue(page, '#review-target', '');
     await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   });
 }
+
+test('a delayed retranslation of the second copy leaves the edited first copy alone', async ({ page }) => {
+  const hold = Promise.withResolvers();
+  const rec = await openWorkbench(page, {
+    translateHold: { 3: hold.promise },
+    translate: (_, n) => n === 3 ? 'Later reply.' : 'Jinhsi came.',
+  });
+  const text = zhParagraph(1);
+  await fillEditor(page, '#review-source', `${text}\n\n${text}`);
+  await page.getByRole('button', { name: S.translateLong, exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'Jinhsi came.\n\nJinhsi came.');
+  await chips(page).nth(1).getByRole('button', { name: S.segRetranslate, exact: true }).click();
+  await expect.poll(() => rec.translations.length).toBe(3);
+  await setEditorSelection(page, '#review-target', 0, 6);
+  await page.keyboard.insertText('A visitor 🌙');
+  await expectEditorValue(page, '#review-target', 'A visitor 🌙 came.\n\nJinhsi came.');
+  hold.resolve();
+  await expectEditorValue(page, '#review-target', 'A visitor 🌙 came.\n\nLater reply.');
+  await undo(page).click();
+  await expectEditorValue(page, '#review-target', 'A visitor 🌙 came.\n\nJinhsi came.');
+  expect(asked(rec)).toEqual([text, text, text]);
+});
 
 test('single line breaks on one side need a manual split, and one click turns every line into a paragraph', async ({ page }) => {
   await openWorkbench(page);
