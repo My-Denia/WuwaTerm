@@ -59,6 +59,14 @@ clients reopening the same file cannot allocate the same new unit ID.
   in reading order. Replacing a translation changes its receipt even if
   its text stays identical. Editing a target can leave the original reference
   available for comparison. It does not certify the revised wording.
+- Once no safe automatic writes remain, snapshot info can include
+  `unchanged`, the first unconfirmed machine unit whose entire sequence
+  of Unicode letters matches the source (at least 32 letters). The unit
+  ID and both scalar ranges let a reader inspect it, approve keeping it,
+  edit or explicitly retranslate just that occurrence. Numbers and layout
+  may differ. This is a [CAT review prompt](https://docs.weblate.org/en/latest/user/checks.html#unchanged-translation).
+  It never invalidates an alignment, schedules another request or writes
+  to translation memory. A fresh open recomputes it from the existing state.
 - `reuse` validates all memory choices against one original snapshot and
   returns the new snapshot and `[start, end, inserted]` changes in ascending
   original target coordinates. Several units can share one insertion. Use

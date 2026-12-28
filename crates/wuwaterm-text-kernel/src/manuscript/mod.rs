@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{
-    Arc,
+    Arc, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 
@@ -66,6 +66,10 @@ struct Reference {
 struct Record {
     id: Arc<str>,
     origin: Origin,
+    // A current machine answer and its source move together. Changing
+    // either makes it stale, handwritten or a different record.
+    #[serde(skip)]
+    same_letters: OnceLock<bool>,
     // An author confirmed this unit in this direction, including when a
     // paragraph contains several units or one unit spans several paragraphs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -225,6 +229,7 @@ impl Session {
                 receipt: matches!(origin, Machine | Memory).then(|| id.clone()),
                 correction_from: None,
                 confirmed: None,
+                same_letters: OnceLock::new(),
                 id,
                 origin,
                 before: None,

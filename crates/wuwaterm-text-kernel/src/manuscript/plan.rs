@@ -196,16 +196,47 @@ impl Document {
         })
     }
 
-    pub(super) fn progress(&self) -> (bool, bool) {
+    // A CAT review aid, not a language verdict. Compare one whole delivery,
+    // ignoring layout, numbering and punctuation. Short labels often stay
+    // identical. Only the first longer match needs the reader's attention.
+    fn unchanged_answer(&self, unit: &Unit) -> bool {
+        const MIN_LETTERS: usize = 32;
+        if unit.record.origin != Machine || unit.protected() || unit.s[1] - unit.s[0] < MIN_LETTERS
+        {
+            return false;
+        }
+        let Some([x, y]) = unit.t else {
+            return false;
+        };
+        *unit.record.same_letters.get_or_init(|| {
+            let mut count = 0;
+            let letters = |c: &char| c.is_alphabetic();
+            self.source
+                .slice(unit.s[0]..unit.s[1])
+                .chars()
+                .filter(letters)
+                .inspect(|_| count += 1)
+                .eq(self.target.slice(x..y).chars().filter(letters))
+                && count >= MIN_LETTERS
+        })
+    }
+
+    pub(super) fn progress(&self) -> (bool, bool, Option<&Unit>) {
         let mut pending = false;
-        for (_, _, work) in self.work() {
+        let mut unchanged = None;
+        for (i, _, work) in self.work() {
             match work {
+                Work::Done if unchanged.is_none() && self.unchanged_answer(&self.units[i]) => {
+                    unchanged = Some(&self.units[i]);
+                }
                 Work::Done | Work::Omit => (),
-                Work::Replace | Work::Insert(..) => return (true, true),
+                // A real vacancy still takes precedence. The review must
+                // never start another request or block an atomic writeback.
+                Work::Replace | Work::Insert(..) => return (true, true, None),
                 Work::Compare(_) | Work::Review(_) => pending = true,
             }
         }
-        (pending, false)
+        (pending, false, unchanged)
     }
 
     // Only the pairing view and the full plan need candidate coordinates.
