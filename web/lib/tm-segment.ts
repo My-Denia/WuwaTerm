@@ -40,7 +40,7 @@ export type TmApplySegmentResult = {
   reason: 'replaced' | 'inserted' | 'unaligned_target' | 'multi_paragraph_suggestion';
 };
 export type TmSegmentAlignmentStatus = {
-  status: 'ok' | 'alignment_ambiguous' | 'partly_translated' | 'target_cursor_unaligned';
+  status: 'ok' | 'updating' | 'alignment_ambiguous' | 'partly_translated' | 'target_cursor_unaligned';
 };
 
 export function segmentParagraphs(text: string): TmSegment[] {

@@ -6,7 +6,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
-import { expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
+import { confirmOrder, expectEditorValue, fillEditor, openMenu, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
 
@@ -602,6 +602,7 @@ test.describe('WC desktop (1440x900)', () => {
     await openManuscript(page);
     await fillEditor(page, '#review-source', `${s1}\n\n${s2}`);
     await fillEditor(page, '#review-target', 'First: Jinhsi Energy Regen +10%.\n\nJinhsi');
+    await confirmOrder(page);
     await setEditorSelection(page, '#review-source', 0, 0);
 
     // Confirm ONLY segment 1 into verified TM.

@@ -88,6 +88,7 @@ type Props = {
   segmentIndex?: number;
   segmentTotal?: number;
   alignmentStatus: TmSegmentAlignmentStatus;
+  reviewPairs?: () => void;
   direction: TmDirection;
   currentTermsDbRevision?: string | null;
   currentGameVersion?: string | null;
@@ -149,6 +150,7 @@ export function MyMemory({
   segmentIndex = 0,
   segmentTotal = 1,
   alignmentStatus,
+  reviewPairs,
   direction,
   currentTermsDbRevision = null,
   currentGameVersion = null,
@@ -467,6 +469,7 @@ export function MyMemory({
       failure(storageNotReadyMessage());
       return;
     }
+    if (!canConfirm) return;
     const startStamp = getSnapshotStamp ? getSnapshotStamp() : null;
     const preConfirmCtx = getTermPromoteContext?.(direction, segmentIndex, sourceText, targetText);
     const trimmedSource = sourceText.trim();
@@ -720,6 +723,8 @@ export function MyMemory({
             {t.exportButton}
           </button>
         </div>
+        {reviewPairs && (alignmentBannerText || (canConfirm && /[\r\n]/.test(sourceText))) &&
+          <button type="button" className="text-button" onClick={reviewPairs}>{m.review.pairing}</button>}
         {showPreview && canConfirm && (
           <dl className="local-memory-preview" key={segmentIndex}>
             <dt>{m.review.sourceLabel}</dt>

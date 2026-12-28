@@ -61,6 +61,7 @@ export type SharedToolsProps = {
   knownOfficialTerms: OfficialTermIndex;
   activeTmSegment: TmActiveSegment;
   tmAlignmentStatus: TmSegmentAlignmentStatus;
+  reviewPairs?: () => void;
   currentTermsDbRevision: string | null;
   currentGameVersion: string | null;
   getDisplayTmBasis: () => { currentTermsDbRevision: string | null; currentGameVersion: string | null };
@@ -162,6 +163,7 @@ function MemoryPanel({ tools, showPreview }: { tools: SharedToolsProps; showPrev
     segmentIndex={tools.activeTmSegment.index}
     segmentTotal={tools.activeTmSegment.total}
     alignmentStatus={tools.tmAlignmentStatus}
+    reviewPairs={tools.reviewPairs}
     direction={tools.effectiveTermbaseDirection}
     currentTermsDbRevision={tools.currentTermsDbRevision}
     currentGameVersion={tools.currentGameVersion}

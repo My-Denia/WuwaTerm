@@ -114,6 +114,8 @@ type Props = {
   sourceHighlights: readonly EditorHighlight[] | null | undefined;
   targetHighlights: readonly EditorHighlight[] | null | undefined;
   omittedHighlights?: number;
+  pairingOpen: boolean;
+  setPairing: (open: boolean) => void;
   onTranslateSegment: (part: TranslationPart) => void;
   onJumpTo: (side: 'source' | 'target', span: Span) => void;
   sourceEditor: RefObject<EditorSurfaceHandle | null>;
@@ -152,13 +154,18 @@ type Props = {
 
 /** Read editor selections on demand. Opening the list is the only action
  * that materialises previews for the manuscript. */
-const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, translationClosed }:
-  Pick<Props, 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'translationClosed'> & {
+const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, translationClosed }:
+  Pick<Props, 'pairingOpen' | 'setPairing' | 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'translationClosed'> & {
     draft: WorkbenchSnapshot['draft']; disabled: boolean;
   }) {
   const m = msg(lang).review;
   const s = semanticMsg(lang);
-  const [open, setOpen] = useState(false);
+  const header = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (!open || !header.current) return;
+    header.current.focus({ preventScroll: true });
+    header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
+  }, [open]);
   const shown = useDeferredValue(draft);
   const { proposed, unresolved, omitted } = planOf(shown);
   const busy = disabled || shown !== draft;
@@ -215,16 +222,19 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
     ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
   const both = !selected || !!(selected.source && selected.target);
   const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
+  const single = !selected && lanes?.[0].length === 1 && lanes[0][0]?.divisions ? lanes[0][0] : null;
   const index = selected?.source?.[0];
   const unit = typeof index === 'number' && index === selected?.source?.[1] && !selected?.target && lanes
     ? lanes[0][index] : null;
+  const divide = single ?? unit;
   const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
     ? lanes?.[1][unit.other] : null;
-  const commands = <>
-    {unit?.divisions && paired && <button type="button" className="secondary-button" disabled={busy}
+  const splitGroup = divide?.divisions && divide.other !== null && lanes && <button type="button" className="secondary-button" disabled={busy}
       onClick={() => {
-        if (doc.recordAlignment(span('source', unit.span), span('target', paired.span), 'order', shown)) setPick(undefined);
-      }}>{fill(m.pairDivide, { n: unit.divisions })}</button>}
+        const target = lanes[1][divide.other!];
+        if (target && doc.recordAlignment(span('source', divide.span), span('target', target.span), 'order', shown)) setPick(undefined);
+      }}>{fill(m.pairDivide, { n: divide.divisions })}</button>;
+  const commands = <>
     {unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT &&
       <button type="button" disabled={busy || translationClosed} onClick={() => {
         if (doc.getSnapshot().draft !== shown) return;
@@ -241,7 +251,7 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
   </>;
   return <div className={proposed.length ? 'pair-tools pair-check' : 'pair-tools'}>
     <div className="pair-header">
-      <button type="button" className="text-button" aria-expanded={open} aria-controls="pair-list"
+      <button ref={header} type="button" className="text-button" aria-expanded={open} aria-controls="pair-list"
         onClick={() => { setOpen(!open); setPick(undefined); }}>{summary}</button>
       {!open && proposed.length > 0 && <span>{fill(s.checkOrder, { count: proposed.length })}</span>}
       {!!omitted.length && <span>{fill(m.skippedCount, { n: omitted.length })}</span>}
@@ -256,6 +266,7 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
         {!selected && proposed.length > 0 && <button type="button" disabled={busy}
           onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
         {selected && <button type="button" className="secondary-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
+        {splitGroup}
         {selected ? commands : <details className="pair-selection">
           <summary>{m.pairSelection}</summary>
           <div className="pair-actions">{commands}</div>
@@ -305,6 +316,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   targetHighlights,
   omittedHighlights = 0,
   onJumpTo,
+  pairingOpen,
+  setPairing,
   onTranslateSegment,
   sourceEditor,
   targetEditor,
@@ -698,10 +711,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </div>
       )}
       {quick && translationClosedNotice}
-      {!quick && !!source.trim() && !markdownPreview && <Pairing doc={doc} lang={lang} draft={draft}
-        disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
-        sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
-        onTranslateSegment={onTranslateSegment} translationClosed={translationClosed} />}
       {reviewOpen && pool.kind !== 'off' && (usesSharedQuota() || reviewsClosed) && <div className="review-quota">
         {pool.kind === 'success' ? <>
           {usesSharedQuota() && <p>{fill(m.review.quotaSnapshot, { n: pool.data.reviews.remaining, limit: pool.data.reviews.limit })}</p>}
@@ -716,14 +725,20 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
           {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
-          {!longSource && translateButton}
+          {!longSource && translatePrimary && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}
         {(holdsWork || historyLength > 0 || redoCount > 0) && <>
           <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
           <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
         </>}
+        {!longSource && !translatePrimary && translateButton}
       </div>
+      {(!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing doc={doc} lang={lang} draft={draft}
+        pairingOpen={pairingOpen} setPairing={setPairing}
+        disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
+        sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
+        onTranslateSegment={onTranslateSegment} translationClosed={translationClosed} />}
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}

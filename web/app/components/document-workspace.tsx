@@ -213,6 +213,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const [copy, setCopy] = useState<{ text: string; result: 'done' | 'failed' } | null>(null);
   const [syncScroll, setSyncScroll] = useState(true);
   const [markdownPreview, setMarkdownPreview] = useState(false);
+  const [pairingFor, setPairingFor] = useState<number | null>(null);
+  const setPairing = useCallback((open: boolean) => {
+    if (open) setMarkdownPreview(false);
+    setPairingFor(open ? resetSignal : null);
+  }, [resetSignal]);
+  const reviewPairs = useCallback(() => setPairing(true), [setPairing]);
   const [editorLayout, setEditorLayout] = useState<'split' | 'stacked'>('split');
   const [inspectorTab, setInspectorTab] = useState<'review' | 'terms' | 'memory'>('review');
   const [inspectorOpen, setInspectorOpen] = useState({ epoch: -1, open: false });
@@ -1006,6 +1012,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     myTermsPersisted, onMyTermsPersistedChange: setMyTermsPersisted,
     knownOfficialTerms,
     activeTmSegment: tm.activeTmSegment, tmAlignmentStatus: tm.tmAlignmentStatus,
+    reviewPairs: source && target ? reviewPairs : undefined,
     currentTermsDbRevision: tm.tmDisplayBasis.currentTermsDbRevision, currentGameVersion: tm.tmDisplayBasis.currentGameVersion,
     getDisplayTmBasis: tm.getDisplayTmBasis, getConfirmTmBasis: tm.getConfirmTmBasis,
     tmDictionaryStatus: tm.tmDictionaryStatus, selfHosted, tmStorageState: tm.tmStorageState,
@@ -1039,7 +1046,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     termbase.termbaseDraftSeed, termbase.termbaseFeedback,
     myTermsPersisted,
     knownOfficialTerms,
-    tm.activeTmSegment, tm.tmAlignmentStatus,
+    tm.activeTmSegment, tm.tmAlignmentStatus, reviewPairs, target,
     tm.tmDisplayBasis.currentTermsDbRevision, tm.tmDisplayBasis.currentGameVersion,
     tm.getDisplayTmBasis, tm.getConfirmTmBasis,
     tm.tmDictionaryStatus, selfHosted, tm.tmStorageState,
@@ -1141,6 +1148,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     <div className="workspace-grid">
       <div className="manuscript-workspace">
         <WorkspaceEditorPane onJumpTo={jumpTo} onTranslateSegment={translateSegment}
+          pairingOpen={pairingFor === resetSignal} setPairing={setPairing}
           lang={lang} doc={doc} pool={pool} quick={quick}
           promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}

@@ -1,6 +1,6 @@
 // What a person wrote stays theirs: unifying a name skips it, however the paragraph is cut up afterwards.
 import { expect, test } from '@playwright/test';
-import { expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { lane, openPairs, expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { plan } from '../helpers/document-fake.mjs';
 import { DOCUMENT, S, openWorkbench } from '../helpers/semantic-routes.mjs';
@@ -62,6 +62,19 @@ async function openTranslated(page, more = '') {
   await fillEditor(page, '#review-source', [1, 2, 3, 4].map(n => said(n) + more).join('\n\n'));
   await page.getByRole('button', { name: S.translateLong, exact: true }).click();
   await expectEditorValue(page, TARGET, [1, 2, 3, 4].map(line).join('\n\n'));
+  // Each delivery has its own identity. Inspect and explicitly divide it before
+  // correcting or approving one of its paragraphs.
+  await openPairs(page);
+  const source = lane(page, 'source');
+  if (more) {
+    await expect(source).toHaveCount(2);
+    await source.nth(1).click();
+    await page.getByRole('button', { name: '按段拆成 2 对', exact: true }).click();
+    await source.first().click();
+  }
+  await page.getByRole('button', { name: more ? '按段拆成 2 对' : '按段拆成 4 对', exact: true }).click();
+  await expect(source).toHaveCount(4);
+  await page.locator('button[aria-controls="pair-list"]').click();
 }
 
 test('a paragraph written over by hand keeps its name after it is cut in two', async ({ page }) => {

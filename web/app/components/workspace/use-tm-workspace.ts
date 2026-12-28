@@ -95,7 +95,9 @@ export function useTmWorkspace(options: {
     () => resolveActiveSegment(deferredTmSegmentInput.draft, deferredTmSegmentInput.tmCursor),
     [deferredTmSegmentInput],
   );
-  const tmAlignmentStatus = useMemo(() => describeTmSegmentAlignment(activeTmSegment), [activeTmSegment]);
+  const tmAlignmentStatus = useMemo(() => deferredTmSegmentInput === tmSegmentInput
+    ? describeTmSegmentAlignment(activeTmSegment) : { status: 'updating' as const },
+  [deferredTmSegmentInput, tmSegmentInput, activeTmSegment]);
 
   // Self-hosted instances load persisted confirmed TM entries from private `/api/tm` on mount;
   // public Cloudflare Web stays strictly in React page memory and never calls `/api/tm`.
