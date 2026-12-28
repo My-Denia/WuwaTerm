@@ -576,7 +576,7 @@ fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
         json!([null, [0, 5]])
     );
     for (source, over) in [([0, 4], [0, 5]), ([0, 2], [1, 5]), ([3, 4], [0, 5])] {
-        let write = json!({"op":"write","source":source,"over":over,"written":"Other"});
+        let write = json!({"op":"mark","ranges":[source],"over":over});
         assert!(execute(Some(&d), &write.to_string()).is_err());
     }
     let d = change(
@@ -593,7 +593,7 @@ fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
     );
     let d = change(
         &d,
-        json!({"op":"write","source":[0,2],"over":[0,5],"written":"Correct"}),
+        json!({"op":"land","range":[0,2],"sent":"甲戊","text":"Correct"}),
     );
     assert_eq!(plan(&d)["done"][0]["target"], "Correct");
     let pasted = change(
@@ -602,6 +602,76 @@ fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
     );
     assert_eq!(plan(&pasted)["done"], json!([]));
     assert_eq!(read(&pasted, json!({"op":"memory"}))[0]["trusted"], false);
+}
+
+#[test]
+fn retranslation_belongs_to_the_exact_pair_even_when_both_sides_repeat() {
+    let d = change(
+        &open("甲乙\n甲乙", ""),
+        json!({"op":"reuse","matches":[[[0,2],null,"AB"],[[3,5],null,"AB"]]}),
+    );
+    let rows = read(&d, json!({"op":"memory"}));
+    let marked = change(&d, json!({"op":"mark","ranges":[[3,5]],"over":[3,5]}));
+    let reply = json!({"op":"land","range":[3,5],"sent":"甲乙","text":"Done"});
+    assert_eq!(
+        read(&marked, json!({"op":"preview","range":[3,4]})),
+        Value::Null
+    );
+    assert_eq!(saved(&d), saved(&marked));
+    let restored = execute(
+        None,
+        &json!({
+            "op":"open","key":SECOND,"source":"甲乙\n甲乙","target":"AB\nAB","state":saved(&marked)
+        })
+        .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    assert_eq!(read(&restored, reply.clone()), Value::Null);
+    let exchange = change(
+        &marked,
+        json!({"op":"edit","edits":[
+            {"side":"target","start":1,"end":4,"text":"B\nA","pasted":true}
+        ]}),
+    );
+    assert_eq!(saved(&exchange), saved(&d));
+    assert_eq!(read(&exchange, reply.clone()), Value::Null);
+    for op in [
+        json!({"op":"approve","ids":[rows[1]["id"]],"direction":"zh-en"}),
+        json!({"op":"edit","edits":[{"side":"source","start":3,"end":4,"text":"甲"}]}),
+        json!({"op":"edit","edits":[{"side":"target","start":3,"end":4,"text":"A"}]}),
+        json!({"op":"edit","edits":[{"side":"target","start":4,"end":4,"text":"👋"}]}),
+        json!({"op":"edit","edits":[
+            {"side":"target","start":5,"end":5,"text":"C"},
+            {"side":"target","start":5,"end":6,"text":""}
+        ]}),
+        json!({"op":"edit","edits":[{"side":"source","start":4,"end":4,"text":"人"}]}),
+        json!({"op":"align","pairs":[{"source":{"start":3,"end":5},"target":{"start":3,"end":5}}],"action":"release"}),
+    ] {
+        let changed = change(&marked, op);
+        assert_eq!(read(&changed, reply.clone()), Value::Null);
+    }
+    let approved = change(
+        &marked,
+        json!({"op":"approve","ids":[rows[0]["id"]],"direction":"zh-en"}),
+    );
+    let shifted = change(
+        &approved,
+        json!({"op":"edit","edits":[
+            {"side":"source","start":0,"end":1,"text":"原文"},
+            {"side":"target","start":1,"end":2,"text":"🌙 moon"}
+        ]}),
+    );
+    let preview = read(&shifted, json!({"op":"preview","range":[3,5]}));
+    assert_eq!(preview["source"], json!([4, 6]));
+    assert_eq!(preview["over"], json!([8, 10]));
+    let written = change(&shifted, reply.clone());
+    assert_eq!(
+        read(&written, json!({"op":"text","side":"target"})),
+        "A🌙 moon\nDone"
+    );
+    assert_eq!(read(&written, reply), Value::Null);
 }
 
 #[test]
@@ -693,9 +763,10 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
         json!({"op":"approve","ids":[rows[1]["id"]],"direction":"zh-en"}),
     );
     assert!(read(&confirmed, json!({"op":"memory"}))[1]["previous"].is_null());
+    let rerun = change(&d, json!({"op":"mark","ranges":[[2,3]],"over":[2,3]}));
     let rerun = change(
-        &d,
-        json!({"op":"write","source":[2,3],"over":[2,3],"written":"T"}),
+        &rerun,
+        json!({"op":"land","range":[2,3],"sent":"甲","text":"T"}),
     );
     let next = read(&rerun, json!({"op":"memory"}));
     assert_eq!(next[1]["id"], rows[1]["id"]);

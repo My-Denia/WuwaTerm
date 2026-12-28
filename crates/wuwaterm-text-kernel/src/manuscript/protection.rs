@@ -57,6 +57,12 @@ impl Document {
                 if !unit.trust() {
                     return Err(INVALID.into());
                 }
+                if let [ticket] = self.tickets.as_slice()
+                    && ticket.over.is_some()
+                    && overlap(ticket.at, unit.s)
+                {
+                    self.tickets = Arc::default();
+                }
                 let r = Arc::make_mut(&mut unit.record);
                 r.confirmed = Some(direction);
                 r.correction_from = None;

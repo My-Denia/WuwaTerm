@@ -42,7 +42,7 @@ pub(super) fn remap_ticket(mark: Ticket, [a, b]: Span, n: usize) -> impl Iterato
     if x < a {
         spans[0] = Some(Ticket {
             at: [x, y.min(a)],
-            sent: mark.sent,
+            ..mark
         })
     }
     if y > b {
@@ -50,6 +50,7 @@ pub(super) fn remap_ticket(mark: Ticket, [a, b]: Span, n: usize) -> impl Iterato
         spans[1] = Some(Ticket {
             at: [start - b + a + n, y - b + a + n],
             sent: mark.sent + start - x,
+            ..mark
         })
     }
     spans.into_iter().flatten()
@@ -64,6 +65,33 @@ impl Cut {
 }
 
 impl Document {
+    // Pending work can be split around an edit. A replacement must keep
+    // its entire source *and* destination, even when the letters repeat.
+    fn move_request(&mut self, side: Side, r: Span, n: usize) {
+        if let [ticket] = self.tickets.as_slice()
+            && let Some(over) = ticket.over
+        {
+            let old = if side == Source { ticket.at } else { over };
+            if let Some(moved) = mapped(old, r, n).filter(|_| !overlap(old, r)) {
+                let t = &mut Arc::make_mut(&mut self.tickets)[0];
+                if side == Source {
+                    t.at = moved;
+                } else {
+                    t.over = Some(moved);
+                }
+            } else {
+                self.tickets = Arc::default();
+            }
+        } else if side == Source && !self.tickets.is_empty() {
+            self.tickets = Arc::new(
+                self.tickets
+                    .iter()
+                    .flat_map(|&t| remap_ticket(t, r, n))
+                    .collect(),
+            );
+        }
+    }
+
     pub(super) fn edits(&mut self, edits: Vec<Edit>) -> Result<()> {
         let mut target_removed = false;
         for Edit {
@@ -100,6 +128,13 @@ impl Document {
                     self.inferred = ink(&self.target, whole(&self.target));
                     self.fill();
                 }
+                continue;
+            }
+            // An in-place exchange can cross several links. Keep their
+            // history, but never let the old request overwrite this action.
+            if start < end && self.body(side).slice(start..end) == text.as_str() {
+                self.cut = None;
+                self.move_request(side, r, end - start);
                 continue;
             }
             // A prefix-first diff without an editor selection cannot tell
@@ -221,17 +256,6 @@ impl Document {
             });
         }
         let prior_cut = self.cut.take().filter(|c| c.side == side);
-        let body = if side == Source {
-            &mut self.source
-        } else {
-            &mut self.target
-        };
-        if lo < hi {
-            body.remove(lo..hi)
-        }
-        if n != 0 {
-            body.insert(lo, insert)
-        }
         let mut touched = vec![];
         let (mut left, mut right) = (None, None);
         for (i, u) in self.units.iter().enumerate() {
@@ -280,7 +304,7 @@ impl Document {
             }
         }
 
-        if side == Source && !self.tickets.is_empty() {
+        if !self.tickets.is_empty() {
             // Extending a word at the end of a requested unit changes that
             // unit too. A shift alone would accept the old prefix and send
             // just the last keystroke as another translation. New paragraphs
@@ -288,17 +312,13 @@ impl Document {
             let affected = if writing && lo == hi {
                 owner
                     .filter(|&i| Some(i) == left || Some(i) == right)
-                    .map_or(r, |i| self.units[i].s)
+                    .and_then(|i| self.units[i].range(side))
+                    .unwrap_or(r)
             } else {
                 r
             };
             let length = n + (affected[1] - affected[0]) - (hi - lo);
-            self.tickets = Arc::new(
-                self.tickets
-                    .iter()
-                    .flat_map(|&t| remap_ticket(t, affected, length))
-                    .collect(),
-            );
+            self.move_request(side, affected, length);
         }
 
         // A deletion that cuts through both neighbours has no certified
@@ -309,6 +329,17 @@ impl Document {
             .all(|&i| includes(r, core(&prior, self.units[i].range(side).unwrap()).unwrap()));
         let many = touched.len() > 1 && !program && !moving && (writing || !whole_units);
 
+        let body = if side == Source {
+            &mut self.source
+        } else {
+            &mut self.target
+        };
+        if lo < hi {
+            body.remove(lo..hi)
+        }
+        if n != 0 {
+            body.insert(lo, insert)
+        }
         let mut taken = vec![];
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
