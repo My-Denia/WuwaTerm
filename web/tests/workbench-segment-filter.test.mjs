@@ -6,7 +6,7 @@ import { scanConsistencyLqa } from '../lib/consistency-lqa.ts';
 import { segmentInputs } from '../lib/long-review.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
-import { structureViews } from '../lib/structure-layer.ts';
+import { structureItems, structureViews } from '../lib/structure-layer.ts';
 import {
   MAX_TM_BYTES,
   MAX_TM_ENTRIES,
@@ -117,23 +117,21 @@ function makeMockReport(draft, findings) {
 }
 
 function makeMockLayer1(draft, findingIdx, findingText, offsetInSeg = 0, paragraphCount = 1) {
-  const baseViews = structureViews(draft, { phase: 'done', results: {}, skipped: 0, checks: ['numbers'], error: null });
-  return baseViews.map((v, idx) => (idx === findingIdx ? {
-    ...v,
-    result: {
-      findings: [{
-        rule_id: 'number_missing',
-        source_span: {
-          start: scalarOffset(v.sourceStart + offsetInSeg),
-          end: scalarOffset(v.sourceStart + offsetInSeg + Array.from(findingText).length),
-          text: findingText,
-        },
-        target_span: null,
-      }],
-      omitted: 0,
-      layout: { source_paragraphs: paragraphCount, target_paragraphs: paragraphCount, source_lines: paragraphCount, target_lines: paragraphCount },
-    },
-  } : v));
+  const { key } = structureItems(draft).find(item => item.index === findingIdx);
+  const result = {
+    findings: [{
+      rule_id: 'number_missing',
+      source_span: {
+        start: scalarOffset(offsetInSeg),
+        end: scalarOffset(offsetInSeg + Array.from(findingText).length),
+        text: findingText,
+      },
+      target_span: null,
+    }],
+    omitted: 0,
+    layout: { source_paragraphs: paragraphCount, target_paragraphs: paragraphCount, source_lines: paragraphCount, target_lines: paragraphCount },
+  };
+  return structureViews(draft, { phase: 'done', results: { [key]: result }, skipped: 0, checks: ['numbers'], error: null });
 }
 
 function makeMachineDoc(replyTarget) {

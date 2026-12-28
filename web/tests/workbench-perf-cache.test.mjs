@@ -63,6 +63,8 @@ test('structurePlan and structureViews reuse contentHash and cache structureUnit
     },
   };
 
+  assert.deepEqual(structureViews(draft, { phase: 'idle', results: {} }), []);
+  assert.equal(alignmentReads, 0, 'an unopened structure check needs no document projection');
   const plan = structurePlan(draft);
   assert.equal(alignmentReads, 1);
   assert.equal(plan.items[0].key, `${contentHash(s1)}:${contentHash(t1)}`);

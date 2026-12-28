@@ -369,7 +369,9 @@ export function reviewAlignments(draft: Draft): Alignment[] | null {
 
 type Origins = { keys: (string | null)[]; index: Map<string, number> };
 type ReviewInputs = { whole: Alignment[] | null; long: boolean; items: SegmentInput[]; version: string; origins(): Origins };
-const infoCache = new WeakMap<object, ReviewInputs>();
+// Long-running edits hold native snapshots for undo, not a second graph
+// of every review window. The inputs are reproducible from the revision.
+const infoCache = new WeakMap<object, WeakRef<ReviewInputs>>();
 
 /**
  * Per-pair inputs of a draft, cached per document revision: `long`, the pairing label `version`, and for
@@ -380,7 +382,7 @@ export function segmentInputs(
   draft: Draft,
 ): ReviewInputs {
   const { revision } = documentOf(draft);
-  const cached = infoCache.get(revision);
+  const cached = infoCache.get(revision)?.deref();
   if (cached) return cached;
   const labelled = labelledPairs(draft);
   const cores = extractPairCores(draft, labelled.pairs);
@@ -421,7 +423,7 @@ export function segmentInputs(
       return origins;
     },
   };
-  infoCache.set(revision, value);
+  infoCache.set(revision, new WeakRef(value));
   return value;
 }
 

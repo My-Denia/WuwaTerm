@@ -128,6 +128,16 @@ test('confirmed pairs preserve whitespace, scalar offsets, non-BMP text and neig
   assert.equal(adopt(next, [{ slot: memorySlots(d)[1], text: 'stale' }]), null);
 });
 
+test('a saved memory suggestion cannot replace a newly approved occurrence with identical text and id', () => {
+  const d = confirmed(fresh('甲\n\n甲', 'A\n\nA'));
+  const slot = memorySlots(d)[1];
+  const later = { ...d };
+  setDocument(later, documentOf(d).change({ op: 'approve', ids: [slot.id], direction: 'zh-en' }));
+  assert.equal(memorySlots(later)[1].id, slot.id);
+  assert.equal(adopt(later, [{ slot, text: 'earlier suggestion' }]), null);
+  assert.equal(adopt(d, [{ slot, text: 'B' }]).draft.target, 'A\n\nB');
+});
+
 test('memory edits keep original scalar offsets when target occurrences are reversed', () => {
   const d = fresh('甲\n乙\n甲', 'A\nKeep\nA', [[0, 7, 8], [2, 2, 6], [4, 0, 1]].map(([s, x, y]) => ({
     source: { start: s, end: s + 1 }, target: { start: x, end: y },

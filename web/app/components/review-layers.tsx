@@ -359,8 +359,8 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
   const deferred = useDeferredValue(layerInput);
   const compute = active && enabled;
   const plan = useMemo(
-    () => (compute ? structurePlan(deferred.draft) : EMPTY_STRUCTURE_PLAN),
-    [compute, deferred.draft],
+    () => (compute && !collapsed ? structurePlan(deferred.draft) : EMPTY_STRUCTURE_PLAN),
+    [compute, collapsed, deferred.draft],
   );
   const views = useMemo(
     () => (compute ? structureViews(deferred.draft, deferred.structure) : EMPTY_STRUCTURE_VIEWS),
