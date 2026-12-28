@@ -1,3 +1,4 @@
+import { paired } from './helpers/paired.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -35,7 +36,7 @@ import { documentRoute } from './helpers/document-fake.mjs';
 const STAMP = new Date('2026-12-14T00:00:00Z');
 
 function makeDraft(source, target, direction = 'en', alignments = null) {
-  return { source, target, direction, alignments };
+  return paired({ source, target, direction, alignments });
 }
 
 /** The lines of the translation that read as a machine wrote them. */

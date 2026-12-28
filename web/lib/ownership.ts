@@ -77,7 +77,7 @@ export type DoneRow = {
  * `short`). `paragraphs`: where each of its paragraphs is; `translated`: how many stand on the other side.
  */
 export type Short = { paragraphs: Span[]; translated: number };
-export type Rule = { exact?: true; missing?: { start: number; count: number } };
+export type Rule = { split?: boolean; exact?: true; missing?: { start: number; count: number } };
 
 /**
  * What the paragraphs of a `Short` are called: `numbers` from 1 in the whole source, by paragraph, or by line where they are
@@ -170,12 +170,12 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
 const plans = new WeakMap<Document, Plan>();
 export function plan(doc: Document, rule: Rule = {}): Plan {
   const m = rule.missing;
-  const found = !m && plans.get(doc);
+  const found = !m && !rule.split && plans.get(doc);
   if (found) return found;
-  const [snapshot, [info, value]] = doc.run<Omit<Plan, 'document'>>({ op: 'plan', missing: m && [m.start, m.count] });
+  const [snapshot, [info, value]] = doc.run<Omit<Plan, 'document'>>({ op: 'plan', missing: m && [m.start, m.count], split: rule.split });
   const document = snapshot ? new Document(doc, snapshot, info!) : doc;
   const result = { document, ...value };
-  plans.set(document, result);
+  if (!rule.split) plans.set(document, result);
   return result;
 }
 
@@ -186,9 +186,9 @@ export function translation_of(doc: Document, a: number, b: number): Span | [] |
 export function asked(doc: Document, request: unknown): boolean {
   return request != null && request === doc.request && doc.query<boolean>({ op: 'asked' });
 }
-export function mark({ document }: Plan, request: unknown) {
+export function mark({ document }: Plan, request: unknown, scope?: readonly { start: number; end: number }[]) {
   if (request == null) throw new Error('Missing translation request');
-  return document.change({ op: 'mark' }, document, request);
+  return document.change({ op: 'mark', ranges: scope?.map(r => [r.start, r.end]) }, document, request);
 }
 
 type Landing = {

@@ -10,7 +10,7 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { asked, land, land_over, mark, offsets, replace_pair, strip, type DoneRow, type Rule } from './ownership.ts';
+import { asked, land, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -79,8 +79,8 @@ function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPla
 const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
 
 /**
- * Whether the run can still write where it means to. A retranslation that has written nothing yet needs the boxes as they
- * were; after that each reply is written only where its source still stands, so the run goes on through edits.
+ * Explicit replacement is a single edit against a frozen baseline. A regular run
+ * lands each reply on its surviving source occurrence.
  */
 function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
   if (directionOf(draft) !== plan.direction) return false;
@@ -294,15 +294,17 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   }
   await composed(host, live);
   if (!live()) return;
-  const sentDraft = plan.staged ? plan.staged.draft : host.getState().draft;
-  const planned = planOf(sentDraft);
+  if (!runCanWrite(plan, host.getState().draft)) return targetChanged();
+  const working = () => plan.staged?.draft ?? host.getState().draft;
+  const sentDraft = working();
+  const planned = planUnits(documentOf(sentDraft), { split: !!host.getState().structuredFormat });
   const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
     finishDone();
     return;
   }
   const request = ++requests;
-  setDocument(sentDraft, mark(planned, request));
+  setDocument(sentDraft, mark(planned, request, scope));
   const body = documentBody(host, {
     draft: sentDraft,
     to: plan.direction,
@@ -338,7 +340,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const workingDraft = staged ? staged.draft : latest;
     const kind = translationKind(segKind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
-    // What memory filled in before a staged run's first reply stands like the rest.
     const before = documentOf(workingDraft);
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
@@ -362,10 +363,9 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
     const countModelCall = plan.trackTmModelCalls && segKind === 'llm';
-    if (staged) plan.staged = undefined;
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
-    plan.expectedTarget = nextTarget;
+    if (!staged) plan.expectedTarget = nextTarget;
     plan.received += 1;
     deliveredCount += 1;
     handledCount += 1;
@@ -385,51 +385,36 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       references,
       requestId: requestId || null,
     } : null;
-    const undoSerial = host.commit({
-      draft: nextDraft,
-      ...(splices ? { splices } : {}),
-      remember: Boolean(staged) || editedSince,
-      notice: done ? 'sem:translateRunDone' : null,
-      extraPatch: () => {
-        const liveState = host.getState();
-        const stagedRefs = staged?.segmentPromptReferences
-          ? Object.fromEntries(
-              Object.entries(staged.segmentPromptReferences).map(([k, rec]) => [
-                k,
-                { ...rec, sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision },
-              ]),
-            )
-          : undefined;
-        const segmentRefsPatch = (stagedRefs || segmentRecord)
-          ? {
-              segmentPromptReferences: {
-                ...liveState.segmentPromptReferences,
-                ...(stagedRefs ?? {}),
-                ...(segmentRecord && delivery ? { [delivery.receipt]: segmentRecord } : {}),
-              },
-            }
-          : {};
-        if ((plan.trackTmModelCalls && activeReceipt) || staged) {
-          const baseReceipt = staged ? staged.tmReceipt : liveState.tmReceipt;
-          const nextReceipt = plan.trackTmModelCalls && baseReceipt ? {
-            ...baseReceipt,
-            modelCalls: baseReceipt.modelCalls + (countModelCall ? 1 : 0),
-            retranslated: done
-              ? Math.max(0, baseReceipt.baselineRequests - baseReceipt.reused)
-              : baseReceipt.retranslated + 1,
-            pendingRetranslate: done
-              ? 0
-              : Math.max(0, baseReceipt.pendingRetranslate - 1),
-          } : liveState.tmReceipt;
-          return {
-            ...(staged?.structure ? { structure: staged.structure } : {}),
-            tmReceipt: nextReceipt,
-            ...segmentRefsPatch,
-          };
-        }
-        return segmentRefsPatch;
-      },
-    });
+    const receipt = plan.trackTmModelCalls && activeReceipt ? {
+      ...activeReceipt,
+      modelCalls: activeReceipt.modelCalls + (countModelCall ? 1 : 0),
+      retranslated: done ? Math.max(0, activeReceipt.baselineRequests - activeReceipt.reused) : activeReceipt.retranslated + 1,
+      pendingRetranslate: done ? 0 : Math.max(0, activeReceipt.pendingRetranslate - 1),
+    } : undefined;
+    // The staged unit snapshot is the resume cursor. A truncated stream
+    // must never replace the user's entire translation with its first page.
+    let undoSerial: number | null = null;
+    if (staged) {
+      staged.draft = nextDraft;
+      staged.tmReceipt = receipt;
+      if (segmentRecord && delivery) (staged.segmentPromptReferences ??= {})[delivery.receipt] = segmentRecord;
+    }
+    if (!staged || done) {
+      const extra = staged?.segmentPromptReferences ?? (segmentRecord && delivery ? { [delivery.receipt]: segmentRecord } : null);
+      plan.staged = undefined;
+      plan.expectedTarget = nextTarget;
+      undoSerial = host.commit({
+        draft: nextDraft,
+        ...(splices ? { splices } : {}),
+        remember: Boolean(staged) || editedSince,
+        notice: done ? 'sem:translateRunDone' : null,
+        extraPatch: () => ({
+          ...(staged?.structure ? { structure: staged.structure } : {}),
+          ...(receipt ? { tmReceipt: receipt } : {}),
+          ...(extra ? { segmentPromptReferences: { ...host.getState().segmentPromptReferences, ...extra } } : {}),
+        }),
+      });
+    }
     if (undoSerial !== null) plan.serials.push(undoSerial);
     // Taking this step back brings the previous translation back.
     if (staged && latest.target.trim() && undoSerial !== null) plan.replacedSerial = undoSerial;
@@ -449,6 +434,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       },
       unit: unit => {
         if (!live() || stoppedToAsk()) return false;
+        if (plan.staged && !runCanWrite(plan, host.getState().draft)) {
+          targetChanged();
+          return false;
+        }
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
         const typed = host.getState().draft;
         if (sourceEdited(typed) && !land(documentOf(typed), request, sentOffsets, unit.start, unit.end, 'x', [])) {
@@ -498,7 +487,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    const remaining = planOf(host.getState().draft).pending.length;
+    const remaining = planOf(working()).pending.length;
+    if (!remaining && plan.staged) return targetChanged();
     if (handledCount > 0 && remaining === 0) {
       finishDone();
       return;
@@ -512,6 +502,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       host.commit({ semantic: x => x, notice: 'sem:translateSourceChanged', remember: false });
       return;
     }
+    if (remaining && !handledCount && plan.staged) return fail(thrownCode(new StreamCutError()));
     if (remaining === 0 || handledCount === 0) {
       finishDone();
       return;
@@ -522,7 +513,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    if (handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
+    if (!plan.staged && handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
       finishDone();
       return;
     }
@@ -547,7 +538,7 @@ function emptyTranslation(draft: Draft): Draft {
 
 /**
  * Translates the whole source segment by segment, replacing the current translation as one undo step. That translation
- * stays in the box until the first new text is written, so a run interrupted before then leaves it as it was.
+ * stays in the box until the complete replacement is ready, including across pauses and retries.
  */
 export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -557,7 +548,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   host.discardInFlight();
   host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
-    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { stageUntilFirstSuccess: true })) return;
+    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { replaceAll: true })) return;
   const blank = emptyTranslation(draft);
   const built = buildTranslatePlan(host, blank);
   if (!built) return;
@@ -596,12 +587,12 @@ export async function startIncrementalTmTranslateRun(
   startDraft: Draft,
   tmEntries: readonly TmEntry[],
   isBlankMode: boolean,
-  options: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean } = {},
+  options: { requireReuse?: boolean; replaceAll?: boolean } = {},
 ): Promise<boolean> {
   host.rt.tmPrepareAbort?.abort();
   const abort = new AbortController();
   host.rt.tmPrepareAbort = abort;
-  host.rt.tmPrepareReplaceDraft = options.stageUntilFirstSuccess ? startDraft : null;
+  host.rt.tmPrepareReplaceDraft = options.replaceAll ? startDraft : null;
   const prepGen = ++host.rt.tmPrepareGeneration;
   const epoch = host.rt.documentEpoch;
   const live = () =>
@@ -633,7 +624,7 @@ export async function startIncrementalTmTranslateRun(
       nextSource: string | null;
     };
 
-    const base = options.stageUntilFirstSuccess ? emptyTranslation(startDraft) : startDraft;
+    const base = options.replaceAll ? emptyTranslation(startDraft) : startDraft;
     const slots = memorySlots(base);
     const candidates: CandidateUnit[] = slots.flatMap(({ index, aligned, sourceText, targetSpan }) =>
       aligned && !targetSpan ? [{
@@ -893,7 +884,7 @@ export async function startIncrementalTmTranslateRun(
 
     built.plan.trackTmModelCalls = true;
     built.plan.tmBasis = basis;
-    if (options.stageUntilFirstSuccess && updatedDraft !== startDraft) {
+    if (options.replaceAll && updatedDraft !== startDraft) {
       const { sourceRevision: stagedSourceRevision, targetRevision: stagedTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,
@@ -1069,7 +1060,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const before = documentOf(latest);
     const evidence = refsFrom(references?.items, directionOf(d));
     const request = ++requests;
-    const fill = isRetranslate ? null : land_over(mark(planOf(latest), request), request, latest.source,
+    const fill = isRetranslate ? null : land_over(mark(planOf(latest), request, [range]), request, latest.source,
       range.start, range.end, segment.text, evidence);
     if (!isRetranslate && !fill) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });

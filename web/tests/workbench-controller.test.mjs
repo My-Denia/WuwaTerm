@@ -1,3 +1,4 @@
+import { memorySlots } from '../lib/tm-segment.ts';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -7,7 +8,7 @@ import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '.
 import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
 import { recordView } from '../lib/long-review.ts';
 import {
-  makeChoice, remapForSplice, remapForTargetFill, sanitizeDuplicateChoices, serializeWorkfile,
+  makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
@@ -879,63 +880,6 @@ test('manual paragraph repair commands and document-level target revision / choi
   doc.dispose();
 });
 
-test('remapForSplice and remapForTargetFill preserve valid spans and invalidate only crossed or ambiguous entries', () => {
-  const source = '甲一。\n\n甲二。\n\n甲三。';
-  const target = 'Alpha one.\n\nBeta two.\n\nGamma three.';
-  const alignments = [
-    { source: { start: 0, end: 3, text: '甲一。' }, target: { start: 0, end: 10, text: 'Alpha one.' } },
-    { source: { start: 5, end: 8, text: '甲二。' }, target: { start: 12, end: 21, text: 'Beta two.' } },
-    { source: { start: 10, end: 13, text: '甲三。' }, target: { start: 23, end: 35, text: 'Gamma three.' } },
-  ];
-  assert.equal(remapForSplice(null, 'target', source, target, 0, 5, 2), null);
-
-  // Localized splice inside span 0 resizes span 0 and shifts spans 1 & 2.
-  const next1 = 'Alpha ONE.\n\nBeta two.\n\nGamma three.';
-  assert.deepEqual(remapForSplice(alignments, 'target', source, next1, 6, 9, 3), alignments.map((a, i) => (
-    i === 0 ? { ...a, target: { start: 0, end: 10, text: 'Alpha ONE.' } } : a
-  )));
-  const next2 = 'A1.\n\nBeta two.\n\nGamma three.';
-  const remapped = remapForSplice(alignments, 'target', source, next2, 0, 10, 3);
-  assert.equal(remapped?.[0].target?.text, 'A1.');
-  assert.equal(remapped?.[1].target?.text, 'Beta two.');
-  assert.equal(remapped?.[1].target?.start, 5);
-  assert.equal(remapped?.[2].target?.text, 'Gamma three.');
-  assert.equal(remapped?.[2].target?.start, 16);
-
-  // R3: a splice crossing the end of span 0 and the start of span 1 removes those two only; span 2 stays (delta 0).
-  const crossedTarget = 'Alpha oncrosseda two.\n\nGamma three.';
-  assert.deepEqual(remapForSplice(alignments, 'target', source, crossedTarget, 8, 15, 7), [alignments[2]]);
-  // R6 safety net: coordinates that do not fit the next text (malformed input, never an edit) still clear every alignment.
-  assert.deepEqual(remapForSplice(alignments, 'target', source, 'crossed', 8, 15, 7), []);
-
-  // Filling an untranslated span populates target:null and preserves surrounding spans.
-  const partialAlign = [
-    { source: { start: 0, end: 3, text: '甲一。' }, target: { start: 0, end: 10, text: 'Alpha one.' } },
-    { source: { start: 5, end: 8, text: '甲二。' }, target: null },
-    { source: { start: 10, end: 13, text: '甲三。' }, target: { start: 12, end: 24, text: 'Gamma three.' } },
-  ];
-  const filledTarget = 'Alpha one.\n\nInserted two.\n\nGamma three.';
-  const filled = remapForTargetFill(partialAlign, source, filledTarget, 5, 8, 12, 12, 25, 15);
-  assert.equal(filled?.[0].target?.text, 'Alpha one.');
-  assert.equal(filled?.[1].target?.text, 'Inserted two.');
-  assert.equal(filled?.[2].target?.text, 'Gamma three.');
-  assert.equal(filled?.[2].target?.start, 27);
-
-  // remapForTargetFill preserves null. With no untranslated entry in the pair region the fill is a plain insertion:
-  // span 0 ends before the insertion point and stays.
-  assert.equal(remapForTargetFill(null, source, filledTarget, 5, 8, 12, 12, 25, 15), null);
-  assert.deepEqual(
-    remapForTargetFill([alignments[0]], source, filledTarget, 5, 8, 12, 12, 25, 15),
-    [alignments[0]],
-  );
-  // R3: two untranslated entries in the pair region make the fill ambiguous; only they leave the list (here that is every entry).
-  const twoNull = [
-    { source: { start: 0, end: 3, text: '甲一。' }, target: null },
-    { source: { start: 5, end: 8, text: '甲二。' }, target: null },
-  ];
-  assert.deepEqual(remapForTargetFill(twoNull, '甲一。\n\n甲二。', 'One.\n\nTwo.', 0, 8, 0, 0, 4, 4), []);
-});
-
 test('localized target edits, reopened batch resume, ready retranslate and undo preserve explicit alignments', async () => {
   const clock = makeClock();
   let again = '';
@@ -1044,42 +988,25 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
     assert.deepEqual([doc.getSnapshot().draft.target, doc.resumableTranslate()], ['已有译文', 'ask']);
   }
 
-  // Dropping every hand alignment of paragraphs that do not match one to one keeps who translated what; removing one
-  // row lets go of what it paired, so which of its paragraphs the translation lacks is asked.
+  // A released pair cannot silently inherit another occurrence or lose
+  // its target. An explicit undo restores the prior pending range.
   const three = '甲地。\n\n乙地。\n\n丙地。';
   const two = 'One.\n\nThree.';
   const rows = [
     { source: { start: 0, end: 3, text: '甲地。' }, target: { start: 0, end: 4, text: 'One.' } },
     { source: { start: 10, end: 13, text: '丙地。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ];
-  for (const [drop, left, waits] of [
-    [() => doc.clearAlignments(), 'known', '乙地。'], [() => doc.resetAlignments(), 'known', '乙地。'],
-    [() => doc.removeAlignment(1), 'ask', '丙地。'],
-  ]) {
-    load(doc, { source: three, target: two, direction: 'en', alignments: rows });
-    assert.equal(doc.resumableTranslate(), 'known');
-    drop();
-    assert.equal(doc.resumableTranslate(), left);
-    route.calls.length = 0;
-    doc.startTranslateRun(left === 'ask' ? { start: 10, count: 1 } : undefined);
-    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-    assert.deepEqual(route.calls.map(call => plan(call.body).text), [waits]);
-  }
-  // Removing the only row re-pairs by paragraphs only when that calls nothing waiting translated (Windows
-  // `automatic`), so a wrong row's second paragraph still waits.
-  load(doc, { source: three, target: 'One.\n\nTwo.\n\nThree.', direction: 'en', alignments: null });
-  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
-  assert.equal(doc.resumableTranslate(), 'known', 'the wrong row leaves the second paragraph waiting');
-  doc.removeAlignment(0);
+  load(doc, { source: three, target: two, direction: 'en', alignments: rows });
   assert.equal(doc.resumableTranslate(), 'known');
-  // Kept, that row leaves the second paragraph waiting in the saved file too, not the one after it.
-  assert.equal(doc.recordAlignment(rows[0].source, { start: 0, end: 10, text: 'One.\n\nTwo.' }), true);
-  await doc.importFile(fileFromText('kept.json', doc.save().content));
+  assert.ok(doc.recordAlignment(rows[1].source, null, 'release'));
+  assert.equal(doc.getSnapshot().draft.target, two);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[2].targetSpan, null);
+  doc.undo();
+  assert.equal(doc.resumableTranslate(), 'known');
   route.calls.length = 0;
-  doc.startTranslateRun();
+  await doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.deepEqual(route.calls.map(call => plan(call.body).text), ['乙地。']);
-
   route.calls.length = 0;
   // What is left is more than one unit holds.
   const long = paragraph => `${paragraph}${'文'.repeat(120)}`;

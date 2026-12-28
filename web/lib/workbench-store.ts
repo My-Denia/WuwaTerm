@@ -354,8 +354,7 @@ export type TranslateRunPlan = {
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;
   /**
-   * Deferred commit for `sourceDirtyForTranslation` incremental updates: keeps the user's
-   * existing target untouched in the editor until the first untranslated segment succeeds.
+   * Keep the previous translation visible until its replacement is complete.
    */
   staged?: {
     draft: Draft;
@@ -469,7 +468,7 @@ export type WorkbenchHost = {
     startDraft: Draft,
     tmEntries: readonly TmEntry[],
     isBlankMode: boolean,
-    options?: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean },
+    options?: { requireReuse?: boolean; replaceAll?: boolean },
   ): Promise<boolean>;
 };
 

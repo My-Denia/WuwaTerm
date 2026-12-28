@@ -997,7 +997,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     if (sourceDirtyForTranslation && !!target.trim()) {
       const handled = await host.startIncrementalTmTranslateRun(draft, tmEntries, true, {
         requireReuse: true,
-        stageUntilFirstSuccess: true,
+        replaceAll: true,
       });
       if (handled) return;
     }

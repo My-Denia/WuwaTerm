@@ -1,3 +1,4 @@
+import { paired } from './helpers/paired.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -15,14 +16,15 @@ import {
   scanConsistencyLqa,
   sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
-import { openProtection, paragraphProtectionOf } from '../lib/workbench-protection.ts';
+import { documentOf, setDocument } from '../lib/draft-ownership.ts';
+import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { freshSemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 function makeDraft(source, target, direction = 'en', alignments = null) {
-  return { source, target, direction, alignments };
+  return paired({ source, target, direction, alignments });
 }
 
 function makeTermbaseEntry(overrides = {}) {
@@ -39,10 +41,19 @@ function makeTermbaseEntry(overrides = {}) {
 
 /** `draft` as opened from a file that protects the paragraphs at `indices`. */
 function guarded(draft, ...indices) {
-  openProtection(draft, indices.map(target_index => (
-    { target_index, target_hash: '0'.repeat(64), origin: 'manual', source_hash: null, direction: null })));
-  return draft;
+  const doc = documentOf(draft);
+  const ids = doc.query({ op: 'memory' }).filter((_, i) => indices.includes(i)).map(row => row.id);
+  assert.equal(ids.length, indices.length);
+  const next = { ...draft };
+  setDocument(next, doc.change({ op: 'approve', ids, direction: draft.direction === 'en' ? 'zh-en' : 'en-zh' }));
+  return next;
 }
+
+test('an imported manuscript has no propagation candidates until confirmed', () => {
+  const draft = { source: '秧秧。\n\n秧秧。', target: 'Yangyang.\n\nYanyang.', direction: 'en', alignments: null };
+  assert.deepEqual(extractConsistencySegments(draft), []);
+  assert.equal(extractConsistencySegments(paired(draft)).length, 2);
+});
 
 async function applyAll(doc, request, { officialTerms = [] } = {}) {
   const index = buildOfficialTermIndex(officialTerms);
@@ -323,7 +334,7 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const span = text => ({ start: 0, end: text.length, text });
   const joined = makeDraft('秧秧：你好。', 'Yanyang: Hello.\n\nOther.');
   joined.alignments = [{ source: span(joined.source), target: span(joined.target) }];
-  load(guarded(joined, 1));
+  load(guarded({ ...joined }, 0));
   const locked = await doc.previewConsistencyFix({ ...request, segmentIndices: [0] }, index);
   assert.deepEqual(locked.plan.skippedSegments, [{ segmentIndex: 0, reason: 'protected' }]);
   assert.equal(locked.plan.patches.length, 0);
