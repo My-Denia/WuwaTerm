@@ -84,6 +84,7 @@ enum Action {
         ranges: Vec<[Span; 2]>,
     },
     ReviewMap(review::ReviewMap),
+    TermGroups(terms::Terms),
     Review {
         limit: usize,
         merge: bool,
@@ -221,6 +222,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             return next(new, encode(writes)?);
         }
         Action::ReviewKeys { ranges } => return read(doc.review_keys(ranges)),
+        Action::TermGroups(terms) => return read(terms.project(doc)?),
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
