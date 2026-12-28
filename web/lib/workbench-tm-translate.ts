@@ -553,7 +553,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const d = state.draft;
   if (!d.source.trim()) return;
   const tmEntries = host.currentTmEntries();
-  if (tmEntries.length > 0 && memorySlots(d).length > 1) {
+  if (tmEntries.length > 0 && documentOf(d).info.count > 1) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, false);
     if (handled) return;
   }
