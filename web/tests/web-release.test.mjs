@@ -6,7 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 
 const REPO = 'My-Denia/WuwaTerm';
@@ -368,42 +368,51 @@ test('stage uses the created draft id when the release list lags behind creation
   }
 });
 
-test('stage-sites-dist carries reachable previous chunks and hashed workers, skips identical ones, and refuses differing workers', t => {
+test('stage-sites-dist retains exactly one generation of styles, workers, chunks and compiled editor', t => {
   const root = mkdtempSync(join(tmpdir(), 'stage-sites-dist-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const script = new URL('../scripts/stage-sites-dist.mjs', import.meta.url).pathname;
-  const previous = join(root, 'previous');
-  const current = join(root, 'current');
-  for (const dir of [previous, current]) {
-    mkdirSync(join(dir, 'client/_next/static/chunks'), { recursive: true });
-    mkdirSync(join(dir, 'client/_next/static/workers'), { recursive: true });
-  }
-  writeFileSync(join(previous, 'client/vinext-client-entry-manifest.json'), JSON.stringify({ entry: '_next/static/chunks/AAAAAAAA.js' }));
-  writeFileSync(
-    join(previous, 'client/_next/static/chunks/AAAAAAAA.js'),
-    'const w1 = new URL("/_next/static/workers/523632f6-C8l7NQf2.js", ""+import.meta.url);\n'
-      + 'const w2 = new URL("/_next/static/workers/b62af764-SAMEHASH.js", import.meta.url);\n',
-  );
-  writeFileSync(join(previous, 'client/_next/static/workers/523632f6-C8l7NQf2.js'), 'self.postMessage("old");\n');
-  writeFileSync(join(previous, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("shared");\n');
-  writeFileSync(join(previous, 'client/_next/static/workers/deadbeef-UNUSED01.js'), 'self.postMessage("unused");\n');
+  const deploy = (previous, current, ...flags) => execFileSync(process.execPath,
+    [script, '--current', current, '--previous', previous, ...flags], { encoding: 'utf8', stdio: 'pipe' });
+  const base = 'client/_next/static/';
+  const shared = base + 'workers/523632f6-C8l7NQf2.js';
+  const build = id => {
+    const dir = join(root, id);
+    const files = [
+      [base + 'chunks/' + id + '.js', 'script-' + id],
+      [base + 'css/' + id + '.css', 'styles-' + id],
+      [base + 'wasm/' + digest(id) + '.wasm', id],
+      [shared, 'worker'],
+    ];
+    const sums = files.map(([name, bytes]) => {
+      mkdirSync(dirname(join(dir, name)), { recursive: true });
+      writeFileSync(join(dir, name), bytes);
+      return digest(bytes) + '  ' + name + '\n';
+    });
+    writeFileSync(join(dir, 'site-assets.sha256'), sums.join(''));
+    return dir;
+  };
+  const a = build('AAAAAAAA');
+  const b = build('BBBBBBBB');
+  const c = build('CCCCCCCC');
+  const names = (dir, kind) => readdirSync(join(dir, base, kind)).sort();
+  assert.match(deploy(a, b, '--dry-run'), /3 asset\(s\).*to add/);
+  assert.deepEqual(names(b, 'css'), ['BBBBBBBB.css']);
+  assert.match(deploy(a, b), /3 asset\(s\).*added; 1 reachable previous asset/);
+  assert.equal(readFileSync(join(b, base, 'css/AAAAAAAA.css'), 'utf8'), 'styles-AAAAAAAA');
+  assert.match(deploy(a, b), /0 asset\(s\), 0 bytes added/);
+  deploy(b, c);
+  assert.deepEqual(names(c, 'wasm'), ['BBBBBBBB', 'CCCCCCCC'].map(v => digest(v) + '.wasm').sort());
+  assert.deepEqual(names(c, 'chunks'), ['BBBBBBBB.js', 'CCCCCCCC.js']);
+  assert.deepEqual(names(c, 'workers'), ['523632f6-C8l7NQf2.js']);
 
-  writeFileSync(join(current, 'client/vinext-client-entry-manifest.json'), JSON.stringify({ entry: '_next/static/chunks/BBBBBBBB.js' }));
-  writeFileSync(join(current, 'client/_next/static/chunks/BBBBBBBB.js'), 'export const v = 2;\n');
-  writeFileSync(join(current, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("shared");\n');
-
-  const first = execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { encoding: 'utf8' });
-  assert.match(first, /2 asset\(s\).*added; 1 reachable previous asset\(s\) unchanged/);
-  assert.equal(readFileSync(join(current, 'client/_next/static/chunks/AAAAAAAA.js'), 'utf8').includes('523632f6-C8l7NQf2.js'), true);
-  assert.equal(readFileSync(join(current, 'client/_next/static/workers/523632f6-C8l7NQf2.js'), 'utf8'), 'self.postMessage("old");\n');
-  assert.equal(readdirSync(join(current, 'client/_next/static/workers')).sort().join(','), '523632f6-C8l7NQf2.js,b62af764-SAMEHASH.js');
-
-  const rerun = execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { encoding: 'utf8' });
-  assert.match(rerun, /0 asset\(s\), 0 bytes added; 3 reachable previous asset\(s\) unchanged/);
-
-  writeFileSync(join(current, 'client/_next/static/workers/b62af764-SAMEHASH.js'), 'self.postMessage("tampered");\n');
-  assert.throws(
-    () => execFileSync(process.execPath, [script, '--current', current, '--previous', previous], { stdio: 'pipe' }),
-    /exists in both artifacts with different content/,
-  );
+  const collision = join(c, base, 'css/AAAAAAAA.css');
+  writeFileSync(collision, 'different');
+  assert.throws(() => deploy(a, c), /different content/);
+  assert.deepEqual(names(c, 'chunks'), ['BBBBBBBB.js', 'CCCCCCCC.js']);
+  rmSync(collision);
+  symlinkSync(join(a, base, 'css/AAAAAAAA.css'), collision);
+  assert.throws(() => deploy(a, c), /Not a regular file/);
+  writeFileSync(join(a, shared), 'changed');
+  assert.throws(() => deploy(a, c), /Missing or changed asset/);
 });
