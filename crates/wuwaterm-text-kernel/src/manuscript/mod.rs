@@ -35,6 +35,7 @@ use Side::*;
 #[serde(rename_all = "lowercase")]
 enum Origin {
     Pending,
+    Ready,
     Machine,
     Hand,
     Memory,
@@ -94,7 +95,7 @@ impl Unit {
         self.record.before.is_some()
     }
     fn human(&self) -> bool {
-        matches!(self.record.origin, Hand | Memory)
+        matches!(self.record.origin, Hand | Memory | Imported)
     }
     fn trust(&self) -> bool {
         self.t.is_some() && !self.stale() && self.record.origin != Doubt

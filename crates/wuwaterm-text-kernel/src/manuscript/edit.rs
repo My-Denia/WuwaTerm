@@ -118,7 +118,16 @@ impl Document {
             {
                 continue;
             }
-            let Some(indices) = by_text.get(&text(self.body(side), span)) else {
+            let word = text(self.body(side), span);
+            let Some(indices) = by_text.get(&word) else {
+                if side == Source
+                    && self.cuts.iter().any(|c| {
+                        c.side == Source
+                            && c.unit.record.before.as_deref().map(str::trim) == Some(word.as_str())
+                    })
+                {
+                    Arc::make_mut(&mut self.units).push(self.session.unit(span, None, Doubt));
+                }
                 continue;
             };
             let units = Arc::make_mut(&mut self.units);
@@ -306,6 +315,7 @@ impl Document {
             }
         }
 
+        let old_cuts = self.cuts.len();
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
         let mut fill = side == Source && writing && owner.is_none();
@@ -360,15 +370,30 @@ impl Document {
                 next
             };
             unit.set(side, next);
-            if unit.t.is_none() && unit.record.origin != Omitted {
+            if unit.t.is_none() && !matches!(unit.record.origin, Omitted | Ready) {
                 return true;
             }
             let original = text(&prior, span);
             let now = text(body, next);
             if original.trim_matches(space) == now.trim_matches(space) {
+                if side == Source
+                    && lo >= core(&prior, span).unwrap()[1]
+                    && next[1] > span[1]
+                    && prior.slice(span[0]..span[1]).chars().any(line_break)
+                {
+                    unit.s[1] = span[1];
+                }
                 return true;
             }
-            if unit.record.origin == Omitted {
+            if side == Source
+                && original
+                    .chars()
+                    .filter(|&c| !line_break(c))
+                    .eq(now.chars().filter(|&c| !line_break(c)))
+            {
+                return true;
+            }
+            if matches!(unit.record.origin, Omitted | Ready) {
                 unit.reset(Pending);
                 return true;
             }
@@ -419,6 +444,12 @@ impl Document {
                     .before
                     .get_or_insert(original);
             } else {
+                // Replacing an entire target by differently segmented text
+                // cannot confer ownership of any new line.
+                if many || includes(r, span) && breaks(&original).count() != breaks(&now).count() {
+                    unit.reset(Doubt);
+                    return true;
+                }
                 let rec = Arc::make_mut(&mut unit.record);
                 if rec.origin == Machine {
                     rec.draft = Some(original)
@@ -427,6 +458,39 @@ impl Document {
             }
             true
         });
+        // Copy then delete is not evidence of a move. If that exact
+        // text is already loose, leave it to the author rather than
+        // ordering a second translation. No partner or proof flows here.
+        if self.cuts.len() > old_cuts {
+            let new = &self.cuts[old_cuts..];
+            if side == Source {
+                let words: HashSet<_> = new.iter().map(|c| c.text.as_str()).collect();
+                for u in items.iter_mut().filter(|u| u.record.origin == Pending) {
+                    if words.contains(text(body, u.s).trim_matches(space)) {
+                        u.reset(Doubt)
+                    }
+                }
+            } else if body.len_chars() > 0 {
+                let mut occupied: Vec<_> = items.iter().filter_map(|u| u.t).collect();
+                occupied.sort();
+                let mut left = 0;
+                let mut loose = HashSet::new();
+                for [x, y] in occupied.into_iter().chain([[body.len_chars(); 2]]) {
+                    for span in rows(body, [left, x], false) {
+                        loose.insert(text(body, span));
+                    }
+                    left = y;
+                }
+                let copied: HashSet<_> = new
+                    .iter()
+                    .filter(|c| loose.contains(&c.text))
+                    .map(|c| &c.unit.record.id)
+                    .collect();
+                for u in items.iter_mut().filter(|u| copied.contains(&u.record.id)) {
+                    u.reset(Doubt)
+                }
+            }
+        }
         if !program && writing {
             if self.cuts.iter().any(|c| c.side == side) {
                 self.restore_cut(side, after);

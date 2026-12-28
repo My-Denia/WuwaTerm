@@ -36,13 +36,15 @@ enum Action {
         sent: String,
         text: String,
         #[serde(default)]
+        human: bool,
+        #[serde(default)]
         refs: Vec<Reference>,
     },
     Write {
         source: Span,
         over: Span,
         written: String,
-        inside: Span,
+        inside: Option<Span>,
         #[serde(default)]
         refs: Vec<Reference>,
         #[serde(default)]
@@ -82,7 +84,7 @@ fn encode<T: Serialize>(value: T) -> Result<String> {
 fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
     let info = json!({"id":&*doc.id,"guarded":doc.guarded(),"inferred":doc.inferred,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
-        "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Doubt)||u.stale())});
+        "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
     Ok((Some(doc), format!("[{info},{result}]")))
 }
 fn read<T: Serialize>(value: T) -> Result<(Option<Document>, String)> {
@@ -169,8 +171,9 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             sent,
             text,
             refs,
+            human,
         } => {
-            let Some(landing) = new.land(range, &sent, &text, refs) else {
+            let Some(landing) = new.land(range, &sent, &text, refs, human) else {
                 return read(());
             };
             return next(new, encode(landing)?);
@@ -182,7 +185,24 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             inside,
             refs,
             human,
-        } => new.write(source, over, &written, inside, refs, human)?,
+        } => {
+            let x = over[0];
+            if x > doc.target.len_chars() {
+                return Err(INVALID.into());
+            }
+            let (written, inside) = if let Some(inside) = inside {
+                (written, inside)
+            } else {
+                let (lead, word) = doc.spacing(x, &written);
+                let start = x + lead.len();
+                (
+                    format!("{lead}{word}"),
+                    [start, start + word.chars().count()],
+                )
+            };
+            new.write(source, over, &written, inside, refs, human)?;
+            return next(new, encode(written)?);
+        }
     };
     next(new, encode(value)?)
 }
