@@ -15,7 +15,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 ## Bilingual manuscripts
 
 Both editor bindings expose `manuscript-units-v1`. Python gets it from the
-0.4.11 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
+0.4.12 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
 HTTP service still needs only the document planner. It does not retain
 editor sessions.
 
