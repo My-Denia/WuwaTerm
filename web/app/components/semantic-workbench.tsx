@@ -182,45 +182,21 @@ export function SemanticWorkbench(props: Props) {
   const [statusFilter, setStatusFilter] = useState<'pending' | 'handled' | 'reconfirm' | 'all'>('pending');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
   const [segmentFilter, setSegmentFilter] = useState<number | 'all'>('all');
-  const [scopedView, setScopedView] = useState<{
-    resetSignal: number;
+  type Reading = {
     activeId: string | null;
+    placeKey: string | null;
     localSegment: number | null;
     splitOpen: number | null;
     revising: { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null;
-  }>({ resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null });
-  const currentScoped = scopedView.resetSignal === resetSignal
-    ? scopedView
-    : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null };
-  const { activeId, localSegment, splitOpen, revising } = currentScoped;
-  const setActiveId = useCallback((next: string | null) => {
-    setScopedView(prev => ({
-      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
-      activeId: next,
-    }));
-  }, [resetSignal]);
-  const setLocalSegment = useCallback((next: number | null) => {
-    setScopedView(prev => ({
-      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
-      localSegment: next,
-    }));
-  }, [resetSignal]);
-  const setSplitOpen = useCallback((next: number | null) => {
-    setScopedView(prev => ({
-      ...(prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null }),
-      splitOpen: next,
-    }));
-  }, [resetSignal]);
-  const setRevising = useCallback((next:
-    | { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean }
-    | null
-    | ((prev: { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null) => { key: string; index: number; base: string; text: string; draft: Draft; record: LongState['records'][number] | undefined; stale?: boolean } | null),
-  ) => {
-    setScopedView(prev => {
-      const base = prev.resetSignal === resetSignal ? prev : { resetSignal, activeId: null, localSegment: null, splitOpen: null, revising: null };
-      return { ...base, revising: typeof next === 'function' ? next(base.revising) : next };
-    });
-  }, [resetSignal]);
+  };
+  const start = useMemo<Reading & { resetSignal: number }>(() => ({
+    resetSignal, activeId: null, placeKey: null, localSegment: null, splitOpen: null, revising: null,
+  }), [resetSignal]);
+  const [scoped, setScoped] = useState(start);
+  const { activeId, placeKey, localSegment, splitOpen, revising } = scoped.resetSignal === resetSignal ? scoped : start;
+  const readAt = useCallback((change: Partial<Reading>) => {
+    setScoped(prev => ({ ...(prev.resetSignal === start.resetSignal ? prev : start), ...change }));
+  }, [start]);
   const [choiceState, setChoiceState] = useState<{ id: string | null; value: 'suggestion' | 'alternative' }>({ id: null, value: 'suggestion' });
   const [adjusting, setAdjusting] = useState<{ placedId: string; text: string } | null>(null);
   const [pendingCut, setPendingCut] = useState<{ side: 'source' | 'target'; offset: number; label: string; draft: Draft } | null>(null);
@@ -282,9 +258,9 @@ export function SemanticWorkbench(props: Props) {
       return false;
     }
     if (isLong(live.draft)) doc.selectLongSegment(index);
-    else setLocalSegment(index);
+    else readAt({ localSegment: index });
     return true;
-  }, [doc, deferredDraft, setLocalSegment]);
+  }, [doc, deferredDraft, readAt]);
   const runActive = isRunActive(run);
 
   const viewSummary = useMemo(() => {
@@ -404,7 +380,7 @@ export function SemanticWorkbench(props: Props) {
     if (!visible.length) return;
     const from = activeIndex < 0 ? 0 : activeIndex;
     const next = visible[Math.min(visible.length - 1, Math.max(0, from + step))];
-    if (next) { setActiveId(next.placed.id); document.querySelector(`[data-semantic-id="${CSS.escape(next.placed.id)}"]`)?.scrollIntoView({ block: 'nearest' }); }
+    if (next) { readAt({ activeId: next.placed.id }); document.querySelector(`[data-semantic-id="${CSS.escape(next.placed.id)}"]`)?.scrollIntoView({ block: 'nearest' }); }
   };
   const locateActive = () => {
     if (!active) return;
@@ -445,9 +421,9 @@ export function SemanticWorkbench(props: Props) {
     if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.pair.status !== 'ready') {
       return;
     }
-    setLocalSegment(null);
+    readAt({ localSegment: null });
     doc.startSemanticRun([liveView], lang);
-  }, [doc, lang, deferredDraft, setLocalSegment]);
+  }, [doc, lang, deferredDraft, readAt]);
 
   const translateSegment = useCallback((expectedView: PairView) => {
     const live = doc.getSnapshot();
@@ -483,7 +459,7 @@ export function SemanticWorkbench(props: Props) {
   }, [doc, deferredDraft, deferredSemantic.long.records]);
 
   function startRunAll() {
-    setLocalSegment(null);
+    readAt({ localSegment: null });
     doc.startSemanticRun(undefined, lang);
   }
 
@@ -496,7 +472,7 @@ export function SemanticWorkbench(props: Props) {
       const p = nextState.placed.find(x => x.id === id);
       return p && !isHandled((issueStatus(nextState, p) as { status: string }).status) && !p.stale;
     }) ?? null;
-    setActiveId(nextId);
+    readAt({ activeId: nextId });
     if (nextId && statusFilter !== 'pending' && statusFilter !== 'all') setStatusFilter('pending');
   }
 
@@ -514,7 +490,7 @@ export function SemanticWorkbench(props: Props) {
   }
 
   function undoDecision(row: (typeof rows)[number]) {
-    if (doc.undoSemanticDecision(row.placed.id)) setActiveId(row.placed.id);
+    if (doc.undoSemanticDecision(row.placed.id)) readAt({ activeId: row.placed.id });
   }
 
   // ---- manual split: explicit, one-click text edits, each its own undo step ----
@@ -643,19 +619,36 @@ export function SemanticWorkbench(props: Props) {
     return null;
   }, [manualSplits, manualViews, deferredSource, deferredTarget]);
   useEffect(() => { if (panelActive && !isDeferred) onAttentionChange(manualSplits, openPlaces, manualDetail); }, [panelActive, isDeferred, manualSplits, openPlaces, manualDetail, onAttentionChange]);
-  const placeCount = filteredGroups.reduce((n, g) => n + g.occurrences.length, 0);
+  const places = useMemo(() => {
+    const list = filteredGroups.flatMap(g => g.occurrences);
+    return termView === 'groups' ? list : list.sort((a, b) => a.docSource.start - b.docSource.start);
+  }, [filteredGroups, termView]);
+  const placeCount = places.length;
+  const placeIndex = Math.max(0, places.findIndex(o => o.key === placeKey));
+  const place = places[placeIndex];
+  const startAt = Math.floor(placeIndex / LONG_ROWS) * LONG_ROWS;
   const collapsedCount = filteredGroups.reduce((n, g) => n + (openGroups.has(g.key) ? 0 : g.hidden), 0);
-  let budget = selectedSegment === null ? LONG_ROWS : Infinity;
-  const shownGroups = filteredGroups.flatMap(g => {
-    if (budget <= 0) return [];
-    const part = g.occurrences.slice(0, budget);
-    budget -= part.length;
-    return [{ ...g, occurrences: part }];
-  });
-  const shownFlat = shownGroups.flatMap(g => g.occurrences);
-  const orderedFlat = termView === 'segments'
-    ? filteredGroups.flatMap(g => g.occurrences).sort((a, b) => a.segmentIndex - b.segmentIndex || a.docSource.start - b.docSource.start).slice(0, selectedSegment === null ? LONG_ROWS : undefined)
-    : [];
+  const currentPlace = useRef<HTMLElement | null>(null);
+  function visit(index: number, focus = false) {
+    const next = places[index];
+    if (!next || isDeferred) return;
+    readAt({ placeKey: next.key });
+    requestAnimationFrame(() => {
+      const row = currentPlace.current;
+      if (focus) row?.querySelector<HTMLButtonElement>('.term-pick')?.focus({ preventScroll: true });
+      row?.scrollIntoView({ block: 'nearest' });
+    });
+  }
+  // Bound the mounted rows, not the set the reader can visit. An unchecked
+  // group with no current places remains visible once, with its warning.
+  let offset = 0;
+  const shownGroups = termView === 'groups' ? filteredGroups.flatMap(g => {
+    const from = offset;
+    offset += g.occurrences.length;
+    if (!g.occurrences.length) return startAt === 0 ? [g] : [];
+    if (offset <= startAt || from >= startAt + LONG_ROWS) return [];
+    return [{ ...g, occurrences: g.occurrences.slice(Math.max(0, startAt - from), startAt + LONG_ROWS - from) }];
+  }) : [];
   const truncatedRows = termRows.filter(r => r.report.truncated && (selectedSegment === null || r.index === selectedSegment));
 
   const singleBreakCounts = useMemo(
@@ -670,7 +663,7 @@ export function SemanticWorkbench(props: Props) {
     if (!first) return;
     if (!selectSegment(first.pair.index, first)) return;
     setSegmentFilter(first.pair.index);
-    setSplitOpen(first.pair.index);
+    readAt({ splitOpen: first.pair.index });
     requestAnimationFrame(() => {
       splitRef.current?.scrollIntoView({ block: 'start' });
       splitRef.current?.focus({ preventScroll: true });
@@ -708,7 +701,7 @@ export function SemanticWorkbench(props: Props) {
       record: deferredSemantic.long.records[expectedView.pair.index],
     })) return;
     const base = doc.segmentTargetCore(occ.segmentIndex);
-    if (base !== null) setRevising({ key: occ.key, index: occ.segmentIndex, base, text: base, draft: live.draft, record: live.semantic.long.records[occ.segmentIndex] });
+    if (base !== null) readAt({ revising: { key: occ.key, index: occ.segmentIndex, base, text: base, draft: live.draft, record: live.semantic.long.records[occ.segmentIndex] } });
   }
   function applyRevise() {
     if (!revising) return;
@@ -717,11 +710,11 @@ export function SemanticWorkbench(props: Props) {
       index: revising.index,
       record: revising.record,
     })) {
-      setRevising(prev => (prev ? { ...prev, stale: true } : null));
+      readAt({ revising: { ...revising, stale: true } });
       return;
     }
     const outcome = doc.reviseSegmentText(revising.index, revising.base, revising.text);
-    if (outcome.applied) setRevising(null);
+    if (outcome.applied) readAt({ revising: null });
   }
   function restoreHistoryAt(position: number, entry: LongState['history'][number]) {
     const live = doc.getSnapshot();
@@ -734,24 +727,57 @@ export function SemanticWorkbench(props: Props) {
     doc.removeTermHistoryEntry(position);
   }
   const numberList = (numbers: number[]) => numbers.slice(0, NUMBERS_SHOWN).join(lang === 'en' ? ', ' : '、') + (numbers.length > NUMBERS_SHOWN ? '…' : '');
-  const renderOccurrence = (occ: Occurrence) => {
+  const reviseStale = revising && (revising.stale || draft !== revising.draft ||
+    (revising.record !== undefined && semantic.long.records[revising.index] !== revising.record));
+  // Keep the open edit reachable when a filter, a new check or a manual
+  // change removes this occurrence. Never target the newly selected row.
+  const revision = revising && <div className="term-revise" role="group" aria-label={fill(s.reviseTitle, { n: revising.index + 1 })}>
+    <label htmlFor={`revise-${revising.key}`}>{fill(s.reviseLabel, { n: revising.index + 1 })}</label>
+    <p className="track-note">{s.reviseHint}</p>
+    {reviseStale && <p className="review-stale" role="status">{s.notices.longReviseInvalid}</p>}
+    <textarea id={`revise-${revising.key}`} rows={Math.min(14, Math.max(4, Math.ceil(scalarLength(revising.text) / 60)))} value={revising.text}
+      onChange={e => readAt({ revising: { ...revising, text: e.target.value } })} />
+    <div className="actions">
+      <button type="button" className="primary-button" disabled={!!reviseStale || !revising.text.trim() || revising.text === revising.base} onClick={applyRevise}>{s.reviseApply}</button>
+      <button type="button" className="secondary-button" onClick={() => readAt({ revising: null })}>{s.reviseCancel}</button>
+    </div>
+  </div>;
+  const renderOccurrence = (occ: Occurrence, repeated: boolean) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
     const chosen = occ.choice;
-    const live = occ.docTarget !== null && targetSpanMatches(occ.docTarget);
+    const paired = occ.docTarget;
+    const selected = occ === place;
+    const range = fill(m.review.spanRange, { start: occ.docSource.start + 1, end: occ.docSource.end });
+    const cue = repeated && !selected && occ.sourceContext;
+    const live = selected && paired !== null && targetSpanMatches(paired);
     const passage = occ.targetExcerpt?.pairedStart;
     const at = { index: occ.segmentIndex, start: finding.source_span.start, end: finding.source_span.end };
-    const editing = revising?.key === occ.key ? revising : null;
-    const reviseStale = editing !== null && (
-      editing.stale === true
-      || draft !== editing.draft
-      || (editing.record !== undefined && semantic.long.records[editing.index] !== editing.record)
-    );
     const stateText = { saved: s.segTermSaved, current: s.segTermChecked, stale: s.segTermStale }[occ.freshness];
-    return <article className="term-result long-term" key={occ.key} data-segment={occ.segmentIndex} data-mention-id={finding.id} data-term-state={occ.freshness} data-verdict={occ.verdict} data-attention={occ.attention}>
-      <p className="result-summary"><span className={`verdict-badge verdict-${occ.verdict}`}>{(m.review.verdicts as Record<string, string>)[occ.verdict]}</span> · {fill(s.segmentLabel, { n: occ.segmentNumber })} · {finding.source_span.text}{occ.freshness !== 'current' ? ` · ${stateText}` : ''}{finding.candidates_truncated ? m.review.truncatedMark : ''}</p>
+    return <article className="term-result long-term" key={occ.key} ref={selected ? currentPlace : null} data-selected={selected}
+      data-segment={occ.segmentIndex} data-mention-id={finding.id} data-term-state={occ.freshness} data-verdict={occ.verdict} data-attention={occ.attention}>
+      <button type="button" className="term-pick" aria-pressed={selected} disabled={isDeferred}
+        onClick={() => visit(places.indexOf(occ))} onKeyDown={e => {
+          if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.nativeEvent.isComposing) return;
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          e.preventDefault();
+          visit(places.indexOf(occ) + (e.key === 'ArrowDown' ? 1 : -1), true);
+        }}>
+        <span className="term-word">{occ.docSource.text}
+          {(occ.translation !== null || occ.verdict !== 'not_evaluated') && <span className="occurrence-translation" data-hit={occ.translation !== null}>
+            {occ.translation === null ? s.occurrenceNoHit : ' → ' + occ.translation}
+          </span>}
+        </span>
+        <span className="term-at">{fill(s.segmentLabel, { n: occ.segmentNumber })}</span>
+        <span className={`verdict-badge verdict-${occ.verdict}`}>{(m.review.verdicts as Record<string, string>)[occ.verdict]}</span>
+        {cue && <span className="term-cue">
+          {range} · {chars(cue.before).slice(-7).join('')}<strong>{cue.hit}</strong>{cue.after}
+        </span>}
+      </button>
+      {occ.freshness !== 'current' && <p className="track-note">{stateText}</p>}
       {occ.reason && <p className="finding-reason" data-reason={occ.reason}>{fill(m.review.reasonLabel, { reason: (m.review.reasons as Record<string, string>)[occ.reason] ?? occ.reason })}</p>}
-      <p className="occurrence-position">{fill(m.review.spanRange, { start: occ.docSource.start + 1, end: occ.docSource.end })}</p>
+      {selected && <div className="term-evidence">
+      <p className="occurrence-position">{range}</p>
       <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptSourceLabel}</span><ContextLine context={occ.sourceContext} missing={s.sourceMissing} /></div>
       <div className="excerpt-labeled"><span className="excerpt-tag">{occ.targetExcerpt
           ? passage != null ? s.occurrencePaired : s.occurrenceExcerpt
@@ -760,7 +786,7 @@ export function SemanticWorkbench(props: Props) {
           : occ.targetExcerpt ? <p className="review-excerpt target-excerpt">{occ.targetExcerpt.text}{occ.targetExcerpt.clipped ? '…' : ''}</p>
             : <p className="review-excerpt">{m.review.excerptMissingTarget}</p>}
       </div>
-      {(occ.translation !== null || occ.verdict !== 'not_evaluated') && <p className="occurrence-translation" data-hit={occ.translation === null ? 'false' : 'true'}>{occ.translation === null ? s.occurrenceNoHit : fill(s.occurrenceTranslation, { text: occ.translation })}</p>}
+      {finding.candidates_truncated && <p className="track-note">{m.review.truncatedMark}</p>}
       {occ.candidates.map(c => {
         const pairSource = deferredDirection === 'en' ? c.zh : c.en;
         const pairTarget = deferredDirection === 'en' ? c.en : c.zh;
@@ -778,26 +804,20 @@ export function SemanticWorkbench(props: Props) {
       })}
       <div className="finding-actions">
         <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'not_a_term', segmentIndex: occ.segmentIndex, finding })}>{m.review.notTerm}</button>
-        <button type="button" className="text-button" onClick={() => locate('source', occ.docSource)}>{m.review.jumpSource}</button>
-        {occ.docTarget ? <button type="button" className="text-button" onClick={() => locate('target', occ.docTarget!)}>{m.review.jumpTarget}</button>
-          : passage != null && <button type="button" className="text-button" disabled={isDeferred} onClick={() => {
-            if (doc.getSnapshot().draft === deferredDraft) locate('target', { start: passage, end: passage, text: '' });
-          }}>{s.locatePaired}</button>}
-        {!occ.docTarget && <button type="button" className="text-button" aria-expanded={!!editing} onClick={() => (editing ? setRevising(null) : openRevise(occ, view))}>{s.occRevise}</button>}
+        <button type="button" className="text-button" disabled={isDeferred} onClick={() => {
+          if (doc.getSnapshot().draft !== deferredDraft) return;
+          locate('source', occ.docSource);
+          if (paired) locate('target', paired);
+        }}>{paired ? m.review.locatePair : m.review.jumpSource}</button>
+        {!paired && passage != null && <button type="button" className="text-button" disabled={isDeferred} onClick={() => {
+          if (doc.getSnapshot().draft === deferredDraft) locate('target', { start: passage, end: passage, text: '' });
+        }}>{s.locatePaired}</button>}
+        {!paired && !revising && <button type="button" className="text-button" onClick={() => openRevise(occ, view)}>{s.occRevise}</button>}
       </div>
+      </div>}
       {chosen?.view && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}
         {chosen.view === 'needs_reconfirmation' && view?.record?.state !== 'pending' && <> <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'reconfirm', at }, { source_span: chosen.source_span, choice: chosen.choice, candidate_id: chosen.candidate?.candidate_id ?? null })}>{s.choiceReconfirm}</button></>}</p>}
-      {editing && <div className="term-revise" role="group" aria-label={fill(s.reviseTitle, { n: occ.segmentNumber })}>
-        <h5>{fill(s.reviseTitle, { n: occ.segmentNumber })}</h5>
-        <p className="track-note">{s.reviseHint}</p>
-        {reviseStale && <p className="review-stale" role="status">{s.notices.longReviseInvalid}</p>}
-        <label htmlFor={`revise-${occ.key}`}>{fill(s.reviseLabel, { n: occ.segmentNumber })}</label>
-        <textarea id={`revise-${occ.key}`} rows={Math.min(14, Math.max(4, Math.ceil(scalarLength(editing.text) / 60)))} value={editing.text} onChange={e => setRevising({ ...editing, text: e.target.value })} />
-        <div className="actions">
-          <button type="button" className="primary-button" disabled={!editing.text.trim() || editing.text === editing.base} onClick={applyRevise}>{s.reviseApply}</button>
-          <button type="button" className="secondary-button" onClick={() => setRevising(null)}>{s.reviseCancel}</button>
-        </div>
-      </div>}
+      {selected && revising?.key === occ.key && revision}
     </article>;
   };
 
@@ -833,30 +853,44 @@ export function SemanticWorkbench(props: Props) {
     </div>;
 
   // Nothing checked, chosen or set aside means no block at all: the check button above already says what to do.
-  const longTerms: ReactNode = panelActive && ((long && (termRows.length > 0 || (!choicesWaiting && longChoices.length > 0))) || semantic.long.history.length > 0) ? <div className="long-term-list" role="region" aria-label={s.longTermsTitle}>
+  const longTerms: ReactNode = panelActive && (revising || (long && (termRows.length > 0 || (!choicesWaiting && longChoices.length > 0))) || semantic.long.history.length > 0) ? <div className="long-term-list" role="region" aria-label={s.longTermsTitle}>
     <h4>{s.longTermsTitle}</h4>
-    {long && <p className="track-note">{s.longTermsNote}</p>}
+    {revising && place?.key !== revising.key && revision}
     {long && selectedSegment !== null && <p className="track-note">{fill(s.longTermsFiltered, { n: selectedSegment + 1 })}</p>}
     {long && termGroups.length > 0 && <div className="term-view-bar">
-      <div className="term-view-toggle" role="group" aria-label={s.termViewAria}>
-        {(['groups', 'segments'] as const).map(id => <button key={id} type="button" className="secondary-button" aria-pressed={termView === id} onClick={() => setTermView(id)}>{id === 'groups' ? s.termViewGroups : s.termViewSegments}</button>)}
-      </div>
-      <div className="semantic-filters term-group-filters" role="group" aria-label={s.groupFilterAria}>
-        {TERM_GROUP_FILTERS.map(id => <button key={id} type="button" className="secondary-button" aria-pressed={groupFilter === id} data-group-filter={id} data-group-count={groupCounts[id]}
-          aria-label={fill(s.groupFilterPill, { label: s.groupFilters[id], n: groupCounts[id] })} onClick={() => setGroupFilter(id)}>{s.groupFilters[id]} {groupCounts[id]}</button>)}
-      </div>
+      <select aria-label={s.termViewAria} value={termView} onChange={e => {
+        if (place) readAt({ placeKey: place.key });
+        setTermView(e.target.value === 'groups' ? 'groups' : 'segments');
+      }}>
+        <option value="groups">{s.termViewGroups}</option>
+        <option value="segments">{s.termViewSegments}</option>
+      </select>
+      <select aria-label={s.groupFilterAria} value={groupFilter} onChange={e => setGroupFilter(e.target.value as GroupFilter)}>
+        {TERM_GROUP_FILTERS.map(id => <option key={id} value={id} data-group-filter={id} data-group-count={groupCounts[id]}>
+          {s.groupFilters[id]} {groupCounts[id]}
+        </option>)}
+      </select>
     </div>}
     {long && termGroups.length > 0 && <p className="track-note group-filter-summary" role="status" aria-live="polite" data-groups={filteredGroups.length} data-places={placeCount} data-collapsed={collapsedCount}>
       {fill(s.groupFilterSummary, { label: s.groupFilters[groupFilter], groups: filteredGroups.length, places: placeCount })}{collapsedCount > 0 ? fill(termView === 'groups' ? s.groupHiddenInGroups : s.groupHiddenInSegments, { n: collapsedCount }) : ''}</p>}
     {long && truncatedRows.map(r => <p key={`${r.index}:truncated`} className="track-note long-term-truncated" data-segment={r.index}>{fill(s.longTermsTruncated, { n: r.index + 1, k: r.report.findings.length })}</p>)}
     {long && termGroups.length > 0 && uncheckedSegments > 0 && <p className="track-note groups-unchecked" role="status">{fill(s.groupsUnchecked, { n: uncheckedSegments })}</p>}
-    {long && termGroups.length > 0 && groupFilter === 'unresolved' && groupCounts.confirmed > 0 && (
+    {long && termGroups.length > 0 && groupFilter === 'unresolved' && groupCounts.confirmed > 0 && !filteredGroups.length && (
       <div className="hidden-confirmed-bar" role="status" data-hidden-confirmed-groups={groupCounts.confirmed}>
-        <span>{filteredGroups.length === 0 ? fill(s.groupsAllConfirmedHidden, { n: groupCounts.confirmed }) : `${s.groupFilters.confirmed} ${groupCounts.confirmed}`}</span>
+        <span>{fill(s.groupsAllConfirmedHidden, { n: groupCounts.confirmed })}</span>
         <button type="button" className="text-button" onClick={() => setGroupFilter('all')}>{s.groupsShowAllConfirmed}</button>
       </div>
     )}
     {long && termGroups.length > 0 && filteredGroups.length === 0 && !(groupFilter === 'unresolved' && groupCounts.confirmed > 0) && <p className="track-note">{s.groupsNone}</p>}
+    {placeCount > 1 && <div className="term-steps" role="group" aria-label={m.review.navAria}>
+      <button type="button" className="text-button" disabled={!placeIndex || isDeferred} onClick={() => visit(placeIndex - 1)}>{m.review.navPrev}</button>
+      <span aria-live="polite" aria-atomic="true">{fill(s.position, { i: placeIndex + 1, n: placeCount })}</span>
+      {placeCount > LONG_ROWS && <select aria-label={s.termRange} value={startAt} onChange={e => visit(Number(e.target.value))}>
+        {Array.from({ length: Math.ceil(placeCount / LONG_ROWS) }, (_, i) =>
+          <option key={i} value={i * LONG_ROWS}>{i * LONG_ROWS + 1}–{Math.min(placeCount, (i + 1) * LONG_ROWS)}</option>)}
+      </select>}
+      <button type="button" className="text-button" disabled={placeIndex + 1 === placeCount || isDeferred} onClick={() => visit(placeIndex + 1)}>{m.review.navNext}</button>
+    </div>}
     {long && termView === 'groups' && shownGroups.map(g => <section className="term-group" key={g.key} data-group-status={g.status} data-group-key={g.key} data-group-surface={g.surface} data-group-saved={g.savedCount} aria-label={g.surface}>
       <header className="term-group-head">
         <h5 className="term-group-title"><span className="term-surface">{g.surface}</span>{g.surfaces.length > 1 && <span className="term-variants">（{g.surfaces.slice(1).join('、')}）</span>} <span className={`group-status group-status-${g.status}`}>{s.groupStatuses[g.status]}</span></h5>
@@ -873,10 +907,9 @@ export function SemanticWorkbench(props: Props) {
         }).join(lang === 'en' ? '; ' : '；') })}</p>}
         {g.hidden > 0 && <button type="button" className="text-button group-rest-toggle" aria-expanded={openGroups.has(g.key)} onClick={() => toggleGroup(g.key)}>{fill(openGroups.has(g.key) ? s.groupHideRest : s.groupShowRest, { n: g.hidden })}</button>}
       </header>
-      {g.occurrences.map(renderOccurrence)}
+      {g.occurrences.map(o => renderOccurrence(o, g.occurrenceCount > g.segments.length))}
     </section>)}
-    {long && termView === 'segments' && orderedFlat.map(renderOccurrence)}
-    {long && selectedSegment === null && placeCount > (termView === 'groups' ? shownFlat.length : orderedFlat.length) && <p className="track-note">{fill(s.longTermsMore, { n: placeCount - (termView === 'groups' ? shownFlat.length : orderedFlat.length) })}</p>}
+    {long && termView === 'segments' && places.slice(startAt, startAt + LONG_ROWS).map(o => renderOccurrence(o, true))}
     {long && ambiguousPlaces.length > 0 && <details className="ambiguous-mentions" data-count={ambiguousPlaces.length}>
       <summary>{fill(s.ambiguous.title, { n: ambiguousPlaces.length })}</summary>
       <p className="track-note">{s.ambiguous.note}</p>
@@ -920,7 +953,7 @@ export function SemanticWorkbench(props: Props) {
       {splitOpen !== null && (splitView
         ? <SplitHelper s={s} locale={locale} source={deferredSource} target={deferredTarget} view={splitView} splitAt={splitAt} merge={merge} linesAsParagraphs={linesAsParagraphs}
           pending={activePendingCut} cancelPending={() => setPendingCut(null)} splitPendingOnly={splitPendingOnly} innerRef={splitRef} />
-        : <p className="split-helper" role="status">{s.splitResolved} <button type="button" className="text-button" onClick={() => setSplitOpen(null)}>{s.manualClose}</button></p>)}
+        : <p className="split-helper" role="status">{s.splitResolved} <button type="button" className="text-button" onClick={() => readAt({ splitOpen: null })}>{s.manualClose}</button></p>)}
     </>}
     {props.layers}
     {tmReceipt && (
@@ -1036,7 +1069,7 @@ export function SemanticWorkbench(props: Props) {
           </div>
           <ol className="semantic-items" role="list" aria-label={s.semanticTrackTitle}>
             {visible.map(r => <li key={r.placed.id}>
-              <button type="button" className="semantic-item" data-semantic-id={r.placed.id} aria-current={active?.placed.id === r.placed.id ? 'true' : undefined} onClick={() => { setActiveId(r.placed.id); setDrawerOpen(false); }}>
+              <button type="button" className="semantic-item" data-semantic-id={r.placed.id} aria-current={active?.placed.id === r.placed.id ? 'true' : undefined} onClick={() => { readAt({ activeId: r.placed.id }); setDrawerOpen(false); }}>
                 <span className="semantic-category">{s.categories[r.placed.issue.category]}</span>
                 <span className="semantic-where">{r.segment === null ? '' : fill(s.segmentLabel, { n: r.segment + 1 })}</span>
                 <span className="semantic-quote">{r.placed.issue.target_excerpt ?? r.placed.issue.source_excerpt}</span>
@@ -1086,7 +1119,7 @@ export function SemanticWorkbench(props: Props) {
         onTranslateSegment={translateSegment}
         onToggleSegmentFinished={toggleSegmentFinishedForView}
         onToggleSplit={index => {
-          setSplitOpen(index);
+          readAt({ splitOpen: index });
           if (index !== null) requestAnimationFrame(() => splitRef.current?.scrollIntoView({ block: 'nearest' }));
         }}
       />}
