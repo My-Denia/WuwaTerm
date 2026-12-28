@@ -13,7 +13,7 @@ import {
   adopt, memorySlots, resolveActiveSegment, segmentParagraphs,
 } from '../lib/tm-segment.ts';
 import { documentOf, setDocument, planOf } from '../lib/draft-ownership.ts';
-import { realign } from '../lib/ownership.ts';
+import { edit, realign } from '../lib/ownership.ts';
 import { core, paragraphRanges } from '../lib/segmentation.ts';
 
 const fresh = (source, target = '', alignments = null) => ({ source, target, direction: 'en', alignments });
@@ -126,6 +126,21 @@ test('confirmed pairs preserve whitespace, scalar offsets, non-BMP text and neig
   assert.equal(next.target, '  A😀\r\n\r\n  𠀀\n\nBeta  \r\n\r\nC');
   assert.deepEqual(memorySlots(next).map(s => s.targetText), ['A😀', '𠀀\n\nBeta', 'C']);
   assert.equal(adopt(next, [{ slot: memorySlots(d)[1], text: 'stale' }]), null);
+});
+
+test('the memory panel uses only the delivery for this occurrence, even beside an identical pair', () => {
+  const both = take(take(fresh('甲\n\n甲'), 0, 'A'), 1, 'A');
+  const at = (draft, offset) => resolveActiveSegment(draft, { kind: 'offset', side: 'target', offset });
+  const second = at(both, 3);
+  assert.ok(second.receipt);
+  assert.notEqual(second.receipt, at(both, 0).receipt);
+  const changed = edit(documentOf(both), 'source', 3, 4, '乙');
+  const draft = fresh(changed.source, changed.target);
+  setDocument(draft, changed);
+  assert.equal(at(draft, 0).receipt, at(both, 0).receipt);
+  assert.equal(at(draft, 3).targetOffsetUnaligned, true);
+  assert.equal(resolveActiveSegment(draft, { kind: 'index', index: 1 }).receipt, null);
+  assert.equal(draft.target, both.target);
 });
 
 test('skipping a unit and filling the earlier gap keeps its neighbour even past 64 rows', () => {
