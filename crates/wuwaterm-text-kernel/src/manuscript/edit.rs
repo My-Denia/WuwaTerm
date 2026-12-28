@@ -20,7 +20,7 @@ pub(super) struct Edit {
 /// Map surviving content through a replacement. The two outer endpoints
 /// have opposite affinity. An insertion at a boundary belongs to neither
 /// neighbour until the editor operation explicitly extends one of them.
-fn mapped([a, b]: Span, [lo, hi]: Span, n: usize) -> Option<Span> {
+pub(super) fn mapped([a, b]: Span, [lo, hi]: Span, n: usize) -> Option<Span> {
     if b <= lo {
         Some([a, b])
     } else if a >= hi {

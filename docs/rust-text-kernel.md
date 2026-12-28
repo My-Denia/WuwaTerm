@@ -15,7 +15,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 ## Bilingual manuscripts
 
 Both editor bindings expose `manuscript-units-v1`. Python gets it from the
-0.4.8 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
+0.4.9 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
 HTTP service still needs only the document planner. It does not retain
 editor sessions.
 
@@ -43,6 +43,13 @@ clients reopening the same file cannot allocate the same new unit ID.
   cannot create a new mapping. A request can carry up to 64 confirmed
   rows. Crossed links remain usable for editing even where a sequential
   API cannot check them together.
+- `review_map` moves review choices and progress with the surviving
+  source ranges. A boundary insertion precedes the old occurrence. A
+  saved file without the editor's transaction can also recover a shifted
+  source fingerprint unique on both sides. Count duplicates before
+  assignment, including records already matched by position. Only ranges
+  and progress cross the binding while editing. A matching location
+  alone cannot validate a result against new text or a new dictionary.
 - The request snapshot records the actual units sent. A reply can follow
   an unchanged occurrence past edits elsewhere. A replaced source,
   changed destination or different document cannot accept that reply.
