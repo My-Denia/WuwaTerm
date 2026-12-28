@@ -333,7 +333,7 @@ test('the filters count groups by the traits they hold, and what a count says is
   const counts = L.termGroupCounts(groups);
   for (const f of L.TERM_GROUP_FILTERS) assert.equal(L.filterTermGroups(groups, f).length, counts[f], f);
   // One segment selected: counts and lists follow the same scope. 椿 has no place there, so the filters that need one drop it.
-  const two = [segment(0, 'current', source, target, find), segment(1, 'current', '声骸三。', 'The Echo three.', [['声骸', 0, 'verified_constraint', 'Echo', 0, [echo]]], [], { source: 0, target: 0 })];
+  const two = [segment(0, 'current', source, target, find), segment(1, 'current', '声骸三。', 'The Echo three.', [['声骸', 0, 'verified_constraint', 'Echo', 0, [echo]]], [], { source: scalars(source).length, target: scalars(target).length })];
   const scoped = reviewGroups(two, `${source}声骸三。`, `${target}The Echo three.`, 'en');
   const inSecond = L.termGroupCounts(scoped, 1);
   assert.deepEqual(inSecond, { unresolved: 0, all: 1, inconsistent: 0, pending: 0, not_evaluated: 0, confirmed: 0 });

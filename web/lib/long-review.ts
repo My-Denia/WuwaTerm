@@ -1389,7 +1389,7 @@ export type Occurrence = {
   reason: ReasonValue | null;
   candidates: Candidate[];
   freshness: 'saved' | 'current' | 'stale';
-  choice: (Choice & { view?: ChoiceView | string }) | null;
+  choice: (Choice & { view?: ChoiceView }) | null;
   attention: 'settled' | 'conflict' | 'pending' | 'not_evaluated' | 'ok';
 };
 

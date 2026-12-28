@@ -603,7 +603,6 @@ export function SemanticWorkbench(props: Props) {
     () => (panelActive && long && deferredSemantic.long.history.length ? restorableHistory(deferredSemantic.long, longCtx) as (number | null)[] : EMPTY_RESTORABLE),
     [panelActive, long, deferredSemantic.long, longCtx],
   );
-  const choiceAt = (view: PairView | undefined, span: Span) => view?.record?.choices.find(c => c.source_span.start === span.start && c.source_span.end === span.end) ?? null;
   const choiceViewText = (v: 'applies' | 'needs_reconfirmation' | 'waiting') => ({ applies: s.choiceApplies, needs_reconfirmation: s.choiceNeedsReconfirm, waiting: s.choiceWaiting }[v]);
   const LONG_ROWS = 100;
   const splitTerms = useMemo(
@@ -738,7 +737,7 @@ export function SemanticWorkbench(props: Props) {
   const renderOccurrence = (occ: Occurrence) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
-    const chosen = choiceAt(view, finding.source_span);
+    const chosen = occ.choice;
     const live = occ.docTarget !== null && targetSpanMatches(occ.docTarget);
     const passage = occ.targetExcerpt?.pairedStart;
     const at = { index: occ.segmentIndex, start: finding.source_span.start, end: finding.source_span.end };
@@ -786,7 +785,7 @@ export function SemanticWorkbench(props: Props) {
           }}>{s.locatePaired}</button>}
         {!occ.docTarget && <button type="button" className="text-button" aria-expanded={!!editing} onClick={() => (editing ? setRevising(null) : openRevise(occ, view))}>{s.occRevise}</button>}
       </div>
-      {chosen && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}
+      {chosen?.view && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}
         {chosen.view === 'needs_reconfirmation' && view?.record?.state !== 'pending' && <> <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'reconfirm', at }, { source_span: chosen.source_span, choice: chosen.choice, candidate_id: chosen.candidate?.candidate_id ?? null })}>{s.choiceReconfirm}</button></>}</p>}
       {editing && <div className="term-revise" role="group" aria-label={fill(s.reviseTitle, { n: occ.segmentNumber })}>
         <h5>{fill(s.reviseTitle, { n: occ.segmentNumber })}</h5>
@@ -806,7 +805,7 @@ export function SemanticWorkbench(props: Props) {
   const renderAmbiguous = (occ: Occurrence) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
-    const chosen = choiceAt(view, finding.source_span);
+    const chosen = occ.choice;
     return <article className="term-result ambiguous-mention" key={occ.key} data-segment={occ.segmentIndex} data-mention-id={finding.id} data-term-state={occ.freshness}>
       <p className="result-summary"><span className="verdict-badge verdict-not_evaluated">{(m.review.verdicts as Record<string, string>).not_evaluated}</span> · {fill(s.ambiguous.item, { text: finding.source_span.text, n: occ.segmentNumber })}</p>
       <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptSourceLabel}</span><ContextLine context={occ.sourceContext} missing={s.sourceMissing} /></div>
@@ -815,7 +814,7 @@ export function SemanticWorkbench(props: Props) {
         <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'not_a_term', segmentIndex: occ.segmentIndex, finding })}>{s.ambiguous.ignore}</button>
         <button type="button" className="text-button" onClick={() => locate('source', occ.docSource)}>{m.review.jumpSource}</button>
       </div>
-      {chosen && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}</p>}
+      {chosen?.view && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}</p>}
     </article>;
   };
 
