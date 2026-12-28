@@ -192,6 +192,9 @@ export function editText(
   // Reuse the very same checked ranges. If an IME started on another
   // snapshot only the complete composition can be compared to its base.
   const splices = semanticBefore === from ? applied : undefined;
+  if (!open && !composing && !canCoalesce && splices && (options.changes || (typed?.ranges.length ?? 0) > 1)) {
+    history[history.length - 1].splices = splices;
+  }
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
@@ -210,6 +213,7 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
+    editorWrite: options.changes && splices ? { base: before, edits: splices } : undefined,
     semantic: nextSemantic,
     notice: message,
     contextTrimmed: false,
@@ -416,36 +420,12 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }
 
-function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart: number, spliceEnd: number, replacementLength: number): void {
-  const state = host.getState();
-  const { draft, reports } = state;
-  const latest = reports.at(-1) ?? null;
-  const next: Draft = { ...draft, target: nextTarget, alignments: null };
-  const message = latest ? 'editedText' : '';
-  const { history } = host.pushUndo();
-  host.rt.docAbort?.abort();
-  host.rt.docAbort = null;
-  host.rt.docGeneration += 1;
-  const targetSplice = {
-    start: scalarOffset(spliceStart),
-    oldEnd: scalarOffset(spliceEnd),
-    newEnd: scalarOffset(spliceStart + replacementLength),
-  };
-  followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
-  const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
-    target: [targetSplice],
-  }) as SemanticState;
-  host.setState({
-    history,
-    phase: 'idle',
-    translating: false,
-    error: null,
-    generation: host.rt.docGeneration,
-    inFlight: false,
-    draft: next,
-    semantic: nextSemantic,
-    notice: message,
-    contextTrimmed: false,
+function commitTargetSplice(host: WorkbenchHost, target: string, start: number, end: number, length: number): void {
+  const { draft, reports } = host.getState();
+  host.commit({
+    draft: { ...draft, target, alignments: null },
+    splices: { target: [{ start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + length) }] },
+    notice: reports.length ? 'editedText' : '',
   });
 }
 
@@ -546,7 +526,7 @@ export function undoStep(host: WorkbenchHost): void {
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
   const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = state;
   const redoEntry: UndoEntry = {
-    draft, choices, imported, semantic, serial: last.serial,
+    draft, choices, imported, semantic, serial: last.serial, splices: last.splices,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
@@ -555,6 +535,7 @@ export function undoStep(host: WorkbenchHost): void {
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
   const basePatch: Partial<WorkbenchSnapshot> = {
     draft: last.draft,
+    editorWrite: last.splices && { base: draft, edits: last.splices, undo: true },
     choices: last.choices,
     imported: last.imported,
     history: nextHistory,
@@ -582,13 +563,14 @@ export function redoStep(host: WorkbenchHost): boolean {
   host.rt.future = host.rt.future.slice(0, -1);
   const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = host.getState();
   const back: UndoEntry = {
-    draft, choices, imported, semantic, serial: step.serial,
+    draft, choices, imported, semantic, serial: step.serial, splices: step.splices,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
     ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
   applyStep(host, {
     draft: step.draft,
+    editorWrite: step.splices && { base: draft, edits: step.splices },
     choices: step.choices,
     imported: step.imported,
     history: [...history.slice(-(MAX_UNDO - 1)), back],

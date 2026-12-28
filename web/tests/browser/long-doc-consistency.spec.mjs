@@ -125,6 +125,14 @@ test('structure highlights stay aligned through separator, in-core, cross-segmen
   await expect.poll(() => marks(page)).toEqual(markedAt([offsets[1] - 1, offsets[3]]));
   await settle(page);
   expect(await readEditorSelection(page, '#review-source')).toMatchObject({ start: source.length, end: source.length });
+  // Check the occurrence, not just the text, between two disjoint changes.
+  const at = offsets[1] + 3;
+  const selection = start => ({ start, end: start + 2, text: '今汐' });
+  await setEditorSelection(page, '#review-source', at + 1, at - 1);
+  await undo(page);
+  await expect.poll(() => readEditorSelection(page, '#review-source')).toEqual(selection(at));
+  await page.getByRole('button', { name: M.workspace.redo, exact: true }).click();
+  await expect.poll(() => readEditorSelection(page, '#review-source')).toEqual(selection(at - 1));
   await undo(page);
   await expect(rows(page)).toHaveCount(4);
   await expect.poll(() => marks(page)).toEqual(base);
