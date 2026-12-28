@@ -48,7 +48,7 @@ async function openTranslated(page, more = '') {
   await page.setViewportSize({ width: 1440, height: 900 });
   await openWorkbench(page, {
     capabilities: ['localized-terms-v1', 'localized-terms-candidates-v1', DOCUMENT],
-    translate: body => plan(body).text.split('\n\n').map(text => line(text[4])).join('\n\n'),
+    translate: (body, n) => more && n === 3 ? 'Revised line 3.' : plan(body).text.split('\n\n').map(text => line(text[4])).join('\n\n'),
   });
   await page.route('**/api/terms/localized?*', route => {
     const query = new URL(route.request().url()).searchParams;
@@ -143,5 +143,5 @@ test('paragraphs confirmed in the segment list keep their name, and their part i
   await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']));
   await again.click();
   await page.getByRole('button', { name: review.retranslateConfirm, exact: true }).click();
-  await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yanyang']));
+  await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']).replace(line(3), 'Revised line 3.'));
 });

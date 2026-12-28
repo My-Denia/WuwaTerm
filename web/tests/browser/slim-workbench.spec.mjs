@@ -207,14 +207,16 @@ test('a reopened half translation goes on from the next paragraph, and only when
   await expect(page.getByTestId('ask-missing')).toHaveCount(0);
   await expect(page.locator('.run-phase')).toHaveCount(0);
   expect(rec.translations).toHaveLength(2);
-  // Once words in the merged stretch are also changed, the line-count mismatch notice appears for those lines.
+  // The exact splice is inside the last unit. It retains its partner despite being on the same visual line.
   await page.locator('#review-target').evaluate(el => {
     const view = el.__cm6View ?? el.cmView?.view;
     const at = view.state.doc.toString().indexOf('Translated 2.');
     view.dispatch({ changes: { from: at, to: at + 'Translated 2.'.length, insert: 'Edited 2.' } });
   });
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1. Edited 2.');
-  await expect(page.getByText(fill(S.translateNotices.mismatch, { lines: '3–5' }))).toBeVisible();
+  await openPairs(page);
+  await expect(lane(page, 'source')).toContainText(['已对应 ↔ 1', '已对应 ↔ 2', '已对应 ↔ 3']);
+  await expect(lane(page, 'target').last()).toContainText('Edited 2.');
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   expect(rec.translations).toHaveLength(2);
 });
