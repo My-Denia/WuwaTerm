@@ -48,11 +48,16 @@ clients reopening the same file cannot allocate the same new unit ID.
   positions inside those bounds with their own layout, clamping in gaps.
   With no links they can follow scroll fraction. This read has no effect
   on confirmation, review or reuse.
-- `review_origins` is only needed on undo or redo when a later check
-  could fill an empty record. It identifies the ordered source units
-  covered in full. Two identical passages have distinct keys. An interval
-  cutting through a unit is ineligible. A key is never saved and never
-  replaces content, input and choice checks.
+- Merged review windows carry the exact confirmed links that apply
+  to their two cores, in relative scalar offsets. The whole-document
+  projection is available only in short mode. An absent list on a plain
+  text check delegates to automatic matching. An explicit empty list
+  forbids it. Unmerged local structure checks need neither projection.
+- `review_keys` is for late responses and undo or redo. The key covers
+  the document, ordered unit occurrences, both texts and the applicable
+  request links. It excludes absolute editor positions. A fragment of
+  a unit has no key. Bindings still check direction, status, choices and
+  service freshness. No key is saved.
 - `review_map` moves review choices and progress with the surviving
   source ranges. A boundary insertion precedes the old occurrence. A
   saved file without the editor's transaction can also recover a shifted
