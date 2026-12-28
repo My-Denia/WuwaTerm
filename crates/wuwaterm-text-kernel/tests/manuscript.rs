@@ -397,7 +397,7 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
     assert_eq!(rows[1]["receipt"], second["receipt"]);
     let confirmed = change(
         &edited,
-        json!({"op":"approve","marks":[[[2,5],{"origin":"confirmed"}]]}),
+        json!({"op":"approve","ids":[rows[1]["id"]],"direction":"zh-en"}),
     );
     assert!(read(&confirmed, json!({"op":"memory"}))[1]["previous"].is_null());
     let rerun = change(
@@ -410,4 +410,78 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
     assert_eq!(next[0]["receipt"], first["receipt"]);
     let saved = saved(&edited).to_string();
     assert!(!saved.contains("receipt") && !saved.contains("correction_from"));
+}
+
+#[test]
+fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph() {
+    let s = "A\nA";
+    let t = "X\nX";
+    let d = open(s, t);
+    let d = change(
+        &d,
+        json!({"op":"align","pairs":plan(&d)["proposed"],"action":"confirm"}),
+    );
+    let first = &saved(&d)["units"][0]["record"]["id"];
+    let confirmed = change(
+        &d,
+        json!({"op":"approve","ids":[first],"direction":"en-zh"}),
+    );
+    let p = read(&confirmed, json!({"op":"protection"}));
+    assert_eq!(p[0]["origin"], "manual"); // two separate units inside a single v6 paragraph
+    assert_eq!(
+        read(&confirmed, json!({"op":"protection","range":[2,3]})),
+        0
+    );
+    assert_eq!(
+        read(&confirmed, json!({"op":"protection","range":[0,1]})),
+        1
+    );
+    let d = execute(
+        None,
+        &json!({"op":"open","key":SECOND,"source":s,"target":t,"state":saved(&confirmed)})
+            .to_string(),
+    )
+    .unwrap()
+    .0
+    .unwrap();
+    let d = change(
+        &d,
+        json!({"op":"restore_protection","entries":p,"version":3}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":2,"text":""},{"side":"source","start":1,"end":1,"text":"\nA"}]}),
+    );
+    let rows = read(&d, json!({"op":"memory"}));
+    assert!(rows[0]["confirmed"].is_null());
+    assert_eq!(rows[1]["id"], *first);
+    assert_eq!(rows[1]["confirmed"], "en-zh");
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":1,"text":"Y"}]}),
+    );
+    let rows = read(&d, json!({"op":"memory"}));
+    assert!(rows[1]["confirmed"].is_null());
+    assert_eq!(rows[1]["protected"], true);
+    assert!(
+        execute(
+            Some(&d),
+            &json!({"op":"approve","ids":[first,"gone"],"direction":"en-zh"}).to_string()
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn a_legacy_target_hash_protects_unpaired_text_without_supplying_a_partner() {
+    use sha2::{Digest, Sha256};
+    let d = open("a\n\nb", "One\n\nTwo");
+    let e = json!({"target_index":0,"target_hash":format!("{:x}",Sha256::digest(b"Two")),"origin":"confirmed",
+        "source_hash":format!("{:x}",Sha256::digest(b"b")),"direction":"en-zh"});
+    let d = change(&d, json!({"op":"restore_protection","entries":[e]}));
+    let p = read(&d, json!({"op":"protection"}));
+    assert_eq!(p[0]["target_index"], 1);
+    assert_eq!(p[0]["origin"], "confirmed");
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(plan(&d)["pending"], json!([]));
 }

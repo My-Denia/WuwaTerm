@@ -15,10 +15,12 @@ use std::sync::{
 mod api;
 mod edit;
 mod plan;
+mod protection;
 mod review;
 mod state;
 
 pub use api::execute;
+use protection::{Detached, Direction};
 type Span = [usize; 2];
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
@@ -62,6 +64,10 @@ struct Reference {
 struct Record {
     id: Arc<str>,
     origin: Origin,
+    // An author confirmed this unit in this direction, including when a
+    // paragraph contains several units or one unit spans several paragraphs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    confirmed: Option<Direction>,
     // The source occurrence outlives a retranslation. A receipt belongs to
     // one particular answer. Neither session-only field goes to disk.
     #[serde(skip)]
@@ -99,7 +105,10 @@ impl Unit {
         self.record.before.is_some()
     }
     fn human(&self) -> bool {
-        matches!(self.record.origin, Hand | Memory | Imported)
+        self.record.origin == Imported || self.protected()
+    }
+    fn protected(&self) -> bool {
+        self.record.confirmed.is_some() || matches!(self.record.origin, Hand | Memory)
     }
     fn trust(&self) -> bool {
         self.t.is_some() && !self.stale() && self.record.origin != Doubt
@@ -108,6 +117,7 @@ impl Unit {
         self.t = None;
         let r = Arc::make_mut(&mut self.record);
         r.origin = origin;
+        r.confirmed = None;
         r.before = None;
         r.draft = None;
         r.refs.clear();
@@ -168,12 +178,6 @@ struct Seed {
     drafted: bool,
 }
 
-#[derive(Clone)]
-struct Approval {
-    range: Span,
-    kept: Value,
-}
-
 /// Session-only evidence of a cut, never an inference from the nth
 /// occurrence of matching text. Survives undo. Cannot travel with a file.
 #[derive(Clone)]
@@ -212,6 +216,7 @@ impl Session {
             record: Arc::new(Record {
                 receipt: matches!(origin, Machine | Memory).then(|| id.clone()),
                 correction_from: None,
+                confirmed: None,
                 id,
                 origin,
                 before: None,
@@ -231,7 +236,8 @@ pub struct Document {
     units: Arc<Vec<Unit>>,
     // Disconnected target intervals left behind by a deleted source.
     orphans: Arc<Vec<Span>>,
-    approvals: Arc<Vec<Approval>>,
+    // Old files may protect text that has no bilingual link.
+    detached: Arc<Vec<Detached>>,
     cut: Option<Arc<Cut>>,
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
@@ -351,7 +357,7 @@ impl Document {
             target: Rope::from_str(&target),
             units: Arc::default(),
             orphans: Arc::default(),
-            approvals: Arc::default(),
+            detached: Arc::default(),
             cut: None,
             tickets: Arc::default(),
             inferred: false,
@@ -413,7 +419,7 @@ impl Document {
         let prior = std::mem::take(&mut self.units);
         self.target = Rope::from_str(&target);
         self.tickets = Arc::default();
-        self.approvals = Arc::default();
+        self.detached = Arc::default();
         self.cut = None;
         self.orphans = Arc::default();
         self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
