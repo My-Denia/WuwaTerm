@@ -67,8 +67,9 @@ import { directionOf } from './direction.js';
 
 export function shouldConfirmImport(host: WorkbenchHost): boolean {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
-  const canonical = canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
   const holdsWork = workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles);
+  if (importedCanonical === null) return holdsWork || downloadedCanonical !== null;
+  const canonical = canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
   const saveView = manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
   return leaveGuardActive({ view: saveView });
 }

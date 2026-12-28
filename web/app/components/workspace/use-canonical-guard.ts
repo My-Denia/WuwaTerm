@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { createCanonicalComputer, type CanonicalComputer } from '../../../lib/canonical-worker-client';
+import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
+import { createCanonicalComputer, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
 import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
@@ -51,140 +51,63 @@ export function useCanonicalAndLeaveGuard(options: {
   const stayLeaveButton = useRef<HTMLButtonElement>(null);
   const leaveBypass = useRef(false);
 
-  const canonicalComputerRef = useRef<CanonicalComputer | null>(null);
-  const canonicalGenRef = useRef(0);
-  const canonicalPendingRef = useRef(false);
-  const prevSavedMarkersRef = useRef({ importedCanonical, downloadedCanonical, resetSignal });
-  const [canonicalState, setCanonicalState] = useState<{
-    value: string | null;
-    computed: boolean;
-    forDraft: Draft | null;
-    forChoices: Choice[] | null;
-    forReports: Snapshot[] | null;
-    forSemantic: SemanticState | null;
-    forBasis: SessionBasis | null;
-    forFormatEnvelope: FormatEnvelopeV6 | null;
-    forEntityProfiles: readonly EntityProfile[] | null;
-  }>({
-    value: null,
-    computed: false,
-    forDraft: null,
-    forChoices: null,
-    forReports: null,
-    forSemantic: null,
-    forBasis: null,
-    forFormatEnvelope: null,
-    forEntityProfiles: null,
-  });
+  // A profile-only file can diverge by becoming empty. Compare the exact
+  // inputs of a save, including a new ownership snapshot with identical text.
+  const baseline = importedCanonical !== null || downloadedCanonical !== null;
+  const track = holdsWork || baseline;
+  const input = useMemo<CanonicalInput | null>(
+    () => track ? { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } : null,
+    [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles],
+  );
+  const computer = useRef<CanonicalComputer | null>(null);
+  const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
+  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null } | null>(null);
+  const current = result?.input === input;
+  const canonical = current ? result.value : null;
+  const saveView = !input ? 'empty' : current
+    ? manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical })
+    : baseline ? 'diverged' : 'page-only';
 
   useEffect(() => {
-    const computer = createCanonicalComputer();
-    canonicalComputerRef.current = computer;
+    const instance = createCanonicalComputer();
+    computer.current = instance;
     return () => {
-      computer.dispose();
-      canonicalComputerRef.current = null;
+      instance.dispose();
+      computer.current = null;
     };
   }, []);
 
-  // Track canonical save state whenever the page holds work OR has an imported/downloaded baseline
-  // (e.g. clearing the last character profile on an imported profile-only v7 manuscript must still diverge).
-  const trackSaveState = holdsWork || importedCanonical !== null || downloadedCanonical !== null;
-
-  // Offload expensive canonicalOf() serialization/validation to a debounced Web Worker
-  // (small drafts stay on a microtask with zero Worker network overhead) and bind
-  // each result strictly to its exact manuscript snapshot.
   useEffect(() => {
-    if (!trackSaveState) {
-      canonicalGenRef.current += 1;
-      canonicalPendingRef.current = false;
-      const timer = setTimeout(() => {
-        setCanonicalState(prev => (!prev.computed && prev.value === null ? prev : {
-          value: null,
-          computed: false,
-          forDraft: null,
-          forChoices: null,
-          forReports: null,
-          forSemantic: null,
-          forBasis: null,
-          forFormatEnvelope: null,
-          forEntityProfiles: null,
-        }));
-      }, 0);
-      return () => clearTimeout(timer);
-    }
-    const gen = ++canonicalGenRef.current;
-    canonicalPendingRef.current = true;
-    const markersChanged =
-      prevSavedMarkersRef.current.importedCanonical !== importedCanonical
-      || prevSavedMarkersRef.current.downloadedCanonical !== downloadedCanonical
-      || prevSavedMarkersRef.current.resetSignal !== resetSignal;
-    prevSavedMarkersRef.current = { importedCanonical, downloadedCanonical, resetSignal };
-    const delayMs = markersChanged ? 0 : 120;
-    const inputSnap = { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles };
+    const previous = markers.current;
+    markers.current = { importedCanonical, downloadedCanonical, resetSignal };
+    if (current) return;
+    const immediate = !input || previous.importedCanonical !== importedCanonical
+      || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
+    let cancelled = false;
     const timer = setTimeout(() => {
-      const computer = canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true });
-      void computer.compute(inputSnap).then(result => {
-        if (canonicalGenRef.current !== gen) return;
-        canonicalPendingRef.current = false;
-        setCanonicalState({
-          value: result,
-          computed: true,
-          forDraft: inputSnap.draft,
-          forChoices: inputSnap.choices,
-          forReports: inputSnap.reports,
-          forSemantic: inputSnap.semantic,
-          forBasis: inputSnap.basis,
-          forFormatEnvelope: inputSnap.formatEnvelope,
-          forEntityProfiles: inputSnap.entityProfiles,
-        });
+      if (!input) return setResult(null);
+      void computer.current!.compute(input).then(value => {
+        if (!cancelled) setResult({ input, value });
       });
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [trackSaveState, holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical, resetSignal]);
+    }, immediate ? 0 : 120);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [input, current, importedCanonical, downloadedCanonical, resetSignal]);
 
-  const canonicalMatchesCurrent = canonicalState.computed
-    && canonicalState.forDraft === draft
-    && canonicalState.forChoices === choices
-    && canonicalState.forReports === reports
-    && canonicalState.forSemantic === semantic
-    && canonicalState.forBasis === basis
-    && canonicalState.forFormatEnvelope === formatEnvelope
-    && canonicalState.forEntityProfiles === entityProfiles;
-  const canonical = canonicalMatchesCurrent ? canonicalState.value : null;
-  const saveView = !trackSaveState
-    ? 'empty'
-    : !canonicalMatchesCurrent
-      ? (importedCanonical !== null || downloadedCanonical !== null ? 'diverged' : 'page-only')
-      : manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
-  const savedLocallyCurrent = localDraftSavedCanonical !== null && canonical !== null && canonical === localDraftSavedCanonical;
-  const manuscriptGuard = savedLocallyCurrent ? checkInFlight : leaveGuardActive({ view: saveView, checkInFlight });
-  const guard = manuscriptGuard || hasSidebarUnsaved;
-  const liveLeaveGuardRef = useRef(() => guard);
-  const liveComputeCanonicalSyncRef = useRef<() => string | null>(() => null);
-  const liveComputeCanonicalAsyncRef = useRef<() => Promise<string | null>>(async () => null);
-  useEffect(() => {
-    const inputSnap = { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles };
-    liveComputeCanonicalSyncRef.current = () => {
-      if (!trackSaveState) return null;
-      return !canonicalMatchesCurrent || canonicalPendingRef.current
-        ? (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).computeSync(inputSnap)
-        : canonicalState.value;
-    };
-    liveComputeCanonicalAsyncRef.current = () => {
-      if (!trackSaveState) return Promise.resolve(null);
-      if (canonicalMatchesCurrent && !canonicalPendingRef.current) return Promise.resolve(canonicalState.value);
-      return (canonicalComputerRef.current ?? createCanonicalComputer({ disableWorker: true })).compute(inputSnap);
-    };
-    liveLeaveGuardRef.current = () => {
-      if (hasSidebarUnsaved) return true;
-      if (!trackSaveState) return checkInFlight;
-      const latestCanonical = liveComputeCanonicalSyncRef.current();
-      if (localDraftSavedCanonical !== null && latestCanonical !== null && latestCanonical === localDraftSavedCanonical) {
-        return checkInFlight;
-      }
-      const liveView = manuscriptSaveView({ holdsWork, canonical: latestCanonical, importedCanonical, downloadedCanonical });
-      return leaveGuardActive({ view: liveView, checkInFlight });
-    };
+  function computeCanonicalAsync() {
+    if (!input || current) return Promise.resolve(canonical);
+    return computer.current!.compute(input);
+  }
+
+  // Navigation can arrive before the debounced worker. Only an import
+  // or a confirmed local save can make it safe to leave without asking.
+  const shouldGuard = useEffectEvent(() => {
+    if (hasSidebarUnsaved || checkInFlight) return true;
+    if (!input) return false;
+    if (importedCanonical === null && localDraftSavedCanonical === null) return true;
+    const latest = current ? canonical : computer.current!.computeSync(input);
+    if (latest !== null && latest === localDraftSavedCanonical) return false;
+    const view = manuscriptSaveView({ holdsWork, canonical: latest, importedCanonical, downloadedCanonical });
+    return leaveGuardActive({ view, checkInFlight });
   });
 
   useEffect(() => {
@@ -202,7 +125,7 @@ export function useCanonicalAndLeaveGuard(options: {
       if (!(anchor instanceof HTMLAnchorElement)) return;
       const url = unloadUrl(anchor);
       if (!url) return;
-      if (!liveLeaveGuardRef.current()) return;
+      if (!shouldGuard()) return;
       event.preventDefault();
       event.stopPropagation();
       setPendingLeaveUrl(url);
@@ -220,7 +143,7 @@ export function useCanonicalAndLeaveGuard(options: {
   useEffect(() => {
     function onBeforeUnload(event: BeforeUnloadEvent) {
       if (leaveBypass.current) return;
-      if (!liveLeaveGuardRef.current()) return;
+      if (!shouldGuard()) return;
       event.preventDefault();
       event.returnValue = '1';
     }
@@ -237,7 +160,7 @@ export function useCanonicalAndLeaveGuard(options: {
 
   return {
     canonical,
-    computeCanonicalAsync: () => liveComputeCanonicalAsyncRef.current(),
+    computeCanonicalAsync,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };

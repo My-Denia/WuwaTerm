@@ -420,7 +420,8 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
         queueMicrotask(() => errorListener?.(new Event('error')));
         return;
       }
-      const canonical = canonicalOf(payload.draft, payload.choices, payload.reports, payload.semantic, payload.basis);
+      const { draft, choices, reports, semantic, basis, ...extras } = structuredClone(payload);
+      const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
       queueMicrotask(() => messageListener?.({ data: { id: payload.id, canonical } }));
     },
     terminate() {
