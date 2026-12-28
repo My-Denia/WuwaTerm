@@ -755,6 +755,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     side: 'source' | 'target';
     span: Span | null;
     anchorRect: ContextInspectTrigger['anchorRect'];
+    targetSpan?: Span;
   }) => {
     const cleaned = input.surface.trim();
     if (!cleaned || Array.from(cleaned).length > 200) return;
@@ -768,6 +769,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         side: input.side,
         span: input.span,
         anchorRect: input.anchorRect,
+        targetSpan: input.targetSpan,
       },
     });
   }, [doc, resetSignal]);
@@ -802,8 +804,9 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       side,
       span: { start: info.highlight.start, end: info.highlight.end, text: surface },
       anchorRect: info.anchorRect,
+      targetSpan: deferred.draft === doc.getSnapshot().draft ? info.highlight.targetSpan : undefined,
     });
-  }, [openContextInspect]);
+  }, [openContextInspect, doc, deferred.draft]);
   const openConcordanceFromSelection = useCallback(() => {
     const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
     const targetFocused = Boolean(activeEl && activeEl.closest?.('[data-editor-id="review-target"], #review-target'));

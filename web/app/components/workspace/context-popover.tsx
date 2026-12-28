@@ -26,6 +26,7 @@ export type ContextInspectTrigger = {
   surface: string;
   side: 'source' | 'target';
   span: Span | null;
+  targetSpan?: Span;
   anchorRect: EditorAnchorRect | null;
 };
 
@@ -593,7 +594,8 @@ function TargetCorrection({
 }) {
   const c = msg(lang).contextInspect;
   const target = trigger.draft.target;
-  const [query, setQuery] = useState(trigger.side === 'target' ? trigger.surface : '');
+  const origin = trigger.side === 'target' ? trigger.span : trigger.targetSpan;
+  const [query, setQuery] = useState(origin?.text.trim() ?? '');
   const [replacement, setReplacement] = useState(rendering === query ? '' : rendering);
   const [picks, setPicks] = useState<Set<number> | null>(null);
   const [page, setPage] = useState<number | null>(null);
@@ -601,7 +603,7 @@ function TargetCorrection({
   const search = query.trim();
   const matches = useMemo(() => search === targetTerm ? hits : findScalarSpans(target, search),
     [search, targetTerm, hits, target]);
-  const anchor = trigger.side === 'target' && search === trigger.surface ? trigger.span : null;
+  const anchor = search === origin?.text.trim() ? origin : null;
   const focus = useMemo(() => anchor
     ? matches.findIndex(hit => hit.start >= anchor.start && hit.end <= anchor.end)
     : matches.length === 1 ? 0 : -1, [anchor, matches]);
@@ -610,6 +612,10 @@ function TargetCorrection({
   const selected = picks ?? new Set(focus < 0 ? [] : [focus]);
   const checked = Array.from(selected, index => matches[index]!).filter(hit => hit.text !== replacement);
   const all = selected.size === matches.length;
+  const active = useRef<HTMLLabelElement>(null);
+  useLayoutEffect(() => {
+    if (page === null) active.current?.scrollIntoView({ block: 'nearest' });
+  }, [focus, page]);
 
   function apply() {
     if (stale || !replacement.trim() || !checked.length) return;
@@ -653,7 +659,10 @@ function TargetCorrection({
           const snippet = compactScalarContext(target, hit, 19);
           if (!snippet) return null;
           const changed = hit.text !== replacement;
-          return <label className="context-apply-row" key={hit.start} aria-current={index === focus || undefined}>
+          const before = snippet.before.slice(snippet.before.lastIndexOf('\n') + 1);
+          const after = snippet.after.split('\n', 1)[0];
+          return <label className="inline-check context-apply-row" key={hit.start}
+            ref={index === focus ? active : null} aria-current={index === focus || undefined}>
             <input type="checkbox" checked={changed && selected.has(index)} disabled={!changed}
               onChange={e => {
                 const next = new Set(selected);
@@ -662,9 +671,9 @@ function TargetCorrection({
                 setPicks(next);
               }} />
             <small>{index + 1}</small>
-            <span>{snippet.clippedBefore && '…'}{snippet.before}
+            <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
               {replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
-              {snippet.after}{snippet.clippedAfter && '…'}</span>
+              {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
           </label>;
         })}
       </div>
