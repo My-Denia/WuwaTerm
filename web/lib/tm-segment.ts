@@ -3,7 +3,8 @@
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
-import { scalarOffset, type Draft, type ScalarOffset, type Span, type Splice } from './workbench-model.ts';
+import { WuwaTermKernelError } from './wasm/index.mjs';
+import { scalarOffset, type Draft, type ScalarOffset, type Span } from './workbench-model.ts';
 
 export type TmSegment = {
   index: number;
@@ -34,13 +35,6 @@ export type TmSegmentCursor =
   | { kind: 'index'; index: number }
   | { kind: 'offset'; side: 'source' | 'target'; offset: number };
 
-export type TmApplySegmentResult = {
-  target: string;
-  alignments: Draft['alignments'];
-  splice: Splice | null;
-  applied: boolean;
-  reason: 'replaced' | 'inserted' | 'unaligned_target' | 'multi_paragraph_suggestion';
-};
 export type TmSegmentAlignmentStatus = {
   status: 'ok' | 'updating' | 'alignment_ambiguous' | 'partly_translated' | 'target_cursor_unaligned';
 };
@@ -149,13 +143,13 @@ export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: 
   if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot !== current[slot.index])) return null;
   const matches = choices.map(({ slot: { sourceSpan: s, targetSpan: t }, text }): Reuse =>
     [[s.start, s.end], t ? [t.start, t.end] : null, text]);
-  const { document, writes } = reuse(documentOf(draft), matches);
-  const next = { ...draft, target: document.target, alignments: null };
-  setDocument(next, document);
-  const one = writes.length === 1 ? writes[0] : null;
-  const splice = one ? {
-    start: scalarOffset(one.at), oldEnd: scalarOffset(one.over?.[1] ?? one.at),
-    newEnd: scalarOffset(one.at + offsets(one.written).length),
-  } : null;
-  return { draft: next, splice };
+  try {
+    const { document, splices } = reuse(documentOf(draft), matches);
+    const next = { ...draft, target: document.target, alignments: null };
+    setDocument(next, document);
+    return { draft: next, splices };
+  } catch (error) {
+    if (error instanceof WuwaTermKernelError) return null;
+    throw error;
+  }
 }

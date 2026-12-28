@@ -23,7 +23,7 @@ import {
   type ConcordanceSeed,
 } from '../concordance-panel';
 import { KnowledgeLookup, type KnowledgeLookupPersisted, type KnowledgeLookupRequestManager } from '../knowledge-lookup';
-import { MyMemory, type ApplySuggestionOutcome, type TmDictionaryStatusView, type TmPersistenceAdapter } from '../my-memory';
+import { MyMemory, type TmDictionaryStatusView, type TmPersistenceAdapter } from '../my-memory';
 import { MyTerms, type MyTermsPersisted, type TermbaseDraftSeed, type TermbaseExternalFeedback } from '../my-terms';
 import { QuickTermLookup, type TermSeed, type QuickTermLookupPersisted, type QuickTermLookupRequestManager } from '../quick-term-lookup';
 import { ConsistencyLqaLayer, StructureLayer, SubtitleQaLayer, TargetedReviewLayer } from '../review-layers';
@@ -74,7 +74,7 @@ export type SharedToolsProps = {
   tmEntries: TmEntry[];
   onTmEntriesChange: Dispatch<SetStateAction<TmEntry[]>>;
   onTmSavedBaseline?: (entries: readonly TmEntry[]) => void;
-  onApplyMemorySuggestion: (text: string) => ApplySuggestionOutcome | boolean | void;
+  onApplyMemorySuggestion: (text: string) => boolean;
   onSelectTmSegment: (index: number) => void;
   tmOpen: boolean;
   onTmOpenChange: Dispatch<SetStateAction<boolean>>;

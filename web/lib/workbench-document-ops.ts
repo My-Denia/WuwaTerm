@@ -27,7 +27,7 @@ import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { adopt, memorySlots, receiptAt, type TmApplySegmentResult } from './tm-segment.ts';
+import { adopt, memorySlots, receiptAt } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -257,20 +257,14 @@ export function recordAlignment(
   return true;
 }
 
-export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {
+export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): boolean {
   const state = host.getState();
   const { draft, reports } = state;
   const sourceSegments = memorySlots(draft);
   const slot = sourceSegments[activeIndex];
   const applied = slot && adopt(draft, [{ slot, text: suggestionText }]);
-  if (!applied) {
-    return { target: draft.target, alignments: draft.alignments, splice: null, applied: false, reason: 'unaligned_target' };
-  }
+  if (!applied) return false;
   const nextDraft = applied.draft;
-  const outcome: TmApplySegmentResult = {
-    target: nextDraft.target, alignments: nextDraft.alignments, applied: true, splice: applied.splice,
-    reason: slot.targetSpan ? 'replaced' : 'inserted',
-  };
   const message = reports.length ? 'editedText' : '';
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
@@ -280,7 +274,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
     draft: nextDraft,
-    ...(outcome.splice ? { splices: { target: [outcome.splice] } } : {}),
+    splices: { target: applied.splices },
     notice: message,
     remember: true,
     extraPatch: () => {
@@ -312,7 +306,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
           entryKind: 'tm_reuse',
           translationKind: 'tm',
           sourceText: draft.source,
-          targetText: outcome.target,
+          targetText: nextDraft.target,
           sourceRevision: nextSourceRevision,
           targetRevision: nextTargetRevision,
           references: emptyPromptReferencesData(),
@@ -322,7 +316,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
       return patch;
     },
   });
-  return outcome;
+  return true;
 }
 
 export function chooseFinding(host: WorkbenchHost, finding: Finding, candidate: Candidate | null): void {

@@ -660,9 +660,17 @@ async function startIncrementalTmTranslateRun(
     // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
     // still says what was looked up.
 
-    const updatedDraft = reusedUnits.length
-      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))!.draft
-      : base;
+    const filled = reusedUnits.length
+      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))
+      : null;
+    if (reusedUnits.length && !filled) {
+      host.setState({ notice: 'sem:segmentApart' });
+      return true;
+    }
+    const updatedDraft = filled?.draft ?? base;
+    // A replacement starts from a different (empty) target. Its offsets
+    // cannot describe an edit of the previous translation.
+    const splices = filled && !replaceAll ? { target: filled.splices } : undefined;
 
     const curStructure = host.getState().structure;
     let structureCheckStatus: TmRunReceipt['structureCheckStatus'] = 'skipped';
@@ -814,6 +822,7 @@ async function startIncrementalTmTranslateRun(
       const { sourceRevision, targetRevision } = nextDraftRevisions(curStateAfterCheck, updatedDraft);
       host.commit({
         draft: updatedDraft,
+        splices,
         remember: true,
         notice: isTranslated(updatedDraft) ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
@@ -867,6 +876,7 @@ async function startIncrementalTmTranslateRun(
         : { sourceRevision: curStateAfterCheck.sourceRevision, targetRevision: curStateAfterCheck.targetRevision };
       serial = host.commit({
         draft: committedDraft,
+        splices,
         remember: true,
         notice: null,
         extraPatch: () => ({

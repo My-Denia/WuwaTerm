@@ -41,19 +41,6 @@ type PromoteBarState =
   | { status: 'saved'; source: string; target: string; previousTarget?: string; duplicate?: boolean; scopeKey: string }
   | { status: 'error'; text: string; scopeKey: string };
 
-export type ApplySuggestionOutcome = {
-  applied: boolean;
-  reason?:
-    | 'replaced'
-    | 'inserted'
-    | 'unaligned_target'
-    | 'target_fewer_paragraphs'
-    | 'multi_paragraph_suggestion'
-    | 'target_gap_occupied'
-    | 'whitespace_target_alignment'
-    | 'cleared_alignments_skip';
-};
-
 export type TmLiveBasis = {
   currentTermsDbRevision: string | null;
   currentGameVersion: string | null;
@@ -103,7 +90,7 @@ type Props = {
   setEntries: Dispatch<SetStateAction<TmEntry[]>>;
   /** Called with the exact entries snapshot after a clean file replace import or export (public-mode leave guard). */
   onSavedBaseline?: (entries: readonly TmEntry[]) => void;
-  onApplySuggestion: (targetText: string) => ApplySuggestionOutcome | boolean | void;
+  onApplySuggestion: (targetText: string) => boolean;
   onSelectSegment?: (index: number) => void;
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -565,15 +552,8 @@ export function MyMemory({
     // Tier 2 (Manual reference apply): recheck display freshness at click time.
     const liveBasis = getDisplayBasis ? getDisplayBasis() : { currentTermsDbRevision, currentGameVersion };
     const liveMatch = recheckTmMatchFreshness(match, liveBasis);
-    const outcome = onApplySuggestion(match.entry.target_text);
-    const applied = typeof outcome === 'boolean' ? outcome : outcome ? outcome.applied : true;
-    if (!applied) {
-      const reason = typeof outcome === 'object' && outcome ? outcome.reason : undefined;
-      if (reason === 'multi_paragraph_suggestion') {
-        failure(t.errors.multiParagraphSuggestion);
-      } else {
-        failure(t.errors.segmentAlignmentRequired);
-      }
+    if (!onApplySuggestion(match.entry.target_text)) {
+      failure(t.errors.segmentAlignmentRequired);
       return;
     }
     if (isMultiSegment) {

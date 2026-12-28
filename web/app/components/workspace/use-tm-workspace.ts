@@ -335,11 +335,10 @@ export function useTmWorkspace(options: {
 
   const applyMemorySuggestion = useCallback((suggestionText: string) => {
     if (doc.getSnapshot().draft !== deferredTmSegmentInput.draft || tmCursor !== deferredTmSegmentInput.tmCursor) return false;
-    const outcome = doc.applyMemorySuggestion(activeTmSegment.index, suggestionText);
-    if (!outcome.applied) return outcome;
+    if (!doc.applyMemorySuggestion(activeTmSegment.index, suggestionText)) return false;
     setTmCursor({ kind: 'index', index: activeTmSegment.index });
     onFocusTarget();
-    return outcome;
+    return true;
   }, [doc, deferredTmSegmentInput, tmCursor, activeTmSegment.index, setTmCursor, onFocusTarget]);
 
   const getTermPromoteContext = useCallback((direction: TmDirection, segmentIndex: number, source: string, target: string): {

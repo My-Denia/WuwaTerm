@@ -105,7 +105,7 @@ export type AutoPropagateSkippedSegment = {
 
 export type AutoPropagateDraftResult = {
   draft: Draft;
-  singleSplice: Splice | null;
+  splices: Splice[];
   applied: number;
   appliedSegments: number[];
   skippedProtected: number;
@@ -798,7 +798,7 @@ export function applyAutoPropagateToDraft(options: {
   const { draft, sourceSegmentIndex, sourceText, targetText } = options;
   const emptyResult: AutoPropagateDraftResult = {
     draft,
-    singleSplice: null,
+    splices: [],
     applied: 0,
     appliedSegments: [],
     skippedProtected: 0,
@@ -909,6 +909,6 @@ export function applyAutoPropagateToDraft(options: {
     draft: result.draft,
     applied: eligibleSlots.length,
     appliedSegments: eligibleSlots.map(slot => slot.index),
-    singleSplice: result.splice,
+    splices: result.splices,
   };
 }
