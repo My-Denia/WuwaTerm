@@ -77,6 +77,32 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
 }
 
 #[test]
+fn bulk_unlink_skip_and_queue_keep_occurrence_boundaries_and_ids() {
+    let d = open("甲\n甲\n甲", "A\nA\nA");
+    let mut d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let ids = |d: &Document| {
+        read(d, json!({"op":"memory"}))
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    let first = ids(&d);
+    for action in ["release", "omit", "pending"] {
+        d = change(
+            &d,
+            json!({"op":"align","action":action,"pairs":[{"source":{"start":0,"end":5}}]}),
+        );
+        assert_eq!(ids(&d), first);
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "A\nA\nA");
+    }
+}
+
+#[test]
 fn one_target_must_never_be_offered_to_two_disjoint_ranges() {
     let d = open("A\nB\nC", "One");
     let pair = json!({"source":{"start":2,"end":3}});
@@ -109,9 +135,17 @@ fn a_decision_about_an_arbitrary_span_survives_reopen_and_invalidates_the_old_de
         &linked,
         json!({"op":"align","pairs":[pair],"action":"release"}),
     );
-    assert_eq!(
-        saved(&unlinked)["units"][0]["record"]["id"],
+    // The group no longer exists. The two split occurrences cannot use
+    // its history and the untouched neighbour still has its original id.
+    let split = saved(&unlinked);
+    assert_eq!(split["units"].as_array().unwrap().len(), 3);
+    assert_ne!(
+        split["units"][0]["record"]["id"],
         file["units"][0]["record"]["id"]
+    );
+    assert_eq!(
+        split["units"][2]["record"]["id"],
+        file["units"][1]["record"]["id"]
     );
     assert_eq!(plan(&unlinked)["done"], json!([]));
     for d in [&linked, &unlinked] {
