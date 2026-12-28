@@ -1,3 +1,4 @@
+import { lane, openPairs } from '../helpers/editor.mjs';
 // Resumable long-manuscript term review (contracts/manuscript-v3/SPEC.md, "Runtime: reopening and re-checking").
 // Every request count below is derived from a SPEC step, named beside it. Synthetic text only; the routes are local fakes.
 import { test, expect } from '@playwright/test';
@@ -177,7 +178,7 @@ test('an edit re-checks only that segment, in the session and after save and reo
   const saved = (await downloadFrom(page, '保存稿件')).text;
   expect(JSON.parse(saved).segments.map(r => r.status)).toEqual(['done', 'done', 'pending', 'pending']);
   const { page: again, rec: rec2 } = await reopen(context, saved);
-  expect(await termStates(again)).toEqual(['saved', 'saved', 'pending', 'pending']);
+  await expect.poll(() => termStates(again)).toEqual(['saved', 'saved', 'pending', 'pending']);
   // Step 4: the probe goes to the first segment that needs a check (segment 3). Step 6 second bullet: a pending record is
   // checked without resolutions, then once more with the kept choice; segment 4 has no choice, so one request.
   await run(again, rec2, 3);
@@ -261,7 +262,8 @@ test('an admitted translation rate limit advises a wait and only continues manua
     ['清晨，巡查队从旧码头出发。昨夜的潮水漫过了石阶，系船柱旁还挂着一缕水草。', 'At dawn the patrol left the old pier. The tide had covered the steps overnight, leaving a strand of weed on the mooring post.'],
     ['午后，风向转北。我们绕过防波堤，在灯塔下找到了失踪的浮标。', 'The wind turned north in the afternoon. We rounded the breakwater and found the missing buoy below the lighthouse.'],
     ['入夜前，渡船恢复通行。值班员在地图上标出浅滩，提醒明早的船只绕行。', 'Ferry service resumed before dark. The watch officer marked the shoal on the chart so the morning boats could steer clear.'],
-  ];
+  ].map(([text, en]) => [text.repeat(Math.ceil(1100 / text.length)), en]);
+  // Three real requests even when adjacent pending units are submitted as one scope.
   const paragraphs = [title, ...sections.map(([text]) => text)];
   const source = paragraphs.join('\n\n');
   const alignments = paragraphs.map((text, i) => {
@@ -282,7 +284,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
   const reason = fill(S.translationRateLimit, { n: 37, button: S.resumeTranslate });
   await expect(status(page)).toHaveText(`${reason} ${fill(M.failure.requestId, { id: 'synthetic-limit' })}`);
-  const completed = [target, sections[0][1]].join('\n\n');
+  const completed = [target, sections[0][1], ''].join('\n\n');
   await expectEditorValue(page, '#review-target', completed);
   await expect(page.locator('.mismatch-banner')).toHaveCount(0);
   await expect(resume).toHaveCount(1);
@@ -333,7 +335,7 @@ test('the segment translation run shows waiting, retrying, paused and failed apa
   expect(rec.translations.map(b => plan(b).text)).toEqual([1, 2, 2, 3].map(i => zhParagraph(i)));
 });
 
-test('segment checks send alignments by the SPEC rule, and automatic correspondence omits them again', async ({ page }) => {
+test('segment checks send trusted local spans and release only changes the selected unit', async ({ page }) => {
   const rec = await openWorkbench(page, { capabilities: [] });
   const paragraphs = [1, 2].map(termParagraph);
   const translations = [1, 2].map(i => termTargetParagraph(i));
@@ -350,19 +352,17 @@ test('segment checks send alignments by the SPEC rule, and automatic corresponde
   rec.reviews.forEach((body, i) => expect(body.alignments).toEqual([
     { source: { start: 0, end: paragraphs[i].length, text: paragraphs[i] }, target: { start: 0, end: translations[i].length, text: translations[i] } },
   ]));
-  await page.locator('.alignment-panel summary').click();
-  await page.getByRole('button', { name: M.review.alignmentClear, exact: true }).click();
-  // [] is a real input that differs from omitting the key: the alignment input changed, so both results are stale.
-  await expect.poll(() => termStates(page)).toEqual(['stale', 'stale']);
-  await run(page, rec, 4);
-  expect(rec.reviews.slice(2).map(b => b.alignments)).toEqual([[], []]);
-  await page.getByRole('button', { name: S.useAutoAlignment, exact: true }).click();
-  await expect(page.getByRole('button', { name: S.useAutoAlignment, exact: true })).toHaveCount(0);
-  await run(page, rec, 6);
-  expect(rec.reviews.slice(4).map(b => Object.hasOwn(b, 'alignments'))).toEqual([false, false]);
-  // The switch is one undoable edit.
+  await openPairs(page);
+  const rows = lane(page, 'source');
+  await rows.first().click();
+  await page.getByRole('button', { name: M.review.alignmentRemove, exact: true }).click();
+  await expect(rows.first()).toContainText(M.review.uncertain);
+  await expect(rows.nth(1)).toContainText(M.review.paired);
+  await expect.poll(() => termStates(page)).toEqual(['stale', 'current']);
+  // Release is a document edit. Undo restores the original link without another request.
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
-  await expect(page.getByRole('button', { name: S.useAutoAlignment, exact: true })).toBeVisible();
+  await expect(rows.filter({ hasText: M.review.paired })).toHaveCount(2);
+  expect(rec.reviews).toHaveLength(2);
 });
 
 test('a handled semantic suggestion stays handled after saving a v3 manuscript, reopening it and reviewing again', async ({ page, context }) => {

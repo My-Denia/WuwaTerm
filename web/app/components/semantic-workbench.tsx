@@ -1,5 +1,7 @@
 'use client';
 
+import { isTranslated, pairingKnown } from '../../lib/draft-ownership';
+
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
@@ -32,6 +34,7 @@ import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
 import { longExportRows as rowsOf } from '../../lib/workbench-persistence';
 import { historyEntryMatchesLive, isRunActive, liveSegmentMatchesView, PRECEDENTS_DEFAULT_ON, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
+import { receiptAt } from '../../lib/tm-segment';
 import type { Decision, Draft, LongCtx, LongState, Pair, PairView, Placed, PromptReferenceRecord, RecordView, Region, RunItem, RunState, SemanticDecisionKind, SemanticState, Span } from '../../lib/workbench-model';
 import { findMatchingTermbaseEntry, type TermbaseDirection, type TermbaseEntry } from '../../lib/termbase';
 import { directionOf } from '../../lib/direction.js';
@@ -566,7 +569,7 @@ export function SemanticWorkbench(props: Props) {
   );
   // The controller reads the run for this answer: what it finished or left off counts as much as the texts.
   const resumableText = useMemo(
-    () => panelActive && !translateBlankLong && (long || !!deferredDraft.alignments?.length)
+    () => panelActive && !translateBlankLong && (long || pairingKnown(deferredDraft))
       && !!run && doc.resumableTranslate(deferredDraft) === 'known',
     [panelActive, translateBlankLong, long, doc, deferredDraft, run],
   );
@@ -917,37 +920,23 @@ export function SemanticWorkbench(props: Props) {
         data-reused={tmReceipt.reused}
         data-model-calls={tmReceipt.modelCalls}
         data-retranslated={tmReceipt.retranslated}
-        data-pending-retranslate={tmReceipt.pendingRetranslate}
         data-demoted={tmReceipt.demotedByStructureCheck}
         data-structure-status={tmReceipt.structureCheckStatus}
         role="status"
         aria-live="polite"
       >
-        <h4>{s.tmReceipt.title}</h4>
         <p className="tm-receipt-summary">
-          {fill(s.tmReceipt.summary, {
-            reused: tmReceipt.reused,
-            baseline: tmReceipt.baselineRequests,
-            modelCalls: tmReceipt.modelCalls,
-            retranslated: tmReceipt.retranslated,
-          })}
-          {tmReceipt.pendingRetranslate > 0
-            ? fill(s.tmReceipt.pendingSuffix, { pending: tmReceipt.pendingRetranslate })
-            : ''}
+          {fill(s.tmReceipt.summary, { reused: tmReceipt.reused })}
+          {tmReceipt.modelCalls !== null && !runActive && (tmReceipt.modelCalls > 0 || tmReceipt.retranslated > 0)
+            && fill(s.tmReceipt.calls, { n: tmReceipt.modelCalls })}
         </p>
-        {tmReceipt.modelCalls === 0 && tmReceipt.pendingRetranslate === 0 && (
+        {tmReceipt.modelCalls === 0 && !runActive && isTranslated(draft) && (
           tmReceipt.reused > 0 && tmReceipt.retranslated === 0 ? (
             <p className="tm-receipt-no-model" data-testid="tm-receipt-no-model">{s.tmReceipt.noModelCalled}</p>
           ) : tmReceipt.retranslated > 0 ? (
             <p className="tm-receipt-no-model" data-testid="tm-receipt-no-model">{s.tmReceipt.noModelCalledGeneral}</p>
           ) : null
         )}
-        <p className="track-note">
-          {fill(s.tmReceipt.detail, {
-            referenced: tmReceipt.referenced,
-            stale: tmReceipt.staleOrUnknown,
-          })}
-        </p>
         {tmReceipt.reused > 0 && (
           <p className={tmReceipt.demotedByStructureCheck > 0 ? 'my-memory-recheck-hint' : 'track-note'}>
             {tmReceipt.structureCheckStatus === 'passed'
@@ -962,7 +951,12 @@ export function SemanticWorkbench(props: Props) {
                   })}
           </p>
         )}
-        <p className="track-note">
+        <details>
+          <summary>{s.tmReceipt.title}</summary>
+          <p className="track-note">{fill(s.tmReceipt.detail, {
+            referenced: tmReceipt.referenced, stale: tmReceipt.staleOrUnknown,
+          })}</p>
+          <p className="track-note">
           {tmReceipt.termsDbRevision
             ? tmReceipt.gameVersion
               ? fill(s.tmReceipt.provenance, { rev: tmReceipt.termsDbRevision.slice(0, 12), game: tmReceipt.gameVersion })
@@ -970,18 +964,16 @@ export function SemanticWorkbench(props: Props) {
             : s.tmReceipt.provenanceUnknown}
           {' · '}
           {s.tmReceipt.noTextNote}
-        </p>
+          </p>
+        </details>
       </section>
     )}
-    {panelActive && long && (!translateBlankLong || deferredDraft.alignments !== null) && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
-      {long && !translateBlankLong && <div className="long-terms">
+    {panelActive && long && !translateBlankLong && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
+      <div className="long-terms">
         <div className="actions">
           <button type="button" className={`${translateResumable ? 'secondary-button' : 'primary-button'}${needsRecheck > 0 && termRows.length > 0 && !runActive ? ' recheck-prominent' : ''}`} data-recheck={needsRecheck > 0 && termRows.length > 0 ? 'true' : undefined} disabled={runActive || reviewsClosed || !plan?.cost} onClick={() => doc.startTermRun()}>{runTermLabel}</button>
         </div>
-      </div>}
-      {long && deferredDraft.alignments !== null && <div className="actions">
-        <button type="button" className="secondary-button" disabled={runActive} onClick={() => doc.resetAlignments()}>{s.useAutoAlignment}</button>
-      </div>}
+      </div>
     </div>}
 
     {showSegments && run.kind !== 'translate' && <>
@@ -1063,8 +1055,7 @@ export function SemanticWorkbench(props: Props) {
       <SegmentChips
         lang={lang}
         views={chipViews}
-        deferredSource={deferredSource}
-        deferredTarget={deferredTarget}
+        deferredDraft={deferredDraft}
         deferredSegmentPromptRefs={deferredSegmentPromptRefs}
         run={run}
         runItemsByKey={runItemsByKey}
@@ -1095,8 +1086,7 @@ export function SemanticWorkbench(props: Props) {
 const SegmentChips = memo(function SegmentChips({
   lang,
   views,
-  deferredSource,
-  deferredTarget,
+  deferredDraft,
   deferredSegmentPromptRefs,
   run,
   runItemsByKey,
@@ -1118,9 +1108,8 @@ const SegmentChips = memo(function SegmentChips({
 }: {
   lang: UiLanguage;
   views: PairView[];
-  deferredSource: string;
-  deferredTarget: string;
-  deferredSegmentPromptRefs: Record<number, PromptReferenceRecord>;
+  deferredDraft: Draft;
+  deferredSegmentPromptRefs: Record<string, PromptReferenceRecord>;
   run: RunState;
   runItemsByKey: Map<string, RunItem> | null;
   runActive: boolean;
@@ -1141,6 +1130,7 @@ const SegmentChips = memo(function SegmentChips({
 }) {
   const s = semanticMsg(lang);
   const locale = numberLocale(lang);
+  const haveReferences = promptRefsOn && Object.keys(deferredSegmentPromptRefs).length > 0;
   const termStateText = (record: RecordView) => {
     const base = { pending: s.segTermPending, saved: s.segTermSaved, current: s.segTermChecked, stale: s.segTermStale }[record.state];
     if (!record.finished) return base;
@@ -1171,8 +1161,10 @@ const SegmentChips = memo(function SegmentChips({
       const sourceCoreLength = view.pair.status === 'untranslated' || (view.pair.status === 'ready' && !view.pair.hard_cut)
         ? scalarLength(view.sCore)
         : 0;
-      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.sCore));
-      const segRef = promptRefsOn ? (deferredSegmentPromptRefs[view.pair.index] ?? null) : null;
+      const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.pair.source.core_start));
+      const delivery = haveReferences && receiptAt(deferredDraft, view.pair.source.core_start);
+      const segRef = delivery && delivery.source[1] === view.pair.source.core_end
+        ? deferredSegmentPromptRefs[delivery.receipt] ?? null : null;
       const segStale = segRef ? (segRef.sourceText !== view.sCore || segRef.targetText !== view.tCore) : false;
       return <li key={view.itemKey + view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
         data-run-state={itemState ?? undefined} data-term-state={record?.state} data-finished={record?.finished ? 'true' : undefined}>
@@ -1196,7 +1188,7 @@ const SegmentChips = memo(function SegmentChips({
         {view.pair.status === 'unpaired_target' && <p className="segment-hint">{s.unpairedHint}</p>}
         {view.pair.status === 'needs_manual_split' && (view.manualReason === 'order_crossed'
           ? <p className="segment-hint" data-manual-reason="order_crossed">{s.manualOrderHint}</p>
-          : (() => { const sh = pairShape(deferredSource, deferredTarget, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })())}
+          : (() => { const sh = pairShape(deferredDraft.source, deferredDraft.target, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })())}
         {segRef && (
           <PromptReferencesPanel
             enabled={promptRefsOn}

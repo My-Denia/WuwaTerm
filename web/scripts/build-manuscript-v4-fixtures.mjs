@@ -336,7 +336,7 @@ export async function buildFixtures() {
   assert.equal(JSON.parse(documentContent).format, V4_FORMAT);
   ok('valid-v4-document-dense.json', documentContent,
     'document mode: a history report with 40 findings (five not_evaluated, one per reason code, each with `reason` last), 40 resolutions and 40 choices; every list is over the 32 of v1 to v3, so v4 is the lowest format that holds it');
-  padded('valid-v4-document-dense.json', MAX_V2_BYTES + 1, cases.valid, content => ({
+  padded('valid-v4-document-dense.json', MAX_V2_BYTES + 1, cases.valid, () => ({
     canonical: 'valid-v4-document-dense.json',
     note: 'the same v4 file padded with spaces to 1 MiB plus one byte: a v4 reader accepts it (v4 has the 44 MiB cap); a v1 to v3 reader stops at its 1 MiB check',
   }));
@@ -436,7 +436,7 @@ export async function buildFixtures() {
     x.history = [];
     x.choices = x.choices.slice(0, 33);
   }), invalidContent, 'the v2 label keeps the limit of 32 choices (33 choices, within the v2 array cap of 128)');
-  padded('valid-v4-document-dense.json', MAX_V4_BYTES + 1, cases.invalid, content => ({
+  padded('valid-v4-document-dense.json', MAX_V4_BYTES + 1, cases.invalid, () => ({
     error: 'workfile_too_large', note: 'a v4 file one byte over 44 MiB (46,137,345 bytes)',
   }));
 

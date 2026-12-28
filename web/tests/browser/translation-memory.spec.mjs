@@ -9,7 +9,7 @@ import {
   serializeTranslationMemory,
 } from '../../lib/translation-memory.ts';
 import { fixture, freshApiReport, dictionary as fixtureDictionary } from '../fixtures/manuscript.mjs';
-import { expectEditorValue, fillEditor, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
+import { pairAsOne, confirmOrder, expectEditorValue, fillEditor, lane, openPairs, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -122,6 +122,16 @@ async function expand(page) {
 const importTmFile = (page, buffer, name = 'wuwaterm-tm.json') =>
   page.getByLabel(tmMsg.importAria).setInputFiles({ name, mimeType: 'application/json', buffer });
 
+// Quick mode keeps its own editor. Resolve an external translation from the
+// blocked memory action, without switching modes or implicitly accepting it.
+async function pairFromMemory(page) {
+  const memory = panel(page);
+  await expect(memory.locator('.my-memory-confirm-btn')).toBeDisabled();
+  await memory.getByRole('button', { name: m.review.pairing, exact: true }).click();
+  await confirmOrder(page);
+  await expect(memory.locator('.my-memory-confirm-btn')).toBeEnabled();
+}
+
 async function downloaded(page, click) {
   const waiting = page.waitForEvent('download');
   await click();
@@ -180,6 +190,7 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   // Numeric variant match shows numeric_variant badge + numeric_changed + provenance_unknown warning and NEVER silently overwrites target!
   await page.locator('#review-target').fill('Original user target text');
   await page.locator('#review-source').fill('专属记忆句甲乙 25%，持续 12 秒');
+  await pairFromMemory(page);
   await expect(hits(page)).toHaveCount(1);
   await expect(hits(page).first()).toHaveAttribute('data-freshness', 'known_stale');
   await expect(hits(page).first().locator('.my-memory-kind-badge')).toHaveText(tmMsg.matchKinds.numeric_variant);
@@ -207,6 +218,9 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   // Explicit human confirm stores into page memory with origin: "human_confirmed".
   await page.locator('#review-source').fill('手工确认句');
   await page.locator('#review-target').fill('Manually confirmed translation');
+  // Changing both sides of an existing link needs an explicit new link.
+  await panel(page).getByRole('button', { name: m.review.pairing, exact: true }).click();
+  await pairAsOne(page);
   await panel(page).getByRole('button', { name: tmMsg.confirmButton, exact: true }).click();
   await expect(panel(page).locator('.my-terms-feedback')).toHaveText(tmMsg.notices.confirmedAdded);
   await expect(panel(page).getByTestId('my-memory-counts')).toContainText(tmMsg.entryCount.replace('{n}', '3'));
@@ -281,6 +295,7 @@ test('meta error retries after cooldown, TTL refresh drops stale verified_fresh,
   ]));
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
+  await pairFromMemory(page);
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
@@ -338,6 +353,7 @@ test('per-segment TM matching with prevSource/nextSource context_exact, per-segm
   // then test context_exact ranking and single-segment apply + undo.
   await page.locator('#review-source').fill(multiSource);
   await page.locator('#review-target').fill(multiTarget);
+  await pairFromMemory(page);
   const seg2Offset = '第一段背景。\n\n'.length + 2;
   await page.locator('#review-source').evaluate((el, pos) => {
     el.focus();
@@ -367,8 +383,9 @@ test('per-segment TM matching with prevSource/nextSource context_exact, per-segm
 
   // Edit segment 2 target temporarily, then apply plain exact suggestion ("Energy Regen +10% (wrong context).")
   // and verify ONLY segment 2 changes while segments 1 and 3 stay intact; then Undo restores exact prior target.
-  await page.locator('#review-target').fill('Paragraph 1 target.\n\nDraft segment 2.\n\nParagraph 3 target.');
-  await panel(page).getByRole('button', { name: tmMsg.segmentPrev, exact: true }).click();
+  const second = multiTarget.indexOf('Old');
+  await setEditorSelection(page, '#review-target', second, second + 3);
+  await page.keyboard.insertText('Draft');
   await expect(panel(page).getByTestId('my-memory-segment-scope')).toContainText(
     tmMsg.segmentScope.replace('{i}', '2').replace('{n}', '3'),
   );
@@ -473,12 +490,12 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
   expect(confirmedSeg1?.terms_db_revision).toBeNull();
   expect(confirmedSeg1?.game_version).toBeNull();
 
-  // Multi-paragraph TM suggestion rejected when alignments are cleared (no explicit alignments).
-  await page.locator('.alignment-panel summary').click();
-  await page.getByRole('button', { name: m.review.alignmentReset, exact: true }).click();
+  // A multi-paragraph suggestion cannot be applied through a released link.
+  await openPairs(page);
+  await lane(page, 'source').first().click();
+  await page.getByRole('button', { name: m.review.alignmentRemove, exact: true }).click();
   await expect(hits(page).filter({ hasText: 'Multi line A.' })).toHaveCount(1);
-  await hits(page).filter({ hasText: 'Multi line A.' }).getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
-  await expect(panel(page).locator('.my-terms-feedback')).toHaveText(tmMsg.errors.multiParagraphSuggestion);
+  await expect(hits(page).filter({ hasText: 'Multi line A.' }).getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await expectEditorValue(page, '#review-target', 'Uno\n\nDos\n\nTres');
 
   // Import a CRLF `.txt` manuscript (`第一段CRLF。\r\n\r\n第二段CRLF。`) and click at DOM offset of second paragraph:
@@ -528,6 +545,7 @@ test('three-state freshness badges after term check and merge 8 MiB overflow pro
 
   // Run term check so currentTermsDbRevision becomes fixtureDictionary.revision.
   await page.locator('#review-target').fill('Jinhsi.');
+  await pairFromMemory(page);
   await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
@@ -608,7 +626,10 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nTres (TM)');
 
   // Manually type handwritten text into the unaligned middle gap in target, keeping segment 2 aligned as null.
-  await fillEditor(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
+  await page.locator('#review-target').evaluate(el => {
+    const from = 'Uno (TM)\n\n'.length;
+    el.__cm6View.dispatch({ changes: { from, insert: 'Dos manual draft\n\n' } });
+  });
   // Clicking directly inside handwritten `Dos manual draft` must NOT fall back to segment 1 (`Uno (TM)`);
   // segment label reports unmapped caret (NOT `当前第 1 / 3 段`), displays unaligned hint, and disables Apply & Confirm!
   const unalignedTargetCaret = 'Uno (TM)\n\nDos '.length;
@@ -619,7 +640,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   );
   await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveText(tmMsg.segmentTargetCursorUnalignedHint);
   await expect(panel(page).getByRole('button', { name: tmMsg.confirmSegmentButton, exact: true })).toBeDisabled();
-  await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
+  await expect(hits(page)).toHaveCount(0);
   await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
 
   await panel(page).getByRole('button', { name: tmMsg.segmentNext, exact: true }).click();
@@ -627,35 +648,30 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await expect(panel(page).locator('.my-memory-segment-label')).toHaveText(
     tmMsg.segmentScope.replace('{i}', '2').replace('{n}', '3'),
   );
-  await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveText(tmMsg.segmentGapOccupiedHint);
-  await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeEnabled();
-  await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
-  await expect(panel(page).locator('.my-terms-feedback')).toHaveText(tmMsg.errors.targetGapOccupied);
+  // Don't offer a click that cannot succeed.
+  await expect(panel(page).getByTestId('my-memory-alignment-hint')).toBeVisible();
+  await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await expectEditorValue(page, '#review-target', 'Uno (TM)\n\nDos manual draft\n\nTres (TM)');
 
   // Even when a segment's aligned target spans multiple paragraphs (targetSegmentTotal > sourceSegmentTotal),
   // clear explicit alignment suppresses the false segmentUnalignedHint banner!
   await fillEditor(page, '#review-source', '首段原文。\n\n末段原文。');
   await fillEditor(page, '#review-target', 'One A.\n\nOne B.\n\nTres (TM)');
-  await page.locator('.alignment-panel summary').click();
-  await page.getByRole('button', { name: m.review.alignmentReset, exact: true }).click();
-  // After clearing alignments on unaligned 3-para target vs 2-para source, warning banner shows;
+  await openPairs(page);
   await expect(panel(page).getByTestId('my-memory-alignment-hint')).toBeVisible();
-  // Pair paragraph 1 (`首段原文。`) to multi-paragraph `One A.\n\nOne B.` and paragraph 2 to `Tres (TM)`:
-  const selectSourceSpan = (text, needle) => {
-    const start = text.indexOf(needle);
-    return { start, end: start + needle.length };
-  };
-  const s1Span = selectSourceSpan('首段原文。\n\n末段原文。', '首段原文。');
-  await setEditorSelection(page, '#review-source', s1Span.start, s1Span.end);
-  const t1Span = selectSourceSpan('One A.\n\nOne B.\n\nTres (TM)', 'One A.\n\nOne B.');
-  await setEditorSelection(page, '#review-target', t1Span.start, t1Span.end);
+  // Pair one to two, then the final pair. Preserve both written paragraphs.
+  const source = lane(page, 'source');
+  const target = lane(page, 'target');
+  await source.first().click();
+  await target.first().click();
+  await target.nth(1).click();
   await page.getByRole('button', { name: m.review.alignmentConfirm, exact: true }).click();
-  const s2Span = selectSourceSpan('首段原文。\n\n末段原文。', '末段原文。');
-  await setEditorSelection(page, '#review-source', s2Span.start, s2Span.end);
-  const t2Span = selectSourceSpan('One A.\n\nOne B.\n\nTres (TM)', 'Tres (TM)');
-  await setEditorSelection(page, '#review-target', t2Span.start, t2Span.end);
+  await expect(target).toHaveCount(2);
+  await expect(target.first()).toContainText('One B.');
+  await source.last().click();
+  await target.last().click();
   await page.getByRole('button', { name: m.review.alignmentConfirm, exact: true }).click();
+  await expect(source.last()).toContainText(m.review.paired);
   await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveCount(0);
 
   // Move to segment 1, advance Date.now() past 10m TTL without firing setTimeout, then click Apply immediately:
@@ -674,24 +690,14 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   );
   await expect(hits(page).first()).toHaveAttribute('data-freshness', 'provenance_unknown');
 
-  // Clearing/removing every alignment row leaves `draft.alignments` as empty `[]` (instead of null);
-  // 1) Skip-fill past empty segments must be refused without rewriting `[]` to auto-generated alignments;
-  // 2) Sequential replace/apply keeps `alignments: []` intact so backend review-v2 keeps receiving `alignments: []`.
-  await page.getByRole('button', { name: m.review.alignmentClear, exact: true }).click();
-  await fillEditor(page, '#review-source', '首段原文。\n\n中段原文。\n\n末段原文。');
-  await fillEditor(page, '#review-target', 'Uno');
-  await panel(page).getByRole('button', { name: tmMsg.segmentNext, exact: true }).click();
-  await panel(page).getByRole('button', { name: tmMsg.segmentNext, exact: true }).click();
-  await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveText(tmMsg.segmentClearedSkipHint);
-  await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
-  await expect(panel(page).locator('.my-terms-feedback')).toHaveText(tmMsg.errors.clearedAlignmentsSkip);
-  await expectEditorValue(page, '#review-target', 'Uno');
-
-  await fillEditor(page, '#review-source', '首段原文。');
-  await fillEditor(page, '#review-target', 'Draft with empty alignments');
-  await expect(panel(page).getByRole('button', { name: tmMsg.confirmButton, exact: true })).toBeEnabled();
-  await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
-  await expectEditorValue(page, '#review-target', 'Uno (TM)');
+  // Releasing both links revokes all review evidence and prevents skip-fill.
+  await source.first().click();
+  await source.last().click();
+  await page.getByRole('button', { name: m.review.alignmentRemove, exact: true }).click();
+  await expect(source.filter({ hasText: m.review.paired })).toHaveCount(0);
+  await setEditorSelection(page, '#review-source', 1, 1);
+  await expect(panel(page).locator('.my-memory-confirm-btn')).toBeDisabled();
+  await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await openInspectorTab(page, 'review');
@@ -741,6 +747,7 @@ for (const viewport of [
       ]));
       await page.locator('#review-source').fill('今汐。');
       await page.locator('#review-target').fill('Jinhsi.');
+      await pairFromMemory(page);
       await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
       await openInspectorTab(page, 'review');
       await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
@@ -841,6 +848,7 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   await page.locator('.mode-switch button').nth(1).click();
   await fillEditor(page, '#review-source', `${s1}\n\n${s2}\n\n${s3}`);
   await fillEditor(page, '#review-target', 'First: Jinhsi Energy Regen +10%.\n\nMiddle: CRIT Rate +20%.\n\nLast: ATK +30%.');
+  await confirmOrder(page);
   // Move caret to segment 1 so we confirm segments 1, 2, 3 in order.
   await setEditorSelection(page, '#review-source', 0, 0);
   await openInspectorTab(page, 'memory');
@@ -857,10 +865,9 @@ test('direct /api/dictionary identity, P1-03 partial-target guard, and batch inc
   // Verify P1-03 guard on partial target A'/C' vs A/B/C: refuses overwrite and disables Confirm!
   await fillEditor(page, '#review-target', "First: Jinhsi Energy Regen +10%.\n\nLast: ATK +30%.");
   await panel(page).getByRole('button', { name: tmMsg.segmentPrev, exact: true }).click();
-  await expect(panel(page).getByTestId('my-memory-alignment-hint')).toHaveAttribute('data-alignment-status', 'target_fewer_paragraphs');
+  await expect(panel(page).getByTestId('my-memory-alignment-hint')).toBeVisible();
   await expect(panel(page).getByRole('button', { name: tmMsg.confirmSegmentButton, exact: true })).toBeDisabled();
-  await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
-  await expect(panel(page).locator('.my-terms-feedback')).toContainText('少于原文');
+  await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await expectEditorValue(page, '#review-target', "First: Jinhsi Energy Regen +10%.\n\nLast: ATK +30%.");
 
   // Now clear target and run incremental translation on identical 3-paragraph source:

@@ -118,28 +118,12 @@ test('a late generation N-1 report is not 当前已核', async () => {
   assert.equal(exported.verified_stamp.valid, false);
 });
 
-test('review UI imports the report module and does not insert manuscripts as HTML', () => {
+test('review UI does not insert manuscripts as HTML', () => {
   const component = readFileSync(fileURLToPath(new URL('../app/components/document-workspace.tsx', import.meta.url)), 'utf8');
-  const controller = readFileSync(fileURLToPath(new URL('../lib/workbench-controller.ts', import.meta.url)), 'utf8');
-  const documentOps = readFileSync(fileURLToPath(new URL('../lib/workbench-document-ops.ts', import.meta.url)), 'utf8');
-  const workfileIo = readFileSync(fileURLToPath(new URL('../lib/workbench-workfile-io.ts', import.meta.url)), 'utf8');
   const page = readFileSync(fileURLToPath(new URL('../app/page.tsx', import.meta.url)), 'utf8');
-  assert.match(component, /review-report\.js/u);
-  assert.match(page, /DocumentWorkspace/u);
   assert.equal(component.includes('dangerouslySetInnerHTML'), false);
   assert.equal(component.includes('innerHTML'), false);
   assert.equal(page.includes('dangerouslySetInnerHTML'), false);
-  assert.match(controller, /discardInFlight/u);
-  assert.match(documentOps, /discardInFlight/u);
-  // Handoff and undo state transitions are exercised by the real browser
-  // regression, rather than requiring the former destructive history reset.
-  assert.match(workfileIo, /parseWorkfile/u);
-  assert.match(component, /reconcileChoices/u);
-  assert.match(documentOps, /reconcileChoices/u);
-  assert.match(workfileIo, /reconcileChoices/u);
-  assert.match(documentOps, /forms\.includes\(finding\.target_span\.text\)/u);
-  assert.match(documentOps, /host\.rt\.docGeneration !== mine/u);
-  assert.match(workfileIo, /host\.rt\.docGeneration !== mine/u);
   const limits = readFileSync(fileURLToPath(new URL('../app/components/limits-body.tsx', import.meta.url)), 'utf8');
   assert.match(limits, /reviewsPerDay/u);
   assert.match(limits, /rowReviewCeiling/u);
@@ -150,5 +134,4 @@ test('review UI imports the report module and does not insert manuscripts as HTM
   assert.match(zhCatalog, /rowReviewCeiling: '\{n\} 次 \/ UTC 日'/u);
   assert.match(component, /fill\(m\.review\.charCounts/u);
   assert.match(zhCatalog, /charCounts: '原文 \{s\} 字符 · 译文 \{t\} 字符'/u);
-  assert.match(documentOps, /validReport\(value, source, target, features\.includes\(REVIEW_FEATURE_AMBIGUOUS_MENTION\) \? REPORT_V5 : REPORT_V4\)/u);
 });

@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { sha256Hex } from '../lib/sha256.js';
 import {
-  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, restoreParagraphProtection as resolveEntries,
+  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope,
 } from '../lib/workbench-protection.ts';
 import { followDraft, planOf } from '../lib/draft-ownership.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
@@ -13,7 +13,7 @@ import { segmentParagraphs } from '../lib/tm-segment.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
-const restoreParagraphProtection = (entries, target) => resolveEntries(entries, segmentParagraphs(target));
+const restoreParagraphProtection = (entries, target) => paragraphProtectionOf(opened(target, entries));
 const fileOf = (name, text) => {
   const bytes = new TextEncoder().encode(text);
   return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
@@ -41,7 +41,7 @@ const typed = (draft, target) => {
   return next;
 };
 const rowsOf = doc => buildSegmentStatusRows({ draft: doc.getSnapshot().draft });
-const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, doc.getSnapshot().formatEnvelope);
+const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, false);
 /** A saved manuscript opened again: from its file, and from the draft the browser kept, over other work. */
 const openedAgain = async content => {
   const [file, kept] = [createWorkbenchController({ onPoolRefresh() {} }), createWorkbenchController({ onPoolRefresh() {} })];
@@ -112,7 +112,7 @@ test('protection restores exact indices, relocates a unique hash, keeps an unres
 
 test('protection stays with its paragraph through inserts, splits and deletes', () => {
   const held = opened('一。\n\n二。\n\n三。', [entry(1, '二。', 'confirmed', { source: '二原文。', direction: 'en' })]);
-  const after = target => paragraphProtectionOf(typed(held, target), null);
+  const after = target => paragraphProtectionOf(typed(held, target));
   assert.deepEqual(after('新。\n\n一。\n\n二。\n\n三。').map(e => [e.target_index, e.origin, e.source_hash]),
     [[0, 'manual', null], [2, 'confirmed', sha256Hex('二原文。')]], 'what is typed next to it is protected too');
   assert.deepEqual(after('二。\n\n三。').map(e => [e.target_index, e.origin]), [[0, 'confirmed']]);
@@ -122,8 +122,6 @@ test('protection stays with its paragraph through inserts, splits and deletes', 
   assert.ok(split.every(e => e.source_hash === null && e.direction === null));
   assert.deepEqual(after('一。\n\n二改。\n\n三。'), [entry(1, '二改。')]);
   assert.deepEqual(after('一。\n\n三。'), []);
-  // In a manuscript that is all the person's own, nothing needs to be.
-  assert.deepEqual(paragraphProtectionOf(typed(opened('一。\n\n二。', []), '一。\n\n二改。'), null), []);
 });
 
 test('protection matching resolves unreachable, moved, duplicate and out-of-range entries by exact hash rules', () => {
@@ -160,7 +158,7 @@ test('protection matching resolves unreachable, moved, duplicate and out-of-rang
 test('protection tells paragraphs of the same text apart', () => {
   const texts = ['甲。', '同。', '乙。', '同。', '丙。'];
   const held = opened(texts.join('\n\n'), [entry(1, '同。', 'confirmed', { source: '同源。', direction: 'en' }), entry(3, '同。')]);
-  const after = changed => paragraphProtectionOf(typed(held, changed.join('\n\n')), null).map(e => [e.target_index, e.origin]);
+  const after = changed => paragraphProtectionOf(typed(held, changed.join('\n\n'))).map(e => [e.target_index, e.origin]);
   assert.deepEqual(after(texts), [[1, 'confirmed'], [3, 'manual']]);
   assert.deepEqual(after(['新。', ...texts]), [[0, 'manual'], [2, 'confirmed'], [4, 'manual']]);
   assert.deepEqual(after(texts.slice(1)), [[0, 'confirmed'], [2, 'manual']]);
@@ -179,7 +177,11 @@ test('a saved v6 manuscript reopens with its skeleton and protection, keeps swit
     const imported = doc.getSnapshot();
     assert.equal(imported.formatEnvelope.raw, scenario.raw, scenario.name);
     if (scenario.columns) assert.deepEqual(imported.formatEnvelope.columns, scenario.columns, scenario.name);
-    doc.editText('target', scenario.target);
+    doc.editText('target', scenario.target, { typed: {
+      base: imported.draft.target, hand: true, pasted: true,
+      ranges: [{ from: 0, to: imported.draft.target.length, insert: scenario.target }],
+    } });
+    assert.ok(doc.confirmOrder(doc.getSnapshot().draft), scenario.name);
     const saved = doc.save();
     const v6 = JSON.parse(saved.content);
     assert.equal(v6.format, 'wuwaterm-manuscript-v8', scenario.name);
@@ -258,25 +260,27 @@ test('a confirmed segment is held as confirmed protection with its source hash a
   assert.deepEqual(protection(doc), [entry(0, 'Jinhsi edited')]);
 });
 
-test('a paragraph that moved while its confirmation was being saved is the one protected', () => {
+test('a pending confirmation cannot be reassigned to a moved occurrence', () => {
   const doc = createWorkbenchController();
   doc.editText('source', '今汐\n\n声骸\n\n今州\n\n声骸');
   doc.editText('target', 'Jinhsi\n\nEcho\n\nJinzhou\n\nEcho');
+  assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
   const rows = rowsOf(doc);
   doc.editText('source', '声骸\n\n今州\n\n声骸');
   doc.editText('target', 'Echo\n\nJinzhou\n\nEcho');
   // Of two that read the same nobody can tell which one was meant.
   doc.recordConfirmedTargetProtection([rows[2], rows[3]]);
-  assert.deepEqual(protection(doc).map(entry => entry.target_index), [1]);
+  assert.ok(!protection(doc).some(entry => entry.origin === 'confirmed'));
 });
 
-test('ordinary target typing never creates protection in an ordinary manuscript', async () => {
+test('unpaired typed content is protected without making it known', async () => {
   const doc = createWorkbenchController();
   doc.replaceWithText('今汐出发。\n\n声骸出现。');
   doc.editText('target', 'Jinhsi.\n\nEcho.');
   const snapshot = doc.getSnapshot();
   assert.equal(snapshot.formatEnvelope, null);
-  assert.deepEqual(JSON.parse(doc.save().content).paragraph_protection, []);
+  assert.deepEqual(JSON.parse(doc.save().content).paragraph_protection.map(e => e.origin), ['manual', 'manual']);
+  assert.equal(planOf(snapshot.draft).done.length, 0);
   // In an imported table what is changed is protected, and the translation it came with is not.
   const structured = createWorkbenchController();
   await structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
@@ -291,19 +295,21 @@ test('more hand edits than a file lists are saved, and all are protected when it
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
   doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
   await doc.startTranslateRun();
-  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(doc.getSnapshot().run.phase, 'done');
   const edited = numbers.map(n => (n === 2 ? 'Line 2.' : `Line ${n}, mine.`));
   doc.editText('target', edited.join('\n\n'));
   doc.editText('target', [...edited, 'My own note.'].join('\n\n'));
-  assert.equal(protection(doc).length, 520);
+  // One large paste cannot certify that an identical inner line survived.
+  assert.equal(protection(doc).length, 521);
   const { content } = doc.save();
   const listed = JSON.parse(content).paragraph_protection;
   assert.equal(listed.length, 512);
-  assert.equal(listed.at(-1).target_index, 520, 'only the file\'s list can tell that the own line is protected');
+  assert.equal(listed[0].target_index, 0);
   for (const reopened of await openedAgain(content)) {
     assert.deepEqual(protection(reopened), protection(doc));
     reopened.editText('target', [...edited, 'My own note, longer.', 'And one more.'].join('\n\n'));
-    assert.equal(protection(reopened).length, 521);
+    assert.equal(protection(reopened).length, 522);
     for (const again of await openedAgain(reopened.save().content)) assert.deepEqual(protection(again), protection(reopened));
   }
 });
@@ -313,7 +319,8 @@ test('hundreds of own paragraphs beside one a machine wrote are saved and stay p
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
   doc.editText('source', '第1句。');
   await doc.startTranslateRun();
-  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(doc.getSnapshot().run.phase, 'done');
   const numbers = Array.from({ length: 600 }, (_, i) => i + 2);
   doc.editText('source', ['第1句。', ...numbers.map(n => `第${n}句。`)].join('\n\n'));
   doc.editText('target', ['Line 1.', ...numbers.map(n => `Mine ${n}.`)].join('\n\n'));
@@ -334,8 +341,8 @@ test('legacy import preserves approved origin at the relocated target, not at th
   const reopened = createWorkbenchController();
   assert.equal((await reopened.importFile(fileOf('older.json', JSON.stringify(file)))).status, 'imported');
   const rows = planOf(reopened.getSnapshot().draft).done;
-  assert.deepEqual(rows.map(r => r.origin), ['machine', 'human']);
-  assert.equal(rows[1].baseline, 'B.😀');
+  assert.deepEqual(rows, []);
+  assert.deepEqual(protection(reopened), [entry(1, 'B.😀', 'confirmed', { source: '乙。', direction: 'en' })]);
 });
 
 test('an older file that lists 512 paragraphs says nothing of its others', async () => {
@@ -343,6 +350,7 @@ test('an older file that lists 512 paragraphs says nothing of its others', async
   const doc = createWorkbenchController({ onPoolRefresh() {} });
   doc.editText('source', lines.map((_, i) => `第${i}句。`).join('\n\n'));
   doc.editText('target', lines.join('\n\n'));
+  assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
   doc.recordConfirmedTargetProtection(rowsOf(doc));
   const file = JSON.parse(doc.save().content);
   file.format = 'wuwaterm-manuscript-v7';
@@ -354,19 +362,20 @@ test('an older file that lists 512 paragraphs says nothing of its others', async
 
 test('more confirmed paragraphs than a file lists are saved, and all are protected when it is opened again', async () => {
   const numbers = Array.from({ length: 700 }, (_, i) => i + 1);
-  const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
-  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
-  await doc.startTranslateRun();
-  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  doc.editText('target', numbers.map(n => `Line ${n}.`).join('\n\n'));
+  assert.ok(doc.confirmOrder(doc.getSnapshot().draft));
+  assert.equal(rowsOf(doc).length, 700);
   const rows = rowsOf(doc).slice(100);
   doc.recordConfirmedTargetProtection(rows);
   const held = rows.map(row => row.index);
-  assert.deepEqual(protection(doc).map(entry => entry.target_index), held);
+  assert.deepEqual(protection(doc).filter(e => e.origin === 'confirmed').map(entry => entry.target_index), held);
+  assert.equal(protection(doc).length, 700, 'the first 100 typed paragraphs are protected, too');
   const { content } = doc.save();
   assert.equal(JSON.parse(content).paragraph_protection.length, 512);
   for (const reopened of await openedAgain(content)) {
-    assert.deepEqual(protection(reopened).map(entry => entry.target_index), held, 'and no other line is');
+    assert.deepEqual(protection(reopened), protection(doc), 'the 512-entry legacy limit does not drop approvals');
     assert.equal(reopened.save().content, content);
   }
 });
@@ -376,26 +385,29 @@ test('recording an alignment and taking it away again changes no protection', as
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
   doc.editText('source', '第1句。\n\n第2句。\n\n第3句。');
   doc.editText('target', 'Brought 1.\n\nBrought 2.\n\nBrought 3.');
+  assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
   doc.editText('source', '第1句。\n\n第2句。\n\n第3句。\n\n第4句。');
   await doc.startTranslateRun();
-  while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(doc.getSnapshot().run.phase, 'done');
   const target = 'Brought 1.\n\nBrought 2.\n\nBrought 3.\n\nLine 4.';
   assert.equal(doc.getSnapshot().draft.target, target);
   doc.editText('target', target.replace('Brought 1', 'Mine 1'));
-  const held = [entry(0, 'Mine 1.')];
+  const held = [entry(0, 'Mine 1.'), entry(1, 'Brought 2.'), entry(2, 'Brought 3.')];
   assert.deepEqual(protection(doc), held);
   assert.equal(doc.recordAlignment(span(doc, 'source', '第2句。'), span(doc, 'target', 'Brought 2.')), true);
   assert.equal(doc.recordAlignment(span(doc, 'source', '第4句。'), span(doc, 'target', 'Line 4.')), true);
   assert.deepEqual(protection(doc), held);
-  doc.removeAlignment(1);
+  doc.recordAlignment(span(doc, 'source', '第4句。'), null, 'release');
+  doc.undo();
   assert.deepEqual(protection(doc), held);
   // Opened again, each line is held as it was: the changed and the confirmed one now, a brought and a machine's once changed.
   doc.recordConfirmedTargetProtection([rowsOf(doc)[1]]);
-  held.push(entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' }));
+  held[1] = entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' });
   for (const again of [doc, ...await openedAgain(doc.save().content)]) {
     assert.deepEqual(protection(again), held);
     again.editText('target', 'Mine 1.\n\nBrought 2.\n\nMine 3.\n\nMine 4.');
-    assert.deepEqual(protection(again), [...held, entry(2, 'Mine 3.'), entry(3, 'Mine 4.')]);
+    assert.deepEqual(protection(again), [...held.slice(0, 2), entry(2, 'Mine 3.'), entry(3, 'Mine 4.')]);
   }
 });
 
@@ -409,7 +421,7 @@ test('whole-document machine translation replaces the target and clears old prot
   const doc = createWorkbenchController({ streamPost: documentRoute(() => 'Machine target.').streamPost });
   await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
   assert.equal(protection(doc).length, 2);
-  await doc.translateInReview();
+  await doc.retranslate();
   const after = doc.getSnapshot();
   assert.equal(after.draft.target, 'Machine target.');
   assert.deepEqual(protection(doc), [], 'old anchors cannot survive a replaced target');

@@ -129,6 +129,7 @@ export class RuntimeStore {
   private readonly dictionaryErrorRetryCooldownMs: number;
   private readonly poolRefreshCoalesceMs: number;
   private state: RuntimeSnapshot;
+  private readonly initial: RuntimeSnapshot;
   private readonly listeners = new Set<() => void>();
   private started = false;
   private poolAbort: AbortController | null = null;
@@ -157,8 +158,12 @@ export class RuntimeStore {
       meta: { kind: 'idle' },
       dictionary: { kind: 'idle' },
     };
+    this.initial = this.state;
   }
 
+  // A delayed hydration must start from the same public state as the HTML,
+  // even if pool data has arrived while the editor is still loading.
+  readonly getServerSnapshot = (): RuntimeSnapshot => this.initial;
   readonly getSnapshot = (): RuntimeSnapshot => this.state;
 
   readonly subscribe = (listener: () => void): (() => void) => {

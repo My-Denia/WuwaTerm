@@ -3,7 +3,6 @@
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
 import { alignmentsForCopy, hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
-import type { Notice } from './ownership.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
   CAPABILITY_PROMPT_REFERENCES,
@@ -11,14 +10,15 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { reconcileLong, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { isLong, reconcileLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
   recoverableWorkPresent,
+  reconcileChoices,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { listedProtection, paragraphProtectionOf } from './workbench-protection.ts';
+import { paragraphProtectionOf } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -38,7 +38,7 @@ import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
-  FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceItem, PromptReferenceRecord, PromptReferencesData,
+  FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceRecord, PromptReferencesData,
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
   TmRunReceipt, Undo,
 } from './workbench-model.ts';
@@ -132,13 +132,6 @@ export const PRECEDENTS_DEFAULT_ON = true;
 export const chars = (text: string) => Array.from(text);
 export const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
 export const sliceEquals = (text: string, span: Span | null) => !!span && slice(chars(text), span.start, span.end) === span.text;
-
-/**
- * The notice of an edit transaction that touched explicit alignments: `editedAlignments` when it left none of them,
- * `editedAlignmentsPartial` when it took only some out, else null (kept, shifted, resized or emptied-target entries only).
- */
-export const alignmentNotice = (prev: Draft['alignments'], next: Draft['alignments']): 'editedAlignments' | 'editedAlignmentsPartial' | null =>
-  !prev?.length || !next || next.length >= prev.length ? null : next.length ? 'editedAlignmentsPartial' : 'editedAlignments';
 
 /**
  * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
@@ -270,7 +263,6 @@ export type WorkbenchSnapshot = {
   capabilities: string[] | null;
   phase: DocumentPhase;
   translating: boolean;
-  sourceDirtyForTranslation: boolean;
   notice: NoticeState;
   /** The latest translation or semantic-review request had context trimmed to fit the 32 KiB body limit. */
   contextTrimmed: boolean;
@@ -295,11 +287,6 @@ export type WorkbenchSnapshot = {
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
   segmentDraft: SegmentDraft | null;
-  /**
-   * What the last press said about translation the user wrote: the run takes it in as done, so the draft no longer
-   * reports it afterwards. Holds while the source is the one it names lines of.
-   */
-  handNotices: { source: string; notices: Notice[] } | null;
   /** How many undone steps redo can bring back; kept in the snapshot so a view re-renders when it changes. */
   redoCount: number;
   /**
@@ -326,7 +313,7 @@ export type WorkbenchSnapshot = {
   /** Session-only prompt-references record for the latest whole-document translation; never persisted. */
   documentPromptReference: PromptReferenceRecord | null;
   /** Session-only prompt-references records keyed by 0-based segment index; never persisted. */
-  segmentPromptReferences: Record<number, PromptReferenceRecord>;
+  segmentPromptReferences: Record<string, PromptReferenceRecord>;
   /** Session-only parsed structured localization skeleton (SRT/CSV/TSV/KV JSON); its persisted form is `formatEnvelope`. Never written to browser storage. */
   structuredFormat: StructuredFormatEnvelope | null;
   /** Session-only deterministic SubRip QA (`subtitle-qa-v1`) state for the active SRT document; never persisted. */
@@ -338,8 +325,6 @@ export type WorkbenchSnapshot = {
    * skeleton was imported or its columns changed, never per keystroke. Written to saved v6+ files and, when enabled, the opt-in browser local draft.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
-  /** How many times a translation was confirmed: that changes what a file says and leaves the draft the same object. */
-  confirmations: number;
   /** Session-only toggle: auto-propagate confirmed segment translations to untouched same-context identical segments (default ON). */
   autoPropagateOnConfirm: boolean;
   /** Session-only feedback for the most recent auto-propagation check/batch, carrying its optional single-step undo serial. */
@@ -350,13 +335,6 @@ export type WorkbenchSnapshot = {
    * manuscript is cleared or replaced, and never written to browser storage by default.
    */
   entityProfiles: readonly EntityProfile[];
-};
-
-/** Session-only baseline translation recorded per segment (page memory only; never persisted). */
-export type TranslationBaseline = {
-  targetText: string;
-  promptReferences: readonly PromptReferenceItem[] | null;
-  origin?: 'machine' | 'human';
 };
 
 export type TranslateRunPlan = {
@@ -372,23 +350,18 @@ export type TranslateRunPlan = {
   expectedTarget: string;
   /** The user changed the translation while the run was writing it. */
   edited?: boolean;
-  trackTmModelCalls?: boolean;
   /** Freshly resolved server basis captured when an incremental TM run started, used to filter stale few-shot candidates. */
   tmBasis?: TmServiceBasis;
   /**
-   * Deferred commit for `sourceDirtyForTranslation` incremental updates: keeps the user's
-   * existing target untouched in the editor until the first untranslated segment succeeds.
+   * Keep the previous translation visible until its replacement is complete.
    */
   staged?: {
     draft: Draft;
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;
-    /** The alignments the run started from; a later change to them ends the staged commit (compared by value, never serialized). */
-    baseAlignments: Draft['alignments'];
-    segmentPromptReferences?: Record<number, PromptReferenceRecord>;
+    base: Draft;
+    segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
-  /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
-  replacedSerial?: number;
 };
 
 export type CompositionState = {
@@ -415,7 +388,7 @@ export type WorkbenchRuntimeState = {
   importAttempt: number;
   columnChangeAttempt: number;
   historySerial: number;
-  activeTypingTx: { side: 'source' | 'target'; at: number; serial: number } | null;
+  activeTypingTx: { side: 'source' | 'target'; at: number; serial: number; end: number } | null;
   future: UndoEntry[];
   composition: CompositionState | null;
   documentEpoch: number;
@@ -439,8 +412,8 @@ export type WorkbenchRuntimeState = {
   inflight: { key: string; attempt: number } | null;
   translateRun: TranslateRunPlan | null;
   translationNumber: ReturnType<typeof translationNumber>;
-  /** The number of each single segment that was asked for and has not arrived, by its source text. */
-  pairNumbers: Map<string, string>;
+  /** A retry belongs to one occurrence in the same draft, never to a repeated string. */
+  pairNumbers: WeakMap<Draft, Map<number, string>>;
   pairAbort: AbortController | null;
   waitTimeout: unknown;
   waitInterval: unknown;
@@ -464,8 +437,6 @@ export type WorkbenchHost = {
   currentTmEntries(): readonly TmEntry[];
   currentTermbaseEntries(): readonly TermbaseEntry[];
   currentTmServiceBasis(): TmServiceBasis;
-  recordTranslationBaseline(direction: 'en' | 'zh', sourceText: string, baseline: TranslationBaseline): void;
-  getTranslationBaseline(direction: 'en' | 'zh', sourceText: string): TranslationBaseline | null;
   reviewFeatures(): string[] | null;
   longCtx(basis?: SessionBasis): LongCtx;
   requestFeatures(): Promise<string[]>;
@@ -490,12 +461,6 @@ export type WorkbenchHost = {
   executeRunItem(kind: RunKind, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void>;
   startTranslateRun(): Promise<void>;
   replaceTranslationByRun(): Promise<void>;
-  startIncrementalTmTranslateRun(
-    startDraft: Draft,
-    tmEntries: readonly TmEntry[],
-    isBlankMode: boolean,
-    options?: { requireReuse?: boolean; stageUntilFirstSuccess?: boolean },
-  ): Promise<boolean>;
 };
 
 export const defaultClock: WorkbenchClock = {
@@ -521,6 +486,18 @@ function sameResolutions(a: readonly Resolution[] | null, b: readonly Resolution
     }
   }
   return true;
+}
+
+/** A check, its choices, history and both exports share the actual submitted
+ * correspondence. The editable draft does not store duplicate legacy spans. */
+export function reviewSelection({ draft, choices, imported, reports, phase }:
+  Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'reports' | 'phase'>) {
+  const latest = reports.at(-1) ?? null;
+  const submitted = { ...draft, alignments: isLong(draft) ? alignmentsForCopy(draft) : reviewAlignments(draft) };
+  const reconciled = reconcileChoices(choices, submitted, latest, imported);
+  const ready = reconciled.flatMap(item => item.resolution ? [item.resolution] : []);
+  const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, submitted, ready);
+  return { latest, submitted, reconciled, ready, current };
 }
 
 /**
@@ -629,23 +606,23 @@ export function manuscriptBody(
   // restore the encoded translationState so workfileParts computes the exact same pairing.
   if (state && !hasDocument(nextDraft)) readTranslationState(nextDraft, state);
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
-  const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
+  const alignments = alignmentsForCopy(nextDraft);
+  const draft = state ? nextDraft : { ...nextDraft, alignments };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
-  const listed = listedProtection(
-    extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null), state, nextDraft);
+  const listed = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft);
   const base = {
-    ...draft,
+    ...draft, alignments,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
     ...parts,
     // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
     ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    ...(listed.entries.length ? { paragraph_protection: listed.entries } : {}),
+    ...(listed.length ? { paragraph_protection: listed } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
-    ...(listed.state ? { translation_state: listed.state } : {}),
+    ...(state ? { translation_state: state } : {}),
   };
   return semanticWorkfileParts(base, semantic);
 }

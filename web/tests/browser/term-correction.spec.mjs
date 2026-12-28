@@ -1,8 +1,16 @@
 import { expect, test } from '@playwright/test';
 import { expectEditorValue, fillEditor, openMenu, setEditorSelection, openInspectorTab } from '../helpers/editor.mjs';
-import { fillPair, openWorkbench } from '../helpers/semantic-routes.mjs';
+import { openWorkbench } from '../helpers/semantic-routes.mjs';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { textSha256 } from '../../lib/workbench-protection.ts';
+
+function importedLinks(source, target) {
+  const spans = text => Array.from(text.matchAll(/[^\n]+/gu), match => ({
+    start: match.index, end: match.index + match[0].length, text: match[0],
+  }));
+  const translations = spans(target);
+  return spans(source).map((s, i) => ({ source: s, target: translations[i] }));
+}
 
 for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844]]) {
   test(`selection to term preview, selective apply and undo · ${name}`, async ({ page }) => {
@@ -21,7 +29,9 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
     });
     const source = Array.from({ length: 13 }, (_, i) => `秧秧：第${i + 1}句。`).join('\n\n');
     const target = [...Array.from({ length: 12 }, (_, i) => `Yanyang: Line ${i + 1}.`), 'No speaker here.'].join('\n\n');
-    await fillPair(page, source, target);
+    const file = serializeWorkfile({ source, target, direction: 'en', alignments: importedLinks(source, target), choices: [], history: [] });
+    await page.getByLabel('选择稿件文件').setInputFiles({ name: 'linked.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+    await expectEditorValue(page, '#review-target', target);
     const capture = async (stage, locator) => {
       await locator.evaluate(el => el.scrollIntoView({ block: 'center' }));
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
@@ -46,9 +56,13 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
     await expect(preview.getByRole('checkbox')).toHaveCount(12);
     await expect(preview).toContainText('未定位到旧译 × 1 · 未单独记录忽略状态。');
     await capture('preview', preview);
-    await fillEditor(page, '#review-target', target + '!');
+    await page.locator('#review-target').evaluate(el => {
+      const view = el.__cm6View;
+      view.dispatch({ changes: { from: view.state.doc.length, insert: '!' } });
+    });
     await expect(preview.getByRole('button', { name: /应用所选/ })).toBeDisabled();
-    await fillEditor(page, '#review-target', target);
+    await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+    await expectEditorValue(page, '#review-target', target);
     await preview.getByRole('button', { name: '重新检查' }).click();
     await expect(preview.getByRole('checkbox')).toHaveCount(12);
     await preview.getByRole('checkbox').first().press('Space');
@@ -97,7 +111,7 @@ test('official collision preview distinguishes a protected hit from no hit', asy
   const source = '秧秧：第1句。\n\n无关段落。';
   const target = 'Yanyang: Line 1.\n\nUnrelated.';
   const workfile = serializeWorkfile({
-    source, target, direction: 'en', alignments: null, choices: [], history: [],
+    source, target, direction: 'en', alignments: importedLinks(source, target), choices: [], history: [],
     semantic_decisions: [], semantic_texts: [], semantic_history: [],
     segments: [], segment_choice_history: [], progress: { current: null, completed: [] },
     review_features: [], format_envelope: null,

@@ -225,6 +225,11 @@ test('keyboard order keeps the primary action before draft tools and skips it wh
   const onUndo = await active();
   expect(onUndo.label).toBe(ZH.undo);
   expect(onUndo.inDraftActions).toBe(false);
+  // The alternative (replace all) and pair editor come after the safe primary actions.
+  await page.keyboard.press('Tab');
+  expect((await active()).label).toBe('重译全文');
+  await page.keyboard.press('Tab');
+  expect(await page.locator('[aria-controls="pair-list"]').evaluate(el => el === document.activeElement)).toBe(true);
   // Draft tools are only reached after the form's own action group.
   await page.keyboard.press('Tab');
   const afterForm = await active();

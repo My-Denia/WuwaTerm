@@ -171,7 +171,7 @@ test('a revised translation is replaced only after confirming, and undo brings i
   await fillEditor(page, '#review-target', revised);
   const longer = `${source}\n\n新增的一句合成内容。`;
   await fillEditor(page, '#review-source', longer);
-  const update = page.getByRole('button', { name: '按原文更新译文', exact: true });
+  const update = page.getByRole('button', { name: '重译全文', exact: true });
   const dialog = page.getByRole('dialog', { name: '用新译文替换现有译文？' });
   const sent = rec.translations.length;
 

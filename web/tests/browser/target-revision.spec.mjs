@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { expectEditorValue, fillEditor, readEditorValue } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openPairs, readEditorValue } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { readFileSync } from 'node:fs';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
@@ -198,7 +198,9 @@ test('imported choices/provenance, explicit alignments and historical reports su
 // A replacement of the whole document is covered by 'import'; the retired send-to-review event no longer exists.
 for (const mutation of ['source', 'target', 'direction', 'alignment', 'choice', 'undo', 'new-check', 'import']) {
   test(`pending revision cancels before ${mutation}; retained confirm cannot splice`, async ({ page }) => {
-    const requests = await open(page); await start(page); await select(page, 'sound shell');
+    const requests = await open(page);
+    if (mutation === 'alignment') await openPairs(page);
+    await start(page); await select(page, 'sound shell');
     const target = await readEditorValue(page, '#review-target');
     if (mutation === 'import') {
       const content = serializeWorkfile({ source: '今汐。', target: 'Jinxi.', direction: 'en', alignments: null, choices: [], history: [] });
@@ -217,7 +219,7 @@ for (const mutation of ['source', 'target', 'direction', 'alignment', 'choice', 
           setter.call(box, box.value + '!'); box.dispatchEvent(new Event('input', { bubbles: true }));
         }
       } else if (mutation === 'direction') { const box = document.querySelector('.manuscript-editor-pane select'); box.value = 'zh'; box.dispatchEvent(new Event('change', { bubbles: true })); }
-      else if (mutation === 'alignment') clickText('确认全文为一个对应段');
+      else if (mutation === 'alignment') clickText('确认按顺序对应');
       else if (mutation === 'choice') clickText('采用此官方词对');
       else if (mutation === 'undo') clickText('撤销修订');
       else if (mutation === 'new-check') document.querySelector('.manuscript-editor-pane form').requestSubmit();

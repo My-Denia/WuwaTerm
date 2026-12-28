@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import {
-  CODES, LIMITS, MAX_V2_BYTES, MAX_V4_BYTES, REASON_VALUES, V4_FORMAT, buildFixtures, canonicalV4, fitsV3,
+  CODES, LIMITS, MAX_V4_BYTES, REASON_VALUES, V4_FORMAT, buildFixtures, canonicalV4, fitsV3,
 } from '../scripts/build-manuscript-v4-fixtures.mjs';
 import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 
