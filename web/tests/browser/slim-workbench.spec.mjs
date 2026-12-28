@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fill } from '../../lib/messages.ts';
-import { BASE, S, SE, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
+import { BASE, S, SE, downloadFrom, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
 import { expectEditorContains, expectEditorValue, fillEditor, lane, openPairs } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
@@ -115,6 +115,67 @@ for (const size of SIZES) {
       await expect(page.getByRole('heading', { name: SE.termTrackTitle })).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath('5-checking-1440-english.png'), animations: 'disabled' });
     }
+  });
+}
+
+for (const size of SIZES) {
+  test(`pair repeated passages across splits, undo and reopen at ${size.width}px`, async ({ page }) => {
+    const rec = await open(page, size);
+    await openManuscript(page, { review: false });
+    const a = '甲🙂\n\n甲🙂\n\n乙\n\n丙';
+    const b = 'Same\n\nSame\n\nThird';
+    await fillEditor(page, '#review-source', a);
+    await fillEditor(page, '#review-target', b);
+    await openPairs(page);
+    const sources = lane(page, 'source');
+    const targets = lane(page, 'target');
+    const act = name => page.getByRole('button', { name, exact: true }).click();
+
+    // Two source occurrences to one target. Undo and redo keep the unselected occurrence separate.
+    await sources.first().click();
+    await sources.nth(1).click();
+    await targets.first().click();
+    await act('配成一组');
+    await expect(sources).toHaveCount(3);
+    await act('撤销修订');
+    await expect(sources).toHaveCount(4);
+    await act('重做修订');
+    await expect(sources.first()).toContainText('已对应 ↔ 1');
+    await sources.first().click();
+    await act('解除对应');
+    await expect(sources).toHaveCount(4);
+    await expect(targets).toHaveCount(3);
+
+    // Skip only the second copy, then bind two identical translations to the first.
+    await sources.nth(1).click();
+    await act('跳过选段');
+    await sources.first().click();
+    await targets.first().click();
+    await targets.nth(1).click();
+    await act('配成一组');
+    await expect(targets).toHaveCount(2);
+    await sources.nth(2).click();
+    await targets.last().click();
+    await act('配成一组');
+    await sources.last().click();
+    await act('留待翻译');
+
+    const states = ['已对应 ↔ 1', '已跳过', '已对应 ↔ 2', '待翻译'];
+    await expect(sources).toContainText(states);
+    await expectEditorValue(page, '#review-source', a);
+    await expectEditorValue(page, '#review-target', b);
+    expect(rec.translations).toEqual([]);
+    const saved = await downloadFrom(page, '保存稿件');
+    await page.reload();
+    await expect(page.locator('.pool-strip')).toContainText('/60');
+    await openManuscript(page, { review: false });
+    await page.getByLabel('选择稿件文件').setInputFiles({ name: saved.name, mimeType: 'application/json', buffer: Buffer.from(saved.text) });
+    await openPairs(page);
+    await expect(sources).toContainText(states);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await act(S.resumeTranslate);
+    await expectEditorValue(page, '#review-target', b + '\n\nTranslated 1.');
+    expect(rec.translations.map(body => plan(body).text.trim())).toEqual(['丙']);
   });
 }
 
