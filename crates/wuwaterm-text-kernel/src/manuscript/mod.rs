@@ -182,6 +182,7 @@ struct Seed {
 /// occurrence of matching text. Survives undo. Cannot travel with a file.
 #[derive(Clone)]
 struct Cut {
+    transfer: String,
     side: Side,
     text: String,
     from: usize,

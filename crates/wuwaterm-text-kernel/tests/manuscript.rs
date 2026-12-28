@@ -326,8 +326,8 @@ fn an_intact_cut_block_moves_its_repeated_occurrences_once_by_offset() {
         let moved = change(
             &d,
             json!({"op":"edit","edits":[
-                {"side":side,"start":0,"end":end,"text":""},
-                {"side":side,"start":at,"end":at,"text":text}
+                {"side":side,"start":0,"end":end,"text":"","transfer":"cut1"},
+                {"side":side,"start":at,"end":at,"text":text,"transfer":"cut1"}
             ]}),
         );
         let now = saved(&moved);
@@ -450,7 +450,7 @@ fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph
     );
     let d = change(
         &d,
-        json!({"op":"edit","edits":[{"side":"source","start":0,"end":2,"text":""},{"side":"source","start":1,"end":1,"text":"\nA"}]}),
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":2,"text":"","transfer":"cut2"},{"side":"source","start":1,"end":1,"text":"\nA","transfer":"cut2"}]}),
     );
     let rows = read(&d, json!({"op":"memory"}));
     assert!(rows[0]["confirmed"].is_null());
@@ -554,4 +554,68 @@ fn dispatched_ranges_prevent_cross_cell_and_unrequested_writes() {
     );
     assert_eq!(read(&d, json!({"op":"text","side":"target"})), "A\n\nB");
     assert_eq!(plan(&d)["pending"][0]["start"], 6);
+}
+
+#[test]
+fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
+    let d = open("甲\n\n乙\n\n丙", "One.\n\nTwo.\n\nThree.");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let changed = |start, end| {
+        change(
+            &d,
+            json!({"op":"edit","edits":[
+                {"side":"target","start":start,"end":end,"text":""}
+            ]}),
+        )
+    };
+    let guessed = changed(7, 13);
+    let exact = changed(6, 12);
+    for doc in [&guessed, &exact] {
+        assert_eq!(
+            read(doc, json!({"op":"text","side":"target"})),
+            "One.\n\nThree."
+        );
+    }
+    assert_eq!(plan(&guessed)["done"].as_array().unwrap().len(), 1);
+    assert_eq!(plan(&exact)["done"][1]["target"], "Three.");
+    let d = open("A\nA\nB", "a1\na2\nb");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":2,"end":4,"text":"","inferred":true}]}),
+    );
+    let p = plan(&d);
+    assert_eq!(p["done"].as_array().unwrap().len(), 1);
+    assert_eq!(p["done"][0]["target"], "b");
+    assert!(!p["unresolved"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn text_alone_cannot_restore_a_cut_id() {
+    let d = open("A\nB", "a\nb");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    for (cut, paste) in [
+        (None, None),
+        (Some("id"), None),
+        (Some("id"), Some("different")),
+    ] {
+        let d = change(
+            &d,
+            json!({"op":"edit","edits":[
+              {"side":"source","start":0,"end":2,"text":"","transfer":cut},
+              {"side":"source","start":1,"end":1,"text":"\nA","transfer":paste}
+            ]}),
+        );
+        assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 1);
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "a\nb");
+    }
 }

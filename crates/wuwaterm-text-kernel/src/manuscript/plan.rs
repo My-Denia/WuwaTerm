@@ -613,7 +613,7 @@ impl Document {
             },
             false,
         );
-        self.splice(Target, over, written, true);
+        self.splice(Target, over, written, true, None);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
