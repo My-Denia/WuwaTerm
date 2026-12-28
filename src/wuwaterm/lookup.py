@@ -93,17 +93,17 @@ def preferred_exact_entry(
     source_lang: Literal["en", "zh"] | None = None,
     in_prose: bool = False,
 ) -> TermEntry | None:
-    """Keep the original sources, including ones hidden by display deduplication."""
+    """Select a standalone or dialogue pair without the browse list's sort."""
     norm = normalize_text(query)
     if not norm:
         return None
-    entries = service.exact_entries(norm)
+    entries = service.exact_entries(norm, in_prose=in_prose)
     if source_lang:
         entries = tuple(
             row for row in entries
             if normalize_text(row.en if source_lang == "en" else row.zh) == norm
         )
-    return select_preferred_exact_entry(entries, query, in_prose=in_prose)
+    return select_preferred_exact_entry(entries, query)
 
 
 def free_text_exclusions(
@@ -1796,27 +1796,33 @@ class TermService:
         """Return the cached cryptographic dictionary identity for the current snapshot."""
         return self.snapshot().dictionary_identity
 
-    def exact_entries(self, normalized: str) -> tuple[TermEntry, ...]:
-        """All source records for this index key, in stable dictionary order."""
+    def exact_entries(
+        self, normalized: str, *, in_prose: bool = False
+    ) -> tuple[TermEntry, ...]:
+        """One record per bilingual sense, in stable dictionary order.
+
+        A second source for a UI label does not turn it into a competing
+        full name. For dialogue, first exclude rows which cannot introduce
+        a speaker, so they cannot hide a valid source for that same pair.
+        """
         snapshot = self.snapshot()
-        return snapshot.exact_index.get(normalized) or snapshot.zh_hant_exact_index.get(
+        rows = snapshot.exact_index.get(normalized) or snapshot.zh_hant_exact_index.get(
             normalized, ()
         )
+        if in_prose:
+            rows = tuple(row for row in rows if not is_derived_name_entry(row))
+        if len(rows) < 2:
+            return rows
+        unique: dict[tuple[str, str, str], TermEntry] = {}
+        for row in rows:
+            unique.setdefault((row.zh, row.en, row.category), row)
+        return tuple(unique.values())
 
     def _exact(self, query: str) -> list[LookupCandidate]:
-        rows = self.exact_entries(normalize_text(query))
-        if not rows:
-            return []
-        if len(rows) == 1:
-            return [LookupCandidate(entry=rows[0], score=100.0, reason="exact")]
-        candidates: list[LookupCandidate] = []
-        seen: set[tuple[str, str, str]] = set()
-        for entry in rows:
-            key = (entry.zh, entry.en, entry.category)
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append(LookupCandidate(entry=entry, score=100.0, reason="exact"))
+        candidates = [
+            LookupCandidate(entry=row, score=100.0, reason="exact")
+            for row in self.exact_entries(normalize_text(query))
+        ]
         if len(candidates) > 1:
             candidates.sort(
                 key=lambda c: (

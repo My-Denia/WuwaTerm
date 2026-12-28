@@ -197,7 +197,7 @@ def generic_speaker_system_label_sources(
 
 
 def select_preferred_exact_entry(
-    entries: tuple[TermEntry, ...], query: str, *, in_prose: bool
+    entries: tuple[TermEntry, ...], query: str
 ) -> TermEntry | None:
     """Preserve provenance and dictionary order when selecting one pair.
 
@@ -205,8 +205,6 @@ def select_preferred_exact_entry(
     directly paired BinData labels in their own category, after full terms.
     Synthesized bases and orphan titles are a fallback across categories.
     """
-    if in_prose:
-        entries = tuple(row for row in entries if not is_derived_name_entry(row))
     if len(entries) < 2:
         return entries[0] if entries else None
 

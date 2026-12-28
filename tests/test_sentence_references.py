@@ -736,6 +736,7 @@ def test_standalone_name_and_collision_hint_respect_the_same_source_pair(tmp_pat
             _record("马仔", "Exile", "speaker", "speaker"),
             _record("流放者", "Exile", "echo", "BinData/monster_Info/monsterinfo"),
             _record("风蚀", "Aero Erosion", "core_term", "BinData/role/roletag"),
+            _record("风蚀", "Aero Erosion", "core_term", "Textmaps/multi_text/MultiText"),
             _record("风蚀效应", "Aero Erosion", "core_term", "term"),
         ),
     )
