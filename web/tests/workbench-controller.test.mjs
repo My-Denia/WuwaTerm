@@ -1701,9 +1701,19 @@ test('a draft stays out of the manuscript and the saved file until its segment r
   paid.DB.close();
 });
 
+function tabStorage(stored = new Map()) {
+  return {
+    get length() { return stored.size; },
+    key: i => [...stored.keys()][i] ?? null,
+    getItem: key => stored.get(key) ?? null,
+    setItem: (key, value) => stored.set(key, value),
+    removeItem: key => stored.delete(key),
+  };
+}
+
 function browserStorage(t) {
   const stored = new Map();
-  const localStorage = { getItem: key => stored.get(key) ?? null, setItem: (key, value) => stored.set(key, value), removeItem: key => stored.delete(key) };
+  const localStorage = tabStorage(stored);
   globalThis.window = Object.assign(new EventTarget(), { localStorage });
   t.after(() => { delete globalThis.window; });
   return stored;
@@ -1775,7 +1785,9 @@ test('a translation that did not arrive is not charged again by a page opened la
   await waitUntil(() => lost.doc.getSnapshot().run.phase === 'stopped', 500);
   assert.equal(lost.DB.row().character_used, characters);
   lost.doc.dispose();
-  assert.deepEqual([...stored.values()], tickets);
+  assert.equal(stored.size, 1);
+  assert.ok([...stored.values()][0].startsWith(tickets[0] + '.'));
+  assert.doesNotMatch(JSON.stringify([...stored]), /第一段|第二段/u);
 
   const site = async (_path, input, options) => {
     tickets.push(options.run);
@@ -1797,15 +1809,72 @@ test('a translation that did not arrive is not charged again by a page opened la
   assert.equal(lost.DB.row().character_used, 2 * characters, 'asked for anew');
   doc.dispose();
 
-  // Two pages that each made a number, as nothing was unfinished when they first asked: finishing one leaves that of the other.
-  const [one, other] = [translationNumber(true), translationNumber(true)];
-  one.take();
-  one.finish();
-  const kept = other.take();
-  one.take();
-  other.arrived();
-  one.finish();
-  assert.deepEqual([...stored.values()], [kept]);
+  lost.DB.close();
+});
+
+test('a different manuscript with identical text cannot collect or retire a lost delivery', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const runs = [];
+  const open = () => createWorkbenchController({
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+    streamPost: async (_path, input, { run }) => {
+      runs.push(run);
+      pool.DB.advance(60);
+      const response = await proxyDocumentTranslationRequest({ ...pool, input, run });
+      if (runs.length !== 1) return response;
+      assert.match(await response.text(), /event: segment/u);
+      throw new TypeError('lost after settlement');
+    },
+  });
+  let doc = open();
+  t.after(() => { doc.dispose(); pool.doc.dispose(); pool.DB.close(); });
+  const source = '今汐';
+  doc.replaceWithText(source);
+  const saved = doc.save().content;
+  await doc.translateInReview();
+  assert.equal(doc.getSnapshot().draft.target, '');
+  const empty = { kind: 'success', data: { translation_enabled: true, translations: { remaining: 0 }, characters: { remaining: 0 } } };
+  assert.equal(doc.translationClosed(empty), false);
+  doc.dispose();
+  doc = open();
+  doc.replaceWithText(source);
+  assert.equal(doc.translationClosed(empty), true);
+  await doc.translateInReview();
+  assert.equal(doc.getSnapshot().draft.target, 'EN 今汐');
+  assert.equal(pool.DB.row().character_used, 4);
+  assert.equal(stored.size, 1);
+  doc.dispose();
+  doc = open();
+  assert.equal((await doc.importFile(makeDraftFile(saved), { localDraft: true })).status, 'imported');
+  assert.equal(doc.translationClosed(empty), false);
+  await doc.translateInReview();
+  assert.equal(doc.getSnapshot().draft.target, 'EN 今汐');
+  assert.equal(pool.DB.row().translation_used, 2);
+  assert.equal(pool.DB.row().resends_used, 1);
+  await doc.retranslate();
+  assert.deepEqual(runs.map(n => runs.indexOf(n)), [0, 1, 0, 3]);
+  assert.equal(pool.DB.row().character_used, 6);
+  assert.equal(stored.size, 0);
+});
+
+test('new and cleared editors get independent native identities, undo restores the first', t => {
+  const doc = createWorkbenchController();
+  const other = createWorkbenchController();
+  t.after(() => { doc.dispose(); other.dispose(); });
+  const id = d => JSON.parse(d.save().content).translation_state.document;
+  for (const d of [doc, other]) d.editText('source', '今汐');
+  const first = id(doc);
+  assert.ok(doc.clearDraft());
+  doc.editText('source', '今汐');
+  const last = id(doc);
+  assert.equal(new Set([first, id(other), last]).size, 3);
+  doc.undo();
+  doc.undo();
+  assert.equal(id(doc), first);
+  doc.redo();
+  doc.redo();
+  assert.equal(id(doc), last);
 });
 
 test('translating again over a translation is charged, also on a page that finds the number of an earlier one', async t => {
@@ -1856,7 +1925,7 @@ test('translating again over a translation is charged, also on a page that finds
   doc = await open(PIECES[0]);
   await doc.translateInReview();
   assert.equal(used(), 2 * both + one);
-  assert.equal(stored.size, 1);
+  assert.equal(stored.size, 2, 'the earlier manuscript can still collect its lost second part');
   doc.dispose();
   doc = await open(PIECES[0], 'An older translation.');
   await doc.retranslate();
@@ -1866,6 +1935,7 @@ test('translating again over a translation is charged, also on a page that finds
   await doc.retranslate();
   assert.equal(doc.getSnapshot().draft.target, 'EN 第一段');
   assert.equal(used(), 2 * both + 2 * one);
+  assert.equal(stored.size, 2, 'the successful retranslation owns neither interrupted original');
   doc.dispose();
   pool.doc.dispose();
   pool.DB.close();
@@ -2565,27 +2635,27 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
 
 test('reloading a tab keeps its own unfinished charge after another tab finishes', t => {
   const browser = browserStorage(t);
-  const tab = () => {
-    const data = new Map();
-    return { getItem: k => data.get(k) ?? null, setItem: (k, v) => data.set(k, v), removeItem: k => data.delete(k) };
-  };
-  const first = tab();
-  const other = tab();
-  window.sessionStorage = other;
-  const anotherRun = translationNumber(true);
-  anotherRun.take();
-  anotherRun.finish();
+  const first = tabStorage();
+  const other = tabStorage();
+  const draft = { source: '今汐', target: '', direction: 'en', alignments: null };
   window.sessionStorage = first;
-  const lost = translationNumber(true).take();
+  const lost = translationNumber(true).take(draft, 1);
   window.sessionStorage = other;
-  assert.notEqual(anotherRun.take(), lost);
-  anotherRun.finish();
+  const second = translationNumber(true);
+  const independent = second.take({ ...draft }, 1);
+  assert.notEqual(independent.number, lost.number);
+  independent.finish();
+  assert.equal(browser.size, 1);
+  const copy = second.take(draft, 1);
+  assert.equal(copy.number, lost.number);
+  copy.arrived();
+  copy.finish();
   assert.equal(browser.size, 0);
   window.sessionStorage = first;
-  const restored = translationNumber(true);
-  assert.equal(restored.take(), lost);
+  const restored = translationNumber(true).take(draft, 1);
+  assert.equal(restored.number, lost.number);
   restored.finish();
-  assert.equal(translationNumber(true).pending(), false);
+  assert.equal(translationNumber(true).pending(draft, 1), false);
 });
 
 test('manual correspondence binds the confirmed occurrence to the same scope on review, save and export in either direction', async () => {

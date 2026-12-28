@@ -1,119 +1,110 @@
-// The number a page gives one translation until all of it has arrived. The server charges a part once per number, so what was
-// charged and then lost on the way is sent again for nothing; asking anew for text that did arrive takes a new number.
+import { directionOf } from './direction.js';
+import { documentOf, hasDocument } from './draft-ownership.ts';
+import { sha256Hex } from './sha256.js';
+import type { Draft } from './workbench-model.ts';
+
 const KEY = 'wuwaterm-unfinished-translation';
-// The server forgets what it charged for at 00:00 UTC, so a number is of no use after its day.
+const PREFIX = KEY + ':';
 const today = () => `${Math.floor(Date.now() / 86_400_000)}.`;
+const fresh = () => today() + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+const current = (s: string | null): s is string => !!s && s.startsWith(today()) && /^\d+\.[a-f0-9]{32}(?:\.[a-f0-9]{64})?$/u.test(s);
+const numberOf = (s: string) => s.split('.', 2).join('.');
 
-const newTranslationNumber = () => (
-  today() + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''));
-
-// A reload must survive another tab finishing. The browser-wide copy is
-// still needed when the original tab has been closed. Neither stores text.
-const stores = ['sessionStorage', 'localStorage'] as const;
-
-function keptNumber(): string | null {
-  for (const name of stores) {
-    try {
-      const kept = window[name].getItem(KEY);
-      if (kept?.startsWith(today())) return kept;
-      if (kept) window[name].removeItem(KEY);
-    } catch { /* Each storage area can be unavailable independently. */ }
-  }
-  return null;
-}
-
-// Selected passages have independent retries, even within one manuscript.
-// Keep the native occurrence digest and a random number, never the texts,
-// coordinates or a receipt in the manuscript file.
-const PAIRS = KEY + '-parts';
-function pairs(storage: Storage) {
-  const current = new Map<string, string>();
-  const day = today();
-  const raw = storage.getItem(PAIRS);
-  if (raw) {
-    for (const [key, number] of Object.entries(JSON.parse(raw))) {
-      if (/^(en|zh)\.[a-f0-9]{64}$/u.test(key) && typeof number === 'string'
-          && number.startsWith(day) && /^\d+\.[a-f0-9]{32}$/u.test(number)) current.set(key, number);
-    }
-    if (!current.size) storage.removeItem(PAIRS);
-  }
-  return current;
-}
-
+// The receipt lives at the site. Each unfinished operation keeps only a random
+// number and a local key. Different tabs can finish different documents without
+// rewriting a shared list. A reload prefers its own tab's still-missing result.
+export type Delivery = { number: string; arrived(): void; finish(): void };
 export function translationNumber(keep: boolean) {
   const local = new Map<string, string>();
-  const pendingPairs = () => {
-    const numbers = new Map(local);
-    for (const [key, n] of numbers) if (!n.startsWith(today())) numbers.delete(key);
-    if (keep) for (const name of stores) {
-      try {
-        for (const [key, n] of pairs(window[name])) if (!numbers.has(key)) numbers.set(key, n);
-      } catch { /* Storage can be unavailable or contain obsolete data. */ }
+  const received = new Set<string>();
+  const stores = (visit: (store: Storage) => void) => {
+    if (keep) for (const name of ['sessionStorage', 'localStorage'] as const) {
+      try { visit(window[name]); } catch { /* Same-page retries still work. */ }
     }
+  };
+  const unfinished = () => {
+    const numbers = new Map<string, string>();
+    for (const [key, value] of local) {
+      if (current(value)) numbers.set(key, value);
+      else local.delete(key);
+    }
+    stores(store => {
+      for (let i = store.length - 1; i >= 0; i--) {
+        const name = store.key(i);
+        if (!name?.startsWith(PREFIX) && name !== KEY) continue;
+        const key = name.slice(PREFIX.length);
+        const value = store.getItem(name);
+        if (!current(value)) store.removeItem(name);
+        else if (!numbers.has(key)) numbers.set(key, value);
+      }
+    });
     return numbers;
   };
-  const changePair = (key: string, number: string, finish: boolean) => {
-    const update = (entries: Map<string, string>) => {
-      if (!finish) entries.set(key, number);
-      else if (entries.get(key) === number) entries.delete(key);
+  function claim(key: string | null, prior?: string, paste?: string): Delivery {
+    const number = prior ? numberOf(prior) : fresh();
+    // Only a source typed on an empty page can later be pasted back without
+    // a file. No reusable unsalted fingerprint of a short chat message.
+    const value = paste ? number + '.' + sha256Hex(number + paste) : number;
+    if (key) {
+      local.set(key, value);
+      stores(store => {
+        store.setItem(PREFIX + key, value);
+        if (store.getItem(KEY) === number) store.removeItem(KEY);
+      });
+    }
+    return {
+      number,
+      arrived: () => received.add(number),
+      finish() {
+        received.delete(number);
+        if (!key) return;
+        // A re-paste can give the same job a second document identity.
+        for (const [k, v] of local) if (numberOf(v) === number) local.delete(k);
+        stores(store => {
+          for (let i = store.length - 1; i >= 0; i--) {
+            const name = store.key(i);
+            if (name?.startsWith(PREFIX) && numberOf(store.getItem(name) ?? '') === number) store.removeItem(name);
+          }
+        });
+      },
     };
-    update(local);
-    if (keep) for (const name of stores) {
-      try {
-        const storage = window[name];
-        const entries = pairs(storage);
-        update(entries);
-        if (entries.size) storage.setItem(PAIRS, JSON.stringify(Object.fromEntries(entries)));
-        else storage.removeItem(PAIRS);
-      } catch { /* Same-page retry works without browser storage. */ }
-    }
-  };
-  // Undefined until this page's first request, which goes on with what an earlier page left unfinished.
-  let value: string | null | undefined;
-  let arrived = false;
-  let made = false;
-  const persist = (finish = false) => {
-    if (!keep || !value) return;
-    for (const name of stores) {
-      try {
-        const storage = window[name];
-        if (!finish) storage.setItem(KEY, value);
-        else if (storage.getItem(KEY) === value) storage.removeItem(KEY);
-      } catch { /* Keep the in-memory number if storage is unavailable. */ }
-    }
-  };
-  return {
-    pendingPairs,
-    pair(key: string | null) {
-      const number = (key && pendingPairs().get(key)) || newTranslationNumber();
-      if (key) changePair(key, number, false);
-      return { number, finish: () => { if (key) changePair(key, number, true); } };
-    },
-    /** Whether something may have been charged for and not have arrived. */
-    pending: () => Boolean(value === undefined ? keep && keptNumber() : value?.startsWith(today())),
-    /** The number for the next request. */
-    take(): string {
-      if (value === undefined && keep) value = keptNumber();
-      if (!value?.startsWith(today())) {
-        value = newTranslationNumber();
-        arrived = false;
-        made = true;
+  }
+  function whole(draft: Draft, epoch: number, replacing: boolean, entries: Map<string, string>) {
+    const direction = directionOf(draft);
+    const id = documentOf(draft).info.id;
+    // Replacing an existing translation is a separate request. An interrupted
+    // replacement is retryable only against the same original on both sides.
+    const key = replacing ? `replace.${direction}.${sha256Hex(JSON.stringify([id, draft.source, draft.target]))}`
+      : `doc.${direction}.${id}`;
+    const blank = !draft.target.trim();
+    const paste = !epoch && blank ? draft.source : undefined;
+    let prior = entries.get(key);
+    if (!prior && paste) {
+      for (const [k, value] of entries) {
+        if (!k.startsWith('doc.' + direction + '.') || value === numberOf(value)) continue;
+        if (value.endsWith('.' + sha256Hex(numberOf(value) + paste))) {
+          prior = value;
+          break;
+        }
       }
-      persist();
-      return value;
+    }
+    // A pre-upgrade page left just one number, valid for this UTC day.
+    if (!prior && !replacing && (paste || !blank)) prior = entries.get('');
+    if (prior && (blank || replacing) && received.has(numberOf(prior))) prior = undefined;
+    return { key, prior, paste };
+  }
+  return {
+    pendingPairs: () => new Set([...unfinished().keys()].filter(k => /^(en|zh)\.[a-f0-9]{64}$/u.test(k))),
+    pair: (key: string | null) => claim(key, key ? unfinished().get(key) : undefined),
+    pending(draft: Draft, epoch: number, replacing = false) {
+      if (!draft.source || !hasDocument(draft)) return false;
+      const entries = unfinished();
+      if (replacing && ![...entries.keys()].some(k => k.startsWith('replace.'))) return false;
+      return !!entries.size && !!whole(draft, epoch, replacing, entries).prior;
     },
-    arrived(): void {
-      arrived = true;
-      persist();
-    },
-    /**
-     * The next request asks for the whole text. That is a new translation if some of it arrived under this number, or if a
-     * translation there is gets replaced and an earlier page made the number: only that page knew what had arrived.
-     */
-    startOver(replacing = false): void { if (arrived || (replacing && !made)) value = null; },
-    finish(): void {
-      persist(true);
-      value = null;
+    take(draft: Draft, epoch: number, replacing = false) {
+      const { key, prior, paste } = whole(draft, epoch, replacing, unfinished());
+      return claim(key, prior, paste);
     },
   };
 }
