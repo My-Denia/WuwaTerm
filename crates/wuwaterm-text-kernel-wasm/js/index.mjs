@@ -108,7 +108,7 @@ export class LqaSessionHandle {
     }
   }
 
-  /** @param {{ includeAnchorRenderings?: boolean }} [options] */
+  /** @param {{ includeAnchorRenderings?: boolean, includePositions?: boolean }} [options] */
   scan(options = {}) {
     this._assertLive();
     return this._kernel._scanLqaSession(this._handle, options);
@@ -428,6 +428,7 @@ export class WuwaTermTextKernel {
   _scanLqaSession(handle, options = {}) {
     return this._callHandle("wasm_lqa_scan_handle", handle, {
       include_anchor_renderings: Boolean(options.includeAnchorRenderings),
+      ...(options.includePositions ? { include_positions: true } : {}),
     });
   }
 

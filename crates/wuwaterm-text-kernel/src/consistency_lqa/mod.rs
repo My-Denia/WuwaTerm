@@ -111,8 +111,8 @@ struct Snapshot {
     truncated: bool,
 }
 
-/// Stateless scan request: the snapshot plus the optional inline anchor
-/// renderings flag. Kept separate from [`Snapshot`] because `flatten` cannot
+/// Stateless scan request: a snapshot with optional review details.
+/// Kept separate from [`Snapshot`] because `flatten` cannot
 /// be combined with `deny_unknown_fields`, and every other field must stay
 /// strictly validated.
 #[derive(Deserialize)]
@@ -128,6 +128,8 @@ struct ScanRequest {
     truncated: bool,
     #[serde(default)]
     include_anchor_renderings: bool,
+    #[serde(default)]
+    include_positions: bool,
 }
 
 impl ScanRequest {
@@ -148,12 +150,19 @@ impl ScanRequest {
 struct ScanOptions {
     #[serde(default)]
     include_anchor_renderings: bool,
+    #[serde(default)]
+    include_positions: bool,
 }
 
 pub fn lqa_scan_v1_json(input: &str) -> String {
     endpoint(input, |req: ScanRequest| {
-        let include_anchor_renderings = req.include_anchor_renderings;
-        scan::scan(&req.into_snapshot(), include_anchor_renderings)
+        let options = ScanOptions {
+            include_anchor_renderings: req.include_anchor_renderings,
+            include_positions: req.include_positions,
+        };
+        let doc = req.into_snapshot();
+        let analysis = scan::analyze(&doc)?;
+        Ok(analysis.report.details(&doc, &analysis.local, options))
     })
 }
 

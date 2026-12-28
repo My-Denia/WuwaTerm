@@ -84,6 +84,9 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
         &d,
         json!({"op":"align","pairs":p["proposed"],"action":"confirm"}),
     );
+    let confirmed = change(&d, json!({"op":"confirm_order"}));
+    assert_eq!(saved(&confirmed), saved(&next));
+    assert!(execute(Some(&confirmed), r#"{"op":"confirm_order"}"#).is_err());
     assert_eq!(read(&next, json!({"op":"protection","range":[0,7]})), 2);
     assert!(read(&next, json!({"op":"memory"}))[1]["confirmed"].is_null());
     let file = saved(&next);
@@ -115,10 +118,7 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
 #[test]
 fn bulk_unlink_skip_and_queue_keep_occurrence_boundaries_and_ids() {
     let d = open("甲\n甲\n甲", "A\nA\nA");
-    let mut d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let mut d = change(&d, json!({"op":"confirm_order"}));
     let ids = |d: &Document| {
         read(d, json!({"op":"memory"}))
             .as_array()
@@ -390,10 +390,7 @@ fn only_the_original_request_can_cross_a_revision() {
     let d = open("今汐\n漂泊者", "Jinhsi\nRover");
     let key =
         |doc: &Document| read(doc, json!({"op":"review_keys","ranges":[[[0,2],[0,6]]]}))[0].clone();
-    let known = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let known = change(&d, json!({"op":"confirm_order"}));
     assert!(key(&d).is_string() && key(&known).is_string());
     assert_ne!(key(&d), key(&known), "same text, different review inputs");
     let edit = |start, end, text| {
@@ -480,11 +477,7 @@ fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
             &vec!["甲"; count].join("\n"),
             &vec!["One"; count].join("\n"),
         );
-        let (doc, value) = execute(
-            Some(&d),
-            &json!({"op":"align", "action":"confirm", "pairs":plan(&d)["proposed"]}).to_string(),
-        )
-        .unwrap();
+        let (doc, value) = execute(Some(&d), &json!({"op":"confirm_order"}).to_string()).unwrap();
         let info: Value = serde_json::from_str(&value).unwrap();
         assert_eq!(info[0]["segmented"], count > 64);
         let result = read(
@@ -516,10 +509,7 @@ fn confirming_long_units_keeps_reusable_review_windows() {
     let source = ["第一段。", "第二段。", "第三段。"].map(|s| s.repeat(300));
     let target = ["One. ", "Two. ", "Three. "].map(|s| s.repeat(300));
     let d = open(&source.join("\n\n"), &target.join("\n\n"));
-    let confirmed = change(
-        &d,
-        json!({"op":"align", "action":"confirm", "pairs":plan(&d)["proposed"]}),
-    );
+    let confirmed = change(&d, json!({"op":"confirm_order"}));
     let review = |doc: &Document| read(doc, json!({"op":"review","limit":1800,"merge":true}));
     let before = review(&d);
     let after = review(&confirmed);
@@ -562,10 +552,7 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     .unwrap();
     assert_eq!(review(&explicit, true)["windows"], json!([[]]));
     assert_eq!(review(&explicit, true)["whole"], json!([]));
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let merged = review(&d, true);
     assert_eq!(merged["pairs"].as_array().unwrap().len(), 1);
     assert_eq!(review(&d, false)["pairs"].as_array().unwrap().len(), 3);
@@ -703,10 +690,7 @@ fn retranslation_belongs_to_the_exact_pair_even_when_both_sides_repeat() {
 #[test]
 fn an_intact_cut_block_moves_its_repeated_occurrences_once_by_offset() {
     let d = open("A\nA\nB", "First\nSecond\nLast");
-    let d = change(
-        &d,
-        json!({"op":"align","pairs":plan(&d)["proposed"],"action":"confirm"}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let prior = saved(&d);
     for (side, end, at, text) in [
         ("source", 4, 1, "\nA\nA"),
@@ -1003,10 +987,7 @@ fn dispatched_ranges_prevent_cross_cell_and_unrequested_writes() {
 #[test]
 fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
     let d = open("甲\n\n乙\n\n丙", "One.\n\nTwo.\n\nThree.");
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let changed = |start, end| {
         change(
             &d,
@@ -1033,10 +1014,7 @@ fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
     assert_eq!(plan(&guessed)["done"].as_array().unwrap().len(), 1);
     assert_eq!(plan(&exact)["done"][1]["target"], "Three.");
     let d = open("A\nA\nB", "a1\na2\nb");
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let d = change(
         &d,
         json!({"op":"edit","edits":[{"side":"source","start":2,"end":4,"text":"","inferred":true}]}),
@@ -1050,10 +1028,7 @@ fn free_text_differences_do_not_own_a_shared_prefix_or_a_repeated_occurrence() {
 #[test]
 fn text_alone_cannot_restore_a_cut_id() {
     let d = open("A\nB", "a\nb");
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     for (cut, paste) in [
         (None, None),
         (Some("id"), None),
@@ -1199,10 +1174,7 @@ fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pendi
 #[test]
 fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
     let d = open("A\nB", "One\nTwo");
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let before = read(&d, json!({"op":"memory"}));
     for (side, end, text) in [("source", 3, "A\nC"), ("target", 7, "One\nIII")] {
         let next = change(
@@ -1219,10 +1191,7 @@ fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
 #[test]
 fn clearing_an_uncertain_import_frees_the_same_units_but_not_omissions() {
     let d = open("a\nb\nc\nd", "A\nB\nC\nD");
-    let d = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let d = change(&d, json!({"op":"confirm_order"}));
     let d = change(
         &d,
         json!({"op":"align","action":"omit","pairs":[{"source":{"start":6,"end":7},"target":null}]}),
@@ -1380,10 +1349,7 @@ fn term_groups_follow_occurrences_and_complete_evidence() {
     assert_eq!(together[0]["status"], "inconsistent");
     assert_eq!(together[0]["pending"], 1);
     assert!(together[0]["members"][1]["passage"].is_null());
-    let accepted = change(
-        &d,
-        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
-    );
+    let accepted = change(&d, json!({"op":"confirm_order"}));
     let placed = decide(&accepted, json!([first, second]), json!([]));
     assert_eq!(placed[0]["members"][1]["passage"], json!([3, 5]));
     let mut stored = second.clone();
