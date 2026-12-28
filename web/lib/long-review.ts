@@ -10,7 +10,7 @@ import { scalarLength } from './editor-coords.ts';
 import { MAX_ALIGNMENTS, MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import type { AlignmentRow } from './ownership.ts';
 import { scalarToUtf16 } from './review-report.js';
-import { diffSplice, mapRegion, shiftSpan } from './semantic-run.js';
+import { diffSplice, shiftSpan } from './semantic-run.js';
 import {
   GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION, type KnownRow,
 } from './segmentation.ts';
@@ -714,127 +714,25 @@ export function emptyLong(): LongState {
   return { records: [], history: [], progress: { current: null, completed: [] } };
 }
 
-const overlap = (a: number, b: number, c: number, d: number): number => Math.max(0, Math.min(b, d) - Math.max(a, c));
-
-type Rank5 = [number, number, number, number, number];
-
-/**
- * Compare two `(recordRange, itemRange, j, k)` candidates by the 5-tuple
- * `(sourceOverlap, targetOverlap, -|r.source_start - item.source_start|, -j, -k)`.
- * Returns positive when `a` ranks strictly higher than `b`.
- */
-function compareMatchRank(a: Rank5, b: Rank5): number {
-  for (let idx = 0; idx < 5; idx++) {
-    if (a[idx] !== b[idx]) return a[idx] - b[idx];
-  }
-  return 0;
-}
-
-/**
- * SPEC Runtime step 2 matching: `owner[j]` is the old record for item j, or -1.
- * `rangeOf(r, k)` supplies `(source_start, source_end, target_start, target_end)`: stored ranges on reopen, or
- * edit-mapped ranges in a session. Three passes prevent duplicate paragraphs from swapping choices or results:
- * 1. Exact source occurrence (`source_start`/`source_end` and `source_hash` equal).
- * 2. Both hashes equal, picking the globally highest-ranked `(k, j)` pair at each step.
- * 3. `source_hash` equal only, picking the globally highest-ranked `(k, j)` pair at each step.
- */
-function matchRecords(
+/** Only an old file can need content-based recovery. During editing the
+ * native document follows the original source occurrence through the splice. */
+function reviewMap(
+  draft: Draft,
   old: readonly RuntimeRecord[],
   items: readonly SegmentInput[],
-  rangeOf: (r: RuntimeRecord, k: number) => SegmentRange = r => r,
-): number[] {
-  const owner = items.map(() => -1);
-  const used = new Set<number>();
-  const ranges = old.map((r, k) => rangeOf(r, k));
-  // Pass 1: exact source occurrence (`source_start:source_end:source_hash`) in O(N).
-  const pass1 = new Map<string, number[]>();
-  for (let k = 0; k < old.length; k++) {
-    const key = `${ranges[k].source_start}:${ranges[k].source_end}:${old[k].source_hash}`;
-    const list = pass1.get(key);
-    if (list) list.push(k);
-    else pass1.set(key, [k]);
-  }
-  items.forEach((item, j) => {
-    const bucket = pass1.get(`${item.range.source_start}:${item.range.source_end}:${item.sourceHash}`);
-    if (!bucket) return;
-    const k = bucket.find(kk => !used.has(kk));
-    if (k !== undefined) { owner[j] = k; used.add(k); }
+  progress: { current: number | null; completed: number[] } | undefined,
+  change: DraftEditSplices['source'] | 'open',
+) {
+  if (!old.length) return { owner: [], current: null, completed: [] };
+  const opening = change === 'open';
+  return documentOf(draft).query<LongState['progress'] & { owner: (number | null)[] }>({
+    op: 'review_map',
+    old: old.map(r => [r.source_start, r.source_end]),
+    new: items.map(({ range: r }) => [r.source_start, r.source_end]),
+    ...(progress ?? { current: null, completed: [] }),
+    splice: change && !opening ? [change.start, change.oldEnd, change.newEnd] : null,
+    saved: opening ? [old.map(r => r.source_hash), items.map(r => r.sourceHash)] : null,
   });
-  const rank = (k: number, j: number): Rank5 => {
-    const rr = ranges[k];
-    const ir = items[j].range;
-    return [
-      overlap(rr.source_start, rr.source_end, ir.source_start, ir.source_end),
-      overlap(rr.target_start, rr.target_end, ir.target_start, ir.target_end),
-      -Math.abs(rr.source_start - ir.source_start),
-      -j,
-      -k,
-    ];
-  };
-  // Pass 2 & Pass 3: hash-bucketed global-best assignment (identical to O(N^2) scan, O(N) on distinct segments).
-  const globalBestPass = (keyOfRecord: (r: RuntimeRecord) => string, keyOfItem: (item: SegmentInput) => string): void => {
-    const recBuckets = new Map<string, number[]>();
-    for (let k = 0; k < old.length; k++) {
-      if (used.has(k)) continue;
-      const key = keyOfRecord(old[k]);
-      const list = recBuckets.get(key);
-      if (list) list.push(k);
-      else recBuckets.set(key, [k]);
-    }
-    const itemBuckets = new Map<string, number[]>();
-    for (let j = 0; j < items.length; j++) {
-      if (owner[j] >= 0) continue;
-      const key = keyOfItem(items[j]);
-      if (!recBuckets.has(key)) continue;
-      const list = itemBuckets.get(key);
-      if (list) list.push(j);
-      else itemBuckets.set(key, [j]);
-    }
-    for (const [key, jList] of itemBuckets) {
-      const kList = recBuckets.get(key)!;
-      if (jList.length === 1 && kList.length === 1) {
-        const j = jList[0];
-        const k = kList[0];
-        owner[j] = k;
-        used.add(k);
-        continue;
-      }
-      const pairs: { j: number; k: number; score: Rank5 }[] = [];
-      for (const j of jList) {
-        for (const k of kList) pairs.push({ j, k, score: rank(k, j) });
-      }
-      pairs.sort((a, b) => compareMatchRank(b.score, a.score));
-      for (const { j, k } of pairs) {
-        if (owner[j] >= 0 || used.has(k)) continue;
-        owner[j] = k;
-        used.add(k);
-      }
-    }
-  };
-  globalBestPass(r => `${r.source_hash}\0${r.target_hash}`, item => `${item.sourceHash}\0${item.targetHash}`);
-  globalBestPass(r => r.source_hash, item => item.sourceHash);
-  return owner;
-}
-
-/**
- * Progress through a mapping (`owner[j]` = old index): the current record moves with it; completed keeps records that hold a result.
- * `fallback` gives the new current index when the current record was not matched.
- */
-function followProgress(
-  progress: { current: number | null; completed: readonly number[] },
-  owner: readonly number[],
-  records: readonly RuntimeRecord[],
-  fallback: (k: number) => number | null = () => null,
-): LongState['progress'] {
-  const moved = new Map<number, number>(owner.map((k, j) => [k, j] as [number, number]).filter(([k]) => k >= 0));
-  const rawCurrent = progress.current === null ? null : moved.get(progress.current) ?? fallback(progress.current);
-  const current = rawCurrent === null ? null : segmentIndex(rawCurrent);
-  const completed = progress.completed
-    .filter(k => moved.has(k))
-    .map(k => segmentIndex(moved.get(k) as number))
-    .filter(j => records[j]?.result !== null)
-    .sort((a, b) => a - b);
-  return { current, completed };
 }
 
 /**
@@ -864,8 +762,8 @@ const fitsCores = (result: CompactResult | null, sourceLength: number, targetLen
   && result.findings.every(f => f.source[1] <= sourceLength && (f.target === null || f.target[1] <= targetLength));
 
 /**
- * Runtime state of an opened manuscript (SPEC Runtime step 2). Records map by position when the count and every core range equal
- * the current pairing, else by hashes. A record keeps its result only when both hashes and the direction are current; any other
+ * Reopen a manuscript without guessing which of several copies owns a saved decision. A record keeps its
+ * result only when both hashes and the direction are current. Any other
  * matched record is pending with its choices unconfirmed. A choice that does not read the same in its new core, and the choices of
  * unused records, move to the end of the history with their record's stored source hash. Never sends anything (step 1).
  */
@@ -883,16 +781,15 @@ export function longFromWorkfile(parsed: {
   const draft: Draft = givenDraft ?? { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
   const saved = (parsed.segments ?? []) as RuntimeRecord[];
   const history = (parsed.segment_choice_history ?? []).map(e => historyEntry(e, e.source_hash));
-  const { long, items } = segmentInputs(draft);
-  if (!long) {
+  if (!isLong(draft)) {
     for (const r of saved) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }
-  const positional = saved.length === items.length && saved.every((r, i) => r.source_start === items[i].range.source_start
-    && r.source_end === items[i].range.source_end && r.target_start === items[i].range.target_start && r.target_end === items[i].range.target_end);
-  const owner = positional ? saved.map((_, i) => i) : matchRecords(saved, items);
+  const { items } = segmentInputs(draft);
+  const { owner, current, completed } = reviewMap(draft, saved, items, parsed.progress, 'open');
   const records: RuntimeRecord[] = items.map((item, j) => {
-    const old = owner[j] >= 0 ? saved[owner[j]] : undefined;
+    const k = owner[j];
+    const old = k == null ? undefined : saved[k];
     if (!old) return pendingRecord(j, item);
     const choices: Choice[] = [];
     for (const c of old.choices) if (readsIn(item.sourceCore, c.source_span)) choices.push(orderChoice(c)); else history.push(historyEntry(c, old.source_hash));
@@ -913,14 +810,7 @@ export function longFromWorkfile(parsed: {
   });
   const used = new Set(owner);
   saved.forEach((r, k) => { if (!used.has(k)) for (const c of r.choices) history.push(historyEntry(c, r.source_hash)); });
-  // An unused current record (mapping not by position) moves to the pair whose region holds its start, as after an edit.
-  const near = (k: number): number | null => {
-    const rec = saved[k];
-    if (!rec) return null;
-    const j = items.findIndex(item => rec.source_start < item.pair.source.end);
-    return j >= 0 ? j : items.length - 1;
-  };
-  return { records, history, progress: followProgress(parsed.progress ?? { current: null, completed: [] }, owner, records, near) };
+  return { records, history, progress: { current, completed: completed.filter(j => records[j].result) } };
 }
 
 const sameSpanValues = (a: { start: number; end: number; text: string }, b: { start: number; end: number; text: string }): boolean =>
@@ -956,29 +846,9 @@ const completedSetOf = (completed: readonly SegmentIndex[]): ReadonlySet<Segment
   return set;
 };
 
-/** First pair whose source region ends after `pos`, by binary search on the ordered pair regions; -1 when none does. */
-const firstItemAfterSourcePos = (items: readonly SegmentInput[], pos: number): number => {
-  let lo = 0;
-  let hi = items.length - 1;
-  let match = -1;
-  while (lo <= hi) {
-    const mid = (lo + hi) >> 1;
-    const item = items[mid];
-    if (!item) break;
-    if (pos < item.pair.source.end) { match = mid; hi = mid - 1; } else lo = mid + 1;
-  }
-  return match;
-};
-
-/**
- * Long state after an edit from `before` to `after` (drafts). Not long after it: every choice moves to history with its record's
- * source hash. Otherwise a record whose mapped source core is the new pair's, with the same source content, stays with that pair
- * (its occurrence); the rest are matched by content. Both cores equal keeps everything (a changed alignment input then derives
- * stale); only the source core equal drops
- * the result, keeps a `prior` and the confirmed choices (one re-check with resolutions); anything else is pending. Choices of
- * unmatched records follow the source edit into the pair whose core holds them, unconfirmed; one that cannot be placed moves to
- * history with the hash of its last core. A direction change makes every record pending with unconfirmed choices.
- */
+/** Preserve work on surviving occurrences. A source edit can relocate a
+ * surviving choice as unconfirmed. A target edit keeps the prior check for
+ * one recheck. Decisions that no longer fit are available in history. */
 export function reconcileLong(
   long: LongState,
   before: Draft,
@@ -988,29 +858,34 @@ export function reconcileLong(
   if (before === after || (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
     && sameAlignments(before.alignments, after.alignments) && sameOwnershipForPairing(before, after))) return long;
   const history = [...long.history];
-  const splice = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
-  const targetSplice = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
-  const { long: isLongNow, items } = segmentInputs(after);
-  if (!isLongNow) {
+  if (!isLong(after)) {
     if (long.records.length === 0 && long.progress.current === null && long.progress.completed.length === 0) {
       return long;
     }
     for (const r of long.records) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }
+  const { items } = segmentInputs(after);
   const old = long.records;
-  const mapped = old.map(r => mapRegion({ start: r.source_start, end: r.source_end }, splice));
-  const mappedTargets = old.map(r => mapRegion({ start: r.target_start, end: r.target_end }, targetSplice));
-  const owner = matchRecords(old, items, (_, k) => ({
-    source_start: scalarOffset(mapped[k].start),
-    source_end: scalarOffset(mapped[k].end),
-    target_start: scalarOffset(mappedTargets[k].start),
-    target_end: scalarOffset(mappedTargets[k].end),
-  }));
+  const splice = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
+  const { owner, current, completed } = reviewMap(after, old, items, long.progress, splice);
   let records: RuntimeRecord[] = items.map((item, j) => {
-    const r = owner[j] >= 0 ? old[owner[j]] : undefined;
-    if (!r) return pendingRecord(j, item);
+    const k = owner[j];
+    if (k == null) return pendingRecord(j, item);
+    const r = old[k];
+    if (r.source_hash !== item.sourceHash) {
+      owner[j] = null;
+      return pendingRecord(j, item);
+    }
     const moved: RuntimeRecord = { ...r, index: segmentIndex(j), ...item.range };
+    if (item.pair.status !== 'ready') {
+      // Releasing a link can leave both cores intact. Keep the old check
+      // visible as stale until the user edits or closes the draft. It cannot
+      // be sent or counted, and writeRecord strips it on disk.
+      return r.result && r.target_hash === item.targetHash
+        ? { ...moved, status: 'stale', choices: r.choices.map(unconfirm) }
+        : pendingRecord(j, item, r.choices.map(unconfirm));
+    }
     if (r.target_hash === item.targetHash) return moved;
     const prior: Prior | null = r.result
       ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis }
@@ -1041,14 +916,7 @@ export function reconcileLong(
     }
   });
   if (directionOf(before) !== directionOf(after)) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
-  // A current segment that changed follows its position via binary search on ordered pair regions.
-  const near = (k: number): number | null => {
-    if (!mapped[k] || !items.length) return null;
-    const pos = mapped[k].start;
-    const j = firstItemAfterSourcePos(items, pos);
-    return j >= 0 ? j : items.length - 1;
-  };
-  return { records, history, progress: followProgress(long.progress, owner, records, near) };
+  return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
 }
 
 // ---- derived state ----
@@ -1441,8 +1309,8 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
  */
 export function workfileParts(long: LongState, draft: Draft, ctx: { basis: SessionBasis }) {
   const history = long.history.map(e => historyEntry(e, e.source_hash));
-  const { long: isLongMode, items, version } = segmentInputs(draft);
-  if (!isLongMode) return { segments: [], segment_choice_history: history, progress: { current: null, completed: [] } };
+  if (!isLong(draft)) return { segments: [], segment_choice_history: history, progress: { current: null, completed: [] } };
+  const { items, version } = segmentInputs(draft);
   if (long.records.length !== items.length && long.records.length > 0) {
     throw Object.assign(new Error('long-mode records do not match the segments'), { code: 'long_state_out_of_sync' });
   }

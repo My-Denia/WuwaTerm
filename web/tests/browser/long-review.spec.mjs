@@ -359,9 +359,13 @@ test('segment checks send trusted local spans and release only changes the selec
   await expect(rows.first()).toContainText(M.review.uncertain);
   await expect(rows.nth(1)).toContainText(M.review.paired);
   await expect.poll(() => termStates(page)).toEqual(['stale', 'current']);
+  const saved = JSON.parse((await downloadFrom(page, '保存稿件')).text);
+  expect(saved.segments.map(r => r.status)).toEqual(['pending', 'done']);
+  expect(saved.segments[0].result).toBeNull();
   // Release is a document edit. Undo restores the original link without another request.
   await page.getByRole('button', { name: '撤销修订', exact: true }).click();
   await expect(rows.filter({ hasText: M.review.paired })).toHaveCount(2);
+  await expect.poll(() => termStates(page)).toEqual(['current', 'current']);
   expect(rec.reviews).toHaveLength(2);
 });
 
