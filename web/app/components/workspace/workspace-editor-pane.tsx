@@ -173,19 +173,11 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const busy = disabled || shown !== draft;
   type Side = 'source' | 'target';
   type Range = [number, number];
-  const layout = useMemo(() => {
-    if (!open) return null;
-    const lanes = documentOf(shown).query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' });
-    const attention: [Side, number][] = [];
-    lanes[0].forEach(({ kind }, i) => {
-      if (kind === 'changed' || kind === 'uncertain' || kind === 'proposal') attention.push(['source', i]);
-    });
-    lanes[1].forEach(({ kind }, i) => { if (kind === 'loose') attention.push(['target', i]); });
-    // One scroll surface only when the kernel actually shows each row
-    // opposite its partner. Equal paragraph counts alone say nothing.
-    const together = lanes[0].length === lanes[1].length && lanes[0].every((cell, i) => cell.other === i);
-    return { lanes, attention, together };
-  }, [open, shown]);
+  const layout = useMemo(() => open ? documentOf(shown).query<{
+    lanes: [AlignmentCell[], AlignmentCell[]];
+    together: boolean;
+    attention: [0 | 1, number][];
+  }>({ op: 'pairing' }) : null, [open, shown]);
   const lanes = layout?.lanes;
   type Picked = { draft: typeof draft; source?: Range; target?: Range };
   const [pick, setPick] = useState<Picked>();
@@ -229,10 +221,12 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   }, [layout, otherSide, otherIndex]);
   function nextGap() {
     if (!layout?.attention.length) return;
-    const at = layout.attention.findIndex(([side, i]) => selected?.[side]?.[1] === i);
-    const [side, i] = (at >= 0 ? layout.attention[at + 1]
-      : layout.attention.find(([side, i]) => i >= first(side, layout.lanes[side === 'source' ? 0 : 1].length)))
+    const sides = ['source', 'target'] as const;
+    const at = layout.attention.findIndex(([col, i]) => selected?.[sides[col]]?.[1] === i);
+    const [col, i] = (at >= 0 ? layout.attention[at + 1]
+      : layout.attention.find(([col, i]) => i >= first(sides[col], layout.lanes[col].length)))
       ?? layout.attention[0]!;
+    const side = sides[col];
     choose(side, i, { draft: shown, [side]: [i, i] }, true);
   }
   const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,

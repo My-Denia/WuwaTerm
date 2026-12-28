@@ -530,15 +530,14 @@ export async function previewConsistencyFix(
   }
   const extracted = extractConsistencySegments(draft);
   const segments = new Map(extracted.map(seg => [seg.index, seg]));
-  const protectedSegments = new Set(extractAlignedParagraphSlots(draft).filter(slot => slot.protected).map(slot => slot.index));
   // Official terms suppress drift findings. List only segments whose source really contains
   // the term here without submitting a personal replacement for them, even if it equals the
   // official rendering; unrelated segments must never be reported as collisions.
   const plan = collision ? {
     patches: [], appliedSegments: [], truncated: false,
-    skippedSegments: officialCollisionSkips(extracted, request.source, protectedSegments),
+    skippedSegments: officialCollisionSkips(extracted, request.source),
   } : await planConsistencyPropagationFromExtraction(draft, extracted, request, {
-    termbaseEntries: entries, officialTerms, protectedSegments,
+    termbaseEntries: entries, officialTerms,
   });
   const current = (official: OfficialTermIndex) => {
     const live = host.getState();
