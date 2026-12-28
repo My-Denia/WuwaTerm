@@ -173,7 +173,6 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const busy = disabled || shown !== draft;
   type Side = 'source' | 'target';
   type Range = [number, number];
-  const columns = useRef<HTMLDivElement>(null);
   const layout = useMemo(() => {
     if (!open) return null;
     const lanes = documentOf(shown).query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' });
@@ -203,7 +202,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       setPosition({ ...position, [side]: start, [other]: peerStart });
     }
     if (!focus) return;
-    const row = () => columns.current?.querySelector<HTMLButtonElement>(`[data-side="${side}"] [data-row="${i}"]`);
+    const row = () => document.querySelector<HTMLButtonElement>(`#pair-list [data-side="${side}"] [data-row="${i}"]`);
     const now = row();
     if (now) now.focus();
     else requestAnimationFrame(() => row()?.focus());
@@ -225,7 +224,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const otherIndex = peer?.index;
   useEffect(() => {
     if (otherSide && !layout?.together) {
-      columns.current?.querySelector(`[data-side="${otherSide}"] [aria-current="true"]`)?.scrollIntoView({ block: 'nearest' });
+      document.querySelector(`#pair-list [data-side="${otherSide}"] [aria-current="true"]`)?.scrollIntoView({ block: 'nearest' });
     }
   }, [layout, otherSide, otherIndex]);
   function nextGap() {
@@ -370,7 +369,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
           <div><strong>{m.targetLabel} · {lanes[1].length}</strong>
             {!layout.together && jump('target', lanes[1].length, m.targetLabel + ' · ' + m.pairRange)}</div>
         </div>
-        <div ref={columns} className="pair-lanes" data-together={layout.together}
+        <div className="pair-lanes" data-together={layout.together}
           key={layout.together ? first('source', lanes[0].length) : 'separate'}>
           {column('source', lanes[0], m.sourceLabel)}
           {column('target', lanes[1], m.targetLabel)}
