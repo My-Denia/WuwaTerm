@@ -656,6 +656,28 @@ impl Document {
             .collect()
     }
 
+    /// Identity for carrying *later* checks back through undo/redo. A review
+    /// can span several paragraphs. A new copy, a different grouping, or a
+    /// fragment of a unit is not the same occurrence. File opens have their
+    /// own mapping and never depend on these session-only lookup keys.
+    pub(super) fn review_origin(&self, range: Span) -> Option<String> {
+        let [a, b] = core(&self.source, range)?;
+        let units = self.slice([a, b]);
+        if core(&self.source, units.first()?.s)?[0] != a
+            || core(&self.source, units.last()?.s)?[1] != b
+        {
+            return None;
+        }
+        // Valid unit ids contain only hex digits and a hyphen.
+        Some(
+            units
+                .iter()
+                .map(|u| u.record.id.as_ref())
+                .collect::<Vec<_>>()
+                .join("/"),
+        )
+    }
+
     /// The two extents needed to scroll the other editor. In a gap, the
     /// viewport can stay at the nearest real edge. Nothing is paired by
     /// that choice. No text, request planning or review partition is needed.
