@@ -3,6 +3,7 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createCanonicalComputer, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
+import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
 import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
 
@@ -89,7 +90,7 @@ export function useCanonicalAndLeaveGuard(options: {
       void computer.current!.compute(input).then(value => {
         if (!cancelled) setResult({ input, value });
       });
-    }, immediate ? 0 : 120);
+    }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [input, current, importedCanonical, downloadedCanonical, resetSignal]);
 
