@@ -81,13 +81,13 @@ type DraftRuntime = {
 
 type SetView = Dispatch<SetStateAction<LocalDraftView>>;
 
-function releaseDraft(runtime: DraftRuntime): void {
+async function releaseDraft(runtime: DraftRuntime): Promise<void> {
   const lock = runtime.lock;
   runtime.lock = null;
   runtime.lastSaved = null;
   runtime.seq += 1;
   stopTimers(runtime);
-  void lock?.then(held => held?.release());
+  await (await lock)?.release();
 }
 
 function refreshRecoverable(runtime: DraftRuntime, setView: SetView): void {
@@ -276,10 +276,10 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       && (!holdsWork || (canonical !== null && canonical !== runtime.lastSaved));
     if (documentEpoch !== runtime.lastEpoch || otherInQuick) {
       runtime.lastEpoch = documentEpoch;
-      releaseDraft(runtime);
       runtime.cleared = null;
       runtime.options.onSavedCanonicalChange(null);
-      queueMicrotask(() => {
+      // A Web Lock is still held until the outer request completes.
+      void releaseDraft(runtime).then(() => {
         if (runtime.enabled && !runtime.lock) {
           setView(prev => ({ ...prev, status: 'idle', savedAt: null }));
           refreshRecoverable(runtime, setView);
