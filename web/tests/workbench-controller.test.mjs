@@ -2642,6 +2642,10 @@ test('reloading a tab keeps its own unfinished charge after another tab finishes
   const lost = translationNumber(true).take(draft, 1);
   window.sessionStorage = other;
   const second = translationNumber(true);
+  const denied = second.take(draft, 1);
+  denied.declined();
+  assert.equal(denied.number, lost.number);
+  assert.equal(browser.size, 1, 'a refusal cannot erase a previous undelivered result');
   const independent = second.take({ ...draft }, 1);
   assert.notEqual(independent.number, lost.number);
   independent.finish();

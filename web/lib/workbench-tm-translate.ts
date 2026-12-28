@@ -403,7 +403,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   };
   const priorCalls = (plan.staged?.tmReceipt ?? host.getState().tmReceipt)?.modelCalls;
   try {
-    const ticket = plan.delivery ??= host.rt.translationNumber.take(plan.staged?.base ?? sentDraft, epoch, !!plan.staged);
+    plan.delivery = host.rt.translationNumber.take(plan.staged?.base ?? sentDraft, epoch, !!plan.staged);
     const result = await translateDocument(host.streamPost, body, signal, {
       usage: calls => {
         if (!live() || !plan.tmBasis || priorCalls == null || host.rt.translateRun !== plan) return;
@@ -471,7 +471,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (!live()) return false;
         return host.getState().run.phase === 'paused' ? 'pause' : true;
       },
-    }, ticket.number);
+    }, plan.delivery);
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (stoppedToAsk()) return;
@@ -956,7 +956,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     if (gone()) return;
     const [key] = translationKeys(d, [part]);
     const retry = host.rt.translationNumber.pair(key ? directionOf(d) + '.' + key : null);
-    const result = await translateDocument(host.streamPost, body, abort.signal, {}, retry.number);
+    const result = await translateDocument(host.streamPost, body, abort.signal, {}, retry);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;
     const segment = result.ok ? result.segment : null;

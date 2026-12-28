@@ -1002,7 +1002,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       start: event => show({ direction: event.direction, totalSegments: Math.max(1, event.units), stage: 'starting', requestId: event.request_id }),
       unit: () => show({ stage: 'translating' }),
       draft: text => { if (!gone()) liveDraft.write(lead + text); },
-    }, ticket.number);
+    }, ticket);
     if (gone()) return;
     liveDraft.clear();
     if (!result.ok) {

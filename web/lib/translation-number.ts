@@ -13,7 +13,7 @@ const numberOf = (s: string) => s.split('.', 2).join('.');
 // The receipt lives at the site. Each unfinished operation keeps only a random
 // number and a local key. Different tabs can finish different documents without
 // rewriting a shared list. A reload prefers its own tab's still-missing result.
-export type Delivery = { number: string; arrived(): void; finish(): void };
+export type Delivery = { number: string; arrived(): void; declined(): void; finish(): void };
 export function translationNumber(keep: boolean) {
   const local = new Map<string, string>();
   const received = new Set<string>();
@@ -55,6 +55,9 @@ export function translationNumber(keep: boolean) {
     return {
       number,
       arrived: () => received.add(number),
+      // The first request was turned away before the stream opened. A later
+      // refusal cannot revoke a receipt that may exist for an earlier attempt.
+      declined() { if (!prior) this.finish(); },
       finish() {
         received.delete(number);
         if (!key) return;
