@@ -1,14 +1,6 @@
 use super::*;
 
 #[derive(Serialize)]
-pub(super) struct Line<'a> {
-    pub(super) start: usize,
-    pub(super) end: usize,
-    by: &'static str,
-    pub(super) stood: Option<(&'a Value,)>,
-}
-
-#[derive(Serialize)]
 pub(super) struct Row {
     source: Span,
     target: Option<Span>,
@@ -28,106 +20,6 @@ pub(super) struct Review {
 }
 
 impl Document {
-    pub(super) fn guarded(&self) -> bool {
-        self.units
-            .iter()
-            .any(|u| matches!(u.record.origin, Machine | Hand | Memory))
-            || self.approvals.iter().any(|entry| !entry.kept.is_null())
-    }
-    pub(super) fn protected(&self, s: Span) -> bool {
-        let i = self.approvals.partition_point(|a| a.range[1] <= s[0]);
-        self.approvals[i..]
-            .iter()
-            .take_while(|a| a.range[0] < s[1])
-            .any(|a| a.kept.is_object())
-    }
-    pub(super) fn lines(&self) -> Vec<Line<'_>> {
-        let mut target: Vec<_> = self
-            .units
-            .iter()
-            .filter_map(|u| u.t.map(|span| (span, u)))
-            .collect();
-        target.sort_by_key(|item| item.0);
-        let mut i = 0;
-        rows(&self.target, whole(&self.target), false)
-            .into_iter()
-            .map(|r| {
-                let [start, end] = r;
-                while i < target.len() && target[i].0[1] <= start {
-                    i += 1
-                }
-                let mut at = start;
-                let mut model = false;
-                let mut intact = true;
-                let mut previous = None;
-                for &(t, u) in target[i..].iter().take_while(|item| item.0[0] < end) {
-                    let machine = u.record.origin == Machine;
-                    model |= machine || u.record.draft.is_some();
-                    intact &= machine && !ink(&self.target, [at, t[0]]);
-                    if let Some(last) = previous {
-                        intact &= last <= u.s[0]
-                            && !text(&self.source, [last, u.s[0]]).contains(['\r', '\n']);
-                    }
-                    previous = Some(u.s[1]);
-                    at = t[1];
-                }
-                let by = if !model {
-                    "hand"
-                } else if intact && !ink(&self.target, [at, end]) {
-                    "machine"
-                } else {
-                    "edited"
-                };
-                let stood = self
-                    .approvals
-                    .binary_search_by_key(&r, |e| e.range)
-                    .ok()
-                    .map(|idx| (&self.approvals[idx].kept,));
-                Line {
-                    start,
-                    end,
-                    by,
-                    stood,
-                }
-            })
-            .collect()
-    }
-    pub(super) fn approve(&mut self, marks: Vec<(Span, Value)>) -> Result<()> {
-        let mut entries: HashMap<_, _> = self
-            .approvals
-            .iter()
-            .map(|a| (a.range, a.kept.clone()))
-            .collect();
-        let mut confirmed = vec![];
-        for (range, kept) in marks {
-            if !fits(&self.target, range) {
-                return Err(INVALID.into());
-            }
-            if kept.get("origin").and_then(Value::as_str) == Some("confirmed") {
-                confirmed.push(range);
-            }
-            entries.insert(range, kept);
-        }
-        if !confirmed.is_empty() {
-            confirmed.sort();
-            for u in Arc::make_mut(&mut self.units) {
-                if let Some(t) = u.t.filter(|_| u.record.correction_from.is_some()) {
-                    let i = confirmed.partition_point(|r| r[1] <= t[0]);
-                    if confirmed.get(i).is_some_and(|&r| overlap(r, t)) {
-                        Arc::make_mut(&mut u.record).correction_from = None;
-                    }
-                }
-            }
-        }
-        let mut entries: Vec<Approval> = entries
-            .into_iter()
-            .map(|(range, kept)| Approval { range, kept })
-            .collect();
-        entries.sort_by_key(|a| a.range);
-        self.approvals = Arc::new(entries);
-        Ok(())
-    }
-
     /// Remove all links touched by one decision. Source and target order
     /// can differ. A displaced source is never silently queued again.
     pub(super) fn disconnect(&mut self, sources: &[Span], targets: &[Span], manual: bool) {
@@ -271,9 +163,6 @@ impl Document {
     }
     pub(super) fn edited(&self, source: Option<Span>, target: Option<Span>) -> bool {
         let t = target.unwrap_or_else(|| whole(&self.target));
-        if self.protected(t) {
-            return true;
-        }
         let mut covered = vec![];
         for u in self.units.iter() {
             if let Some(span) = u.t.filter(|&r| overlap(r, t)) {
@@ -404,6 +293,9 @@ impl Document {
                     "target":target,
                     "origin":u.record.origin,
                     "trusted":u.trust(),
+                    "protected":u.protected(),
+                    "confirmed":u.record.confirmed,
+                    "automatic":u.trust() && !u.human() && u.record.receipt.is_some(),
                     "receipt":u.record.receipt,
                     "previous":u.record.correction_from,
                     "fillable":target.is_none() && plan.allows(source)

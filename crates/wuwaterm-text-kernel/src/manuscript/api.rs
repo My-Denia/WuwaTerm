@@ -72,14 +72,25 @@ enum Action {
         source: Option<Span>,
         target: Option<Span>,
     },
-    Lines,
+    Protection {
+        #[serde(default)]
+        structured: bool,
+        range: Option<Span>,
+        #[serde(default)]
+        count: bool,
+        #[serde(default)]
+        listed: bool,
+    },
+    RestoreProtection {
+        entries: Vec<protection::Entry>,
+        version: Option<u8>,
+    },
     Approve {
-        marks: Vec<(Span, Value)>,
+        ids: Vec<String>,
+        direction: Direction,
     },
     Save {
         draft: bool,
-        #[serde(default)]
-        manual: Vec<Span>,
     },
     Text {
         side: Side,
@@ -90,7 +101,7 @@ fn encode<T: Serialize>(value: T) -> Result<String> {
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
 fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
-    let info = json!({"id":&*doc.id,"guarded":doc.guarded(),"inferred":doc.inferred,
+    let info = json!({"id":&*doc.id,"inferred":doc.inferred,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
         "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
     Ok((Some(doc), format!("[{info},{result}]")))
@@ -135,8 +146,8 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
     let value = match action {
         Action::Open { .. } => unreachable!(),
         Action::Text { side } => return read(doc.body(side).to_string()),
-        Action::Save { draft, manual } => {
-            return Ok((None, format!("[null,{}]", doc.save(draft, manual)?)));
+        Action::Save { draft } => {
+            return Ok((None, format!("[null,{}]", doc.save(draft)?)));
         }
         Action::Translations { ranges } => {
             return read(
@@ -146,6 +157,8 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                     .collect::<Vec<_>>(),
             );
         }
+        Action::Asked => return read(doc.asked()),
+        Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
         Action::Receipt { start } => return read(doc.receipt(start)),
         Action::Reuse { matches } => {
@@ -155,30 +168,17 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
         Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
-        Action::Lines => return read(doc.lines()),
-        Action::Asked => return read(doc.asked()),
-        Action::Approve { marks } => new.approve(marks)?,
-        Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
-        Action::Edit { edits } => {
-            new.edits(edits)?;
-            if doc.guarded() && !new.guarded() {
-                let marks = new
-                    .lines()
-                    .iter()
-                    .map(|line| {
-                        (
-                            [line.start, line.end],
-                            if line.stood.is_some() {
-                                json!(false)
-                            } else {
-                                json!({"origin":"manual","direction":null,"source_hash":null})
-                            },
-                        )
-                    })
-                    .collect();
-                new.approve(marks)?;
-            }
+        Action::Protection {
+            structured,
+            range,
+            count,
+            listed,
+        } => {
+            return read(doc.projection(structured, range, count, listed));
         }
+        Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
+        Action::Approve { ids, direction } => new.approve(ids, direction)?,
+        Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
         Action::Plan { missing: None } => return read(doc.plan(true)),
         Action::Plan {

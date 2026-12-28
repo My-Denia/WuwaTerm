@@ -111,7 +111,7 @@ impl Document {
         let after = [lo, lo + n];
 
         if side == Target {
-            Arc::make_mut(&mut self.approvals).retain_mut(|entry| {
+            Arc::make_mut(&mut self.detached).retain_mut(|entry| {
                 let [x, y] = entry.range;
                 if overlap(r, entry.range) || x < lo && lo < y {
                     return false;
@@ -377,6 +377,7 @@ impl Document {
                         rec.draft = rec.correction_from.clone()
                     }
                 }
+                rec.confirmed = None;
                 rec.origin = Hand;
             }
             true

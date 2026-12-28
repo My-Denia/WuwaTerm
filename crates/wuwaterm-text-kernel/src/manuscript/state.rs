@@ -1,5 +1,5 @@
 //! v3 persists occurrences, not the internal editor or a pair of token tapes.
-//! Requests, editor approvals, cuts and clipboard contents are session-local.
+//! Requests, cuts and clipboard contents are session-local.
 //! v1/v2 are accepted here once; there is no legacy writer or editing path.
 use super::*;
 use sha2::{Digest, Sha256};
@@ -37,20 +37,15 @@ fn digest(s: &Rope, t: &Rope) -> String {
 }
 
 impl Document {
-    pub(super) fn save(&self, draft: bool, manual: Vec<Span>) -> Result<String> {
+    pub(super) fn save(&self, draft: bool) -> Result<String> {
         let mut units = self.units.clone();
         let trim = !draft && units.iter().any(Unit::stale);
-        if trim || !manual.is_empty() {
+        if trim {
             for u in Arc::make_mut(&mut units) {
                 if !draft && u.stale() {
                     let r = Arc::make_mut(&mut u.record);
                     r.before = Some(String::new());
                     r.refs.clear();
-                }
-                if u.record.origin == Machine
-                    && u.t.is_some_and(|t| manual.iter().any(|&s| overlap(t, s)))
-                {
-                    Arc::make_mut(&mut u.record).origin = Hand;
                 }
             }
         }
@@ -87,7 +82,11 @@ impl Document {
                 || !id_ok(&data.id)
                 || !seen.insert(&data.id)
                 || matches!(data.origin, Machine | Hand | Imported | Memory) != u.t.is_some()
-                || (u.t.is_none() && (u.stale() || data.draft.is_some() || !data.refs.is_empty()))
+                || (u.t.is_none()
+                    && (data.confirmed.is_some()
+                        || u.stale()
+                        || data.draft.is_some()
+                        || !data.refs.is_empty()))
                 || data.origin == Machine && data.draft.is_some()
             {
                 return Err(INVALID.into());
