@@ -440,7 +440,7 @@ export function SemanticWorkbench(props: Props) {
       liveFeatures,
     ) as { items: PairView[] }).items;
     const liveView = liveItems[expectedView.pair.index];
-    if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.itemKey !== expectedView.itemKey || liveView.pair.status !== 'ready') {
+    if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.pair.status !== 'ready') {
       return;
     }
     setLocalSegment(null);
@@ -460,7 +460,7 @@ export function SemanticWorkbench(props: Props) {
       liveFeatures,
     ) as { items: PairView[] }).items;
     const liveView = liveItems[expectedView.pair.index];
-    if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.itemKey !== expectedView.itemKey || liveView.pair.status !== expectedView.pair.status) {
+    if (!liveView || liveView.pair.index !== expectedView.pair.index || liveView.pair.status !== expectedView.pair.status) {
       return;
     }
     onTranslateSegment(liveView);
@@ -1167,7 +1167,7 @@ const SegmentChips = memo(function SegmentChips({
       const segRef = delivery && delivery.source[1] === view.pair.source.core_end
         ? deferredSegmentPromptRefs[delivery.receipt] ?? null : null;
       const segStale = segRef ? (segRef.sourceText !== view.sCore || segRef.targetText !== view.tCore) : false;
-      return <li key={view.itemKey + view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
+      return <li key={view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
         data-run-state={itemState ?? undefined} data-term-state={record?.state} data-finished={record?.finished ? 'true' : undefined}>
         <button type="button" className="text-button" aria-pressed={selectedSegment === view.pair.index} onClick={() => {
           const deselect = selectedSegment === view.pair.index;

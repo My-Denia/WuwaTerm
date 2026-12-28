@@ -5,7 +5,7 @@
 // - `live` spans follow the current texts through edits; they are what the UI
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
-import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, segmentKey } from './semantic-run.js';
+import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, shiftSpan } from './semantic-run.js';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
 import { emptyLong, reconcileLong, recordView, reviewIndex, segmentInputs } from './long-review.ts';
@@ -39,6 +39,38 @@ export function placedOccurrence(result, issue) {
 
 function overlaps(a, b) { return a.start < b.end && b.start < a.end; }
 
+/** Use the current windows for both display and persistence. A matching
+ * string at a different occurrence must never receive this check. */
+function currentResults(draft, results) {
+  const live = new Map();
+  if (!results.length) return live;
+  const direction = directionOf(draft);
+  const byStart = new Map();
+  for (const r of results) {
+    if (!r.invalid && r.direction === direction) byStart.set(r.region.source.start, r);
+  }
+  for (const { pair, range, sourceCore, targetCore } of segmentInputs(draft).items) {
+    const r = byStart.get(range.source_start);
+    if (pair.status === 'ready' && r && r.region.source.end === range.source_end
+      && r.region.target.start === range.target_start && r.region.target.end === range.target_end
+      && r.sentSource === sourceCore && r.sentTarget === targetCore) live.set(pair.index, r);
+  }
+  return live;
+}
+
+export function historySnapshot(draft, results) {
+  const segments = [];
+  for (const [segment_index, r] of currentResults(draft, results)) {
+    const { source, target } = r.region;
+    segments.push({
+      segment_index, source_start: source.start, source_end: source.end,
+      target_start: target.start, target_end: target.end, report: r.report,
+    });
+    if (segments.length === 64) break;
+  }
+  return segments.length ? { source: draft.source, target: draft.target, direction: directionOf(draft), segments } : null;
+}
+
 /**
  * Derive the same segment identities and review state for display and request scheduling. `features` is the session's review
  * feature set (null while unknown); the term state of a record depends on it (manuscript-v5 SPEC "Review features").
@@ -46,13 +78,8 @@ function overlaps(a, b) { return a.start < b.end && b.start < a.end; }
  */
 export function semanticSegmentViews(draft, state, basis, features = []) {
   const inputs = segmentInputs(draft);
-  const seen = new Map();
   const context = { draft, basis, features };
-  const byKey = new Map();
-  for (const row of state.results) {
-    const exactKey = `${row.segmentKey}\0${row.region.source.start}\0${row.region.target.start}`;
-    if (!byKey.has(exactKey)) byKey.set(exactKey, row);
-  }
+  const current = currentResults(draft, state.results);
   const hasResults = state.results.length > 0;
   const results = state.results;
   // Whether any result region overlaps a query region, by side: sorted starts with a prefix maximum of ends, so a query is one
@@ -77,17 +104,12 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
   const targetOverlaps = overlapIndex('target');
   const items = inputs.items.map((item, index) => {
     const { pair, sourceCore: sCore, targetCore: tCore } = item;
-    const key = segmentKey(directionOf(draft), sCore, tCore);
-    const ordinal = seen.get(key) ?? 0;
-    seen.set(key, ordinal + 1);
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };
     const targetRegion = { start: pair.target.core_start, end: pair.target.core_end };
-    const result = hasResults
-      ? (byKey.get(`${key}\0${sourceRegion.start}\0${targetRegion.start}`) ?? null)
-      : null;
+    const result = current.get(index) ?? null;
     const edited = !result && hasResults && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
     return {
-      pair, sCore, tCore, key, itemKey: `${key}#${ordinal}`,
+      pair, sCore, tCore,
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
       ...(item.manualReason ? { manualReason: item.manualReason } : {}),
     };
@@ -96,7 +118,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
 }
 
 /** Place a returned segment on the current draft, preserving unrelated edits. */
-export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, key, sourceRevision, targetRevision, imported = false }) {
+export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, doc, imported = false }) {
   const index = reviewIndex(sentDoc, pair.index, current);
   if (index === null) return null;
   const { range } = segmentInputs(current).items[index];
@@ -104,8 +126,7 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
     source: { start: range.source_start, end: range.source_end },
     target: { start: range.target_start, end: range.target_end },
   };
-  const result = { id, segmentKey: key, index: pair.index, sentSource, sentTarget, report, imported,
-    doc: { source: sentDoc.source, target: sentDoc.target, sourceRevision, targetRevision }, region };
+  const result = { id, direction: directionOf(sentDoc), sentSource, sentTarget, report, imported, doc, region };
   const follow = (span, side) => {
     if (!span) return null;
     const delta = region[side].start - pair[side].core_start;
@@ -146,6 +167,7 @@ export function mapSemanticEdit(state, before, after, splices) {
   }
   const results = state.results.map(r => ({
     ...r,
+    invalid: r.invalid || (s && !shiftSpan(r.region.source, s)) || (t && !shiftSpan(r.region.target, t)) || false,
     region: {
       source: s ? mapRegion(r.region.source, s) : r.region.source,
       target: t ? mapRegion(r.region.target, t) : r.region.target,

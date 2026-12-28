@@ -106,8 +106,8 @@ export type Issue = {
 };
 export type SemanticReport = { term_basis: { dictionary_revision: string; matcher_revision: string }; issues: Issue[]; status: SemanticResponseStatus; truncated: boolean; omitted_issues: number; dropped_unanchored: number } & Record<string, unknown>;
 export type SegResult = {
-  id: string; segmentKey: string; index: SegmentIndex; sentSource: string; sentTarget: string; report: SemanticReport;
-  doc: { source: string; target: string; sourceRevision: string; targetRevision: string };
+  id: string; direction: Direction; invalid?: boolean; sentSource: string; sentTarget: string; report: SemanticReport;
+  doc: { source: string; target: string; sourceRevision: string; targetRevision: string } | null;
   region: { source: Region; target: Region }; imported: boolean;
 };
 export type Placed = {
@@ -142,7 +142,7 @@ export type Commit = (next: {
 /** An occurrence can be translated even if it cannot form an ordered review window. */
 export type TranslationPart = { index: number; sourceSpan: Span; targetSpan: Region | null };
 export type PairView = {
-  pair: Pair; sCore: string; tCore: string; key: string; itemKey: string;
+  pair: Pair; sCore: string; tCore: string;
   result: SegResult | null; edited: boolean; record: RecordView | null; manualReason?: ManualReason;
 };
 
