@@ -585,31 +585,25 @@ rest. v1 and v2 files themselves stay pretty-printed, exactly as today.
 1. **No request on import.** Parsing never sends anything. Until the live basis arrives
    (step 4), the client shows saved results as saved, not as current, and sends no
    resolutions.
-2. **Matching records to segments.** The reader pairs the current text with
-   segmentation-v1. If the number of segments and every core range equal the records,
-   records map by position. Otherwise:
-   - Each record carries comparison spans: its stored `(source_start, source_end,
-     target_start, target_end)` when reopening, or those spans mapped through the edit's
-     source and target splices during an editing session.
-   - Matching runs in three passes, assigning each old record and each current segment at
-     most once. Let `overlap(a, b, c, d) = max(0, min(b, d) - max(a, c))`, and rank
-     candidate pairs `(r, item[j])` with record `r` at index `k` by the 5-tuple:
-     `(overlap(r.source_start, r.source_end, item.source_start, item.source_end),
-     overlap(r.target_start, r.target_end, item.target_start, item.target_end),
-     -|r.source_start - item.source_start|, -j, -k)`.
-     1. **Exact source occurrence**: match every `(k, j)` where `r.source_start ==
-        item.source_start`, `r.source_end == item.source_end`, and `r.source_hash ==
-        item.source_hash`.
-     2. **Both hashes equal**: repeatedly assign the highest-ranked unmatched `(k, j)`
-        where `r.source_hash == item.source_hash` and `r.target_hash == item.target_hash`.
-     3. **Source hash equal only**: repeatedly assign the highest-ranked unmatched `(k, j)`
-        where `r.source_hash == item.source_hash`. It keeps that record's choices,
-        unconfirmed; the result is not reused.
-   - Every other segment is pending.
-   - Choices of records left unused move to `segment_choice_history`.
-   - `progress` follows the mapping. When the record at `progress.current` is left
-     unused, `current` moves to the segment whose region holds that record's
-     `source_start` (the last segment if none does).
+2. **Matching records to segments.** A review window can combine several
+   translation units. Review records belong to the original source occurrence.
+   Both clients use the document kernel's `review_map` to locate these records
+   and their progress. This rule also applies to later formats that carry v3
+   records. The serialized fields are unchanged.
+   - During editing use the surviving source ranges. Insertion at the start
+     moves the old occurrence to the right. An insertion at the end leaves it
+     in place. A replaced occurrence cannot donate its result to a new copy.
+   - On reopen, use the recorded source range. With a stale end, the same
+     start and the same source fingerprint can recover the occurrence. A
+     displaced fingerprint can be recovered only when it occurs once in each
+     complete set. Count already matched records too.
+   - An exact location can retain choices that still read correctly. A change
+     to the source clears their confirmation. A location alone never certifies
+     an old result. The following content and input checks still apply.
+   - Leave new windows pending. Keep decisions that no longer fit in
+     `segment_choice_history`. If the active window disappears, keep the
+     reading position at the next source window or the last one at the end.
+   - Completion follows the surviving record only if it retains a result.
 
    A record whose segment is not ready now (for example `needs_manual_split`) keeps its
    choices, unconfirmed, but not its result: it is pending, and its index leaves

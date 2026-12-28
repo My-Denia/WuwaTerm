@@ -2,7 +2,7 @@
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { documentOf, readTranslationState } from './draft-ownership.ts';
-import { longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
+import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
   MAX_WORKFILE_BYTES,
@@ -711,7 +711,7 @@ export function exportResult(host: WorkbenchHost): ExportArtifact {
   const previous = reports.at(-2) ?? null;
   const comparison = latest && previous ? compareReports(previous, latest) : null;
   const strip = (items: { label: string; reason: string }[]) => items.map(({ label, reason }) => ({ label, reason }));
-  const long = segmentInputs(draft).long;
+  const long = isLong(draft);
   const resultCurrent = long ? longResultsCurrent(host) : current;
   const content = JSON.stringify({
     format: 'wuwaterm-result-v2',
@@ -738,7 +738,7 @@ export function exportMarkdown(host: WorkbenchHost, lang: UiLanguage = host.getS
   const { latest, reconciled, current } = reviewSelection(host.getState());
   const previous = reports.at(-2) ?? null;
   const comparison = latest && previous ? compareReports(previous, latest) : null;
-  const long = segmentInputs(draft).long;
+  const long = isLong(draft);
   const parts = semanticExport(draft, semantic, basis, host.reviewFeatures());
   const currency: MarkdownCurrency = long
     ? (!parts.segmentTerms?.length ? 'none' : longResultsCurrent(host) ? 'current' : 'stale')
