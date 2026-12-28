@@ -148,7 +148,6 @@ import {
   resumableTranslate as tmResumableTranslate,
   pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
-  startIncrementalTmTranslateRun as tmStartIncrementalRun,
   replaceTranslationByRun as tmReplaceTranslationByRun,
   startTranslateRun as tmStartTranslateRun,
   translatePair as tmTranslatePair,
@@ -299,7 +298,6 @@ export class WorkbenchController {
       capabilities: options.initialCapabilities ?? null,
       phase: 'idle',
       translating: false,
-      sourceDirtyForTranslation: false,
       notice: null,
       contextTrimmed: false,
       error: null,
@@ -380,8 +378,6 @@ export class WorkbenchController {
       executeRunItem: (kind, item, signal, generation, epoch) => this.executeRunItem(kind, item, signal, generation, epoch),
       startTranslateRun: () => this.startTranslateRun(),
       replaceTranslationByRun: () => this.replaceTranslationByRun(),
-      startIncrementalTmTranslateRun: (startDraft, entries, isBlankMode, opts) =>
-        tmStartIncrementalRun(this.host, startDraft, entries, isBlankMode, opts),
     };
   }
 
@@ -646,7 +642,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles, sourceDirtyForTranslation } = this.state;
+    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles } = this.state;
     return {
       serial,
       history: [...history.slice(-(MAX_UNDO - 1)), {
@@ -657,7 +653,6 @@ export class WorkbenchController {
         serial,
         formatEnvelope: formatEnvelope ?? null,
         entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-        sourceDirtyForTranslation,
       }],
     };
   }
@@ -667,7 +662,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
+    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = this.state;
     const saved: UndoEntry = {
       draft,
       choices,
@@ -679,7 +674,6 @@ export class WorkbenchController {
       structuredFormat,
       formatEnvelope: formatEnvelope ?? null,
       entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-      sourceDirtyForTranslation,
       importedCanonical,
       downloadedCanonical,
     };
@@ -712,7 +706,6 @@ export class WorkbenchController {
     }
     let nextDraft = before.draft;
     let nextSemantic = before.semantic;
-    let sourceDirtyForTranslation = before.sourceDirtyForTranslation;
     let contextTrimmed = before.contextTrimmed;
     let phase = before.phase;
     let translating = before.translating;
@@ -740,7 +733,6 @@ export class WorkbenchController {
       }));
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
-      sourceDirtyForTranslation = false;
       contextTrimmed = false;
     }
     if (update) {
@@ -751,7 +743,6 @@ export class WorkbenchController {
       history,
       draft: nextDraft,
       semantic: nextSemantic,
-      sourceDirtyForTranslation,
       contextTrimmed,
       phase,
       translating,
@@ -1114,7 +1105,7 @@ export class WorkbenchController {
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
-    return chars(this.state.draft.source).length > 2000 ? this.replaceTranslationByRun() : this.translateInReview(options);
+    return translateInReviewDocument(this.host, { ...options, replace: true });
   }
   /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
   translationPending(start?: number): boolean {

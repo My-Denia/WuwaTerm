@@ -134,7 +134,8 @@ test('skipping a unit and filling the earlier gap keeps its neighbour even past 
     const last = take(d, 99, 'Last');
     const next = take(last, 98, 'Earlier');
     assert.deepEqual(memorySlots(next).slice(-2).map(s => s.targetText), ['Earlier', 'Last']);
-    assert.deepEqual(next.alignments, alignments);
+    assert.equal(next.alignments, null);
+    assert.equal(memorySlots(next).at(-1).id, memorySlots(last).at(-1).id);
     assert.equal(memorySlots(next)[97].targetSpan, null);
   }
 });
@@ -161,7 +162,7 @@ test('structured rows are shifted without moving another row into an empty slot'
   const d = fresh(source, 'A\n\nC', rows);
   const next = take(d, 1, 'B');
   assert.equal(next.target, 'A\n\nB\n\nC');
-  assert.deepEqual(next.alignments.map(r => r.target.text), ['A', 'B', 'C']);
+  assert.deepEqual(memorySlots(next).map(r => r.targetText), ['A', 'B', 'C']);
   assert.equal(take(fresh(source, 'A\n\n?\n\nC', [rows[0], rows[1],
     { ...rows[2], target: { start: 6, end: 7, text: 'C' } }]), 1, 'B'), null);
 });

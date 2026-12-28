@@ -41,7 +41,7 @@ export type PendingReplacement =
   | { kind: 'structured'; structured: PendingStructuredImport }
   | { kind: 'structured_columns'; structured: PendingStructuredImport }
   /** `own`: how many paragraphs a person confirmed or changed go with it. `segment`: only this one, of the draft asked about. */
-  | { kind: 'retranslate'; own: number; segment?: { view: PairView | TranslationPart; draft: Draft } };
+  | { kind: 'retranslate'; own: number; draft: Draft; segment?: PairView | TranslationPart };
 
 type Props = {
   lang: UiLanguage;

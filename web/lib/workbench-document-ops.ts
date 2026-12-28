@@ -28,7 +28,7 @@ import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { adopt, memorySlots, receiptAt, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
+import { adopt, memorySlots, receiptAt, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -123,7 +123,6 @@ export function editText(
   if (!open && value === state.draft[side]) return;
   const { draft, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const sourceDirtyForTranslation = side === 'source' ? Boolean(value.trim() && draft.target.trim()) : false;
   const before = state.draft;
   // Never pass an incremental range hint during IME composition (or its closing commit against `open.base`),
   // or when the hint's revision does not match the controller's live text revision.
@@ -213,7 +212,6 @@ export function editText(
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
     semantic: nextSemantic,
-    sourceDirtyForTranslation,
     notice: message,
     contextTrimmed: false,
     tmReceipt: null,
@@ -453,7 +451,6 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
     inFlight: false,
     draft: next,
     semantic: nextSemantic,
-    sourceDirtyForTranslation: false,
     notice: message,
     contextTrimmed: false,
   });
@@ -552,18 +549,15 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = state;
+  const { draft, choices, imported, reports, semantic, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = state;
   const redoEntry: UndoEntry = {
     draft, choices, imported, semantic, serial: last.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    sourceDirtyForTranslation,
     ...(last.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
     ...(clearCheckpoint && cp ? { checkpoint: cp } : {}),
   };
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
-  const restoredSourceDirty = last.sourceDirtyForTranslation
-    ?? (last.draft.source === draft.source && last.draft.target === draft.target ? sourceDirtyForTranslation : false);
   const basePatch: Partial<WorkbenchSnapshot> = {
     draft: last.draft,
     choices: last.choices,
@@ -571,7 +565,6 @@ export function undoStep(host: WorkbenchHost): void {
     history: nextHistory,
     formatEnvelope: last.formatEnvelope ?? null,
     entityProfiles: last.entityProfiles ? last.entityProfiles.map(profile => ({ ...profile })) : [],
-    sourceDirtyForTranslation: restoredSourceDirty,
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
     ...(last.reports ? { reports: last.reports } : {}),
     ...(last.replacedDocument ? {
@@ -592,16 +585,13 @@ export function redoStep(host: WorkbenchHost): boolean {
   const step = host.rt.future.at(-1);
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
-  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = host.getState();
+  const { draft, choices, imported, reports, semantic, history, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = host.getState();
   const back: UndoEntry = {
     draft, choices, imported, semantic, serial: step.serial,
     formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    sourceDirtyForTranslation,
     ...(step.replacedDocument ? { reports, replacedDocument: true, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
-  const restoredSourceDirty = step.sourceDirtyForTranslation
-    ?? (step.draft.source === draft.source && step.draft.target === draft.target ? sourceDirtyForTranslation : false);
   applyStep(host, {
     draft: step.draft,
     choices: step.choices,
@@ -609,7 +599,6 @@ export function redoStep(host: WorkbenchHost): boolean {
     history: [...history.slice(-(MAX_UNDO - 1)), back],
     formatEnvelope: step.formatEnvelope ?? null,
     entityProfiles: step.entityProfiles ? step.entityProfiles.map(profile => ({ ...profile })) : [],
-    sourceDirtyForTranslation: restoredSourceDirty,
     ...(step.reports ? { reports: step.reports } : {}),
     ...(step.replacedDocument ? {
       structuredFormat: step.structuredFormat ?? null,
@@ -639,7 +628,6 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
     documentCheckpoint: null,
     importedCanonical: restored.importedCanonical ?? null,
     downloadedCanonical: restored.downloadedCanonical ?? null,
-    sourceDirtyForTranslation: false,
     notice: 'restoredCheckpoint',
   }, restored.semantic);
   return true;
@@ -657,7 +645,6 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
     documentCheckpoint: checkpoint,
     importedCanonical: null,
     structuredFormat: null,
-    sourceDirtyForTranslation: false,
     notice,
   }, freshSemantic(textDraft) as SemanticState);
 }
@@ -683,7 +670,6 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     importedCanonical: null,
     structuredFormat: pending.envelope,
     formatEnvelope: pending.formatEnvelope,
-    sourceDirtyForTranslation: false,
     notice: pending.notice,
     workspaceMode: 'manuscript',
   }, freshSemantic(nextDraft) as SemanticState);
@@ -764,7 +750,6 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
     reports: pending.reports,
     history: nextHistory,
     documentCheckpoint: checkpoint,
-    sourceDirtyForTranslation: false,
     importedCanonical: pending.fromLocalDraft ? null : pending.importedBody,
     structuredFormat: pending.structuredFormat ?? null,
     formatEnvelope: pending.formatEnvelope ?? null,
@@ -788,7 +773,6 @@ export function clearDraft(host: WorkbenchHost): boolean {
     structuredFormat: null,
     formatEnvelope: null,
     entityProfiles: [],
-    sourceDirtyForTranslation: false,
     notice: 'clearedDraft',
   }, emptySemantic() as SemanticState);
   return true;
@@ -917,7 +901,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     translating: false,
     translationStream: null,
     inFlight: false,
-    sourceDirtyForTranslation: false,
     notice: current.workspaceMode === 'quick' ? null : 'translatedInReview',
     lastTranslation: {
       source, text: translated, kind, direction: translatedTo,
@@ -964,9 +947,9 @@ export function applyTargetSpansReplacement(
   return { appliedCount: applied.appliedCount, firstSpan: applied.firstSpan };
 }
 
-export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean } = {}): Promise<void> {
+export async function translateInReviewDocument(host: WorkbenchHost, options: { translationClosed?: boolean; replace?: boolean } = {}): Promise<void> {
   const state = host.getState();
-  const { draft, phase, translating, tmPreparing, run, pairTranslating, sourceDirtyForTranslation } = state;
+  const { draft, phase, translating, tmPreparing, run, pairTranslating } = state;
   const { source, target, alignments } = draft;
   const direction = directionOf(draft);
   if (
@@ -977,34 +960,16 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
     || isRunActive(run, pairTranslating)
     || options.translationClosed
   ) return;
-  // Over 2,000 characters the same button runs the segment-by-segment translation. A translation the user may have
-  // worked on is replaced only through replaceTranslationByRun, after the caller has asked.
-  if (plan(documentOf(draft)).omitted.length) {
-    await host.startTranslateRun();
+  // The same unit plan applies to a reopened file, a fresh edit and an undo.
+  // Replacing means the user explicitly chose the whole manuscript.
+  const replace = !!target.trim() && options.replace;
+  const manuscript = state.workspaceMode === 'manuscript';
+  const priorQuick = state.lastTranslation?.text === target && !manuscript;
+  if (scalarLength(source) > 2000 || plan(documentOf(draft)).omitted.length ||
+      (manuscript && (target.trim() || (host.currentTmEntries().length && memorySlots(draft).length > 1)))) {
+    if (replace || priorQuick) await host.replaceTranslationByRun();
+    else await host.startTranslateRun();
     return;
-  }
-  if (scalarLength(source) > 2000) {
-    if (!target.trim()) await host.startTranslateRun();
-    else if (state.lastTranslation?.text === target) await host.replaceTranslationByRun();
-    return;
-  }
-  const tmEntries = host.currentTmEntries();
-  if (
-    state.workspaceMode === 'manuscript'
-    && segmentParagraphs(source).length > 1
-    && tmEntries.length > 0
-  ) {
-    if (!target.trim() && alignments === null) {
-      await host.startTranslateRun();
-      return;
-    }
-    if (sourceDirtyForTranslation && !!target.trim()) {
-      const handled = await host.startIncrementalTmTranslateRun(draft, tmEntries, true, {
-        requireReuse: true,
-        replaceAll: true,
-      });
-      if (handled) return;
-    }
   }
 
   host.discardInFlight();

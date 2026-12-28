@@ -340,7 +340,7 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
     gameVersion: GAME,
   }).entries;
 
-  // 1. Staged incremental TM reuse when sourceDirtyForTranslation is true
+  // 1. Explicit whole replacement stages incremental TM reuse.
   const s3Edited = '第三段已修改：暴击伤害提升 40%。';
   let reject = false;
   const stagedRoute = documentRoute((text, body) => (reject
@@ -365,19 +365,17 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
 
   docStaged.editText('source', `${s1}\n\n${s2}\n\n${s3}`);
   docStaged.editText('target', 'Para 1: ATK +10%.\n\nOld Para 2.\n\nOld Para 3.');
-  // Editing source sets sourceDirtyForTranslation = true
   docStaged.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
-  assert.equal(docStaged.getSnapshot().sourceDirtyForTranslation, true);
 
   // First try is refused before any segment succeeds -> staged must NOT commit segmentPromptReferences
   reject = true;
-  await docStaged.translateInReview();
+  await docStaged.retranslate();
   await flushMicrotasks();
   assert.deepEqual(docStaged.getSnapshot().segmentPromptReferences, {});
 
   // Retry succeeds -> staged TM reuse for segment 0 commits alongside translated segments 1 & 2
   reject = false;
-  await docStaged.translateInReview();
+  await docStaged.retranslate();
   await flushMicrotasks();
   const stagedSnap = docStaged.getSnapshot();
   assert.equal(segmentEvidence(stagedSnap, 0)?.entryKind, 'tm_reuse');
@@ -451,6 +449,8 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   });
   docMulti.editText('source', `${s1}\n\n${s2}`);
   docMulti.editText('target', 'Old 1\n\nOld 2');
+  assert.equal(docMulti.applyMemorySuggestion(1, 'unsafe').applied, false);
+  assert.equal(docMulti.confirmOrder(docMulti.getSnapshot().draft), true);
   const outcome2 = docMulti.applyMemorySuggestion(1, 'Para 2: CRIT Rate +20%.');
   assert.equal(outcome2.applied, true);
   const multiSnap = docMulti.getSnapshot();

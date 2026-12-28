@@ -1127,11 +1127,13 @@ function OpenWorkspace() {
 
   const translateAll = () => {
     setCopy(null);
-    if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces() });
+    const { draft } = doc.getSnapshot();
+    if (doc.retranslationNeedsConfirm()) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(), draft });
+    else if (draft.target.trim()) void doc.retranslate({ translationClosed });
     else void doc.translateInReview({ translationClosed });
   };
   const translateSegment = useCallback((view: PairView | TranslationPart) => {
-    if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: { view, draft: doc.getSnapshot().draft } });
+    if (doc.retranslationNeedsConfirm(view)) setPendingImport({ kind: 'retranslate', own: doc.retranslationReplaces(view), segment: view, draft: doc.getSnapshot().draft });
     else void doc.translatePair(view);
   }, [doc]);
 
@@ -1146,7 +1148,12 @@ function OpenWorkspace() {
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
-        if (pending.kind === 'retranslate') { importDialog.current?.close(); setPendingImport(null); void (pending.segment ? doc.translatePair(pending.segment.view, pending.segment.draft) : doc.retranslate({ translationClosed })); }
+        if (pending.kind === 'retranslate') {
+          importDialog.current?.close();
+          setPendingImport(null);
+          if (doc.getSnapshot().draft !== pending.draft || translationClosed) return;
+          void (pending.segment ? doc.translatePair(pending.segment, pending.draft) : doc.retranslate());
+        }
         else if (pending.kind === 'text') replaceWithText(pending.text);
         else if (pending.kind === 'query') { replaceWithText(pending.text, 'movedQuery'); sourceEditor.current?.focus(); }
         else if (pending.kind === 'structured' || pending.kind === 'structured_columns') replaceWithStructured(pending.structured);

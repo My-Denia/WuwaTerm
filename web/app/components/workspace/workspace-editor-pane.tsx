@@ -48,7 +48,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   phase: s.phase,
   translating: s.translating,
   tmPreparing: s.tmPreparing,
-  sourceDirtyForTranslation: s.sourceDirtyForTranslation,
   error: s.error,
   lastTranslation: s.lastTranslation,
   translationStream: s.translationStream,
@@ -346,7 +345,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const userMemoryContextOn = sharingSupported(snapshot.capabilities);
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
-    phase, translating, sourceDirtyForTranslation, error,
+    phase, translating, error,
     lastTranslation, translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
   const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
@@ -424,8 +423,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // Translating leads with no translation yet, or when the source moved on from a translation still as the machine wrote
   // it: an edited one must not be one click on the main button from being replaced. Where the run can go on from what is
   // there, that is the main action and translating everything again is not.
-  const movedOn = lastTranslation?.text === target && lastTranslation.source !== source;
-  const translatePrimary = !!source.trim() && (!target.trim() || (movedOn && !doc.resumableTranslate()));
+  const translatePrimary = !target.trim();
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
   const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind
@@ -466,7 +464,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     </label>
   );
   const translationClosedNotice = translationClosed && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
-  const translateButton = !quick && !canResumeRun && ((!!source.trim() && (!target.trim() || sourceDirtyForTranslation)) || translating)
+  const translateButton = !quick && !canResumeRun && (!!source.trim() || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
   const hasText = Boolean(source.trim() || target.trim());

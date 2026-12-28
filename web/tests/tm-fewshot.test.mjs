@@ -646,6 +646,7 @@ test('multi-unit document requests include glossary terms past 15,000 chars and 
   const pairSource = `${'甲'.repeat(1800)}\n\n${short260}`;
   shortCtrl.editText('source', pairSource);
   shortCtrl.editText('target', `Old 0.\n\n${Array.from({ length: 260 }, () => 'a').join('\n\n')}`);
+  assert.equal(shortCtrl.confirmOrder(shortCtrl.getSnapshot().draft), true);
   await shortCtrl.translatePair(1);
   assert.equal(shortRoute.calls[1].body.scope.length, 1);
   assert.equal(shortRoute.calls[1].body.scope[0].end, Array.from(pairSource).length);

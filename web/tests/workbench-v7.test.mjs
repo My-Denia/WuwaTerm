@@ -265,31 +265,26 @@ test('entity profile edit target relocates by identity across undo/redo and refu
   doc.dispose();
 });
 
-test('undoing and redoing entity profile edits preserves sourceDirtyForTranslation when source is unchanged', () => {
+test('profile edits and history preserve the changed unit without relinking it by position', async () => {
+  const { documentOf } = await import('../lib/draft-ownership.ts');
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.replaceWithText('今汐出发。');
   doc.editText('target', 'Jinhsi departs.');
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, false);
-
-  // Editing source while target is non-empty sets sourceDirtyForTranslation = true.
+  assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
+  const cell = () => documentOf(doc.getSnapshot().draft).query({ op: 'layout' })[0][0].kind;
+  assert.equal(cell(), 'linked');
   doc.editText('source', '今汐立即出发。');
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true);
-
-  // Add/edit/remove profile + undo/redo must keep sourceDirtyForTranslation = true while source stays modified.
+  assert.equal(cell(), 'changed');
   assert.equal(doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true);
   doc.undo();
   assert.deepEqual(doc.getSnapshot().entityProfiles, []);
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true, 'undoing profile add must not clear sourceDirtyForTranslation');
+  assert.equal(cell(), 'changed');
   assert.equal(doc.redo(), true);
-  assert.equal(doc.getSnapshot().entityProfiles.length, 1);
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true, 'redoing profile add must not clear sourceDirtyForTranslation');
-
-  // Undoing back past the source edit restores sourceDirtyForTranslation = false.
+  assert.equal(cell(), 'changed');
   doc.undo();
   doc.undo();
   assert.equal(doc.getSnapshot().draft.source, '今汐出发。');
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, false);
+  assert.equal(cell(), 'linked');
   doc.dispose();
 });
 

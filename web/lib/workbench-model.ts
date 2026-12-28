@@ -82,7 +82,7 @@ export type Choice = {
 };
 export type Resolution = { mention_id: string; choice: ChoiceKind; candidate_id?: string };
 export type Snapshot = Omit<Draft, 'direction'> & { direction: Direction; report: Report; trusted: boolean; resolutions: Resolution[] | null };
-export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; entityProfiles?: EntityProfile[]; sourceDirtyForTranslation?: boolean; importedCanonical?: string | null; downloadedCanonical?: string | null };
+export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; entityProfiles?: EntityProfile[]; importedCanonical?: string | null; downloadedCanonical?: string | null };
 export type AutoPropagateFeedback = {
   undoSerial: number | null;
   sourceSegmentIndex: number;

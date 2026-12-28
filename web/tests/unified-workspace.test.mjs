@@ -289,6 +289,7 @@ test('a long source keeps the automatic direction and translates by segment; onl
 });
 
 test('translating again asks first, and says how many, where that replaces confirmed or changed paragraphs', async () => {
+  const { translateSeparately } = await import('./helpers/paired.mjs');
   for (const [words, blocks] of [['', 1], ['，灯火渐渐亮起'.repeat(150), 3]]) {
     const { calls, streamPost } = documentRoute(text => text.replace(/第(\d)句[^\n]*/g, 'Line $1.'));
     const doc = controller({ initialMode: 'manuscript', streamPost });
@@ -297,8 +298,7 @@ test('translating again asks first, and says how many, where that replaces confi
       for (let i = 0; i < 200 && doc.getSnapshot().run.items.some(item => item.status !== 'done'); i += 1) await new Promise(setImmediate);
     };
     doc.editText('source', [1, 2, 3].map(n => `第${n}句${words}。`).join('\n\n'));
-    await doc.translateInReview();
-    await settled();
+    await translateSeparately(doc);
     assert.equal(views().length, blocks);
     assert.equal(doc.retranslationReplaces(), 0);
     if (blocks === 1) assert.equal(doc.retranslationNeedsConfirm(), false, 'only this page wrote it');

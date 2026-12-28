@@ -1,4 +1,4 @@
-import { paired } from './helpers/paired.mjs';
+import { paired, translateSeparately } from './helpers/paired.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -382,8 +382,7 @@ test('making a name the same everywhere leaves the confirmed paragraphs, and onl
   ]) {
     const doc = createWorkbenchController(options);
     doc.editText('source', Array.from({ length: count }, (_, i) => `秧秧：第${i}句${rest}。`).join('\n\n'));
-    await doc.startTranslateRun();
-    while (!['done', 'failed', 'stopped'].includes(doc.getSnapshot().run.phase)) await new Promise(resolve => setTimeout(resolve, 1));
+    await translateSeparately(doc);
     doc.recordConfirmedTargetProtection(buildSegmentStatusRows({ draft: doc.getSnapshot().draft }).filter(row => confirmed.includes(row.index)));
     const again = createWorkbenchController(options);
     const file = new TextEncoder().encode(doc.save().content);

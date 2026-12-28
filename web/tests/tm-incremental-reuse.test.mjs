@@ -99,7 +99,8 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
 
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.');
-  assert.equal(snap.draft.alignments?.length, 3);
+  const { memorySlots } = await import('../lib/tm-segment.ts');
+  assert.deepEqual(memorySlots(snap.draft).map(s => s.targetText), snap.draft.target.split('\n\n'));
   assert.equal(route.calls.length, 0);
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 1);
 
@@ -300,9 +301,9 @@ test('explicit alignments with target: null reuses only the null segment with 0 
   assert.equal(snap.tmReceipt?.modelCalls, 0);
 });
 
-test('blank draft with short reused paragraph and 1900-scalar unreused paragraph sub-segments and translates the long paragraph without dropping it', async () => {
+test('blank draft with short reused paragraph and 2100-scalar unreused paragraph sub-segments and translates the long paragraph without dropping it', async () => {
   const shortPara = '首段文';
-  const longPara = '长'.repeat(1900);
+  const longPara = '长'.repeat(2100);
   const confirmed = confirmTranslationMemoryEntry([], {
     sourceText: shortPara,
     targetText: 'First short paragraph.',
@@ -332,10 +333,10 @@ test('blank draft with short reused paragraph and 1900-scalar unreused paragraph
   await doc.startTranslateRun();
   await flushMicrotasks();
 
-  assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 100]);
+  assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 300]);
   const snap = doc.getSnapshot();
   // The two requests are parts of one source paragraph, so their translations stay one paragraph.
-  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(100)');
+  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(300)');
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.retranslated, 2);
   assert.equal(snap.tmReceipt?.pendingRetranslate, 0);
@@ -483,7 +484,7 @@ test('Finding #1: swapped 10%/20% findings appear in structureViews per segment,
   assert.equal(doc64.getSnapshot().tmReceipt?.reused, 64);
 });
 
-test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs asks, and told the last is missing translates the third and says what it took', async () => {
+test('a manually paired A/C target leaves exactly B to translate', async () => {
   const pA = `甲段：${'文'.repeat(640)}`;
   const pB = `乙段：${'文'.repeat(640)}`;
   const pC = `丙段：${'文'.repeat(600)}`;
@@ -494,13 +495,21 @@ test('Finding #5: unaligned short draft A/B/C vs two translated paragraphs asks,
   });
   doc.editText('source', `${pA}\n\n${pB}\n\n${pC}`);
   doc.editText('target', 'Alpha translated.\n\nGamma translated.');
-  assert.equal(doc.resumableTranslate(), 'ask');
-  await doc.startTranslateRun({ start: pA.length + pB.length + 4, count: 1 });
+  assert.equal(doc.resumableTranslate(), null);
+  await doc.startTranslateRun();
+  assert.equal(route.calls.length, 0);
+  const pair = (text, value) => {
+    const { source, target } = doc.getSnapshot().draft;
+    const span = (body, t) => ({ text: t, start: body.indexOf(t), end: body.indexOf(t) + t.length });
+    assert.equal(doc.recordAlignment(span(source, text), span(target, value)), true);
+  };
+  pair(pA, 'Alpha translated.');
+  pair(pC, 'Gamma translated.');
+  assert.equal(doc.resumableTranslate(), 'known');
+  await doc.startTranslateRun();
   await flushMicrotasks();
-  assert.deepEqual(sentTexts(route), [pC]);
-  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nGamma translated.\n\nThird.');
-  // Taking them in order can be wrong, so the lines read as already translated are named.
-  assert.deepEqual(doc.getSnapshot().handNotices?.notices.map(n => [n.kind, n.first, n.last]), [['manual', 1, 1], ['manual', 3, 3]]);
+  assert.deepEqual(sentTexts(route), [pB]);
+  assert.equal(doc.getSnapshot().draft.target, 'Alpha translated.\n\nThird.\n\nGamma translated.');
 });
 
 test('Finding #6: source-dirty update reuses untouched verified TM segments, and undo/redo/edit/editText clear tmReceipt', async () => {
@@ -519,7 +528,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
     },
   });
 
-  // Start with a translated 3-paragraph manuscript, then edit paragraph 3 so sourceDirtyForTranslation becomes true.
+  // A deliberate full replacement can reuse known examples and replace the rest.
   doc.edit({
     source: `${s1}\n\n${s2}\n\n${s3}`,
     target: 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.',
@@ -527,13 +536,10 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
     alignments: null,
   });
   doc.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true);
-
-  await doc.translateInReview();
+  await doc.retranslate();
   await flushMicrotasks();
 
   const afterUpdate = doc.getSnapshot();
-  assert.equal(afterUpdate.sourceDirtyForTranslation, false);
   assert.equal(afterUpdate.draft.target, 'Para 1: ATK +10%.\n\nModel Para 2.\n\nModel Para 3 updated.');
   assert.deepEqual(sentTexts(route), [s2, s3Edited]);
   assert.equal(afterUpdate.tmReceipt?.reused, 1);
@@ -584,7 +590,7 @@ test('Finding #7: local pool 429/503 rejection on first remaining segment keeps 
   assert.equal(snap.tmReceipt?.pendingRetranslate, 2, 'both remaining segments must remain reported as pending');
 });
 
-test('Item #2: sourceDirtyForTranslation incremental update keeps original 3-paragraph target intact when first remaining request is pool-rejected', async () => {
+test('Explicit replacement keeps original 3-paragraph target intact when first remaining request is pool-rejected', async () => {
   const { s1, s2, s3, entries } = buildEntries();
   const s3Edited = '末段修改：暴击伤害提升 50%。';
   const originalTarget = 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.';
@@ -604,9 +610,7 @@ test('Item #2: sourceDirtyForTranslation incremental update keeps original 3-par
 
   doc.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
   doc.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
-  assert.equal(doc.getSnapshot().sourceDirtyForTranslation, true);
-
-  await doc.translateInReview();
+  await doc.retranslate();
   await flushMicrotasks();
 
   const snap = doc.getSnapshot();
@@ -637,7 +641,7 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   });
   docEdit.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
   docEdit.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
-  const runPromiseB = docEdit.translateInReview();
+  const runPromiseB = docEdit.retranslate();
   await flushMicrotasks();
   docEdit.editText('target', `${originalTarget} edited`);
   resolveFail();
@@ -665,22 +669,25 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
   });
   docAlign.edit({ source: `${s1}\n\n${s2}\n\n${s3}`, target: originalTarget, direction: 'en', alignments: null });
   docAlign.editText('source', `${s1}\n\n${s2}\n\n${s3Edited}`);
-  const runPromiseC = docAlign.translateInReview();
+  const runPromiseC = docAlign.retranslate();
   await flushMicrotasks();
   const s1Len = Array.from(s1).length;
   const t1Len = Array.from('Para 1: ATK +10%.').length;
+  assert.equal(routeOk.calls.length, 1);
+  docAlign.resetRun();
   const recorded = docAlign.recordAlignment(
     { start: scalarOffset(0), end: scalarOffset(s1Len), text: s1 },
     { start: scalarOffset(0), end: scalarOffset(t1Len), text: 'Para 1: ATK +10%.' },
   );
   assert.equal(recorded, true);
-  const alignmentsBeforeResolve = docAlign.getSnapshot().draft.alignments;
+  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const before = documentOf(docAlign.getSnapshot().draft);
   assert.equal(routeOk.calls.length, 1, 'the request was in flight when the alignment was added');
   resolveOk();
   await runPromiseC;
   await flushMicrotasks();
   assert.equal(docAlign.getSnapshot().draft.target, originalTarget, 'late staged success must not overwrite draft after user added alignment');
-  assert.deepEqual(docAlign.getSnapshot().draft.alignments, alignmentsBeforeResolve, 'user-added alignment must be preserved');
+  assert.equal(documentOf(docAlign.getSnapshot().draft), before, 'user-added alignment must be preserved');
   assert.equal(docAlign.getSnapshot().tmReceipt, null);
 });
 
@@ -1364,7 +1371,7 @@ test('matching a protected line or a memory entry does not reauthor another occu
   const { setDocument, planOf } = await import('../lib/draft-ownership.ts');
   const draft = { source: '甲\n乙\n丙\n丁', target: '同\n同\n另', direction: 'en', alignments: null };
   const doc = Document.seed(draft.source, draft.target, [0, 2, 4].map(start => ({
-    start, end: start + 1, left: start, right: start + 1, human: start === 0,
+    start, end: start + 1, left: start, right: start + 1, human: start === 0, drafted: start > 0,
   })));
   setDocument(draft, doc.change({ op: 'approve', ids: [doc.query({ op: 'memory' })[0].id], direction: 'zh-en' }));
   let reads = 0;

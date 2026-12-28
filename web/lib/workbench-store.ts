@@ -262,7 +262,6 @@ export type WorkbenchSnapshot = {
   capabilities: string[] | null;
   phase: DocumentPhase;
   translating: boolean;
-  sourceDirtyForTranslation: boolean;
   notice: NoticeState;
   /** The latest translation or semantic-review request had context trimmed to fit the 32 KiB body limit. */
   contextTrimmed: boolean;
@@ -464,12 +463,6 @@ export type WorkbenchHost = {
   executeRunItem(kind: RunKind, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void>;
   startTranslateRun(): Promise<void>;
   replaceTranslationByRun(): Promise<void>;
-  startIncrementalTmTranslateRun(
-    startDraft: Draft,
-    tmEntries: readonly TmEntry[],
-    isBlankMode: boolean,
-    options?: { requireReuse?: boolean; replaceAll?: boolean },
-  ): Promise<boolean>;
 };
 
 export const defaultClock: WorkbenchClock = {

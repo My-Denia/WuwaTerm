@@ -1,4 +1,4 @@
-import { paired } from './helpers/paired.mjs';
+import { paired, translateSeparately } from './helpers/paired.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -137,7 +137,8 @@ function makeMockLayer1(draft, findingIdx, findingText, offsetInSeg = 0, paragra
 }
 
 function makeMachineDoc(replyTarget) {
-  const targetRef = typeof replyTarget === 'function' ? replyTarget : () => replyTarget;
+  const replies = typeof replyTarget === 'string' ? replyTarget.split('\n\n') : null;
+  const targetRef = replies ? () => replies.shift() : replyTarget;
   return createWorkbenchController({
     disableLocalStructureWorker: true,
     // `replyTarget` is what the model writes for one unit, a string or a function of the unit's text.
@@ -383,7 +384,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   for (const confirmed of [false, true]) {
     const translated = makeMachineDoc(target);
     translated.replaceWithText(source);
-    await translated.translateInReview();
+    await translateSeparately(translated);
     const { draft } = translated.getSnapshot();
     if (confirmed) translated.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft })[4]]);
     const { applied, skippedProtected } = translated.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '领取奖励', targetText: 'Claim Rewards' });
@@ -395,7 +396,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   const machineTarget = ['Char A: Move out.', 'Got it.', 'Char B: Watch out.', 'Understood.'].join('\n\n');
   const machineDoc = makeMachineDoc(machineTarget);
   machineDoc.replaceWithText(ctxSource);
-  await machineDoc.translateInReview();
+  await translateSeparately(machineDoc);
   const propMachine = machineDoc.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '知道了。', targetText: 'Got it.' });
   assert.equal(propMachine.applied, 0);
   assert.equal(propMachine.skippedDifferentContext, 1);
@@ -413,22 +414,22 @@ test('lines split or run together are no longer a machine\'s, and those beside t
   const splitTarget = ['Prev', 'Alpha Beta', 'Next', 'Prev', 'Untouched', 'Next'].join('\n\n');
   const splitDoc = makeMachineDoc(splitTarget);
   splitDoc.replaceWithText(['前', '甲', '后', '前', '甲', '后'].join('\n\n'));
-  await splitDoc.translateInReview();
+  await translateSeparately(splitDoc);
   assert.equal(splitDoc.splitParagraphs([{ side: 'target', offset: scalarOffset(Array.from('Prev\n\nAlpha').length) }]), true);
   assert.deepEqual(machineLines(splitDoc), ['Prev', 'Next', 'Prev', 'Untouched', 'Next']);
 
   const mergeDoc = makeMachineDoc('DraftA\n\nDraftB\n\nUntouched');
   mergeDoc.replaceWithText('A\n\nB\n\nC');
-  await mergeDoc.translateInReview();
+  await translateSeparately(mergeDoc);
   assert.equal(mergeDoc.mergeParagraphsAt('target', Array.from('DraftA').length, Array.from('DraftA\n\n').length), true);
   assert.deepEqual(machineLines(mergeDoc), ['Untouched']);
 
-  // A blank line between lines changes none of them.
+  // Resegmenting the first answer does not give the new lines independent machine identities.
   const lineDoc = makeMachineDoc('Line1\nLine2\n\nUntouched');
   lineDoc.replaceWithText('甲\n\n乙');
-  await lineDoc.translateInReview();
+  await translateSeparately(lineDoc);
   assert.equal(lineDoc.convertLinesToParagraphs({ side: 'target' }), true);
-  assert.deepEqual(machineLines(lineDoc), ['Line1', 'Line2', 'Untouched']);
+  assert.deepEqual(machineLines(lineDoc), ['Untouched']); // the first reply was one unit with two lines
 });
 
 test('snapshot stamp invalidates on alignment, target edit, source context drift, direction switch, or document replace', async () => {
@@ -436,7 +437,7 @@ test('snapshot stamp invalidates on alignment, target edit, source context drift
   const initialTarget = ['tA', 'Confirmed X', 'tB', 'tC', 'Old X', 'tB'].join('\n\n');
   const doc = makeMachineDoc(initialTarget);
   doc.replaceWithText(initialSource);
-  await doc.translateInReview();
+  await translateSeparately(doc);
 
   const mutations = [
     ['alignment', () => doc.recordAlignment({ start: scalarOffset(0), end: scalarOffset(1), text: 'A' }, { start: scalarOffset(0), end: scalarOffset(2), text: 'tA' })],
@@ -454,7 +455,7 @@ test('snapshot stamp invalidates on alignment, target edit, source context drift
   // In-flight source edit cancels auto-propagate when expectedStamp is stale, then fresh stamp succeeds
   const raceDoc = makeMachineDoc(initialTarget);
   raceDoc.replaceWithText(initialSource);
-  await raceDoc.translateInReview();
+  await translateSeparately(raceDoc);
   const staleStamp = captureSegmentRowSnapshotStamp(raceDoc.getSnapshot());
   raceDoc.editText('source', ['C', 'X', 'B', 'C', 'X', 'B'].join('\n\n'), { coalesce: false });
   assert.equal(
@@ -503,7 +504,7 @@ test('partial machine retranslation inside a shared explicitly-aligned target pa
   loadDraft(doc, makeDraft(sourceParas.join('\n\n'), targetParas.join('\n\n'), 'en', alignments));
   await doc.translatePair(5);
   assert.equal(doc.getSnapshot().draft.target.endsWith('HUMAN new'), true);
-  assert.deepEqual(machineLines(doc), []);
+  assert.deepEqual(machineLines(doc), ['new']);
 
   const prop = doc.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: dupSource, targetText: 'Confirmed' });
   assert.equal(prop.applied, 0);
@@ -511,7 +512,8 @@ test('partial machine retranslation inside a shared explicitly-aligned target pa
 
   replyText = 'Retranslated Tail';
   await doc.translatePair(2);
-  assert.deepEqual(machineLines(doc), ['Retranslated Tail']);
+  assert.deepEqual(machineLines(doc), ['Retranslated Tail', 'new']);
+  assert.ok(doc.getSnapshot().draft.target.endsWith('HUMAN new'));
 });
 
 test('auto-propagate updates same-context untouched machine duplicates in one undo step and skips edited, confirmed, finished, and multi-paragraph targets', async () => {
@@ -534,14 +536,10 @@ test('auto-propagate updates same-context untouched machine duplicates in one un
     'Other Heading', 'Old reward text',
   ];
 
-  let paraCursor = 0;
-  const doc = makeMachineDoc(text => text.split('\n\n').map(() => fullTargetList[paraCursor++] ?? 'Fallback').join('\n\n'));
+  const doc = makeMachineDoc(fullTargetList.join('\n\n'));
   doc.replaceWithText(fullSource);
-  await doc.startTranslateRun();
-  for (let tick = 0; tick < 80 && doc.getSnapshot().run.phase !== 'done'; tick += 1) {
-    await new Promise(resolve => setTimeout(resolve, 1));
-  }
-  assert.equal(doc.getSnapshot().run.phase, 'done');
+  await translateSeparately(doc);
+  assert.equal(doc.getSnapshot().draft.target, fullTargetList.join('\n\n'));
 
   // Edit seg 4 -> protected; mark seg 13 pair finished -> locked_finished; seg 7 TM-confirmed
   const editedTargetList = doc.getSnapshot().draft.target.split('\n\n');

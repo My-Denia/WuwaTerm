@@ -533,7 +533,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   host.discardInFlight();
   host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
-    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { replaceAll: true })) return;
+    && await startIncrementalTmTranslateRun(host, draft, tmEntries, true)) return;
   const blank = emptyTranslation(draft);
   const built = buildTranslatePlan(host, blank);
   if (!built) return;
@@ -550,7 +550,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   if (!d.source.trim()) return;
   const tmEntries = host.currentTmEntries();
   if (tmEntries.length > 0 && memorySlots(d).length > 1) {
-    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, !d.target.trim());
+    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, false);
     if (handled) return;
   }
 
@@ -565,17 +565,16 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   beginTranslateBatch(host, built);
 }
 
-export async function startIncrementalTmTranslateRun(
+async function startIncrementalTmTranslateRun(
   host: WorkbenchHost,
   startDraft: Draft,
   tmEntries: readonly TmEntry[],
-  isBlankMode: boolean,
-  options: { requireReuse?: boolean; replaceAll?: boolean } = {},
+  replaceAll: boolean,
 ): Promise<boolean> {
   host.rt.tmPrepareAbort?.abort();
   const abort = new AbortController();
   host.rt.tmPrepareAbort = abort;
-  host.rt.tmPrepareReplaceDraft = options.replaceAll ? startDraft : null;
+  host.rt.tmPrepareReplaceDraft = replaceAll ? startDraft : null;
   const prepGen = ++host.rt.tmPrepareGeneration;
   const epoch = host.rt.documentEpoch;
   const live = () =>
@@ -607,7 +606,7 @@ export async function startIncrementalTmTranslateRun(
       nextSource: string | null;
     };
 
-    const base = options.replaceAll ? emptyTranslation(startDraft) : startDraft;
+    const base = replaceAll ? emptyTranslation(startDraft) : startDraft;
     const slots = memorySlots(base);
     const candidates: CandidateUnit[] = slots.flatMap(({ index, aligned, sourceText, targetSpan }) =>
       aligned && !targetSpan ? [{
@@ -652,10 +651,6 @@ export async function startIncrementalTmTranslateRun(
           referenced += 1;
         }
       }
-    }
-
-    if (options.requireReuse && reusedUnits.length === 0) {
-      return false;
     }
 
     // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
@@ -867,7 +862,7 @@ export async function startIncrementalTmTranslateRun(
 
     built.plan.trackTmModelCalls = true;
     built.plan.tmBasis = basis;
-    if (options.replaceAll && updatedDraft !== startDraft) {
+    if (replaceAll && updatedDraft !== startDraft) {
       const { sourceRevision: stagedSourceRevision, targetRevision: stagedTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,
@@ -918,7 +913,7 @@ export async function startIncrementalTmTranslateRun(
     }
     if (serial !== null) built.plan.serials.push(serial);
     // With paragraphs from the memory it is no longer blank, and still a start.
-    if (isBlankMode) host.rt.translationNumber.startOver();
+    if (!startDraft.target.trim() && built.plan.kind !== 'blank') host.rt.translationNumber.startOver();
     beginTranslateBatch(host, built);
     return true;
   } finally {

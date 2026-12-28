@@ -1,4 +1,14 @@
 import { memorySlots } from '../lib/tm-segment.ts';
+import { planOf } from '../lib/draft-ownership.ts';
+
+function pairText(controller, s, t, action) {
+  const { source, target } = controller.getSnapshot().draft;
+  const span = (body, text) => {
+    const start = Array.from(body.slice(0, body.indexOf(text))).length;
+    return { start, end: start + Array.from(text).length, text };
+  };
+  assert.equal(controller.recordAlignment(span(source, s), span(target, t), action), true);
+}
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -941,14 +951,14 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.equal(route.calls.length, 2);
   const afterBatch = doc.getSnapshot().draft;
   assert.equal(afterBatch.target, `${t1Init}\n\n[甲二。文文文]\n\n[甲三。文文文]`);
-  assert.equal(afterBatch.alignments?.length, 3);
-  assert.equal(afterBatch.alignments?.[0].target?.text, t1Init);
-  assert.equal(afterBatch.alignments?.[1].target?.text, '[甲二。文文文]');
-  assert.equal(afterBatch.alignments?.[2].target?.text, '[甲三。文文文]');
+  assert.equal(memorySlots(afterBatch).length, 3);
+  assert.equal(memorySlots(afterBatch)[0].targetSpan?.text, t1Init);
+  assert.equal(memorySlots(afterBatch)[1].targetSpan?.text, '[甲二。文文文]');
+  assert.equal(memorySlots(afterBatch)[2].targetSpan?.text, '[甲三。文文文]');
 
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, t1Init);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target, null);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan, null);
 
   // Re-run batch then test single-segment retranslate of ready pair 0 + Undo.
   doc.startTranslateRun();
@@ -957,12 +967,12 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   const afterRetrans = doc.getSnapshot().draft;
   assert.equal(doc.getSnapshot().notice, 'sem:retranslated');
   assert.equal(afterRetrans.target, '[甲一。文文文]\n\n[甲二。文文文]\n\n[甲三。文文文]');
-  assert.equal(afterRetrans.alignments?.[0].target?.text, '[甲一。文文文]');
-  assert.equal(afterRetrans.alignments?.[1].target?.text, '[甲二。文文文]');
-  assert.equal(afterRetrans.alignments?.[2].target?.text, '[甲三。文文文]');
+  assert.equal(memorySlots(afterRetrans)[0].targetSpan?.text, '[甲一。文文文]');
+  assert.equal(memorySlots(afterRetrans)[1].targetSpan?.text, '[甲二。文文文]');
+  assert.equal(memorySlots(afterRetrans)[2].targetSpan?.text, '[甲三。文文文]');
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, `${t1Init}\n\n[甲二。文文文]\n\n[甲三。文文文]`);
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, t1Init);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, t1Init);
 
   // A segment translated again reads differently: it stays the model's, in the next request too.
   again = ' again';
@@ -978,17 +988,19 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // 2. Fewer paragraphs in the translation than in the source: which are missing is asked, however short the manuscript,
   // and nothing is sent before it is answered. Undone, the answer can be given again.
   load(doc, { source: '第一段。\n\n第二段。', target: '已有译文', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'ask');
+  assert.equal(doc.resumableTranslate(), null);
   assert.equal(doc.retranslationNeedsConfirm(), true, 'nothing says a machine wrote it');
-  for (const [missing, sent] of [[{ start: 0, count: 1 }, '第一段。'], [{ start: 6, count: 1 }, '第二段。']]) {
+  for (const [linked, sent] of [['第二段。', '第一段。'], ['第一段。', '第二段。']]) {
     route.calls.length = 0;
     await doc.startTranslateRun();
     assert.equal(route.calls.length, 0);
-    await doc.startTranslateRun(missing);
+    pairText(doc, linked, '已有译文');
+    await doc.startTranslateRun();
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
     assert.deepEqual(route.calls.map(call => plan(call.body).text), [sent]);
-    for (let step = 0; step < 3 && doc.resumableTranslate() !== 'ask'; step += 1) doc.undo();
-    assert.deepEqual([doc.getSnapshot().draft.target, doc.resumableTranslate()], ['已有译文', 'ask']);
+    for (let step = 0; step < 3 && !planOf(doc.getSnapshot().draft).unresolved.length; step++) doc.undo();
+    assert.equal(doc.getSnapshot().draft.target, '已有译文');
+    assert.ok(planOf(doc.getSnapshot().draft).unresolved.length);
   }
 
   // A released pair cannot silently inherit another occurrence or lose
@@ -1014,8 +1026,9 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   // What is left is more than one unit holds.
   const long = paragraph => `${paragraph}${'文'.repeat(120)}`;
   load(doc, { source: [p1, long(p2), long(p3)].join('\n\n'), target: 'Prefix one.', direction: 'en', alignments: null });
-  assert.equal(doc.resumableTranslate(), 'ask');
-  doc.startTranslateRun({ start: Array.from(p1).length + 2, count: 2 });
+  assert.equal(doc.resumableTranslate(), null);
+  pairText(doc, p1, 'Prefix one.');
+  doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
   assert.deepEqual(route.calls.map(call => plan(call.body).text), [long(p2), long(p3)]);
   assert.deepEqual(route.calls.map(call => call.body.done.map(item => item.target)),
@@ -1046,13 +1059,13 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   await doc.applySemanticDecision({ placedId, kind: 'accepted' });
   const tADawn = `Dawn! is in Jinzhou.${'x'.repeat(980)}`;
   assert.equal(doc.getSnapshot().draft.target, `${tADawn}\n\n${tB}`);
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, tADawn);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target?.text, tB);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, tADawn);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan?.text, tB);
 
   doc.reviseSegmentText(0, tADawn, tA);
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, tA);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target?.text, tB);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target?.start, tBOrigStart);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, tA);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan?.text, tB);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan?.start, tBOrigStart);
 
   doc.startTermRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
@@ -1065,9 +1078,9 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   }), true);
   const tAJinhsi = `Jinhsi is in Jinzhou.${'x'.repeat(980)}`;
   assert.equal(doc.getSnapshot().draft.target, `${tAJinhsi}\n\n${tB}`);
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, tAJinhsi);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target?.text, tB);
-  assert.equal(doc.getSnapshot().draft.alignments?.[1].target?.start, tBOrigStart + 1);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, tAJinhsi);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan?.text, tB);
+  assert.equal(memorySlots(doc.getSnapshot().draft)[1].targetSpan?.start, tBOrigStart + 1);
 
   // Short-doc applyTargetRevision preserves explicit alignments too.
   load(doc, {
@@ -1092,7 +1105,7 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
     selected: { start: 0, end: 7, text: 'Someone' },
   });
   assert.equal(revOut.status, 'applied');
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, 'Jinhsi is in Jinzhou.');
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, 'Jinhsi is in Jinzhou.');
 
   // replaceTerm preserves explicit alignments cleanly.
   await doc.check();
@@ -1101,9 +1114,9 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
   assert.ok(repFinding);
   doc.replaceTerm(repFinding, { ...repFinding.candidates[0], en: 'Jinhsi!' });
   assert.equal(doc.getSnapshot().draft.target, 'Jinhsi! is in Jinzhou.');
-  assert.equal(doc.getSnapshot().draft.alignments?.[0].target?.text, 'Jinhsi! is in Jinzhou.');
+  assert.equal(memorySlots(doc.getSnapshot().draft)[0].targetSpan?.text, 'Jinhsi! is in Jinzhou.');
 
-  // Merged short aligned pairs fail closed to [] on retranslate and emit editedAlignments notice (never misleading sem:retranslated).
+  // One merged response owns a single range. It makes no claim about internal boundaries.
   load(doc, {
     source: '甲一。\n\n甲二。',
     target: 'One.\n\nTwo.',
@@ -1114,8 +1127,9 @@ test('localized target edits, reopened batch resume, ready retranslate and undo 
     ],
   });
   await doc.translatePair(0);
-  assert.equal(doc.getSnapshot().draft.alignments?.length, 0);
-  assert.equal(doc.getSnapshot().notice, 'editedAlignments');
+  const final = doc.getSnapshot().draft;
+  assert.deepEqual(memorySlots(final).map(r => [r.sourceText, r.targetText]), [[final.source, final.target]]);
+  assert.equal(doc.getSnapshot().notice, 'sem:retranslated');
 
   doc.dispose();
 });
@@ -1218,7 +1232,7 @@ test('workfile import guard protects unsaved edits, coalesces typing undo, keeps
   doc.dispose();
 });
 
-test('editText remaps confirmed alignments, keeps emptied targets as null and emits editedAlignments only when every entry is lost', () => {
+test('local edits remap the source identities and clearing their targets leaves them pending', () => {
   const doc = createWorkbenchController({});
   doc.editText('source', 'Alpha Beta');
   doc.editText('target', '甲 乙');
@@ -1231,20 +1245,15 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
     { start: 2, end: 3, text: '乙' },
   ), true);
 
+  const units = () => memorySlots(doc.getSnapshot().draft);
+  const ids = units().map(u => u.id);
   doc.editText('source', '00 Alpha Beta');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, [
-    { source: { start: 3, end: 8, text: 'Alpha' }, target: { start: 0, end: 1, text: '甲' } },
-    { source: { start: 9, end: 13, text: 'Beta' }, target: { start: 2, end: 3, text: '乙' } },
-  ]);
-  assert.notEqual(doc.getSnapshot().notice, 'editedAlignments');
-
-  // R4: clearing the translation empties both targets; both entries keep their source anchors as untranslated.
+  assert.equal(units().at(-1).id, ids[1]);
+  assert.equal(units().at(-1).targetText, '乙');
+  const before = units().map(u => u.id);
   doc.editText('target', '');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, [
-    { source: { start: 3, end: 8, text: 'Alpha' }, target: null },
-    { source: { start: 9, end: 13, text: 'Beta' }, target: null },
-  ]);
-  assert.equal(doc.getSnapshot().notice, '', 'no alignment was lost and there is no report to mark stale');
+  assert.deepEqual(units().map(u => u.id), before);
+  assert.ok(units().every(u => u.targetSpan === null));
 
   // R4: clearing a single-span confirmed translation keeps the source anchor.
   doc.editText('source', '今汐。');
@@ -1254,12 +1263,11 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
     { start: 0, end: 7, text: 'Jinhsi.' },
   ), true);
   doc.editText('target', '');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, [{ source: { start: 0, end: 3, text: '今汐。' }, target: null }]);
+  assert.deepEqual(units().map(u => [u.sourceText, u.targetSpan]), [['今汐。', null]]);
 
   // R3: deleting the only aligned source text invalidates the only entry, so every alignment is lost.
   doc.editText('source', '');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, []);
-  assert.equal(doc.getSnapshot().notice, 'editedAlignments');
+  assert.deepEqual(units(), []);
 
   doc.editText('source', 'Alpha Beta');
   doc.editText('target', '甲 乙');
@@ -1273,15 +1281,13 @@ test('editText remaps confirmed alignments, keeps emptied targets as null and em
   ), true);
   // R4: deleting the first target span in full keeps it as untranslated and shifts the second.
   doc.editText('target', ' 乙');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, [
-    { source: { start: 0, end: 5, text: 'Alpha' }, target: null },
-    { source: { start: 6, end: 10, text: 'Beta' }, target: { start: 1, end: 2, text: '乙' } },
-  ]);
+  assert.deepEqual(units().map(u => [u.sourceText, u.targetText]), [['Alpha', ''], ['Beta', '乙']]);
+  assert.equal(units()[1].targetCoreStart, 1);
   // R3: an edit across the Alpha/Beta source boundary invalidates both crossed entries only; nothing else is left here.
   doc.undo();
   doc.editText('source', 'AlphXeta');
-  assert.deepEqual(doc.getSnapshot().draft.alignments, []);
-  assert.equal(doc.getSnapshot().notice, 'editedAlignments');
+  assert.ok(units().every(u => !u.targetSpan));
+  assert.ok(planOf(doc.getSnapshot().draft).unresolved.length);
   doc.dispose();
 });
 
@@ -1810,10 +1816,12 @@ test('a paragraph pasted while a manuscript is translated stops the run at once,
     else requests[0].send(1); // one event more, and the server does not end the stream
     await waitUntil(() => shown().run.phase === 'stopped', 500);
     assert.deepEqual([requests[0].open, shown().draft.target, shown().run.stopCode, shown().notice, doc.resumableTranslate()],
-      [false, target, 'translateTargetChanged', 'sem:translateTargetChanged', 'ask'], when);
+      [false, target, 'translateTargetChanged', 'sem:translateTargetChanged', null], when);
+    assert.ok(planOf(shown().draft).unresolved.length);
 
     if (when === 'before the first unit is written') {
-      doc.startTranslateRun({ start: 0, count: 1 });
+      pairText(doc, LONG_PARAGRAPHS[1], 'Pasted.');
+      doc.startTranslateRun();
       await waitUntil(() => requests.length === 2, 500);
       requests[1].send(requests[1].left());
       await waitUntil(() => shown().run.phase === 'done', 500);
@@ -2271,18 +2279,20 @@ test('receipts follow edits: a rename translates nothing, a corrected machine pa
   doc.dispose();
 });
 
-test('a translation typed from the top is gone on with unasked, and the text is not called translated while another stretch is asked about', async () => {
+test('pairing a typed translation survives reopening and one unresolved stretch does not block another', async () => {
   const route = documentRoute(text => `[${text}]`);
   const typing = createWorkbenchController();
   const doc = createWorkbenchController({ streamPost: route.streamPost });
-  const finish = async missing => {
+  const finish = async () => {
     route.calls.length = 0;
-    doc.startTranslateRun(missing);
+    doc.startTranslateRun();
     await waitUntil(() => doc.getSnapshot().run.phase === 'done');
     return route.calls.map(call => plan(call.body).text).join('|');
   };
   typing.editText('source', '甲。\n\n乙。\n\n丙。\n\n丁。');
   typeInto(typing, 'A.');
+  assert.equal(typing.resumableTranslate(), null);
+  pairText(typing, '甲。', 'A.');
   assert.equal(typing.resumableTranslate(), 'known');
   // The file holds which paragraph that is, not how it was written.
   await doc.importFile(fileFromText('typed.json', typing.save().content));
@@ -2295,10 +2305,12 @@ test('a translation typed from the top is gone on with unasked, and the text is 
     source: '甲。\n\n乙。\n\n丙。\n\n丁。\n\n戊。', target: 'A.\n\nC.\n\nE.', direction: 'en',
     alignments: [{ source: { start: 8, end: 10, text: '丙。' }, target: { start: 4, end: 6, text: 'C.' } }],
   });
-  assert.equal(await finish({ start: 4, count: 1 }), '乙。');
-  assert.equal(doc.resumableTranslate(), 'ask');
+  pairText(doc, '甲。', 'A.');
+  assert.equal(await finish(), '乙。');
+  assert.ok(planOf(doc.getSnapshot().draft).unresolved.length);
   assert.notEqual(doc.getSnapshot().notice, 'sem:translateRunDone');
-  assert.equal(await finish({ start: 12, count: 1 }), '丁。');
+  pairText(doc, '戊。', 'E.');
+  assert.equal(await finish(), '丁。');
   assert.deepEqual([doc.resumableTranslate(), doc.getSnapshot().notice], [null, 'sem:translateRunDone']);
 });
 
@@ -2318,6 +2330,8 @@ test('receipts follow edits: a paragraph typed inside a unit is translated alone
   // Three short paragraphs travel as one unit.
   doc.editText('source', '甲地。\n\n乙地。\n\n丙地。');
   await goOn();
+  assert.equal(memorySlots(draft()).length, 1);
+  pairText(doc, draft().source, draft().target, 'order');
   const firstEnd = draft().source.indexOf('\n');
   type('source', [{ from: firstEnd, to: firstEnd, insert: '\n\n丁地。' }]);
   await goOn();
@@ -2347,7 +2361,7 @@ test('receipts follow edits: a paragraph typed inside a unit is translated alone
   doc.dispose();
 });
 
-test('unknown-origin and human-edited translations are never auto-replaced, and typing mid-unit keeps the typed text while landing the rest', async () => {
+test('unknown-origin and human-edited translations are never auto-replaced, and a grouped reply never overwrites or auto-pairs concurrent typing', async () => {
   // 1. Unknown origin (two existing texts loaded side by side): editing source warns rewrite and never auto-replaces.
   const doc = createWorkbenchController({ onPoolRefresh: () => {}, streamPost: documentRoute().streamPost });
   load(doc, { source: '甲地。\n\n乙地。', target: 'User A.\n\nUser B.', direction: 'en', alignments: null });
@@ -2355,8 +2369,7 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   assert.equal(doc.resumableTranslate(), null);
   doc.dispose();
 
-  // 2. Typing a translation for the first paragraph while a multi-paragraph unit is in flight keeps the typed text and
-  // lands the remaining paragraphs of that unit without stopping the run.
+  // 2. The response gives no per-paragraph boundaries.
   let release;
   const waiting = new Promise(resolve => { release = resolve; });
   const route = documentRoute(async text => {
@@ -2371,7 +2384,12 @@ test('unknown-origin and human-edited translations are never auto-replaced, and 
   typeInto(liveDoc, 'My first.');
   release();
   await waitUntil(() => !isRunActive(liveDoc.getSnapshot().run), 500);
-  assert.equal(liveDoc.getSnapshot().run.phase, 'done');
+  assert.equal(liveDoc.getSnapshot().run.phase, 'stopped');
+  assert.equal(liveDoc.getSnapshot().draft.target, 'My first.');
+  pairText(liveDoc, '甲。', 'My first.');
+  await liveDoc.startTranslateRun();
+  await waitUntil(() => liveDoc.getSnapshot().run.phase === 'done', 500);
+  assert.deepEqual(route.calls.map(call => plan(call.body).text), ['甲。\n\n乙。\n\n丙。', '乙。\n\n丙。']);
   assert.equal(liveDoc.getSnapshot().draft.target, 'My first.\n\nModel(乙。)\n\nModel(丙。)');
   liveDoc.dispose();
 });
