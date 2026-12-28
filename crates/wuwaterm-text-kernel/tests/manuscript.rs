@@ -700,12 +700,21 @@ fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
     for (side, end, text) in [("source", 3, "A\nC"), ("target", 7, "One\nIII")] {
         let next = change(
             &d,
-            json!({"op":"edit","edits":[{"side":side,"start":0,"end":end,"text":text,"pasted":true}]}),
+            json!({"op":"edit","edits":[{"side":side,"start":0,"end":end,"text":text,"pasted":true,"transfer":"a-cut-in-another-document"}]}),
         );
         assert_eq!(plan(&next)["done"], json!([]));
         let after = read(&next, json!({"op":"memory"}));
         assert_eq!(before[0]["id"] == after[0]["id"], side == "target");
         assert_eq!(saved(&d)["document"], saved(&next)["document"]);
+    }
+}
+
+#[test]
+fn vacancies_and_unverified_translations_are_different() {
+    let ranges = json!({"op":"translations","ranges":[[0,1],[2,3],[0,3]]});
+    assert_eq!(read(&open("A\nB", ""), ranges.clone()), json!([[],[],[]]));
+    for t in ["One", "One\nTwo"] {
+        assert_eq!(read(&open("A\nB", t), ranges.clone()), json!([null,null,null]));
     }
 }
 
