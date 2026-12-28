@@ -265,6 +265,7 @@ export type PromptReferencesData = {
 export type PromptReferenceEntryKind = 'quick' | 'single' | 'batch_segment' | 'pair' | 'tm_reuse';
 
 export type PromptReferenceRecord = {
+  receipt?: string;
   scope: 'document' | 'segment';
   segmentIndex: number | null;
   entryKind: PromptReferenceEntryKind;

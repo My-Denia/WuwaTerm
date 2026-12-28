@@ -8,6 +8,7 @@ import {
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
 import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
+import { memorySlots } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
 import {
   FILTERS, filterFindings, findingVerdictCounts, reconcileActiveId,
@@ -386,16 +387,18 @@ function OpenWorkspace() {
       return combined.length === previous.length ? previous : combined;
     });
   }, []);
-  const knownOfficialTerms = useMemo(
-    () => collectSessionOfficialTerms({
+  const knownOfficialTerms = useMemo(() => {
+    const live = documentPromptReference || Object.keys(segmentPromptReferences).length
+      ? memorySlots(draft).flatMap(slot => slot.receipt ? [slot.receipt] : []) : [];
+    return collectSessionOfficialTerms({
       reports,
       longRecords: semantic.long.records,
-      documentPromptReference,
-      segmentPromptReferences,
+      documentPromptReference: documentPromptReference?.receipt && live.includes(documentPromptReference.receipt)
+        ? documentPromptReference : null,
+      segmentPromptReferences: Object.fromEntries(live.flatMap(k => segmentPromptReferences[k] ? [[k, segmentPromptReferences[k]]] : [])),
       lookupMatches,
-    }),
-    [reports, semantic.long.records, documentPromptReference, segmentPromptReferences, lookupMatches],
-  );
+    });
+  }, [draft, reports, semantic.long.records, documentPromptReference, segmentPromptReferences, lookupMatches]);
 
   const deferredInput = useMemo(() => ({
     draft,
@@ -1050,10 +1053,8 @@ function OpenWorkspace() {
     concordanceSeed, concordancePersisted, onConcordancePersistedChange: setConcordancePersisted,
     concordanceRequestManager, onInsertConcordanceTarget: insertConcordanceTarget,
     documentEpoch,
-    getDocumentEpoch: tm.getDocumentEpoch,
     getSnapshotStamp: tm.getSnapshotStamp,
     getTermPromoteContext: tm.getTermPromoteContext,
-    onConfirmedTmBaseline: tm.recordConfirmedTmBaseline,
     onConfirmedTmSegment: tm.handleConfirmedSegment,
     autoPropagateOnConfirm,
     onAutoPropagateOnConfirmChange,
@@ -1086,10 +1087,8 @@ function OpenWorkspace() {
     concordanceSeed, concordancePersisted,
     concordanceRequestManager, insertConcordanceTarget,
     documentEpoch,
-    tm.getDocumentEpoch,
     tm.getSnapshotStamp,
     tm.getTermPromoteContext,
-    tm.recordConfirmedTmBaseline,
     tm.handleConfirmedSegment,
     autoPropagateOnConfirm,
     onAutoPropagateOnConfirmChange,

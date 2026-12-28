@@ -32,6 +32,7 @@ import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
 import { longExportRows as rowsOf } from '../../lib/workbench-persistence';
 import { historyEntryMatchesLive, isRunActive, liveSegmentMatchesView, PRECEDENTS_DEFAULT_ON, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
+import { receiptAt } from '../../lib/tm-segment';
 import type { Decision, Draft, LongCtx, LongState, Pair, PairView, Placed, PromptReferenceRecord, RecordView, Region, RunItem, RunState, SemanticDecisionKind, SemanticState, Span } from '../../lib/workbench-model';
 import { findMatchingTermbaseEntry, type TermbaseDirection, type TermbaseEntry } from '../../lib/termbase';
 import { directionOf } from '../../lib/direction.js';
@@ -1060,8 +1061,7 @@ export function SemanticWorkbench(props: Props) {
       <SegmentChips
         lang={lang}
         views={chipViews}
-        deferredSource={deferredSource}
-        deferredTarget={deferredTarget}
+        deferredDraft={deferredDraft}
         deferredSegmentPromptRefs={deferredSegmentPromptRefs}
         run={run}
         runItemsByKey={runItemsByKey}
@@ -1092,8 +1092,7 @@ export function SemanticWorkbench(props: Props) {
 const SegmentChips = memo(function SegmentChips({
   lang,
   views,
-  deferredSource,
-  deferredTarget,
+  deferredDraft,
   deferredSegmentPromptRefs,
   run,
   runItemsByKey,
@@ -1115,9 +1114,8 @@ const SegmentChips = memo(function SegmentChips({
 }: {
   lang: UiLanguage;
   views: PairView[];
-  deferredSource: string;
-  deferredTarget: string;
-  deferredSegmentPromptRefs: Record<number, PromptReferenceRecord>;
+  deferredDraft: Draft;
+  deferredSegmentPromptRefs: Record<string, PromptReferenceRecord>;
   run: RunState;
   runItemsByKey: Map<string, RunItem> | null;
   runActive: boolean;
@@ -1138,6 +1136,7 @@ const SegmentChips = memo(function SegmentChips({
 }) {
   const s = semanticMsg(lang);
   const locale = numberLocale(lang);
+  const haveReferences = promptRefsOn && Object.keys(deferredSegmentPromptRefs).length > 0;
   const termStateText = (record: RecordView) => {
     const base = { pending: s.segTermPending, saved: s.segTermSaved, current: s.segTermChecked, stale: s.segTermStale }[record.state];
     if (!record.finished) return base;
@@ -1169,7 +1168,9 @@ const SegmentChips = memo(function SegmentChips({
         ? scalarLength(view.sCore)
         : 0;
       const segmentClosed = translationOff || (translationClosed && !doc.translationPending(view.sCore));
-      const segRef = promptRefsOn ? (deferredSegmentPromptRefs[view.pair.index] ?? null) : null;
+      const delivery = haveReferences && receiptAt(deferredDraft, view.pair.source.core_start);
+      const segRef = delivery && delivery.source[1] === view.pair.source.core_end
+        ? deferredSegmentPromptRefs[delivery.receipt] ?? null : null;
       const segStale = segRef ? (segRef.sourceText !== view.sCore || segRef.targetText !== view.tCore) : false;
       return <li key={view.itemKey + view.pair.index} className="segment-chip" data-status={view.pair.status} data-current={selectedSegment === view.pair.index ? 'true' : undefined}
         data-run-state={itemState ?? undefined} data-term-state={record?.state} data-finished={record?.finished ? 'true' : undefined}>
@@ -1193,7 +1194,7 @@ const SegmentChips = memo(function SegmentChips({
         {view.pair.status === 'unpaired_target' && <p className="segment-hint">{s.unpairedHint}</p>}
         {view.pair.status === 'needs_manual_split' && (view.manualReason === 'order_crossed'
           ? <p className="segment-hint" data-manual-reason="order_crossed">{s.manualOrderHint}</p>
-          : (() => { const sh = pairShape(deferredSource, deferredTarget, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })())}
+          : (() => { const sh = pairShape(deferredDraft.source, deferredDraft.target, view.pair); return <p className="segment-hint">{fill(s.manualHint, { sp: sh.sourceParagraphs, ss: sh.sourceSentences, sl: sh.sourceLength.toLocaleString(locale), tp: sh.targetParagraphs, ts: sh.targetSentences, tl: sh.targetLength.toLocaleString(locale) })}</p>; })())}
         {segRef && (
           <PromptReferencesPanel
             enabled={promptRefsOn}

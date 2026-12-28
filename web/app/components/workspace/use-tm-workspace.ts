@@ -10,7 +10,7 @@ import {
   tmConfirmBasis,
   tmDisplayMatchBasis,
 } from '../../../lib/tm-live-provenance';
-import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
+import { describeTmSegmentAlignment, memorySlots, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
   TM_FORMAT,
@@ -340,78 +340,21 @@ export function useTmWorkspace(options: {
     return outcome;
   }, [doc, deferredTmSegmentInput, tmCursor, activeTmSegment.index, setTmCursor, onFocusTarget]);
 
-  const getTermPromoteContext = useCallback((direction: TmDirection, segmentSource: string): {
+  const getTermPromoteContext = useCallback((direction: TmDirection, segmentIndex: number, source: string, target: string): {
     beforeTarget: string | null;
-    promptReferences: TmLexicalTermReference[];
+    promptReferences: readonly TmLexicalTermReference[];
   } => {
-    const trimmedSource = segmentSource.trim();
-    if (!trimmedSource) return { beforeTarget: null, promptReferences: [] };
     const snap = doc.getSnapshot();
-    const baseline = doc.getTranslationBaseline(direction, trimmedSource);
-    const refs: TmLexicalTermReference[] = [];
-    const pushRefs = (items: readonly TmLexicalTermReference[] | null | undefined) => {
-      if (!items) return;
-      for (const item of items) refs.push(item);
-    };
-
-    pushRefs(baseline?.promptReferences);
-    if (snap.documentPromptReference?.sourceText.trim() === trimmedSource) {
-      pushRefs(snap.documentPromptReference.references?.items);
+    const slot = memorySlots(snap.draft)[segmentIndex];
+    if (!slot?.targetSpan || slot.sourceText !== source || slot.targetText !== target || direction !== directionOf(snap.draft)) {
+      return { beforeTarget: null, promptReferences: [] };
     }
-    for (const rec of Object.values(snap.segmentPromptReferences)) {
-      if (rec.sourceText.trim() === trimmedSource) {
-        pushRefs(rec.references?.items);
-      }
-    }
-
-    let beforeTarget: string | null = baseline?.targetText ?? null;
-    const latestReport = snap.reports.at(-1) ?? null;
-    if (latestReport && latestReport.direction === direction && latestReport.source.trim() === trimmedSource) {
-      if (beforeTarget === null && latestReport.target.trim()) {
-        beforeTarget = latestReport.target;
-      }
-      for (const finding of latestReport.report.findings) {
-        if (finding.target_span?.text && finding.source_span?.text) {
-          refs.push({
-            source: finding.source_span.text,
-            zh: direction === 'en' ? finding.source_span.text : finding.target_span.text,
-            en: direction === 'en' ? finding.target_span.text : finding.source_span.text,
-            kind: 'dictionary_reference',
-          });
-        }
-      }
-    }
-    if (beforeTarget === null) {
-      for (let i = snap.semantic.results.length - 1; i >= 0; i -= 1) {
-        const res = snap.semantic.results[i];
-        if (res && res.sentSource.trim() === trimmedSource && res.sentTarget.trim()) {
-          beforeTarget = res.sentTarget;
-          break;
-        }
-      }
-    }
-    return { beforeTarget, promptReferences: refs };
+    const delivery = slot.receipt && (snap.documentPromptReference?.receipt === slot.receipt
+      ? snap.documentPromptReference : snap.segmentPromptReferences[slot.receipt]);
+    return { beforeTarget: slot.previous, promptReferences: delivery ? delivery.references?.items ?? [] : [] };
   }, [doc]);
 
-  const getDocumentEpoch = useCallback(() => doc.getSnapshot().documentEpoch, [doc]);
   const getSnapshotStamp = useCallback(() => captureSegmentRowSnapshotStamp(doc.getSnapshot()), [doc]);
-
-  const recordConfirmedTmBaseline = useCallback((
-    direction: TmDirection,
-    segmentSource: string,
-    confirmedTarget: string,
-    expectedEpoch?: number,
-  ) => {
-    if (expectedEpoch !== undefined && doc.getSnapshot().documentEpoch !== expectedEpoch) {
-      return;
-    }
-    const existing = doc.getTranslationBaseline(direction, segmentSource);
-    doc.recordTranslationBaseline(direction, segmentSource, {
-      targetText: confirmedTarget,
-      promptReferences: existing?.promptReferences ?? null,
-      origin: 'human',
-    });
-  }, [doc]);
 
   const handleConfirmedSegment = useCallback((info: {
     segmentIndex: number;
@@ -421,16 +364,15 @@ export function useTmWorkspace(options: {
     expectedStamp: SegmentRowSnapshotStamp;
   }) => {
     const snap = doc.getSnapshot();
-    if (snap.documentEpoch !== info.expectedStamp.documentEpoch) return;
-    doc.recordConfirmedTargetProtection([{ index: info.segmentIndex, sourceText: info.sourceText, targetText: info.targetText }]);
     if (!isSegmentRowSnapshotCurrent(snap, info.expectedStamp)) return;
+    doc.recordConfirmedTargetProtection([{ index: info.segmentIndex, sourceText: info.sourceText, targetText: info.targetText }]);
     if (!snap.autoPropagateOnConfirm) return;
     doc.autoPropagateConfirmedSegment({
       segmentIndex: info.segmentIndex,
       sourceText: info.sourceText,
       targetText: info.targetText,
       tmEntries: info.entries,
-      expectedStamp: info.expectedStamp,
+      expectedStamp: captureSegmentRowSnapshotStamp(doc.getSnapshot()),
     });
   }, [doc]);
 
@@ -451,7 +393,6 @@ export function useTmWorkspace(options: {
     if (!isSegmentRowSnapshotCurrent(snap, expectedStamp)) {
       return { ok: false, error: 'stale_snapshot' };
     }
-    const startEpoch = snap.documentEpoch;
     const startStamp = captureSegmentRowSnapshotStamp(snap);
     const direction = directionOf(snap.draft);
     const confirmBasis = getConfirmTmBasis();
@@ -478,7 +419,6 @@ export function useTmWorkspace(options: {
         }
         tmEntriesRef.current = outcome.entries;
         setTmEntries(outcome.entries);
-        recordConfirmedTmBaseline(direction, segment.sourceText, segment.targetText, startEpoch);
         handleConfirmedSegment({
           segmentIndex: segment.index,
           sourceText: segment.sourceText,
@@ -498,7 +438,6 @@ export function useTmWorkspace(options: {
     }
     tmEntriesRef.current = outcome.entries;
     setTmEntries(outcome.entries);
-    recordConfirmedTmBaseline(direction, segment.sourceText, segment.targetText, startEpoch);
     handleConfirmedSegment({
       segmentIndex: segment.index,
       sourceText: segment.sourceText,
@@ -507,7 +446,7 @@ export function useTmWorkspace(options: {
       expectedStamp: startStamp,
     });
     return { ok: true, status: outcome.status };
-  }, [doc, selfHosted, tmStorageState, tmBatchBusy, getConfirmTmBasis, tmPersistence, recordConfirmedTmBaseline, handleConfirmedSegment]);
+  }, [doc, selfHosted, tmStorageState, tmBatchBusy, getConfirmTmBasis, tmPersistence, handleConfirmedSegment]);
 
   const batchConfirmSegments = useCallback(async (
     segments: readonly SegmentStatusRow[],
@@ -526,7 +465,6 @@ export function useTmWorkspace(options: {
     if (!isSegmentRowSnapshotCurrent(snap, expectedStamp)) {
       return { confirmedCount: 0, stoppedError: 'stale_snapshot' };
     }
-    const startEpoch = snap.documentEpoch;
     const direction = directionOf(snap.draft);
     const confirmBasis = getConfirmTmBasis();
     const batch = batchConfirmSegmentsToTm(tmEntriesRef.current, segments, {
@@ -563,14 +501,13 @@ export function useTmWorkspace(options: {
 
     const indices = new Set(batch.confirmedIndices);
     const confirmed = segments.filter(seg => indices.has(seg.index));
-    for (const seg of confirmed) recordConfirmedTmBaseline(direction, seg.sourceText, seg.targetText, startEpoch);
-    if (doc.getSnapshot().documentEpoch === startEpoch) doc.recordConfirmedTargetProtection(confirmed);
+    if (isSegmentRowSnapshotCurrent(doc.getSnapshot(), expectedStamp)) doc.recordConfirmedTargetProtection(confirmed);
 
     return {
       confirmedCount: batch.confirmedIndices.length,
       stoppedError: batch.stoppedError,
     };
-  }, [doc, selfHosted, tmStorageState, tmBatchBusy, getConfirmTmBasis, tmPersistence, recordConfirmedTmBaseline]);
+  }, [doc, selfHosted, tmStorageState, tmBatchBusy, getConfirmTmBasis, tmPersistence]);
 
   return {
     tmEntries,
@@ -592,9 +529,7 @@ export function useTmWorkspace(options: {
     tmPersistence,
     applyMemorySuggestion,
     getTermPromoteContext,
-    getDocumentEpoch,
     getSnapshotStamp,
-    recordConfirmedTmBaseline,
     handleConfirmedSegment,
     confirmSegment,
     batchConfirmSegments,

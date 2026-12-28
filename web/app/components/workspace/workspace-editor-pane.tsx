@@ -165,6 +165,7 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
   const busy = disabled || shown !== draft;
   const rows = useMemo(() => {
     if (!open) return [];
+    const { proposed } = planOf(shown);
     if (!proposed.length) return memorySlots(shown).map(slot => ({
       source: slot.sourceSpan, target: slot.targetSpan,
       label: slot.omitted ? m.skipped : slot.aligned ? m.waiting : m.uncertain,
@@ -177,7 +178,7 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
     return proposed.map(pair => ({
       source: span(shown.source, pair.source), target: span(shown.target, pair.target!), label: '',
     }));
-  }, [m, open, proposed, shown]);
+  }, [m, open, shown]);
   const record = (action: 'align' | 'release' | 'pending' | 'omit') => {
     doc.recordAlignment(sourceEditor.current?.selection() ?? null,
       targetEditor.current?.selection() ?? null, action, shown);

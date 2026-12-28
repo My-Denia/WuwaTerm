@@ -773,10 +773,9 @@ export function recordConfirmedTargetProtection(
   const { draft, formatEnvelope, confirmations } = host.getState();
   const slots = extractAlignedParagraphSlots(draft);
   const confirmed = rows.flatMap(({ index, sourceText, targetText }) => {
-    const reads = (slot: typeof slots[number] | undefined) => slot?.sourceText === sourceText && slot.targetText.trim() === targetText.trim();
-    // Paragraphs may have come or gone while the memory was being saved: then only one that alone reads so is meant.
-    const [slot, ...others] = reads(slots[index]) ? [slots[index]] : slots.filter(reads);
-    return slot?.targetSpan && !others.length ? [{ ...slot.targetSpan, source: sourceText }] : [];
+    const slot = slots[index];
+    return slot?.targetSpan && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
+      ? [{ ...slot.targetSpan, source: sourceText }] : [];
   });
   if (!confirmed.length) return;
   confirmTranslation(draft, formatEnvelope, confirmed);

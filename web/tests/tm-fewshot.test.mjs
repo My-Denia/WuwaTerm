@@ -1,3 +1,4 @@
+import { memorySlots } from '../lib/tm-segment.ts';
 // Personal references: TM few-shot retrieval guardrails, and what a translation request carries of the user's glossary
 // and memory.
 import assert from 'node:assert/strict';
@@ -425,7 +426,7 @@ test('each request reads current consent for glossary and similar TM without cha
   // Opted out: the glossary hit Core reported for segment 2 is not sent back either.
   assert.equal(calls[3].done.flatMap(item => item.refs ?? []).some(ref => ref.kind === 'user_glossary'), false);
   // References Core echoed are recorded on the segment they came with.
-  assert.deepEqual(ctrl.getSnapshot().segmentPromptReferences[1]?.references.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
+  assert.deepEqual(segmentEvidence(ctrl.getSnapshot(), 1)?.references.items.map(i => i.kind), ['user_glossary', 'memory_reference']);
 });
 
 test('after opting out, no memory example Core echoed back is sent again', async t => {
@@ -674,4 +675,10 @@ async function waitUntil(predicate, limit = 200) {
     await new Promise(resolve => setTimeout(resolve, 5));
   }
   assert.fail('condition did not settle in time');
+}
+
+function segmentEvidence(snapshot, index) {
+  const { receipt } = memorySlots(snapshot.draft)[index];
+  assert.ok(receipt);
+  return snapshot.segmentPromptReferences[receipt];
 }

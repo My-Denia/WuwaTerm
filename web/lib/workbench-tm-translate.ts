@@ -18,7 +18,7 @@ import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } f
 import { runStructureChecksLocalFirst } from './structure-check-runner.ts';
 import type { StructureState } from './structure-layer.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
-import { adopt, memorySlots, segmentParagraphs } from './tm-segment.ts';
+import { adopt, memorySlots, receiptAt, segmentParagraphs } from './tm-segment.ts';
 import {
   TM_FRESHNESS_STALE,
   TM_FRESHNESS_UNKNOWN,
@@ -410,24 +410,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: nextAlignments };
     setDocument(nextDraft, landed);
-    // The review view's segment holding this unit's source, which may hold several units: as the view was cut before the
-    // reply landed, or else after it. While the whole manuscript counts as one segment, the view cannot say which.
-    const segmentIndex = references
-      ? ([workingDraft, nextDraft].map(draft => segmentInputs(draft).items).find(items => items.length > 1)
-          ?.find(({ pair }) => pair.source.core_start <= unitCore.start && unitCore.start < pair.source.core_end)?.pair.index
-          ?? plan.received)
-      : plan.received;
-    host.recordTranslationBaseline(plan.direction, sourceCore, {
-      // Without the space Core puts before a continuation: it is no part of the translation.
-      targetText: segText.replace(/^ /, ''),
-      promptReferences: references?.items ?? null,
-      origin: 'machine',
-    });
-    for (const rec of Object.values(staged?.segmentPromptReferences ?? {})) {
-      if (rec.entryKind === 'tm_reuse' && rec.sourceText && rec.targetText) {
-        host.recordTranslationBaseline(plan.direction, rec.sourceText, { targetText: rec.targetText, promptReferences: null, origin: 'human' });
-      }
-    }
+    const delivery = references && receiptAt(nextDraft, unitCore.start);
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
     const countModelCall = plan.trackTmModelCalls && segKind === 'llm';
@@ -442,9 +425,9 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const done = isTranslated(nextDraft);
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
-    const segmentRecord: PromptReferenceRecord | null = references ? {
+    const segmentRecord: PromptReferenceRecord | null = delivery && references ? {
       scope: 'segment',
-      segmentIndex,
+      segmentIndex: delivery.index,
       entryKind: 'batch_segment',
       translationKind: kind,
       sourceText: sourceCore,
@@ -474,7 +457,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
               segmentPromptReferences: {
                 ...liveState.segmentPromptReferences,
                 ...(stagedRefs ?? {}),
-                ...(segmentRecord ? { [segmentIndex]: segmentRecord } : {}),
+                ...(segmentRecord && delivery ? { [delivery.receipt]: segmentRecord } : {}),
               },
             }
           : {};
@@ -891,10 +874,13 @@ export async function startIncrementalTmTranslateRun(
       && curStateAfterCheck.includePromptReferences
       && reusedUnits.length > 0,
     );
-    const buildReusedPromptRefs = (srcRev: number, tgtRev: number): Record<number, PromptReferenceRecord> => {
-      const out: Record<number, PromptReferenceRecord> = {};
+    const buildReusedPromptRefs = (srcRev: number, tgtRev: number): Record<string, PromptReferenceRecord> => {
+      const out: Record<string, PromptReferenceRecord> = {};
+      const slots = memorySlots(updatedDraft);
       for (const unit of reusedUnits) {
-        out[unit.segmentIndex] = {
+        const key = slots[unit.segmentIndex]?.receipt;
+        if (!key) continue;
+        out[key] = {
           scope: 'segment',
           segmentIndex: unit.segmentIndex,
           entryKind: 'tm_reuse',
@@ -911,13 +897,6 @@ export async function startIncrementalTmTranslateRun(
     };
 
     if (remainingCount === 0 && reusedUnits.length > 0 && !planOf(updatedDraft).pending.length) {
-      for (const unit of reusedUnits) {
-        host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
-          targetText: unit.targetText,
-          promptReferences: null,
-          origin: 'human',
-        });
-      }
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
         curStateAfterCheck,
         updatedDraft,
@@ -1000,15 +979,6 @@ export async function startIncrementalTmTranslateRun(
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = committedDraft
         ? nextDraftRevisions(curStateAfterCheck, committedDraft)
         : { sourceRevision: curStateAfterCheck.sourceRevision, targetRevision: curStateAfterCheck.targetRevision };
-      if (committedDraft && reusedUnits.length > 0) {
-        for (const unit of reusedUnits) {
-          host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
-            targetText: unit.targetText,
-            promptReferences: null,
-            origin: 'human',
-          });
-        }
-      }
       serial = host.commit({
         draft: committedDraft,
         remember: true,
@@ -1133,23 +1103,19 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     const note = (nextDraft: Draft, splice: Splice, at: Range) => {
       setDocument(nextDraft, writePair(standing(documentOf(latest), curState.formatEnvelope), changeOf(splice, nextDraft.target), range, at,
         refsFrom(references?.items, directionOf(d))));
-      host.recordTranslationBaseline(directionOf(d), view.sCore, {
-        targetText: said,
-        promptReferences: references?.items ?? null,
-        origin: 'machine',
-      });
     };
     const commitPair = (nextDraft: Draft, splice: Splice, notice: string) => {
       const pairRecord = buildPairRecord(nextDraft);
+      const delivery = pairRecord && receiptAt(nextDraft, range.start);
       host.commit({
         draft: nextDraft,
         splices: { target: splice },
         notice: alignmentNotice(latest.alignments, nextDraft.alignments) ?? notice,
-        ...(pairRecord ? {
+        ...(pairRecord && delivery ? {
           extraPatch: () => ({
             segmentPromptReferences: {
               ...host.getState().segmentPromptReferences,
-              [view.pair.index]: pairRecord,
+              [delivery.receipt]: { ...pairRecord, segmentIndex: delivery.index },
             },
           }),
         } : {}),

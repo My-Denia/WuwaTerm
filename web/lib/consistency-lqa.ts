@@ -55,7 +55,7 @@ export type SessionOfficialTermSources = {
   reports?: readonly Pick<Snapshot, 'direction' | 'report'>[] | null;
   longRecords?: readonly Pick<RuntimeRecord, 'direction' | 'result' | 'report'>[] | null;
   documentPromptReference?: Pick<PromptReferenceRecord, 'references'> | null;
-  segmentPromptReferences?: Readonly<Record<number, Pick<PromptReferenceRecord, 'references'>>> | null;
+  segmentPromptReferences?: Readonly<Record<string, Pick<PromptReferenceRecord, 'references'>>> | null;
   lookupMatches?: readonly { zh: string; en: string }[] | null;
 };
 
@@ -251,9 +251,7 @@ export function collectSessionOfficialTerms(sources: SessionOfficialTermSources)
 
   pushPromptRefRecord(sources.documentPromptReference);
   if (sources.segmentPromptReferences) {
-    for (const key of Object.keys(sources.segmentPromptReferences)) {
-      pushPromptRefRecord(sources.segmentPromptReferences[Number(key)]);
-    }
+    for (const record of Object.values(sources.segmentPromptReferences)) pushPromptRefRecord(record);
   }
 
   if (sources.lookupMatches && sources.lookupMatches.length > 0) {

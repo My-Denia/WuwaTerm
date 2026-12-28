@@ -38,7 +38,7 @@ import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
-  FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceItem, PromptReferenceRecord, PromptReferencesData,
+  FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceRecord, PromptReferencesData,
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
   TmRunReceipt, Undo,
 } from './workbench-model.ts';
@@ -326,7 +326,7 @@ export type WorkbenchSnapshot = {
   /** Session-only prompt-references record for the latest whole-document translation; never persisted. */
   documentPromptReference: PromptReferenceRecord | null;
   /** Session-only prompt-references records keyed by 0-based segment index; never persisted. */
-  segmentPromptReferences: Record<number, PromptReferenceRecord>;
+  segmentPromptReferences: Record<string, PromptReferenceRecord>;
   /** Session-only parsed structured localization skeleton (SRT/CSV/TSV/KV JSON); its persisted form is `formatEnvelope`. Never written to browser storage. */
   structuredFormat: StructuredFormatEnvelope | null;
   /** Session-only deterministic SubRip QA (`subtitle-qa-v1`) state for the active SRT document; never persisted. */
@@ -350,13 +350,6 @@ export type WorkbenchSnapshot = {
    * manuscript is cleared or replaced, and never written to browser storage by default.
    */
   entityProfiles: readonly EntityProfile[];
-};
-
-/** Session-only baseline translation recorded per segment (page memory only; never persisted). */
-export type TranslationBaseline = {
-  targetText: string;
-  promptReferences: readonly PromptReferenceItem[] | null;
-  origin?: 'machine' | 'human';
 };
 
 export type TranslateRunPlan = {
@@ -385,7 +378,7 @@ export type TranslateRunPlan = {
     tmReceipt?: TmRunReceipt;
     /** The alignments the run started from; a later change to them ends the staged commit (compared by value, never serialized). */
     baseAlignments: Draft['alignments'];
-    segmentPromptReferences?: Record<number, PromptReferenceRecord>;
+    segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
   /** The undo step taken when the run first wrote over a translation; undoing it brings that translation back. */
   replacedSerial?: number;
@@ -464,8 +457,6 @@ export type WorkbenchHost = {
   currentTmEntries(): readonly TmEntry[];
   currentTermbaseEntries(): readonly TermbaseEntry[];
   currentTmServiceBasis(): TmServiceBasis;
-  recordTranslationBaseline(direction: 'en' | 'zh', sourceText: string, baseline: TranslationBaseline): void;
-  getTranslationBaseline(direction: 'en' | 'zh', sourceText: string): TranslationBaseline | null;
   reviewFeatures(): string[] | null;
   longCtx(basis?: SessionBasis): LongCtx;
   requestFeatures(): Promise<string[]>;

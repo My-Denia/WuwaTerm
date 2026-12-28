@@ -30,7 +30,7 @@ import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, needsProtection, protectedLines, sameProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { adopt, memorySlots, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
+import { adopt, memorySlots, receiptAt, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -292,18 +292,14 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
   const segmentSourceText = slot.sourceText;
-  host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
-    targetText: suggestionText,
-    promptReferences: null,
-    origin: 'human',
-  });
+  const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
     draft: nextDraft,
     ...(outcome.splice ? { splices: { target: outcome.splice } } : {}),
     notice: message,
     remember: true,
     extraPatch: () => {
-      if (!recordPromptRef) return { tmReceipt: null };
+      if (!delivery) return { tmReceipt: null };
       const segRecord: PromptReferenceRecord = {
         scope: 'segment',
         segmentIndex: activeIndex,
@@ -320,11 +316,12 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
         tmReceipt: null,
         segmentPromptReferences: {
           ...host.getState().segmentPromptReferences,
-          [activeIndex]: segRecord,
+          [delivery.receipt]: segRecord,
         },
       };
       if (sourceSegments.length === 1) {
         patch.documentPromptReference = {
+          receipt: delivery.receipt,
           scope: 'document',
           segmentIndex: null,
           entryKind: 'tm_reuse',
@@ -934,6 +931,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   }]);
   const nextSemantic = mapSemanticEdit(current.semantic, before, translatedDraft) as SemanticState;
   const documentPromptReference: PromptReferenceRecord | null = promptRefsOn && resolvedReferences !== null ? {
+    receipt: receiptAt(translatedDraft, unit.core_start)?.receipt,
     scope: 'document',
     segmentIndex: null,
     entryKind: current.workspaceMode === 'quick' ? 'quick' : 'single',
@@ -945,7 +943,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     references: resolvedReferences,
     requestId,
   } : null;
-  const tgtParas = segmentParagraphs(translated);
   host.setState({
     history,
     draft: translatedDraft,
@@ -962,22 +959,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     },
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
-  const refItems = resolvedReferences?.items ?? null;
-  host.recordTranslationBaseline(translatedTo, source, {
-    targetText: translated,
-    promptReferences: refItems,
-    origin: 'machine',
-  });
-  const srcParas = segmentParagraphs(source);
-  if (srcParas.length > 1 && srcParas.length === tgtParas.length) {
-    for (let i = 0; i < srcParas.length; i += 1) {
-      host.recordTranslationBaseline(translatedTo, srcParas[i]!.text, {
-        targetText: tgtParas[i]!.text,
-        promptReferences: refItems,
-        origin: 'machine',
-      });
-    }
-  }
 }
 
 export function adoptPendingStreamTranslation(host: WorkbenchHost): boolean {

@@ -16,8 +16,7 @@ const scenarios = new Map([...read('document-ownership.json').cases, ...contract
   .map(item => [item.name, item]));
 const decode = (text, doc) => decodeState(JSON.parse(text), doc.source, doc.target);
 const status = doc => {
-  const { document: _document, ...rest } = plan(doc);
-  return rest;
+  return { ...plan(doc), document: undefined };
 };
 
 for (const item of contract.cases) {

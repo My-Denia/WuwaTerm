@@ -1,3 +1,4 @@
+import { memorySlots } from '../lib/tm-segment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
@@ -272,13 +273,13 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
   assert.deepEqual(sent.map(call => call.body.include_prompt_references), [true, true]);
 
   let snap = doc.getSnapshot();
-  assert.equal(snap.segmentPromptReferences[0]?.entryKind, 'batch_segment');
-  assert.equal(snap.segmentPromptReferences[0]?.segmentIndex, 0);
-  assert.equal(snap.segmentPromptReferences[0]?.sourceText, p1);
-  assert.equal(snap.segmentPromptReferences[0]?.targetText, 'Para 1.');
-  assert.deepEqual(snap.segmentPromptReferences[0]?.references, refs);
-  assert.equal(snap.segmentPromptReferences[1]?.translationKind, 'exact');
-  assert.deepEqual(snap.segmentPromptReferences[1]?.references, { calls: [], items: [], knowledge_revisions: [], truncated: false });
+  assert.equal(segmentEvidence(snap, 0)?.entryKind, 'batch_segment');
+  assert.equal(segmentEvidence(snap, 0)?.segmentIndex, 0);
+  assert.equal(segmentEvidence(snap, 0)?.sourceText, p1);
+  assert.equal(segmentEvidence(snap, 0)?.targetText, 'Para 1.');
+  assert.deepEqual(segmentEvidence(snap, 0)?.references, refs);
+  assert.equal(segmentEvidence(snap, 1)?.translationKind, 'exact');
+  assert.deepEqual(segmentEvidence(snap, 1)?.references, { calls: [], items: [], knowledge_revisions: [], truncated: false });
 
   // partial_tail batch translation appends segment 2
   doc.editText('source', `${p1}\n\n${p2}\n\n${p3}`);
@@ -286,21 +287,21 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
   await flushMicrotasks();
 
   snap = doc.getSnapshot();
-  assert.equal(snap.segmentPromptReferences[2]?.entryKind, 'batch_segment');
-  assert.equal(snap.segmentPromptReferences[2]?.segmentIndex, 2);
-  assert.equal(snap.segmentPromptReferences[2]?.sourceText, p3);
-  assert.equal(snap.segmentPromptReferences[2]?.targetText, 'Para 3.');
-  assert.equal(snap.segmentPromptReferences[2]?.targetRevision, snap.targetRevision);
+  assert.equal(segmentEvidence(snap, 2)?.entryKind, 'batch_segment');
+  assert.equal(segmentEvidence(snap, 2)?.segmentIndex, 2);
+  assert.equal(segmentEvidence(snap, 2)?.sourceText, p3);
+  assert.equal(segmentEvidence(snap, 2)?.targetText, 'Para 3.');
+  assert.equal(segmentEvidence(snap, 2)?.targetRevision, snap.targetRevision);
 
   // Single-pair retranslation updates segment 1 with entryKind: 'pair'
   await doc.translatePair(1);
   snap = doc.getSnapshot();
   assert.equal(sent[3].body.include_prompt_references, true);
-  assert.equal(snap.segmentPromptReferences[1]?.entryKind, 'pair');
-  assert.equal(snap.segmentPromptReferences[1]?.segmentIndex, 1);
-  assert.equal(snap.segmentPromptReferences[1]?.sourceText, p2);
-  assert.equal(snap.segmentPromptReferences[1]?.targetText, 'Para 2 retranslated.');
-  assert.equal(snap.segmentPromptReferences[1]?.targetRevision, snap.targetRevision);
+  assert.equal(segmentEvidence(snap, 1)?.entryKind, 'pair');
+  assert.equal(segmentEvidence(snap, 1)?.segmentIndex, 1);
+  assert.equal(segmentEvidence(snap, 1)?.sourceText, p2);
+  assert.equal(segmentEvidence(snap, 1)?.targetText, 'Para 2 retranslated.');
+  assert.equal(segmentEvidence(snap, 1)?.targetRevision, snap.targetRevision);
 
   doc.dispose();
 });
@@ -378,20 +379,20 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   await docStaged.translateInReview();
   await flushMicrotasks();
   const stagedSnap = docStaged.getSnapshot();
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.entryKind, 'tm_reuse');
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.translationKind, 'tm');
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.sourceText, s1);
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.targetText, 'Para 1: ATK +10%.');
-  assert.deepEqual(stagedSnap.segmentPromptReferences[0]?.references, {
+  assert.equal(segmentEvidence(stagedSnap, 0)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(stagedSnap, 0)?.translationKind, 'tm');
+  assert.equal(segmentEvidence(stagedSnap, 0)?.sourceText, s1);
+  assert.equal(segmentEvidence(stagedSnap, 0)?.targetText, 'Para 1: ATK +10%.');
+  assert.deepEqual(segmentEvidence(stagedSnap, 0)?.references, {
     calls: [],
     items: [],
     knowledge_revisions: [],
     truncated: false,
   });
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.requestId, null);
-  assert.equal(stagedSnap.segmentPromptReferences[0]?.targetRevision, 2);
-  assert.equal(stagedSnap.segmentPromptReferences[1]?.entryKind, 'batch_segment');
-  assert.equal(stagedSnap.segmentPromptReferences[1]?.targetRevision, stagedSnap.targetRevision);
+  assert.equal(segmentEvidence(stagedSnap, 0)?.requestId, null);
+  assert.equal(segmentEvidence(stagedSnap, 0)?.targetRevision, 2);
+  assert.equal(segmentEvidence(stagedSnap, 1)?.entryKind, 'batch_segment');
+  assert.equal(segmentEvidence(stagedSnap, 1)?.targetRevision, stagedSnap.targetRevision);
 
   // 1b. Full TM reuse (remainingCount === 0) via startTranslateRun records tm_reuse for all reused segments
   const docFullTm = createWorkbenchController({
@@ -410,10 +411,10 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   docFullTm.editText('source', `${s1}\n\n${s2}\n\n${s3}`);
   await docFullTm.startTranslateRun();
   const fullSnap = docFullTm.getSnapshot();
-  assert.equal(fullSnap.segmentPromptReferences[0]?.entryKind, 'tm_reuse');
-  assert.equal(fullSnap.segmentPromptReferences[1]?.entryKind, 'tm_reuse');
-  assert.equal(fullSnap.segmentPromptReferences[2]?.entryKind, 'tm_reuse');
-  assert.equal(fullSnap.segmentPromptReferences[2]?.targetRevision, fullSnap.targetRevision);
+  assert.equal(segmentEvidence(fullSnap, 0)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(fullSnap, 1)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(fullSnap, 2)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(fullSnap, 2)?.targetRevision, fullSnap.targetRevision);
   docFullTm.dispose();
   docStaged.dispose();
 
@@ -427,10 +428,10 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   const outcome1 = docSingle.applyMemorySuggestion(0, 'Para 1: ATK +10%.');
   assert.equal(outcome1.applied, true);
   const singleSnap = docSingle.getSnapshot();
-  assert.equal(singleSnap.segmentPromptReferences[0]?.entryKind, 'tm_reuse');
-  assert.equal(singleSnap.segmentPromptReferences[0]?.translationKind, 'tm');
-  assert.equal(singleSnap.segmentPromptReferences[0]?.sourceRevision, singleSnap.sourceRevision);
-  assert.equal(singleSnap.segmentPromptReferences[0]?.targetRevision, singleSnap.targetRevision);
+  assert.equal(segmentEvidence(singleSnap, 0)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(singleSnap, 0)?.translationKind, 'tm');
+  assert.equal(segmentEvidence(singleSnap, 0)?.sourceRevision, singleSnap.sourceRevision);
+  assert.equal(segmentEvidence(singleSnap, 0)?.targetRevision, singleSnap.targetRevision);
   assert.equal(singleSnap.documentPromptReference?.entryKind, 'tm_reuse');
   assert.equal(singleSnap.documentPromptReference?.translationKind, 'tm');
   assert.deepEqual(singleSnap.documentPromptReference?.references, {
@@ -453,8 +454,8 @@ test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero
   assert.equal(outcome2.applied, true);
   const multiSnap = docMulti.getSnapshot();
   assert.equal(multiSnap.documentPromptReference, null);
-  assert.equal(multiSnap.segmentPromptReferences[1]?.entryKind, 'tm_reuse');
-  assert.equal(multiSnap.segmentPromptReferences[1]?.targetText, 'Para 2: CRIT Rate +20%.');
+  assert.equal(segmentEvidence(multiSnap, 1)?.entryKind, 'tm_reuse');
+  assert.equal(segmentEvidence(multiSnap, 1)?.targetText, 'Para 2: CRIT Rate +20%.');
 
   docSingle.dispose();
   docMulti.dispose();
@@ -514,12 +515,12 @@ test('failed or cancelled translations preserve existing documentPromptReference
   docPair.editText('source', `${p1}\n\n${p2}`);
   await docPair.startTranslateRun();
   await flushMicrotasks();
-  const savedSeg0 = docPair.getSnapshot().segmentPromptReferences[0];
+  const savedSeg0 = segmentEvidence(docPair.getSnapshot(), 0);
   assert.ok(savedSeg0);
 
   mode = 'fail';
   await docPair.translatePair(0);
-  assert.equal(docPair.getSnapshot().segmentPromptReferences[0], savedSeg0);
+  assert.equal(segmentEvidence(docPair.getSnapshot(), 0), savedSeg0);
 
   doc.dispose();
   docPair.dispose();
@@ -581,3 +582,9 @@ test('editing text increments revisions for staleness detection, replaceWithText
 
   doc.dispose();
 });
+
+function segmentEvidence(snapshot, index) {
+  const { receipt } = memorySlots(snapshot.draft)[index];
+  assert.ok(receipt);
+  return snapshot.segmentPromptReferences[receipt];
+}

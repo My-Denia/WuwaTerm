@@ -2,6 +2,7 @@
 // translation does, and the zero-LLM content helpers.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { memorySlots } from '../lib/tm-segment.ts';
 import { POST as postDocumentTranslationRoute } from '../app/api/documents/translations/route.ts';
 import { POST as postKnowledgeInspectRoute } from '../app/api/knowledge/inspect/route.ts';
 import {
@@ -356,7 +357,7 @@ test('an edit of the translation during a request is never overwritten; an edit 
   assert.equal(ctrl.getSnapshot().draft.target, 'Hand edit meanwhile');
   assert.equal(ctrl.getSnapshot().translationStream?.status, 'ready_unapplied');
   assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'Jinhsi');
-  assert.equal(ctrl.getTranslationBaseline('en', '今汐'), null);
+  assert.ok(memorySlots(ctrl.getSnapshot().draft).every(row => !row.receipt));
   // Adopting replaces the text as one step, and undo brings the hand edit back.
   assert.equal(ctrl.adoptPendingStreamTranslation(), true);
   assert.equal(ctrl.getSnapshot().draft.target, 'Jinhsi');

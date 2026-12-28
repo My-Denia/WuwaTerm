@@ -108,13 +108,11 @@ type Props = {
   onOpenChange?: (open: boolean) => void;
   termbaseEntries?: readonly TermbaseEntry[];
   documentEpoch?: number;
-  getDocumentEpoch?: () => number;
   getSnapshotStamp?: () => SegmentRowSnapshotStamp;
-  getTermPromoteContext?: (direction: TmDirection, sourceText: string) => {
+  getTermPromoteContext?: (direction: TmDirection, segmentIndex: number, sourceText: string, targetText: string) => {
     beforeTarget: string | null;
     promptReferences: readonly TmLexicalTermReference[];
   };
-  onConfirmedBaseline?: (direction: TmDirection, sourceText: string, targetText: string, expectedEpoch?: number) => void;
   onConfirmedSegment?: (info: {
     segmentIndex: number;
     sourceText: string;
@@ -170,10 +168,8 @@ export function MyMemory({
   onOpenChange,
   termbaseEntries,
   documentEpoch = 0,
-  getDocumentEpoch,
   getSnapshotStamp,
   getTermPromoteContext,
-  onConfirmedBaseline,
   onConfirmedSegment,
   autoPropagateOnConfirm,
   onAutoPropagateOnConfirmChange,
@@ -400,37 +396,23 @@ export function MyMemory({
   }
 
   function offerLexicalPromote(
-    priorEntries: readonly TmEntry[],
     alreadyExactInTm: boolean,
-    startEpoch: number,
+    stamp: SegmentRowSnapshotStamp | null,
     preConfirmCtx: { beforeTarget: string | null; promptReferences: readonly TmLexicalTermReference[] } | undefined,
   ) {
-    const liveEpoch = getDocumentEpoch ? getDocumentEpoch() : documentEpoch;
-    if (liveEpoch !== startEpoch) {
+    const now = getSnapshotStamp?.();
+    if (!stamp || !now || stamp.documentEpoch !== now.documentEpoch || stamp.direction !== now.direction
+        || stamp.sourceRevision !== now.sourceRevision || stamp.targetRevision !== now.targetRevision || stamp.units !== now.units) {
       setPromoteBar(null);
       return;
     }
     const trimmedSource = sourceText.trim();
     const trimmedTarget = targetText.trim();
-    onConfirmedBaseline?.(direction, sourceText, targetText, startEpoch);
     if (!onPromoteTerm || alreadyExactInTm || !trimmedSource || !trimmedTarget) {
       setPromoteBar(null);
       return;
     }
-    let fallbackPriorTarget: string | null = null;
-    for (const entry of priorEntries) {
-      if (
-        entry.direction === direction
-        && entry.source_text.trim() === trimmedSource
-        && entry.target_text.trim() !== trimmedTarget
-      ) {
-        fallbackPriorTarget = entry.target_text;
-        break;
-      }
-    }
-    const beforeTarget = preConfirmCtx?.beforeTarget && preConfirmCtx.beforeTarget.trim() !== trimmedTarget
-      ? preConfirmCtx.beforeTarget
-      : fallbackPriorTarget;
+    const beforeTarget = preConfirmCtx?.beforeTarget;
     if (!beforeTarget) {
       setPromoteBar(null);
       return;
@@ -486,13 +468,11 @@ export function MyMemory({
       failure(storageNotReadyMessage());
       return;
     }
-    const startEpoch = getDocumentEpoch ? getDocumentEpoch() : documentEpoch;
     const startStamp = getSnapshotStamp ? getSnapshotStamp() : null;
-    const preConfirmCtx = getTermPromoteContext?.(direction, sourceText);
-    const priorEntries = entries;
+    const preConfirmCtx = getTermPromoteContext?.(direction, segmentIndex, sourceText, targetText);
     const trimmedSource = sourceText.trim();
     const trimmedTarget = targetText.trim();
-    const alreadyExactInTm = priorEntries.some(
+    const alreadyExactInTm = entries.some(
       entry => entry.direction === direction
         && entry.source_text.trim() === trimmedSource
         && entry.target_text.trim() === trimmedTarget,
@@ -519,14 +499,14 @@ export function MyMemory({
         if (outcome.status === 'added') {
           setEntries(outcome.entries);
           notice(t.notices.confirmedAdded);
-          offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+          offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
           if (startStamp) {
             onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
           }
         } else if (outcome.status === 'updated') {
           setEntries(outcome.entries);
           notice(fill(t.notices.confirmedUpdated, { count: outcome.entry.use_count }));
-          offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+          offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
           if (startStamp) {
             onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
           }
@@ -545,7 +525,7 @@ export function MyMemory({
     if (outcome.status === 'added') {
       setEntries(outcome.entries);
       notice(t.notices.confirmedAdded);
-      offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+      offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
       if (startStamp) {
         onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
       }
@@ -554,7 +534,7 @@ export function MyMemory({
     if (outcome.status === 'updated') {
       setEntries(outcome.entries);
       notice(fill(t.notices.confirmedUpdated, { count: outcome.entry.use_count }));
-      offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+      offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
       if (startStamp) {
         onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
       }
