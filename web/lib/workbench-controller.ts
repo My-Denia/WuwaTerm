@@ -11,7 +11,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, editedByHand, followDraft, canTranslatePart, translationPart, startDocument } from './draft-ownership.ts';
+import { changesOf, editedByHand, followDraft, canTranslatePart, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
@@ -729,11 +729,11 @@ export class WorkbenchController {
         generation = this.rt.docGeneration;
         inFlight = false;
       }
-      followDraft(before.draft, next, () => ({
-        source: splices?.source ? [changeOf(splices.source, next.source)] : undefined,
-        target: splices?.target ? [changeOf(splices.target, next.target)] : undefined,
+      const applied = followDraft(before.draft, next, () => ({
+        source: changesOf(splices?.source, next.source),
+        target: changesOf(splices?.target, next.target),
       }));
-      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
+      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, applied ?? splices) as SemanticState;
       nextDraft = next;
       contextTrimmed = false;
     }

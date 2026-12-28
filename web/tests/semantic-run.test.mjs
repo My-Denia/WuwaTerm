@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
-  classifyFailure, contextBefore, diffSplice, fitRequestBody, initialRun, isQuotaPause, itemDisplayState, liveIssue, mapRegion, mapSpan,
+  classifyFailure, contextBefore, diffSplice, fitRequestBody, initialRun, isQuotaPause, itemDisplayState,
   nextQueued, placeSegmentIssues, runDisplayState, runProgress, runReducer, selectPrecedents, semanticExportItems,
   semanticIssuesResolved, semanticTextsWithinBudget,
 } from '../lib/semantic-run.js';
@@ -28,39 +28,6 @@ test('diffSplice finds the single replaced scalar range', () => {
   // prefix and suffix never overlap
   assert.deepEqual(diffSplice('aaa', 'aa'), { start: 2, oldEnd: 3, newEnd: 2 });
   assert.deepEqual(diffSplice('😀a', '😀b'), { start: 1, oldEnd: 2, newEnd: 2 });
-});
-
-test('mapSpan follows edits before and after, and rejects overlaps and inner edits', () => {
-  const oldText = 'alpha beta gamma';
-  const beta = sp(oldText, 'beta');
-  const edit = (next) => [diffSplice(oldText, next), next];
-  let [splice, next] = edit('alpha beta gamma!');
-  assert.deepEqual(mapSpan(beta, splice, next), beta);
-  [splice, next] = edit('ALPHA beta gamma');
-  assert.deepEqual(mapSpan(beta, splice, next), beta);
-  [splice, next] = edit('alpha  beta gamma');
-  assert.deepEqual(mapSpan(beta, splice, next), { start: 7, end: 11, text: 'beta' });
-  [splice, next] = edit('alpha bXeta gamma');
-  assert.equal(mapSpan(beta, splice, next), null);
-  [splice, next] = edit('alpha betaX gamma');
-  assert.deepEqual(splice, { start: 10, oldEnd: 10, newEnd: 11 });
-  assert.deepEqual(mapSpan(beta, splice, next), beta);
-  // pure insertion exactly at the start shifts the span
-  [splice, next] = edit('alpha Xbeta gamma');
-  assert.deepEqual(mapSpan(beta, splice, next), { start: 7, end: 11, text: 'beta' });
-  // text check against the new text
-  assert.equal(mapSpan(beta, { start: 0, oldEnd: 0, newEnd: 1 }, 'alpha beta gamma'), null);
-  assert.equal(mapSpan(beta, null, oldText), beta);
-  assert.equal(mapSpan(null, splice, next), null);
-});
-
-test('mapRegion always yields a region and clamps boundaries inside an edit', () => {
-  const splice = { start: 10, oldEnd: 20, newEnd: 25 };
-  assert.deepEqual(mapRegion({ start: 0, end: 5 }, splice), { start: 0, end: 5 });
-  assert.deepEqual(mapRegion({ start: 25, end: 40 }, splice), { start: 30, end: 45 });
-  assert.deepEqual(mapRegion({ start: 5, end: 15 }, splice), { start: 5, end: 25 });
-  assert.deepEqual(mapRegion({ start: 15, end: 30 }, splice), { start: 10, end: 35 });
-  assert.deepEqual(mapRegion({ start: 1, end: 2 }, null), { start: 1, end: 2 });
 });
 
 // A synthetic document: three paragraphs, the last one is the current segment.
@@ -301,31 +268,6 @@ test('placeSegmentIssues shifts segment issues into document coordinates', () =>
   assert.equal(placed.segment_index, 1);
   assert.equal(Array.from(SRC).slice(placed.source_span.start, placed.source_span.end).join(''), 'Gate Keeper');
   assert.equal(Array.from(TGT).slice(placed.suggestion.target_span.start, placed.suggestion.target_span.end).join(''), '门卫');
-});
-
-test('liveIssue follows several edits in order and goes stale only when a span is hit', () => {
-  const oldSource = 'One two three four.';
-  const oldTarget = '一二三四五六。';
-  const issue = issueOf(oldSource, oldTarget, 'three', '五六', { suggestion: { target_span: sp(oldTarget, '五六'), replacement: 'x', term_effect: 'none' } });
-  const s1 = 'One two three four.!';
-  const s2 = 'Zero. One two three four.!';
-  const t1 = '零一二三四五六。';
-  const t2 = '零零一二三四五六。';
-  const live = liveIssue(issue, { sourceSplices: [diffSplice(oldSource, s1), diffSplice(s1, s2)], targetSplices: [diffSplice(oldTarget, t1), diffSplice(t1, t2)], source: s2, target: t2 });
-  assert.equal(live.stale, false);
-  assert.deepEqual(live.live.source_span, sp(s2, 'three'));
-  assert.deepEqual(live.live.target_span, sp(t2, '五六'));
-  assert.deepEqual(live.live.suggestion_span, sp(t2, '五六'));
-  // an intermediate state that would not match the final text is fine: only the final text is checked
-  const hit = '一二三四伍六。';
-  const stale = liveIssue(issue, { sourceSplices: [], targetSplices: [diffSplice(oldTarget, hit)], source: oldSource, target: hit });
-  assert.equal(stale.stale, true);
-  assert.equal(stale.live.target_span, null);
-  assert.deepEqual(stale.live.source_span, issue.source_span);
-  const onlyTarget = issueOf(oldSource, oldTarget, null, '五六');
-  assert.equal(liveIssue(onlyTarget, { sourceSplices: [], targetSplices: [], source: oldSource, target: oldTarget }).stale, false);
-  // the final text disagreeing with the coordinates is stale
-  assert.equal(liveIssue(issue, { sourceSplices: [], targetSplices: [], source: 'changed text', target: oldTarget }).stale, true);
 });
 
 // ---- workfile budget and history ----

@@ -338,7 +338,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const machineSplice: Splice = {
       start: scalarOffset(at), oldEnd: scalarOffset(over?.[1] ?? at), newEnd: scalarOffset(at + replaceLen),
     };
-    const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: machineSplice };
+    const splices: DraftEditSplices | undefined = staged || plan.kind === 'blank' ? undefined : { target: [machineSplice] };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: null };
     setDocument(nextDraft, landed);
     const delivery = references && receiptAt(nextDraft, unitCore.start);
@@ -983,7 +983,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       const delivery = pairRecord && receiptAt(nextDraft, range.start);
       host.commit({
         draft: nextDraft,
-        splices: { target: splice },
+        splices: { target: [splice] },
         notice,
         ...(pairRecord && delivery ? {
           extraPatch: () => ({

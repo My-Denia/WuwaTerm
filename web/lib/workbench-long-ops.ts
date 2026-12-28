@@ -294,7 +294,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   let allHandled = false;
   const serial = host.commit({
     draft: nextDraft,
-    ...(targetSplice === null ? {} : { splices: { target: targetSplice } }),
+    ...(targetSplice === null ? {} : { splices: { target: [targetSplice] } }),
     semantic: cur => (upsertDecision(cur, decision, placed.id) as SemanticState) ?? cur,
     extraPatch: (nextSemantic, committedSerial) => {
       allHandled = !nextSemantic.placed.some(p => !isHandled((issueStatus(nextSemantic, p) as { status: string }).status) && !p.stale);
@@ -375,7 +375,7 @@ export function applyTermOccurrenceAction(host: WorkbenchHost, action: TermOccur
       const nextDraft = { ...d, target: out.target, alignments: null };
       host.commit({
         draft: nextDraft,
-        splices: { target: targetSplice },
+        splices: { target: [targetSplice] },
         notice: 'sem:longTargetReplaced',
       });
       return true;
@@ -423,7 +423,7 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
   const nextDraft = { ...d, target: out.target, alignments: null };
   host.commit({
     draft: nextDraft,
-    splices: { target: targetSplice },
+    splices: { target: [targetSplice] },
     notice: 'sem:longSegmentRevised',
   });
   return { applied: true };
@@ -459,16 +459,16 @@ export function splitParagraphs(host: WorkbenchHost, cuts: ParagraphCut[]): bool
   if (cuts.length === 0) return false;
   const d = host.getState().draft;
   let next: Draft = { ...d };
-  let firstSplice: Splice | null = null;
-  for (const cut of cuts) {
+  const splices: { source?: Splice[]; target?: Splice[] } = {};
+  for (const cut of [...cuts].sort((a, b) => b.offset - a.offset)) {
     const updated = insertParagraphBreak(next[cut.side], cut.offset);
     if (!updated) return false;
-    if (cuts.length === 1) firstSplice = updated.splice;
+    if (updated.splice) (splices[cut.side] ??= []).unshift(updated.splice);
     next = { ...next, [cut.side]: updated.text };
   }
   host.commit({
     draft: { ...next, alignments: null },
-    ...(cuts.length === 1 && firstSplice ? { splices: { [cuts[0].side]: firstSplice } } : {}),
+    splices,
     notice: 'sem:split',
   });
   return true;
@@ -480,7 +480,7 @@ export function mergeParagraphsAt(host: WorkbenchHost, side: 'source' | 'target'
   if (!merged) return false;
   host.commit({
     draft: { ...d, [side]: merged.text, alignments: null },
-    ...(merged.splice ? { splices: { [side]: merged.splice } } : {}),
+    ...(merged.splice ? { splices: { [side]: [merged.splice] } } : {}),
     notice: 'sem:merged',
   });
   return true;
@@ -577,7 +577,7 @@ export async function previewConsistencyFix(
     }
     host.commit({
       draft: applied.draft,
-      ...(applied.singleSplice ? { splices: { target: applied.singleSplice } } : {}),
+      splices: { target: applied.splices },
       notice: 'consistencyPropagated',
     });
     return {
@@ -669,7 +669,7 @@ export function autoPropagateConfirmedSegment(
 
   const serial = host.commit({
     draft: outcome.draft,
-    ...(outcome.singleSplice ? { splices: { target: outcome.singleSplice } } : {}),
+    ...(outcome.singleSplice ? { splices: { target: [outcome.singleSplice] } } : {}),
     notice: 'autoPropagated',
     remember: true,
     extraPatch: (_nextSemantic, committedSerial) => ({

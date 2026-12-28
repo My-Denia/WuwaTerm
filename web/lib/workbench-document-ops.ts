@@ -144,7 +144,7 @@ export function editText(
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
   const net = from === before ? splice : diffSplice(from[side], value);
-  followDraft(from, next, () => ({
+  const applied = followDraft(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side]
       // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
@@ -188,11 +188,9 @@ export function editText(
   }
   const fromBase = open !== null && open.mapped === state.semantic;
   const semanticBefore = fromBase ? open.base : before;
-  const semanticSplice = fromBase && from === before ? diffSplice(open.base[side], value) : net;
-  const splices = {
-    source: side === 'source' ? semanticSplice : null,
-    target: side === 'target' ? semanticSplice : null,
-  };
+  // Reuse the very same checked ranges. If an IME started on another
+  // snapshot only the complete composition can be compared to its base.
+  const splices = semanticBefore === from ? applied : undefined;
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
@@ -281,7 +279,7 @@ export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, 
   const delivery = recordPromptRef && receiptAt(nextDraft, slot.sourceSpan.start);
   host.commit({
     draft: nextDraft,
-    ...(outcome.splice ? { splices: { target: outcome.splice } } : {}),
+    ...(outcome.splice ? { splices: { target: [outcome.splice] } } : {}),
     notice: message,
     remember: true,
     extraPatch: () => {
@@ -440,7 +438,7 @@ function commitTargetSplice(host: WorkbenchHost, nextTarget: string, spliceStart
   };
   followDraft(draft, next, () => ({ target: [changeOf(targetSplice, next.target)] }));
   const nextSemantic = mapSemanticEdit(state.semantic, draft, next, {
-    target: targetSplice,
+    target: [targetSplice],
   }) as SemanticState;
   host.setState({
     history,

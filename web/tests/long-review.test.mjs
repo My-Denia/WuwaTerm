@@ -683,7 +683,7 @@ test('Pasting an identical review window preserves only the original decisions',
   for (const side of ['source', 'target']) {
     const copy = before[side].split('\n\n')[0] + '\n\n';
     after[side] = copy + before[side];
-    splices[side] = { start: 0, oldEnd: 0, newEnd: copy.length };
+    splices[side] = [{ start: 0, oldEnd: 0, newEnd: copy.length }];
   }
   const edited = L.reconcileLong(opened, before, after, splices);
   assert.deepEqual(edited.progress.completed, [1, 2]);
@@ -783,8 +783,7 @@ test('reconcileLong and semanticSegmentViews handle a 500-segment single-charact
   const beforeSemantic = { ...emptySemantic(), long, results: semanticResults };
 
   const splices = {
-    source: { start: srcs[0].length, oldEnd: srcs[0].length, newEnd: srcs[0].length + 1 },
-    target: null,
+    source: [{ start: srcs[0].length, oldEnd: srcs[0].length, newEnd: srcs[0].length + 1 }],
   };
   const t0 = performance.now();
   const afterSemantic = mapSemanticEdit(beforeSemantic, before, after, splices);
