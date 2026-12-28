@@ -120,6 +120,10 @@ for (const size of SIZES) {
 
 for (const size of SIZES) {
   test(`check the last name and last occurrence in context at ${size.width}px`, async ({ page }, testInfo) => {
+    // Once this tab opens, a deployment can replace the binary on the server.
+    let downloads = 0;
+    await page.context().route('**/wasm/**', route =>
+      ++downloads === 1 ? route.continue() : route.abort('failed'));
     const rec = await open(page, size);
     await openManuscript(page, { review: false });
     const names = Array.from({ length: 48 }, (_, i) => '故人' + String.fromCharCode(0x4e01 + i));
@@ -147,6 +151,7 @@ for (const size of SIZES) {
     await expect.poll(async () => (await readEditorSelection(page, '#review-source')).start).toBe(source.lastIndexOf(names.at(-1)));
     await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(target.lastIndexOf('Traveller'));
     await expectEditorValue(page, '#review-target', target);
+    expect(downloads).toBe(1);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     expect(rec.translations).toHaveLength(0);
     expect(rec.reviews).toHaveLength(0);

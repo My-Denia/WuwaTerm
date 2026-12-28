@@ -28,7 +28,7 @@ import {
   type SrtQaPreset,
   type StructuredFormatEnvelope,
 } from './structured-formats.ts';
-import type { LocalStructureChecker, StructureKernelClient } from './structure-worker-client.ts';
+import type { LocalStructureChecker } from './structure-worker-client.ts';
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
@@ -243,8 +243,6 @@ export type WorkbenchControllerOptions = {
   resolveTmAutoReuseBasis?: (latest: Snapshot | null) => Promise<TmServiceBasis>;
   /** Optional local structure-check runner override (defaults to the lazy WASM Web Worker client). */
   localStructureCheck?: LocalStructureChecker;
-  /** Disable spawning the local WASM Web Worker (forces transparent HTTP fallback). */
-  disableLocalStructureWorker?: boolean;
 };
 
 export type WorkbenchSnapshot = {
@@ -399,7 +397,6 @@ export type WorkbenchRuntimeState = {
   capabilitiesAbort: AbortController | null;
   capabilitiesPromise: Promise<string[]> | null;
   structureAbort: AbortController | null;
-  structureWorker: StructureKernelClient | null;
   subtitleQaAbort: AbortController | null;
   subtitleQaSeq: number;
   proofsheetExportAbort: AbortController | null;

@@ -125,7 +125,7 @@ test('previewed propagation applies uniquely locatable WASM patches in one Undo/
     'Yanyang: Wait for me.',
   ].join('\n\n');
 
-  const doc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const doc = createWorkbenchController();
   loadDraft(doc, makeDraft(initialSource, initialTarget, 'en'));
   const historyBefore = doc.getSnapshot().history.length;
 
@@ -163,7 +163,6 @@ test('previewed propagation applies uniquely locatable WASM patches in one Undo/
     makeTermbaseEntry({ id: 'tb-dnt', source: 'Rose', target: '玫瑰', direction: 'zh', kind: 'do_not_translate' }),
   ];
   const tbDoc = createWorkbenchController({
-    disableLocalStructureWorker: true,
     getTermbaseEntries: () => liveEntries,
   });
   loadDraft(tbDoc, makeDraft('Rose: Hi.\n\nRose is here.', '玫瑰：你好。\n\n玫瑰在这里。', 'zh'));
@@ -207,7 +206,7 @@ test('previewed propagation applies uniquely locatable WASM patches in one Undo/
   assert.equal(afterEdit.skipped, 0);
 
   // Async staleness: editing draft while planning is in flight discards the stale plan
-  const raceDoc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const raceDoc = createWorkbenchController();
   loadDraft(raceDoc, makeDraft('秧秧：一。\n\n秧秧：二。', 'Yangyang: One.\n\nYanyang: Two.', 'en'));
   const inflight = applyAll(raceDoc, {
     kind: 'source_rendering_inconsistency',
@@ -288,7 +287,7 @@ test('more than 2,000 official terms marks snapshot truncated and blocks all pro
   assert.deepEqual(plan.patches, []);
   assert.equal(plan.skippedSegments.length > 0 && plan.skippedSegments.every(s => s.reason === 'truncated'), true);
 
-  const doc = createWorkbenchController({ disableLocalStructureWorker: true, getTermbaseEntries: () => tb });
+  const doc = createWorkbenchController({ getTermbaseEntries: () => tb });
   loadDraft(doc, draft);
   const out = await applyAll(doc,
     { kind: 'termbase_drift', entryId: 'tb-yy', source: '秧秧', rawTarget: 'ZZ', expectedTarget: 'ZZ', entryKind: 'preferred_term' },
@@ -305,7 +304,7 @@ test('preview binds 12 safe patches to the draft, maps protection and review spa
   const draft = makeDraft(source, target);
   const entry = makeTermbaseEntry({ source: '秧秧', target: 'Yangyang' });
   const entries = [entry];
-  const doc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const doc = createWorkbenchController();
   doc.setTermbaseEntries(entries);
   const load = draft => doc.replaceWithWorkfile({
     draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null,
@@ -376,7 +375,7 @@ test('making a name the same everywhere leaves the confirmed paragraphs, and onl
   const entries = [makeTermbaseEntry({ source: '秧秧', target: 'Yangyang' })];
   const index = buildOfficialTermIndex([]);
   const options = {
-    disableLocalStructureWorker: true, onPoolRefresh() {},
+    onPoolRefresh() {},
     streamPost: documentRoute(text => text.replace(/秧秧：第(\d+)句[^\n]*/g, 'Yanyang: Line $1.')).streamPost,
   };
   // The checks take a manuscript in parts of up to 1,800 characters: one holds all four, two the fifty.
@@ -442,7 +441,7 @@ test('official collision preview and planning only select segments whose source 
   const target = Array.from({ length: 25 }, (_, i) => `Unrelated line ${i}.`).join('\n\n');
   const draft = makeDraft(source, target, 'en');
 
-  const doc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const doc = createWorkbenchController();
   doc.setTermbaseEntries([entry]);
   const load = next => doc.replaceWithWorkfile({
     draft: next, choices: [], reports: [], semantic: emptySemantic(), importedBody: null,
@@ -506,7 +505,7 @@ test('ASCII source terms respect kernel word boundaries in collision previews an
   const target = Array.from({ length: 20 }, (_, i) => `译文 ${i}。`).join('\n\n');
   const draft = makeDraft(source, target, 'en');
 
-  const doc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const doc = createWorkbenchController();
   doc.setTermbaseEntries([entry]);
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
   const preview = await doc.previewConsistencyFix(request, index);
