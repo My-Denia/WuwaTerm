@@ -7,9 +7,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.5 - 2026-12-28
+
 - The shared text kernel now tracks bilingual manuscript units across
   edits, manual pairing, saves and translation requests. The native wheel
-  adds the `manuscript` entry point in 0.4.8. The HTTP API is unchanged.
+  adds the `manuscript` entry point in 0.4.8. The WebAssembly package
+  exposes the same operations. Install the matching wheels together.
+- Confirming long passages preserves reusable review windows. The request
+  limit counts translation units even when a passage spans many sentences.
+- The bundled Web workbench holds disputed duplicate moves for manual
+  pairing. Clients adopt the new document engine independently.
+- No HTTP API or game data migration is required.
 
 ## 1.0.4 - 2026-12-27
 
