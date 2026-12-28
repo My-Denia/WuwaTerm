@@ -5,6 +5,12 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- The shared text kernel now tracks bilingual manuscript units across
+  edits, manual pairing, saves and translation requests. The native wheel
+  adds the `manuscript` entry point in 0.4.8. The HTTP API is unchanged.
+
 ## 1.0.4 - 2026-12-27
 
 - Translation requests no longer expand the knowledge graph. Explicit

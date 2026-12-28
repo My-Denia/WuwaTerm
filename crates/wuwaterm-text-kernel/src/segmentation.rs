@@ -655,11 +655,12 @@ fn finish_pairs(
     tgt_chars: &[char],
     pairs: Vec<RawPair>,
     limit: usize,
-    merge: bool,
+    merge_limit: usize,
 ) -> Vec<SegmentPair> {
     let mut merged: Vec<RawPair> = Vec::with_capacity(pairs.len());
+    let mut rows = 0;
     for pair in pairs {
-        if merge
+        if rows < merge_limit
             && let Some(prev) = merged.last_mut()
             && prev.status == PairStatus::Ready
             && pair.status == PairStatus::Ready
@@ -673,10 +674,12 @@ fn finish_pairs(
             if s_b - s_a <= limit && t_b - t_a <= limit {
                 prev.s_end = pair.s_end;
                 prev.t_end = pair.t_end;
+                rows += 1;
                 continue;
             }
         }
         merged.push(pair);
+        rows = 1;
     }
 
     let result: Vec<SegmentPair> = merged
@@ -776,7 +779,7 @@ pub fn pair_chars(
         }
     }
 
-    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit, true))
+    Ok(finish_pairs(src_chars, tgt_chars, pairs, limit, usize::MAX))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -931,7 +934,7 @@ pub fn pair_chars_with_gaps(
             pairs.extend(classify_region_pair(src_chars, tgt_chars, r, limit, true));
         }
         return Ok((
-            finish_pairs(src_chars, tgt_chars, pairs, limit, true),
+            finish_pairs(src_chars, tgt_chars, pairs, limit, usize::MAX),
             SEGMENTATION_VERSION,
         ));
     }
@@ -1121,7 +1124,19 @@ pub(crate) fn pair_regions(
         SEGMENTATION_VERSION
     };
     (
-        finish_pairs(src_chars, tgt_chars, pairs, limit, merge),
+        finish_pairs(
+            src_chars,
+            tgt_chars,
+            pairs,
+            limit,
+            if !merge {
+                1
+            } else if decisions.is_empty() {
+                usize::MAX
+            } else {
+                crate::formats::MAX_AUTO_ALIGNMENTS
+            },
+        ),
         version,
     )
 }

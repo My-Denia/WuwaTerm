@@ -107,7 +107,19 @@ fn encode<T: Serialize>(value: T) -> Result<String> {
     serde_json::to_string(&value).map_err(|e| e.to_string())
 }
 fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
-    let info = json!({"id":&*doc.id,"inferred":doc.inferred,
+    use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
+    // A short list of very small cues can also exceed Core's request
+    // capacity. Never drop confirmed pairs and fall back to matching by
+    // sentence order just because one request cannot carry them all.
+    let segmented = doc.source.len_chars().max(doc.target.len_chars()) > MAX_ALIGNMENT_SPAN_SCALARS
+        || (doc.units.len() > MAX_AUTO_ALIGNMENTS
+            && doc
+                .units
+                .iter()
+                .filter(|u| u.trust())
+                .nth(MAX_AUTO_ALIGNMENTS)
+                .is_some());
+    let info = json!({"id":&*doc.id,"inferred":doc.inferred,"segmented":segmented,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
         "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
     Ok((Some(doc), format!("[{info},{result}]")))
