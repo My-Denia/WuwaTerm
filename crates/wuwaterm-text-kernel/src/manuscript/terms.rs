@@ -3,7 +3,7 @@
 //! reports. Unchecked passages can keep a group open but cannot create hits.
 use super::*;
 use ::aho_corasick::AhoCorasick;
-use unicode_normalization::UnicodeNormalization;
+use unicode_normalization::{IsNormalized, UnicodeNormalization, is_nfkc_quick};
 
 #[derive(Deserialize)]
 pub(super) struct Terms {
@@ -64,7 +64,7 @@ impl Place {
     // or infer a singular from an incomplete set of homographs.
     fn official(&self, name: &str) -> Option<(String, Vec<&str>)> {
         let entries = self.candidates.as_ref()?;
-        let base = normalize(&entries.first()?[1], true);
+        let base = normalize(entries.first()?[1].clone(), true);
         if !matches!(name.strip_prefix(&base), Some("" | "s" | "es")) || base.is_empty() {
             return None;
         }
@@ -81,13 +81,17 @@ impl Place {
     }
 }
 
-fn normalize(value: &str, english: bool) -> String {
-    let normalized: String = value.nfkc().collect();
-    if english {
-        normalized.to_lowercase()
-    } else {
-        normalized
+fn normalize(mut s: String, english: bool) -> String {
+    if !s.is_ascii() && is_nfkc_quick(s.chars()) != IsNormalized::Yes {
+        s = s.nfkc().collect();
     }
+    if english {
+        if !s.is_ascii() {
+            return s.to_lowercase();
+        }
+        s.make_ascii_lowercase();
+    }
+    s
 }
 
 #[derive(Default, Serialize)]
@@ -116,7 +120,7 @@ impl Terms {
             if !fits(&doc.source, p.source) || p.target.is_some_and(|t| !fits(&doc.target, t)) {
                 return Err(INVALID.into());
             }
-            let name = normalize(&text(&doc.source, p.source), self.english);
+            let name = normalize(text(&doc.source, p.source), self.english);
             let proof = if self.english {
                 p.official(&name)
             } else {
@@ -177,19 +181,20 @@ impl Terms {
             });
         }
         if !patterns.is_empty() {
-            let terms =
-                AhoCorasick::new(patterns.iter().map(|(s, _)| s.as_str())).map_err(|_| INVALID)?;
+            let terms = AhoCorasick::builder()
+                .kind(Some(::aho_corasick::AhoCorasickKind::ContiguousNFA))
+                .build(patterns.iter().map(|(s, _)| s.as_str()))
+                .map_err(|_| INVALID)?;
             for &(index, span) in &self.unchecked {
                 if !fits(&doc.source, span) {
                     return Err(INVALID.into());
                 }
-                let core = normalize(&text(&doc.source, span), self.english);
+                let core = normalize(text(&doc.source, span), self.english);
                 for hit in terms.find_overlapping_iter(&core) {
-                    if self.english && !whole_word(&core, hit.start(), hit.end()) {
-                        continue;
-                    }
                     let missing = &mut groups[patterns[hit.pattern().as_usize()].1].unchecked;
-                    if missing.last() != Some(&index) {
+                    if missing.last() != Some(&index)
+                        && (!self.english || whole_word(&core, hit.start(), hit.end()))
+                    {
                         missing.push(index);
                     }
                 }

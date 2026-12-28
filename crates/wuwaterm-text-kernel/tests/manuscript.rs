@@ -1147,6 +1147,14 @@ fn term_groups_follow_occurrences_and_complete_evidence() {
     );
     assert_eq!(unmatched[0]["unchecked"], json!([1, 3]));
     assert_eq!(unmatched[0]["status"], "pending");
+    let sample = "Echoes\nEcho2 ÉchO Ｅcho echoes ECHO";
+    let repeated = open(sample, "声骸");
+    let hits = decide(
+        &repeated,
+        json!([first]),
+        json!([[1, [7, sample.chars().count()]]]),
+    );
+    assert_eq!(hits[0]["unchecked"], json!([1]));
     for other in [different, mixed] {
         let groups = decide(&d, json!([first, other]), json!([]));
         assert_eq!(groups.as_array().unwrap().len(), 2);
