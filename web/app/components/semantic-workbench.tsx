@@ -32,7 +32,6 @@ import { semanticMsg, type SemanticMessages } from '../../lib/semantic-messages'
 import { usesSharedQuota } from '../../lib/ui-runtime';
 import type { PoolView } from '../../lib/runtime-store';
 import { numberLocale, type UiLanguage } from '../../lib/ui-language';
-import { longExportRows as rowsOf } from '../../lib/workbench-persistence';
 import { historyEntryMatchesLive, isRunActive, liveSegmentMatchesView, PRECEDENTS_DEFAULT_ON, type WorkbenchController, type WorkbenchSnapshot } from '../../lib/workbench-controller';
 import { receiptAt } from '../../lib/tm-segment';
 import type { Decision, Draft, LongCtx, LongState, Pair, PairView, Placed, PromptReferenceRecord, RecordView, Region, RunItem, RunState, SemanticDecisionKind, SemanticState, Span } from '../../lib/workbench-model';
@@ -102,7 +101,7 @@ const overlaps = (a: Region, b: Region) => a.start < b.end && b.start < a.end;
 const EMPTY_PROJECTION: { long: boolean; pairs: Pair[]; items: PairView[] } = { long: false, pairs: [], items: [] };
 const EMPTY_STRUCTURE_VIEWS: ReturnType<typeof structureViews> = [];
 const EMPTY_PLACED_ROWS: ReturnType<typeof layerTwoRows> = [];
-const EMPTY_TERM_ROWS: ReturnType<typeof rowsOf> = [];
+const EMPTY_TERM_ROWS: ReturnType<typeof termSegments> = [];
 const EMPTY_RESTORABLE: (number | null)[] = [];
 const EMPTY_SPLIT_TERMS: ReturnType<typeof splitAmbiguousSegments> = { judged: [], ambiguous: [] };
 const EMPTY_TERM_GROUPS: TermGroup[] = [];
@@ -597,28 +596,27 @@ export function SemanticWorkbench(props: Props) {
 
   // ---- long manuscripts: term findings, choices and history per segment ----
   const termRows = useMemo(
-    () => (panelActive && long ? rowsOf(deferredSemantic.long, longCtx) : EMPTY_TERM_ROWS),
-    [panelActive, long, deferredSemantic.long, longCtx],
+    () => (panelActive && long ? termSegments(deferredSemantic.long, longCtx, views) : EMPTY_TERM_ROWS),
+    [panelActive, long, deferredSemantic.long, longCtx, views],
   );
   const restorable = useMemo(
     () => (panelActive && long && deferredSemantic.long.history.length ? restorableHistory(deferredSemantic.long, longCtx) as (number | null)[] : EMPTY_RESTORABLE),
     [panelActive, long, deferredSemantic.long, longCtx],
   );
-  const choiceAt = (view: PairView | undefined, span: Span) => view?.record?.choices.find(c => c.source_span.start === span.start && c.source_span.end === span.end) ?? null;
   const choiceViewText = (v: 'applies' | 'needs_reconfirmation' | 'waiting') => ({ applies: s.choiceApplies, needs_reconfirmation: s.choiceNeedsReconfirm, waiting: s.choiceWaiting }[v]);
   const LONG_ROWS = 100;
   const splitTerms = useMemo(
-    () => (panelActive && long ? splitAmbiguousSegments(termSegments(deferredSemantic.long, longCtx)) : EMPTY_SPLIT_TERMS),
-    [panelActive, long, deferredSemantic.long, longCtx],
+    () => (panelActive && long ? splitAmbiguousSegments(termRows) : EMPTY_SPLIT_TERMS),
+    [panelActive, long, termRows],
   );
   const termGroups = useMemo(
-    () => (panelActive && long ? groupTermOccurrences(splitTerms.judged, deferredSource, deferredTarget, deferredDirection, uncheckedTermSegments(deferredSemantic.long, longCtx)) as TermGroup[] : EMPTY_TERM_GROUPS),
-    [panelActive, long, splitTerms, deferredSemantic.long, longCtx, deferredSource, deferredTarget, deferredDirection],
+    () => (panelActive && long ? groupTermOccurrences(splitTerms.judged, deferredDraft, uncheckedTermSegments(deferredSemantic.long, longCtx)) as TermGroup[] : EMPTY_TERM_GROUPS),
+    [panelActive, long, splitTerms, deferredSemantic.long, longCtx, deferredDraft],
   );
   const ambiguousPlaces = useMemo(() => (panelActive && long && splitTerms.ambiguous.length
-    ? (groupTermOccurrences(splitTerms.ambiguous, deferredSource, deferredTarget, deferredDirection) as TermGroup[]).flatMap(g => g.occurrences)
+    ? (groupTermOccurrences(splitTerms.ambiguous, deferredDraft) as TermGroup[]).flatMap(g => g.occurrences)
       .sort((a, b) => a.segmentIndex - b.segmentIndex || a.docSource.start - b.docSource.start)
-    : EMPTY_OCCURRENCES), [panelActive, long, splitTerms, deferredSource, deferredTarget, deferredDirection]);
+    : EMPTY_OCCURRENCES), [panelActive, long, splitTerms, deferredDraft]);
   const groupCounts = useMemo(
     () => (panelActive && long ? termGroupCounts(termGroups, selectedSegment) : EMPTY_GROUP_COUNTS),
     [panelActive, long, termGroups, selectedSegment],
@@ -739,8 +737,9 @@ export function SemanticWorkbench(props: Props) {
   const renderOccurrence = (occ: Occurrence) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
-    const chosen = choiceAt(view, finding.source_span);
+    const chosen = occ.choice;
     const live = occ.docTarget !== null && targetSpanMatches(occ.docTarget);
+    const passage = occ.targetExcerpt?.pairedStart;
     const at = { index: occ.segmentIndex, start: finding.source_span.start, end: finding.source_span.end };
     const editing = revising?.key === occ.key ? revising : null;
     const reviseStale = editing !== null && (
@@ -754,9 +753,11 @@ export function SemanticWorkbench(props: Props) {
       {occ.reason && <p className="finding-reason" data-reason={occ.reason}>{fill(m.review.reasonLabel, { reason: (m.review.reasons as Record<string, string>)[occ.reason] ?? occ.reason })}</p>}
       <p className="occurrence-position">{fill(m.review.spanRange, { start: occ.docSource.start + 1, end: occ.docSource.end })}</p>
       <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptSourceLabel}</span><ContextLine context={occ.sourceContext} missing={s.sourceMissing} /></div>
-      <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptTargetLabel}</span>
+      <div className="excerpt-labeled"><span className="excerpt-tag">{occ.targetExcerpt
+          ? passage != null ? s.occurrencePaired : s.occurrenceExcerpt
+          : m.review.excerptTargetLabel}</span>
         {occ.targetContext ? <ContextLine context={occ.targetContext} missing={m.review.excerptMissingTarget} />
-          : occ.targetExcerpt ? <><p className="review-excerpt target-excerpt">{occ.targetExcerpt.text}{occ.targetExcerpt.clipped ? '…' : ''}</p><p className="track-note">{s.occurrenceExcerpt}</p></>
+          : occ.targetExcerpt ? <p className="review-excerpt target-excerpt">{occ.targetExcerpt.text}{occ.targetExcerpt.clipped ? '…' : ''}</p>
             : <p className="review-excerpt">{m.review.excerptMissingTarget}</p>}
       </div>
       {(occ.translation !== null || occ.verdict !== 'not_evaluated') && <p className="occurrence-translation" data-hit={occ.translation === null ? 'false' : 'true'}>{occ.translation === null ? s.occurrenceNoHit : fill(s.occurrenceTranslation, { text: occ.translation })}</p>}
@@ -778,10 +779,13 @@ export function SemanticWorkbench(props: Props) {
       <div className="finding-actions">
         <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'not_a_term', segmentIndex: occ.segmentIndex, finding })}>{m.review.notTerm}</button>
         <button type="button" className="text-button" onClick={() => locate('source', occ.docSource)}>{m.review.jumpSource}</button>
-        <button type="button" className="text-button" disabled={!occ.docTarget} onClick={() => { if (occ.docTarget) locate('target', occ.docTarget); }}>{m.review.jumpTarget}</button>
+        {occ.docTarget ? <button type="button" className="text-button" onClick={() => locate('target', occ.docTarget!)}>{m.review.jumpTarget}</button>
+          : passage != null && <button type="button" className="text-button" disabled={isDeferred} onClick={() => {
+            if (doc.getSnapshot().draft === deferredDraft) locate('target', { start: passage, end: passage, text: '' });
+          }}>{s.locatePaired}</button>}
         {!occ.docTarget && <button type="button" className="text-button" aria-expanded={!!editing} onClick={() => (editing ? setRevising(null) : openRevise(occ, view))}>{s.occRevise}</button>}
       </div>
-      {chosen && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}
+      {chosen?.view && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}
         {chosen.view === 'needs_reconfirmation' && view?.record?.state !== 'pending' && <> <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'reconfirm', at }, { source_span: chosen.source_span, choice: chosen.choice, candidate_id: chosen.candidate?.candidate_id ?? null })}>{s.choiceReconfirm}</button></>}</p>}
       {editing && <div className="term-revise" role="group" aria-label={fill(s.reviseTitle, { n: occ.segmentNumber })}>
         <h5>{fill(s.reviseTitle, { n: occ.segmentNumber })}</h5>
@@ -801,7 +805,7 @@ export function SemanticWorkbench(props: Props) {
   const renderAmbiguous = (occ: Occurrence) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
-    const chosen = choiceAt(view, finding.source_span);
+    const chosen = occ.choice;
     return <article className="term-result ambiguous-mention" key={occ.key} data-segment={occ.segmentIndex} data-mention-id={finding.id} data-term-state={occ.freshness}>
       <p className="result-summary"><span className="verdict-badge verdict-not_evaluated">{(m.review.verdicts as Record<string, string>).not_evaluated}</span> · {fill(s.ambiguous.item, { text: finding.source_span.text, n: occ.segmentNumber })}</p>
       <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptSourceLabel}</span><ContextLine context={occ.sourceContext} missing={s.sourceMissing} /></div>
@@ -810,7 +814,7 @@ export function SemanticWorkbench(props: Props) {
         <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'not_a_term', segmentIndex: occ.segmentIndex, finding })}>{s.ambiguous.ignore}</button>
         <button type="button" className="text-button" onClick={() => locate('source', occ.docSource)}>{m.review.jumpSource}</button>
       </div>
-      {chosen && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}</p>}
+      {chosen?.view && <p className="long-choice-state" data-choice-view={chosen.view}>{chosen.candidate ? fill(m.review.choicePair, { span: chosen.source_span.text, zh: chosen.candidate.zh, en: chosen.candidate.en }) : fill(m.review.choiceNotTerm, { span: chosen.source_span.text })} — {choiceViewText(chosen.view)}</p>}
     </article>;
   };
 

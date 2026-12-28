@@ -374,7 +374,8 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
   const shown = flagged.slice(0, SEGMENTS_SHOWN);
   const reason = structure.error ? ((m.rMsg as Record<string, string>)[structure.error.reason] ?? (m.tMsg as Record<string, string>)[structure.error.reason] ?? m.rMsg.fallback) : '';
   const details = structure.error ? failureDetails(lang, { kind: 'review', reason: structure.error.reason, requestId: structure.error.requestId }) : [];
-  const ruleText = (rule: string) => l.rules[rule] ?? rule;
+  const ruleText = (rule: string, split: boolean) =>
+    split && (rule === 'number_missing' || rule === 'number_unexpected') ? l.l1CheckNumber : l.rules[rule] ?? rule;
   const renderView = (view: StructureView) => {
     const result = view.result!;
     const layout = result.layout;
@@ -387,7 +388,7 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
           const span = finding.source_span ?? finding.target_span;
           const side: 'source' | 'target' = finding.source_span ? 'source' : 'target';
           return <li key={i} className="structure-finding" data-rule={finding.rule_id}>
-            <span className="rule-badge" data-rule={finding.rule_id}>{ruleText(finding.rule_id)}</span>
+            <span className="rule-badge" data-rule={finding.rule_id}>{ruleText(finding.rule_id, view.hardCut)}</span>
             {span ? <>
               <span className="excerpt-tag">{side === 'source' ? l.l1SourceLabel : l.l1TargetLabel}</span>
               <Context text={side === 'source' ? deferred.draft.source : deferred.draft.target} span={span} />
