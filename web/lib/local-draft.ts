@@ -111,21 +111,22 @@ export function formatDraftTimestamp(timestamp: number, lang: UiLanguage): strin
   }
 }
 
-function tryAcquireDraftLock(id: string): Promise<(() => void) | null> {
+function tryAcquireDraftLock(id: string): Promise<(() => Promise<void>) | null> {
   return new Promise(resolve => {
-    void navigator.locks
+    const released: Promise<void> = navigator.locks
       .request(`${LOCK_PREFIX}${id}`, { ifAvailable: true }, lock => {
         if (!lock) {
           resolve(null);
           return;
         }
-        return new Promise<void>(release => {
-          resolve(release);
+        return new Promise<void>(done => {
+          resolve(() => {
+            done();
+            return released;
+          });
         });
       })
-      .catch(() => {
-        resolve(null);
-      });
+      .catch(() => resolve(null));
   });
 }
 
@@ -173,7 +174,7 @@ function withStore<T>(
 /** A recovery suggestion is a snapshot. Only a held lock grants write access. */
 export type HeldDraft = {
   id: string;
-  release: () => void;
+  release: () => Promise<void>;
   stored: LocalDraftRecord | null;
 };
 
@@ -197,7 +198,7 @@ export async function holdDraft(source: LocalDraftRecord | string): Promise<Held
       // considering the restore dialog. Keep both versions in that case.
       const stored = await readDraft(match.id).catch(() => null);
       if (stored?.text === match.text) return { id: match.id, release, stored };
-      release();
+      await release();
     }
   }
   const id = crypto.randomUUID();
