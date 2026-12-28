@@ -8,12 +8,17 @@ const progress = page => page.locator('.segment-progress');
 const start = page => page.getByRole('button', { name: S.start, exact: true });
 
 test('a semantic result finishing its document hashes cannot enter a newly opened identical manuscript', async ({ page }) => {
-  const pair = { source: TRIO.source + '\n\n天晴。', target: TRIO.target + '\n\nIt is sunny.' };
+  const pair = {
+    source: TRIO.source + zhParagraph(1) + '\n\n' + zhParagraph(2),
+    target: TRIO.target + enParagraph(1) + '\n\n' + enParagraph(2),
+  };
   const rec = await openWorkbench(page, { respond: trioResponse() });
   const gate = rec.gate(1);
   await fillPair(page, pair.source, pair.target);
   await start(page).click();
   await expect.poll(() => rec.semantic.length).toBe(1);
+  expect(rec.semantic[0].source).not.toBe(pair.source);
+  expect(rec.semantic[0].target).not.toBe(pair.target);
   // Empty reports no longer need document revisions. Hold only the full
   // manuscript digests needed to record decisions on real suggestions.
   await page.evaluate(({ source, target }) => {
@@ -34,9 +39,11 @@ test('a semantic result finishing its document hashes cannot enter a newly opene
   await page.getByRole('dialog', { name: '用导入的稿件替换当前稿件？' }).getByRole('button', { name: '导入并替换', exact: true }).click();
   await expect(page.locator('.notice-state')).toContainText('稿件已打开');
   await page.evaluate(() => Promise.all(window.__digestReleases.splice(0).map(release => release())));
-  await expect(page.locator('.segment-chip')).toHaveCount(0);
+  await openReview(page);
+  await expect(page.locator('.segment-chip')).toHaveCount(2);
+  await expect(page.locator('.segment-chip').filter({ hasText: S.segReviewed })).toHaveCount(0);
   await expect(page.locator('.semantic-item')).toHaveCount(0);
-  await expect(page.locator('.notice-state')).toContainText('稿件已打开');
+  expect(rec.semantic).toHaveLength(1);
 });
 
 test('an obsolete not-reviewed result cannot fail a new run for the same manuscript text', async ({ page }) => {
