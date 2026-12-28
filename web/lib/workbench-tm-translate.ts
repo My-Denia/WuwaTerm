@@ -10,8 +10,8 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { asked, land, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow } from './ownership.ts';
-import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
+import { asked, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow } from './ownership.ts';
+import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
 import { runStructureChecksLocalFirst } from './structure-check-runner.ts';
@@ -76,8 +76,6 @@ function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPla
   host.dispatchRun({ type: 'progress', done: built.plan.received, total: built.total });
 }
 
-const paragraphCount = (text: string) => paragraphRanges(chars(text)).length;
-
 /**
  * Explicit replacement is a single edit against a frozen baseline. A regular run
  * lands each reply on its surviving source occurrence.
@@ -99,10 +97,10 @@ export function canResumeTranslateRun(host: WorkbenchHost): boolean {
     && !!plan && runCanWrite(plan, draft);
 }
 
-/** Whether the run's progress still counts what is in the translation box: merged or added paragraphs outdate it. */
+/** Equal paragraph counts give no guarantee that a progress display is current. */
 export function translateRunMatches(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
   const plan = host.rt.translateRun;
-  return !!plan && paragraphCount(d.target) === paragraphCount(plan.expectedTarget);
+  return !!plan && d.source === plan.source && d.target === plan.expectedTarget && directionOf(d) === plan.direction;
 }
 
 /**
@@ -317,12 +315,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
    * then, but not because it is translated, and what comes next could not be written.
    */
   const stoppedToAsk = (): boolean => {
-    if (plan.staged || !asked(documentOf(host.getState().draft), request)) return false;
+    const latest = host.getState().draft;
+    if (plan.staged || (latest.source === plan.source && latest.target === plan.expectedTarget)
+        || !asked(documentOf(latest), request)) return false;
     targetChanged();
     return true;
   };
-  const sourceEdited = (latest: Draft) => !plan.staged && Boolean(latest.source.trim())
-    && (latest.source !== sentDraft.source || latest.target === plan.expectedTarget);
+  const sourceEdited = (latest: Draft) => !plan.staged && latest.source !== sentDraft.source;
   const sentOffsets = offsets(sentDraft.source);
   const commitSegment = (
     segStart: number, segEnd: number, segText: string, segKind: string,
@@ -434,9 +433,12 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         }
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
         const typed = host.getState().draft;
-        if (sourceEdited(typed) && !land(documentOf(typed), request, sentOffsets, unit.start, unit.end, 'x', [])) {
-          skipped = true;
-          return 'pause';
+        if (sourceEdited(typed)) {
+          const doc = documentOf(typed);
+          if (doc.request !== request || !doc.query({ op: 'preview', range: [unit.start, unit.end] })) {
+            skipped = true;
+            return 'pause';
+          }
         }
         // A staged run still has the previous translation on screen. When all of it is being replaced, the draft of the first
         // unit goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.

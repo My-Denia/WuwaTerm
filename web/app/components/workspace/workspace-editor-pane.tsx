@@ -203,7 +203,7 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
                 : r && r[0] === r[1] ? [Math.min(r[0], i), Math.max(r[0], i)] : [i, i];
               setPick({ ...selected, draft: shown, [side]: value });
             }}>
-            <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ' + (cell.other + 1)}</span>
+            <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ↔ ' + (cell.other + 1)}</span>
             <span dir="auto">{span(side, [a, Math.min(b, a + 160)]).text}{b - a > 160 ? '…' : ''}</span>
           </button>
         </li>;
@@ -214,11 +214,21 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
     ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
   const both = !selected || !!(selected.source && selected.target);
   const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
+  const commands = <>
+    {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
+    {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
+    {(!selected || (selected.source && !selected.target)) && <>
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => record('pending')}>{m.alignmentPending}</button>
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => record('omit')}>{m.alignmentOmit}</button>
+      <button type="button" className="secondary-button" disabled={busy} onClick={() => record('release')}>{m.alignmentRemove}</button>
+    </>}
+  </>;
   return <div className={proposed.length ? 'pair-tools pair-check' : 'pair-tools'}>
     <div className="pair-header">
       <button type="button" className="text-button" aria-expanded={open} aria-controls="pair-list"
         onClick={() => { setOpen(!open); setPick(undefined); }}>{summary}</button>
-      {proposed.length > 0 && <span>{fill(s.checkOrder, { count: proposed.length })}</span>}
+      {!open && proposed.length > 0 && <span>{fill(s.checkOrder, { count: proposed.length })}</span>}
       {!!omitted.length && <span>{fill(m.skippedCount, { n: omitted.length })}</span>}
     </div>
     <div id="pair-list" hidden={!open}>
@@ -231,14 +241,10 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
         {!selected && proposed.length > 0 && <button type="button" disabled={busy}
           onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
         {selected && <button type="button" className="secondary-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
-        {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
-        {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
-        {(!selected || (selected.source && !selected.target)) && <>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('pending')}>{m.alignmentPending}</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('omit')}>{m.alignmentOmit}</button>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('release')}>{m.alignmentRemove}</button>
-        </>}
+        {selected ? commands : <details className="pair-selection">
+          <summary>{m.pairSelection}</summary>
+          <div className="pair-actions">{commands}</div>
+        </details>}
       </div>
     </div>
   </div>;

@@ -538,8 +538,8 @@
     "target": "",
     "units": [],
     "reopen": false,
-    "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "ab", "expect_none": false}, {"side": "source", "start": 3, "end": 3, "text": "新"}, {"op": "land", "start": 3, "end": 5, "text": "cd", "expect_none": false}],
-    "expected": {"source": "AB\n新CD", "target": "ab\ncd", "pending": [{"start": 3, "end": 4, "at": 3}], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "ab"}, {"start": 4, "end": 6, "origin": "machine", "target": "cd"}]}
+    "edits": [{"op": "mark"}, {"op": "land", "start": 0, "end": 3, "text": "ab", "expect_none": false}, {"side": "source", "start": 3, "end": 3, "text": "新"}, {"op": "land", "start": 3, "end": 5, "text": "cd", "expect_none": true}],
+    "expected": {"source": "AB\n新CD", "target": "ab\n", "pending": [{"start": 3, "end": 6, "at": 3}], "notices": [], "done": [{"start": 0, "end": 3, "origin": "machine", "target": "ab"}]}
   },
   {
     "name": "hard-gap-before-next",
