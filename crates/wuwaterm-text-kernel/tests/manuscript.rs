@@ -311,6 +311,23 @@ fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
 }
 
 #[test]
+fn confirming_long_units_keeps_reusable_review_windows() {
+    let source = ["第一段。", "第二段。", "第三段。"].map(|s| s.repeat(300));
+    let target = ["One. ", "Two. ", "Three. "].map(|s| s.repeat(300));
+    let d = open(&source.join("\n\n"), &target.join("\n\n"));
+    let confirmed = change(
+        &d,
+        json!({"op":"align", "action":"confirm", "pairs":plan(&d)["proposed"]}),
+    );
+    let review = |doc: &Document| read(doc, json!({"op":"review","limit":1800,"merge":true}));
+    let before = review(&d);
+    let after = review(&confirmed);
+    assert_eq!(after["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(before["pairs"].as_array().unwrap().len(), 4);
+    assert_eq!(before["pairs"], after["pairs"]);
+}
+
+#[test]
 fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let d = open("甲\n甲\n丙", "A\nB\nC");
     let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
