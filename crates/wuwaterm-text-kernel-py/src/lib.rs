@@ -933,6 +933,18 @@ fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
     py.allow_threads(|| wuwaterm_text_kernel::consistency_lqa::lqa_plan_v1_json(request_json))
 }
 
+/// A snapshot owns its shared ropes. Python undo references keep exactly
+/// the snapshots still in use, without a process-wide document registry.
+#[pyclass(frozen)]
+struct Manuscript(wuwaterm_text_kernel::manuscript::Document);
+
+#[pyfunction]
+fn manuscript(input: &str, current: Option<&Manuscript>) -> PyResult<(Option<Manuscript>, String)> {
+    wuwaterm_text_kernel::manuscript::execute(current.map(|snapshot| &snapshot.0), input)
+        .map(|(doc, result)| (doc.map(Manuscript), result))
+        .map_err(PyValueError::new_err)
+}
+
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
@@ -1013,6 +1025,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(formats_export_proofsheet_v1, m)?)?;
     m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
+    m.add_function(wrap_pyfunction!(manuscript, m)?)?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;
     m.add_class::<GatedTermMatcher>()?;
