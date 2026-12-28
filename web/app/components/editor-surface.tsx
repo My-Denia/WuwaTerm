@@ -52,6 +52,8 @@ export type EditorHighlight = {
   title?: string;
   /** Optional expected text at `[start, end]` verified against current document text before painting. */
   expectedText?: string;
+  /** Exact correction site supplied by a source-side term finding. */
+  targetSpan?: Span;
 };
 
 export type EditorAnchorRect = {

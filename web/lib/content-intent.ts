@@ -109,99 +109,16 @@ export function resolveInspectDirection(
 }
 
 /**
- * Find all occurrences of `surface` in `text`, returning Unicode scalar Spans.
- * Uses ASCII case-insensitive matching for Latin/ASCII surfaces and exact matching for CJK.
- */
-export function findSurfaceOccurrences(text: string, surface: string, limit = 50): Span[] {
-  const needle = surface.trim();
-  if (!text || !needle || limit <= 0) return [];
-  const textChars = Array.from(text);
-  const needleChars = Array.from(needle);
-  if (needleChars.length === 0 || needleChars.length > textChars.length) return [];
-
-  const isAscii = /^[\x00-\x7f]+$/u.test(needle);
-  const foldedNeedle = isAscii ? needleChars.map(c => c.toLowerCase()) : needleChars;
-  const foldedText = isAscii ? textChars.map(c => c.toLowerCase()) : textChars;
-  const wordBoundaryRequired = isAscii && /^[A-Za-z0-9]/.test(needle) && /[A-Za-z0-9]$/.test(needle);
-  const isWordChar = (ch: string | undefined) => Boolean(ch && /[A-Za-z0-9_]/u.test(ch));
-
-  const matches: Span[] = [];
-  const lastStart = foldedText.length - foldedNeedle.length;
-  for (let i = 0; i <= lastStart; i += 1) {
-    let ok = true;
-    for (let j = 0; j < foldedNeedle.length; j += 1) {
-      if (foldedText[i + j] !== foldedNeedle[j]) {
-        ok = false;
-        break;
-      }
-    }
-    if (!ok) continue;
-    if (wordBoundaryRequired) {
-      if (isWordChar(textChars[i - 1]) || isWordChar(textChars[i + foldedNeedle.length])) continue;
-    }
-    const end = i + foldedNeedle.length;
-    matches.push({
-      start: scalarOffset(i),
-      end: scalarOffset(end),
-      text: textChars.slice(i, end).join(''),
-    });
-    if (matches.length >= limit) break;
-    i = end - 1;
-  }
-  return matches;
-}
-
-/**
  * Extract a bounded surrounding excerpt (<= maxScalars Unicode scalars) around `span` for
  * `POST /v1/knowledge/inspect`'s `context_excerpt`.
  */
 export function extractContextExcerpt(text: string, span: Span | null, maxScalars = 240): string | null {
   if (!text.trim()) return null;
-  const chars = Array.from(text);
-  if (chars.length <= maxScalars) return text.trim() || null;
-  if (!span) return chars.slice(0, maxScalars).join('').trim() || null;
-  const spanLen = Math.max(0, span.end - span.start);
-  const pad = Math.max(0, Math.floor((maxScalars - spanLen) / 2));
-  let start = Math.max(0, span.start - pad);
-  const end = Math.min(chars.length, start + maxScalars);
-  if (end - start < maxScalars) {
-    start = Math.max(0, end - maxScalars);
-  }
-  return chars.slice(start, end).join('').trim() || null;
-}
-
-export type ReplacementPreviewItem = {
-  span: Span;
-  beforeExcerpt: string;
-  afterExcerpt: string;
-};
-
-/**
- * Build before/after excerpt previews for each candidate target occurrence so users can
- * selectively check/uncheck before applying (preventing homograph false positives).
- */
-export function buildReplacementPreviews(
-  targetText: string,
-  search: string,
-  replacement: string,
-  limit = 40,
-): ReplacementPreviewItem[] {
-  const occurrences = findSurfaceOccurrences(targetText, search, limit);
-  if (occurrences.length === 0) return [];
-  const chars = Array.from(targetText);
-  return occurrences.map(span => {
-    const ctxStart = Math.max(0, span.start - 20);
-    const ctxEnd = Math.min(chars.length, span.end + 20);
-    const left = chars.slice(ctxStart, span.start).join('');
-    const right = chars.slice(span.end, ctxEnd).join('');
-    const prefix = ctxStart > 0 ? '…' : '';
-    const suffix = ctxEnd < chars.length ? '…' : '';
-    return {
-      span,
-      beforeExcerpt: `${prefix}${left}${span.text}${right}${suffix}`,
-      afterExcerpt: `${prefix}${left}${replacement}${right}${suffix}`,
-    };
-  });
+  const at = offsets(text);
+  if (at.length <= maxScalars) return text.trim() || null;
+  const pad = Math.max(0, Math.floor((maxScalars - (span ? span.end - span.start : 0)) / 2));
+  const start = span ? Math.max(0, Math.min(span.start - pad, at.length - maxScalars)) : 0;
+  return text.slice(at.unit(start), at.unit(start + maxScalars)).trim() || null;
 }
 
 /**

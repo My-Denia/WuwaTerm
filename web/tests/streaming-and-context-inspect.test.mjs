@@ -7,13 +7,12 @@ import { POST as postDocumentTranslationRoute } from '../app/api/documents/trans
 import { POST as postKnowledgeInspectRoute } from '../app/api/knowledge/inspect/route.ts';
 import {
   applySelectedReplacements,
-  buildReplacementPreviews,
   detectSingleTermCandidate,
-  findSurfaceOccurrences,
   isAdoptedPair,
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
 } from '../lib/content-intent.ts';
+import { findScalarSpans } from '../lib/text-surface-helpers.ts';
 import { translateDocument } from '../lib/document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
@@ -426,14 +425,15 @@ test('content-intent: zero-LLM term detection, target-box direction flip, fallba
     { error: false, dictionaryUnavailable: false, provenance: null },
   );
 
-  const occ = findSurfaceOccurrences('Echo and echo in Echoes.', 'Echo');
+  const occ = findScalarSpans('🌙 Echo and echo in Echoes. éEcho, 声骸Echoes.', 'Echo');
+  assert.deepEqual(occ.map(o => o.start), [2, 11]);
   assert.equal(occ.length, 2);
   assert.deepEqual(occ.map(o => o.text), ['Echo', 'echo']);
 
-  const previews = buildReplacementPreviews('Sound shell and Sound shell.', 'Sound shell', 'Echo');
+  const previews = findScalarSpans('Sound shell and Sound shell.', 'Sound shell');
   assert.equal(previews.length, 2);
   // Select only the first occurrence (avoiding second homograph).
-  const applied = applySelectedReplacements('Sound shell and Sound shell.', [previews[0].span], 'Echo');
+  const applied = applySelectedReplacements('Sound shell and Sound shell.', [previews[0]], 'Echo');
   assert.equal(applied?.appliedCount, 1);
   assert.equal(applied?.nextText, 'Echo and Sound shell.');
 });

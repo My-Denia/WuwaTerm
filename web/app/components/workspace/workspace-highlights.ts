@@ -4,6 +4,8 @@ import type { judgedReport, StructureView } from '../../../lib/structure-layer';
 import {
   scalarOffset,
   type Draft,
+  type Finding,
+  type Span,
   type LongState,
   type Placed,
   type SessionBasis,
@@ -85,39 +87,29 @@ export function buildWorkspaceHighlights(
     tgt.push(h);
   };
 
+  function markTerm(f: Pick<Finding, 'verdict' | 'source_span' | 'target_span'>, sourceStart = 0, targetStart = 0) {
+    const kind = f.verdict === 'confirmed_conflict' ? 'term-conflict'
+      : f.verdict === 'verified_constraint' ? 'term-verified' : 'term-review';
+    const shifted = (span: Span, base: number): Span => base ? {
+      start: scalarOffset(base + span.start), end: scalarOffset(base + span.end), text: span.text,
+    } : span;
+    const src = shifted(f.source_span, sourceStart);
+    const tgt = f.target_span && shifted(f.target_span, targetStart);
+    pushSrc({
+      start: src.start, end: src.end, kind, title: src.text, expectedText: src.text,
+      ...(kind === 'term-conflict' && tgt ? { targetSpan: tgt } : {}),
+    });
+    if (tgt) pushTgt({ start: tgt.start, end: tgt.end, kind, title: tgt.text, expectedText: tgt.text });
+  }
+
   if (snap.judged && snap.current && snap.latest && snap.latest.source === snap.source && snap.latest.target === snap.target) {
-    for (const f of snap.judged.report.findings) {
-      const kind = f.verdict === 'confirmed_conflict' ? 'term-conflict'
-        : f.verdict === 'verified_constraint' ? 'term-verified' : 'term-review';
-      pushSrc({ start: f.source_span.start, end: f.source_span.end, kind, title: f.source_span.text, expectedText: f.source_span.text });
-      if (f.target_span) {
-        pushTgt({ start: f.target_span.start, end: f.target_span.end, kind, title: f.target_span.text, expectedText: f.target_span.text });
-      }
-    }
+    for (const f of snap.judged.report.findings) markTerm(f);
   } else if (snap.longDocument) {
     const segs = termSegments(snap.long, { draft: snap.draft, basis: snap.basis, features: snap.reviewFeatures });
     for (const seg of segs) {
       if (seg.state !== 'current' && seg.state !== 'saved') continue;
       for (const f of seg.report.findings) {
-        if (isAmbiguousMention(f)) continue;
-        const resolvedKind = f.verdict === 'confirmed_conflict' ? 'term-conflict'
-          : f.verdict === 'verified_constraint' ? 'term-verified' : 'term-review';
-        pushSrc({
-          start: scalarOffset(seg.source_start + f.source_span.start),
-          end: scalarOffset(seg.source_start + f.source_span.end),
-          kind: resolvedKind,
-          title: f.source_span.text,
-          expectedText: f.source_span.text,
-        });
-        if (f.target_span) {
-          pushTgt({
-            start: scalarOffset(seg.target_start + f.target_span.start),
-            end: scalarOffset(seg.target_start + f.target_span.end),
-            kind: resolvedKind,
-            title: f.target_span.text,
-            expectedText: f.target_span.text,
-          });
-        }
+        if (!isAmbiguousMention(f)) markTerm(f, seg.source_start, seg.target_start);
       }
     }
   }

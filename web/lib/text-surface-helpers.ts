@@ -1,6 +1,5 @@
-// Pure, zero-dependency surface matching and structural text parsing helpers
-// shared by `lib/entity-profiles.ts` and `lib/tm-term-promote.ts`.
-// All span coordinates are Unicode scalar offsets (`Array.from`).
+// Unicode scalar coordinates shared by term lookup, correction and the local glossary.
+import { offsets } from './text-offsets.js';
 
 export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 export const LONE_SURROGATE_GLOBAL = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/gu;
@@ -106,10 +105,9 @@ export function surfaceMatchInText(haystack: string, needle: string): string | n
 export function findScalarSpans(text: string, needle: string): ScalarTextSpan[] {
   if (!text || !needle) return [];
   const spans: ScalarTextSpan[] = [];
+  const at = offsets(text);
   for (const hit of text.matchAll(buildSurfaceRegExp(needle, true))) {
-    const start = utf16ToScalarIndex(text, hit.index!);
-    const matched = hit[0]!;
-    spans.push({ start, end: start + scalarCount(matched), text: matched });
+    spans.push({ start: at.point(hit.index), end: at.point(hit.index + hit[0].length), text: hit[0] });
   }
   return spans;
 }
