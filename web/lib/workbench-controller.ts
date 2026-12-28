@@ -287,7 +287,7 @@ export class WorkbenchController {
       pumping: false,
     };
     this.state = {
-      draft: EMPTY_DRAFT,
+      draft: { ...EMPTY_DRAFT },
       choices: [],
       imported: [],
       reports: [],
@@ -1086,11 +1086,13 @@ export class WorkbenchController {
     return translateInReviewDocument(this.host, { ...options, replace: true });
   }
   /** The quota can be empty while a specific delivery is still owed. */
-  translationClosed(pool: PoolView, view?: PairView | TranslationPart): boolean {
+  translationClosed(pool: PoolView, view?: PairView | TranslationPart | 'resume'): boolean {
     if (pool.kind !== 'success') return false;
     if (!pool.data.translation_enabled) return true;
     if (pool.data.translations.remaining && pool.data.characters.remaining) return false;
-    return view ? !this.pendingPairs(this.state.draft, [view]).has(view) : !this.rt.translationNumber.pending();
+    const draft = this.state.draft;
+    if (view && view !== 'resume') return !this.pendingPairs(draft, [view]).has(view);
+    return !this.rt.translationNumber.pending(draft, this.rt.documentEpoch, view !== 'resume' && !!draft.target.trim());
   }
 
   pendingPairs(draft: Draft, views: readonly (PairView | TranslationPart)[]) {

@@ -34,12 +34,10 @@ allowances. So that a part translated again after a lost connection is not
 charged twice, the row also holds a truncated SHA-256 digest of each part charged
 that day and how often it may still be sent without a charge. The digest covers
 the text and a random number the page gave the translation; neither is stored, and
-the digests are cleared by the first request of the next UTC day. Across `localStorage`
-and `IndexedDB`, the browser stores at most three items (all removed by clearing site
-data):
+the digests are cleared by the first request of the next UTC day. Clearing site data removes three kinds of saved information.
 
 1. **Send personal references** opt-in flag (`localStorage`, off by default, contains no user text).
-2. **Unfinished translation run number** (`localStorage`, a random number held only while a translation has not fully arrived so retries are not charged twice; deleted once everything arrives, expires with the UTC day, contains no user text).
+2. **Unfinished deliveries** use `sessionStorage` and `localStorage`. Each entry has a random run number and a manuscript ID or digest. Only the random number goes to the site as a retry identifier. Source and translation text are never stored here. An entry expires with the UTC day and is removed in this tab and shared storage when its result arrives.
 3. **Auto-save draft in this browser** (off by default): only after you turn it on does the browser store the opt-in flag in `localStorage` and keep manuscripts edited in manuscript mode as the same `.wuwaterm` payload as “Save manuscript” (including character profiles and adopted translations in the manuscript, never standalone My terms or Translation memory) in IndexedDB on this device only — never uploaded and never sent in requests — saving about 1 second after you pause and every 5 seconds while typing continuously, so you can restore them with one click after reloading or reopening. Replaced manuscripts remain as recoverable drafts until you delete them. Turning the switch off immediately clears all stored drafts and the preference; clicking “Clear local draft” deletes this tab's draft and unrecovered drafts without deleting drafts open in other tabs; clearing the manuscript deletes this tab's draft.
 
 Results remain in the current page by default, and refreshing or closing clears

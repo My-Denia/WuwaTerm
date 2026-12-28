@@ -32,7 +32,7 @@ import type { LocalStructureChecker, StructureKernelClient } from './structure-w
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
-import type { translationNumber } from './translation-number.ts';
+import type { Delivery, translationNumber } from './translation-number.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { pickWire } from './wire-pick.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
@@ -340,6 +340,7 @@ export type WorkbenchSnapshot = {
 };
 
 export type TranslateRunPlan = {
+  delivery?: Delivery;
   /** `blank` fills an empty translation; `resume` adds what is missing from one. */
   kind: 'blank' | 'resume';
   source: string;

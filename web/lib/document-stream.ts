@@ -3,6 +3,7 @@
 // a refused plain request has.
 import { decodeDocumentFrame } from './document-wire.js';
 import { FRAME_SEPARATOR } from './sse-frame.js';
+import type { Delivery } from './translation-number.ts';
 import { NetworkError } from './workbench-transport.ts';
 
 export const DOCUMENT_ROUTE = '/api/documents/translations';
@@ -61,8 +62,7 @@ export async function translateDocument(
     draft?: (text: string) => void;
     segment?: (segment: DocumentSegment, start: DocumentStart) => void | boolean | 'pause' | Promise<void | boolean | 'pause'>;
   } = {},
-  /** The number of the translation this request belongs to (lib/translation-number.ts). */
-  run?: string,
+  delivery?: Delivery,
 ): Promise<DocumentOutcome> {
   if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
   const streamAbort = new AbortController();
@@ -130,9 +130,15 @@ export async function translateDocument(
   };
 
   try {
-    const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal, run });
+    const response = await streamPost(DOCUMENT_ROUTE, body, { signal: streamAbort.signal, run: delivery?.number });
     if (!response.ok || !(response.headers.get('content-type') ?? '').startsWith('text/event-stream') || !response.body) {
       const value = await response.json().catch(() => null) as Record<string, unknown> | null;
+      // A proxy timeout, broken gateway or unclassified outage may be the
+      // only thing the browser sees after a successful site-side charge.
+      if (typeof value?.reason === 'string' && (
+        (response.status >= 400 && response.status < 500)
+        || (response.status === 503 && !value.reason.startsWith('upstream_'))
+      )) delivery?.declined();
       return { ok: false, response, body: value };
     }
     reader = response.body.getReader();
