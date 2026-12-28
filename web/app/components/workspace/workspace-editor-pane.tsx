@@ -57,6 +57,7 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   resetSignal: s.resetSignal,
   sourceRevision: s.sourceRevision,
   targetRevision: s.targetRevision,
+  editorWrite: s.editorWrite,
   documentPromptReference: s.documentPromptReference,
   formatEnvelope: s.formatEnvelope,
   entityProfiles: s.entityProfiles,
@@ -706,6 +707,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             labelledBy="review-source-label"
             value={source}
             valueRevision={snapshot.sourceRevision}
+            write={snapshot.editorWrite?.edits.source && {
+              base: snapshot.editorWrite.base.source, edits: snapshot.editorWrite.edits.source, undo: snapshot.editorWrite.undo,
+            }}
             rows={6}
             placeholder={quick ? m.translation.placeholder : m.review.sourcePlaceholder}
             enhanced={!quick}
@@ -738,6 +742,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             labelledBy="review-target-label"
             value={target}
             valueRevision={snapshot.targetRevision}
+            write={snapshot.editorWrite?.edits.target && {
+              base: snapshot.editorWrite.base.target, edits: snapshot.editorWrite.edits.target, undo: snapshot.editorWrite.undo,
+            }}
             rows={6}
             placeholder={quick ? m.translation.idlePlaceholder : m.review.targetPlaceholder}
             enhanced={!quick}
