@@ -298,7 +298,7 @@ const orderResult = (r: CompactResult): CompactResult => ({
 
 /** The native plan respects both the character and confirmed-row limits of a single check. */
 export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
-  return documentOf(draft).info.segmented;
+  return (!!draft.source || !!draft.target) && documentOf(draft).info.segmented;
 }
 
 /** Both workbenches request the same review windows. A window can merge
