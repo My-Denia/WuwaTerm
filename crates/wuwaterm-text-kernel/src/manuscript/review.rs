@@ -170,7 +170,7 @@ impl Document {
             }
             let origin = match (action, t) {
                 ("omit", None) => Omitted,
-                ("pending", None) => Pending,
+                ("pending", None) => Ready,
                 ("confirm", Some(_)) => Imported,
                 ("align", Some(_)) => Hand,
                 ("align", None) => Pending,
@@ -301,6 +301,7 @@ impl Document {
     /// for navigation but ineligible for reuse.
     pub(super) fn memory(&self, spans: Vec<Span>) -> Result<Vec<Value>> {
         let mut out = vec![];
+        let open = self.plan(false);
         let mut i = 0;
         while i < spans.len() {
             let a = spans[i][0];
@@ -338,12 +339,14 @@ impl Document {
             let cut = group
                 .iter()
                 .any(|u| core(&self.source, u.s).is_some_and(|s| !includes([a, b], s)));
-            let clean = !cut
-                && runs.len() == 1
-                && group
-                    .iter()
-                    .all(|u| !matches!(u.record.origin, Doubt | Omitted));
-            let ready = clean && group.iter().all(Unit::trust);
+            // The same decision controls automatic work and memory. Do
+            // not block a safe gap because another gap needs its author's help.
+            let whole = !cut
+                && spans[i..j]
+                    .windows(2)
+                    .all(|w| !ink(&self.source, [w[0][1], w[1][0]]));
+            let ready = whole && runs.len() == 1 && group.iter().all(Unit::trust);
+            let clean = ready || whole && runs.is_empty() && open.allows([a, b]);
             let owner = if ready && group.len() == 1 && i + 1 == j {
                 let u = &group[0];
                 Some((&u.record.id, u.record.draft.as_deref()))

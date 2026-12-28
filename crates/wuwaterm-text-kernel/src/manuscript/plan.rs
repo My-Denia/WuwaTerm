@@ -51,6 +51,15 @@ pub(super) struct Plan {
     omitted: Vec<Span>,
 }
 
+impl Plan {
+    pub(super) fn allows(&self, s: Span) -> bool {
+        let i = self.pending.partition_point(|p| p.end <= s[0]);
+        self.pending
+            .get(i)
+            .is_some_and(|p| p.replace.is_none() && includes([p.start, p.end], s))
+    }
+}
+
 #[derive(Serialize)]
 pub(super) struct Landing {
     source: Span,
@@ -137,6 +146,7 @@ impl Document {
         plan: &mut Plan,
         range: Span,
         start: usize,
+        chosen: bool,
         before: Option<Span>,
         after: Option<Span>,
     ) {
@@ -155,7 +165,7 @@ impl Document {
             return;
         }
         if let Some(written) = core(t, [lo, hi]) {
-            {
+            if !chosen && !self.orphans.iter().any(|&o| includes(o, written)) {
                 let foreign = self
                     .units
                     .iter()
@@ -359,7 +369,14 @@ impl Document {
                     let after = items[end..].iter().find_map(|u| {
                         u.t.map(|r| [core(s, u.s).unwrap()[0], core(t, r).unwrap()[0]])
                     });
-                    self.gap(&mut plan, span, start, prev, after);
+                    self.gap(
+                        &mut plan,
+                        span,
+                        start,
+                        unit.record.origin == Ready,
+                        prev,
+                        after,
+                    );
                 }
             }
             i = end;
@@ -549,7 +566,7 @@ impl Document {
             Arc::make_mut(&mut Arc::make_mut(&mut self.units)[n].record).id = id;
         }
         self.fill();
-        if !human {
+        {
             self.tickets = Arc::new(
                 tickets
                     .iter()
@@ -560,12 +577,23 @@ impl Document {
         Ok(())
     }
 
+    pub(super) fn spacing<'a>(&self, x: usize, translated: &'a str) -> (&'static str, &'a str) {
+        let Some(word) = translated.strip_prefix(' ') else {
+            return ("", translated);
+        };
+        if x == 0 || space(self.target.char(x - 1)) {
+            return ("", word);
+        }
+        (seam(&self.target.char(x - 1).to_string(), word), word)
+    }
+
     pub(super) fn land(
         &mut self,
         range: Span,
         sent: &str,
         translated: &str,
         refs: Vec<Reference>,
+        human: bool,
     ) -> Option<Landing> {
         let [start, end] = range;
         if start >= end || translated.trim_matches(space).is_empty() {
@@ -589,11 +617,7 @@ impl Document {
             .find(|p| includes([p.start, p.end], source))?;
         let word = translated.strip_prefix(' ').unwrap_or(translated);
         let (at, prefix, suffix) = if let Some([x, _]) = slot.replace {
-            let lead = if x > 0 && !space(self.target.char(x - 1)) && translated.starts_with(' ') {
-                seam(&self.target.char(x - 1).to_string(), word)
-            } else {
-                ""
-            };
+            let (lead, _) = self.spacing(x, translated);
             (x, lead.to_owned(), String::new())
         } else {
             self.insertion(&slot, source, translated)
@@ -606,7 +630,7 @@ impl Document {
             &written,
             [first, first + word.chars().count()],
             refs,
-            false,
+            human,
         )
         .ok()?;
         Some(Landing {
