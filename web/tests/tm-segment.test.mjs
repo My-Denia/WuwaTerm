@@ -128,6 +128,19 @@ test('confirmed pairs preserve whitespace, scalar offsets, non-BMP text and neig
   assert.equal(adopt(next, [{ slot: memorySlots(d)[1], text: 'stale' }]), null);
 });
 
+test('memory edits keep original scalar offsets when target occurrences are reversed', () => {
+  const d = fresh('甲\n乙\n甲', 'A\nKeep\nA', [[0, 7, 8], [2, 2, 6], [4, 0, 1]].map(([s, x, y]) => ({
+    source: { start: s, end: s + 1 }, target: { start: x, end: y },
+  })));
+  const [first, , last] = memorySlots(d);
+  const choice = { slot: first, text: 'last' };
+  assert.equal(adopt(d, [choice, choice]), null);
+  const { draft, splices } = adopt(d, [choice, { slot: last, text: '🌙first' }]);
+  assert.equal(draft.target, '🌙first\nKeep\nlast');
+  assert.deepEqual(splices, [{ start: 0, oldEnd: 1, newEnd: 6 }, { start: 7, oldEnd: 8, newEnd: 11 }]);
+  assert.deepEqual(memorySlots(draft).map(r => r.id), memorySlots(d).map(r => r.id));
+});
+
 test('the memory panel uses only the delivery for this occurrence, even beside an identical pair', () => {
   const both = take(take(fresh('甲\n\n甲'), 0, 'A'), 1, 'A');
   const at = (draft, offset) => resolveActiveSegment(draft, { kind: 'offset', side: 'target', offset });

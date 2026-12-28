@@ -402,7 +402,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
 
   const emptyDoc = createWorkbenchController({ disableLocalStructureWorker: true });
   emptyDoc.replaceWithText(ctxSource);
-  assert.equal(emptyDoc.applyMemorySuggestion(1, 'Got it.').applied, true);
+  assert.equal(emptyDoc.applyMemorySuggestion(1, 'Got it.'), true);
   const propEmpty = emptyDoc.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '知道了。', targetText: 'Got it.' });
   assert.equal(propEmpty.applied, 0);
   assert.equal(propEmpty.skippedDifferentContext, 1);

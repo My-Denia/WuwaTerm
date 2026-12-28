@@ -26,7 +26,6 @@ import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
 import { translationNumber } from './translation-number.ts';
 import { isLocalCore } from './ui-runtime.ts';
-import type { TmApplySegmentResult } from './tm-segment.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { protectedParagraphs } from './workbench-protection.ts';
 import {
@@ -984,7 +983,7 @@ export class WorkbenchController {
   }
   confirmOrder(shown: Draft): boolean { return docRecordAlignment(this.host, null, null, 'confirm', shown); }
 
-  applyMemorySuggestion(activeIndex: number, suggestionText: string): TmApplySegmentResult { return docApplyMemorySuggestion(this.host, activeIndex, suggestionText); }
+  applyMemorySuggestion(activeIndex: number, suggestionText: string): boolean { return docApplyMemorySuggestion(this.host, activeIndex, suggestionText); }
   choose(finding: Finding, candidate: Candidate | null): void { chooseFinding(this.host, finding, candidate); }
   removeChoice(index: number): void { docRemoveChoice(this.host, index); }
   canConfirmChoice(index: number): boolean { return docCanConfirmChoice(this.host, index); }

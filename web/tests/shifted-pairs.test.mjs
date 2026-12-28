@@ -109,7 +109,7 @@ for (const [name, edits, offered] of cases) {
       if (text === WAIT) assert.deepEqual([active.targetText, active.hasAlignedTarget, status], ['', false, 'ok']);
       else if (refused(text)) assert.equal(status, text, `the panel, paragraph ${i}`);
       else assert.equal(active.targetText, text, `the panel, paragraph ${i}`);
-      const { applied } = doc.applyMemorySuggestion(i, 'Taken.');
+      const applied = doc.applyMemorySuggestion(i, 'Taken.');
       if (text === APART || text === PARTLY) {
         assert.equal(applied, false, `taking a memory entry, paragraph ${i}`);
         assert.equal(draftOf(doc).target, draft.target);
