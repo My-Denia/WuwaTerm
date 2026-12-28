@@ -1,9 +1,8 @@
 # Cross-repository delivery
 
-The Web repository owns the browser, same-origin BFF, Node dependencies and
-hosting build. The backend repository owns authoritative matching, application
-logic, HTTP API, Bot, builder and VPS operations. Linked PRs implement changes
-that cross this boundary; the existing Linear WuwaTerm Project tracks the result.
+The Web workspace in this repository owns the browser, same-origin BFF,
+Node dependencies and hosting build. Core owns matching, document semantics
+and the API. Windows and Telegram ship independently.
 
 ## Contract checks
 
@@ -11,6 +10,13 @@ The Web CI pins the backend using `contracts/backend-ref.txt`; the backend CI
 pins a Web commit independently. A passing pair proves compatibility for those
 two commits, not arbitrary future releases. Update pins in reviewed PRs and
 record the producer and consumer SHAs. Do not replace a SHA with a moving branch.
+
+Web CI verifies the Windows checkout, its Core lock, and the published
+wheel digests. When both clients pin that Core commit, the same verified
+native wheel serves both contract suites. If the pins diverge, Windows runs
+with its own released pair of wheels and Web builds its binding from the
+separately pinned source. Both paths check the embedded commit. A broken
+download fails the check, so rebuilding from source cannot mask it.
 
 The current pinned SHAs and their change history live in [contracts/backend-ref.txt](../contracts/backend-ref.txt) and [contracts/windows-ref.txt](../contracts/windows-ref.txt).
 

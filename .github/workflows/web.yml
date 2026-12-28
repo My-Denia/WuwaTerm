@@ -268,132 +268,75 @@ jobs:
           repository: My-Denia/WuwaTerm-Windows
           ref: ${{ steps.windows.outputs.revision }}
           path: .contract-sources/windows
-      - name: Verify Windows source revision
-        run: |
-          set -euo pipefail
-          actual=$(git -C .contract-sources/windows rev-parse HEAD)
-          echo "Windows source: $actual"
-          test "$actual" = '${{ steps.windows.outputs.revision }}'
-      - name: Read Windows pinned Core revision
-        id: windows-core
-        run: |
-          set -euo pipefail
-          core_sha=$(node -e "const fs = require('fs'); const p = '.contract-sources/windows/contracts/sources.json'; if (!fs.existsSync(p)) process.exit(0); const s = JSON.parse(fs.readFileSync(p, 'utf8')); console.log(s?.core?.commit || '');")
-          if [ -n "$core_sha" ] && [[ "$core_sha" =~ ^[0-9a-f]{40}$ ]] && [ "$core_sha" != "${{ steps.backend.outputs.revision }}" ]; then
-            echo "revision=$core_sha" >> "$GITHUB_OUTPUT"
-            echo "separate=true" >> "$GITHUB_OUTPUT"
-            if [ -f .contract-sources/windows/core-lock.json ]; then
-              echo "locked=true" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "revision=${{ steps.backend.outputs.revision }}" >> "$GITHUB_OUTPUT"
-            echo "separate=false" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/checkout@v7
-        if: steps.windows-core.outputs.separate == 'true' && steps.windows-core.outputs.locked != 'true'
-        with:
-          repository: My-Denia/WuwaTerm
-          ref: ${{ steps.windows-core.outputs.revision }}
-          path: .contract-sources/windows-core
-      - name: Log contract revision bindings
-        run: |
-          set -euo pipefail
-          echo "contract-bindings web_sha=${{ github.event.pull_request.head.sha || github.sha }} backend_sha=${{ steps.backend.outputs.revision }} windows_sha=${{ steps.windows.outputs.revision }} windows_core_sha=${{ steps.windows-core.outputs.revision }}"
       - uses: actions/setup-node@v7
         with:
           node-version: '24'
       - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
-      # Core v0.23.0+ has no pure-Python text-kernel fallback: the runtime
-      # requires the _wuwaterm_text_kernel extension. Build it from the
-      # pinned backend checkout (same maturin shape as Core CI's
-      # native-wheel job) before installing the backend; a pin without
-      # the abi3 kernel source skips the build and keeps working.
-      - name: Check for the abi3 native kernel source
-        id: kernel-check
+      - name: Verify the Windows contract and stage its released wheels
+        id: windows-core
+        working-directory: .contract-sources/windows
+        env:
+          WINDOWS: ${{ steps.windows.outputs.revision }}
+          BACKEND: ${{ steps.backend.outputs.revision }}
         run: |
           set -euo pipefail
-          if [ -f .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
-            echo "present=true" >> "$GITHUB_OUTPUT"
+          test "$(git rev-parse HEAD)" = "$WINDOWS"
+          test "$(git -C ../core rev-parse HEAD)" = "$BACKEND"
+          locked=$(jq -er .source_commit core-lock.json)
+          [[ "$locked" =~ ^[0-9a-f]{40}$ ]]
+          test "$locked" = "$(jq -er .core.commit contracts/sources.json)"
+          echo "revision=$locked" >> "$GITHUB_OUTPUT"
+          echo "contract-bindings web_sha=${{ github.event.pull_request.head.sha || github.sha }} backend_sha=$BACKEND windows_sha=$WINDOWS windows_core_sha=$locked"
+          wheels="$RUNNER_TEMP/windows-wheels"
+          python scripts/core_lock.py download --platform manylinux --dest "$wheels"
+          if [ "$locked" = "$BACKEND" ]; then
+            # One verified binding for both suites. The editable checkout
+            # below supplies the pinned backend's Python and test sources.
+            python -m pip install --no-deps "$wheels"/wuwaterm_text_kernel-*.whl
           else
-            echo "present=false" >> "$GITHUB_OUTPUT"
+            python -m venv "$RUNNER_TEMP/windows-contract"
+            py="$RUNNER_TEMP/windows-contract/bin/python"
+            "$py" -m pip install --no-deps "$wheels"/*.whl
+            "$py" -I -B - "$locked" <<'PY'
+          import sys
+          from wuwaterm.native_kernel import require_native_module
+          assert require_native_module().SOURCE_COMMIT == sys.argv[1]
+          PY
+            echo "python=$py" >> "$GITHUB_OUTPUT"
           fi
-          if [ "${{ steps.windows-core.outputs.locked }}" = "true" ]; then
-            echo "windows_present=true" >> "$GITHUB_OUTPUT"
-          elif [ "${{ steps.windows-core.outputs.separate }}" = "true" ] && [ -f .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml ] && grep -q 'abi3-py311' .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml; then
-            echo "windows_present=true" >> "$GITHUB_OUTPUT"
-            echo "windows_source_build=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "windows_present=false" >> "$GITHUB_OUTPUT"
-          fi
-      - name: Set up Rust
-        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_source_build == 'true'
+      - name: Set up Rust for a distinct Web backend
+        if: steps.windows-core.outputs.revision != steps.backend.outputs.revision
         uses: dtolnay/rust-toolchain@1.98.1
-      - name: Install maturin
-        if: steps.kernel-check.outputs.present == 'true' || steps.kernel-check.outputs.windows_source_build == 'true'
-        run: python -m pip install --upgrade pip "maturin==1.16.0"
-      - name: Build and install the native text kernel wheel
-        if: steps.kernel-check.outputs.present == 'true'
+      - name: Build the independently pinned Web backend binding
+        if: steps.windows-core.outputs.revision != steps.backend.outputs.revision
         env:
           WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.backend.outputs.revision }}
         run: |
           set -euo pipefail
+          python -m pip install "maturin==1.16.0"
           maturin build --locked --release \
             --manifest-path .contract-sources/core/crates/wuwaterm-text-kernel-py/Cargo.toml \
             --interpreter python --out dist-native-wheel
-          wheels=(dist-native-wheel/*.whl)
-          test "${#wheels[@]}" -eq 1
-          python -m pip install --force-reinstall "${wheels[0]}"
-      - name: Prepare Windows-pinned Core venv
-        id: windows-python
-        if: steps.kernel-check.outputs.windows_present == 'true'
-        env:
-          WUWATERM_KERNEL_SOURCE_COMMIT: ${{ steps.windows-core.outputs.revision }}
-        run: |
-          set -euo pipefail
-          venv_dir="$RUNNER_TEMP/windows-contract-venv"
-          python -m venv "$venv_dir"
-          wheel_dir="$RUNNER_TEMP/dist-windows-native-wheel"
-          if [ "${{ steps.windows-core.outputs.locked }}" = "true" ]; then
-            (cd .contract-sources/windows && python scripts/core_lock.py download --platform manylinux --dest "$wheel_dir")
-            "$venv_dir/bin/python" -m pip install --no-deps "$wheel_dir"/*.whl
-          else
-            maturin build --locked --release \
-              --manifest-path .contract-sources/windows-core/crates/wuwaterm-text-kernel-py/Cargo.toml \
-              --interpreter "$venv_dir/bin/python" --out "$wheel_dir"
-            wheels=("$wheel_dir"/*.whl)
-            test "${#wheels[@]}" -eq 1
-            "$venv_dir/bin/python" -m pip install --force-reinstall "${wheels[0]}"
-            "$venv_dir/bin/python" -m pip install --no-deps -e ./.contract-sources/windows-core
-          fi
-          "$venv_dir/bin/python" -I -B - <<'PY'
-          import os
-          import _wuwaterm_text_kernel as kernel
-          import wuwaterm.native_kernel as native_kernel
-          assert kernel.SOURCE_COMMIT == os.environ["WUWATERM_KERNEL_SOURCE_COMMIT"], kernel.SOURCE_COMMIT
-          assert native_kernel.require_native_module() is kernel
-          PY
-          echo "python=$venv_dir/bin/python" >> "$GITHUB_OUTPUT"
+          python -m pip install --no-deps dist-native-wheel/*.whl
       - run: python -m pip install -e './.contract-sources/core[dev]'
       - name: Verify the native text kernel loads
-        if: steps.kernel-check.outputs.present == 'true'
         env:
           SOURCE_COMMIT: ${{ steps.backend.outputs.revision }}
         run: |
           set -euo pipefail
           python - <<'PY'
           import os
-          import _wuwaterm_text_kernel as kernel
-          import wuwaterm
-          assert kernel.SOURCE_COMMIT == os.environ["SOURCE_COMMIT"], kernel.SOURCE_COMMIT
+          from wuwaterm.native_kernel import require_native_module
+          assert require_native_module().SOURCE_COMMIT == os.environ["SOURCE_COMMIT"]
           PY
       - run: npm run test:contract
         working-directory: web
         env:
           WUWATERM_BACKEND_ROOT: ${{ github.workspace }}/.contract-sources/core
           WUWATERM_WINDOWS_ROOT: ${{ github.workspace }}/.contract-sources/windows
-          WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-python.outputs.python }}
+          WUWATERM_WINDOWS_PYTHON: ${{ steps.windows-core.outputs.python }}
       - run: python -m pytest -m cross_component tests/test_meta_site_contract.py
         working-directory: .contract-sources/core
         env:
