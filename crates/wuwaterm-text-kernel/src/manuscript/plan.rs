@@ -278,8 +278,8 @@ impl Document {
         pairs
             .into_iter()
             .filter_map(|p| {
-                let s = core(&self.source, p.source.span())?;
-                let t = core(&self.target, p.target?.span())?;
+                let s = p.source.present(&self.source)?;
+                let t = p.target?.present(&self.target)?;
                 let group = self.slice(s);
                 if !group.iter().all(Unit::trust)
                     || self.translation(s).as_deref() != Some(t.as_slice())

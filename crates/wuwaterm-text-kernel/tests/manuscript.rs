@@ -363,3 +363,16 @@ fn removing_the_only_words_of_an_inner_line_does_not_certify_the_result() {
     assert_eq!(plan(&d)["done"], json!([]));
     assert_eq!(plan(&d)["unresolved"], json!([[0, 5]]));
 }
+
+#[test]
+fn a_stale_selection_and_a_stale_legacy_row_cannot_certify_new_words() {
+    let pair =
+        json!({"source":{"start":0,"end":1,"text":"X"},"target":{"start":0,"end":1,"text":"Y"}});
+    let d = open("A", "Y");
+    let align = json!({"op":"align","pairs":[pair],"action":"align"});
+    assert!(execute(Some(&d), &align.to_string()).is_err());
+    let input = json!({"op":"open","key":FIRST,"source":"A","target":"Y","alignments":[pair]});
+    let imported = execute(None, &input.to_string()).unwrap().0.unwrap();
+    assert_eq!(plan(&imported)["unresolved"], json!([[0, 1]]));
+    assert_eq!(plan(&imported)["proposed"], json!([]));
+}
