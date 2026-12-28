@@ -15,7 +15,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 ## Bilingual manuscripts
 
 Both editor bindings expose `manuscript-units-v1`. Python gets it from the
-0.4.9 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
+0.4.10 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
 HTTP service still needs only the document planner. It does not retain
 editor sessions.
 
@@ -84,6 +84,11 @@ clients reopening the same file cannot allocate the same new unit ID.
 - The request snapshot records the actual units sent. A reply can follow
   an unchanged occurrence past edits elsewhere. A replaced source,
   changed destination or different document cannot accept that reply.
+  For an explicit retranslation, `mark` takes one source range and the
+  existing target range as `over` before dispatch. Both `preview` and
+  `land` follow these two occurrences. Confirming the requested pair or
+  replacing part of it, even with the same text, revokes the request.
+  Clients pinned to this bridge no longer call a separate `write`.
   Pending requests and automatic write rights never come from a file.
 
 The [integration tests](../crates/wuwaterm-text-kernel/tests/manuscript.rs)

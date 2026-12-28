@@ -359,7 +359,21 @@ impl Document {
 
     // A reply may land on exactly one dispatched range or part of it.
     // A broader pending gap is not authority to fill neighbouring cells.
-    pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>) -> Result<()> {
+    pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>, over: Option<Span>) -> Result<()> {
+        if let Some(dest) = over {
+            let Some(&[at]) = ranges.as_deref() else {
+                return Err(INVALID.into());
+            };
+            if self.translation(at).as_deref() != Some(dest.as_slice()) {
+                return Err(INVALID.into());
+            }
+            self.tickets = Arc::new(vec![Ticket {
+                at,
+                sent: at[0],
+                over,
+            }]);
+            return Ok(());
+        }
         let pending = self.plan(false).pending;
         let mut tickets = vec![];
         if let Some(ranges) = ranges {
@@ -374,13 +388,18 @@ impl Document {
                 {
                     return Err(INVALID.into());
                 }
-                tickets.push(Ticket { at, sent: at[0] });
+                tickets.push(Ticket {
+                    at,
+                    sent: at[0],
+                    over,
+                });
                 end = at[1];
             }
         } else {
             tickets.extend(pending.iter().map(|p| Ticket {
                 at: [p.start, p.end],
                 sent: p.start,
+                over,
             }));
         }
         self.tickets = Arc::new(tickets);
@@ -475,7 +494,7 @@ impl Document {
         (x, prefix, suffix)
     }
 
-    pub(super) fn write(
+    fn write(
         &mut self,
         s: Span,
         over: Span,
@@ -534,7 +553,7 @@ impl Document {
         Ok(())
     }
 
-    pub(super) fn spacing<'a>(&self, x: usize, translated: &'a str) -> (&'static str, &'a str) {
+    fn spacing<'a>(&self, x: usize, translated: &'a str) -> (&'static str, &'a str) {
         let Some(word) = translated.strip_prefix(' ') else {
             return ("", translated);
         };
@@ -562,11 +581,24 @@ impl Document {
         if !ink(&self.source, source) {
             return None;
         }
-        let slot = self
-            .plan(false)
-            .pending
-            .into_iter()
-            .find(|p| includes([p.start, p.end], source))?;
+        let slot = if let Some(over) = ticket.over {
+            if source != ticket.at || self.translation(source).as_deref() != Some(over.as_slice()) {
+                return None;
+            }
+            Slot {
+                start: source[0],
+                end: source[1],
+                at: over[0],
+                replace: Some(over),
+                before: None,
+                after: None,
+            }
+        } else {
+            self.plan(false)
+                .pending
+                .into_iter()
+                .find(|p| includes([p.start, p.end], source))?
+        };
         let word = translated.strip_prefix(' ').unwrap_or(translated);
         let (at, prefix, suffix) = if let Some([x, _]) = slot.replace {
             // A partial reply cannot erase the rest of a stale unit.
