@@ -37,10 +37,20 @@ uniqueness (`existing_pairs`) unlocks only `调谐器 / Tuner` with zero noisy
 additions. The derived row keeps its `tier-base:<smallest Basic row id>`
 provenance.
 
-An established record remains the deterministic whole-input primary when a
-derived record shares its surface (`lookup.preferred_exact_entry`, backed by
-pure `term_classification.select_preferred_exact_entry`). On the
-model path, competing pairs are alternatives supplied together as
+For standalone input, direct official pairs keep their dictionary category
+priority. A monster name can precede a dialogue label even though it is only
+a suggestion in running text. Within one category, the full term precedes a
+short UI tag. Synthesized bases and orphan titles remain fallbacks.
+`lookup.preferred_exact_entry` supplies the same choice to translation,
+official collision hints and the bilingual entry in Inspect. Japanese and
+Korean equivalents in Inspect must belong to that meaning. The original
+rows also retain sources the browsing list folds into a single result.
+Within the same rank, keep word boundaries when comparing spellings
+(`Duke` and `Du Ke` share an index key), then use dictionary row order.
+Dialogue uses only established names, even when another source displays
+the same bilingual pair.
+
+On the model path, competing pairs are alternatives supplied together as
 `TermReference` items (`reason="ambiguous_alternative"`), never a forced
 replacement, and a surface with more than one distinct pair is never
 hard-locked. Dictionary lookup still exposes all records.

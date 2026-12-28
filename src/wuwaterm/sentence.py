@@ -2505,24 +2505,12 @@ class SentenceTranslator:
             return line
         speaker = match.group("speaker").strip()
         body = match.group("body").strip()
-        official = self._exact_official(speaker)
-        if not official:
+        # A dialogue label is part of a sentence. A contextual monster name
+        # may head an isolated lookup but cannot replace a speaker in prose.
+        entry = preferred_exact_entry(self.service, speaker, in_prose=True)
+        if not entry or not entry.en or "\n" in entry.en:
             return line
-        # A line that starts with a derived name's Chinese surface ("教学楼：")
-        # is not rewritten to the name either.
-        norm = normalize_text(speaker)
-        if any(normalize_text(source) == norm for source in self._reference_only_sources()):
-            return line
-        return f"{official}: {body}" if body else f"{official}:"
-
-    def _exact_official(self, query: str) -> str | None:
-        entry = self.preferred_exact_entry(query)
-        if entry is None:
-            return None
-        official = entry.en
-        if not official or "\n" in official:
-            return None
-        return official
+        return f"{entry.en}: {body}" if body else f"{entry.en}:"
 
     def preferred_exact_entry(
         self, query: str, *, service: TermService | None = None
@@ -2535,10 +2523,6 @@ class SentenceTranslator:
     def _nfkc_spellings(self) -> frozenset[str]:
         """Admissible spellings the prepared-text paths may also match."""
         return self._lockable_bundle().nfkc_spellings
-
-    def _reference_only_sources(self) -> frozenset[str]:
-        """Surfaces that are references, never locks (derived names/titles)."""
-        return self._lockable_bundle().reference_only_sources
 
     def _reference_candidates(self) -> ReferenceCandidates:
         """Surface -> every official pair the model path may offer for it."""

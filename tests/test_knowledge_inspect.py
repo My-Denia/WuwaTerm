@@ -69,6 +69,30 @@ def _seed_terms(tmp_path: Path, *, with_localized: bool = True) -> tuple[Path, s
     return db_path, revision
 
 
+def test_inspect_keeps_localizations_on_the_preferred_sense(tmp_path: Path):
+    path = tmp_path / "terms.db"
+    make_terms_db(
+        path,
+        records=[
+            TermRecord(
+                category="core_term", source_file=table, source_id=key, text_key=key,
+                zh=zh, en="Aero Erosion", localizations=(("ja", ja),),
+            )
+            for table, key, zh, ja in (
+                ("BinData/role/roletag.json", "tag", "风蚀", "short"),
+                ("core.json", "name", "风蚀效应", "full"),
+            )
+        ],
+    )
+    service = build_term_service(path)
+    assert service.lookup_localized("Aero Erosion", "en")[0].zh == "风蚀"
+    result = inspect_knowledge(
+        service, build_knowledge_runtime(tmp_path / "missing.db"), "Aero Erosion", direction="zh"
+    )
+    assert result.official is not None
+    assert (result.official.zh, result.official.ja) == ("风蚀效应", "full")
+
+
 def _seed_full_knowledge(
     kb_path: Path, *, terms_db_revision: str, with_corpus: bool = True, empty_corpus: bool = False
 ) -> None:
