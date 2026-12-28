@@ -13,8 +13,8 @@ const SOURCE = '甲一。\n甲二。\n甲三。\n\n乙。\n\n丙。\n\n丁。';
 const TARGET = 'A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD. Dee.';
 
 /** A manuscript this page translated. What it asks for after that comes back as `Anew.` */
-async function translated(source = SOURCE, target = TARGET) {
-  const { streamPost, calls } = documentRoute(() => 'Anew.');
+async function translated(source = SOURCE, target = TARGET, reply = () => 'Anew.') {
+  const { streamPost, calls } = documentRoute(reply);
   const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost, initialCapabilities: ['document-translation-v1'] });
   doc.editText('source', source);
   doc.editText('target', target);
@@ -157,6 +157,48 @@ test('one part is translated again only in place of its own translation', async 
     assert.equal(calls.length, sent + (result ? 1 : 0), name);
     if (view) assert.equal(doc.getSnapshot().notice, result ? 'sem:retranslated' : 'sem:segmentApart', name);
     doc.dispose();
+  }
+});
+
+test('a delayed retranslation follows the second copy on both sides and stops on a new edit there', async t => {
+  for (const which of ['elsewhere', 'target', 'source', 'paste-target', 'paste-source', 'undo']) {
+    const started = Promise.withResolvers();
+    const response = Promise.withResolvers();
+    const { doc, calls } = await translated('今汐到了。\n\n今汐到了。', 'Jinhsi came.\n\nJinhsi came.', () => {
+      started.resolve();
+      return response.promise;
+    });
+    t.after(() => doc.dispose());
+    const run = doc.translatePair(memorySlots(draftOf(doc))[1]);
+    await started.promise;
+    if (which === 'elsewhere') {
+      source('今汐', '第一位玩家')(doc);
+      target('Jinhsi', 'A visitor 🌙')(doc);
+    } else if (which === 'undo') {
+      doc.undo();
+    } else {
+      const side = which.endsWith('target') ? 'target' : 'source';
+      const base = draftOf(doc)[side];
+      const from = base.lastIndexOf('\n') + 2;
+      const to = from + 2;
+      const insert = which.startsWith('paste') ? base.slice(from, to) : 'NEW';
+      doc.editText(side, base.slice(0, from) + insert + base.slice(to), {
+        typed: { base, ranges: [{ from, to, insert }], pasted: true },
+      });
+    }
+    const current = draftOf(doc);
+    assert.equal(calls[0].signal.aborted, which !== 'elsewhere', which);
+    response.resolve('Later reply.');
+    await run;
+    assert.equal(calls.length, 1);
+    if (which === 'elsewhere') {
+      assert.equal(draftOf(doc).target, 'A visitor 🌙 came.\n\nLater reply.');
+      assert.equal(doc.getSnapshot().notice, 'sem:retranslated');
+      doc.undo();
+      assert.equal(draftOf(doc).target, current.target);
+    } else {
+      assert.equal(draftOf(doc), current, which);
+    }
   }
 });
 
