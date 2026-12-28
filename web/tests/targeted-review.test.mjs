@@ -307,7 +307,6 @@ test('a copied paragraph is unchecked until a resume scans only that occurrence'
     const base = draft[side], insert = p[side] + '\n\n';
     doc.editText(side, insert + base, {
       typed: { base, ranges: [{ from: 0, to: 0, insert }], pasted: true },
-      range: { beforeRevision: doc.getSnapshot()[side + 'Revision'], fromUtf16: 0, oldToUtf16: 0, newToUtf16: insert.length },
     });
   }
   await pending;

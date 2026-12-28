@@ -268,7 +268,6 @@ test('a scoped review follows the original duplicate and never buys a whole pass
       const base = state.draft[side];
       doc.editText(side, base.slice(0, from) + insert + base.slice(to), {
         typed: { base, ranges: [{ from, to, insert }], pasted: true },
-        range: { beforeRevision: state[side + 'Revision'], fromUtf16: from, oldToUtf16: to, newToUtf16: from + insert.length },
       });
     }
     if (action === 'paste' || action === 'semantic') {

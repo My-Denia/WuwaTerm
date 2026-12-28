@@ -54,7 +54,7 @@
 
 - **高亮与编辑范围一致**：段间空白编辑（在所有 core 之外）不失效任何结果，标记随插入位移并保持不变；段内编辑丢弃该段结果、其余段的标记按位移后偏移保留；跨段替换（同一事务里跨过分段边界再补回分隔符）只丢被触及的两段；单事务双段改动同时丢两段。前四种局部编辑撤销回到原文时按原偏移重建；整体替换先清空标记，重新核查后按新文本落位，再撤销回到原文时结果与标记归零，属于另一文本的旧结果不会回落到本文。“当前结果”文档级计数用 layer 1 行数（`.layer-structure .structure-segment`）判定，标记偏移用 `view.posAtDOM` 读真实装饰位置。
 - **多轮编辑不漂移**：6 轮“切段 → 段内编辑 → 撤销 → 重做 → 撤销”。每轮只有被编辑段转为 `pending`（其余保持 `current`，编辑后源文本变化使该段结果不再可复用，所以是“待重查”而不是“过期”），结果行 `4 → 3`，保存稿 `segments[].source_start` 与当前段落偏移一一对应（无段错位），`progress.current` 跟随所选段；一次撤销后段落文本、四段结果、标记位置，以及保存稿的 `source`/`target`/`segments` 与基线完全相等（无残留脏状态、无脏高亮）。
-- **修订号不漂移**：`tests/cm6-and-worker.test.mjs` 新增用例跑 25 轮 edit / no-op / undo / redo / 再撤销，断言 `sourceRevision`/`targetRevision` 只在各自文本真正变化时 +1（no-op 不涨、撤销与重做都涨）。这正是编辑器 `EditRangeHint.beforeRevision` 的前提：少了这一涨，为旧文本算出的 hint 会匹配到实时修订号上。
+- **修订号不漂移**：`tests/cm6-and-worker.test.mjs` 新增用例跑 25 轮 edit / no-op / undo / redo / 再撤销，断言 `sourceRevision`/`targetRevision` 只在各自文本真正变化时 +1（no-op 不涨、撤销与重做都涨）。异步回包与分段列表继续使用修订号。1.1 的编辑事务直接核对起始正文、逐处修改和最终正文，已移除旧的 `EditRangeHint`。
 
 ### 5. 与历史基线 40.40 ms（`ede8b06`）的口径差异
 

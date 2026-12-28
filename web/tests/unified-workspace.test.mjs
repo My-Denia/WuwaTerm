@@ -402,8 +402,8 @@ const effective = doc => directionOf(doc.getSnapshot().draft);
 const picked = doc => doc.getSnapshot().draft.direction;
 /** Select all in the source and put `value` in its place. */
 function replaceSource(doc, value) {
-  const { draft, sourceRevision } = doc.getSnapshot();
-  doc.editText('source', value, { range: { beforeRevision: sourceRevision, fromUtf16: 0, oldToUtf16: draft.source.length, newToUtf16: value.length } });
+  const base = doc.getSnapshot().draft.source;
+  doc.editText('source', value, { typed: { base, ranges: [{ from: 0, to: base.length, insert: value }], pasted: true } });
 }
 function manuscript(source) {
   const doc = controller();

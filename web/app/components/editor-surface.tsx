@@ -1,7 +1,7 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
+import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { Document as Manuscript } from '../../lib/ownership';
 import type { ScalarOffset, Span, Splice } from '../../lib/workbench-model';
@@ -34,9 +34,8 @@ export type EditorSurfaceHandle = {
   reading(doc: Manuscript, side: 'source' | 'target'): ReadingPosition | undefined;
 };
 
-export type { EditRangeHint };
 /** `scattered`: one transaction changed several places at once, as moving or indenting lines does. */
-export type EditorEdit = { composing: boolean; range?: EditRangeHint; scattered?: boolean; typed?: TypedChanges };
+export type EditorEdit = { composing: boolean; scattered?: boolean; typed?: TypedChanges };
 
 export type EditorHighlightKind =
   | 'term-verified'
@@ -75,8 +74,6 @@ type Props = {
   id: string;
   write?: EditorWrite;
   value: string;
-  /** Monotonic controller revision of `value`, forwarded to CM6 so verified incremental edit ranges carry their base revision. */
-  valueRevision?: number;
   placeholder?: string;
   rows?: number;
   disabled?: boolean;
@@ -621,7 +618,6 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         ref={cm6Ref}
         id={props.id}
         value={props.value}
-        valueRevision={props.valueRevision}
         write={props.write}
         placeholder={props.placeholder}
         disabled={props.disabled}

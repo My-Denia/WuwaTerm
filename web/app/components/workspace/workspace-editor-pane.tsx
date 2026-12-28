@@ -707,7 +707,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             id="review-source"
             labelledBy="review-source-label"
             value={source}
-            valueRevision={snapshot.sourceRevision}
             write={snapshot.editorWrite?.edits.source && {
               base: snapshot.editorWrite.base.source, edits: snapshot.editorWrite.edits.source, undo: snapshot.editorWrite.undo,
             }}
@@ -742,7 +741,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             id="review-target"
             labelledBy="review-target-label"
             value={target}
-            valueRevision={snapshot.targetRevision}
             write={snapshot.editorWrite?.edits.target && {
               base: snapshot.editorWrite.base.target, edits: snapshot.editorWrite.edits.target, undo: snapshot.editorWrite.undo,
             }}
