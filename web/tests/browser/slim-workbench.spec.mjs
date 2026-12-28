@@ -119,7 +119,7 @@ for (const size of SIZES) {
 }
 
 for (const size of SIZES) {
-  test(`follow the actual partner through long lines, crossed pairs and undo at ${size.width}px`, async ({ page }) => {
+  test(`follow the actual partner through long lines, crossed pairs and undo at ${size.width}px`, async ({ page }, testInfo) => {
     const rec = await open(page, size);
     await openManuscript(page, { review: false });
     const source = '今汐抵达今州。\n\n漂泊者停下脚步。\n\n今汐抵达今州。';
@@ -132,6 +132,7 @@ for (const size of SIZES) {
     const act = name => page.getByRole('button', { name, exact: true }).click();
     await expect(left).toHaveCount(3);
     await expect(right.first()).not.toContainText('raining');
+    await page.locator('.pair-tools').screenshot({ path: testInfo.outputPath(`compare-${size.width}.png`), animations: 'disabled' });
     await act('下一处待核对（3）');
     await expect(left.first()).toHaveAttribute('aria-pressed', 'true');
     await expect(right.first()).toHaveAttribute('aria-current', 'true');
@@ -147,6 +148,7 @@ for (const size of SIZES) {
     await expect(left.nth(1)).toContainText('已对应 ↔ 3');
     await left.nth(1).click();
     await expect(right.last()).toHaveAttribute('aria-current', 'true');
+    await page.locator('.pair-tools').screenshot({ path: testInfo.outputPath(`crossed-${size.width}.png`), animations: 'disabled' });
     await act('定位到正文');
     await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(target.lastIndexOf('Jinhsi'));
     await act('撤销修订');
