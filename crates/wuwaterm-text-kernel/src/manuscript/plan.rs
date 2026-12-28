@@ -655,3 +655,140 @@ impl Document {
         })
     }
 }
+
+/// All memory writes are a single transaction. A missing target permits
+/// insertion only, never replacement. A replacement must name the exact
+/// live target of a closed, current set of units. Ranges on a returned
+/// write refer to the text just before that write, in source order.
+impl Document {
+    pub(super) fn reuse(
+        &mut self,
+        matches: Vec<(Span, Option<Span>, String)>,
+    ) -> Result<Vec<Landing>> {
+        if matches.is_empty() {
+            return Err(INVALID.into());
+        }
+        let mut writes = Vec::with_capacity(matches.len());
+        let plan = self.plan(false);
+        let mut prev = 0;
+        let mut sources = Vec::with_capacity(matches.len());
+        for &(s, t, ref word) in &matches {
+            if s[0] < prev
+                || core(&self.source, s) != Some(s)
+                || word.trim_matches(space).is_empty()
+            {
+                return Err(INVALID.into());
+            }
+            let valid = match t {
+                Some(t) => {
+                    self.slice(s).iter().all(Unit::trust)
+                        && self.translation(s).as_deref() == Some(t.as_slice())
+                }
+                None => plan.allows(s),
+            };
+            if !valid {
+                return Err(INVALID.into());
+            }
+            sources.push(s);
+            prev = s[1];
+        }
+        // Prefilling an empty manuscript (including partial reuse) needs
+        // no per-match replanning or shifting of later target positions.
+        if !ink(&self.target, whole(&self.target)) {
+            let ids: Vec<_> = sources
+                .iter()
+                .map(|&s| {
+                    self.slice(s)
+                        .first()
+                        .filter(|u| core(&self.source, u.s) == Some(s))
+                        .map(|u| u.record.id.clone())
+                })
+                .collect();
+            let mut target = String::new();
+            let mut at = 0;
+            let mut previous = None;
+            for (source, _, value) in matches {
+                let word = value.trim_matches(space);
+                let prefix = if let Some(last) = previous {
+                    let gap = text(&self.source, [last, source[0]]);
+                    let line: String = breaks(&gap).take(2).collect();
+                    if line.is_empty() && gap.chars().any(space) {
+                        seam(&target, word).into()
+                    } else {
+                        line
+                    }
+                } else {
+                    String::new()
+                };
+                let written = format!("{prefix}{word}");
+                target.push_str(&written);
+                let over = (at == 0 && self.target.len_chars() != 0).then(|| whole(&self.target));
+                writes.push(Landing {
+                    source,
+                    at,
+                    over,
+                    written,
+                    prefix,
+                    suffix: String::new(),
+                });
+                at += writes.last().unwrap().written.chars().count();
+                previous = Some(source[1]);
+            }
+            self.disconnect(&sources, &[], false);
+            self.target = Rope::from_str(&target);
+            self.approvals = Arc::default();
+            self.inferred = false;
+            for (r, id) in writes.iter().zip(ids) {
+                let t = [
+                    r.at + r.prefix.chars().count(),
+                    r.at + r.written.chars().count(),
+                ];
+                let mut u = self.session.unit(r.source, Some(t), Memory);
+                if let Some(id) = id {
+                    Arc::make_mut(&mut u.record).id = id
+                }
+                Arc::make_mut(&mut self.units).push(u);
+            }
+            self.fill();
+        } else {
+            self.mark();
+            for (source, over, value) in matches {
+                let word = value.trim_matches(space);
+                if over.is_some() {
+                    let [a, b]: Span = self
+                        .translation(source)
+                        .ok_or(INVALID)?
+                        .try_into()
+                        .map_err(|_| INVALID)?;
+                    self.write(
+                        source,
+                        [a, b],
+                        word,
+                        [a, a + word.chars().count()],
+                        vec![],
+                        true,
+                    )?;
+                    writes.push(Landing {
+                        source,
+                        at: a,
+                        over: Some([a, b]),
+                        written: word.to_owned(),
+                        prefix: String::new(),
+                        suffix: String::new(),
+                    });
+                } else {
+                    let sent = text(&self.source, source);
+                    let r = self
+                        .land(source, &sent, word, vec![], true)
+                        .ok_or(INVALID)?;
+                    if r.over.is_some() {
+                        return Err(INVALID.into());
+                    }
+                    writes.push(r)
+                }
+            }
+            self.tickets = Arc::default();
+        }
+        Ok(writes)
+    }
+}

@@ -314,16 +314,24 @@ impl Document {
     /// One memory entry for each group of paragraphs spanned by an
     /// indivisible unit. An interrupted, stale or partial group is visible
     /// for navigation but ineligible for reuse.
-    pub(super) fn memory(&self, spans: Vec<Span>) -> Result<Vec<Value>> {
+    pub(super) fn memory(&self, spans: Option<Vec<Span>>) -> Result<Vec<Value>> {
+        let spans = spans.unwrap_or_else(|| {
+            self.units
+                .iter()
+                .filter_map(|u| core(&self.source, u.s))
+                .collect()
+        });
+        if spans.iter().any(|&s| !ink(&self.source, s))
+            || spans.windows(2).any(|w| w[1][0] < w[0][1])
+        {
+            return Err(INVALID.into());
+        }
         let mut out = vec![];
         let open = self.plan(false);
         let mut i = 0;
         while i < spans.len() {
             let a = spans[i][0];
             let mut b = spans[i][1];
-            if !fits(&self.source, [a, b]) {
-                return Err(INVALID.into());
-            }
             let mut j = i + 1;
             while j < spans.len()
                 && self
@@ -368,7 +376,18 @@ impl Document {
             } else {
                 None
             };
-            out.push(json!([i, [[a, b]], runs, ready, clean, cut, owner]));
+            let omitted =
+                !cut && !group.is_empty() && group.iter().all(|u| u.record.origin == Omitted);
+            out.push(json!([
+                i,
+                [[a, b]],
+                runs,
+                ready,
+                clean,
+                cut,
+                owner,
+                omitted
+            ]));
             i = j;
         }
         Ok(out)
