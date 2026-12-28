@@ -138,6 +138,15 @@ pub struct AlignmentItemDto {
     pub target: Option<AlignmentSpanDto>,
 }
 
+/// Legacy files have a bounded, ordered alignment list. Live manuscripts
+/// instead supply trusted source/target ranges without duplicating text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum SlotMap {
+    Legacy(Vec<AlignmentItemDto>),
+    Units { units: Vec<[[usize; 2]; 2]> },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SrtCueMetric {
     pub cue_index: usize,
@@ -245,6 +254,16 @@ pub struct FormatsParseRequest {
     pub include_srt_metrics: bool,
 }
 
+/// One complete source/target cell pair. Multiple paragraphs in one cell
+/// prove just one link. These scalar spans seed a manuscript directly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CellPair {
+    pub start: usize,
+    pub end: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormatsParseData {
     pub format_version: String,
@@ -256,6 +275,8 @@ pub struct FormatsParseData {
     pub slot_count: usize,
     pub source: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_pairs: Vec<CellPair>,
     pub alignments: Option<Vec<AlignmentItemDto>>,
     pub raw_sha256: String,
     pub source_slots_sha256: String,
@@ -308,6 +329,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 slot_count: parsed.source_slots.len(),
                 source: parsed.source_slots.join("\n\n"),
                 target: String::new(),
+                cell_pairs: Vec::new(),
                 alignments: None,
                 raw_sha256,
                 source_slots_sha256,
@@ -328,6 +350,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 eol: parsed.eol.to_string(),
                 segment_count: parsed.entries.len(),
                 slot_count: parsed.source_slots.len(),
+                cell_pairs: parsed.cell_pairs(),
                 source: parsed.initial_source,
                 target: parsed.initial_target,
                 alignments: parsed.alignments,
@@ -352,6 +375,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 slot_count: parsed.source_slots.len(),
                 source: parsed.source_slots.join("\n\n"),
                 target: String::new(),
+                cell_pairs: Vec::new(),
                 alignments: None,
                 raw_sha256,
                 source_slots_sha256,
@@ -394,7 +418,7 @@ pub struct FormatsExportRequest {
     pub source: Option<String>,
     pub target: String,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     #[serde(default)]
     pub bilingual: bool,
     #[serde(default)]
@@ -436,7 +460,7 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
 pub(crate) struct ExportOptions<'a> {
     pub target: &'a str,
     pub source: Option<&'a str>,
-    pub alignments: Option<&'a [AlignmentItemDto]>,
+    pub alignments: Option<&'a SlotMap>,
     pub bilingual: bool,
     pub bilingual_order: BilingualOrder,
     pub include_srt_metrics: bool,
@@ -447,7 +471,7 @@ impl FormatsExportRequest {
         ExportOptions {
             target: &self.target,
             source: self.source.as_deref(),
-            alignments: self.alignments.as_deref(),
+            alignments: self.alignments.as_ref(),
             bilingual: self.bilingual,
             bilingual_order: self.bilingual_order,
             include_srt_metrics: self.include_srt_metrics,
@@ -493,6 +517,7 @@ pub(crate) fn export_parsed_delimited(
 ) -> Result<FormatsExportData, StructuredError> {
     let resolved = resolve_export_slots(
         &parsed.source_slots,
+        parsed.entries.iter().map(|e| e.slot_meta.slot_count),
         options.target,
         options.source,
         options.alignments,
@@ -517,6 +542,7 @@ pub(crate) fn export_parsed_json(
 ) -> Result<FormatsExportData, StructuredError> {
     let resolved = resolve_export_slots(
         &parsed.source_slots,
+        parsed.entries.iter().map(|e| e.slot_meta.slot_count),
         options.target,
         options.source,
         options.alignments,
@@ -564,7 +590,7 @@ pub struct FormatsValidateSlotsRequest {
     pub source: Option<String>,
     pub target: String,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     #[serde(default)]
     pub expected_raw_sha256: Option<String>,
     #[serde(default)]
@@ -612,7 +638,7 @@ pub fn formats_validate_slots_v1(
                     &parsed,
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_srt_slots(&parsed, &resolved)?;
                 (parsed.source_slots.len(), parsed.segment_count, t, u, slots_sha)
@@ -627,9 +653,10 @@ pub fn formats_validate_slots_v1(
                 }
                 let resolved = resolve_export_slots(
                     &parsed.source_slots,
+                    parsed.entries.iter().map(|e| e.slot_meta.slot_count),
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_delimited_slots(&parsed, &resolved)?;
                 (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)
@@ -644,9 +671,10 @@ pub fn formats_validate_slots_v1(
                 }
                 let resolved = resolve_export_slots(
                     &parsed.source_slots,
+                    parsed.entries.iter().map(|e| e.slot_meta.slot_count),
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_json_slots(&parsed, &resolved)?;
                 (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)

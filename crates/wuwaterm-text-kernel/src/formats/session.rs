@@ -86,7 +86,7 @@ struct SessionExportRequest {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
-    alignments: Option<Vec<AlignmentItemDto>>,
+    alignments: Option<SlotMap>,
     #[serde(default)]
     bilingual: bool,
     #[serde(default)]
@@ -127,6 +127,7 @@ impl FormatsDocument {
             slot_count: source_slots.len(),
             source: String::new(),
             target: String::new(),
+            cell_pairs: Vec::new(),
             alignments: None,
             raw_sha256: sha256_hex(self.raw.as_bytes()),
             source_slots_sha256: sha256_slots_hex(source_slots),
@@ -145,6 +146,7 @@ impl FormatsDocument {
             ParsedFormat::Delimited(parsed) => {
                 data.source = parsed.initial_source.clone();
                 data.target = parsed.initial_target.clone();
+                data.cell_pairs = parsed.cell_pairs();
                 data.alignments = parsed.alignments.clone();
                 data.columns = Some(parsed.columns);
                 data.headers = Some(parsed.headers.clone());
@@ -180,7 +182,7 @@ impl FormatsDocument {
         let options = ExportOptions {
             target: &req.target,
             source: req.source.as_deref(),
-            alignments: req.alignments.as_deref(),
+            alignments: req.alignments.as_ref(),
             bilingual: req.bilingual,
             bilingual_order: req.bilingual_order,
             include_srt_metrics: req.include_srt_metrics,

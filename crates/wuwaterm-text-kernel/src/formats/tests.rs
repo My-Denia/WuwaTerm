@@ -197,6 +197,8 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
     assert_eq!(long_complete["data"]["target"], "A");
     assert!(long_complete["data"]["alignments"].is_null());
 
+    assert_eq!(long_complete["data"]["cell_pairs"][0]["end"], 2001);
+
     // 65 half-filled rows exceed MAX_AUTO_ALIGNMENTS (64)
     let mut rows_65 = String::from("source,target\n");
     for i in 0..64 {
@@ -280,6 +282,24 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["values"], serde_json::json!(["a"]));
     assert_eq!(rows[1]["values"], serde_json::json!([""]));
+}
+
+#[test]
+fn bilingual_cells_are_occurrences_even_when_they_repeat_or_span_paragraphs() {
+    let raw = "source,target\n甲,A\n甲,B\n\"乙\n\n丙\",\"💠\n\nC\"\n";
+    let req = serde_json::json!({"raw":raw,"kind":"csv"}).to_string();
+    let direct: Value = serde_json::from_str(&formats_parse_v1_json(&req)).unwrap();
+    let cached: Value =
+        serde_json::from_str(&FormatsDocument::open(&req).unwrap().parse_envelope()).unwrap();
+    assert_eq!(direct, cached);
+    assert_eq!(
+        direct["data"]["cell_pairs"],
+        serde_json::json!([
+            {"start":0,"end":1,"left":0,"right":1},
+            {"start":3,"end":4,"left":3,"right":4},
+            {"start":6,"end":10,"left":6,"right":10}
+        ])
+    );
 }
 
 #[test]

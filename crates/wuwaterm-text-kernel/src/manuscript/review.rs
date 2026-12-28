@@ -1,0 +1,520 @@
+use super::*;
+
+#[derive(Serialize)]
+pub(super) struct Row {
+    source: Span,
+    target: Option<Span>,
+    trusted: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    crossed: bool,
+}
+
+#[derive(Serialize)]
+pub(super) struct Review {
+    rows: Option<Vec<Row>>,
+    pairs: Vec<crate::segmentation::SegmentPair>,
+    version: &'static str,
+    reasons: Vec<Option<&'static str>>,
+    #[serde(rename = "proportionalCuts")]
+    cuts: Vec<bool>,
+}
+
+/// Selection lanes are in reading order on each side. The other index is
+/// an explicit link or a labelled preview, never an implicit write permit.
+#[derive(Serialize)]
+pub(super) struct Cell {
+    span: Span,
+    other: Option<usize>,
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    divisions: Option<usize>,
+}
+
+impl Document {
+    /// A single reported answer may cover several paragraphs. Only an
+    /// explicit decision can split it. Neither side may have a remainder.
+    fn divisions(&self, s: Span, t: Span) -> Option<(Vec<Span>, Vec<Span>)> {
+        let left = rows(&self.source, s, true);
+        if left.len() < 2 {
+            return None;
+        }
+        let right = rows(&self.target, t, true);
+        (left.len() == right.len()).then_some((left, right))
+    }
+
+    /// Only built when the user opens the alignment view. Include every
+    /// piece of unclaimed target text, even if all sources were translated.
+    pub(super) fn layout(&self) -> [Vec<Cell>; 2] {
+        let plan = self.plan(false);
+        let mut proposals = plan.proposed.iter().peekable();
+        let mut source = Vec::with_capacity(self.units.len());
+        let mut targets = Vec::new();
+        for unit in self.units.iter() {
+            let span = core(&self.source, unit.s).unwrap();
+            let mut target = unit.t.and_then(|t| core(&self.target, t));
+            let kind = if let Some(p) = proposals.next_if(|p| p.source.start == span[0]) {
+                target = p.target.as_ref().map(|r| [r.start, r.end]);
+                "proposal"
+            } else if unit.stale() {
+                "changed"
+            } else if unit.trust() {
+                "linked"
+            } else if unit.record.origin == Omitted {
+                "omitted"
+            } else if plan.allows(span) {
+                "pending"
+            } else {
+                "uncertain"
+            };
+            if let Some(t) = target {
+                targets.push((t, source.len()));
+            }
+            source.push(Cell {
+                span,
+                other: None,
+                kind,
+                divisions: if kind == "linked" {
+                    target
+                        .and_then(|t| self.divisions(span, t))
+                        .map(|(rows, _)| rows.len())
+                } else {
+                    None
+                },
+            });
+        }
+        targets.sort_unstable();
+        let mut target = Vec::with_capacity(targets.len());
+        let mut at = 0;
+        let loose = |t| Cell {
+            span: t,
+            other: None,
+            kind: "loose",
+            divisions: None,
+        };
+        for (span, index) in targets {
+            target.extend(
+                rows(&self.target, [at, span[0]], true)
+                    .into_iter()
+                    .map(loose),
+            );
+            source[index].other = Some(target.len());
+            target.push(Cell {
+                span,
+                other: Some(index),
+                kind: source[index].kind,
+                divisions: None,
+            });
+            at = span[1];
+        }
+        target.extend(
+            rows(&self.target, [at, self.target.len_chars()], true)
+                .into_iter()
+                .map(loose),
+        );
+        [source, target]
+    }
+
+    /// Remove all links touched by one decision. Source and target order
+    /// can differ. A displaced source is never silently queued again.
+    pub(super) fn disconnect(&mut self, sources: &[Span], targets: &[Span], manual: bool) {
+        let hit = |a: Span| {
+            targets
+                .get(targets.partition_point(|r| r[1] <= a[0]))
+                .is_some_and(|r| overlap(*r, a))
+        };
+        let mut loose = vec![];
+        let mut i = 0;
+        Arc::make_mut(&mut self.units).retain_mut(|u| {
+            while i < sources.len() && sources[i][1] <= u.s[0] {
+                i += 1
+            }
+            if i < sources.len() && overlap(u.s, sources[i]) {
+                // If a person takes only part of an existing pair, its
+                // remaining words no longer have a proven counterpart.
+                if manual && (u.t.is_some() || u.record.origin != Pending) {
+                    let keep = if u.t.is_some() {
+                        Doubt
+                    } else {
+                        u.record.origin
+                    };
+                    let mut at = u.s[0];
+                    for &[x, y] in sources[i..].iter().take_while(|r| r[0] < u.s[1]) {
+                        if let Some(part) = core(&self.source, [at, x]) {
+                            loose.push(self.session.unit(part, None, keep));
+                        }
+                        at = y;
+                    }
+                    if let Some(rest) = core(&self.source, [at, u.s[1]]) {
+                        loose.push(self.session.unit(rest, None, keep));
+                    }
+                }
+                return false;
+            }
+            if u.t.is_some_and(&hit) {
+                u.reset(Doubt)
+            }
+            true
+        });
+        Arc::make_mut(&mut self.units).extend(loose);
+        Arc::make_mut(&mut self.orphans).retain(|&r| !hit(r));
+        self.cut = None;
+        self.tickets = Arc::default();
+    }
+
+    /// One id can be assigned to a selection of any length on either side.
+    /// Displaced text stays in place, unlinked. No inherited machine proof
+    /// or personal glossary choice can cross the new boundary.
+    pub(super) fn align(&mut self, pairs: Vec<Pair>, action: &str) -> Result<()> {
+        let mut ranges = vec![];
+        for p in pairs {
+            let s = p.source.present(&self.source).ok_or(INVALID)?;
+            let t = p
+                .target
+                .map(|v| v.present(&self.target).ok_or(INVALID))
+                .transpose()?;
+            if action == "release" || (t.is_none() && matches!(action, "pending" | "omit")) {
+                // Applying one decision to several occurrences does not join
+                // them. Unlink a grouped answer back into selectable pieces,
+                // also when its two sides have different paragraph counts.
+                for unit in self.slice(s) {
+                    let part = [s[0].max(unit.s[0]), s[1].min(unit.s[1])];
+                    if let Some(part) = core(&self.source, part) {
+                        if action == "release" {
+                            ranges.extend(
+                                rows(&self.source, part, true)
+                                    .into_iter()
+                                    .map(|r| (r, None)),
+                            );
+                        } else {
+                            ranges.push((part, None));
+                        }
+                    }
+                }
+            } else {
+                ranges.push((s, t));
+            }
+        }
+        let mut divided = None;
+        if action == "order" {
+            // Both selections must contain the same number of complete
+            // cells. A user can explicitly combine a different number
+            // into one unit with "align", never by dropping a remainder.
+            let [(s, Some(t))] = ranges.as_slice() else {
+                return Err(INVALID.into());
+            };
+            let cells = |lane: Vec<Cell>, r: Span| -> Result<Vec<Span>> {
+                let spans: Vec<_> = lane
+                    .into_iter()
+                    .map(|c| c.span)
+                    .filter(|&a| includes(r, a))
+                    .collect();
+                if spans.first().is_none_or(|p| p[0] != r[0])
+                    || spans.last().is_none_or(|p| p[1] != r[1])
+                {
+                    return Err(INVALID.into());
+                }
+                Ok(spans)
+            };
+            let (src, tgt) = if let [u] = self.slice(*s)
+                && u.trust()
+                && core(&self.source, u.s) == Some(*s)
+                && u.t == Some(*t)
+            {
+                // Dividing an intact result does not make its words handwritten.
+                // Conversely, no part of a corrected or approved answer can lose
+                // protection just because its parent no longer exists.
+                divided = Some(if u.protected() { Hand } else { u.record.origin });
+                self.divisions(*s, *t).ok_or(INVALID)?
+            } else {
+                let [left, right] = self.layout();
+                (cells(left, *s)?, cells(right, *t)?)
+            };
+            if src.len() != tgt.len() {
+                return Err(INVALID.into());
+            }
+            ranges = src.into_iter().zip(tgt.into_iter().map(Some)).collect();
+        }
+        ranges.sort();
+        let mut targets: Vec<_> = ranges.iter().filter_map(|&(_, t)| t).collect();
+        targets.sort();
+        if ranges.windows(2).any(|w| overlap(w[0].0, w[1].0))
+            || targets.windows(2).any(|w| overlap(w[0], w[1]))
+        {
+            return Err(INVALID.into());
+        }
+        let mut add = Vec::with_capacity(ranges.len());
+        let sources: Vec<_> = ranges.iter().map(|r| r.0).collect();
+        for (s, t) in ranges {
+            let prior = self
+                .slice(s)
+                .first()
+                .filter(|u| core(&self.source, u.s) == Some(s));
+            if let Some(held) = prior.filter(|u| {
+                matches!(action, "align" | "order" | "confirm") && u.t == t && u.trust()
+            }) {
+                add.push((*held).clone());
+                continue;
+            }
+            let id = prior.map(|u| u.record.id.clone());
+            let origin = match (action, t) {
+                ("release", _) => Doubt,
+                ("omit", None) => Omitted,
+                ("pending", None) => Ready,
+                // A user-supplied translation is protected before confirmation.
+                // Pairing it must not silently grant permission to edit it.
+                ("confirm" | "order" | "align", Some(_)) => divided.unwrap_or(Hand),
+                ("align", None) => Pending,
+                _ => return Err(INVALID.into()),
+            };
+            let t = t.filter(|_| origin != Doubt);
+            let mut u = self.session.unit(s, t, origin);
+            // Only a real delivery has a receipt. Never propagate the parent’s
+            // request, evidence or TM reuse permission to its new children.
+            Arc::make_mut(&mut u.record).receipt = None;
+            if let Some(id) = id {
+                Arc::make_mut(&mut u.record).id = id
+            }
+            add.push(u);
+        }
+        self.disconnect(&sources, &targets, true);
+        Arc::make_mut(&mut self.units).extend(add);
+        self.fill();
+        self.inferred = false;
+        Ok(())
+    }
+
+    pub(super) fn slice(&self, s: Span) -> &[Unit] {
+        let i = self.units.partition_point(|u| u.s[1] <= s[0]);
+        let count = self.units[i..].partition_point(|u| u.s[0] < s[1]);
+        &self.units[i..i + count]
+    }
+
+    /// null = not a closed set of units, [] = genuinely untranslated.
+    /// A replaceable range must not consume any foreign target text.
+    pub(super) fn translation(&self, span: Span) -> Option<Vec<usize>> {
+        let s = core(&self.source, span)?;
+        let units = self.slice(s);
+        let mut targets = vec![];
+        for u in units {
+            let from = core(&self.source, u.s)?;
+            if !includes(s, from) || matches!(u.record.origin, Doubt | Omitted) {
+                return None;
+            }
+            if let Some(t) = u.t {
+                targets.push(core(&self.target, t)?)
+            }
+        }
+        // A selection that also contains untranslated material has
+        // no single destination. Only the closed portion may be replaced.
+        if !targets.is_empty() && targets.len() != units.len() {
+            return None;
+        }
+        targets.sort();
+        if targets
+            .windows(2)
+            .any(|w| ink(&self.target, [w[0][1], w[1][0]]))
+        {
+            return None;
+        }
+        match (targets.first(), targets.last()) {
+            (Some(first), Some(last)) => Some(vec![first[0], last[1]]),
+            _ => Some(vec![]),
+        }
+    }
+    pub(super) fn edited(&self, source: Option<Span>, target: Option<Span>) -> bool {
+        let t = target.unwrap_or_else(|| whole(&self.target));
+        let mut covered = vec![];
+        for u in self.units.iter() {
+            if let Some(span) = u.t.filter(|&r| overlap(r, t)) {
+                if u.human() || source.is_some_and(|s| !overlap(u.s, s)) {
+                    return true;
+                }
+                covered.push(span);
+            }
+        }
+        covered.sort();
+        let mut at = t[0];
+        for [x, y] in covered {
+            if ink(&self.target, [at, x]) {
+                return true;
+            }
+            at = y;
+        }
+        ink(&self.target, [at, t[1]])
+    }
+
+    /// A review partition is a view, never a source of correspondence.
+    /// Only ordered spans can be expressed in a sequential Core request.
+    /// Keep crossed, manually paired occurrences intact for other actions.
+    fn review_rows(&self) -> Vec<Row> {
+        let mut out: Vec<Row> = Vec::new();
+        let mut anchors: Vec<usize> = Vec::new();
+        for u in self.units.iter() {
+            let source = core(&self.source, u.s).unwrap();
+            let mut row = Row {
+                source,
+                target: u.t.and_then(|t| core(&self.target, t)),
+                trusted: u.trust(),
+                crossed: false,
+            };
+            if let Some(mut t) = row.target {
+                while let Some(&i) = anchors.last() {
+                    let last = &out[i];
+                    let prev = last.target.unwrap();
+                    if prev[1] <= t[0] {
+                        break;
+                    }
+                    row.source[0] = last.source[0];
+                    row.crossed = true;
+                    row.trusted = false;
+                    t = [prev[0].min(t[0]), prev[1].max(t[1])];
+                    out.truncate(i);
+                    anchors.pop();
+                }
+                row.target = Some(t);
+                anchors.push(out.len());
+            }
+            out.push(row);
+        }
+        out
+    }
+
+    pub(super) fn review(&self, limit: usize, merge: bool) -> Result<Review> {
+        use crate::segmentation::{SEGMENTATION_VERSION, pair_chars, pair_regions};
+        if limit == 0 {
+            return Err(INVALID.into());
+        }
+        let s: Vec<char> = self.source.chars().collect();
+        let t: Vec<char> = self.target.chars().collect();
+        let mut rows = self.review_rows();
+        // An unaligned import may be checked as plain text. This never
+        // supplies evidence for memory, a resume or a replacement.
+        let unpaired = rows.is_empty() || self.units.iter().all(|u| u.record.origin == Pending);
+        let (pairs, version) = if unpaired {
+            rows.clear();
+            (
+                pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
+                SEGMENTATION_VERSION,
+            )
+        } else {
+            let src: Vec<_> = rows.iter().map(|r| r.source.into()).collect();
+            let tgt: Vec<_> = rows.iter().map(|r| r.target.map(Into::into)).collect();
+            let decisions: Vec<_> = rows.iter().map(|r| (r.trusted, r.crossed)).collect();
+            pair_regions(&s, &t, &src, &tgt, limit, merge, &decisions)
+        };
+        let mut reasons = Vec::with_capacity(pairs.len());
+        let mut cuts = Vec::with_capacity(pairs.len());
+        let mut i = 0;
+        for pair in &pairs {
+            while i < rows.len() && rows[i].source[1] <= pair.source.core_start {
+                i += 1
+            }
+            let row = rows.get(i).filter(|r| r.source[0] < pair.source.core_end);
+            reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
+            cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
+        }
+        rows.retain(|r| r.trusted && !r.crossed);
+        Ok(Review {
+            // Core's review API distinguishes automatic checks (null)
+            // from an explicit refusal to match any terms by order ([]).
+            rows: (!(unpaired && self.inferred)).then_some(rows),
+            pairs,
+            version,
+            reasons,
+            cuts,
+        })
+    }
+
+    /// Project only proven pairs. The format parser, which knows the original
+    /// cells/cues, checks complete coverage before any export or QA pass.
+    pub(super) fn slots(&self) -> crate::formats::SlotMap {
+        crate::formats::SlotMap::Units {
+            units: self
+                .units
+                .iter()
+                .filter(|u| u.trust())
+                .map(|u| {
+                    [
+                        core(&self.source, u.s).unwrap(),
+                        core(&self.target, u.t.unwrap()).unwrap(),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// Old workfiles can only store a small, ordered set of text spans.
+    /// Never encode a stale, omitted or uncertain row as a translation.
+    pub(super) fn legacy_rows(&self) -> Option<Vec<Pair>> {
+        use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
+        if self.units.len() > MAX_AUTO_ALIGNMENTS || !self.units.iter().any(Unit::trust) {
+            return None;
+        }
+        let range = |body: &Rope, span| {
+            let [start, end] = core(body, span)?;
+            (end - start <= MAX_ALIGNMENT_SPAN_SCALARS).then(|| Range {
+                start,
+                end,
+                text: Some(text(body, [start, end])),
+            })
+        };
+        let mut at = 0;
+        self.units
+            .iter()
+            .map(|u| {
+                let source = range(&self.source, u.s)?;
+                let target = if u.trust() {
+                    let t = range(&self.target, u.t?)?;
+                    if t.start < at {
+                        return None;
+                    }
+                    at = t.end;
+                    Some(t)
+                } else {
+                    None
+                };
+                Some(Pair { source, target })
+            })
+            .collect()
+    }
+
+    /// The editor can show a particular call's metadata without projecting
+    /// every pair each time a piece arrives. Ignore indentation at the seam.
+    pub(super) fn receipt(&self, start: usize) -> Option<Value> {
+        let i = self.units.partition_point(|u| u.s[1] <= start);
+        let u = self.units.get(i)?;
+        let key = u.record.receipt.as_ref()?;
+        let source = core(&self.source, u.s)?;
+        if start > source[0] || ink(&self.source, [start, source[0]]) {
+            return None;
+        }
+        Some(json!({"index":i,"receipt":key,"source":source,"target":core(&self.target,u.t?)?}))
+    }
+
+    /// The same occurrence drives navigation, manual adoption, propagation
+    /// and automatic reuse. Displaying a stale translation is allowed,
+    /// confirming it or replacing it implicitly is not.
+    pub(super) fn memory(&self) -> Vec<Value> {
+        let plan = self.plan(false);
+        self.units
+            .iter()
+            .map(|u| {
+                let source = core(&self.source, u.s).unwrap();
+                let target = u.t.and_then(|t| core(&self.target, t));
+                json!({
+                    "id":u.record.id,
+                    "source":source,
+                    "target":target,
+                    "origin":u.record.origin,
+                    "trusted":u.trust(),
+                    "protected":u.protected(),
+                    "confirmed":u.record.confirmed,
+                    "automatic":u.trust() && !u.human() && u.record.receipt.is_some(),
+                    "receipt":u.record.receipt,
+                    "previous":u.record.correction_from,
+                    "fillable":target.is_none() && plan.allows(source)
+                })
+            })
+            .collect()
+    }
+}
