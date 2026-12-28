@@ -63,6 +63,10 @@ enum Action {
         ranges: Vec<Span>,
     },
     Memory,
+    Focus {
+        side: Option<Side>,
+        at: usize,
+    },
     Layout,
     Slots,
     Legacy,
@@ -119,7 +123,7 @@ fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
                 .filter(|u| u.trust())
                 .nth(MAX_AUTO_ALIGNMENTS)
                 .is_some());
-    let info = json!({"id":&*doc.id,"inferred":doc.inferred,"segmented":segmented,
+    let info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
         "pending":doc.units.iter().any(|u|matches!(u.record.origin,Pending|Ready|Doubt)||u.stale())});
     Ok((Some(doc), format!("[{info},{result}]")))
@@ -192,6 +196,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Preview { range, text } => return read(doc.preview(range, &text)),
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
+        Action::Focus { side, at } => return read(doc.focus(side, at)),
         Action::Layout => return read(doc.layout()),
         Action::Slots => return read(doc.slots()),
         Action::Legacy => return read(doc.legacy_rows()),

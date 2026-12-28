@@ -10,6 +10,21 @@ pub(super) struct Row {
 }
 
 #[derive(Serialize)]
+pub(super) struct MemoryRow<'a> {
+    id: &'a str,
+    source: Span,
+    target: Option<Span>,
+    origin: Origin,
+    trusted: bool,
+    protected: bool,
+    confirmed: Option<Direction>,
+    automatic: bool,
+    receipt: Option<&'a str>,
+    previous: Option<&'a str>,
+    fillable: bool,
+}
+
+#[derive(Serialize)]
 pub(super) struct Review {
     rows: Option<Vec<Row>>,
     pairs: Vec<crate::segmentation::SegmentPair>,
@@ -483,7 +498,7 @@ impl Document {
     pub(super) fn receipt(&self, start: usize) -> Option<Value> {
         let i = self.units.partition_point(|u| u.s[1] <= start);
         let u = self.units.get(i)?;
-        let key = u.record.receipt.as_ref()?;
+        let key = u.record.receipt.as_ref().filter(|_| u.trust())?;
         let source = core(&self.source, u.s)?;
         if start > source[0] || ink(&self.source, [start, source[0]]) {
             return None;
@@ -494,27 +509,97 @@ impl Document {
     /// The same occurrence drives navigation, manual adoption, propagation
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
-    pub(super) fn memory(&self) -> Vec<Value> {
-        let plan = self.plan(false);
+    fn memory_row<'a>(&'a self, u: &'a Unit, pending: &mut Option<plan::Plan>) -> MemoryRow<'a> {
+        let source = core(&self.source, u.s).unwrap();
+        let target = u.t.and_then(|t| core(&self.target, t));
+        let trusted = u.trust();
+        MemoryRow {
+            id: &u.record.id,
+            source,
+            target,
+            origin: u.record.origin,
+            trusted,
+            protected: u.protected(),
+            confirmed: u.record.confirmed,
+            automatic: trusted && !u.human() && u.record.receipt.is_some(),
+            receipt: u.record.receipt.as_deref().filter(|_| trusted),
+            previous: u.record.correction_from.as_deref().filter(|_| trusted),
+            fillable: target.is_none()
+                && pending
+                    .get_or_insert_with(|| self.plan(false))
+                    .allows(source),
+        }
+    }
+
+    pub(super) fn memory(&self) -> Vec<MemoryRow<'_>> {
+        let mut pending = None;
         self.units
             .iter()
-            .map(|u| {
-                let source = core(&self.source, u.s).unwrap();
-                let target = u.t.and_then(|t| core(&self.target, t));
-                json!({
-                    "id":u.record.id,
-                    "source":source,
-                    "target":target,
-                    "origin":u.record.origin,
-                    "trusted":u.trust(),
-                    "protected":u.protected(),
-                    "confirmed":u.record.confirmed,
-                    "automatic":u.trust() && !u.human() && u.record.receipt.is_some(),
-                    "receipt":u.record.receipt,
-                    "previous":u.record.correction_from,
-                    "fillable":target.is_none() && plan.allows(source)
-                })
-            })
+            .map(|u| self.memory_row(u, &mut pending))
             .collect()
+    }
+
+    /// A source position follows reading order. A target position needs
+    /// its own exact owner. A loose passage has no source or neighbours.
+    pub(super) fn focus(&self, side: Option<Side>, at: usize) -> Option<Value> {
+        let units = &self.units;
+        let index = match side {
+            None => at.min(units.len().saturating_sub(1)),
+            Some(Source) => {
+                let i = units.partition_point(|u| u.s[0] <= at).saturating_sub(1);
+                if core(&self.source, units.get(i)?.s)?[0] > at {
+                    i.saturating_sub(1)
+                } else {
+                    i
+                }
+            }
+            Some(Target) => {
+                let mut free = whole(&self.target);
+                let mut found = None;
+                // Only coordinates are inspected. A moved translation can
+                // precede its source neighbour. At shared edges prefer the right.
+                for (i, u) in units.iter().enumerate() {
+                    let Some([a, b]) = u.t else { continue };
+                    if b < at {
+                        free[0] = free[0].max(b)
+                    } else if a > at {
+                        free[1] = free[1].min(a)
+                    } else if let Some(t) = core(&self.target, [a, b]) {
+                        if t[1] < at {
+                            free[0] = free[0].max(t[1]);
+                        } else if t[0] > at {
+                            free[1] = free[1].min(t[0]);
+                        } else {
+                            found = Some((i, t));
+                            if at < t[1] {
+                                break;
+                            }
+                        }
+                    }
+                }
+                match found {
+                    Some((i, _)) if units[i].trust() => i,
+                    Some((_, t)) => return Some(json!({"loose":t})),
+                    None if self.target.len_chars() == 0 => 0,
+                    None => {
+                        let t = core(&self.target, free)?;
+                        return (t[0] <= at && at <= t[1]).then(|| json!({"loose":t}));
+                    }
+                }
+            }
+        };
+        let row = self.memory_row(units.get(index)?, &mut None);
+        let source = |i: usize| core(&self.source, units.get(i)?.s);
+        let anchor = row.target.is_none().then(|| {
+            units[..index]
+                .iter()
+                .rev()
+                .find_map(|u| core(&self.target, u.t?).map(|t| t[1]))
+                .unwrap_or(0)
+        });
+        Some(
+            json!({"index":index,"anchor":anchor,"row":row,"prev":index.checked_sub(1).and_then(source),
+                    "next":source(index+1)}),
+        )
     }
 }

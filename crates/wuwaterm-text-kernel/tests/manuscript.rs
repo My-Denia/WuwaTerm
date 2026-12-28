@@ -244,6 +244,40 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
     let slots = read(&d, json!({"op":"memory"}));
     assert_eq!(slots[0]["target"], json!([7, 8]));
     assert_eq!(slots[1]["target"], json!([0, 6]));
+    let active = read(&d, json!({"op":"focus","side":"target","at":0}));
+    assert_eq!(active["index"], 1);
+    assert_eq!(active["row"], slots[1]);
+    assert_eq!(active["prev"], json!([0, 1]));
+    assert!(active["next"].is_null());
+    assert_eq!(
+        active,
+        read(&d, json!({"op":"focus","side":"source","at":2}))
+    );
+    assert_eq!(active, read(&d, json!({"op":"focus","at":1})));
+}
+
+#[test]
+fn focus_withholds_stale_evidence_and_never_crosses_a_gap() {
+    let d = open("甲\n\n甲", "");
+    let d = change(
+        &d,
+        json!({"op":"reuse","matches":[[[0,1],null,"🐋"],[[3,4],null,"🐋"]]}),
+    );
+    let focus = |d: &Document, at| read(d, json!({"op":"focus","side":"target","at":at}));
+    assert_eq!(focus(&d, 3)["index"], 1);
+    assert!(focus(&d, 2).is_null());
+    let key = json!({"op":"receipt","start":0});
+    assert!(read(&d, key.clone())["receipt"].is_string());
+    let changed = change(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"乙"}]}),
+    );
+    assert!(read(&changed, key).is_null());
+    assert_eq!(focus(&changed, 0), json!({"loose":[0,1]}));
+    assert_eq!(focus(&changed, 3)["row"], focus(&d, 3)["row"]);
+    let row = read(&changed, json!({"op":"focus","at":0}));
+    assert!(row["row"]["receipt"].is_null());
+    assert_eq!(row["row"]["trusted"], false);
 }
 
 #[test]
