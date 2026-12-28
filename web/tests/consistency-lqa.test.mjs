@@ -14,6 +14,7 @@ import {
   sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
 import { Document } from '../lib/ownership.ts';
+import { memorySlots } from '../lib/tm-segment.ts';
 import { documentOf, setDocument } from '../lib/draft-ownership.ts';
 import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
@@ -254,10 +255,14 @@ test('collectSessionOfficialTerms, NFKC findOfficialTermCollision, and extractCo
   // Direct WASM planConsistencyPropagation respects protected segments
   const draft = makeDraft('秧秧：一。\n\n秧秧：二。', 'Yangyang: One.\n\nYanyang: Two.', 'en');
   assert.equal(extractConsistencySegments(draft).length, 2);
+  const locked = guarded(draft, 1);
+  const before = extractConsistencySegments(locked);
+  assert.deepEqual(before.map(row => row.protected), [false, true]);
+  memorySlots(locked);
+  assert.deepEqual(extractConsistencySegments(locked), before);
   const protectedPlan = await planConsistencyPropagation(
-    draft,
+    locked,
     { kind: 'source_rendering_inconsistency', source: '秧秧', chosenTarget: 'Yangyang' },
-    { protectedSegments: new Set([1]) },
   );
   assert.equal(protectedPlan.patches.length, 0);
   assert.deepEqual(protectedPlan.skippedSegments, [{ segmentIndex: 1, reason: 'protected' }]);
@@ -459,8 +464,8 @@ test('official collision preview and planning only select segments whose source 
   load(guarded(draft, 3, 7));
   const protectedPreview = await doc.previewConsistencyFix(request, index);
   assert.deepEqual(protectedPreview.plan.skippedSegments, [{ segmentIndex: 7, reason: 'protected' }]);
-  const protectedPlan = await planConsistencyPropagation(draft, request, {
-    termbaseEntries: [entry], officialTerms, protectedSegments: new Set([7]),
+  const protectedPlan = await planConsistencyPropagation(guarded(draft, 3, 7), request, {
+    termbaseEntries: [entry], officialTerms,
   });
   assert.deepEqual(protectedPlan.skippedSegments, [{ segmentIndex: 7, reason: 'protected' }]);
 
