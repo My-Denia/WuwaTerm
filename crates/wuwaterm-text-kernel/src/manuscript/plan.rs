@@ -221,13 +221,13 @@ impl Document {
         })
     }
 
-    pub(super) fn progress(&self) -> (bool, bool, Option<&Unit>) {
+    pub(super) fn progress(&self) -> (bool, bool, Option<usize>) {
         let mut pending = false;
         let mut unchanged = None;
         for (i, _, work) in self.work() {
             match work {
                 Work::Done if unchanged.is_none() && self.unchanged_answer(&self.units[i]) => {
-                    unchanged = Some(&self.units[i]);
+                    unchanged = Some(i);
                 }
                 Work::Done | Work::Omit => (),
                 // A real vacancy still takes precedence. The review must

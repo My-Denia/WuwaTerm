@@ -1486,6 +1486,22 @@ fn unchanged_text_is_reviewed_by_occurrence_without_an_automatic_retry() {
         assert!(after.is_null());
     }
     assert_eq!(restored(&d).1, hint);
+    let twice = format!("{source}\n{source}");
+    let (both, first) = step(
+        None,
+        json!({"op":"open","key":FIRST,"source":twice,"target":twice,
+            "units":[{"start":0,"end":n,"left":0,"right":n,"drafted":true},
+                {"start":n+1,"end":2*n+1,"left":n+1,"right":2*n+1,"drafted":true}]}),
+    );
+    assert_eq!(first["index"], 0);
+    let (_, second) = step(
+        Some(&both),
+        json!({"op":"approve","ids":[first["id"]],"direction":"zh-en"}),
+    );
+    assert_eq!(second["index"], 1);
+    assert_eq!(second["source"], json!([n + 1, 2 * n + 1]));
+    assert_eq!(second["target"], second["source"]);
+    assert_ne!(second["id"], first["id"]);
     for (text, human, drafted) in [
         ("Rover", false, true),
         (&source, true, false),

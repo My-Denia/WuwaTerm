@@ -139,8 +139,10 @@ fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
     let mut info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
         "linked":doc.units.iter().any(|u|u.t.is_some()),
         "pending":pending,"resumable":resumable});
-    if let Some(unit) = unchanged {
+    if let Some(index) = unchanged {
+        let unit = &doc.units[index];
         info["unchanged"] = json!({
+            "index": index,
             "id": &unit.record.id,
             "source": core(&doc.source, unit.s),
             "target": unit.t.and_then(|t| core(&doc.target, t)),
