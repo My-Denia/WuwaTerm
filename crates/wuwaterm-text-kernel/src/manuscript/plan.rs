@@ -165,7 +165,7 @@ impl Document {
             return;
         }
         if let Some(written) = core(t, [lo, hi]) {
-            if !chosen && !self.orphans.iter().any(|&o| includes(o, written)) {
+            if !chosen {
                 let foreign = self
                     .units
                     .iter()
@@ -592,7 +592,7 @@ impl Document {
             },
             false,
         );
-        self.splice(Target, over, written, false, true);
+        self.splice(Target, over, written, true);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
