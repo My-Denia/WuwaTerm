@@ -683,59 +683,40 @@ They do not prove a current Hosted deployment, physical VPS binding, model
 reliability or public uptime. Browser acceptance and live probes are separate
 evidence and must be labelled with their observation time.
 
-### Deploying a new version without dropping the previous chunks
+### Keeping an open manuscript working through a deployment
 
-Sites serves one immutable deployment at a time, and the client chunks carry
-content hashes in their file names. A tab, a back/forward entry or a refresh
-already in flight can still hold the previous HTML after a switch and ask for
-the previous chunks. When those URLs 404 the old page fails to load; reloading
-it by hand discards page state, so an unsaved manuscript is at risk. Stage the
-new `public-build-dist` artifact with the previous artifact's unique hashed
-JavaScript chunks before deploying:
+An open tab can request a stylesheet, the editor or a worker from the
+previous version. The public build gives each a content-specific path. The
+page verifies the editor once and sends its compiled module to workers.
+Each worker still owns its memory.
 
-1. Download the `public-build-dist` artifact of the Web CI run for the commit
-   being deployed, and the one for the version the live Site was built from
-   (the deployment record names it). Check each zip against the digest GitHub
-   reports for that artifact.
-2. Extract both into empty directories, for example `/tmp/sites-48` and
-   `/tmp/sites-47`.
-3. From the repository root, stage the deployment directory:
+1. Download both original `public-build-dist` artifacts from Web CI. Match
+   each ZIP to its GitHub digest and extract into separate directories.
+   Keep the live deployment available for rollback.
+2. Stage the previous version's immutable assets in the new build.
 
    ~~~sh
-   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47 --dry-run
-   node web/scripts/stage-sites-dist.mjs --current /tmp/sites-48 --previous /tmp/sites-47
+   node web/scripts/stage-sites-dist.mjs --current /tmp/current --previous /tmp/previous --dry-run
+   node web/scripts/stage-sites-dist.mjs --current /tmp/current --previous /tmp/previous
    ~~~
 
-   The public Web is a Vite/vinext build. Starting at the previous
-   `vinext-client-entry-manifest.json`, the script follows quoted relative ESM
-   specifiers (static, re-export and dynamic `import()`) and `new URL(...,
-   import.meta.url)` static asset references with a visited set, and copies
-   only the reachable `client/_next/static/chunks/<hash>.js` chunks and
-   `client/_next/static/workers/<name>-<hash>.js` workers the new artifact
-   lacks. An asset the previous entry graph cannot reach is left behind. It
-   writes the bytes it already read with flag `wx`, so an existing path is
-   never overwritten; a same-named chunk or worker with identical bytes is
-   skipped, while one with different content, a symlink, a missing dependency
-   or a path outside `client/_next/static` aborts before anything is written.
-   Non-JavaScript specifiers (`./package.json`, `./x.jsx`, `./x.js.map`) are
-   ignored. Run it again after a successful merge: it is idempotent and still
-   walks the previous graph.
-4. Deploy the staged directory through the existing Sites procedure, keeping
-   the previous version for rollback, and read back that the retained chunk
-   URLs answer 200.
+   Vite writes `site-assets.sha256` beside the client and server trees.
+   It covers the client chunks, workers, styles and WASM of that build.
+   Staging verifies both inventories and rejects collisions, symlinks,
+   missing files and changes before copying. It keeps the current inventory
+   intact, so repeated staging carries just one previous generation.
+3. Deploy through the existing Sites procedure. Check both generations' URLs
+   against the recorded hashes. Open a long document and verify it can still
+   be saved and reviewed when further WASM fetches are blocked after startup.
 
-CI keeps the artifact for seven days. Before it expires, retain that version's
-original client tree (at least `client/_next/static/` and the entry manifest)
-with the deployment record. When the artifact is gone, pass the retained
-directory as `--previous`; the script reads only the entry manifest and what it
-reaches from there. After the deployment, replace the retained tree with the
-new version's original client tree. Keep one generation: the walk starts at
-the entry manifest, so an older generation already merged into the retained
-tree is not carried forward, but rotating instead of growing keeps the input
-honest and small.
+CI keeps the artifact for seven days. Keep the original `client/_next/static`
+and `site-assets.sha256` with the deployment record. When the CI artifact
+expires, use those files
+as `--previous`. For a previous build predating this inventory, use its own
+staging procedure for the old chunks and verify the old CSS and editor
+separately against the original ZIP.
 
-The retained chunks are immutable, so they only cost storage. This staging
-step changes nothing in the Web CI build, the self-host packages or D1. If the
+Staging changes no self-host packages, local workbenches or D1 data. If the
 previous version was withdrawn for a security reason (a vulnerable or
 malicious chunk, a leaked secret), do not reuse its assets: deploy the new
 artifact alone, or remove the affected files first.

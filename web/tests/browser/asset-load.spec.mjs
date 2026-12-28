@@ -11,7 +11,8 @@ test.skip(process.env.WUWATERM_BROWSER_BUILT !== '1', 'needs the built artifact'
 const words = msg('zh').errorPage;
 const notice = page => page.locator('#wuwaterm-load-notice');
 const missing = { status: 404, body: '' };
-const isProbe = request => request.resourceType() === 'fetch';
+// The editor also fetches a static resource, independently of the load guard.
+const isProbe = request => request.resourceType() === 'fetch' && /\.(?:js|css)$/u.test(new URL(request.url()).pathname);
 
 // Counts documents and the guard's probes, and runs its 3 s interval in half a second.
 async function open(page, options = {}) {

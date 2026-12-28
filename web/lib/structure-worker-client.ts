@@ -135,15 +135,17 @@ type PendingRequest = {
   cleanup: () => void;
 };
 
-/**
- * Resolve the same-origin WASM URL with self-host basePath and a short SHA-256
- * cache-busting query so browser/CDN caches track kernel updates cleanly.
- */
+// Only the public production build names its immutable binary in the path.
+// Self-host and bundled Core distributions keep their established archive paths.
+declare const __WUWATERM_SITE_KERNEL__: string;
+
 export function resolveStructureKernelWasmUrl(
   baseHref?: string,
   sha256 = STRUCTURE_KERNEL_WASM_SHA256,
 ): string | null {
-  const path = `${workbenchPath(STRUCTURE_KERNEL_WASM_PATH)}?v=${sha256.slice(0, 12)}`;
+  const path = typeof __WUWATERM_SITE_KERNEL__ === 'string'
+    ? __WUWATERM_SITE_KERNEL__
+    : `${workbenchPath(STRUCTURE_KERNEL_WASM_PATH)}?v=${sha256.slice(0, 12)}`;
   const origin = baseHref ?? globalThis.location?.href;
   if (!origin) return null;
   try {
