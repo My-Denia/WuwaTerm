@@ -387,10 +387,19 @@ impl Document {
             }
             i = end;
         }
-        // Keep the independent request boundaries of a partly prefilled
-        // manuscript. Marking and landing still operate on the whole free
-        // range, even if Core further splits a request for its own limit.
-        if detail && items.iter().any(|u| u.record.origin == Memory) {
+        if detail && !self.orphans.is_empty() {
+            if let Some(span) = plan.done.first().map(|d| [d.start, d.end]) {
+                warn(&mut plan, s, span, "mismatch")
+            }
+        }
+        plan
+    }
+
+    // File slots and TM prefills need separate replies. Plain prose may
+    // still be translated together, then kept as one bilingual unit.
+    pub(super) fn detailed_plan(&self, split: bool) -> Plan {
+        let mut plan = self.plan(true);
+        if split || self.units.iter().any(|u| u.record.origin == Memory) {
             for slot in std::mem::take(&mut plan.pending) {
                 let units = self.slice([slot.start, slot.end]);
                 if slot.replace.is_some() || units.len() < 2 {
@@ -407,11 +416,6 @@ impl Document {
                     start = pair[1].s[0];
                 }
                 plan.pending.push(Slot { start, ..slot });
-            }
-        }
-        if detail && !self.orphans.is_empty() {
-            if let Some(span) = plan.done.first().map(|d| [d.start, d.end]) {
-                warn(&mut plan, s, span, "mismatch")
             }
         }
         plan
@@ -451,17 +455,34 @@ impl Document {
         }
         Err(INVALID.into())
     }
-    pub(super) fn mark(&mut self) {
-        self.tickets = Arc::new(
-            self.plan(false)
-                .pending
-                .iter()
-                .map(|slot| Ticket {
-                    at: [slot.start, slot.end],
-                    sent: slot.start,
-                })
-                .collect(),
-        );
+    // A reply may land on exactly one dispatched range or part of it.
+    // A broader pending gap is not authority to fill neighbouring cells.
+    pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>) -> Result<()> {
+        let pending = self.plan(false).pending;
+        let mut tickets = vec![];
+        if let Some(ranges) = ranges {
+            let mut end = 0;
+            for at in ranges {
+                let i = pending.partition_point(|p| p.end <= at[0]);
+                if at[0] < end
+                    || at[0] >= at[1]
+                    || !pending
+                        .get(i)
+                        .is_some_and(|p| includes([p.start, p.end], at))
+                {
+                    return Err(INVALID.into());
+                }
+                tickets.push(Ticket { at, sent: at[0] });
+                end = at[1];
+            }
+        } else {
+            tickets.extend(pending.iter().map(|p| Ticket {
+                at: [p.start, p.end],
+                sent: p.start,
+            }));
+        }
+        self.tickets = Arc::new(tickets);
+        Ok(())
     }
     pub(super) fn asked(&self) -> bool {
         self.plan(false)
@@ -779,7 +800,7 @@ impl Document {
             }
             self.fill();
         } else {
-            self.mark();
+            self.mark(None)?;
             for (source, over, value) in matches {
                 let word = value.trim_matches(space);
                 if over.is_some() {
