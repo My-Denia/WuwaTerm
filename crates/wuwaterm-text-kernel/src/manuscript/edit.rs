@@ -65,6 +65,7 @@ impl Cut {
 
 impl Document {
     pub(super) fn edits(&mut self, edits: Vec<Edit>) -> Result<()> {
+        let mut target_removed = false;
         for Edit {
             side,
             start,
@@ -75,6 +76,7 @@ impl Document {
             inferred,
         } in edits
         {
+            target_removed |= side == Target && start < end;
             let mut r = [start, end];
             if start > end || end > self.body(side).len_chars() {
                 return Err(INVALID.into());
@@ -134,6 +136,17 @@ impl Document {
                 }
             }
             self.splice(side, r, &text, false, transfer.filter(|s| !s.is_empty()));
+        }
+        // A partial replacement can leave a source with no reliable partner.
+        // Once the author clears the translation, there is no loose text to
+        // guard. Decide after all editor splices, not halfway through a move.
+        if target_removed && !ink(&self.target, whole(&self.target)) {
+            self.inferred = false;
+            for u in Arc::make_mut(&mut self.units) {
+                if u.record.origin == Doubt {
+                    u.reset(Pending);
+                }
+            }
         }
         Ok(())
     }
@@ -536,9 +549,6 @@ impl Document {
         }
         if fill && !program {
             self.fill()
-        }
-        if side == Target && self.target.len_chars() == 0 {
-            self.inferred = false;
         }
         if side == Source
             && !program
