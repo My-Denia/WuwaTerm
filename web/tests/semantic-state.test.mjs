@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
-  addSegmentResult, emptySemantic, freshSemantic, issueStatus, longHoldsWork, mapSemanticEdit, occurrenceKey, placedOccurrence, reconcileState, upsertDecision,
+  addSegmentResult, emptySemantic, semanticSegmentViews, issueStatus, longHoldsWork, mapSemanticEdit, occurrenceKey, placedOccurrence, reconcileState, upsertDecision,
 } from '../lib/semantic-state.js';
 import { longFromWorkfile } from '../lib/long-review.ts';
 import { makeSemanticDecision } from '../lib/semantic-decisions.js';
@@ -88,8 +88,12 @@ test('every edit reconciles the long state, including a direction change that le
   assert.ok(turned.long.records.every(r => r.choices.every(c => !c.confirmed)));
   // A texts-only call (no direction or alignments) leaves the long state as it is.
   assert.equal(mapSemanticEdit(state, { source: draft.source, target: draft.target }, { source: draft.source, target: `${draft.target}x` }).long, state.long);
-  // A newly installed long draft starts with one pending record per segment.
-  const fresh = freshSemantic(draft);
-  assert.deepEqual(fresh.long.records.map(r => r.status), state.long.records.map(() => 'pending'));
+  // Every window is pending on demand. No phantom records on every undo step.
+  const fresh = emptySemantic();
+  const changed = mapSemanticEdit(fresh, draft, { ...draft, target: draft.target + '!' });
+  assert.equal(changed, fresh);
+  assert.deepEqual(fresh.long.records, []);
+  assert.deepEqual(semanticSegmentViews(draft, fresh, null).items.map(r => r.record.state),
+    state.long.records.map(() => 'pending'));
   assert.equal(longHoldsWork(fresh.long), false);
 });

@@ -543,7 +543,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       deferred.semantic.placed.length === 0
       && deferred.semantic.results.length === 0
       && deferred.semantic.long.records.length === 0
-      && !deferred.longDocument
+      && (!deferred.longDocument || !reviewOpen)
     ) {
       return EMPTY_PAIR_VIEWS;
     }
@@ -553,13 +553,13 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       deferred.basis,
       deferred.reviewFeatures,
     ) as { items: PairView[] }).items;
-  }, [quick, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures, deferred.longDocument]);
+  }, [quick, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures, deferred.longDocument, reviewOpen]);
   const layer2 = useMemo(() => {
     if (quick || deferred.semantic.placed.length === 0) return EMPTY_LAYER2;
     return layerTwoCounts(layerTwoRows(deferred.semantic, deferredPairViews, layer1));
   }, [quick, deferred.semantic, deferredPairViews, layer1]);
   const segmentStatusRows = useMemo(
-    () => (quick || activeTab !== 'review'
+    () => (quick || !reviewOpen || activeTab !== 'review'
       ? EMPTY_SEGMENT_STATUS_ROWS
       : buildSegmentStatusRows({
           draft: effectiveReviewDraft.draft,
@@ -571,7 +571,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           tmEntries: tm.tmEntries,
           pendingSource: doc.pendingTranslateSources(run),
         })),
-    [quick, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
+    [quick, reviewOpen, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
   const segmentRowStamp = effectiveReviewDraft;
   const segmentRowsStale = !isSegmentRowSnapshotCurrent(

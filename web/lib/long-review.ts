@@ -731,6 +731,13 @@ export function emptyLong(): LongState {
   return { records: [], history: [], progress: { current: null, completed: [] } };
 }
 
+/** An unchecked draft has no per-window state to move or save. Create
+ * pending entries on the first check or explicit cursor change only. */
+export function withReviewRecords(long: LongState, draft: Draft): LongState {
+  if (long.records.length || !isLong(draft)) return long;
+  return { ...long, records: segmentInputs(draft).items.map((item, i) => pendingRecord(i, item)) };
+}
+
 /** Only an old file can need content-based recovery. During editing the
  * native document follows the original source occurrence through the splice. */
 function reviewMap(
@@ -798,6 +805,7 @@ export function longFromWorkfile(parsed: {
   const draft: Draft = givenDraft ?? { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
   const saved = (parsed.segments ?? []) as RuntimeRecord[];
   const history = (parsed.segment_choice_history ?? []).map(e => historyEntry(e, e.source_hash));
+  if (!saved.length && !history.length) return emptyLong();
   if (!isLong(draft)) {
     for (const r of saved) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
@@ -959,17 +967,16 @@ export function reviewIndex(from: Draft, index: number, to: Draft): SegmentIndex
 /** A review may finish after the undo snapshot was taken. Keep only the
  * check for an intact occurrence, never the later user's decisions. */
 export function carryChecks(later: LongState, from: Draft, snapshot: LongState, to: Draft): LongState {
-  if (later === snapshot || !later.records.some(r => r.status === 'done')
-    || !snapshot.records.some(r => r.status === 'pending')) return snapshot;
+  if (later === snapshot || !later.records.some(r => r.status === 'done') || !isLong(to)) return snapshot;
   let records = snapshot.records;
   for (const old of later.records) {
     if (old.status !== 'done') continue;
     const index = reviewIndex(from, old.index, to);
-    if (index === null || records[index]?.status !== 'pending') continue;
-    const { choices } = records[index];
+    if (index === null || (records.length && records[index]?.status !== 'pending')) continue;
+    const choices = records[index]?.choices ?? [];
     const item = segmentInputs(to).items[index];
     if (!reusable(old, item, to) || JSON.stringify(choices) !== JSON.stringify(old.choices)) continue;
-    if (records === snapshot.records) records = [...records];
+    if (records === snapshot.records) records = records.length ? [...records] : withReviewRecords(snapshot, to).records;
     records[index] = { ...old, ...item.range, index, choices };
   }
   return records === snapshot.records ? snapshot : { ...snapshot, records };
@@ -984,8 +991,8 @@ export function carryChecks(later: LongState, from: Draft, snapshot: LongState, 
 function recordState(long: LongState, index: number, ctx: Context): { state: 'pending' | 'saved' | 'current' | 'stale'; ready: boolean; needsCheck: boolean } | null {
   const record = long.records[index];
   const item = segmentInputs(ctx.draft).items[index];
-  if (!record || !item) return null;
-  const state = stateOf(record, item, ctx);
+  if (!item || (!record && !isLong(ctx.draft))) return null;
+  const state = record ? stateOf(record, item, ctx) : 'pending';
   const ready = item.pair.status === 'ready';
   return { state, ready, needsCheck: ready && (state === 'pending' || state === 'stale') };
 }
@@ -999,7 +1006,7 @@ function recordState(long: LongState, index: number, ctx: Context): { state: 'pe
 export function recordView(long: LongState, index: number, ctx: Context): RecordView | null {
   const record = long.records[index];
   const derived = recordState(long, index, ctx);
-  if (!record || !derived) return null;
+  if (!derived) return null;
   const { state } = derived;
   const view = (c: Choice): ChoiceView => (state === 'pending' ? 'waiting' : !c.confirmed ? 'needs_reconfirmation' : state === 'current' ? 'applies' : 'waiting');
   return {
@@ -1007,7 +1014,7 @@ export function recordView(long: LongState, index: number, ctx: Context): Record
     ready: derived.ready,
     needsCheck: derived.needsCheck,
     finished: completedSetOf(long.progress.completed).has(segmentIndex(index)),
-    choices: record.choices.map(c => ({ ...c, view: view(c) })),
+    choices: (record?.choices ?? []).map(c => ({ ...c, view: view(c) })),
   };
 }
 
@@ -1019,9 +1026,9 @@ export function probeIndex(long: LongState, ctx: Context): SegmentIndex | null {
   const needs = (i: number): boolean => recordState(long, i, ctx)?.needsCheck === true;
   const { current } = long.progress;
   if (current !== null && needs(current)) return current;
-  const first = long.records.findIndex((_, i) => needs(i));
-  if (first >= 0) return segmentIndex(first);
   const { items } = segmentInputs(ctx.draft);
+  const first = items.findIndex((_, i) => needs(i));
+  if (first >= 0) return segmentIndex(first);
   const fallback = current ?? 0;
   if (items[fallback]?.pair.status === 'ready' && long.records[fallback]) return segmentIndex(fallback);
   const ready = items.findIndex((item, i) => item.pair.status === 'ready' && long.records[i]);
@@ -1036,7 +1043,7 @@ export function termPlan(long: LongState, ctx: Context): {
   order: SegmentIndex[];
   cost: number;
 } {
-  const views = long.records.map((_, index) => recordState(long, index, ctx));
+  const views = segmentInputs(ctx.draft).items.map((_, index) => recordState(long, index, ctx));
   const due: SegmentIndex[] = views.flatMap((view, index) => (view?.needsCheck ? [segmentIndex(index)] : []));
   const saved = views.filter(view => view?.state === 'saved' && view.ready).length;
   const probe = ctx.basis === null && (due.length > 0 || saved > 0) ? probeIndex(long, ctx) : null;
@@ -1070,7 +1077,7 @@ export function segmentRequest(
 ): SegmentRequest | null {
   const record = long.records[index];
   const item = segmentInputs(ctx.draft).items[index];
-  if (!record || !item || item.pair.status !== 'ready') return null;
+  if (!item || item.pair.status !== 'ready' || !isLong(ctx.draft)) return null;
   const body: Record<string, unknown> = { source: item.sourceCore, target: item.targetCore, direction: directionOf(ctx.draft), review_version: 'review-v2' };
   // A request body is the caller's to keep: hand out spans of its own, never the cached input's.
   if (item.alignments !== null) {
@@ -1080,7 +1087,7 @@ export function segmentRequest(
     }));
   }
   const basis = ctx.basis;
-  const resolutions = withResolutions && isBasis(basis) ? resolutionsOf(record.choices) : [];
+  const resolutions = withResolutions && record && isBasis(basis) ? resolutionsOf(record.choices) : [];
   if (resolutions.length && basis) {
     body.resolutions = resolutions;
     body.resolution_context = {
@@ -1132,6 +1139,7 @@ export function applyResult(
   if (repObj?.source_revision !== sourceHash || repObj?.target_revision !== targetHash) {
     return { long, basis: ctx.basis, secondRequest: false, error: 'response_invalid' };
   }
+  long = withReviewRecords(long, ctx.draft);
   const basis = basisOfReport(report);
   const nextBasis: SessionBasis = basis ?? false;
   const out = (
@@ -1360,7 +1368,7 @@ function writeRecord(record: RuntimeRecord | null, item: SegmentInput, index: nu
  */
 export function workfileParts(long: LongState, draft: Draft, ctx: { basis: SessionBasis }) {
   const history = long.history.map(e => historyEntry(e, e.source_hash));
-  if (!isLong(draft)) return { segments: [], segment_choice_history: history, progress: { current: null, completed: [] } };
+  if (!long.records.length || !isLong(draft)) return { segments: [], segment_choice_history: history, progress: { current: null, completed: [] } };
   const { items, version } = segmentInputs(draft);
   if (long.records.length !== items.length && long.records.length > 0) {
     throw Object.assign(new Error('long-mode records do not match the segments'), { code: 'long_state_out_of_sync' });
@@ -1609,9 +1617,8 @@ export function splitAmbiguousSegments(segments: readonly TermSegment[]): { judg
  */
 export function uncheckedTermSegments(long: LongState, ctx: Context): UncheckedSegment[] {
   const { items } = segmentInputs(ctx.draft);
-  return long.records.flatMap((record, index): UncheckedSegment[] => {
-    const item = items[index];
-    return item && item.pair.status === 'ready' && !record.result ? [{ index: segmentIndex(index), sourceCore: item.sourceCore }] : [];
+  return items.flatMap((item, index): UncheckedSegment[] => {
+    return item.pair.status === 'ready' && !long.records[index]?.result ? [{ index: segmentIndex(index), sourceCore: item.sourceCore }] : [];
   });
 }
 

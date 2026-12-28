@@ -608,7 +608,7 @@ export function manuscriptBody(
   // Without the state the alignments are all a file says about what is translated; the records follow what it keeps.
   const alignments = alignmentsForCopy(nextDraft);
   const draft = state ? nextDraft : { ...nextDraft, alignments };
-  const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
+  const long = draft === nextDraft || !semantic.long.records.length ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
   const listed = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft);
   const base = {

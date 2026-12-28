@@ -354,7 +354,8 @@ test('uncheckedTermSegments lists the ready segments that hold no result, with t
   assert.deepEqual(L.uncheckedTermSegments(long, ctx).map(u => u.index), [0, 1, 2, 3]);
   assert.equal(L.uncheckedTermSegments(long, ctx)[1].sourceCore, items[1].sourceCore);
   // A segment that has a result is not listed.
-  const checked = { ...long, records: long.records.map((r, i) => (i === 1 ? { ...r, result: { findings: [], truncated: false } } : r)) };
+  const { records } = L.withReviewRecords(long, draft);
+  const checked = { ...long, records: records.map((r, i) => (i === 1 ? { ...r, result: { findings: [], truncated: false } } : r)) };
   assert.deepEqual(L.uncheckedTermSegments(checked, ctx).map(u => u.index), [0, 2, 3]);
 });
 
