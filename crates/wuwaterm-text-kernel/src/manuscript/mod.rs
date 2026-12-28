@@ -441,37 +441,37 @@ impl Document {
         }
     }
     fn reopen(&mut self, alignments: Option<Vec<Pair>>, confirmed: Vec<Span>) -> Result<()> {
-        let proposed = alignments.is_none();
-        let mut occupied = vec![];
+        self.inferred = alignments.is_none() && ink(&self.target, whole(&self.target));
+        let mut end = 0;
+        let mut targets = vec![];
         for p in alignments.unwrap_or_default() {
-            let Some(t) = p.target else { continue };
-            let (Some(a), Some(b)) = (
-                core(&self.source, p.source.span()),
-                core(&self.target, t.span()),
-            ) else {
+            let Some(s) = core(&self.source, p.source.span()) else {
                 continue;
             };
-            occupied.push((a, b));
+            if s[0] < end {
+                return Err(INVALID.into());
+            }
+            end = s[1];
+            // A source-only row carries its own boundary. It cannot certify
+            // empty target space; the plan checks that before a write.
+            let t = p.target.and_then(|r| core(&self.target, r.span()));
+            let origin = if let Some(t) = t {
+                targets.push(t);
+                if confirmed.iter().any(|r| overlap(*r, t)) {
+                    Hand
+                } else {
+                    Imported
+                }
+            } else {
+                Pending
+            };
+            Arc::make_mut(&mut self.units).push(self.session.unit(s, t, origin));
         }
-        if !occupied.is_empty() {
-            let seeds = occupied
-                .into_iter()
-                .map(|([start, end], [left, right])| Seed {
-                    start,
-                    end,
-                    left,
-                    right,
-                    drafted: false,
-                    human: confirmed.iter().any(|r| overlap(*r, [left, right])),
-                    baseline: None,
-                    refs: vec![],
-                })
-                .collect();
-            self.seed(seeds)?;
-        } else {
-            self.fill();
-            self.inferred = proposed && ink(&self.target, whole(&self.target));
+        targets.sort();
+        if targets.windows(2).any(|w| overlap(w[0], w[1])) {
+            return Err(INVALID.into());
         }
+        self.fill();
         Ok(())
     }
 }
