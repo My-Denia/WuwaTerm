@@ -624,7 +624,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   };
   const sm = semanticMsg(lang);
   const compare = part && !busy && <div className="long-translate" data-testid="unchanged-passage">
-    <p role="status">{sm.unchanged}</p>
+    <p role="status">{fill(sm.unchanged, { n: part.index + 1 })}</p>
     <div className="actions">
       <button type="button" onClick={() => {
         if (doc.getSnapshot().draft !== draft) return;

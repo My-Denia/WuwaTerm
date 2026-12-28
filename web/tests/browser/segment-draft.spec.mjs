@@ -78,7 +78,7 @@ for (const width of [390, 1440]) test(`compare an unchanged delivery and retry j
   const last = await heldStream(page, 3);
   await expect(alert).toHaveCount(0);
   await last.finish('Last.');
-  await expect(alert).toContainText(s.unchanged);
+  await expect(alert).toContainText(s.unchanged.replace('{n}', '2'));
   await expect(page.getByText(s.notices.translateRunDone, { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('translate-run')).toHaveCount(0);
   await click(s.compareUnchanged);
