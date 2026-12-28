@@ -213,6 +213,23 @@ fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
 }
 
 #[test]
+fn a_later_memory_fill_inside_the_previous_separator_keeps_the_following_word_apart() {
+    let d = change(
+        &open("甲 乙丙", "three"),
+        json!({"op":"align","action":"align","pairs":[{"source":{"start":3,"end":4},"target":{"start":0,"end":5}}]}),
+    );
+    let next = reuse(
+        &d,
+        json!([[[0, 1], null, "one"], [[2, 3], null, "two"]]),
+        json!([[0, 0, "one two "]]),
+    );
+    assert_eq!(
+        read(&next, json!({"op":"text","side":"target"})),
+        "one two three"
+    );
+}
+
+#[test]
 fn memory_writes_on_both_sides_of_a_replacement_share_the_original_coordinates() {
     let base = change(
         &open("甲\n\n乙\n\n丙\n\n丁", "B"),

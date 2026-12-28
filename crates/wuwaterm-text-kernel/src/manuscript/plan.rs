@@ -169,25 +169,7 @@ impl Document {
                 return;
             }
         }
-        let mut at = if after.is_none() {
-            hi
-        } else {
-            lo.max(line_start(t, hi))
-        };
-        if let Some(next) = after {
-            let gap = text(s, [b, next[0]]);
-            if !ink(t, [lo, hi]) && gap.contains(['\n', '\r']) {
-                let have = text(t, [lo, at]);
-                let sep = separator(&gap);
-                if let Some(rest) = have.strip_suffix(sep) {
-                    if before.is_none() || rest.contains(['\n', '\r']) {
-                        at -= sep.chars().count()
-                    }
-                }
-            } else if ink(t, [at, hi]) {
-                at = hi
-            }
-        }
+        let at = self.gap_at(b, before, after);
         let end = if !ink(s, [b, s.len_chars()]) {
             s.len_chars()
         } else {
@@ -201,6 +183,29 @@ impl Document {
             before,
             after,
         });
+    }
+
+    fn gap_at(&self, b: usize, before: Option<Span>, after: Option<Span>) -> usize {
+        let (s, t) = (&self.source, &self.target);
+        let Some(next) = after else {
+            return t.len_chars();
+        };
+        let lo = before.map_or(0, |prev| prev[1]);
+        let hi = next[1];
+        let mut at = lo.max(line_start(t, hi));
+        let gap = text(s, [b, next[0]]);
+        if !ink(t, [lo, hi]) && gap.contains(['\n', '\r']) {
+            let have = text(t, [lo, at]);
+            let sep = separator(&gap);
+            if let Some(rest) = have.strip_suffix(sep) {
+                if before.is_none() || rest.contains(['\n', '\r']) {
+                    at -= sep.chars().count()
+                }
+            }
+        } else if ink(t, [at, hi]) {
+            at = hi
+        }
+        at
     }
 
     fn done_row(&self, unit: &Unit, target: Span) -> Done {
@@ -657,67 +662,98 @@ impl Document {
             prev = s[1];
         }
 
-        // Several choices in one gap share its two seams. A blank target
-        // is just one such gap, even across deliberately skipped passages.
-        let empty = !ink(&self.target, whole(&self.target));
-        let mut added = Vec::with_capacity(ready.len());
-        let mut writes = vec![];
-        for group in ready.chunk_by(|a, b| {
-            matches!((a.3, b.3), (Some(x), Some(y))
-                if x.before == y.before && x.after == y.after)
-        }) {
-            let first = added.len();
-            let mut body = String::new();
-            let mut at = 0;
-            let mut previous = None;
-            for &(s, _, word, _) in group {
-                if let Some(last) = previous {
-                    let gap = text(&self.source, [last, s[0]]);
+        // Resolve every insertion against its actual neighbours. Work in
+        // target order so a later change never moves an earlier translation.
+        let size = self.target.len_chars();
+        ready.sort_by_key(|&(_, t, _, slot)| {
+            t.unwrap_or_else(|| [slot.and_then(|p| p.after).map_or(size, |r| r[1]); 2])
+        });
+        let mut added: Vec<Unit> = Vec::with_capacity(ready.len());
+        let mut edits: Vec<[usize; 3]> = vec![];
+        let mut blank = (!ink(&self.target, whole(&self.target))).then(String::new);
+        let (mut old, mut live) = (0usize, 0usize);
+        let mut previous_gap = None;
+        for (s, t, word, slot) in ready {
+            let pos = |x: usize| x.checked_sub(old).map(|p| live + p).ok_or(INVALID);
+            let key = slot.map(|p| (p.before, p.after));
+            let len = word.chars().count();
+            let from = if let Some(body) = &mut blank {
+                if let Some(prev) = added.last() {
+                    let gap = text(&self.source, [prev.s[1], s[0]]);
                     let line: String = breaks(&gap[gap.trim_end_matches(space).len()..])
                         .take(2)
                         .collect();
                     let join = if line.is_empty() && gap.chars().any(space) {
-                        seam(&body, word)
+                        seam(body, word)
                     } else {
                         line.as_str()
                     };
                     body.push_str(join);
-                    at += join.chars().count();
+                    live += join.chars().count();
                 }
                 body.push_str(word);
-                let end = at + word.chars().count();
-                let mut u = self.session.unit(s, Some([at, end]), Memory);
-                if let Some(old) = self
-                    .slice(s)
-                    .first()
-                    .filter(|u| core(&self.source, u.s) == Some(s))
-                {
-                    Arc::make_mut(&mut u.record).id = old.record.id.clone();
-                }
-                added.push(u);
-                at = end;
-                previous = Some(s[1]);
-            }
-            let (over, lead) = if let Some(t) = group[0].1 {
-                (t, 0)
-            } else if empty {
-                (whole(&self.target), 0)
+                live += len;
+                live - len
             } else {
-                let slot = group[0].3.ok_or(INVALID)?;
-                let range = [group[0].0[0], previous.unwrap()];
-                let (x, prefix, suffix) = self.insertion(slot, range, &body);
-                body.insert_str(0, &prefix);
-                body.push_str(&suffix);
-                ([x, x], prefix.chars().count())
+                let ([x, y], prefix, suffix) = if let Some([a, b]) = t {
+                    ([pos(a)?, pos(b)?], String::new(), String::new())
+                } else {
+                    let mut gap = slot.ok_or(INVALID)?.clone();
+                    if previous_gap == key {
+                        let u = added.last().ok_or(INVALID)?;
+                        gap.before = Some([u.s[1], u.t.ok_or(INVALID)?[1]]);
+                    } else if let Some(p) = &mut gap.before {
+                        p[1] = pos(p[1])?;
+                    }
+                    if let Some(p) = &mut gap.after {
+                        p[1] = pos(p[1])?;
+                    }
+                    gap.at = self.gap_at(gap.end, gap.before, gap.after);
+                    let (x, pre, post) = self.insertion(&gap, s, word);
+                    ([x, x], pre, post)
+                };
+                let written = format!("{prefix}{word}{suffix}");
+                let count = written.chars().count();
+                if x < live || x == live && x == y && previous_gap == key {
+                    // The last insertion may have included the separator
+                    // after this one. Both belong to the same old position.
+                    if x != y
+                        || previous_gap != key
+                        || x < added.last().ok_or(INVALID)?.t.ok_or(INVALID)?[1]
+                    {
+                        return Err(INVALID.into());
+                    }
+                    edits.last_mut().ok_or(INVALID)?[2] += count;
+                    live += count;
+                } else {
+                    let a = old + (x - live);
+                    old = a + (y - x);
+                    edits.push([a, old, count]);
+                    live = x + count;
+                }
+                if x < y {
+                    self.target.remove(x..y);
+                }
+                self.target.insert(x, &written);
+                x + prefix.chars().count()
             };
-            writes.push((over, body, lead, first..added.len()));
+            let mut u = self.session.unit(s, Some([from, from + len]), Memory);
+            if let Some(old) = self
+                .slice(s)
+                .first()
+                .filter(|u| core(&self.source, u.s) == Some(s))
+            {
+                Arc::make_mut(&mut u.record).id = old.record.id.clone();
+            }
+            added.push(u);
+            previous_gap = key;
         }
-        writes.sort_by_key(|w| w.0);
-        let changes = review::Changes::new(
-            writes
-                .iter()
-                .map(|([a, b], body, ..)| [*a, *b, body.chars().count()]),
-        )?;
+        if let Some(body) = blank {
+            self.inferred = false;
+            self.target = Rope::from_str(&body);
+            edits.push([0, size, live]);
+        }
+        let changes = review::Changes::new(edits)?;
         self.disconnect(&sources, &[], false);
         for u in Arc::make_mut(&mut self.units) {
             if let Some(t) = u.t {
@@ -733,25 +769,12 @@ impl Document {
         };
         Arc::make_mut(&mut self.orphans).retain_mut(shift);
         Arc::make_mut(&mut self.detached).retain_mut(|e| shift(&mut e.range));
-        if empty {
-            self.inferred = false;
-        }
-
-        for (i, ([a, b], body, lead, units)) in writes.iter().enumerate().rev() {
-            let from = changes.start(i) + lead;
-            if a != b {
-                self.target.remove(*a..*b);
-            }
-            self.target.insert(*a, body);
-            for u in &mut added[units.clone()] {
-                u.t = u.t.map(|t| t.map(|p| from + p));
-            }
-        }
         Arc::make_mut(&mut self.units).extend(added);
         self.fill();
-        Ok(writes
+        Ok(changes
+            .0
             .into_iter()
-            .map(|([a, b], body, ..)| (a, b, body))
+            .map(|[a, b, x, y]| (a, b, text(&self.target, [x, y])))
             .collect())
     }
 }
