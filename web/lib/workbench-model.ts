@@ -158,11 +158,10 @@ export type TmRunReceipt = {
   referenced: number;
   staleOrUnknown: number;
   retranslated: number;
-  pendingRetranslate: number;
   demotedByStructureCheck: number;
   demotedSegmentIndices: number[];
-  modelCalls: number;
-  baselineRequests: number;
+  /** Null if a stream ended without Core reporting usage. */
+  modelCalls: number | null;
   termsDbRevision: string | null;
   gameVersion: string | null;
   structureCheckStatus: 'skipped' | 'passed' | 'findings' | 'unavailable' | 'failed';

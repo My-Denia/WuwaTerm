@@ -1,6 +1,6 @@
 'use client';
 
-import { pairingKnown } from '../../lib/draft-ownership';
+import { isTranslated, pairingKnown } from '../../lib/draft-ownership';
 
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
@@ -920,37 +920,23 @@ export function SemanticWorkbench(props: Props) {
         data-reused={tmReceipt.reused}
         data-model-calls={tmReceipt.modelCalls}
         data-retranslated={tmReceipt.retranslated}
-        data-pending-retranslate={tmReceipt.pendingRetranslate}
         data-demoted={tmReceipt.demotedByStructureCheck}
         data-structure-status={tmReceipt.structureCheckStatus}
         role="status"
         aria-live="polite"
       >
-        <h4>{s.tmReceipt.title}</h4>
         <p className="tm-receipt-summary">
-          {fill(s.tmReceipt.summary, {
-            reused: tmReceipt.reused,
-            baseline: tmReceipt.baselineRequests,
-            modelCalls: tmReceipt.modelCalls,
-            retranslated: tmReceipt.retranslated,
-          })}
-          {tmReceipt.pendingRetranslate > 0
-            ? fill(s.tmReceipt.pendingSuffix, { pending: tmReceipt.pendingRetranslate })
-            : ''}
+          {fill(s.tmReceipt.summary, { reused: tmReceipt.reused })}
+          {tmReceipt.modelCalls !== null && !runActive && (tmReceipt.modelCalls > 0 || tmReceipt.retranslated > 0)
+            && fill(s.tmReceipt.calls, { n: tmReceipt.modelCalls })}
         </p>
-        {tmReceipt.modelCalls === 0 && tmReceipt.pendingRetranslate === 0 && (
+        {tmReceipt.modelCalls === 0 && !runActive && isTranslated(draft) && (
           tmReceipt.reused > 0 && tmReceipt.retranslated === 0 ? (
             <p className="tm-receipt-no-model" data-testid="tm-receipt-no-model">{s.tmReceipt.noModelCalled}</p>
           ) : tmReceipt.retranslated > 0 ? (
             <p className="tm-receipt-no-model" data-testid="tm-receipt-no-model">{s.tmReceipt.noModelCalledGeneral}</p>
           ) : null
         )}
-        <p className="track-note">
-          {fill(s.tmReceipt.detail, {
-            referenced: tmReceipt.referenced,
-            stale: tmReceipt.staleOrUnknown,
-          })}
-        </p>
         {tmReceipt.reused > 0 && (
           <p className={tmReceipt.demotedByStructureCheck > 0 ? 'my-memory-recheck-hint' : 'track-note'}>
             {tmReceipt.structureCheckStatus === 'passed'
@@ -965,7 +951,12 @@ export function SemanticWorkbench(props: Props) {
                   })}
           </p>
         )}
-        <p className="track-note">
+        <details>
+          <summary>{s.tmReceipt.title}</summary>
+          <p className="track-note">{fill(s.tmReceipt.detail, {
+            referenced: tmReceipt.referenced, stale: tmReceipt.staleOrUnknown,
+          })}</p>
+          <p className="track-note">
           {tmReceipt.termsDbRevision
             ? tmReceipt.gameVersion
               ? fill(s.tmReceipt.provenance, { rev: tmReceipt.termsDbRevision.slice(0, 12), game: tmReceipt.gameVersion })
@@ -973,7 +964,8 @@ export function SemanticWorkbench(props: Props) {
             : s.tmReceipt.provenanceUnknown}
           {' · '}
           {s.tmReceipt.noTextNote}
-        </p>
+          </p>
+        </details>
       </section>
     )}
     {panelActive && long && !translateBlankLong && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>

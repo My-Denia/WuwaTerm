@@ -1,3 +1,5 @@
+import { isTranslated } from '../lib/draft-ownership.ts';
+import { memorySlots } from '../lib/tm-segment.ts';
 // Unit tests for Part 5: Batch trusted TM reuse & incremental re-translation in WorkbenchController.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -99,7 +101,6 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
 
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.');
-  const { memorySlots } = await import('../lib/tm-segment.ts');
   assert.deepEqual(memorySlots(snap.draft).map(s => s.targetText), snap.draft.target.split('\n\n'));
   assert.equal(route.calls.length, 0);
   assert.equal(calls.filter(c => c.path === '/api/structure-checks').length, 1);
@@ -109,11 +110,9 @@ test('full context_exact + verified_fresh document reuses all 3 segments with 0 
     referenced: 0,
     staleOrUnknown: 0,
     retranslated: 0,
-    pendingRetranslate: 0,
     demotedByStructureCheck: 0,
     demotedSegmentIndices: [],
     modelCalls: 0,
-    baselineRequests: 3,
     termsDbRevision: REV,
     gameVersion: GAME,
     structureCheckStatus: 'passed',
@@ -168,11 +167,9 @@ test('edited third segment reuses untouched first segment, demotes second to exa
     referenced: 1,
     staleOrUnknown: 0,
     retranslated: 2,
-    pendingRetranslate: 0,
     demotedByStructureCheck: 0,
     demotedSegmentIndices: [],
     modelCalls: 2,
-    baselineRequests: 3,
     termsDbRevision: REV,
     gameVersion: GAME,
     structureCheckStatus: 'passed',
@@ -297,7 +294,6 @@ test('explicit alignments with target: null reuses only the null segment with 0 
   assert.equal(snap.draft.target, 'Para 1: ATK +10%.\n\nPara 2: CRIT Rate +20%.\n\nPara 3: Energy Regen +30%.');
   assert.equal(route.calls.length, 0);
   assert.equal(snap.tmReceipt?.reused, 1);
-  assert.equal(snap.tmReceipt?.baselineRequests, 1);
   assert.equal(snap.tmReceipt?.modelCalls, 0);
 });
 
@@ -339,9 +335,8 @@ test('blank draft with short reused paragraph and 1999-scalar unreused paragraph
   assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(199)');
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.retranslated, 2);
-  assert.equal(snap.tmReceipt?.pendingRetranslate, 0);
+  assert.ok(isTranslated(snap.draft));
   assert.equal(snap.tmReceipt?.modelCalls, 2);
-  assert.equal(snap.tmReceipt?.baselineRequests, 3);
 });
 
 test('Finding #1: swapped 10%/20% findings appear in structureViews per segment, survive partial reuse completion, and 64 reused segments stay in 1 batch', async () => {
@@ -544,7 +539,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
   assert.deepEqual(sentTexts(route), [s2, s3Edited]);
   assert.equal(afterUpdate.tmReceipt?.reused, 1);
   assert.equal(afterUpdate.tmReceipt?.retranslated, 2);
-  assert.equal(afterUpdate.tmReceipt?.pendingRetranslate, 0);
+  assert.ok(isTranslated(afterUpdate.draft));
   assert.equal(afterUpdate.tmReceipt?.modelCalls, 2);
 
   // undo() and redo() clear tmReceipt
@@ -562,7 +557,7 @@ test('Finding #6: source-dirty update reuses untouched verified TM segments, and
   assert.equal(doc.getSnapshot().tmReceipt, null);
 });
 
-test('Finding #7: local pool 429/503 rejection on first remaining segment keeps modelCalls=0, retranslated=0, and pendingRetranslate accurate', async () => {
+test('Finding #7: local pool 429/503 rejection on first remaining segment keeps modelCalls=0, retranslated=0, and the non-reused units pending', async () => {
   const { s1, s2, entries } = buildEntries();
   const s3Edited = '第三段：暴击伤害提升 40%。';
   const doc = createWorkbenchController({
@@ -587,7 +582,7 @@ test('Finding #7: local pool 429/503 rejection on first remaining segment keeps 
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.modelCalls, 0, 'locally pool-rejected 429 must not increment modelCalls');
   assert.equal(snap.tmReceipt?.retranslated, 0, 'untranslated segments rejected by pool must not count as completed');
-  assert.equal(snap.tmReceipt?.pendingRetranslate, 2, 'both remaining segments must remain reported as pending');
+  assert.equal(memorySlots(snap.draft).filter(row => row.aligned && !row.targetSpan).length, 2, 'both remaining segments must remain reported as pending');
 });
 
 test('Explicit replacement keeps original 3-paragraph target intact when first remaining request is pool-rejected', async () => {
@@ -994,7 +989,7 @@ test('Item #4: controller refreshes recovered capabilities from fetchCapabilitie
   assert.deepEqual(doc.getSnapshot().capabilities, [CAPABILITY_STRUCTURE_CHECK]);
 });
 
-test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse merged fallback clears pendingRetranslate, and translatePair clears tmReceipt', async () => {
+test('Item #5: dictionary-only responses do not increment modelCalls, a grouped answer can require several calls, and translatePair clears tmReceipt', async () => {
   const { s1, s2, entries } = buildEntries();
   const s3Edited = '末段：纯词典命中。';
 
@@ -1018,7 +1013,7 @@ test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse
   await flushMicrotasks();
   assert.equal(docDict.getSnapshot().tmReceipt?.reused, 1);
   assert.equal(docDict.getSnapshot().tmReceipt?.retranslated, 2);
-  assert.equal(docDict.getSnapshot().tmReceipt?.pendingRetranslate, 0);
+  assert.ok(isTranslated(docDict.getSnapshot().draft));
   assert.equal(docDict.getSnapshot().tmReceipt?.modelCalls, 0, 'dictionary exact/fuzzy/noop replies must not increment modelCalls');
 
   // #5c: single-pair translatePair clears stale tmReceipt on start
@@ -1027,8 +1022,8 @@ test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse
   assert.equal(routeDict.calls.length, beforePair + 1);
   assert.equal(docDict.getSnapshot().tmReceipt, null);
 
-  // #5b: zero-reuse short multi-paragraph doc falling back to merged single blank request clears pendingRetranslate to 0!
-  const routeZero = documentRoute(() => 'T1.\n\nT2.\n\nT3.');
+  // One answer for three paragraphs, after two upstream calls. Only Core knows the count.
+  const routeZero = documentRoute(() => 'T1.\n\nT2.\n\nT3.', { modelCalls: 2 });
   const docZeroReuse = createWorkbenchController({
     initialMode: 'manuscript',
     initialCapabilities: CAPS,
@@ -1042,9 +1037,9 @@ test('Item #5: dictionary-only responses do not increment modelCalls, zero-reuse
   assert.equal(routeZero.calls.length, 1);
   const zSnap = docZeroReuse.getSnapshot();
   assert.equal(zSnap.tmReceipt?.reused, 0);
-  assert.equal(zSnap.tmReceipt?.retranslated, 3);
-  assert.equal(zSnap.tmReceipt?.pendingRetranslate, 0);
-  assert.equal(zSnap.tmReceipt?.modelCalls, 1);
+  assert.equal(zSnap.tmReceipt?.retranslated, 1);
+  assert.ok(isTranslated(zSnap.draft));
+  assert.equal(zSnap.tmReceipt?.modelCalls, 2);
 });
 
 test('PRRT_kwDOVe07hM68z371: oversized (3001-scalar & 2100-scalar) explicit alignment + 2 short TM-reused paragraphs preserve bounded splits AND per-alignment short checks', async () => {

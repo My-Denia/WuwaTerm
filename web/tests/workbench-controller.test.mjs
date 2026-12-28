@@ -1599,7 +1599,9 @@ test('a translation that did not arrive is not charged again by a page opened la
   const characters = Array.from(PIECES.join('')).length;
 
   // Everything is charged for, and the browser gets none of it.
+  const tickets = [];
   const lost = await manuscript({ site: async (_path, input, options) => {
+    tickets.push(options.run);
     await (await proxyDocumentTranslationRequest({ ...lost, input, run: options.run })).text();
     throw new TypeError('network error');
   } });
@@ -1608,8 +1610,10 @@ test('a translation that did not arrive is not charged again by a page opened la
   await waitUntil(() => lost.doc.getSnapshot().run.phase === 'stopped', 500);
   assert.equal(lost.DB.row().character_used, characters);
   lost.doc.dispose();
+  assert.deepEqual([...stored.values()], tickets);
 
   const site = async (_path, input, options) => {
+    tickets.push(options.run);
     lost.DB.advance(60);
     return proxyDocumentTranslationRequest({ ...lost, input, run: options.run });
   };
@@ -1618,11 +1622,13 @@ test('a translation that did not arrive is not charged again by a page opened la
   doc.editText('source', PIECES.join('\n\n'));
   doc.startTranslateRun();
   await translated();
+  assert.equal(tickets[1], tickets[0]);
   assert.equal(lost.DB.row().character_used, characters);
   assert.equal(stored.size, 0, 'nothing is left in the browser once all of it has arrived');
   doc.editText('target', '');
   doc.startTranslateRun();
   await translated();
+  assert.notEqual(tickets.at(-1), tickets[0]);
   assert.equal(lost.DB.row().character_used, 2 * characters, 'asked for anew');
   doc.dispose();
 

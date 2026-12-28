@@ -344,7 +344,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const delivery = references && receiptAt(nextDraft, unitCore.start);
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
-    const countModelCall = plan.trackTmModelCalls && segKind === 'llm';
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     if (!staged) plan.expectedTarget = nextTarget;
@@ -367,12 +366,10 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       references,
       requestId: requestId || null,
     } : null;
-    const receipt = plan.trackTmModelCalls && activeReceipt ? {
-      ...activeReceipt,
-      modelCalls: activeReceipt.modelCalls + (countModelCall ? 1 : 0),
-      retranslated: done ? Math.max(0, activeReceipt.baselineRequests - activeReceipt.reused) : activeReceipt.retranslated + 1,
-      pendingRetranslate: done ? 0 : Math.max(0, activeReceipt.pendingRetranslate - 1),
-    } : undefined;
+    // One response can cover several source paragraphs or a fraction of
+    // one. Its kind is not a measure of the number of upstream calls.
+    const receipt = plan.tmBasis && activeReceipt
+      ? { ...activeReceipt, modelCalls: null, retranslated: plan.received } : undefined;
     // The staged unit snapshot is the resume cursor. A truncated stream
     // must never replace the user's entire translation with its first page.
     let undoSerial: number | null = null;
@@ -407,8 +404,17 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     }
     return true;
   };
+  const priorCalls = (plan.staged?.tmReceipt ?? host.getState().tmReceipt)?.modelCalls;
   try {
     const result = await translateDocument(host.streamPost, body, signal, {
+      usage: calls => {
+        if (!live() || !plan.tmBasis || priorCalls == null || host.rt.translateRun !== plan) return;
+        const receipt = plan.staged ? plan.staged.tmReceipt : host.getState().tmReceipt;
+        if (!receipt) return;
+        const tmReceipt = { ...receipt, modelCalls: priorCalls + calls };
+        if (plan.staged) plan.staged.tmReceipt = tmReceipt;
+        else host.setState({ tmReceipt });
+      },
       start: event => {
         if (live()) {
           host.dispatchRun({ type: 'progress', done: plan.received, total: Math.max(host.getState().run.progress?.total ?? 0, plan.received + event.remaining) });
@@ -659,7 +665,6 @@ async function startIncrementalTmTranslateRun(
     const updatedDraft = reusedUnits.length
       ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))!.draft
       : base;
-    const scheduledRemainingCount = candidates.length - reusedUnits.length;
 
     const curStructure = host.getState().structure;
     let structureCheckStatus: TmRunReceipt['structureCheckStatus'] = 'skipped';
@@ -757,20 +762,14 @@ async function startIncrementalTmTranslateRun(
     }
 
     const demotedSegmentIndices = [...demotedSet].sort((a, b) => a - b);
-    const remainingCount = reusedUnits.length > 0
-      ? scheduledRemainingCount
-      : candidates.length;
-    const baselineRequests = reusedUnits.length + remainingCount;
     const tmReceipt: TmRunReceipt = {
       reused: reusedUnits.length,
       referenced,
       staleOrUnknown,
       retranslated: 0,
-      pendingRetranslate: remainingCount,
       demotedByStructureCheck: demotedSegmentIndices.length,
       demotedSegmentIndices,
       modelCalls: 0,
-      baselineRequests,
       termsDbRevision: basis.currentTermsDbRevision,
       gameVersion: basis.currentGameVersion,
       structureCheckStatus,
@@ -812,11 +811,9 @@ async function startIncrementalTmTranslateRun(
       return out;
     };
 
-    if (remainingCount === 0 && reusedUnits.length > 0 && !planOf(updatedDraft).pending.length) {
-      const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
-        curStateAfterCheck,
-        updatedDraft,
-      );
+    const built = buildTranslatePlan(host, updatedDraft);
+    if (!built) {
+      const { sourceRevision, targetRevision } = nextDraftRevisions(curStateAfterCheck, updatedDraft);
       host.commit({
         draft: updatedDraft,
         remember: true,
@@ -828,7 +825,7 @@ async function startIncrementalTmTranslateRun(
           ...(recordTmPromptRefs ? {
             segmentPromptReferences: {
               ...host.getState().segmentPromptReferences,
-              ...buildReusedPromptRefs(nextSourceRevision, nextTargetRevision),
+              ...buildReusedPromptRefs(sourceRevision, targetRevision),
             },
           } : {}),
         }),
@@ -836,31 +833,6 @@ async function startIncrementalTmTranslateRun(
       return true;
     }
 
-    const built = buildTranslatePlan(host, updatedDraft);
-    if (!built) {
-      const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(
-        curStateAfterCheck,
-        updatedDraft,
-      );
-      host.commit({
-        draft: updatedDraft,
-        remember: true,
-        notice: null,
-        extraPatch: () => ({
-          structure: nextStructure,
-          tmReceipt,
-          ...(recordTmPromptRefs ? {
-            segmentPromptReferences: {
-              ...host.getState().segmentPromptReferences,
-              ...buildReusedPromptRefs(nextSourceRevision, nextTargetRevision),
-            },
-          } : {}),
-        }),
-      });
-      return true;
-    }
-
-    built.plan.trackTmModelCalls = true;
     built.plan.tmBasis = basis;
     if (replaceAll && updatedDraft !== startDraft) {
       const { sourceRevision: stagedSourceRevision, targetRevision: stagedTargetRevision } = nextDraftRevisions(

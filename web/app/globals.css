@@ -592,7 +592,7 @@ footer div { display:flex; gap:20px; }
 .my-memory-dict-status[data-dict-state="verified"],.my-memory-dict-status[data-dict-state="legacy"] { border-color:var(--ok-line); background:var(--ok-bg); color:var(--ok-text); }
 .my-memory-dict-status[data-dict-state="error"] { border-color:var(--warn-line); background:var(--warn-bg); color:var(--warn-text); }
 .tm-run-receipt { margin:12px 0; padding:12px 14px; border:1px solid var(--ok-line); border-radius:10px; background:var(--surface); overflow-wrap:anywhere; }
-.tm-run-receipt h4 { margin:0 0 6px; font-size:13px; font-weight:650; }
+.tm-run-receipt summary { cursor:pointer; font-size:13px; }
 .tm-run-receipt .tm-receipt-summary { margin:0 0 4px; font-size:13px; font-weight:600; }
 .tm-run-receipt .track-note { margin:4px 0 0; }
 .my-terms-meta { margin:4px 0 0; color:var(--muted); font-size:11px; line-height:1.7; }
