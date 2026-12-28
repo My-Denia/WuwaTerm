@@ -7,6 +7,7 @@ concluded probe studies, which are reduced to the summaries below.
 
 ## Same-model paired evaluation records
 
+- [Extra knowledge on ten fresh texts (2026-12-28)](knowledge-on-fresh-texts-20261228.md) isolates the additional database and distinguishes reference errors from prose and operational outcomes.
 - [Self-hosted pairs on 12 fresh texts (2026-12-28)](self-hosted-pairs-20261228.md) covers two models, content failures despite completed requests, and the limits of one AI reader's findings.
 - [Quality-v2 three-arm protocol](quality-v2-protocol.md): protocol for the retired `scripts/eval_quality_v2.py` three-arm harness (layered frozen corpus, family-level Dev/Holdout split, precomputed request bound, objective checks and blind bootstrap aggregation).
 - [Same-model `deepseek-v4.1-flash` paired run (`2026-12-13`)](same-model-deepseek-v4.1-flash-20261213.md): live 48-sample comparison (`tests/fixtures/eval-vs-direct-v1.json`, Core `v0.22.0` + `3.8.0` `terms.db`/`knowledge.db`) between direct `deepseek-v4.1-flash` and WuwaTerm default under matched `temperature=0` and matched reasoning settings.
