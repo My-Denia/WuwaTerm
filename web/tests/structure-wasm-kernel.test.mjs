@@ -78,7 +78,7 @@ class FakeWorker {
   }
   postMessage(data) {
     this.messages.push(data);
-    this.handler(data, this);
+    if (!(data instanceof WebAssembly.Module)) this.handler(data, this);
   }
   terminate() {
     this.terminated = true;
@@ -267,7 +267,6 @@ test('StructureKernelClient caches Worker, discards aborted stale replies, and t
   let holdFirst = null;
 
   const client = createStructureKernelClient({
-    wasmUrl: 'https://site.test/wasm/wuwaterm_text_kernel_wasm.wasm',
     workerFactory: () => {
       spawned += 1;
       lastWorker = new FakeWorker((req, worker) => {
@@ -298,14 +297,14 @@ test('StructureKernelClient caches Worker, discards aborted stale replies, and t
   assert.equal(out2.ok, true);
   assert.equal(out2.result.segments[0].findings[0].rule_id, 'number_missing');
 
-  // 3) Worker wasm_load_failed tears down Worker and marks unavailable for subsequent calls.
+  assert.deepEqual(lastWorker.messages.map(data => data instanceof WebAssembly.Module ? 'module' : data.id), ['module', 1, 2]);
+  // 3) A failed worker is discarded. An explicit retry gets a fresh one.
   client.dispose();
   assert.equal(lastWorker.terminated, true);
 
   let failSpawns = 0;
   let failingWorker = null;
   const failingClient = createStructureKernelClient({
-    wasmUrl: 'https://site.test/wasm/wuwaterm_text_kernel_wasm.wasm',
     workerFactory: () => {
       failSpawns += 1;
       failingWorker = new FakeWorker((req, worker) => {
@@ -323,15 +322,14 @@ test('StructureKernelClient caches Worker, discards aborted stale replies, and t
   assert.equal(failingWorker.terminated, true);
   assert.deepEqual(
     await failingClient.checkBatch([{ segment_id: 's0', source: 'a', target: 'b' }]),
-    { ok: false, reason: 'unavailable' },
+    { ok: false, reason: 'wasm_load_failed' },
   );
-  assert.equal(failSpawns, 1, 'broken worker must not respawn on subsequent calls');
+  assert.equal(failSpawns, 2);
 });
 
 test('StructureKernelClient times out a hung Worker, tears it down, and triggers HTTP fallback', async () => {
   let hungWorker = null;
   const hungClient = createStructureKernelClient({
-    wasmUrl: 'https://site.test/wasm/wuwaterm_text_kernel_wasm.wasm',
     timeoutMs: 25,
     workerFactory: () => {
       hungWorker = new FakeWorker(() => { /* never replies */ });
@@ -368,11 +366,8 @@ test('StructureKernelClient times out a hung Worker, tears it down, and triggers
   assert.equal(hungWorker?.terminated, true);
   assert.equal(doc.getSnapshot().structure.phase, 'done');
   assert.deepEqual(httpCalls, ['/api/structure-checks']);
-  assert.deepEqual(
-    await hungClient.checkBatch([{ segment_id: 's0', source: 'a', target: 'b' }]),
-    { ok: false, reason: 'unavailable' },
-  );
   hungClient.dispose();
+  assert.deepEqual(await hungClient.warmup(), { ok: false, reason: 'aborted' });
   doc.dispose();
 });
 
@@ -682,7 +677,6 @@ test('lqaSnapshotKey reuses the digest for the same immutable snapshot object', 
 
 test('structure kernel worker reuses one LQA session and one formats document across requests and misses stale keys', async () => {
   const wasmBytes = readFileSync(WASM_PATH);
-  const originalFetch = globalThis.fetch;
   const originalSelf = globalThis.self;
   let messageHandler = null;
   // Replies are consumed in request order: `send` is always awaited before the
@@ -701,14 +695,9 @@ test('structure kernel worker reuses one LQA session and one formats document ac
       waiter.resolve(message);
     },
   };
-  globalThis.fetch = async () => new Response(wasmBytes, { status: 200 });
   try {
     await import('../lib/structure-kernel.worker.ts');
-    const base = {
-      wasmUrl: 'https://site.test/wasm/wuwaterm_text_kernel_wasm.wasm',
-      expectedSha256: STRUCTURE_KERNEL_WASM_SHA256,
-      expectedKernelVersion: STRUCTURE_KERNEL_VERSION,
-    };
+    messageHandler({ data: await WebAssembly.compile(wasmBytes) });
     const send = request => new Promise((resolve, reject) => {
       const id = nextId++;
       // Validate before invoking: the handler is installed by the worker module.
@@ -717,7 +706,7 @@ test('structure kernel worker reuses one LQA session and one formats document ac
         return;
       }
       waiters.push({ id, resolve, reject });
-      messageHandler({ data: { ...base, ...request, id } });
+      messageHandler({ data: { ...request, id } });
     });
 
     const srtRaw = '1\n00:00:01,000 --> 00:00:03,500\n今汐\n\n2\n00:00:04,000 --> 00:00:06,000\n声骸\n';
@@ -820,7 +809,6 @@ test('structure kernel worker reuses one LQA session and one formats document ac
     assert.equal(planWithSnapshot.ok, true);
     assert.deepEqual(planWithSnapshot.result, plan.result);
   } finally {
-    globalThis.fetch = originalFetch;
     if (originalSelf === undefined) delete globalThis.self;
     else globalThis.self = originalSelf;
   }

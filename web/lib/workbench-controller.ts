@@ -21,7 +21,7 @@ import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
 import { emptyStructure } from './structure-layer.ts';
 import { releaseStructuredDocument, type SrtQaData, type SrtQaPreset } from './structured-formats.ts';
-import { createStructureKernelClient, type LocalStructureChecker } from './structure-worker-client.ts';
+import { checkLocalStructure } from './structure-worker-client.ts';
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
 import type { TmEntry } from './translation-memory.ts';
@@ -226,8 +226,6 @@ export class WorkbenchController {
   private readonly getTermbaseEntriesOption?: () => readonly TermbaseEntry[];
   private readonly getTmServiceBasisOption?: (latest: Snapshot | null) => TmServiceBasis;
   private readonly resolveTmAutoReuseBasis: (latest: Snapshot | null) => Promise<TmServiceBasis>;
-  private readonly localStructureCheckOption?: LocalStructureChecker;
-  private readonly disableLocalStructureWorker: boolean;
   private tmEntries: readonly TmEntry[] = [];
   private termbaseEntries: readonly TermbaseEntry[] = [];
 
@@ -247,8 +245,6 @@ export class WorkbenchController {
     this.getTermbaseEntriesOption = options.getTermbaseEntries;
     this.getTmServiceBasisOption = options.getTmServiceBasis;
     this.resolveTmAutoReuseBasis = options.resolveTmAutoReuseBasis ?? (async () => ({ currentTermsDbRevision: null, currentGameVersion: null }));
-    this.localStructureCheckOption = options.localStructureCheck;
-    this.disableLocalStructureWorker = options.disableLocalStructureWorker === true;
     this.rt = {
       disposed: false,
       docAbort: null,
@@ -265,7 +261,6 @@ export class WorkbenchController {
       capabilitiesAbort: null,
       capabilitiesPromise: null,
       structureAbort: null,
-      structureWorker: null,
       subtitleQaAbort: null,
       subtitleQaSeq: 0,
       proofsheetExportAbort: null,
@@ -345,7 +340,7 @@ export class WorkbenchController {
       onPoolRefresh: this.onPoolRefresh,
       uid: this.uid,
       resolveTmAutoReuseBasis: this.resolveTmAutoReuseBasis,
-      runLocalStructureChecks: (segments, signal) => this.runLocalStructureChecks(segments, signal),
+      runLocalStructureChecks: options.localStructureCheck ?? checkLocalStructure,
       rt: this.rt,
       getState: () => this.state,
       setState: update => this.setState(update),
@@ -447,8 +442,6 @@ export class WorkbenchController {
     this.rt.pairRequest = null;
     this.rt.structureAbort?.abort();
     this.rt.structureAbort = null;
-    this.rt.structureWorker?.dispose();
-    this.rt.structureWorker = null;
     this.rt.subtitleQaAbort?.abort();
     this.rt.subtitleQaAbort = null;
     this.rt.subtitleQaSeq += 1;
@@ -777,20 +770,6 @@ export class WorkbenchController {
     if (kind === 'translate') return sendTranslate(this.host, item, signal, generation, epoch);
     return sendSemantic(this.host, item, signal, generation, epoch);
   }
-
-  private runLocalStructureChecks: LocalStructureChecker = (segments, signal) => {
-    if (this.rt.disposed || signal?.aborted) {
-      return Promise.resolve({ ok: false, reason: 'aborted' });
-    }
-    if (this.localStructureCheckOption) {
-      return this.localStructureCheckOption(segments, signal);
-    }
-    if (this.disableLocalStructureWorker) {
-      return Promise.resolve({ ok: false, reason: 'unavailable' });
-    }
-    this.rt.structureWorker ??= createStructureKernelClient();
-    return this.rt.structureWorker.checkBatch(segments, signal);
-  };
 
   // ---- Environment & configuration ----
 

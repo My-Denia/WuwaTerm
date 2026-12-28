@@ -249,7 +249,7 @@ test('a scoped review follows the original duplicate and never buys a whole pass
     const answer = deferred();
     let calls = 0;
     const doc = createWorkbenchController({
-      initialCapabilities: ['semantic-review-v1'], disableLocalStructureWorker: true,
+      initialCapabilities: ['semantic-review-v1'],
       post: async (path, body) => {
         calls++;
         await answer.promise;

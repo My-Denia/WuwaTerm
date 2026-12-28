@@ -187,6 +187,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
       return {
         addEventListener(type, fn) { listeners.set(type, fn); },
         postMessage(payload) {
+          if (payload instanceof WebAssembly.Module) return;
           postedToWorker.push(payload);
           const canonical = canonicalOf(payload.draft, payload.choices, payload.reports, payload.semantic, payload.basis, {
             formatEnvelope: payload.formatEnvelope,
