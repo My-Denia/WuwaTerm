@@ -733,6 +733,7 @@ def test_standalone_name_and_collision_hint_respect_the_same_source_pair(tmp_pat
         ("Exile", "流放者", "Exile"),
         ("流放者", "流放者", "Exile"),
     ]
+    assert translator.prepare_text("流放者：你好。") == "Exile Commoner: 你好。"
     locked = _lock(translator, "Where can I find Exile?", to_chinese=True)
     assert not locked.locks
     assert {ref.as_tuple()[1] for ref in locked.references} == {"流放者", "马仔"}

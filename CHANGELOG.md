@@ -7,6 +7,12 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+- Standalone names use the official dictionary category order even when a
+  dialogue label shares the name. For example, 流放者 and Exile resolve to
+  each other. In dialogue the speaker retains its own name. The dictionary
+  still lists the alternatives. Inspection and termbase hints use the same
+  bilingual choice, including full status names over abbreviated UI tags.
+
 ## 1.0.5 - 2026-12-28
 
 - The shared text kernel now tracks bilingual manuscript units across
