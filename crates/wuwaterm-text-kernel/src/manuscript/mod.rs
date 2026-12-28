@@ -388,6 +388,17 @@ impl Document {
         self.cuts = Arc::default();
         self.orphans = Arc::default();
         self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
+        // Starting a replacement run keeps every source boundary, including
+        // omissions and manually selected fragments inside a paragraph.
+        if seeds.is_empty() {
+            self.units = prior;
+            for u in Arc::make_mut(&mut self.units) {
+                if u.record.origin != Omitted {
+                    u.reset(Pending);
+                }
+            }
+            return Ok(());
+        }
         self.seed(seeds)?;
         let mut i = 0;
         for u in Arc::make_mut(&mut self.units) {
