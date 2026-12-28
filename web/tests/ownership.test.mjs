@@ -15,7 +15,13 @@ for (const item of fixture.cases) {
   test(`ownership case: ${item.name}`, () => {
     const doc = played(item);
     const found = plan(doc);
-    consistent(found.document);
+    consistent(doc);
+    assert.equal(doc.info.resumable, !!found.pending.length);
+    assert.equal(doc.info.pending, !!(found.pending.length || found.unresolved.length));
+    assert.deepEqual(doc.overview, {
+      notices: found.notices, unresolved: found.unresolved.length, proposed: found.proposed.length, omitted: found.omitted.length,
+      insert: found.pending.some(p => !p.replace), replace: found.pending.some(p => !!p.replace),
+    });
     const { translation_of: spans = [], unresolved = [], proposed = [], omitted = [], ...expected } = item.expected;
     assert.deepEqual(found.unresolved, unresolved);
     assert.deepEqual(found.proposed, proposed);
@@ -35,7 +41,7 @@ for (const item of fixture.cases) {
       const state = encodeState(doc, draft);
       const restored = decodeState(state, doc.source, doc.target);
       const opened = plan(restored);
-      for (const key of ['pending', 'done', 'notices', 'unresolved', 'proposed', 'omitted']) assert.deepEqual(opened[key], found[key], key);
+      assert.deepEqual(opened, found);
       assert.deepEqual(encodeState(restored, draft), state);
     }
   });
@@ -53,7 +59,7 @@ for (const item of fixture.decisions) {
 test('a segment translated again replaces only its own pair, counted in code points', () => {
   const doc = Document.seed('𠀀\n\n乙', '💠\n\nb', [
     { start: 0, end: 1, left: 0, right: 1 }, { start: 3, end: 4, left: 3, right: 4, drafted: true }]);
-  const sent = mark(plan(doc), 1, [{ start: 0, end: 1 }], [0, 1]);
+  const sent = mark(doc, 1, [{ start: 0, end: 1 }], [0, 1]);
   const next = land_over(sent, 1, doc.source, 0, 1, 'new').document;
   assert.equal(next.target, 'new\n\nb');
   assert.deepEqual(plan(next).done.map(row => [row.start, row.end, row.target, row.origin]),
@@ -62,7 +68,7 @@ test('a segment translated again replaces only its own pair, counted in code poi
 
 test('identical replies report their own insertion point in scalar coordinates', () => {
   const source = '甲乙';
-  let doc = mark(plan(Document.seed(source)), 1);
+  let doc = mark(Document.seed(source), 1);
   for (let index = 0; index < 2; index++) {
     const result = land_over(doc, 1, source, index, index + 1, '🐋');
     assert.equal(result.at, index);

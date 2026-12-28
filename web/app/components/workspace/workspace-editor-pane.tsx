@@ -3,7 +3,7 @@
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
-import { documentOf, planOf } from '../../../lib/draft-ownership';
+import { documentOf } from '../../../lib/draft-ownership';
 import { scalarOffset } from '../../../lib/workbench-model';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
@@ -168,7 +168,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
   const shown = useDeferredValue(draft);
-  const { proposed, unresolved, omitted } = planOf(shown);
+  const { proposed, unresolved, omitted } = documentOf(shown).overview;
   const busy = disabled || shown !== draft;
   type Side = 'source' | 'target';
   type Range = [number, number];
@@ -271,8 +271,8 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
         </li>;
       })}</ol>;
   }
-  const summary = proposed.length ? s.compareOrder : unresolved.length
-    ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
+  const summary = proposed ? s.compareOrder : unresolved
+    ? fill(m.uncertainCount, { n: unresolved }) : m.pairing;
   const both = !selected || !!(selected.source && selected.target);
   const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
   const single = !selected && lanes?.[0].length === 1 && lanes[0][0]?.divisions ? lanes[0][0] : null;
@@ -303,12 +303,12 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('release')}>{m.alignmentRemove}</button>
     </>}
   </>;
-  return <div className={proposed.length ? 'pair-tools pair-check' : 'pair-tools'}>
+  return <div className={proposed ? 'pair-tools pair-check' : 'pair-tools'}>
     <div className="pair-header">
       <button ref={header} type="button" className="text-button" aria-expanded={open} aria-controls="pair-list"
         onClick={() => { setOpen(!open); setPick(undefined); }}>{summary}</button>
-      {!open && proposed.length > 0 && <span>{fill(s.checkOrder, { count: proposed.length })}</span>}
-      {!!omitted.length && <span>{fill(m.skippedCount, { n: omitted.length })}</span>}
+      {!open && proposed > 0 && <span>{fill(s.checkOrder, { count: proposed })}</span>}
+      {!!omitted && <span>{fill(m.skippedCount, { n: omitted })}</span>}
     </div>
     <div id="pair-list" hidden={!open}>
       {layout && lanes && <>
@@ -326,7 +326,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
         </div>
       </>}
       <div className="pair-actions">
-        {!selected && proposed.length > 0 && <button type="button" disabled={busy}
+        {!selected && proposed > 0 && <button type="button" disabled={busy}
           onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
         {selected && <button type="button" className="text-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
         {splitGroup}
