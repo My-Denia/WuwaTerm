@@ -233,6 +233,13 @@ export function mark({ document }: Plan, request: unknown) {
 type Landing = {
   document: Document; source: Span; at: number; over: Span | null; prefix: string; suffix: string; written: string;
 };
+export type Reuse = readonly [Span, Span | null, string];
+export function reuse(doc: Document, matches: Reuse[]) {
+  const [snapshot, [info, writes]] = doc.run<Omit<Landing, 'document'>[]>({ op: 'reuse', matches });
+  const target = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: 'target' })[1][1];
+  return { writes, document: new Document({ source: doc.source, target }, snapshot!, info!) };
+}
+
 export function land_over(
   doc: Document, request: unknown, sent: string | ReturnType<typeof offsets>, start: number, end: number,
   text: string, refs: readonly Ref[] = [], human = false,

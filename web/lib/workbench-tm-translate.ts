@@ -10,15 +10,15 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
-import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill, validAlignments } from './manuscript.js';
+import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill } from './manuscript.js';
 import { asked, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
-import { SEGMENT_LIMIT, alignmentsLeaveGaps, core, paragraphRanges, segmentText } from './segmentation.ts';
+import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
 import { runStructureChecksLocalFirst } from './structure-check-runner.ts';
 import type { StructureState } from './structure-layer.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
-import { applySegmentSuggestionResult, segmentParagraphs } from './tm-segment.ts';
+import { adopt, memorySlots, segmentParagraphs } from './tm-segment.ts';
 import {
   TM_FRESHNESS_STALE,
   TM_FRESHNESS_UNKNOWN,
@@ -33,7 +33,7 @@ import {
 import { newTranslationNumber } from './translation-number.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Span, Splice,
+  Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Splice,
   TmRunReceipt,
 } from './workbench-model.ts';
 import { standing } from './workbench-protection.ts';
@@ -95,12 +95,13 @@ export function buildTranslatePlan(
 ): { plan: TranslateRunPlan; total: number } | null {
   if (!d.source.trim()) return null;
   const run = { source: d.source, direction: directionOf(d), received: 0, expectedTarget: d.target, serials: [] };
-  if (!d.target.trim()) {
+  const current = planOf(d);
+  if (!d.target.trim() && !current.omitted.length && !current.unresolved.length) {
     const total = segmentText(d.source).length;
     return total ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, total } : null;
   }
   const source = chars(d.source);
-  const total = scopeOf(d, planOf(d).pending)
+  const total = scopeOf(d, current.pending)
     .reduce((sum, range) => sum + segmentText(slice(source, range.start, range.end)).length, 0);
   return total ? { plan: { ...run, kind: 'resume' }, total } : null;
 }
@@ -166,10 +167,10 @@ export function resumableTranslate(
   // Where something says which part translates which, what waits says whether this translation is finished.
   const known = pairingKnown(d);
   if (!known && holdsFinishedTranslation(host, d)) return null;
-  const { short, done } = planOf(d);
+  const { short, pending } = planOf(d);
   const asks = short.length > 0;
   // With none of the source translated, and nothing saying which part is, what stands in the box is another text's.
-  if (!asks && ((!done.length && !known) || !buildTranslatePlan(host, d))) return null;
+  if (!asks && !pending.length) return null;
   // A quick result left over from another source is not the start of this one.
   if (!known && last && last.text === d.target && last.source !== d.source) return null;
   return asks ? 'ask' : 'known';
@@ -679,6 +680,12 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   }
 }
 
+function emptyTranslation(draft: Draft): Draft {
+  const blank = { ...draft, target: '', alignments: null };
+  setDocument(blank, documentOf(draft).change({ op: 'replace_target', target: '', units: [] }, blank, null));
+  return blank;
+}
+
 /**
  * Translates the whole source segment by segment, replacing the current translation as one undo step. That translation
  * stays in the box until the first new text is written, so a run interrupted before then leaves it as it was.
@@ -692,7 +699,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   host.setState({ notice: null, error: null, tmReceipt: null, handNotices: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
     && await startIncrementalTmTranslateRun(host, draft, tmEntries, true, { stageUntilFirstSuccess: true })) return;
-  const blank: Draft = { ...draft, target: '', alignments: null };
+  const blank = emptyTranslation(draft);
   const built = buildTranslatePlan(host, blank);
   if (!built) return;
   built.plan.staged = { draft: blank, baseAlignments: draft.alignments };
@@ -710,15 +717,8 @@ export async function startTranslateRun(host: WorkbenchHost, missing?: Rule['mis
   if (!d.source.trim()) return;
   if (state.handNotices || answer) host.setState({ handNotices: answer ? { source: d.source, notices: answer.notices } : null });
   const tmEntries = host.currentTmEntries();
-  const hasExplicitAlignments = d.alignments !== null && d.alignments.length > 0;
-  const blankMultiParagraph = !d.target.trim() && d.alignments === null && segmentParagraphs(d.source).length > 1;
-  const explicitUntranslatedEligible =
-    hasExplicitAlignments
-    && !alignmentsLeaveGaps(d.source, d.target, d.alignments)
-    && d.alignments!.some(item => item.target === null);
-
-  if (!answer && tmEntries.length > 0 && (blankMultiParagraph || explicitUntranslatedEligible)) {
-    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, blankMultiParagraph);
+  if (!answer && tmEntries.length > 0 && memorySlots(d).length > 1) {
+    const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, !d.target.trim());
     if (handled) return;
   }
 
@@ -726,7 +726,7 @@ export async function startTranslateRun(host: WorkbenchHost, missing?: Rule['mis
   if (!built) return;
   host.rt.translateRun = built.plan;
   const serial = host.commit({
-    ...(answer ? { draft: d } : built.plan.kind === 'blank' ? { draft: { ...host.getState().draft, target: '' } } : {}),
+    ...(answer ? { draft: d } : built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
     remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
   });
   if (serial !== null) built.plan.serials.push(serial);
@@ -775,57 +775,14 @@ export async function startIncrementalTmTranslateRun(
       nextSource: string | null;
     };
 
-    const sourceSegments = segmentParagraphs(startDraft.source);
-    const candidates: CandidateUnit[] = [];
-
-    if (isBlankMode) {
-      if (sourceSegments.length > 64) {
-        return false;
-      }
-      for (let i = 0; i < sourceSegments.length; i += 1) {
-        candidates.push({
-          segmentIndex: i,
-          sourceText: sourceSegments[i]!.text,
-          prevSource: i > 0 ? sourceSegments[i - 1]!.text : null,
-          nextSource: i + 1 < sourceSegments.length ? sourceSegments[i + 1]!.text : null,
-        });
-      }
-    } else {
-      const sc = chars(startDraft.source);
-      const tc = chars(startDraft.target);
-      const alignments = startDraft.alignments!;
-      const sourceCoreOf = (span: Span): string => {
-        const [cs, ce] = core(sc, span.start, span.end);
-        return slice(sc, cs, ce);
-      };
-      for (let i = 0; i < alignments.length; i += 1) {
-        const entry = alignments[i]!;
-        if (entry.target !== null) continue;
-        let prevEnd = 0;
-        for (let j = i - 1; j >= 0; j -= 1) {
-          if (alignments[j]!.target !== null) {
-            prevEnd = alignments[j]!.target!.end;
-            break;
-          }
-        }
-        let nextStart = tc.length;
-        for (let j = i + 1; j < alignments.length; j += 1) {
-          if (alignments[j]!.target !== null) {
-            nextStart = alignments[j]!.target!.start;
-            break;
-          }
-        }
-        if (prevEnd > nextStart || slice(tc, prevEnd, nextStart).trim().length > 0) continue;
-        const srcText = sourceCoreOf(entry.source);
-        if (!srcText) continue;
-        candidates.push({
-          segmentIndex: i,
-          sourceText: srcText,
-          prevSource: i > 0 ? sourceCoreOf(alignments[i - 1]!.source) || null : null,
-          nextSource: i + 1 < alignments.length ? sourceCoreOf(alignments[i + 1]!.source) || null : null,
-        });
-      }
-    }
+    const base = options.stageUntilFirstSuccess ? emptyTranslation(startDraft) : startDraft;
+    const slots = memorySlots(base);
+    const candidates: CandidateUnit[] = slots.flatMap(({ index, aligned, sourceText, targetSpan }) =>
+      aligned && !targetSpan ? [{
+        segmentIndex: index, sourceText,
+        prevSource: slots[index - 1]?.sourceText ?? null,
+        nextSource: slots[index + 1]?.sourceText ?? null,
+      }] : []);
 
     if (candidates.length === 0) return false;
 
@@ -871,122 +828,11 @@ export async function startIncrementalTmTranslateRun(
 
     // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
     // still says what was looked up.
-    let updatedDraft: Draft = isBlankMode && options.stageUntilFirstSuccess
-      ? { ...startDraft, target: '', alignments: null }
-      : startDraft;
-    let appliedReusedUnits: (CandidateUnit & { targetText: string })[] = [];
-    let scheduledRemainingCount = candidates.length;
 
-    if (reusedUnits.length > 0) {
-      if (isBlankMode) {
-        const reusedByIndex = new Map(reusedUnits.map(u => [u.segmentIndex, u]));
-        const targetParts: string[] = [];
-        const targetSpans = new Map<number, Span>();
-        let cursor = 0;
-        for (let i = 0; i < sourceSegments.length; i += 1) {
-          const unit = reusedByIndex.get(i);
-          if (!unit) continue;
-          // The line breaks the source has before this paragraph, as a translation landing there would get.
-          if (targetParts.length > 0) {
-            const gap = slice(chars(startDraft.source), sourceSegments[i - 1]!.coreEnd, sourceSegments[i]!.coreStart);
-            const breaks = (gap.match(/\r\n|\r|\n/g) ?? []).slice(0, 2).join('');
-            targetParts.push(breaks);
-            cursor += chars(breaks).length;
-          }
-          const len = chars(unit.targetText).length;
-          targetParts.push(unit.targetText);
-          targetSpans.set(i, {
-            start: scalarOffset(cursor),
-            end: scalarOffset(cursor + len),
-            text: unit.targetText,
-          });
-          cursor += len;
-        }
-        const nextTarget = targetParts.join('');
-        const nextAlignments: { source: Span; target: Span | null }[] = [];
-        let unreusedScheduled = 0;
-        for (let i = 0; i < sourceSegments.length; i += 1) {
-          const seg = sourceSegments[i]!;
-          const reusedTarget = targetSpans.get(i);
-          if (reusedTarget) {
-            nextAlignments.push({
-              source: { start: seg.coreStart, end: seg.coreEnd, text: seg.text },
-              target: reusedTarget,
-            });
-            continue;
-          }
-          const segChars = chars(seg.text);
-          if (segChars.length <= SEGMENT_LIMIT) {
-            nextAlignments.push({
-              source: { start: seg.coreStart, end: seg.coreEnd, text: seg.text },
-              target: null,
-            });
-            unreusedScheduled += 1;
-          } else {
-            const subSegments = segmentText(seg.text);
-            for (const sub of subSegments) {
-              const subText = slice(segChars, sub.core_start, sub.core_end);
-              if (!subText.trim()) continue;
-              nextAlignments.push({
-                source: {
-                  start: scalarOffset(seg.coreStart + sub.core_start),
-                  end: scalarOffset(seg.coreStart + sub.core_end),
-                  text: subText,
-                },
-                target: null,
-              });
-              unreusedScheduled += 1;
-            }
-          }
-        }
-        if (nextAlignments.length <= 64 && validAlignments(nextAlignments, startDraft.source, nextTarget)) {
-          const candidateDraft: Draft = { ...startDraft, target: nextTarget, alignments: nextAlignments };
-          const units = nextAlignments.flatMap(row => (row.target
-            ? [{ start: row.source.start, end: row.source.end, left: row.target.start, right: row.target.end, human: true }]
-            : []));
-          setDocument(candidateDraft, documentOf(startDraft).change({
-            op: 'replace_target', target: nextTarget, units,
-          }, candidateDraft, null));
-          if (unreusedScheduled === 0 || buildTranslatePlan(host, candidateDraft) !== null) {
-            updatedDraft = candidateDraft;
-            appliedReusedUnits = reusedUnits;
-            scheduledRemainingCount = unreusedScheduled;
-          }
-        } else if (reusedUnits.length < candidates.length) {
-          return false;
-        }
-      } else {
-        let curTarget = startDraft.target;
-        let curAlignments = startDraft.alignments ? [...startDraft.alignments] : null;
-        const sc = chars(startDraft.source);
-        let doc = documentOf(startDraft);
-        for (const unit of reusedUnits) {
-          const alignmentEntry = curAlignments?.[unit.segmentIndex];
-          if (!alignmentEntry || alignmentEntry.target !== null) continue;
-          const [aCoreStart, aCoreEnd] = core(sc, alignmentEntry.source.start, alignmentEntry.source.end);
-          const segIdx = sourceSegments.findIndex(seg => seg.coreStart === aCoreStart && seg.coreEnd === aCoreEnd);
-          if (segIdx < 0) continue;
-          const applied = applySegmentSuggestionResult(curTarget, sourceSegments, segIdx, unit.targetText, {
-            source: startDraft.source,
-            alignments: curAlignments,
-          });
-          if (applied.applied) {
-            const filled = applied.alignments?.[unit.segmentIndex]?.target;
-            if (applied.splice && filled) {
-              doc = writePair(doc, changeOf(applied.splice, applied.target), { start: aCoreStart, end: aCoreEnd }, filled, [], true);
-            }
-            curTarget = applied.target;
-            curAlignments = applied.alignments;
-            appliedReusedUnits.push(unit);
-          }
-        }
-        if (appliedReusedUnits.length > 0) {
-          updatedDraft = { ...startDraft, target: curTarget, alignments: curAlignments };
-          setDocument(updatedDraft, doc);
-          scheduledRemainingCount = candidates.length - appliedReusedUnits.length;
-        }
-      }
-    }
+    const updatedDraft = reusedUnits.length
+      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))!.draft
+      : base;
+    const scheduledRemainingCount = candidates.length - reusedUnits.length;
 
     const curStructure = host.getState().structure;
     let structureCheckStatus: TmRunReceipt['structureCheckStatus'] = 'skipped';
@@ -996,7 +842,7 @@ export async function startIncrementalTmTranslateRun(
     let structurePhase = curStructure.phase;
     let structureError = curStructure.error;
 
-    if (appliedReusedUnits.length > 0) {
+    if (reusedUnits.length > 0) {
       if (
         host.fetchCapabilities
         && (host.getState().capabilities === null || !host.getState().capabilities!.includes(CAPABILITY_STRUCTURE_CHECK))
@@ -1010,7 +856,7 @@ export async function startIncrementalTmTranslateRun(
       const structureOn = !!host.getState().capabilities?.includes(CAPABILITY_STRUCTURE_CHECK);
       if (!structureOn) {
         structureCheckStatus = 'unavailable';
-        for (const unit of appliedReusedUnits) demotedSet.add(unit.segmentIndex);
+        for (const unit of reusedUnits) demotedSet.add(unit.segmentIndex);
       } else {
         const trimCore = (value: string) => {
           const list = chars(value);
@@ -1018,7 +864,7 @@ export async function startIncrementalTmTranslateRun(
           return slice(list, cs, ce);
         };
         const checkItems: { id: string; key: string; source: string; target: string; segmentIndex?: number }[] = [];
-        for (const unit of appliedReusedUnits) {
+        for (const unit of reusedUnits) {
           const sourceCore = trimCore(unit.sourceText);
           const targetCore = trimCore(unit.targetText);
           const key = `${contentHash(sourceCore)}:${contentHash(targetCore)}`;
@@ -1070,7 +916,7 @@ export async function startIncrementalTmTranslateRun(
           structureCheckStatus = 'failed';
           structurePhase = 'failed';
           structureError = outcome.error;
-          for (const unit of appliedReusedUnits) {
+          for (const unit of reusedUnits) {
             if (!checkedSegmentIndices.has(unit.segmentIndex)) {
               demotedSet.add(unit.segmentIndex);
             }
@@ -1084,12 +930,12 @@ export async function startIncrementalTmTranslateRun(
     }
 
     const demotedSegmentIndices = [...demotedSet].sort((a, b) => a - b);
-    const remainingCount = appliedReusedUnits.length > 0
+    const remainingCount = reusedUnits.length > 0
       ? scheduledRemainingCount
       : candidates.length;
-    const baselineRequests = appliedReusedUnits.length + remainingCount;
+    const baselineRequests = reusedUnits.length + remainingCount;
     const tmReceipt: TmRunReceipt = {
-      reused: appliedReusedUnits.length,
+      reused: reusedUnits.length,
       referenced,
       staleOrUnknown,
       retranslated: 0,
@@ -1115,11 +961,11 @@ export async function startIncrementalTmTranslateRun(
     const recordTmPromptRefs = Boolean(
       curStateAfterCheck.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES)
       && curStateAfterCheck.includePromptReferences
-      && appliedReusedUnits.length > 0,
+      && reusedUnits.length > 0,
     );
     const buildReusedPromptRefs = (srcRev: number, tgtRev: number): Record<number, PromptReferenceRecord> => {
       const out: Record<number, PromptReferenceRecord> = {};
-      for (const unit of appliedReusedUnits) {
+      for (const unit of reusedUnits) {
         out[unit.segmentIndex] = {
           scope: 'segment',
           segmentIndex: unit.segmentIndex,
@@ -1136,8 +982,8 @@ export async function startIncrementalTmTranslateRun(
       return out;
     };
 
-    if (remainingCount === 0 && appliedReusedUnits.length > 0) {
-      for (const unit of appliedReusedUnits) {
+    if (remainingCount === 0 && reusedUnits.length > 0) {
+      for (const unit of reusedUnits) {
         host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
           targetText: unit.targetText,
           promptReferences: null,
@@ -1216,7 +1062,7 @@ export async function startIncrementalTmTranslateRun(
     let serial: number | null;
     if (built.plan.kind === 'blank') {
       serial = host.commit({
-        draft: { ...updatedDraft, target: '' },
+        draft: updatedDraft.target ? emptyTranslation(updatedDraft) : updatedDraft,
         remember: true,
         notice: null,
         extraPatch: () => ({ structure: nextStructure, tmReceipt }),
@@ -1226,8 +1072,8 @@ export async function startIncrementalTmTranslateRun(
       const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = committedDraft
         ? nextDraftRevisions(curStateAfterCheck, committedDraft)
         : { sourceRevision: curStateAfterCheck.sourceRevision, targetRevision: curStateAfterCheck.targetRevision };
-      if (committedDraft && appliedReusedUnits.length > 0) {
-        for (const unit of appliedReusedUnits) {
+      if (committedDraft && reusedUnits.length > 0) {
+        for (const unit of reusedUnits) {
           host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
             targetText: unit.targetText,
             promptReferences: null,

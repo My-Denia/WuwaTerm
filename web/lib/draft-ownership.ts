@@ -6,7 +6,7 @@ import {
   type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
-import { textParagraphs, type KnownRow } from './segmentation.ts';
+import type { KnownRow } from './segmentation.ts';
 import { diffSplice } from './semantic-run.js';
 import type { Draft } from './workbench-model.ts';
 
@@ -169,19 +169,6 @@ export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUn
   setDocument(draft, doc);
 }
 
-/** The user took `text` from memory for the source range `range`; `splice` is where it went into the translation. */
-export function noteChosen(
-  before: Draft, after: Draft, splice: { start: number; oldEnd: number; newEnd: number }, range: Range, text: string,
-): void {
-  const value = strip(text);
-  const at = offsets(after.target);
-  // The splice also holds the line breaks put around the text.
-  const found = value ? after.target.indexOf(value, at.unit(splice.start)) : -1;
-  if (found < 0) return;
-  setDocument(after, writePair(documentOf(before), changeOf(splice, after.target), range,
-    { start: at.point(found), end: at.point(found + value.length) }, [], true));
-}
-
 /** Whether `held` calls some text translated that is still waiting. */
 function overstates(held: NonNullable<Draft['alignments']>, found: Plan, source: string): boolean {
   const at = offsets(source);
@@ -210,48 +197,6 @@ export function isUnsaid(draft: DraftLike): boolean {
  * a save and after reopening.
  */
 export const pairingKnown = (draft: Draft) => draft.alignments !== null || documentOf(draft).info.linked;
-
-export type PairDoubts = { apart: ReadonlySet<number>; partial: ReadonlySet<number> };
-const doubts = new WeakMap<Draft, { doc: Document; found: PairDoubts }>();
-
-/** Project native unit status onto the paragraphs used by the review list. */
-export function pairDoubts(draft: Draft): PairDoubts {
-  const doc = documentOf(draft);
-  const known = doubts.get(draft);
-  if (doc === known?.doc) return known.found;
-  const source = textParagraphs(draft.source);
-  const target = textParagraphs(draft.target);
-  const pairs = draft.alignments?.length
-    ? draft.alignments.filter((row): row is typeof row & { target: Range } => !!row.target)
-    : target.length && (source.length === 1 || source.length === target.length)
-      ? source.map((s, i) => ({
-          source: { start: s.coreStart, end: s.coreEnd },
-          target: { start: target[i]!.coreStart, end: (source.length === 1 ? target.at(-1)! : target[i]!).coreEnd },
-        })) : [];
-  const { done, pending, unresolved } = plan(doc);
-  const translated = overlapping(source, done);
-  const apart = overlapping(source, unresolved.map(([start, end]) => ({ start, end })));
-  if (pairs.length) {
-    const held = new Set(doc.query<DoneRow[]>({ op: 'segments', pairs }).map(row => row.start));
-    const invalid = pairs.filter(p => !held.has(p.source.start)).map(p => p.source);
-    for (const i of overlapping(source, invalid)) apart.add(i);
-  }
-  const gaps = overlapping(source, pending.filter(slot => !slot.replace));
-  const partial = new Set([...gaps].filter(i => translated.has(i)));
-  const found = { apart, partial };
-  doubts.set(draft, { doc, found });
-  return found;
-}
-
-function overlapping(paragraphs: readonly { coreStart: number; coreEnd: number }[], ranges: readonly Range[]): Set<number> {
-  const found = new Set<number>();
-  let i = 0;
-  for (const { start, end } of ranges) {
-    while (i < paragraphs.length && paragraphs[i]!.coreEnd <= start) i += 1;
-    for (let k = i; k < paragraphs.length && paragraphs[k]!.coreStart < end; k += 1) found.add(k);
-  }
-  return found;
-}
 
 export function isBrokenPair(draft: Draft, pair: PairRanges) {
   return !documentOf(draft).query<DoneRow[]>({ op: 'segments', pairs: [pair] }).length;

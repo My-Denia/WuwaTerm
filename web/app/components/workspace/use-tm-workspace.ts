@@ -10,7 +10,6 @@ import {
   tmConfirmBasis,
   tmDisplayMatchBasis,
 } from '../../../lib/tm-live-provenance';
-import { pairDoubts } from '../../../lib/draft-ownership';
 import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
@@ -93,25 +92,10 @@ export function useTmWorkspace(options: {
   const tmSegmentInput = useMemo(() => ({ draft, tmCursor }), [draft, tmCursor]);
   const deferredTmSegmentInput = useDeferredValue(tmSegmentInput);
   const activeTmSegment = useMemo(
-    () => resolveActiveSegment(
-      deferredTmSegmentInput.draft.source,
-      deferredTmSegmentInput.draft.target,
-      deferredTmSegmentInput.tmCursor,
-      deferredTmSegmentInput.draft.alignments,
-      // Reading a large manuscript takes a while, and only the open panel can store or replace a translation.
-      tmOpen ? pairDoubts(deferredTmSegmentInput.draft) : null,
-    ),
-    [deferredTmSegmentInput, tmOpen],
+    () => resolveActiveSegment(deferredTmSegmentInput.draft, deferredTmSegmentInput.tmCursor),
+    [deferredTmSegmentInput],
   );
-  const tmAlignmentStatus = useMemo(
-    () => describeTmSegmentAlignment(
-      deferredTmSegmentInput.draft.source,
-      deferredTmSegmentInput.draft.target,
-      activeTmSegment,
-      deferredTmSegmentInput.draft.alignments,
-    ),
-    [deferredTmSegmentInput, activeTmSegment],
-  );
+  const tmAlignmentStatus = useMemo(() => describeTmSegmentAlignment(activeTmSegment), [activeTmSegment]);
 
   // Self-hosted instances load persisted confirmed TM entries from private `/api/tm` on mount;
   // public Cloudflare Web stays strictly in React page memory and never calls `/api/tm`.
@@ -348,12 +332,13 @@ export function useTmWorkspace(options: {
   }, [selfHosted]);
 
   const applyMemorySuggestion = useCallback((suggestionText: string) => {
+    if (doc.getSnapshot().draft !== deferredTmSegmentInput.draft || tmCursor !== deferredTmSegmentInput.tmCursor) return false;
     const outcome = doc.applyMemorySuggestion(activeTmSegment.index, suggestionText);
     if (!outcome.applied) return outcome;
     setTmCursor({ kind: 'index', index: activeTmSegment.index });
     onFocusTarget();
     return outcome;
-  }, [doc, activeTmSegment.index, setTmCursor, onFocusTarget]);
+  }, [doc, deferredTmSegmentInput, tmCursor, activeTmSegment.index, setTmCursor, onFocusTarget]);
 
   const getTermPromoteContext = useCallback((direction: TmDirection, segmentSource: string): {
     beforeTarget: string | null;

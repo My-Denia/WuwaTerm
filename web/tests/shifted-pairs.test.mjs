@@ -2,7 +2,8 @@
 // although the texts have moved against each other.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { pairDoubts } from '../lib/draft-ownership.ts';
+import { setDocument } from '../lib/draft-ownership.ts';
+import { Document } from '../lib/ownership.ts';
 import { describeTmSegmentAlignment, resolveActiveSegment, segmentParagraphs } from '../lib/tm-segment.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
@@ -20,6 +21,12 @@ async function translated(source = SOURCE, target = TARGET) {
   await doc.translateInReview();
   for (let i = 0; i < 200 && doc.getSnapshot().draft.target !== target; i += 1) await new Promise(done => setTimeout(done, 2));
   assert.equal(doc.getSnapshot().draft.target, target);
+  // Exercise the edits with an independently reported result for each
+  // paragraph. One whole reply does not certify its internal boundaries.
+  const targets = segmentParagraphs(target);
+  setDocument(doc.getSnapshot().draft, Document.seed(source, target, segmentParagraphs(source).map((s, i) => ({
+    start: s.coreStart, end: s.coreEnd, left: targets[i].coreStart, right: targets[i].coreEnd, drafted: true,
+  }))));
   say.clear();
   return { doc, calls };
 }
@@ -101,8 +108,8 @@ for (const [name, edits, offered] of cases) {
     offered.forEach((text, i) => {
       if (refused(text)) assert.equal(rows[i].eligibleForBatchConfirm, false, `batch, paragraph ${i}`);
       const at = { kind: 'offset', side: 'source', offset: paragraphs[i].coreStart };
-      const active = resolveActiveSegment(draft.source, draft.target, at, draft.alignments, pairDoubts(draft));
-      const { status } = describeTmSegmentAlignment(draft.source, draft.target, active, draft.alignments);
+      const active = resolveActiveSegment(draft, at);
+      const { status } = describeTmSegmentAlignment(active);
       if (refused(text)) assert.equal(status, text, `the panel, paragraph ${i}`);
       else assert.equal(active.targetText, text, `the panel, paragraph ${i}`);
       const { applied } = doc.applyMemorySuggestion(i, 'Taken.');

@@ -234,34 +234,10 @@ export function MyMemory({
   const matches = matchBundle.matches;
   const directionLabel = direction === 'en' ? t.directionEn : t.directionZh;
   const isMultiSegment = segmentTotal > 1;
-  // `describeTmSegmentAlignment` is the single source of truth for alignment status.
-  const targetHasMoreSegments = alignmentStatus.status === 'target_extra_paragraphs';
-  const targetHasFewerSegments = alignmentStatus.status === 'target_fewer_paragraphs';
   const isTargetCursorUnaligned = alignmentStatus.status === 'target_cursor_unaligned';
-  const isPartlyTranslated = alignmentStatus.status === 'partly_translated';
-  const alignmentBannerText = alignmentStatus.status === 'target_cursor_unaligned'
-    ? t.segmentTargetCursorUnalignedHint
-    : alignmentStatus.status === 'whitespace_target_alignment'
-      ? t.segmentWhitespaceAlignmentHint
-      : alignmentStatus.status === 'cleared_alignments_skip'
-        ? t.segmentClearedSkipHint
-        : alignmentStatus.status === 'target_extra_paragraphs'
-          ? fill(t.segmentUnalignedHint, {
-            sourceTotal: alignmentStatus.sourceTotal,
-            targetTotal: alignmentStatus.targetTotal,
-          })
-          : alignmentStatus.status === 'target_fewer_paragraphs'
-            ? fill(t.segmentFewerTargetHint, {
-              sourceTotal: alignmentStatus.sourceTotal,
-              targetTotal: alignmentStatus.targetTotal,
-            })
-            : alignmentStatus.status === 'alignment_ambiguous'
-              ? t.segmentAmbiguousHint
-              : isPartlyTranslated
-                ? t.segmentPartlyTranslatedHint
-                : alignmentStatus.status === 'target_gap_occupied'
-                  ? t.segmentGapOccupiedHint
-                  : null;
+  const alignmentBannerText = isTargetCursorUnaligned ? t.segmentTargetCursorUnalignedHint
+    : alignmentStatus.status === 'alignment_ambiguous' ? t.segmentAmbiguousHint
+    : alignmentStatus.status === 'partly_translated' ? t.segmentPartlyTranslatedHint : null;
 
   const dictionaryStatusText = (() => {
     if (!dictionaryStatus) return null;
@@ -291,7 +267,7 @@ export function MyMemory({
 
   const storageNotReady = storageMode === 'selfhost_sqlite' && storageState !== 'ready';
   const mutationsDisabled = busy || storageNotReady;
-  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && !isTargetCursorUnaligned && !isPartlyTranslated;
+  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && alignmentStatus.status === 'ok';
 
   function storageNotReadyMessage() {
     return storageState === 'loading' ? t.storageLoading : t.storageError;
@@ -613,22 +589,6 @@ export function MyMemory({
       const reason = typeof outcome === 'object' && outcome ? outcome.reason : undefined;
       if (reason === 'multi_paragraph_suggestion') {
         failure(t.errors.multiParagraphSuggestion);
-      } else if (reason === 'target_fewer_paragraphs' || targetHasFewerSegments) {
-        failure(fill(t.errors.targetFewerParagraphs, {
-          sourceTotal: alignmentStatus.sourceTotal,
-          targetTotal: alignmentStatus.targetTotal,
-        }));
-      } else if (reason === 'target_gap_occupied') {
-        failure(t.errors.targetGapOccupied);
-      } else if (reason === 'whitespace_target_alignment') {
-        failure(t.errors.whitespaceTargetAlignment);
-      } else if (reason === 'cleared_alignments_skip') {
-        failure(t.errors.clearedAlignmentsSkip);
-      } else if (targetHasMoreSegments) {
-        failure(fill(t.errors.segmentUnaligned, {
-          sourceTotal: alignmentStatus.sourceTotal,
-          targetTotal: alignmentStatus.targetTotal,
-        }));
       } else {
         failure(t.errors.segmentAlignmentRequired);
       }
@@ -949,7 +909,7 @@ export function MyMemory({
                   <button
                     type="button"
                     className="secondary-button"
-                    disabled={!matchesCurrentSegment || isTargetCursorUnaligned}
+                    disabled={!matchesCurrentSegment || alignmentStatus.status !== 'ok'}
                     onClick={() => applySuggestion(match, matchBundle.query)}
                   >
                     {t.applyButton}

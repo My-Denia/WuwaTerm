@@ -21,7 +21,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { plan, realign } from './ownership.ts';
 import {
-  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteChosen, noteReplaced, pairDoubts, type TextChange, unalignDraft,
+  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -31,7 +31,7 @@ import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, needsProtection, protectedLines, sameProtection } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
-import { applySegmentSuggestionResult, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
+import { adopt, memorySlots, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -302,30 +302,23 @@ export function removeAlignment(host: WorkbenchHost, index: number): void {
 export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {
   const state = host.getState();
   const { draft, reports } = state;
-  const sourceSegments = segmentParagraphs(draft.source);
-  if (pairDoubts(draft).apart.has(activeIndex)) {
+  const sourceSegments = memorySlots(draft);
+  const slot = sourceSegments[activeIndex];
+  const applied = slot && adopt(draft, [{ slot, text: suggestionText }]);
+  if (!applied) {
     return { target: draft.target, alignments: draft.alignments, splice: null, applied: false, reason: 'unaligned_target' };
   }
-  const outcome = applySegmentSuggestionResult(draft.target, sourceSegments, activeIndex, suggestionText, {
-    source: draft.source,
-    alignments: draft.alignments,
-  });
-  if (!outcome.applied) return outcome;
-  const alignmentsChanged = JSON.stringify(outcome.alignments) !== JSON.stringify(draft.alignments);
-  if (outcome.target === draft.target && !alignmentsChanged) return outcome;
-  const latest = reports.at(-1) ?? null;
-  const message = alignmentNotice(draft.alignments, outcome.alignments) ?? (latest ? 'editedText' : '');
-  const nextDraft: Draft = { ...draft, target: outcome.target, alignments: outcome.alignments };
+  const nextDraft = applied.draft;
+  const outcome: TmApplySegmentResult = {
+    target: nextDraft.target, alignments: nextDraft.alignments, applied: true, splice: applied.splice,
+    reason: slot.targetSpan ? 'replaced' : 'inserted',
+  };
+  const message = alignmentNotice(draft.alignments, nextDraft.alignments) ?? (reports.length ? 'editedText' : '');
   const recordPromptRef = Boolean(
     state.capabilities?.includes(CAPABILITY_PROMPT_REFERENCES) && state.includePromptReferences,
   );
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(state, nextDraft);
-  const segmentSourceText = sourceSegments[activeIndex]?.text ?? draft.source;
-  // Picked from memory, so it is the user's own translation of that paragraph.
-  const chosen = sourceSegments[Math.min(Math.max(activeIndex, 0), sourceSegments.length - 1)];
-  if (outcome.splice && chosen) {
-    noteChosen(draft, nextDraft, outcome.splice, { start: chosen.coreStart, end: chosen.coreEnd }, suggestionText);
-  }
+  const segmentSourceText = slot.sourceText;
   host.recordTranslationBaseline(directionOf(draft), segmentSourceText, {
     targetText: suggestionText,
     promptReferences: null,
@@ -1065,6 +1058,10 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   ) return;
   // Over 2,000 characters the same button runs the segment-by-segment translation. A translation the user may have
   // worked on is replaced only through replaceTranslationByRun, after the caller has asked.
+  if (plan(documentOf(draft)).omitted.length) {
+    await host.startTranslateRun();
+    return;
+  }
   if (scalarLength(source) > 2000) {
     if (!target.trim()) await host.startTranslateRun();
     else if (state.lastTranslation?.text === target) await host.replaceTranslationByRun();

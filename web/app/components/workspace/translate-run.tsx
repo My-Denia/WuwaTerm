@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { documentOf, isUnsaid, noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
+import { documentOf, isTranslated, noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -150,13 +150,13 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, onJumpTo, tr
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
   const [comparing, setComparing] = useState(false);
-  const pairs = useMemo(() => !runActive && deferred.draft.alignments === null && isUnsaid(deferred.draft)
-    ? proposedPairs(documentOf(deferred.draft)) : [], [runActive, deferred.draft]);
+  const pairs = useMemo(() => !runActive && settled && deferred.draft.alignments === null
+    ? proposedPairs(documentOf(deferred.draft)) : [], [runActive, settled, deferred.draft]);
   const ask = resumeText === 'ask' ? planOf(deferred.draft).short[0] : undefined;
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
-  const showRun = translating && !ask && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && resumeText === 'known')));
+  const showRun = translating && !ask && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && !isTranslated(deferred.draft))));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const resumeHint = useMemo(() => {
