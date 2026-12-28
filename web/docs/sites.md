@@ -145,17 +145,12 @@ v5); it never sends a request.
 Undoing an import restores the prior manuscript and its historical reports; it still requires an explicit fresh check.
 There are no accounts, cloud manuscripts or automatic uploads. By default,
 manuscripts stay in the current page and the user downloads and later imports a
-file to resume. Browser storage (`localStorage` / `IndexedDB`) holds at most
-three items (all cleared when you clear site data): the **Send personal
-references** opt-in flag (off by default, no user text), a random translation
-run number while a translation has not fully arrived (deleted once everything
-arrives, expires with the UTC day, no user text), and — when you opt in to
-**Auto-save draft in this browser** (off by default) — that toggle plus
-manuscript-mode `.wuwaterm` drafts in `IndexedDB` (saved about 1 second after
-pausing and every 5 seconds while typing, never uploaded, never standalone My
-terms or Translation memory, restored with one click on reload; replaced
-manuscripts remain as recoverable drafts; turning the switch off clears all
-stored drafts immediately). The page can show whether current work still
+file to resume. Clearing site data removes the personal reference preference and temporary retry identifiers (no manuscript text, valid for the UTC day). Enabling
+**Auto-save draft in this browser** also stores the preference and manuscript
+drafts in IndexedDB. Drafts are saved after one second idle and every five seconds
+while typing, can be restored after reload and are never uploaded. They exclude
+standalone My terms and Translation memory. Turning off the switch clears all
+stored drafts immediately. The page can show whether current work still
 matches the latest manuscript download, the file imported in this visit, or a
 browser-local draft, but it cannot confirm that download reached disk. Link
 departures ask first only when the current work matches neither the imported
@@ -595,16 +590,17 @@ Translation characters are charged with the result, so nothing is ever refunded:
 - Receipts end with the UTC day. After three resends the unit is refused instead of
   starting a new charge. The row can hold the entire public daily character allowance
   as one-character units. At the storage cap a new keyed charge is refused until rollover.
-- Asking for the whole text anew takes a new number and is charged, once a unit has
-  arrived under the old number, or when it replaces an existing translation and an
-  earlier page made the number. Going on with a translation keeps the number, and so
-  does pasting the source into a new page without its translation.
-- A reload uses its own `sessionStorage` number first. With no tab-local number,
-  `localStorage` has the latest one in use. A page that starts while another
-  has not finished goes on with the number of that one; the same units are then charged
-  once for both, other text as usual. The page that finishes first removes the number,
-  and the other writes it back with its next unit or request. If that page is closed
-  before then, what it was charged for and did not get is charged again.
+- Ordinary continuation follows the document ID saved by both editors and
+  the chosen direction. Each interrupted request gets its own storage key.
+  A reload consults the tab before the browser. Opening another file, clearing
+  the editor or importing text as a new manuscript does not take the old
+  receipt, even if the words are identical. An explicit replacement also
+  checks both original texts, so it cannot spend a continuation receipt.
+- On a fresh page with no file or target, pasting the same unsaved source
+  can recover an outstanding translation. Its local check combines the random
+  number and exact source. The check is not sent to the site. A new file
+  or an explicit clear starts independent work. Recovery cannot identify a
+  lost draft across browsers or after site data is cleared.
 - A caller that leaves before a unit is finished has seen at most the draft of that
   one unit. Closing the stream stops the model call in progress, which reads at most
   11,000 characters of source. On the public Site the 12,000 characters charged in
