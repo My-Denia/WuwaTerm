@@ -265,6 +265,27 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
 }
 
 #[test]
+fn identical_text_is_not_an_undo_identity() {
+    let before = open("同文\n同文", "");
+    let origins = |d: &Document, ranges| read(d, json!({"op":"review_origins","ranges":ranges}));
+    let old = origins(&before, json!([[0, 2], [3, 5], [0, 5], [1, 2]]));
+    assert!(old[0].is_string() && old[1].is_string() && old[2].is_string());
+    assert!(old[3].is_null());
+    assert_ne!(old[0], old[1]);
+    let after = change(
+        &before,
+        json!({"op":"edit","edits":[
+        {"side":"source","start":0,"end":0,"text":"同文\n","pasted":true}]}),
+    );
+    let now = origins(&after, json!([[0, 2], [3, 5], [6, 8], [3, 8]]));
+    assert_ne!(now[0], old[0]);
+    assert_ne!(now[0], old[1]);
+    assert_eq!(now[1], old[0]);
+    assert_eq!(now[2], old[1]);
+    assert_eq!(now[3], old[2]);
+}
+
+#[test]
 fn focus_withholds_stale_evidence_and_never_crosses_a_gap() {
     let d = open("甲\n\n甲", "");
     let d = change(

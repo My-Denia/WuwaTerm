@@ -80,6 +80,9 @@ enum Action {
     Reuse {
         matches: Vec<(Span, Option<Span>, String)>,
     },
+    ReviewOrigins {
+        ranges: Vec<Span>,
+    },
     ReviewMap(review::ReviewMap),
     Review {
         limit: usize,
@@ -213,6 +216,14 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);
+        }
+        Action::ReviewOrigins { ranges } => {
+            return read(
+                ranges
+                    .into_iter()
+                    .map(|s| doc.review_origin(s))
+                    .collect::<Vec<_>>(),
+            );
         }
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
