@@ -9,6 +9,10 @@ pub(super) struct Edit {
     /// One local clipboard operation. Plain text or a different clipboard
     /// cannot restore an identity, even if every character is identical.
     transfer: Option<String>,
+    /// A clipboard or file import of the entire side has no common
+    /// ancestry with the selected text, even if its ends look identical.
+    #[serde(default)]
+    pasted: bool,
     #[serde(default)]
     inferred: bool,
 }
@@ -59,12 +63,27 @@ impl Document {
             end,
             mut text,
             transfer,
+            pasted,
             inferred,
         } in edits
         {
             let mut r = [start, end];
             if start > end || end > self.body(side).len_chars() {
                 return Err(INVALID.into());
+            }
+            if pasted && start == 0 && end == self.body(side).len_chars() && transfer.is_none() {
+                if side == Target {
+                    self.replace_target(text, vec![])?;
+                } else {
+                    self.source = Rope::from_str(&text);
+                    self.units = Arc::default();
+                    self.cut = None;
+                    self.tickets = Arc::default();
+                    self.orphans = Arc::default();
+                    self.inferred = ink(&self.target, whole(&self.target));
+                    self.fill();
+                }
+                continue;
             }
             // A prefix-first diff without an editor selection cannot tell
             // which copy was inserted or deleted. Include a whole earlier
@@ -297,6 +316,16 @@ impl Document {
                 next
             };
             unit.set(side, next);
+            if side == Source
+                && unit.record.origin == Pending
+                && insert.contains(['\r', '\n'])
+                && rows(body, next, true).len() > 1
+            {
+                // A new paragraph inside an unclaimed unit creates distinct
+                // occurrences. Paired units keep their recorded boundaries.
+                fill = true;
+                return false;
+            }
             if unit.t.is_none() && !matches!(unit.record.origin, Omitted | Ready) {
                 return true;
             }
