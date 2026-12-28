@@ -2,15 +2,14 @@
 
 // Layer 1 (deterministic structure checks) and targeted review layers. Layer 2 is the semantic
 // track in semantic-workbench.tsx. Nothing here is saved: results live in the controller's session state only (no browser storage).
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useState } from 'react';
 import type {
   ConsistencyIssue,
   ConsistencyPropagationRequest,
   ConsistencyScanResult,
 } from '../../lib/consistency-lqa';
-import { createRawTextMapper, isBmpText, type RawTextMapper } from '../../lib/editor-coords';
 import {
-  canApplyRepairPreview,
+  reviewIndex,
   focusedTermOrder,
   hasTargetedRepairCapability,
   hasTargetedReviewCapability,
@@ -19,12 +18,11 @@ import {
   sessionReviewFeatures,
   targetedReviewPlan,
   termPlan,
-  type RepairPreviewResult,
 } from '../../lib/long-review';
 import { compactScalarContext } from '../../lib/review-navigation.js';
 import { highlightSegments } from '../../lib/review-report.js';
 import { CAPABILITY_SEMANTIC_REVIEW } from '../../lib/semantic-review.js';
-import { semanticSegmentViews } from '../../lib/semantic-state.js';
+import { checkedThisSession, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { CAPABILITY_STRUCTURE_CHECK } from '../../lib/structure-check.js';
 import { structurePlan, structureSummary, structureViews, type StructureView } from '../../lib/structure-layer';
 import {
@@ -47,22 +45,9 @@ import type { SegmentStatusRow } from '../../lib/workbench-segment-filter';
 const SEGMENTS_SHOWN = 60;
 const EMPTY_STRUCTURE_PLAN: ReturnType<typeof structurePlan> = { items: [], batches: [], skipped: [] };
 const EMPTY_STRUCTURE_VIEWS: StructureView[] = [];
-const EMPTY_TARGETED_PLAN: ReturnType<typeof targetedReviewPlan> = { items: [], batches: [], skipped: [] };
-const EMPTY_TARGETED_SUMMARY: ReturnType<typeof prioritizeTargetedSegments> = { flagged: [], checked: 0, unchecked: 0 };
+const EMPTY_TARGETED_SUMMARY: ReturnType<typeof prioritizeTargetedSegments> = { flagged: [], checked: 0, unchecked: 0, results: {} };
 const EMPTY_SEGMENT_INDICES: ReturnType<typeof focusedTermOrder> = [];
 const EMPTY_PAIR_VIEWS: PairView[] = [];
-
-function createScalarSlicer(text: string): (start: number, end: number) => string {
-  if (isBmpText(text)) return (start, end) => (start >= end ? '' : text.slice(start, end));
-  let mapper: RawTextMapper | null = null;
-  return (start, end) => {
-    if (start >= end) return '';
-    mapper ??= createRawTextMapper(text);
-    const from = mapper.scalarToRawUtf16(start);
-    const to = mapper.scalarToRawUtf16(end);
-    return from !== null && to !== null ? text.slice(from, to) : '';
-  };
-}
 
 function Context({ text, span }: { text: string; span: Span }) {
   const compact = highlightSegments(text, span) ? compactScalarContext(text, span) : null;
@@ -471,33 +456,32 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
   }), [draft, targetedReview, semantic, basis, reviewFeatures]);
   const deferred = useDeferredValue(layerInput);
   const compute = active && enabled;
-  const plan = useMemo(
-    () => (compute ? targetedReviewPlan(deferred.draft) : EMPTY_TARGETED_PLAN),
-    [compute, deferred.draft],
-  );
   const summary = useMemo(
-    () => (compute ? prioritizeTargetedSegments(deferred.draft, deferred.targetedReview) : EMPTY_TARGETED_SUMMARY),
+    () => (compute && deferred.targetedReview.draft ? prioritizeTargetedSegments(deferred.draft, deferred.targetedReview) : EMPTY_TARGETED_SUMMARY),
     [compute, deferred.draft, deferred.targetedReview],
   );
-  const long = useMemo(() => (compute ? isLong(deferred.draft) : false), [compute, deferred.draft]);
+  const running = targetedReview.phase === 'running';
+  const expanded = userExpanded ?? (running || summary.flagged.length > 0 || targetedReview.phase === 'failed');
+  const plan = useMemo(
+    () => (compute && expanded ? targetedReviewPlan(deferred.draft, summary) : null),
+    [compute, expanded, deferred.draft, summary],
+  );
+  const long = compute && expanded && isLong(deferred.draft);
   const focusedTermIndices = useMemo(() => {
     if (!compute || !long || !summary.flagged.length) return EMPTY_SEGMENT_INDICES;
     const tPlan = termPlan(deferred.semantic.long, { draft: deferred.draft, basis: deferred.basis, features: deferred.reviewFeatures });
     return focusedTermOrder(tPlan.order, summary.flagged);
   }, [compute, long, summary.flagged, deferred.semantic.long, deferred.draft, deferred.basis, deferred.reviewFeatures]);
   const focusedSemanticViews = useMemo(() => {
-    if (!compute || !semanticOn || !summary.flagged.length) return EMPTY_PAIR_VIEWS;
+    if (!compute || !expanded || !semanticOn || !summary.flagged.length) return EMPTY_PAIR_VIEWS;
     const { items } = semanticSegmentViews(deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures) as { items: PairView[] };
-    const byIndex = new Map<number, PairView>(items.filter(v => v.pair.status === 'ready').map(v => [v.pair.index, v]));
     return summary.flagged.flatMap(flag => {
-      const view = byIndex.get(flag.index);
-      return view ? [view] : [];
+      const view = items[flag.index];
+      return view?.pair.status === 'ready' && !checkedThisSession(view.result) ? [view] : [];
     });
-  }, [compute, semanticOn, summary.flagged, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures]);
+  }, [compute, expanded, semanticOn, summary.flagged, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures]);
   if (!enabled) return null;
 
-  const running = targetedReview.phase === 'running';
-  const expanded = userExpanded ?? (running || summary.flagged.length > 0 || targetedReview.phase === 'failed');
   const runActive = isRunActive(run, pairTranslating);
   const poolData = pool.kind === 'success' ? pool.data : null;
   const reviewsClosed = poolData !== null && poolData.reviews.remaining === 0;
@@ -511,30 +495,10 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
   const details = targetedReview.error
     ? failureDetails(lang, { kind: 'review', reason: targetedReview.error.reason, requestId: targetedReview.error.requestId })
     : [];
-  const sliceSource = createScalarSlicer(deferred.draft.source);
-
-  function startFocusedTermRun() {
-    const live = doc.getSnapshot();
-    const liveFeatures = sessionReviewFeatures(live.capabilities);
-    const liveSummary = prioritizeTargetedSegments(live.draft, live.targetedReview);
-    if (!liveSummary.flagged.length) return;
-    const livePlan = termPlan(live.semantic.long, { draft: live.draft, basis: live.basis, features: liveFeatures });
-    const indices = focusedTermOrder(livePlan.order, liveSummary.flagged);
-    if (indices.length) doc.startTermRun(indices);
-  }
-
-  function startFocusedSemanticRun() {
-    const live = doc.getSnapshot();
-    const liveFeatures = sessionReviewFeatures(live.capabilities);
-    const liveSummary = prioritizeTargetedSegments(live.draft, live.targetedReview);
-    if (!liveSummary.flagged.length) return;
-    const { items } = semanticSegmentViews(live.draft, live.semantic, live.basis, liveFeatures) as { items: PairView[] };
-    const byIndex = new Map<number, PairView>(items.filter(v => v.pair.status === 'ready').map(v => [v.pair.index, v]));
-    const views = liveSummary.flagged.flatMap(flag => {
-      const view = byIndex.get(flag.index);
-      return view ? [view] : [];
-    });
-    if (views.length) doc.startSemanticRun(views, lang);
+  function isCurrent() {
+    const now = doc.getSnapshot();
+    return now.draft === deferred.draft && now.targetedReview === deferred.targetedReview
+      && now.semantic === deferred.semantic && now.basis === deferred.basis && now.capabilities === capabilities;
   }
 
   return <section className="layer-panel layer-targeted" aria-labelledby="targeted-review-title" data-layer="targeted" data-phase={targetedReview.phase}>
@@ -547,21 +511,21 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
         {expanded ? l.collapse : l.expand}
       </button>
     </div>
-    {expanded && <>
+    {plan && <>
       <p className="track-note">{l.trNote}</p>
       {plan.items.length === 0 ? <p className="track-note">{l.trNone}</p> : <>
         {usesSharedQuota() && <p className="run-estimate">{fill(l.trCost, { n: plan.batches.length })}</p>}
         <div className="actions">
-          <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => void doc.runTargetedReview()}>
-            {running ? l.trRunning : fill(summary.checked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}
+          <button type="button" className="secondary-button" disabled={running || reviewsClosed || plan.batches.length === 0} onClick={() => { if (isCurrent()) void doc.runTargetedReview(plan); }}>
+            {running ? l.trRunning : fill(summary.checked && !summary.unchecked ? l.trRerun : l.trRun, { n: plan.items.length - plan.skipped.length })}
           </button>
           {long && focusedTermIndices.length > 0 && (
-            <button type="button" className="secondary-button" disabled={runActive || reviewsClosed} onClick={startFocusedTermRun}>
+            <button type="button" className="secondary-button" disabled={runActive || reviewsClosed} onClick={() => { if (isCurrent()) doc.startTermRun(focusedTermIndices); }}>
               {fill(l.trFocusTerm, { n: focusedTermIndices.length })}
             </button>
           )}
           {semanticOn && focusedSemanticViews.length > 0 && (
-            <button type="button" className="secondary-button" disabled={runActive || translationClosed} onClick={startFocusedSemanticRun}>
+            <button type="button" className="secondary-button" disabled={runActive || translationClosed} onClick={() => { if (isCurrent()) doc.startSemanticRun(focusedSemanticViews, lang); }}>
               {fill(l.trFocusSemantic, { n: focusedSemanticViews.length })}
             </button>
           )}
@@ -576,11 +540,7 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
         {plan.skipped.length > 0 && <p className="track-note">{fill(l.trSkipped, { n: plan.skipped.length })}</p>}
       </div>
       {shown.map(flag => {
-        const span: Span = {
-          start: flag.sourceStart,
-          end: flag.sourceEnd,
-          text: sliceSource(flag.sourceStart, flag.sourceEnd),
-        };
+        const span = flag.source;
         return <article className="structure-segment targeted-segment" key={flag.index} data-segment={flag.index} data-priority={flag.priority}>
           <p className="result-summary">
             <strong>{fill(sm.segmentLabel, { n: flag.index + 1 })}</strong>
@@ -592,7 +552,7 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
             ))}
           </p>
           <div className="finding-actions">
-            <button type="button" className="text-button" onClick={() => locate('source', span)}>{m.review.jumpSource}</button>
+            <button type="button" className="text-button" onClick={() => { if (isCurrent()) locate('source', span); }}>{m.review.jumpSource}</button>
             {long && <button type="button" className="text-button" onClick={() => { if (doc.getSnapshot().draft === deferred.draft) doc.selectLongSegment(flag.index); }}>{l.trSelectSegment}</button>}
           </div>
         </article>;
@@ -602,136 +562,69 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
   </section>;
 });
 
-/**
- * Constrained repair preview (`targeted-repair-v1`): calls `/api/reviews/repair-preview`, displays `safe_to_apply`,
- * verdict, `term_effect`, and `new_layer1_issues`, and applies to the in-memory edit buffer only on explicit confirmation.
- */
-export function RepairPreviewBox({ doc, snapshot, lang, pool, segmentIndex, targetSpan, replacement, onApplied }: {
+/** A preview is evidence for the existing choice. It never writes a
+ * segment itself or bypasses the user's normal decision and undo path. */
+export function RepairAction({ doc, snapshot, lang, pool, segmentIndex, targetSpan, replacement, disabled, title, label, onApply }: {
   doc: WorkbenchController;
   snapshot: WorkbenchSnapshot;
   lang: UiLanguage;
   pool: PoolView;
-  segmentIndex: number;
-  targetSpan: Span;
+  segmentIndex: number | null;
+  targetSpan: Span | null;
   replacement: string;
-  onApplied?: () => void;
+  disabled?: boolean;
+  title?: string;
+  label: string;
+  onApply: () => void;
 }) {
-  const targetKey = `${segmentIndex}:${targetSpan.start}:${targetSpan.end}:${targetSpan.text}:${replacement}`;
-  const [loadingKey, setLoadingKey] = useState<string | null>(null);
-  const [preview, setPreview] = useState<RepairPreviewResult | null>(null);
-  const [error, setError] = useState<{ key: string; reason: string; requestId?: string } | null>(null);
-  const reqGenRef = useRef(0);
-  useEffect(() => {
-    reqGenRef.current += 1;
-    return () => { reqGenRef.current += 1; };
-  }, [targetKey]);
-  const enabled = hasTargetedRepairCapability(snapshot.capabilities);
-  if (!enabled) return null;
-
-  const loading = loadingKey === targetKey;
-  const activeError = error?.key === targetKey ? error : null;
-  const l = semanticMsg(lang).layers;
+  const [check, setCheck] = useState<{
+    draft: WorkbenchSnapshot['draft']; index: number; span: Span; replacement: string;
+    abort: AbortController;
+    answer?: Awaited<ReturnType<WorkbenchController['previewTargetedRepair']>>;
+  } | null>(null);
+  const enabled = !disabled && segmentIndex !== null && !!targetSpan && !!replacement.trim()
+    && hasTargetedRepairCapability(snapshot.capabilities);
+  const current = enabled && check && check.replacement === replacement && check.span.start === targetSpan.start
+    && check.span.end === targetSpan.end && check.span.text === targetSpan.text
+    && reviewIndex(check.draft, check.index, snapshot.draft) === segmentIndex ? check : null;
+  const pending = current && !current.answer ? current.abort : null;
+  useEffect(() => () => pending?.abort(), [pending]);
+  const preview = current?.answer?.ok ? current.answer.preview : null;
+  const error = current?.answer && !current.answer.ok ? current.answer : null;
   const sm = semanticMsg(lang);
+  const l = sm.layers;
   const m = msg(lang);
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
-  const currentCore = doc.segmentTargetCore(segmentIndex);
-  const currentMatches = preview !== null
-    && preview.segmentIndex === segmentIndex
-    && preview.replacement === replacement
-    && preview.targetSpan.start === targetSpan.start
-    && preview.targetSpan.end === targetSpan.end
-    && preview.targetSpan.text === targetSpan.text
-    && currentCore !== null
-    && currentCore === preview.targetCoreBefore;
-  const activePreview = currentMatches ? preview : null;
-  const stalePreview = preview !== null && !currentMatches && preview.segmentIndex === segmentIndex && preview.replacement === replacement;
-  const canConfirm = activePreview !== null && canApplyRepairPreview(activePreview, currentCore);
 
   async function runPreview() {
-    const gen = ++reqGenRef.current;
-    const key = targetKey;
-    setLoadingKey(key);
-    setError(null);
-    const out = await doc.previewTargetedRepair({ segmentIndex, targetSpan, replacement });
-    if (reqGenRef.current !== gen) return;
-    setLoadingKey(null);
-    if (!out.ok) {
-      setPreview(null);
-      setError({ key, reason: out.reason, ...(out.requestId ? { requestId: out.requestId } : {}) });
-      return;
-    }
-    setPreview(out.preview);
+    if (!enabled || !targetSpan || segmentIndex === null || doc.getSnapshot().draft !== snapshot.draft) return;
+    const attempt = { draft: snapshot.draft, index: segmentIndex, span: targetSpan, replacement, abort: new AbortController() };
+    setCheck(attempt);
+    const answer = await doc.previewTargetedRepair({ segmentIndex, targetSpan, replacement }, attempt.abort.signal);
+    setCheck(last => last === attempt ? { ...attempt, answer } : last);
   }
 
-  function confirmApply() {
-    if (!activePreview) return;
-    const outcome = doc.applyPreviewedRepair(activePreview);
-    if (outcome.applied) {
-      setPreview(null);
-      setError(null);
-      onApplied?.();
-    }
-  }
-
-  const errorText = activeError
-    ? ((m.rMsg as Record<string, string>)[activeError.reason] ?? (m.tMsg as Record<string, string>)[activeError.reason] ?? m.rMsg.fallback)
-    : '';
-  const errorDetails = activeError
-    ? failureDetails(lang, { kind: 'review', reason: activeError.reason, requestId: activeError.requestId })
-    : [];
-  const termEffectText = activePreview
-    ? (activePreview.termEffect === 'none'
-      ? l.rpTermNone
-      : (sm.termEffects[activePreview.termEffect] || activePreview.termEffect))
-    : '';
-
-  return <div className="repair-preview" data-repair-preview="true">
-    <div className="finding-actions">
-      <button type="button" className="text-button" disabled={loading || reviewsClosed || !replacement.trim()} onClick={() => void runPreview()}>
-        {loading ? l.rpRunning : l.rpButton}
-      </button>
-      {activePreview && (
-        <button type="button" className="text-button" onClick={() => { setPreview(null); setError(null); }}>{l.rpClose}</button>
-      )}
-    </div>
-    {activeError && <p className="review-stale" role="status">{fill(l.rpFailed, { reason: errorText })}{errorDetails.length ? ` ${errorDetails.join(' ')}` : ''}</p>}
-    {stalePreview && <p className="track-note" role="status">{l.rpStale}</p>}
-    {activePreview && (
-      <div
-        className="repair-preview-card"
-        role="status"
-        aria-live="polite"
-        data-safe={activePreview.safeToApply ? 'true' : 'false'}
-        data-verdict={activePreview.verdict}
-        data-term-effect={activePreview.termEffect}
-      >
-        <p className={activePreview.safeToApply ? 'review-current' : 'review-stale'}>
-          <strong>{activePreview.safeToApply ? l.rpSafe : l.rpBlocked}</strong>
-        </p>
-        <p className="review-excerpt"><del>{activePreview.targetSpan.text}</del> → <ins>{activePreview.replacement}</ins></p>
-        <p className="track-note">{l.rpTermLabel}{termEffectText}</p>
-        <p className="track-note">
-          {l.rpLayer1Label}
-          {activePreview.newLayer1Issues.length === 0
-            ? l.rpLayer1None
-            : activePreview.newLayer1Issues.map(rule => l.rules[rule] ?? rule).join(lang === 'en' ? ', ' : '、')}
-        </p>
-        {activePreview.resolvedRules.length > 0 && (
-          <p className="track-note">
-            {l.rpResolvedLabel}
-            {activePreview.resolvedRules.map(rule => l.rules[rule] ?? rule).join(lang === 'en' ? ', ' : '、')}
-          </p>
-        )}
-        {activePreview.attributionCleared && <p className="track-note">{l.rpAttributionCleared}</p>}
-        <p className="track-note">{l.rpNoPersistNote}</p>
-        <div className="actions">
-          <button type="button" className="primary-button" disabled={!canConfirm} onClick={confirmApply}>
-            {l.rpConfirmApply}
-          </button>
-        </div>
-      </div>
-    )}
-  </div>;
+  const rules = (ids: string[]) => ids.map(rule => l.rules[rule] ?? rule).join(lang === 'en' ? ', ' : '、');
+  return <>
+    <button type="button" className={title ? 'text-button' : 'primary-button'} title={title}
+      disabled={disabled || !!pending || preview?.safe_to_apply === false}
+      onClick={() => { if (doc.getSnapshot().draft === snapshot.draft) onApply(); }}>{label}</button>
+    {enabled && !preview && <button type="button" className="text-button" disabled={!!pending || reviewsClosed}
+      onClick={() => void runPreview()}>{pending ? l.rpRunning : l.rpButton}</button>}
+    {error && <p className="review-stale" role="status">
+      {fill(l.rpFailed, { reason: (m.rMsg as Record<string, string>)[error.reason] ?? (m.tMsg as Record<string, string>)[error.reason] ?? m.rMsg.fallback })}
+      {' '}{failureDetails(lang, { kind: 'review', reason: error.reason, requestId: error.requestId }).join(' ')}
+    </p>}
+    {preview && <div className="repair-preview-card" role="status" data-safe={preview.safe_to_apply}>
+      <p className={preview.safe_to_apply ? 'review-current' : 'review-stale'}>
+        {preview.safe_to_apply ? l.rpSafe : l.rpBlocked}
+      </p>
+      {preview.term_effect !== 'none' && <p>{sm.termEffects[preview.term_effect]}</p>}
+      {!!preview.structure_delta.introduced_rules.length && <p>{l.rpLayer1Label}{rules(preview.structure_delta.introduced_rules)}</p>}
+      {!!preview.structure_delta.resolved_rules.length && <p>{l.rpResolvedLabel}{rules(preview.structure_delta.resolved_rules)}</p>}
+      {preview.attribution_cleared && <p>{l.rpAttributionCleared}</p>}
+    </div>}
+  </>;
 }
 
 const CONSISTENCY_SHOWN = 40;

@@ -18,10 +18,8 @@ import { sha256Hex } from './sha256.js';
 import {
   CAPABILITY_TARGETED_REPAIR,
   CAPABILITY_TARGETED_REVIEW,
-  SAFE_REPAIR_TERM_EFFECTS,
   TARGETED_REPAIR_LIMITS,
   TARGETED_REPAIR_VERSION,
-  TARGETED_REVIEW_LIMITS,
   targetedReviewBatches,
 } from './targeted-review.js';
 import type {
@@ -946,11 +944,13 @@ export function reconcileLong(
 
 /** Only the same intact units and the same local request inputs can
  * receive a result. Text equality alone is not an occurrence. */
-export function reviewIndex(from: Draft, index: number, to: Draft): SegmentIndex | null {
+export function reviewIndex(
+  from: Draft, index: number, to: Draft, status: 'ready' | 'untranslated' = 'ready',
+): SegmentIndex | null {
   if (directionOf(from) !== directionOf(to)) return null;
   const before = segmentInputs(from);
   const sent = before.items[index];
-  if (sent?.pair.status !== 'ready') return null;
+  if (sent?.pair.status !== status) return null;
   const now = segmentInputs(to);
   if (before === now) return sent.pair.index;
   if (documentOf(from).info.id !== documentOf(to).info.id) return null;
@@ -959,7 +959,7 @@ export function reviewIndex(from: Draft, index: number, to: Draft): SegmentIndex
   const at = now.origins().index.get(key);
   if (at === undefined) return null;
   const current = now.items[at];
-  return current?.pair.status === 'ready' && current.sourceHash === sent.sourceHash
+  return current?.pair.status === status && current.sourceHash === sent.sourceHash
     && current.targetHash === sent.targetHash && current.alignmentInput === sent.alignmentInput
     ? current.pair.index : null;
 }
@@ -1955,28 +1955,19 @@ export type TargetedReviewReason =
 
 export type TargetedSegmentFlag = {
   index: SegmentIndex;
-  key: string;
   priority: number;
   reasons: TargetedReviewReason[];
-  sourceStart: ScalarOffset;
-  sourceEnd: ScalarOffset;
-  targetStart: ScalarOffset;
-  targetEnd: ScalarOffset;
+  source: Span;
 };
 
-/**
- * Session-only state for `targeted-review-v1`: results are keyed by `sourceHash:targetHash` so editing a segment
- * clears its flag automatically. Never serialized to manuscripts, undo history, or browser storage.
- */
+/** The request IDs are local to the draft we scanned. Null means checked
+ * without a flag. An absent ID has never been checked in this scan. */
 export type TargetedReviewState = {
   phase: 'idle' | 'running' | 'done' | 'failed';
-  results: Record<string, { priority: number; reasons: TargetedReviewReason[] }>;
-  checkedKeys: Record<string, true>;
-  skipped: number;
+  draft: Draft | null;
+  results: Record<string, Pick<TargetedSegmentFlag, 'priority' | 'reasons'> | null>;
   error: { reason: string; requestId?: string } | null;
 };
-
-export type RepairPreviewVerdict = 'safe' | 'blocked';
 
 export type RepairPreviewRequestBody = {
   repair_version: typeof TARGETED_REPAIR_VERSION;
@@ -1991,23 +1982,12 @@ export type RepairPreviewRequestBody = {
 };
 
 export type RepairPreviewResult = {
-  segmentIndex: SegmentIndex;
-  targetCoreBefore: string;
-  targetSpan: Span;
-  replacement: string;
-  repairedTarget: string;
-  targetRevisionBefore: string;
-  targetRevisionAfter: string;
-  termEffect: string;
-  resolvedRules: string[];
-  newLayer1Issues: string[];
-  attributionCleared: boolean;
-  safeToApply: boolean;
-  verdict: RepairPreviewVerdict;
-  requestId: string;
+  term_effect: string;
+  structure_delta: { resolved_rules: string[]; introduced_rules: string[] };
+  attribution_cleared: boolean;
+  safe_to_apply: boolean;
 };
 
-const TARGETED_KEY = (sourceHash: string, targetHash: string) => `${sourceHash}:${targetHash}`;
 const ISOLATED_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
 
 export function hasTargetedReviewCapability(capabilities: readonly string[] | null | undefined): boolean {
@@ -2019,67 +1999,50 @@ export function hasTargetedRepairCapability(capabilities: readonly string[] | nu
 }
 
 export function emptyTargetedReview(): TargetedReviewState {
-  return { phase: 'idle', results: {}, checkedKeys: {}, skipped: 0, error: null };
+  return { phase: 'idle', draft: null, results: {}, error: null };
 }
 
-/**
- * Plan deterministic `POST /v1/reviews/targets` batches for a draft's checkable segments (ready or untranslated with
- * non-blank source). Pure and stateless; returns `items`, `batches`, and `skipped`.
- */
-export function targetedReviewPlan(draft: Draft) {
+function checkable(item: SegmentInput) {
+  const status = item.pair.status;
+  return (status === 'ready' || status === 'untranslated') && item.sourceCore.trim() ? status : null;
+}
+
+/** Resume a partial scan at the remaining occurrences. Only an explicit
+ * recheck of an already complete scan sends checked segments again. */
+export function targetedReviewPlan(draft: Draft, previous?: ReturnType<typeof prioritizeTargetedSegments>) {
+  const retained = previous?.unchecked ? previous.results : {};
   const items = segmentInputs(draft).items.flatMap((item, index) => (
-    (item.pair.status === 'ready' || item.pair.status === 'untranslated') && item.sourceCore.trim()
-      ? [{
-          id: `s${index}`,
-          index: segmentIndex(index),
-          key: TARGETED_KEY(item.sourceHash, item.targetHash),
-          source: item.sourceCore,
-          target: item.targetCore,
-        }]
+    retained[`s${index}`] === undefined && checkable(item)
+      ? [{ id: `s${index}`, source: item.sourceCore, target: item.targetCore }]
       : []
   ));
-  const { batches, skipped } = targetedReviewBatches(
-    items.map(({ id, source, target }) => ({ id, source, target })),
-    directionOf(draft),
-    TARGETED_REVIEW_LIMITS.batchBytes,
-  );
-  return { items, batches, skipped };
+  return { draft, retained, items, ...targetedReviewBatches(items, directionOf(draft)) };
 }
 
-/**
- * Resolve current targeted-review flags against the live draft segments, sorted by `(priority, index)`.
- * Any segment edited after the scan no longer matches its content-hash key and automatically counts as unchecked.
- */
-export function prioritizeTargetedSegments(
-  draft: Draft,
-  state: TargetedReviewState,
-): { flagged: TargetedSegmentFlag[]; checked: number; unchecked: number } {
+/** Resolve request IDs through the same native occurrences as model and
+ * term checks. Never inherit a result from an identical neighbour. */
+export function prioritizeTargetedSegments(draft: Draft, state: TargetedReviewState) {
   const { items } = segmentInputs(draft);
   const flagged: TargetedSegmentFlag[] = [];
+  const results: TargetedReviewState['results'] = {};
   let checked = 0;
   let unchecked = 0;
   items.forEach((item, index) => {
-    const checkable = (item.pair.status === 'ready' || item.pair.status === 'untranslated') && Boolean(item.sourceCore.trim());
-    if (!checkable) return;
-    const key = TARGETED_KEY(item.sourceHash, item.targetHash);
-    if (state.checkedKeys[key]) checked += 1;
-    else unchecked += 1;
-    const hit = state.results[key];
-    if (hit) {
-      flagged.push({
-        index: segmentIndex(index),
-        key,
-        priority: hit.priority,
-        reasons: hit.reasons,
-        sourceStart: item.range.source_start,
-        sourceEnd: item.range.source_end,
-        targetStart: item.range.target_start,
-        targetEnd: item.range.target_end,
-      });
-    }
+    const status = checkable(item);
+    if (!status) return;
+    const sent = state.draft && reviewIndex(draft, index, state.draft, status);
+    const hit = sent === null ? undefined : state.results[`s${sent}`];
+    if (hit === undefined) { unchecked += 1; return; }
+    results[`s${index}`] = hit;
+    checked += 1;
+    if (hit) flagged.push({
+      index: item.pair.index,
+      ...hit,
+      source: { start: item.range.source_start, end: item.range.source_end, text: item.sourceCore },
+    });
   });
   flagged.sort((a, b) => a.priority - b.priority || a.index - b.index);
-  return { flagged, checked, unchecked };
+  return { flagged, checked, unchecked, results };
 }
 
 /** Narrow a planned segment index list to only the flagged segments, ordered by `(priority, index)`. */
@@ -2089,10 +2052,7 @@ export function focusedTermOrder(
 ): SegmentIndex[] {
   if (!flagged.length || !order.length) return [];
   const allowed = new Set<number>(order);
-  return [...flagged]
-    .filter(item => allowed.has(item.index))
-    .sort((a, b) => a.priority - b.priority || a.index - b.index)
-    .map(item => item.index);
+  return flagged.filter(item => allowed.has(item.index)).map(item => item.index);
 }
 
 /**
@@ -2107,8 +2067,6 @@ export function buildRepairPreviewRequest(
 ): {
   ok: true;
   request: RepairPreviewRequestBody;
-  segmentIndex: SegmentIndex;
-  targetCoreBefore: string;
 } | {
   ok: false;
   error: 'segment_missing' | 'span_outside_segment' | 'span_mismatch' | 'input_too_long' | 'invalid_replacement';
@@ -2117,7 +2075,7 @@ export function buildRepairPreviewRequest(
     return { ok: false, error: 'invalid_replacement' };
   }
   const item = segmentInputs(draft).items[segmentIdx];
-  if (!item) return { ok: false, error: 'segment_missing' };
+  if (item?.pair.status !== 'ready') return { ok: false, error: 'segment_missing' };
   const sourceLen = scalars(item.sourceCore).length;
   const targetChars = scalars(item.targetCore);
   if (sourceLen > TARGETED_REPAIR_LIMITS.side || targetChars.length > TARGETED_REPAIR_LIMITS.side) {
@@ -2140,8 +2098,6 @@ export function buildRepairPreviewRequest(
   }
   return {
     ok: true,
-    segmentIndex: segmentIndex(segmentIdx),
-    targetCoreBefore: item.targetCore,
     request: {
       repair_version: TARGETED_REPAIR_VERSION,
       segment_id: `s${segmentIdx}`,
@@ -2154,68 +2110,4 @@ export function buildRepairPreviewRequest(
       },
     },
   };
-}
-
-/**
- * Summarize a validated `POST /v1/reviews/repair-preview` response into a UI-ready verdict object.
- * Fails closed: `safeToApply` requires zero introduced Layer 1 issues and a safe `term_effect`.
- */
-export function summarizeRepairPreview(
-  response: {
-    request_id: string;
-    repaired_target: string;
-    target_revision_before: string;
-    target_revision_after: string;
-    term_effect: string;
-    structure_delta: { resolved_rules: readonly string[]; introduced_rules: readonly string[] };
-    attribution_cleared: boolean;
-    safe_to_apply: boolean;
-  },
-  meta: {
-    segmentIndex: SegmentIndex;
-    targetCoreBefore: string;
-    targetSpan: Span;
-    replacement: string;
-  },
-): RepairPreviewResult {
-  const newLayer1Issues = [...response.structure_delta.introduced_rules];
-  const resolvedRules = [...response.structure_delta.resolved_rules];
-  const safeToApply = Boolean(
-    response.safe_to_apply
-    && newLayer1Issues.length === 0
-    && (SAFE_REPAIR_TERM_EFFECTS as readonly string[]).includes(response.term_effect),
-  );
-  return {
-    segmentIndex: meta.segmentIndex,
-    targetCoreBefore: meta.targetCoreBefore,
-    targetSpan: orderSpan(meta.targetSpan),
-    replacement: meta.replacement,
-    repairedTarget: response.repaired_target,
-    targetRevisionBefore: response.target_revision_before,
-    targetRevisionAfter: response.target_revision_after,
-    termEffect: response.term_effect,
-    resolvedRules,
-    newLayer1Issues,
-    attributionCleared: Boolean(response.attribution_cleared),
-    safeToApply,
-    verdict: safeToApply ? 'safe' : 'blocked',
-    requestId: response.request_id,
-  };
-}
-
-/**
- * Whether a previewed repair may be applied on explicit user confirmation: requires `safeToApply` and an unchanged
- * segment target buffer since the preview was computed.
- */
-export function canApplyRepairPreview(
-  preview: Pick<RepairPreviewResult, 'safeToApply' | 'verdict' | 'targetCoreBefore'> | null | undefined,
-  currentTargetCore: string | null,
-): boolean {
-  return Boolean(
-    preview
-    && preview.safeToApply
-    && preview.verdict === 'safe'
-    && currentTargetCore !== null
-    && currentTargetCore === preview.targetCoreBefore,
-  );
 }

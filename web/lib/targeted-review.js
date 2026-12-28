@@ -4,7 +4,7 @@
 // workbench reuses the same constants and batching rules. Every length is in Unicode scalars, as Core counts.
 // Nothing here is persisted: targeted scan results and repair previews stay in page memory only.
 import { revisionOf } from './review-report.js';
-import { STRUCTURE_RULES } from './structure-check.js';
+import { reviewBatches, STRUCTURE_RULES } from './structure-check.js';
 import { wireShape } from './wire-pick.js';
 
 export const CAPABILITY_TARGETED_REVIEW = 'targeted-review-v1';
@@ -194,38 +194,7 @@ export function validTargetedReviewResponse(body, input) {
  * }}
  */
 export function targetedReviewBatches(items, direction, maxBytes = TARGETED_REVIEW_LIMITS.batchBytes) {
-  const encoder = new TextEncoder();
-  /** @param {Array<{segment_id: string, source: string, target: string}>} segments */
-  const bytes = segments => encoder.encode(JSON.stringify({ targets_version: TARGETED_REVIEW_VERSION, direction, segments })).length;
-  /** @type {Array<{targets_version: 'targeted-review-v1', direction: 'en' | 'zh', segments: Array<{segment_id: string, source: string, target: string}>}>} */
-  const batches = [];
-  /** @type {string[]} */
-  const skipped = [];
-  /** @type {Array<{segment_id: string, source: string, target: string}>} */
-  let current = [];
-  let scalars = 0;
-  const flush = () => {
-    if (current.length) batches.push({ targets_version: TARGETED_REVIEW_VERSION, direction, segments: current });
-    current = [];
-    scalars = 0;
-  };
-  for (const item of items) {
-    const segment = { segment_id: item.id, source: item.source, target: item.target };
-    const sourceLen = scalarCount(item.source);
-    const targetLen = scalarCount(item.target);
-    const length = sourceLen + targetLen;
-    if (sourceLen > TARGETED_REVIEW_LIMITS.side || targetLen > TARGETED_REVIEW_LIMITS.side || bytes([segment]) > maxBytes) {
-      skipped.push(item.id);
-      continue;
-    }
-    if (current.length >= TARGETED_REVIEW_LIMITS.segments || scalars + length > TARGETED_REVIEW_LIMITS.total || bytes([...current, segment]) > maxBytes) {
-      flush();
-    }
-    current.push(segment);
-    scalars += length;
-  }
-  flush();
-  return { batches, skipped };
+  return reviewBatches(items, /** @type {const} */ ({ targets_version: TARGETED_REVIEW_VERSION, direction }), TARGETED_REVIEW_LIMITS, maxBytes);
 }
 
 /**
