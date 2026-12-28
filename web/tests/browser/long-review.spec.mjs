@@ -403,17 +403,24 @@ test('linked reading follows the passage in both editors despite unequal heights
   const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
   await expectEditorValue(page, '#review-source', source);
+  const settle = () => page.evaluate(async () => {
+    await document.fonts.ready;
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+  });
   const at = (side, mark, move = false) => page.locator('#review-' + side).evaluate((el, { mark, move }) => {
     const view = el.__cm6View ?? el.cmView.view;
-    const block = view.lineBlockAt(view.state.doc.toString().indexOf(mark));
-    const y = block.top + view.documentPadding.top;
-    if (move) view.scrollDOM.scrollTop = y;
-    return Math.abs(y - view.scrollDOM.scrollTop);
+    const pos = view.state.doc.toString().indexOf(mark);
+    if (move) view.dispatch({ effects: view.constructor.scrollIntoView(pos, { y: 'start', yMargin: 0 }) });
+    const line = view.coordsAtPos(pos);
+    return line ? Math.abs(line.top - view.scrollDOM.getBoundingClientRect().top) : Infinity;
   }, { mark, move });
+  await settle();
   await at('source', '乙段', true);
+  await expect.poll(() => at('source', '乙段')).toBeLessThan(3);
   await expect.poll(() => at('target', 'Part B')).toBeLessThan(3);
-  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await settle();
   await at('target', 'Part C', true);
+  await expect.poll(() => at('target', 'Part C')).toBeLessThan(3);
   await expect.poll(() => at('source', '丙段')).toBeLessThan(3);
   expect(rec.reviews).toHaveLength(0);
 });
