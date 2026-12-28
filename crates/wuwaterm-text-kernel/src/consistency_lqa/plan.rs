@@ -92,14 +92,15 @@ impl Selection<'_> {
         // aligned observation from this segment, even for a DNT violation.
         let mut observed = analysis.local[index]
             .iter()
-            .filter(|(s, _)| source_key(s) == self.key);
-        let Some((_, old)) = observed.next() else {
+            .filter(|(s, _)| source_key(&seg.source[s.clone()]) == self.key);
+        let Some((_, at)) = observed.next() else {
             return Err("not_found");
         };
         if observed.next().is_some() {
             return Err("ambiguous");
         }
         let target = &seg.target;
+        let old = &target[at.clone()];
         if old.eq_ignore_ascii_case(self.replacement)
             || (self.rule.is_none() && target_key(old) == target_key(self.replacement))
         {
@@ -261,7 +262,12 @@ fn plan_analyzed(
                 .filter(|r| r.direction == doc.direction)
                 .map(Rule::expected),
         )
-        .chain(analysis.local.iter().flatten().map(|(_, t)| t.as_str()))
+        .chain(
+            doc.segments
+                .iter()
+                .zip(&analysis.local)
+                .flat_map(|(seg, pairs)| pairs.iter().map(move |(_, t)| &seg.target[t.clone()])),
+        )
         .filter(|s| !s.is_empty() && s.len() <= 512)
         .map(str::to_ascii_lowercase)
         .collect();

@@ -4,12 +4,15 @@ use crate::aho_corasick::{RawMatch, TermPattern, select_longest_non_overlapping}
 use crate::anchor::candidates;
 use aho_corasick::AhoCorasick;
 use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
 
 #[derive(Serialize, Clone)]
 pub(super) struct Variant {
     pub target: String,
     count: usize,
     first_segment: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    positions: Vec<[usize; 5]>,
 }
 
 #[derive(Serialize, Clone)]
@@ -37,9 +40,13 @@ const ANCHOR_RENDERINGS: usize = 512;
 const ANCHOR_BOUNDED_PAIRS: usize = 12;
 const ANCHOR_BOUNDED_SCALARS: usize = 720;
 
+// Keep the matched slices in the immutable snapshot. The translation
+// ledger intentionally discards repeat mentions, so it cannot locate them.
+type Observation = (Range<usize>, Range<usize>);
+
 pub(super) struct Analysis {
     pub report: Report,
-    pub local: Vec<Vec<Pair>>,
+    pub local: Vec<Vec<Observation>>,
     pub official: HashSet<String>,
     pub applicable: Vec<HashSet<usize>>,
 }
@@ -164,16 +171,25 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
                 report.drifts.entry(i).or_default().push(index);
             }
         }
-        for (s, t) in &pairs {
+        let span = |body: &str, part: &str| {
+            let r = body
+                .substr_range(part)
+                .expect("candidate must borrow its own text");
+            r.start..r.end
+        };
+        let mut places = Vec::with_capacity(pairs.len());
+        for (s, t) in pairs {
             let variants = report.variants.entry(source_key(s)).or_default();
             let v = variants.entry(target_key(t)).or_insert_with(|| Variant {
-                target: t.clone(),
+                target: t.to_owned(),
                 count: 0,
                 first_segment: index,
+                positions: Vec::new(),
             });
             v.count += 1;
+            places.push((span(&seg.source, s), span(&seg.target, t)));
         }
-        local.push(pairs);
+        local.push(places);
         applicable.push(active);
     }
     // Every early stop leaves segments unread.
@@ -186,14 +202,60 @@ pub(super) fn analyze(doc: &Snapshot) -> Result<Analysis, &'static str> {
     })
 }
 
-fn conflict_renderings(analysis: &Analysis) -> AnchorRenderings {
+impl Report {
+    /// Only conflicts need locations. Use the exact matches of this
+    /// analysis, including repeated speakers within a single segment.
+    pub(super) fn details(
+        mut self,
+        doc: &Snapshot,
+        local: &[Vec<Observation>],
+        options: ScanOptions,
+    ) -> Self {
+        if options.include_positions && self.variants.values().any(|v| v.len() > 1) {
+            for (index, (seg, pairs)) in doc.segments.iter().zip(local).enumerate() {
+                let mut maps = None;
+                for (s, t) in pairs {
+                    let Some(variants) = self.variants.get_mut(&source_key(&seg.source[s.clone()]))
+                    else {
+                        continue;
+                    };
+                    if variants.len() < 2 {
+                        continue;
+                    }
+                    let key = target_key(&seg.target[t.clone()]);
+                    let v = variants.get_mut(&key).unwrap();
+                    let (a, b) = maps.get_or_insert_with(|| {
+                        (
+                            crate::text_spans::build_byte_to_scalar_map(&seg.source),
+                            crate::text_spans::build_byte_to_scalar_map(&seg.target),
+                        )
+                    });
+                    v.positions
+                        .push([index, a[s.start], a[s.end], b[t.start], b[t.end]]);
+                }
+            }
+        }
+        if options.include_anchor_renderings {
+            self.anchor_renderings = Some(conflict_renderings(doc, local, &self));
+        }
+        self
+    }
+}
+
+fn conflict_renderings(
+    doc: &Snapshot,
+    local: &[Vec<Observation>],
+    report: &Report,
+) -> AnchorRenderings {
     let mut seen = HashSet::new();
     let mut renderings: Vec<Pair> = Vec::new();
     let mut truncated = false;
-    for pairs in &analysis.local {
-        for (source, target) in pairs {
+    for (seg, pairs) in doc.segments.iter().zip(local) {
+        for (s, t) in pairs {
+            let source = &seg.source[s.clone()];
+            let target = &seg.target[t.clone()];
             let key = source_key(source);
-            let Some(variants) = analysis.report.variants.get(&key) else {
+            let Some(variants) = report.variants.get(&key) else {
                 continue;
             };
             if variants.len() < 2 || !seen.insert((key, target_key(target))) {
@@ -203,7 +265,7 @@ fn conflict_renderings(analysis: &Analysis) -> AnchorRenderings {
                 truncated = true;
                 break;
             }
-            renderings.push((source.clone(), target.clone()));
+            renderings.push((source.to_owned(), target.to_owned()));
         }
         if truncated {
             break;
@@ -224,21 +286,4 @@ fn conflict_renderings(analysis: &Analysis) -> AnchorRenderings {
         bounded,
         truncated,
     }
-}
-
-pub(super) fn scan(doc: &Snapshot, include_anchor_renderings: bool) -> Result<Report, &'static str> {
-    let mut analysis = analyze(doc)?;
-    let anchor = include_anchor_renderings.then(|| conflict_renderings(&analysis));
-    if let Some(anchor) = anchor {
-        analysis.report.anchor_renderings = Some(anchor);
-    }
-    Ok(analysis.report)
-}
-
-pub(super) fn scan_with_analysis(analysis: &Analysis, include_anchor_renderings: bool) -> Report {
-    let mut report = analysis.report.clone();
-    if include_anchor_renderings {
-        report.anchor_renderings = Some(conflict_renderings(analysis));
-    }
-    report
 }

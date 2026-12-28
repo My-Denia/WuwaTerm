@@ -57,6 +57,15 @@ NFKC before source normalization. `collisions` lists personal term indices
 blocked by a known official source. An empty list says nothing about
 official terms outside this session.
 
+With `include_positions: true`, each variant of a conflicting source has
+`positions` entries of the form
+`[segment, sourceStart, sourceEnd, targetStart, targetEnd]`. Each half-open
+range counts Unicode scalars in that segment's original field. These are
+the actual matches, including repeated observations in the same segment.
+An earlier mention of the same word may be unrelated. Use these positions
+to navigate. They do not grant permission to edit. The planner still skips
+an ambiguous destination. The default report is unchanged.
+
 The scan request accepts an optional `include_anchor_renderings` flag
 (default `false`). When false the response is byte-identical to the plain
 report. When true the response adds `anchor_renderings`: `renderings` lists
@@ -130,7 +139,7 @@ and must revalidate the full target from its own copy.
 
 `wasm_lqa_open(snapshot) -> handle` parses the same strict snapshot as the
 scan and runs the analysis once; it returns a 1-based handle, or `0` with an
-error envelope. `wasm_lqa_scan_handle(handle, {include_anchor_renderings?})`
+error envelope. `wasm_lqa_scan_handle(handle, {include_anchor_renderings?, include_positions?})`
 and `wasm_lqa_plan_handle(handle, {source, replacement, segment_indices,
 omit_expected_target?})` answer with the same envelopes as the stateless
 operations, and `wasm_lqa_free(handle)` releases the slot. Sessions share a

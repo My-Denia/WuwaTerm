@@ -15,7 +15,7 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 ## Bilingual manuscripts
 
 Both editor bindings expose `manuscript-units-v1`. Python gets it from the
-0.4.12 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
+0.4.13 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
 HTTP service still needs only the document planner. It does not retain
 editor sessions.
 
@@ -41,6 +41,10 @@ clients reopening the same file cannot allocate the same new unit ID.
   notices, counts of unverified regions, proposals and omissions, and the
   kinds of writes available. Neither read returns translated text, baselines
   or evidence. The same decisions drive the detailed dispatch plan.
+- `confirm_order` confirms only the proposals in the displayed snapshot.
+  Call it after the user accepts that order, with the same snapshot that
+  supplied the preview. It rejects a document with no proposals. Manual
+  selections still use explicit source and target ranges.
 - A memory lookup at the caret reads the selected unit and its two
   source neighbours. A target cursor needs a current link. Loose text
   and whitespace between passages never inherit a nearby receipt.

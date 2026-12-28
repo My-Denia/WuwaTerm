@@ -492,6 +492,11 @@ assert.equal(anchored.data.anchor_renderings.truncated, false);
 const { anchor_renderings: _ignored, ...anchoredRest } = anchored.data;
 assert.deepEqual(anchoredRest, plainScan.data);
 
+const located = lqaSession.scan({ includePositions: true });
+assert.deepEqual(located, kernel.lqaScan({ ...sessionSnapshot, include_positions: true }));
+assert.deepEqual(located.data.variants["心"].hsin.positions, [[1, 0, 1, 0, 4]]);
+assert.deepEqual(lqaSession.scan(), plainScan);
+
 const sessionPlan = lqaSession.plan({
   source: "心",
   replacement: "Hsin",

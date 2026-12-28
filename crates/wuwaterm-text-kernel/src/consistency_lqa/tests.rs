@@ -221,6 +221,43 @@ fn inline_anchor_renderings_are_opt_in_and_deterministic() {
 }
 
 #[test]
+fn repeated_speakers_use_their_observed_ranges_even_after_matching_prose() {
+    let snapshot = json!({
+        "direction":"en",
+        "segments":[
+            {"source":"🌓我听到心了。\r\n心：来了。\r\n心：再会。",
+             "target":"🌓I heard Hsin.\r\nHeart: Here.\r\nHsin: Bye."},
+            {"source":"心：你好。","target":"Heart: Hi.","ignored":true},
+            {"source":"心：你好。","target":"Hsin: Hi.","protected":true},
+            {"source":"岸：到了。","target":"Shore: Arrived."}
+        ]
+    });
+    let session = LqaSession::open(&snapshot.to_string()).unwrap();
+    let mut req = snapshot.clone();
+    req["include_positions"] = json!(true);
+    let answer = session.scan_json(r#"{"include_positions":true}"#);
+    assert_eq!(answer, lqa_scan_v1_json(&req.to_string()));
+    let report: Value = serde_json::from_str(&answer).unwrap();
+    let variants = &report["data"]["variants"];
+    assert_eq!(
+        variants["心"]["heart"]["positions"],
+        json!([[0, 9, 10, 16, 21]])
+    );
+    assert_eq!(
+        variants["心"]["hsin"]["positions"],
+        json!([[0, 16, 17, 30, 34], [2, 0, 1, 0, 4]])
+    );
+    assert!(variants["岸"]["shore"].get("positions").is_none());
+    let plan: Value = serde_json::from_str(
+        &session.plan_json(r#"{"source":"心","replacement":"Hsin","segment_indices":[0,2]}"#),
+    )
+    .unwrap();
+    assert_eq!(plan["data"]["patches"], json!([]));
+    assert_eq!(plan["data"]["skipped"][0]["reason"], "ambiguous");
+    assert_eq!(plan["data"]["skipped"][1]["reason"], "protected");
+}
+
+#[test]
 fn session_matches_stateless_scan_and_plan() {
     let fixture = review_fixture();
     for case in fixture["cases"].as_array().unwrap() {
