@@ -282,9 +282,8 @@ LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
 TERMS_BUILDER_VERSION = "3"
 
-# Official BinData tables imported strictly as contextual references
-# (term_classification.derived_reference_only_sources): never hard-locked on
-# either side, and never displacing established dictionary pairs.
+# Paired names from these tables are contextual in running text. Either
+# side can be a standalone exact term. Neither is a forced substitution.
 REFERENCE_ONLY_BIN_SOURCE_FILES = frozenset(
     {
         "BinData/role/roletag.json",

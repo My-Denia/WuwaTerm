@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import sqlite3
-import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -87,18 +86,24 @@ class LocalizedTermsUnavailableError(RuntimeError):
     """
 
 
-def preferred_exact_entry(service: TermService, query: str) -> TermEntry | None:
-    """Return the exact hit a fixed substitution may restore, if any.
-
-    An established row wins over a derived one, so a name the builder derived
-    never displaces the meaning the dictionary already paired. Remaining
-    candidates stay available to dictionary lookup; only deterministic
-    whole-input translation picks one.
-    """
-    result = service.lookup_exact(query, limit=sys.maxsize)
-    if not result.exact or result.best is None:
+def preferred_exact_entry(
+    service: TermService,
+    query: str,
+    *,
+    source_lang: Literal["en", "zh"] | None = None,
+    in_prose: bool = False,
+) -> TermEntry | None:
+    """Select a standalone or dialogue pair without the browse list's sort."""
+    norm = normalize_text(query)
+    if not norm:
         return None
-    return select_preferred_exact_entry(result.candidates)
+    entries = service.exact_entries(norm, in_prose=in_prose)
+    if source_lang:
+        entries = tuple(
+            row for row in entries
+            if normalize_text(row.en if source_lang == "en" else row.zh) == norm
+        )
+    return select_preferred_exact_entry(entries, query)
 
 
 def free_text_exclusions(
@@ -625,17 +630,7 @@ def _build_exact_index(
     ``zh_norm`` and some ``en_norm`` appears once, exactly as the ``OR`` in that
     statement returned the row once.
     """
-    ordered = sorted(
-        entries,
-        key=lambda entry: (
-            CATEGORY_ORDER.get(entry.category, 999),
-            len(entry.zh),
-            entry.category,
-            entry.source_file,
-            entry.source_id,
-            entry.id,
-        ),
-    )
+    ordered = sorted(entries, key=_exact_entry_order)
     grouped: dict[str, list[TermEntry]] = {}
     for entry in ordered:
         zh_norm = normalize_text(entry.zh)
@@ -1801,30 +1796,33 @@ class TermService:
         """Return the cached cryptographic dictionary identity for the current snapshot."""
         return self.snapshot().dictionary_identity
 
-    def _exact(self, query: str) -> list[LookupCandidate]:
-        # One normalization serves both sides: the surface is resolved against
-        # the snapshot's zh_norm/en_norm key space, which is built in the row
-        # order the retired per-call SQLite statement returned. Steady state is
-        # therefore one dict probe against the cached revision, with freshness
-        # still decided by snapshot()'s stat/PRAGMA data_version validation,
-        # removing the per-call SQLite query and its duplicate stat/connection path.
-        normalized = normalize_text(query)
+    def exact_entries(
+        self, normalized: str, *, in_prose: bool = False
+    ) -> tuple[TermEntry, ...]:
+        """One record per bilingual sense, in stable dictionary order.
+
+        A second source for a UI label does not turn it into a competing
+        full name. For dialogue, first exclude rows which cannot introduce
+        a speaker, so they cannot hide a valid source for that same pair.
+        """
         snapshot = self.snapshot()
-        rows = snapshot.exact_index.get(normalized, ())
-        if not rows:
-            rows = snapshot.zh_hant_exact_index.get(normalized, ())
-        if not rows:
-            return []
-        if len(rows) == 1:
-            return [LookupCandidate(entry=rows[0], score=100.0, reason="exact")]
-        candidates: list[LookupCandidate] = []
-        seen: set[tuple[str, str, str]] = set()
-        for entry in rows:
-            key = (entry.zh, entry.en, entry.category)
-            if key in seen:
-                continue
-            seen.add(key)
-            candidates.append(LookupCandidate(entry=entry, score=100.0, reason="exact"))
+        rows = snapshot.exact_index.get(normalized) or snapshot.zh_hant_exact_index.get(
+            normalized, ()
+        )
+        if in_prose:
+            rows = tuple(row for row in rows if not is_derived_name_entry(row))
+        if len(rows) < 2:
+            return rows
+        unique: dict[tuple[str, str, str], TermEntry] = {}
+        for row in rows:
+            unique.setdefault((row.zh, row.en, row.category), row)
+        return tuple(unique.values())
+
+    def _exact(self, query: str) -> list[LookupCandidate]:
+        candidates = [
+            LookupCandidate(entry=row, score=100.0, reason="exact")
+            for row in self.exact_entries(normalize_text(query))
+        ]
         if len(candidates) > 1:
             candidates.sort(
                 key=lambda c: (

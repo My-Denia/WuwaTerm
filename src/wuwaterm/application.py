@@ -27,7 +27,6 @@ import logging
 import os
 import re
 import threading
-import sys
 import time
 from collections import Counter, defaultdict, deque
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -50,7 +49,7 @@ from .lookup import (
     ReviewSnapshot,
     TermService,
     dictionary_revision as _dictionary_revision,
-    select_preferred_exact_entry as select_preferred_exact_entry,
+    preferred_exact_entry,
 )
 from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
 from .normalize import (
@@ -58,7 +57,6 @@ from .normalize import (
     count_latin,
     normalize_ascii,
     normalize_prose_text,
-    normalize_text,
 )
 from .protected_text import ProtectedStructure as ProtectedStructure
 from .protected_text import ProtectedText as ProtectedText
@@ -1560,10 +1558,8 @@ def lookup_official_collisions(
     ``queries`` carries ``(source, source_lang)`` with ``source_lang`` being the
     language the source surface is written in (``en`` or ``zh``). The source is
     normalized, an exact lookup is taken, only candidates whose *same side*
-    equals the normalized source are kept, and the established-over-derived
-    preference picks one. This is the Windows client's collision algorithm with
-    its target-language direction mapped to the source language: its
-    ``direction == "zh"`` (translate EN to ZH) is this function's ``"en"``.
+    equals the normalized source are kept. Follow the same preference as
+    exact translation. Windows passes the language of the source surface.
     Deduplicated by ``(source, source_lang)`` and bounded by
     :data:`OFFICIAL_COLLISION_MAX_SOURCES`.
     """
@@ -1580,23 +1576,9 @@ def lookup_official_collisions(
         if len(seen) >= OFFICIAL_COLLISION_MAX_SOURCES:
             break
         seen.add(key)
-        query = normalize_text(source)
-        if not query:
-            continue
-        result = service.lookup_exact(source, limit=sys.maxsize)
-        if not result.exact or not result.candidates:
-            continue
-        directional = tuple(
-            candidate
-            for candidate in result.candidates
-            if (
-                normalize_text(candidate.entry.en)
-                if direction == "en"
-                else normalize_text(candidate.entry.zh)
-            )
-            == query
+        entry = preferred_exact_entry(
+            service, source, source_lang=cast(OfficialCollisionDirection, direction)
         )
-        entry = select_preferred_exact_entry(directional)
         if entry is None:
             continue
         hits.append(

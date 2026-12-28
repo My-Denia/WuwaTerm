@@ -19,7 +19,6 @@ from __future__ import annotations
 
 import re
 import sqlite3
-import sys
 from collections.abc import Sequence
 from contextlib import closing
 from dataclasses import dataclass
@@ -41,7 +40,7 @@ from .lookup import (
     LocalizedTermsUnavailableError,
     TermService,
     dictionary_revision,
-    select_preferred_exact_entry,
+    preferred_exact_entry,
 )
 from .normalize import has_cjk, normalize_text, strip_markup
 
@@ -249,10 +248,12 @@ def _lookup_official_match(
         source_commit=identity.source_commit,
         source_game_version=identity.source_game_version,
     )
-    if direction == "en":
-        lang_order: tuple[LocalizedSourceLang, ...] = ("zh",)
-    elif direction == "zh":
-        lang_order = ("en",)
+    source_lang: InspectDirection | None = (
+        "zh" if direction == "en" else "en" if direction == "zh" else None
+    )
+    entry = preferred_exact_entry(service, surface, source_lang=source_lang)
+    if source_lang is not None:
+        lang_order: tuple[LocalizedSourceLang, ...] = (source_lang,)
     elif has_cjk(surface):
         lang_order = ("zh", "en", "ja", "ko")
     else:
@@ -260,13 +261,16 @@ def _lookup_official_match(
 
     localized_probe = getattr(service, "localized_terms_available", None)
     if callable(localized_probe) and localized_probe():
-        for source_lang in lang_order:
+        for language in lang_order:
             try:
-                rows = service.lookup_localized(surface, source_lang, limit=1)
+                rows = service.lookup_localized(surface, language)
             except (LocalizedTermsUnavailableError, sqlite3.Error, ValueError):
                 break
-            if rows:
-                hit = rows[0]
+            for hit in rows:
+                # The first localized row may be a short UI tag or a synthesized
+                # item base. Never attach its translations to another meaning.
+                if entry and (hit.zh, hit.en, hit.category) != (entry.zh, entry.en, entry.category):
+                    continue
                 return InspectOfficialMatch(
                     zh=hit.zh,
                     en=hit.en,
@@ -275,28 +279,9 @@ def _lookup_official_match(
                     category=hit.category,
                     dictionary=dict_meta,
                 )
+            if rows:
+                break
 
-    norm = normalize_text(surface)
-    if not norm:
-        return None
-    result = service.lookup_exact(surface, limit=sys.maxsize)
-    if not result.exact or not result.candidates:
-        return None
-    if direction == "en":
-        filtered = tuple(
-            c for c in result.candidates if normalize_text(c.entry.zh) == norm
-        )
-    elif direction == "zh":
-        filtered = tuple(
-            c for c in result.candidates if normalize_text(c.entry.en) == norm
-        )
-    else:
-        filtered = tuple(
-            c
-            for c in result.candidates
-            if normalize_text(c.entry.zh) == norm or normalize_text(c.entry.en) == norm
-        )
-    entry = select_preferred_exact_entry(filtered)
     if entry is None:
         return None
     return InspectOfficialMatch(
