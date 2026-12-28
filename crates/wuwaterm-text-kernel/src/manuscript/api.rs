@@ -27,6 +27,7 @@ enum Action {
         pairs: Vec<Pair>,
         action: String,
     },
+    ConfirmOrder,
     Overview,
     Plan {
         #[serde(default)]
@@ -238,6 +239,15 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
         Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
+        Action::ConfirmOrder => {
+            // Use the proposals of the exact snapshot the editor showed.
+            // No round trip of completed translations or candidate spans.
+            let pairs = doc.plan(plan::View::Layout).proposed;
+            if pairs.is_empty() {
+                return Err(INVALID.into());
+            }
+            new.align(pairs, "align")?;
+        }
         Action::Overview => return read(doc.overview()),
         Action::Plan { split } => return read(doc.detailed_plan(split)),
         Action::Mark { ranges, over } => new.mark(ranges, over)?,
