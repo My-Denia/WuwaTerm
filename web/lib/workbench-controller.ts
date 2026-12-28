@@ -503,12 +503,12 @@ export class WorkbenchController {
    * goes; a segment run keeps its unit, whose reply lands only if what was sent is still there.
    */
   private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
-    const textChanged = next.draft !== prev.draft
-      && (next.draft.source !== prev.draft.source || directionOf(next.draft) !== directionOf(prev.draft));
+    const directionChanged = next.draft !== prev.draft && directionOf(next.draft) !== directionOf(prev.draft);
+    const textChanged = directionChanged || next.draft.source !== prev.draft.source;
     const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
     if (!textChanged && !revoked) return;
     this.rt.pairAbort?.abort();
-    if (!revoked && !this.rt.translateRun?.staged && directionOf(next.draft) === directionOf(prev.draft)) return;
+    if (!revoked && !this.rt.translateRun?.staged && !directionChanged) return;
     if (revoked && this.rt.docAbort) {
       this.rt.docAbort.abort();
       this.rt.docAbort = null;
@@ -526,8 +526,9 @@ export class WorkbenchController {
       this.dispatchRun({ type: 'failed', key: sending.key, code: 'consent', classification: { action: 'wait', seconds: 0 } });
       return;
     }
-    runFail(this.host, { type: 'failed', key: sending.key, code: 'translateTargetChanged', classification: { action: 'stop' }, now: this.clock.now() });
-    this.setState({ notice: 'sem:translateTargetChanged' });
+    const code = directionChanged ? 'translateDirectionChanged' : 'translateSourceChanged';
+    runFail(this.host, { type: 'failed', key: sending.key, code, classification: { action: 'stop' }, now: this.clock.now() });
+    this.setState({ notice: `sem:${code}` });
   }
 
   private scheduleReconcileSemantic(): void {

@@ -107,7 +107,8 @@ test('a paragraph confirmed in the memory panel keeps its name, and the quick pa
 
   await page.getByRole('button', { name: workspace.modeQuick, exact: true }).click();
   await page.getByRole('button', { name: translation.submitIdle, exact: true }).click();
-  await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '1'));
+  // One confirmed unit and three manually accepted corrections are all protected.
+  await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '4'));
   await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();
   await expectEditorValue(page, TARGET, kept);
   await page.getByRole('button', { name: translation.submitIdle, exact: true }).click();
@@ -131,8 +132,11 @@ test('paragraphs confirmed in the segment list keep their name, and their part i
   const now = names => names.map((name, i) => line(i + 1).replace('Yanyang', name)).join('\n\n');
   await expectEditorValue(page, TARGET, now(['Yanyang', 'Yangyang', 'Yanyang', 'Yangyang']));
 
-  await openParts(page);
-  const again = page.getByRole('button', { name: S.segRetranslate, exact: true }).nth(1);
+  // A review window can contain multiple units. Select the third occurrence,
+  // not the whole window, and check that the other three stay intact.
+  await openPairs(page);
+  await lane(page, 'source').nth(2).click();
+  const again = page.getByRole('button', { name: S.segRetranslate + ' ↔ 3', exact: true });
   await again.click();
   await expect(page.locator('#import-replace-description')).toHaveText(review.retranslateOwnBody.replace('{n}', '1'));
   await page.getByRole('button', { name: review.dialogKeep, exact: true }).click();

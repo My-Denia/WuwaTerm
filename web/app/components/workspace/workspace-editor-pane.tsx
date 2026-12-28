@@ -229,7 +229,7 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const divide = single ?? unit;
   const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
     ? lanes?.[1][unit.other] : null;
-  const splitGroup = divide?.divisions && divide.other !== null && lanes && <button type="button" className="secondary-button" disabled={busy}
+  const splitGroup = !!divide?.divisions && divide.other !== null && lanes && <button type="button" className="secondary-button" disabled={busy}
       onClick={() => {
         const target = lanes[1][divide.other!];
         if (target && doc.recordAlignment(span('source', divide.span), span('target', target.span), 'order', shown)) setPick(undefined);

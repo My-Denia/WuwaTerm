@@ -9,7 +9,7 @@ import {
   serializeTranslationMemory,
 } from '../../lib/translation-memory.ts';
 import { fixture, freshApiReport, dictionary as fixtureDictionary } from '../fixtures/manuscript.mjs';
-import { confirmOrder, expectEditorValue, fillEditor, lane, openPairs, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
+import { pairAsOne, confirmOrder, expectEditorValue, fillEditor, lane, openPairs, openInspectorTab, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
 
 const BASE = process.env.WUWATERM_BROWSER_URL ?? '';
@@ -218,7 +218,9 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   // Explicit human confirm stores into page memory with origin: "human_confirmed".
   await page.locator('#review-source').fill('手工确认句');
   await page.locator('#review-target').fill('Manually confirmed translation');
-  await pairFromMemory(page);
+  // Changing both sides of an existing link needs an explicit new link.
+  await panel(page).getByRole('button', { name: m.review.pairing, exact: true }).click();
+  await pairAsOne(page);
   await panel(page).getByRole('button', { name: tmMsg.confirmButton, exact: true }).click();
   await expect(panel(page).locator('.my-terms-feedback')).toHaveText(tmMsg.notices.confirmedAdded);
   await expect(panel(page).getByTestId('my-memory-counts')).toContainText(tmMsg.entryCount.replace('{n}', '3'));
@@ -693,6 +695,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   await source.last().click();
   await page.getByRole('button', { name: m.review.alignmentRemove, exact: true }).click();
   await expect(source.filter({ hasText: m.review.paired })).toHaveCount(0);
+  await setEditorSelection(page, '#review-source', 1, 1);
   await expect(panel(page).locator('.my-memory-confirm-btn')).toBeDisabled();
   await expect(hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await openInspectorTab(page, 'review');

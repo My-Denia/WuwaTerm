@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { fill } from '../../lib/messages.ts';
 import { BASE, S, SE, installRoutes, longPair, openManuscript, plan, switchTo } from '../helpers/semantic-routes.mjs';
-import { expectEditorContains, expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor, lane, openPairs } from '../helpers/editor.mjs';
 
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
 
@@ -122,15 +122,15 @@ test('a part that has to be split by hand is counted on the closed panel and is 
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   await fillEditor(page, '#review-source', longPair(3).source);
-  // Typed, the first paragraph is the first one's translation: the rest can be translated at once.
+  // Typing or pasting one paragraph gives no information about which of
+  // three sources it belongs to. No translation is offered on that basis.
   await page.locator('#review-target').click();
   await page.keyboard.type('One.');
-  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toBeVisible();
-  await expect(page.getByTestId('ask-missing')).toHaveCount(0);
-  // Put there at once, it may be any of the paragraphs, or all: which are missing is asked, and nothing is sent meanwhile.
+  const pairing = page.locator('button[aria-controls="pair-list"]');
+  await expect(pairing).toContainText('待确认');
+  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   await fillEditor(page, '#review-target', 'All of it in one paragraph.');
-  await expect(page.getByTestId('ask-missing')).toContainText(
-    fill(S.translateShort, { from: 1, to: 3, unit: S.translateUnits.paragraph, target: 1 }));
+  await expect(pairing).toContainText('待确认');
   await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
   await expect(toggle(page)).toBeVisible();
   expect(rec.translations).toHaveLength(0);
@@ -158,15 +158,16 @@ test('a part that has to be split by hand is counted on the closed panel and is 
 });
 
 test('missing paragraphs that are not the last ones are chosen, and only they are translated', async ({ page }) => {
-  const unit = S.translateUnits.paragraph;
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   const { source } = longPair(3);
   await fillEditor(page, '#review-source', source);
   await fillEditor(page, '#review-target', 'Kept.');
-  await page.getByRole('button', { name: fill(S.translateNotLast[1], { unit }), exact: true }).click();
-  await page.getByLabel(fill(S.translateMissingStart, { unit }), { exact: true }).selectOption('0');
-  await page.getByLabel(fill(S.translateMissingCount, { unit }), { exact: true }).selectOption('2');
+  await openPairs(page);
+  await lane(page, 'source').nth(2).click();
+  await lane(page, 'target').first().click();
+  await page.getByRole('button', { name: '配成一组', exact: true }).click();
+  await expect(lane(page, 'source').nth(2)).toContainText('已对应 ↔ 1');
   expect(rec.translations).toHaveLength(0);
   await page.getByRole('button', { name: S.resumeTranslate, exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 1.\n\nTranslated 2.\n\nKept.');
@@ -177,13 +178,19 @@ test('a reopened half translation goes on from the next paragraph, and only when
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
   const { source } = longPair(3);
-  // What saving a run paused after its first segment leaves in the file: the last paragraphs are missing, the usual answer.
+  // A file with no alignment history cannot assert that the one translation
+  // is the first. Confirm once and leave the rest pending.
   const saved = serializeWorkfile({ source, target: 'Kept.', direction: 'en', alignments: null, choices: [], history: [] });
   await page.getByLabel('选择稿件文件').setInputFiles({ name: 'half.json', mimeType: 'application/json', buffer: Buffer.from(saved) });
   await expectEditorContains(page, '#review-target', 'Kept.');
-  await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
-  const next = page.getByRole('button', { name: fill(S.translateFrom, { n: 2, unit: S.translateUnits.paragraph }), exact: true });
+  const next = page.getByRole('button', { name: S.resumeTranslate, exact: true });
+  await expect(next).toHaveCount(0);
+  await openPairs(page);
+  await lane(page, 'source').first().click();
+  await lane(page, 'target').first().click();
+  await page.getByRole('button', { name: '配成一组', exact: true }).click();
   await expect(next).toHaveClass(/primary-button/);
+  expect(rec.translations).toHaveLength(0);
   await next.click();
   await expectEditorValue(page, '#review-target', 'Kept.\n\nTranslated 1.\n\nTranslated 2.');
   expect(rec.translations.map(body => plan(body).text)).toEqual(source.split('\n\n').slice(1));
