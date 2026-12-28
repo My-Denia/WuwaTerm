@@ -26,7 +26,7 @@ export function played(item) {
     if (op === 'mark') {
       request += 1;
       sent = doc.source;
-      doc = mark(plan(doc), request);
+      doc = mark(doc, request);
     } else if (op === 'land') {
       const result = land(doc, request, sent, step.start, step.end, step.text);
       assert.equal(result === null, step.expect_none ?? false);
@@ -52,7 +52,7 @@ export function played(item) {
     else if (op === 'edit') doc = edit(doc, step.changes);
     else if (op === 'replace_pair') {
       const write = () => {
-        const sent = mark(plan(doc), 1, [{ start: step.a, end: step.b }], [step.x, step.y]);
+        const sent = mark(doc, 1, [{ start: step.a, end: step.b }], [step.x, step.y]);
         return land_over(sent, 1, doc.source, step.a, step.b, step.text, step.refs, step.human).document;
       };
       if (step.refused) assert.throws(write, /invalid manuscript/);

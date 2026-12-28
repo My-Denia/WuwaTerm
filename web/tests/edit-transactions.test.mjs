@@ -77,7 +77,7 @@ test('editor transactions keep only proven relationships and undo restores the o
     let after;
     if (tx.kind === 'fill') {
       const { start, end } = tx.pair_source;
-      after = land(mark(planOf(draft), 1), 1, draft.source, start, end, tx.insert);
+      after = land(mark(documentOf(draft), 1), 1, draft.source, start, end, tx.insert);
       assert.ok(after, id);
     } else {
       if (tx.kind === 'direction') doc.setDirection(tx.direction);
