@@ -172,7 +172,27 @@ impl Document {
                 .target
                 .map(|v| v.present(&self.target).ok_or(INVALID))
                 .transpose()?;
-            ranges.push((s, t));
+            if action == "release" || (t.is_none() && matches!(action, "pending" | "omit")) {
+                // Applying one decision to several occurrences does not join
+                // them. Unlink a grouped answer back into selectable pieces,
+                // also when its two sides have different paragraph counts.
+                for unit in self.slice(s) {
+                    let part = [s[0].max(unit.s[0]), s[1].min(unit.s[1])];
+                    if let Some(part) = core(&self.source, part) {
+                        if action == "release" {
+                            ranges.extend(
+                                rows(&self.source, part, true)
+                                    .into_iter()
+                                    .map(|r| (r, None)),
+                            );
+                        } else {
+                            ranges.push((part, None));
+                        }
+                    }
+                }
+            } else {
+                ranges.push((s, t));
+            }
         }
         let mut divided = None;
         if action == "order" {
