@@ -896,8 +896,8 @@ const ISOLATED_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\u
 export function applyConsistencyPatchesToDraft(
   draft: Draft,
   patches: readonly ConsistencySegmentPatch[],
-): { draft: Draft; singleSplice: Splice | null; appliedCount: number; appliedSegments: number[] } {
-  const unchanged = { draft, singleSplice: null, appliedCount: 0, appliedSegments: [] };
+): { draft: Draft; splices: Splice[]; appliedCount: number; appliedSegments: number[] } {
+  const unchanged = { draft, splices: [], appliedCount: 0, appliedSegments: [] };
   if (!patches.length) return unchanged;
   const at = offsets(draft.target);
   const edits = [];
@@ -912,12 +912,11 @@ export function applyConsistencyPatchesToDraft(
   const document = edit(documentOf(draft), edits);
   const next = { ...draft, target: document.target, alignments: null };
   setDocument(next, document);
-  const first = edits[0]!;
   return {
     draft: next,
-    singleSplice: edits.length === 1
-      ? { start: first.start, oldEnd: first.end, newEnd: scalarOffset(first.start + scalarCount(first.text)) }
-      : null,
+    splices: edits.reverse().map(({ start, end, text }) => ({
+      start, oldEnd: end, newEnd: scalarOffset(start + scalarCount(text)),
+    })),
     appliedCount: edits.length,
     appliedSegments: patches.map(p => p.segmentIndex).sort((a,b) => a-b),
   };

@@ -5,7 +5,8 @@
 // - `live` spans follow the current texts through edits; they are what the UI
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
-import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, shiftSpan } from './semantic-run.js';
+import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
+import { reviewPositions } from './ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
 import { emptyLong, reconcileLong, recordView, reviewIndex, segmentInputs } from './long-review.ts';
@@ -166,9 +167,9 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
   const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
     ? reconcileLong(state.long, before, after, splices) : state.long;
   if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
-  const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
-  const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
-  if (!s && !t) {
+  const s = reviewEdits(before.source, after.source, splices?.source);
+  const t = reviewEdits(before.target, after.target, splices?.target);
+  if (!s.length && !t.length) {
     // Pairing can replace the checked passage without changing a single
     // character. Keep the decisions as history, not as permission to write.
     if (state.results.length && full(before) && full(after)
@@ -187,20 +188,37 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
     }
     return long === state.long ? state : { ...state, long };
   }
-  const results = state.results.map(r => ({
-    ...r,
-    invalid: Boolean(r.invalid || (s && !shiftSpan(r.region.source, s)) || (t && !shiftSpan(r.region.target, t))),
-    region: {
-      source: s ? mapRegion(r.region.source, s) : r.region.source,
-      target: t ? mapRegion(r.region.target, t) : r.region.target,
-    },
-  }));
+  const project = (side, edits, keys) => {
+    if (!edits.length) return null;
+    const spans = state.results.map(r => r.region[side]);
+    for (const p of state.placed) for (const key of keys) if (p.live[key]) spans.push(p.live[key]);
+    const moved = reviewPositions(edits, spans.map(span => [span.start, span.end]));
+    return new Map(spans.map((span, i) => [span, moved[i]]));
+  };
+  const source = project('source', s, ['source_span']);
+  const target = project('target', t, ['target_span', 'suggestion_span']);
+  const results = state.results.map(r => {
+    const a = source?.get(r.region.source);
+    const b = target?.get(r.region.target);
+    return {
+      ...r, invalid: Boolean(r.invalid || a?.[2] || b?.[2]),
+      region: {
+        source: a ? { start: a[0], end: a[1] } : r.region.source,
+        target: b ? { start: b[0], end: b[1] } : r.region.target,
+      },
+    };
+  });
+  const follow = (span, positions, text) => {
+    if (!positions || !span) return span;
+    const [start, end, touched] = positions.get(span);
+    const next = { ...span, start, end };
+    return !touched && sliceEquals(text, next) ? next : null;
+  };
   const placed = state.placed.map(p => {
-    const follow = (span, splice, text) => (span === null ? null : splice ? mapSpan(span, splice, text) : span);
     const live = {
-      source_span: follow(p.live.source_span, s, after.source),
-      target_span: follow(p.live.target_span, t, after.target),
-      suggestion_span: follow(p.live.suggestion_span, t, after.target),
+      source_span: follow(p.live.source_span, source, after.source),
+      target_span: follow(p.live.target_span, target, after.target),
+      suggestion_span: follow(p.live.suggestion_span, target, after.target),
     };
     const lost = (p.live.source_span !== null && live.source_span === null)
       || (p.live.target_span !== null && live.target_span === null)

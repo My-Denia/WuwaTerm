@@ -1,7 +1,8 @@
 // Zero-LLM content-driven intent detection, direction resolution, occurrence lookup,
 // and safe previewed replacement helpers for contextual knowledge inspection.
 
-import { scalarToUtf16 } from './review-report.js';
+import type { TextChange } from './draft-ownership.ts';
+import { offsets, scalarLength } from './editor-coords.ts';
 import type { TermbaseEntry } from './termbase.ts';
 import { scalarOffset, type ScalarOffset, type Span } from './workbench-model.ts';
 
@@ -204,35 +205,39 @@ export function buildReplacementPreviews(
 }
 
 /**
- * Apply a verified set of non-overlapping scalar spans with `replacement` in reverse offset order.
+ * Use the same ordered edits to write the text and move review marks, regardless of click order.
  * Returns null if any span no longer matches `text`.
  */
 export function applySelectedReplacements(
   text: string,
   spans: readonly Span[],
   replacement: string,
-): { nextText: string; appliedCount: number; firstSpan: Span | null } | null {
-  if (spans.length === 0) return { nextText: text, appliedCount: 0, firstSpan: null };
+): { changes: TextChange[]; nextText: string; appliedCount: number; firstSpan: Span | null } | null {
+  if (spans.length === 0) return { changes: [], nextText: text, appliedCount: 0, firstSpan: null };
   const sorted = [...spans].sort((a, b) => a.start - b.start);
-  for (let i = 1; i < sorted.length; i += 1) {
-    if (sorted[i]!.start < sorted[i - 1]!.end) return null;
+  const at = offsets(text);
+  const chunks: string[] = [];
+  const changes: TextChange[] = [];
+  let cursor = 0;
+  for (const span of sorted) {
+    const { start, end } = span;
+    if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end <= start || end > at.length) return null;
+    const from = at.unit(start);
+    const to = at.unit(end);
+    if (from < cursor || text.slice(from, to) !== span.text) return null;
+    chunks.push(text.slice(cursor, from), replacement);
+    changes.push({ start, oldEnd: end, inserted: replacement });
+    cursor = to;
   }
-  let next = text;
-  const replScalars = Array.from(replacement).length;
-  for (let i = sorted.length - 1; i >= 0; i -= 1) {
-    const span = sorted[i]!;
-    const from = scalarToUtf16(next, span.start);
-    const to = scalarToUtf16(next, span.end);
-    if (from === null || to === null || next.slice(from, to) !== span.text) return null;
-    next = next.slice(0, from) + replacement + next.slice(to);
-  }
+  chunks.push(text.slice(cursor));
   const first = sorted[0]!;
   return {
-    nextText: next,
-    appliedCount: sorted.length,
+    changes,
+    nextText: chunks.join(''),
+    appliedCount: changes.length,
     firstSpan: {
       start: first.start,
-      end: scalarOffset(first.start + replScalars),
+      end: scalarOffset(first.start + scalarLength(replacement)),
       text: replacement,
     },
   };
