@@ -142,13 +142,15 @@ export type Commit = (next: {
 /** An occurrence can be translated even if it cannot form an ordered review window. */
 export type TranslationPart = { index: number; sourceSpan: Span; targetSpan: Region | null };
 export type PairView = {
-  pair: Pair; sCore: string; tCore: string; key: string; itemKey: string; termKey: string;
+  pair: Pair; sCore: string; tCore: string; key: string; itemKey: string;
   result: SegResult | null; edited: boolean; record: RecordView | null; manualReason?: ManualReason;
 };
 
 export type RunKind = 'term' | 'semantic' | 'translate';
 export type RunItem = { key: string; index: SegmentIndex; status: RunItemStatus; code: string | null; attempt?: number; waited?: number | null; requestId?: string | null };
 export type RunState = {
+  /** The exact draft the user asked to check. Shared with history, never written to a workfile. */
+  review?: { draft: Draft; whole: boolean };
   kind: RunKind | null; phase: RunPhase; items: RunItem[]; waitUntil: number | null; stopCode: string | null; stopDetail?: string | null; stopRequestId?: string | null; stopRetryAfter?: number | null;
   streak?: { code: string | null; count: number }; progress?: { done: number; total: number } | null;
 };
