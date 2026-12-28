@@ -6,16 +6,16 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `ab170910` | [v1.0.5](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.5) | 1.0.5 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.0，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.5 和原生内核 0.4.8。回退时一起换回 1.0.4 发布包里的两个 wheel。 |
-| Web | `ab170910` | [web-v1.1.0](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.0) | 公共站已部署 Sites 第 70 版，源码与 `ab170910:web` 一致。保留原有 D1 绑定。可回退到第 69 版（1.0.7），无需回退数据库。自托管建议使用 Core 1.0.0 或更高版本，最低 0.43.0。 |
-| Windows | `a70e6d27` | [v1.1.0](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.0) | 未签名便携包内置 Core 1.0.5 和本地 Web 1.1.0。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
+| Core / API | `7a153f82` | [v1.0.7](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.7) | 1.0.7 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.1，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.7 和原生内核 0.4.10。回退时一起换回 1.0.6 发布包里的两个 wheel。 |
+| Web | `7a153f82` | [web-v1.1.1](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.1) | 公共站已部署 Sites 第 71 版，源码与 `7a153f82:web` 一致。保留原有 D1 绑定。可回退到第 70 版（1.1.0），无需回退数据库。自托管建议使用 Core 1.0.0 或更高版本，最低 0.43.0。 |
+| Windows | `436e9d77` | [v1.1.1](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.1) | 未签名便携包内置编辑器内核 0.4.10、Core 1.0.7 和本地 Web 1.1.1。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
 | Telegram | `6d58764d` | [v0.20.6](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.6) | 0.20.6 已发布，生产切换尚未核实。机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.5 时保留配置和状态，只运行一个轮询进程。 |
 
 **稿件互通**　Web 和 Windows 1.1.0 可打开 v1–v8 稿件。两端往返校订时，请都使用 1.1.0 或更高版本。新版 v8 保存的配对、跳过和人工保护记录可能无法在旧版中完整恢复。回退应用前请保留原文件，需要给旧版使用时选择「另存兼容副本」。
 
 ## 安装与升级
 
-- **Windows**：在上表下载 ZIP 和 `SHA256SUMS`，核对后解压到新目录，运行 `WuwaTerm.exe`。首次在「查词」页点击「下载并准备词库」。应用内只检查 Core 更新，升级桌面端请保存稿件、退出并下载新整包。若曾单独安装 Core，可在「设置 → 本地词库与 Core」查看运行版本，选择「恢复内置」后重启。
+- 从上表下载 **Windows** 的 ZIP 和 `SHA256SUMS`，核对后解压到新目录，运行 `WuwaTerm.exe`。首次在「查词」页点击「下载并准备词库」。在「设置 → 本地词库与 Core」可查看编辑器内核与运行中的 Core 版本。单独更新 Core 会更新它自带的本地网页。如需回退，选择「恢复内置」后重启。要更新桌面编辑器和它的内核，请保存稿件、退出并下载新版 Windows 整包。
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
 - **自托管 API 和 Web**：在发布标签的检出目录运行 `./deploy/setup.sh`。加上 `--with-web --web-origin https://wuwaterm.example` 可安装网页，请换成自己的 HTTPS 地址并配置认证反向代理。根路径与路径前缀分别选用对应的发布包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram**：准备自己的 bot token，运行 `./deploy/setup.sh --with-telegram`。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
