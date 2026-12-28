@@ -73,8 +73,10 @@ for (const size of SIZES) {
       await expect(page.locator('[data-editor-id="review-target"]')).toBeInViewport({ ratio: 1 });
       await shot(page, testInfo, `3-translating-${tag}`, { dark: language.code === 'zh' });
 
-      // The segments still to come are the untranslated ones.
-      await expect(page.locator('[data-segment-filter="untranslated"]')).toHaveAttribute('data-segment-count', '2');
+      // The visible run reports the remaining two passages without building a hidden filter.
+      await expect(page.locator('.translate-run .run-count')).toContainText('1/3');
+      await expect(page.locator('#workspace-inspector')).toBeHidden();
+      await expect(page.getByTestId('segment-filter-bar')).toHaveCount(0);
       // Segments not reached yet are not reported as unpaired, by the banner or by a segment card.
       await expect(page.locator('.mismatch-banner')).toHaveCount(0);
       await expect(page.locator('.segment-chip').filter({ hasText: language.s.segManual })).toHaveCount(0);
@@ -107,6 +109,17 @@ test('a paused translation has one way to continue and a scrolled source box is 
   await expect(page.locator('.mismatch-banner')).toHaveCount(0);
   expect(await sourceScroll(page)).toBe(at);
   await shot(page, testInfo, '6-paused-1440-zh');
+  const show = page.getByTestId('review-toggle');
+  await show.click();
+  const pending = page.locator('[data-segment-filter="untranslated"]');
+  await expect(pending).toBeVisible();
+  await expect(pending).toHaveAttribute('data-segment-count', '2');
+  await pending.click();
+  await show.click();
+  await expect(page.getByTestId('segment-filter-bar')).toHaveCount(0);
+  await show.click();
+  await expect(pending).toHaveAttribute('aria-pressed', 'true');
+  await show.click();
   release();
   await expect(page.locator('.run-phase')).toContainText('2/');
   await expect(page.getByRole('button', { name: zh.s.resumeTranslate, exact: true })).toHaveCount(1);
