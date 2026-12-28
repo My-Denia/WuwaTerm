@@ -983,3 +983,40 @@ fn appending_a_letter_expires_the_old_prefix_without_invalidating_the_next_reply
         assert_eq!(plan(&done)["pending"][0]["end"], 4);
     }
 }
+
+#[test]
+fn a_copy_does_not_inherit_the_original_review_even_if_every_word_matches() {
+    let map = |action: Value| {
+        let (next, result) = execute(None, &action.to_string()).unwrap();
+        assert!(next.is_none());
+        serde_json::from_str::<Value>(&result).unwrap()[1].take()
+    };
+    let before = json!([[0, 4], [6, 10]]);
+    let after = json!([[0, 4], [6, 10], [12, 16]]);
+    assert_eq!(
+        map(json!({
+            "op":"review_map","old":before,"new":after,
+            "splice":[0,0,6],"current":0,"completed":[0,1]
+        })),
+        json!({"owner":[null,0,1],"current":1,"completed":[1,2]})
+    );
+    assert_eq!(
+        map(json!({
+            "op":"review_map","old":after,"new":before,
+            "splice":[0,6,0],"current":0,"completed":[0,2]
+        })),
+        json!({"owner":[1,2],"current":0,"completed":[1]})
+    );
+
+    // The middle occurrence survived. A stale record at another position
+    // must not complete the newly appended copy by elimination.
+    let stale = map(json!({
+        "op":"review_map","old":[[1,5],[6,9],[14,18]],"new":[[0,4],[6,10],[12,16],[18,22]],
+        "saved":[["same","same","unique"],["changed","same","unique","same"]],
+        "current":2,"completed":[0,1,2]
+    }));
+    assert_eq!(
+        stale,
+        json!({"owner":[null,1,2,null],"current":2,"completed":[1,2]})
+    );
+}
