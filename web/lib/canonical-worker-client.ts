@@ -9,6 +9,7 @@ import type { EntityProfile } from './entity-profiles.ts';
 import { translationStateFor } from './draft-ownership.ts';
 import { paragraphProtectionOf } from './workbench-protection.ts';
 import { canonicalOf } from './workbench-store.ts';
+import { startKernelWorker } from './structure-worker-client.ts';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
 
 export const WORKER_OFFLOAD_CHAR_THRESHOLD = 4000;
@@ -113,9 +114,10 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
         failWorkerToFallback();
       });
       worker = instance;
+      startKernelWorker(instance);
       return worker;
     } catch {
-      workerBroken = true;
+      failWorkerToFallback();
       return null;
     }
   }
@@ -164,6 +166,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
         try { worker.terminate(); } catch { /* ignore */ }
         worker = null;
       }
+      for (const entry of pending.values()) entry.resolve(null);
       pending.clear();
     },
   };

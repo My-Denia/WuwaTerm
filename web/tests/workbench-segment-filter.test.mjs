@@ -140,7 +140,6 @@ function makeMachineDoc(replyTarget) {
   const replies = typeof replyTarget === 'string' ? replyTarget.split('\n\n') : null;
   const targetRef = replies ? () => replies.shift() : replyTarget;
   return createWorkbenchController({
-    disableLocalStructureWorker: true,
     // `replyTarget` is what the model writes for one unit, a string or a function of the unit's text.
     streamPost: documentRoute(text => targetRef(text)).streamPost,
   });
@@ -369,7 +368,7 @@ test('batch confirm accepts an exact 8 MiB (8,388,608-byte) TM document and reje
 
 test('cross-session whitelist protects reopened targets and context safety gate skips different-context duplicates', async () => {
   // Reopened manuscript has empty whitelist -> existing non-empty translations stay protected
-  const reopenedDoc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const reopenedDoc = createWorkbenchController();
   const source = ['提示', '领取奖励', '活动时间', '提示', '领取奖励', '活动时间'].join('\n\n');
   const target = ['Notice', 'Claim Rewards', 'Event Duration', 'Notice', 'Custom Human Translation', 'Event Duration'].join('\n\n');
   loadDraft(reopenedDoc, makeDraft(source, target, 'en'));
@@ -400,7 +399,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   assert.equal(propMachine.skippedDifferentContext, 1);
   assert.equal(propMachine.undoSerial, null);
 
-  const emptyDoc = createWorkbenchController({ disableLocalStructureWorker: true });
+  const emptyDoc = createWorkbenchController();
   emptyDoc.replaceWithText(ctxSource);
   assert.equal(emptyDoc.applyMemorySuggestion(1, 'Got it.'), true);
   const propEmpty = emptyDoc.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '知道了。', targetText: 'Got it.' });

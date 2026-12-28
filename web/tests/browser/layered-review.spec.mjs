@@ -142,13 +142,8 @@ test('without the capabilities the layers stay out of the way: no layer 1 panel,
 });
 
 test('layer 1 falls back transparently to POST /api/structure-checks when the structure worker cannot load', async ({ page }) => {
-  // The editor first verifies its mandatory local module. Block the independent worker.
-  let ready = false;
-  await page.route('**/wasm/**', route => {
-    if (ready) return route.abort('failed');
-    ready = true;
-    return route.continue();
-  });
+  // The editor now verifies and compiles the module once for all workers.
+  await page.addInitScript(() => { window.Worker = undefined; });
   const rec = await open(page);
   await fillPair(page, SOURCE, TARGET);
   const layer1 = page.locator('.layer-structure');

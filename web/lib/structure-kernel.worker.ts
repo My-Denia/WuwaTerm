@@ -2,7 +2,8 @@
 // shared Core Rust WASM text kernel (`0.4.0`: `structure-check-v1`,
 // `structured-formats-v1`, `subtitle-qa-v1`, `proofsheet-export-v1`,
 // `consistency-lqa-v1`, `document-anchor-extract-v1`).
-// Lazily loads, verifies, and caches a single WuwaTermTextKernel instance.
+// The editor sends its verified, compiled module before the first request.
+// Each worker owns a separate instance, linear memory and handles.
 // Zero React imports.
 import {
   acquireFormatsDocument,
@@ -17,14 +18,8 @@ import {
   srtQaFormatsFromSession,
 } from './kernel-sessions.ts';
 import {
-  CONSISTENCY_LQA_VERSION,
-  DOCUMENT_ANCHOR_EXTRACT_VERSION,
-  PROOFSHEET_EXPORT_VERSION,
-  SEGMENT_LIMIT,
-  STRUCTURED_FORMATS_VERSION,
   STRUCTURE_CHECK_VERSION,
-  SUBTITLE_QA_VERSION,
-  loadKernel,
+  WuwaTermTextKernel,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -50,15 +45,9 @@ import {
   type SrtQaSelection,
   type StructureBatchResult,
   type StructureBatchSegmentInput,
-  type WuwaTermTextKernel,
 } from './wasm/index.mjs';
 
-export type TextKernelWorkerBaseRequest = {
-  id: number;
-  wasmUrl: string;
-  expectedSha256: string;
-  expectedKernelVersion: string;
-};
+type TextKernelWorkerBaseRequest = { id: number };
 
 export type StructureCheckWorkerRequest = TextKernelWorkerBaseRequest & {
   op?: 'structure_check';
@@ -94,12 +83,8 @@ export type TextKernelWorkerRequest =
   | (TextKernelWorkerBaseRequest & { op: 'lqa_scan'; request: LqaSnapshot })
   | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelectionRequest; snapshot?: LqaSnapshot; snapshotKey?: string; sessionKey?: string });
 
-/** Legacy alias preserved for callers importing the structure-check request type. */
-export type StructureKernelWorkerRequest = StructureCheckWorkerRequest;
-
 export type StructureKernelWorkerFailureReason =
   | 'wasm_load_failed'
-  | 'integrity_mismatch'
   | 'version_mismatch'
   | 'execution_failed'
   // The cached session/document is gone (Worker restarted or another document
@@ -124,18 +109,6 @@ export type TextKernelWorkerResponse<T = TextKernelWorkerResult> =
   | { id: number; ok: true; result: T }
   | { id: number; ok: false; reason: StructureKernelWorkerFailureReason; message: string };
 
-/** Legacy alias preserved for structure-check Worker callers. */
-export type StructureKernelWorkerResponse = TextKernelWorkerResponse<StructureBatchResult>;
-
-const REQUIRED_CAPABILITIES = [
-  STRUCTURE_CHECK_VERSION,
-  STRUCTURED_FORMATS_VERSION,
-  SUBTITLE_QA_VERSION,
-  PROOFSHEET_EXPORT_VERSION,
-  CONSISTENCY_LQA_VERSION,
-  DOCUMENT_ANCHOR_EXTRACT_VERSION,
-] as const;
-
 class KernelFailure extends Error {
   readonly reason: StructureKernelWorkerFailureReason;
   constructor(reason: StructureKernelWorkerFailureReason, message: string) {
@@ -144,93 +117,7 @@ class KernelFailure extends Error {
   }
 }
 
-let cachedKey: string | null = null;
-let kernelPromise: Promise<WuwaTermTextKernel> | null = null;
-
-async function sha256Hex(bytes: ArrayBuffer): Promise<string> {
-  if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.subtle) {
-    throw new KernelFailure('integrity_mismatch', 'Web Crypto subtle.digest unavailable for WASM verification');
-  }
-  try {
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-  } catch (error) {
-    throw new KernelFailure('integrity_mismatch', error instanceof Error ? error.message : 'WASM SHA-256 digest failed');
-  }
-}
-
-function assertValidKernelVersion(kernel: WuwaTermTextKernel, expectedKernelVersion: string): string {
-  let info: ReturnType<WuwaTermTextKernel['version']> | null = null;
-  try {
-    info = kernel.version();
-  } catch (error) {
-    throw new KernelFailure('version_mismatch', error instanceof Error ? error.message : 'Kernel version probe failed');
-  }
-  const caps = Array.isArray(info?.capabilities) ? info.capabilities : [];
-  const hasAllCaps = REQUIRED_CAPABILITIES.every(cap => caps.includes(cap));
-  if (
-    !info
-    || info.version !== expectedKernelVersion
-    || info.segment_limit !== SEGMENT_LIMIT
-    || !hasAllCaps
-  ) {
-    throw new KernelFailure('version_mismatch', `Unexpected kernel version: ${JSON.stringify(info)}`);
-  }
-  return info.version;
-}
-
-async function ensureKernel(
-  wasmUrl: string,
-  expectedSha256: string,
-  expectedKernelVersion: string,
-): Promise<WuwaTermTextKernel> {
-  const key = `${wasmUrl}|${expectedSha256}|${expectedKernelVersion}`;
-  if (kernelPromise && cachedKey === key) {
-    return kernelPromise;
-  }
-  cachedKey = key;
-  const promise = (async () => {
-    let response: Response;
-    try {
-      response = await fetch(wasmUrl, { credentials: 'same-origin' });
-    } catch (error) {
-      throw new KernelFailure('wasm_load_failed', error instanceof Error ? error.message : 'WASM fetch failed');
-    }
-    if (!response.ok) {
-      throw new KernelFailure('wasm_load_failed', `WASM fetch failed with HTTP ${response.status}`);
-    }
-    let bytes: ArrayBuffer;
-    try {
-      bytes = await response.arrayBuffer();
-    } catch (error) {
-      throw new KernelFailure('wasm_load_failed', error instanceof Error ? error.message : 'WASM read failed');
-    }
-    const actualSha256 = await sha256Hex(bytes);
-    if (actualSha256 !== expectedSha256) {
-      throw new KernelFailure('integrity_mismatch', 'WASM SHA-256 mismatch');
-    }
-    let kernel: WuwaTermTextKernel;
-    try {
-      kernel = await loadKernel(bytes);
-    } catch (error) {
-      throw new KernelFailure('wasm_load_failed', error instanceof Error ? error.message : 'WASM instantiation failed');
-    }
-    assertValidKernelVersion(kernel, expectedKernelVersion);
-    return kernel;
-  })();
-
-  kernelPromise = promise;
-  try {
-    return await promise;
-  } catch (error) {
-    if (kernelPromise === promise) {
-      kernelPromise = null;
-      cachedKey = null;
-    }
-    throw error;
-  }
-}
-
+let kernel: WuwaTermTextKernel;
 const sessions = createKernelSessions();
 
 async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernelWorkerRequest): Promise<TextKernelWorkerResult> {
@@ -326,7 +213,7 @@ let kernelQueue: Promise<void> = Promise.resolve();
 
 async function handleMessage(req: TextKernelWorkerRequest): Promise<void> {
   try {
-    const kernel = await ensureKernel(req.wasmUrl, req.expectedSha256, req.expectedKernelVersion);
+    if (!kernel) throw new KernelFailure('wasm_load_failed', 'Missing editor module');
     const result = await dispatchKernelRequest(kernel, req);
     const reply: TextKernelWorkerResponse = { id: req.id, ok: true, result };
     self.postMessage(reply);
@@ -340,7 +227,11 @@ async function handleMessage(req: TextKernelWorkerRequest): Promise<void> {
   }
 }
 
-self.addEventListener('message', (event: MessageEvent<TextKernelWorkerRequest>) => {
+self.addEventListener('message', (event: MessageEvent<WebAssembly.Module | TextKernelWorkerRequest>) => {
   const req = event.data;
+  if (req instanceof WebAssembly.Module) {
+    kernel = new WuwaTermTextKernel(new WebAssembly.Instance(req));
+    return;
+  }
   kernelQueue = kernelQueue.then(() => handleMessage(req)).catch(() => {});
 });

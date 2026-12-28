@@ -37,7 +37,6 @@ import {
   STRUCTURED_FORMATS_VERSION,
   STRUCTURE_CHECK_VERSION,
   SUBTITLE_QA_VERSION,
-  loadKernel,
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -124,16 +123,6 @@ export type StructureKernelClient = {
 };
 
 export type StructureKernelClientOptions = {
-  disableWorker?: boolean;
-  /**
-   * When true, a broken Worker is torn down and may respawn on the next call (used
-   * by the shared text kernel for user-initiated retry on structured/LQA ops that
-   * never fall back to HTTP). Defaults to false for Layer 1 structure checks.
-   */
-  allowRespawnAfterFailure?: boolean;
-  wasmUrl?: string;
-  expectedSha256?: string;
-  expectedKernelVersion?: string;
   maxFindings?: number;
   /** Per-request timeout in ms before tearing down a hung Worker. */
   timeoutMs?: number;
@@ -165,13 +154,9 @@ export function resolveStructureKernelWasmUrl(
 }
 
 export function createStructureKernelClient(options: StructureKernelClientOptions = {}): StructureKernelClient {
-  const expectedSha256 = options.expectedSha256 ?? STRUCTURE_KERNEL_WASM_SHA256;
-  const expectedKernelVersion = options.expectedKernelVersion ?? STRUCTURE_KERNEL_VERSION;
   const maxFindings = options.maxFindings ?? STRUCTURE_LIMITS.findings;
   const timeoutMs = options.timeoutMs ?? STRUCTURE_KERNEL_TIMEOUT_MS;
-  const allowRespawn = options.allowRespawnAfterFailure === true;
   let worker: Worker | null = null;
-  let workerBroken = options.disableWorker === true;
   let disposed = false;
   let nextId = 0;
   // Identity of the LQA session the Worker holds for this client; cleared
@@ -179,11 +164,8 @@ export function createStructureKernelClient(options: StructureKernelClientOption
   let lqaSessionKey: string | null = null;
   const pending = new Map<number, PendingRequest>();
 
-  function teardownWorker(reason: LocalStructureFailureReason, markBroken: boolean) {
+  function teardownWorker(reason: LocalStructureFailureReason) {
     lqaSessionKey = null;
-    if (markBroken && !allowRespawn) {
-      workerBroken = true;
-    }
     if (worker) {
       try { worker.terminate(); } catch { /* ignore */ }
       worker = null;
@@ -197,17 +179,15 @@ export function createStructureKernelClient(options: StructureKernelClientOption
   }
 
   function ensureWorker(): Worker | null {
-    if (disposed || workerBroken) return null;
+    if (disposed) return null;
     if (worker) return worker;
-    if (!options.workerFactory && (typeof window === 'undefined' || typeof Worker === 'undefined')) {
-      workerBroken = true;
-      return null;
-    }
+    if (!options.workerFactory && !canUseBrowserWorker()) return null;
     try {
       const instance = options.workerFactory
         ? options.workerFactory()
         : new Worker(new URL('./structure-kernel.worker.ts', import.meta.url), { type: 'module' });
       instance.addEventListener('message', (event: MessageEvent<TextKernelWorkerResponse>) => {
+        if (instance !== worker) return;
         const payload = event.data;
         if (!payload || typeof payload.id !== 'number') return;
         const entry = pending.get(payload.id);
@@ -218,39 +198,31 @@ export function createStructureKernelClient(options: StructureKernelClientOption
           entry.resolve({ ok: true, result: payload.result });
           return;
         }
-        if (
-          payload.reason === 'wasm_load_failed'
-          || payload.reason === 'integrity_mismatch'
-          || payload.reason === 'version_mismatch'
-        ) {
-          teardownWorker(payload.reason, true);
+        if (payload.reason === 'wasm_load_failed' || payload.reason === 'version_mismatch') {
+          teardownWorker(payload.reason);
         }
         entry.resolve({ ok: false, reason: payload.reason });
       });
-      instance.addEventListener('error', () => {
-        teardownWorker('worker_error', true);
-      });
-      instance.addEventListener('messageerror', () => {
-        teardownWorker('worker_error', true);
-      });
+      const fail = () => {
+        if (instance === worker) teardownWorker('worker_error');
+      };
+      instance.addEventListener('error', fail);
+      instance.addEventListener('messageerror', fail);
       worker = instance;
-      return worker;
+      startKernelWorker(instance);
+      return instance;
     } catch {
-      if (!allowRespawn) workerBroken = true;
+      teardownWorker('worker_error');
       return null;
     }
   }
 
   function send<T>(
-    buildPayload: (base: { id: number; wasmUrl: string; expectedSha256: string; expectedKernelVersion: string }) => TextKernelWorkerRequest,
+    buildPayload: (base: { id: number }) => TextKernelWorkerRequest,
     signal?: AbortSignal,
   ): Promise<TextKernelOutcome<T>> {
     if (disposed || signal?.aborted) {
       return Promise.resolve({ ok: false, reason: 'aborted' });
-    }
-    const wasmUrl = options.wasmUrl ?? resolveStructureKernelWasmUrl(undefined, expectedSha256);
-    if (!wasmUrl) {
-      return Promise.resolve({ ok: false, reason: 'unavailable' });
     }
     const instance = ensureWorker();
     if (!instance) {
@@ -276,7 +248,7 @@ export function createStructureKernelClient(options: StructureKernelClientOption
       if (timeoutMs > 0 && Number.isFinite(timeoutMs)) {
         timerId = globalThis.setTimeout(() => {
           if (!pending.has(id)) return;
-          teardownWorker('timeout', true);
+          teardownWorker('timeout');
         }, timeoutMs);
       }
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -284,13 +256,13 @@ export function createStructureKernelClient(options: StructureKernelClientOption
         resolve: resolve as (outcome: TextKernelOutcome<unknown>) => void,
         cleanup,
       });
-      const request = buildPayload({ id, wasmUrl, expectedSha256, expectedKernelVersion });
+      const request = buildPayload({ id });
       try {
         instance.postMessage(request);
       } catch {
         pending.delete(id);
         cleanup();
-        teardownWorker('worker_error', true);
+        teardownWorker('worker_error');
         resolve({ ok: false, reason: 'worker_error' });
       }
     });
@@ -398,7 +370,7 @@ export function createStructureKernelClient(options: StructureKernelClientOption
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      teardownWorker('aborted', true);
+      teardownWorker('aborted');
     },
   };
 }
@@ -429,8 +401,26 @@ function verifyKernelInfo(kernel: WuwaTermTextKernel): void {
 
 // A live document needs synchronous edits. The workspace waits for the
 // verified module once, before accepting the first editor transaction.
-let editor: WuwaTermTextKernel | undefined;
+let editor: { kernel: WuwaTermTextKernel; module: WebAssembly.Module } | undefined;
+
+export function installEditorModule(module: WebAssembly.Module) {
+  const kernel = new WuwaTermTextKernel(new WebAssembly.Instance(module));
+  verifyKernelInfo(kernel);
+  editor = { kernel, module };
+  return editor;
+}
+
+// Module is structured-cloneable. A dedicated worker receives the compiled
+// code once, before any requests, without copying a manuscript or sharing memory.
+export function startKernelWorker(worker: Worker): void {
+  worker.postMessage(currentEditor().module);
+}
+
 export function editorKernel(): WuwaTermTextKernel {
+  return currentEditor().kernel;
+}
+
+function currentEditor() {
   if (editor) return editor;
   if (typeof process !== 'undefined' && process.versions?.node && process.getBuiltinModule) {
     const { readFileSync } = process.getBuiltinModule('fs');
@@ -442,20 +432,17 @@ export function editorKernel(): WuwaTermTextKernel {
     if (createHash('sha256').update(bytes).digest('hex') !== STRUCTURE_KERNEL_WASM_SHA256) {
       throw new Error('WASM SHA-256 mismatch');
     }
-    const kernel = new WuwaTermTextKernel(new WebAssembly.Instance(new WebAssembly.Module(bytes)));
-    verifyKernelInfo(kernel);
-    editor = kernel;
-    return kernel;
+    return installEditorModule(new WebAssembly.Module(bytes));
   }
   throw new Error('The manuscript editor has not been loaded');
 }
 
 export async function prepareEditorKernel(): Promise<void> {
-  editor ??= await loadDirectWasmKernel();
+  await loadDirectWasmKernel();
 }
 
 async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
-  if (editor) return editor;
+  if (editor) return editor.kernel;
   if (directKernelPromise) return directKernelPromise;
   const promise = (async () => {
     if (typeof process !== 'undefined' && process.versions?.node && typeof window === 'undefined') return editorKernel();
@@ -476,9 +463,7 @@ async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
     if (actualSha !== STRUCTURE_KERNEL_WASM_SHA256) {
       throw new Error('WASM SHA-256 mismatch');
     }
-    const kernel = await loadKernel(bytes);
-    verifyKernelInfo(kernel);
-    return kernel;
+    return installEditorModule(await WebAssembly.compile(bytes)).kernel;
   })();
 
   directKernelPromise = promise;
@@ -495,9 +480,11 @@ function canUseBrowserWorker(): boolean {
 }
 
 function getSharedWorkerClient(): StructureKernelClient {
-  sharedWorkerClient ??= createStructureKernelClient({ allowRespawnAfterFailure: true });
-  return sharedWorkerClient;
+  return sharedWorkerClient ??= createStructureKernelClient();
 }
+
+export const checkLocalStructure: LocalStructureChecker = (segments, signal) =>
+  getSharedWorkerClient().checkBatch(segments, signal);
 
 /**
  * Installs or clears a custom `StructureKernelClient` override for deterministic

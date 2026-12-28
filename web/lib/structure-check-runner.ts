@@ -90,6 +90,7 @@ export async function runStructureChecksLocalFirst(input: {
 
   // 1. Prefer the local WASM text kernel in a Web Worker: all segments in one
   //    batch with 0 HTTP requests and 0 review quota cost.
+  if (!isLive() || signal.aborted) return { status: 'aborted' };
   const local = await host.runLocalStructureChecks(allSegments, signal);
   if (!isLive() || signal.aborted) {
     return { status: 'aborted' };
