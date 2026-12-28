@@ -172,11 +172,31 @@ function withStore<T>(
 }
 
 /** A recovery suggestion is a snapshot. Only a held lock grants write access. */
-export type HeldDraft = {
-  id: string;
-  release: () => Promise<void>;
-  stored: LocalDraftRecord | null;
-};
+export type HeldDraft = ReturnType<typeof heldDraft>;
+
+function heldDraft(id: string, release: () => Promise<void>, initial: LocalDraftRecord | null) {
+  // A later undo, delete or handoff must observe the previous transaction
+  // even while IndexedDB is still confirming it. No work crosses draft IDs.
+  let committed = Promise.resolve(initial);
+  return {
+    write(text: string) {
+      const result = committed.then<DraftWriteResult>(stored => stored?.text === text
+        ? { ok: true as const, savedAt: stored.savedAt }
+        : writeDraft(id, text));
+      committed = result.then(value => value.ok ? { id, text, savedAt: value.savedAt } : null);
+      return result;
+    },
+    remove() {
+      const removed = committed.then(() => deleteDraft(id));
+      committed = removed.then(() => null);
+      return removed;
+    },
+    async release() {
+      await committed;
+      await release();
+    },
+  };
+}
 
 async function freeDrafts(): Promise<LocalDraftRecord[]> {
   const [rows, lockState] = await Promise.all([
@@ -197,13 +217,13 @@ export async function holdDraft(source: LocalDraftRecord | string): Promise<Held
       // Another tab could have edited and closed while the user was
       // considering the restore dialog. Keep both versions in that case.
       const stored = await readDraft(match.id).catch(() => null);
-      if (stored?.text === match.text) return { id: match.id, release, stored };
+      if (stored?.text === match.text) return heldDraft(match.id, release, stored);
       await release();
     }
   }
   const id = crypto.randomUUID();
   const release = await tryAcquireDraftLock(id);
-  return release ? { id, release, stored: null } : null;
+  return release ? heldDraft(id, release, null) : null;
 }
 
 export async function readRecoverableDrafts(): Promise<LocalDraftSummary[]> {
@@ -222,8 +242,8 @@ export async function readDraft(id: string): Promise<LocalDraftRecord | null> {
   return row ?? null;
 }
 
-export async function writeDraft(held: HeldDraft, text: string): Promise<DraftWriteResult> {
-  const record = { id: held.id, savedAt: Date.now(), text };
+async function writeDraft(id: string, text: string): Promise<DraftWriteResult> {
+  const record = { id, savedAt: Date.now(), text };
   if (!isLocalDraftEnabled()) return { ok: false, reason: 'disabled' };
   try {
     await withStore<void>('readwrite', store => {
@@ -237,7 +257,6 @@ export async function writeDraft(held: HeldDraft, text: string): Promise<DraftWr
     await clearAllDrafts();
     return { ok: false, reason: 'disabled' };
   }
-  held.stored = record;
   return { ok: true, savedAt: record.savedAt };
 }
 
@@ -254,13 +273,6 @@ function deleteDraft(id: string): Promise<boolean> {
   return runWrite(store => {
     store.delete(id);
   });
-}
-
-export async function removeHeldDraft(held: HeldDraft | null): Promise<boolean> {
-  if (!held) return true;
-  const deleted = await deleteDraft(held.id);
-  if (deleted) held.stored = null;
-  return deleted;
 }
 
 /** Deletes these drafts (all on disk by default) only when their lock is free, so a live tab's draft is never deleted. */
