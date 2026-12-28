@@ -227,5 +227,13 @@ test('retry follows the chosen occurrence, including identical sentences in diff
   doc.editText('source', '甲。\n\n乙。');
   await doc.translatePair(units()[0]);
   assert.equal(calls.length, 4);
-  assert.notEqual(calls[3][1], calls[0][1]);
+  assert.equal(calls[3][1], calls[0][1], 'only the other occurrence changed');
+  doc.editText('target', 'First.\n\nTwo.');
+  await doc.translatePair(units()[0]);
+  assert.notEqual(calls[4][1], calls[0][1], 'the selected passage now has a different target');
+  doc.replaceWithText('甲。\n\n甲。');
+  doc.editText('target', 'One.\n\nTwo.');
+  assert.ok(doc.confirmOrder(draftOf(doc)));
+  await doc.translatePair(units()[0]);
+  assert.notEqual(calls[5][1], calls[0][1], 'new manuscript, identical text on both sides');
 });
