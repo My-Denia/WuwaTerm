@@ -1443,3 +1443,77 @@ fn a_batch_preserves_review_between_replacements() {
         );
     }
 }
+
+#[test]
+fn unchanged_text_is_reviewed_by_occurrence_without_an_automatic_retry() {
+    fn step(d: Option<&Document>, input: Value) -> (Document, Value) {
+        let output = execute(d, &input.to_string()).unwrap();
+        let hint = serde_json::from_str::<Value>(&output.1).unwrap()[0]["unchanged"].take();
+        (checked(output), hint)
+    }
+    let line = "先打开地图找到传送点，再和队友一起穿过山谷。";
+    let source = format!("{line}\n{line}");
+    let target = format!("## {line}\n2. {line}");
+    let n = source.chars().count();
+    let d = change(&open(&source, ""), json!({"op":"mark"}));
+    let (d, hint) = step(
+        Some(&d),
+        json!({"op":"land","range":[0,n],"sent":source,"text":target}),
+    );
+    assert_eq!(hint["source"], json!([0, n]));
+    assert_eq!(hint["target"], json!([0, target.chars().count()]));
+    assert!(hint["id"].is_string());
+    assert_eq!(plan(&d)["pending"], json!([]));
+    let restored = |d: &Document| {
+        step(
+            None,
+            json!({"op":"open","key":SECOND,"source":source,"target":target,"state":saved(d)}),
+        )
+    };
+    let (reopened, again) = restored(&d);
+    assert_eq!(again, hint);
+    let (kept, after) = step(
+        Some(&reopened),
+        json!({"op":"approve","ids":[hint["id"]],"direction":"zh-en"}),
+    );
+    assert!(after.is_null() && restored(&kept).1.is_null());
+    assert!(read(&kept, json!({"op":"memory"}))[0]["protected"] == true);
+    for side in ["source", "target"] {
+        let (_, after) = step(
+            Some(&d),
+            json!({"op":"edit","edits":[{"side":side,"start":5,"end":6,"text":"A"}]}),
+        );
+        assert!(after.is_null());
+    }
+    assert_eq!(restored(&d).1, hint);
+    let twice = format!("{source}\n{source}");
+    let (both, first) = step(
+        None,
+        json!({"op":"open","key":FIRST,"source":twice,"target":twice,
+            "units":[{"start":0,"end":n,"left":0,"right":n,"drafted":true},
+                {"start":n+1,"end":2*n+1,"left":n+1,"right":2*n+1,"drafted":true}]}),
+    );
+    assert_eq!(first["index"], 0);
+    let (_, second) = step(
+        Some(&both),
+        json!({"op":"approve","ids":[first["id"]],"direction":"zh-en"}),
+    );
+    assert_eq!(second["index"], 1);
+    assert_eq!(second["source"], json!([n + 1, 2 * n + 1]));
+    assert_eq!(second["target"], second["source"]);
+    assert_ne!(second["id"], first["id"]);
+    for (text, human, drafted) in [
+        ("Rover", false, true),
+        (&source, true, false),
+        (&source, false, false),
+        ("📄 1.2.3 / 100", false, true),
+    ] {
+        let n = text.chars().count();
+        let (_, hint) = step(
+            None,
+            json!({"op":"open","key":FIRST,"source":text,"target":text,
+           "units":[{"start":0,"end":n,"left":0,"right":n,"human":human,"drafted":drafted}]}),
+        );
+        assert!(hint.is_null());
+    }
+}
