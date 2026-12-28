@@ -705,6 +705,25 @@ fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
     assert_ne!(rows[0]["id"], rows[1]["id"]);
     assert_ne!(rows[0]["id"], original[0]["id"]);
     assert_eq!(rows[1]["automatic"], false);
+    assert_eq!(rows[0]["origin"], "machine");
+    assert_eq!(rows[0]["protected"], false);
+    assert!(rows[0]["receipt"].is_null());
+    let approved = change(
+        &d,
+        json!({"op":"approve","ids":[original[0]["id"]],"direction":"en-zh"}),
+    );
+    let protected = change(
+        &approved,
+        json!({"op":"align","action":"order","pairs":[
+            {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
+        ]}),
+    );
+    let children = read(&protected, json!({"op":"memory"}));
+    for child in &children.as_array().unwrap()[..2] {
+        assert_eq!(child["protected"], true);
+        assert!(child["confirmed"].is_null());
+        assert!(child["receipt"].is_null());
+    }
     let restored = execute(
         None,
         &json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
