@@ -708,3 +708,37 @@ fn a_whole_file_paste_cannot_borrow_an_existing_occurrence() {
         assert_eq!(saved(&d)["document"], saved(&next)["document"]);
     }
 }
+
+#[test]
+fn appending_a_letter_expires_the_old_prefix_without_invalidating_the_next_reply() {
+    for (at, text) in [(3, "s"), (0, "a")] {
+        let d = change(
+            &open("Cat\n\nDog", ""),
+            json!({"op":"mark","ranges":[[0,3],[5,8]]}),
+        );
+        let d = change(
+            &d,
+            json!({"op":"edit","edits":[{"side":"source","start":at,"end":at,"text":text}]}),
+        );
+        assert_eq!(read(&d, json!({"op":"preview","range":[0,3]})), Value::Null);
+        assert_eq!(
+            read(
+                &d,
+                json!({"op":"land","range":[0,3],"sent":"Cat","text":"猫"})
+            ),
+            Value::Null
+        );
+        let placement = read(&d, json!({"op":"preview","range":[5,8],"text":"狗"}));
+        assert_eq!(placement["source"], json!([6, 9]));
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), "");
+        let done = change(
+            &d,
+            json!({"op":"land","range":[5,8],"sent":"Dog","text":"狗"}),
+        );
+        assert_eq!(
+            read(&done, json!({"op":"text","side":"target"})),
+            placement["written"]
+        );
+        assert_eq!(plan(&done)["pending"][0]["end"], 4);
+    }
+}

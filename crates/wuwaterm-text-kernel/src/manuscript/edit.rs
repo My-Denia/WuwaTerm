@@ -118,15 +118,6 @@ impl Document {
                     }
                 }
             }
-            if side == Source {
-                let n = text.chars().count();
-                self.tickets = Arc::new(
-                    self.tickets
-                        .iter()
-                        .flat_map(|&t| remap_ticket(t, r, n))
-                        .collect(),
-                );
-            }
             self.splice(side, r, &text, false, transfer.filter(|s| !s.is_empty()));
         }
         Ok(())
@@ -259,6 +250,27 @@ impl Document {
                     }
                 }
             }
+        }
+
+        if side == Source && !self.tickets.is_empty() {
+            // Extending a word at the end of a requested unit changes that
+            // unit too. A shift alone would accept the old prefix and send
+            // just the last keystroke as another translation. New paragraphs
+            // have no owner here and keep their neighbours' reservations.
+            let affected = if writing && lo == hi {
+                owner
+                    .filter(|&i| Some(i) == left || Some(i) == right)
+                    .map_or(r, |i| self.units[i].s)
+            } else {
+                r
+            };
+            let length = n + (affected[1] - affected[0]) - (hi - lo);
+            self.tickets = Arc::new(
+                self.tickets
+                    .iter()
+                    .flat_map(|&t| remap_ticket(t, affected, length))
+                    .collect(),
+            );
         }
 
         // A deletion that cuts through both neighbours has no certified

@@ -38,6 +38,11 @@ enum Action {
         ranges: Option<Vec<Span>>,
     },
     Asked,
+    Preview {
+        range: Span,
+        #[serde(default)]
+        text: String,
+    },
     Land {
         range: Span,
         sent: String,
@@ -162,6 +167,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             );
         }
         Action::Asked => return read(doc.asked()),
+        Action::Preview { range, text } => return read(doc.preview(range, &text)),
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
         Action::Layout => return read(doc.layout()),
