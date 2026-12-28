@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
-  LOCAL_DRAFT_DEBOUNCE_MS,
   LOCAL_DRAFT_KEY,
   LOCAL_DRAFT_MAX_WAIT_MS,
   clearAllDrafts,
@@ -70,7 +69,6 @@ type DraftRuntime = {
   options: UseLocalDraftOptions;
   activeId: string;
   lastEpoch: number;
-  debounceTimer: ReturnType<typeof setTimeout> | null;
   maxWaitTimer: ReturnType<typeof setTimeout> | null;
   seq: number;
   enabled: boolean;
@@ -85,10 +83,6 @@ type SetView = Dispatch<SetStateAction<LocalDraftView>>;
 const newDraftId = () => crypto.randomUUID();
 
 function stopTimers(runtime: DraftRuntime): void {
-  if (runtime.debounceTimer !== null) {
-    clearTimeout(runtime.debounceTimer);
-    runtime.debounceTimer = null;
-  }
   if (runtime.maxWaitTimer !== null) {
     clearTimeout(runtime.maxWaitTimer);
     runtime.maxWaitTimer = null;
@@ -189,7 +183,6 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
     options,
     activeId: '',
     lastEpoch: documentEpoch,
-    debounceTimer: null,
     maxWaitTimer: null,
     seq: 0,
     enabled: false,
@@ -355,23 +348,15 @@ export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls
       return;
     }
 
-    // Start the max-wait timer on the first dirty edit and never reset it until a save fires.
-    if (runtime.maxWaitTimer === null) {
+    // The leave guard already waits for idle before preparing this exact
+    // file. Persist it now. Only continuous typing needs a separate deadline.
+    if (canonical !== null) {
+      void saveCurrent(runtime, setActiveId, setView);
+    } else if (runtime.maxWaitTimer === null) {
       runtime.maxWaitTimer = setTimeout(() => {
         runtime.maxWaitTimer = null;
         void saveCurrent(runtime, setActiveId, setView);
       }, LOCAL_DRAFT_MAX_WAIT_MS);
-    }
-
-    if (runtime.debounceTimer !== null) {
-      clearTimeout(runtime.debounceTimer);
-      runtime.debounceTimer = null;
-    }
-    if (canonical !== null) {
-      runtime.debounceTimer = setTimeout(() => {
-        runtime.debounceTimer = null;
-        void saveCurrent(runtime, setActiveId, setView);
-      }, LOCAL_DRAFT_DEBOUNCE_MS);
     }
   }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, saveView]);
 
