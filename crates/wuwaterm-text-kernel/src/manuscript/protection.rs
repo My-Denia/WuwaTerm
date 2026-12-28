@@ -22,6 +22,15 @@ pub(super) struct Entry {
     direction: Option<Direction>,
 }
 
+const LIST_LIMIT: usize = 512;
+
+#[derive(Serialize)]
+#[serde(untagged)]
+pub(super) enum Projection {
+    Count(usize),
+    Entries(Vec<Entry>),
+}
+
 /// Unpaired text from a legacy file. A marker without an entry is the
 /// original, unprotected text beside a protected passage. Edits retire it.
 #[derive(Clone)]
@@ -106,7 +115,7 @@ impl Document {
                 return;
             }
         }
-        let full = version.is_some() && entries.len() == 512;
+        let full = version.is_some() && entries.len() == LIST_LIMIT;
         let parts = paragraphs(&self.target);
         let mut by_index = HashMap::<usize, Entry>::new();
         let mut positions = None;
@@ -178,30 +187,37 @@ impl Document {
     /// A conservative v6 projection. Mixed paragraphs never pretend that a
     /// single confirmation covers all their text. The v3 units keep every
     /// decision, independently of this old field's 512-entry ceiling.
-    pub(super) fn projection(&self, range: Option<Span>, count: bool, listed: bool) -> Value {
+    pub(super) fn projection(&self, range: Option<Span>, count: bool, listed: bool) -> Projection {
         if let Some(r) = range {
-            return json!(
+            return Projection::Count(
                 self.units
                     .iter()
                     .filter(|u| u.protected() && u.t.is_some_and(|t| overlap(t, r)))
-                    .count()
+                    .count(),
             );
         }
         // Older clients have no pending-pair state. Protect loose ink in
         // that projection without treating it as a known translation.
         if self.target.len_chars() == 0 {
-            return if count { json!(0) } else { json!([]) };
+            return if count {
+                Projection::Count(0)
+            } else {
+                Projection::Entries(vec![])
+            };
         }
         let targets = self.targets();
+        let mut remaining = targets.as_slice();
         let mut entries = vec![];
+        let mut manual = vec![];
         let mut total = 0;
         for (i, p) in paragraphs(&self.target).into_iter().enumerate() {
-            let start = targets.partition_point(|(t, _)| t[1] <= p[0]);
-            let hits = &targets[start..];
+            while remaining.first().is_some_and(|(t, _)| t[1] <= p[0]) {
+                remaining = &remaining[1..];
+            }
             let mut held = false;
             let mut at = p[0];
             let mut confirmed = None;
-            for &(t, index) in hits.iter().take_while(|(t, _)| t[0] < p[1]) {
+            for &(t, index) in remaining.iter().take_while(|(t, _)| t[0] < p[1]) {
                 let u = &self.units[index];
                 held |= u.protected() || ink(&self.target, [at, t[0]]);
                 at = t[1];
@@ -212,49 +228,68 @@ impl Document {
                     confirmed = Some((u.s, direction));
                 }
             }
-            if at == p[0]
+            let detached = if at == p[0]
                 && let Ok(k) = self.detached.binary_search_by_key(&p, |a| a.range)
             {
-                if let Some(entry) = &self.detached[k].entry {
-                    total += 1;
-                    if !count {
-                        entries.push(Entry {
-                            target_index: i as u64,
-                            ..entry.clone()
-                        });
-                    }
+                let Some(entry) = &self.detached[k].entry else {
+                    continue;
+                };
+                Some(entry)
+            } else {
+                if !held && !ink(&self.target, [at, p[1]]) {
+                    continue;
                 }
-                continue;
-            }
-            if !held && !ink(&self.target, [at, p[1]]) {
-                continue;
-            }
+                None
+            };
             total += 1;
             if count {
                 continue;
             }
-            entries.push(Entry {
-                target_index: i as u64,
-                target_hash: hash(&self.target, p),
-                origin: if confirmed.is_some() {
-                    "confirmed"
-                } else {
-                    "manual"
+
+            // Defer manual hashes until we know which slots remain after
+            // confirmations, including those on unpaired legacy paragraphs.
+            let row = (i as u64, p, confirmed, detached);
+            if listed && confirmed.is_none() && detached.is_none_or(|e| e.origin != "confirmed") {
+                if manual.len() + entries.len() < LIST_LIMIT {
+                    manual.push(row);
                 }
-                .into(),
-                source_hash: confirmed
-                    .map(|(s, _)| hash(&self.source, core(&self.source, s).unwrap())),
-                direction: confirmed.map(|(_, d)| d),
-            });
+            } else {
+                entries.push(row);
+                if listed && entries.len() == LIST_LIMIT {
+                    break;
+                }
+            }
         }
         if count {
-            return json!(total);
+            return Projection::Count(total);
         }
-        if listed && entries.len() > 512 {
-            entries.sort_by_key(|e| e.origin != "confirmed");
-            entries.truncate(512);
-            entries.sort_unstable_by_key(|e| e.target_index);
+        if !manual.is_empty() {
+            entries.extend(manual.into_iter().take(LIST_LIMIT - entries.len()));
+            entries.sort_unstable_by_key(|row| row.0);
         }
-        json!(entries)
+        Projection::Entries(
+            entries
+                .into_iter()
+                .map(|(target_index, p, confirmed, detached)| match detached {
+                    Some(entry) => Entry {
+                        target_index,
+                        ..entry.clone()
+                    },
+                    None => Entry {
+                        target_index,
+                        target_hash: hash(&self.target, p),
+                        origin: if confirmed.is_some() {
+                            "confirmed"
+                        } else {
+                            "manual"
+                        }
+                        .into(),
+                        source_hash: confirmed
+                            .map(|(s, _)| hash(&self.source, core(&self.source, s).unwrap())),
+                        direction: confirmed.map(|(_, d)| d),
+                    },
+                })
+                .collect(),
+        )
     }
 }
