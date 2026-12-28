@@ -5,14 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
-## Unreleased
+## 1.0.6 - 2026-12-28
 
 - The native document kernel tracks earlier review windows across edits
   and recovery. A newly pasted copy cannot inherit another occurrence’s
   completion by text similarity. The same kernel now prepares each
   request’s exact links and checks both sides before reusing a result
   after an edit. The Python wheel is now 0.4.9.
-
+- Memory inserts and replacements share one transaction. After a batch
+  edit, checks between the changed passages remain usable, including when
+  the translation is in a different order. Review navigation can use a
+  paired passage to locate a missing name without choosing a replacement.
 - Standalone names use the official dictionary category order even when a
   dialogue label shares the name. For example, 流放者 and Exile resolve to
   each other. In dialogue the speaker retains its own name. The dictionary
