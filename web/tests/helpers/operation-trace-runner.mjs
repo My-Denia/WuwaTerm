@@ -78,7 +78,7 @@ function replaceText(text, find, replace) {
 
 export function runWebTrace(trace) {
   let draft = buildInitialDraft(trace.initial);
-  let long = L.longFromWorkfile({ ...draft, segments: [], segment_choice_history: [], progress: { current: null, completed: [] } });
+  let long = L.withReviewRecords(L.emptyLong(), draft);
   let basis = null;
   const captured = new Map();
   const checkpoints = [];

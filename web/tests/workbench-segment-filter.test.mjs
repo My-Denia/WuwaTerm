@@ -5,7 +5,7 @@ import test from 'node:test';
 import { scanConsistencyLqa } from '../lib/consistency-lqa.ts';
 import { segmentInputs } from '../lib/long-review.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
-import { freshSemantic } from '../lib/semantic-state.js';
+import { emptySemantic } from '../lib/semantic-state.js';
 import { structureViews } from '../lib/structure-layer.ts';
 import {
   MAX_TM_BYTES,
@@ -61,7 +61,7 @@ function makeTmEntry(sourceText, targetText, overrides = {}) {
 }
 
 function loadDraft(doc, draft) {
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
 }
 
 function makeAlignedDraft(sourceParas, targetParas, direction = 'en') {
@@ -549,6 +549,7 @@ test('auto-propagate updates same-context untouched machine duplicates in one un
   const finishedPairIdx = segmentInputs(doc.getSnapshot().draft).items.findIndex(
     item => item.range.source_start <= seg13Start && seg13Start < item.range.source_end,
   );
+  doc.selectLongSegment(finishedPairIdx);
   doc.getSnapshot().semantic.long.records[finishedPairIdx] = {
     ...doc.getSnapshot().semantic.long.records[finishedPairIdx],
     result: { truncated: false, evaluated: 0, not_evaluated: 0, findings: [] },

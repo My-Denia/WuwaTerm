@@ -20,7 +20,7 @@ import { recordView } from '../lib/long-review.ts';
 import {
   makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
-import { freshSemantic, issueStatus, semanticSegmentViews } from '../lib/semantic-state.js';
+import { emptySemantic, issueStatus, semanticSegmentViews } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
 import { translationNumber } from '../lib/translation-number.ts';
@@ -33,7 +33,7 @@ import { defaultSemanticResponse, semanticResponse } from './helpers/semantic-fi
 
 /** Load `draft` as a new document through the public replacement path (one protected undo step, fresh semantic state). */
 function load(doc, draft) {
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
 }
 
 /** Types at the end of the translation, as the editors report the keyboard. */

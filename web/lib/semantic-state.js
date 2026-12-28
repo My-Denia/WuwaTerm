@@ -19,11 +19,6 @@ export function emptySemantic() {
   return { results: [], placed: [], decisions: [], texts: [], outcomes: [], history: [], long: emptyLong() };
 }
 
-/** Semantic state for a newly installed draft (typed, received or a text import): long-mode records for its segments. */
-export function freshSemantic(draft) {
-  return { ...emptySemantic(), long: reconcileLong(emptyLong(), { source: '', target: '', direction: directionOf(draft), alignments: null }, draft) };
-}
-
 function range(span) { return span === null || span === undefined ? null : [span.start, span.end]; }
 
 /** Same key as the manuscript's duplicate check: one decision per occurrence. */
@@ -141,10 +136,12 @@ export function mapSemanticEdit(state, before, after, splices) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
-  const long = state.long && full(before) && full(after) ? reconcileLong(state.long, before, after, splices) : state.long;
+  const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
+    ? reconcileLong(state.long, before, after, splices) : state.long;
+  if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
   const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
-  if ((!s && !t) || (state.results.length === 0 && state.placed.length === 0)) {
+  if (!s && !t) {
     return long === state.long ? state : { ...state, long };
   }
   const results = state.results.map(r => ({

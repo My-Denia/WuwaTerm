@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
-import { addSegmentResult, emptySemantic, freshSemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
+import { addSegmentResult, emptySemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
 import { directionOf } from '../lib/direction.js';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
@@ -16,7 +16,7 @@ function controller(options = {}) {
   return createWorkbenchController({ clock: clock(), onPoolRefresh: () => {}, fetchCapabilities: async () => [], ...options });
 }
 function load(doc, draft) {
-  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: freshSemantic(draft), importedBody: null });
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
 }
 
 test('a new workspace opens in quick mode with automatic direction', () => {
