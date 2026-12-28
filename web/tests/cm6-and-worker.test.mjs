@@ -414,6 +414,7 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
       if (type === 'error') errorListener = fn;
     },
     postMessage(payload) {
+      if (payload instanceof WebAssembly.Module) return;
       posted += 1;
       if (failNextPost) {
         queueMicrotask(() => errorListener?.(new Event('error')));
