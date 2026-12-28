@@ -156,7 +156,7 @@ impl Document {
         });
         Arc::make_mut(&mut self.units).extend(loose);
         Arc::make_mut(&mut self.orphans).retain(|&r| !hit(r));
-        self.cuts = Arc::default();
+        self.cut = None;
         self.tickets = Arc::default();
     }
 
@@ -166,10 +166,10 @@ impl Document {
     pub(super) fn align(&mut self, pairs: Vec<Pair>, action: &str) -> Result<()> {
         let mut ranges = vec![];
         for p in pairs {
-            let s = core(&self.source, p.source.span()).ok_or(INVALID)?;
+            let s = p.source.present(&self.source).ok_or(INVALID)?;
             let t = p
                 .target
-                .map(|v| core(&self.target, v.span()).ok_or(INVALID))
+                .map(|v| v.present(&self.target).ok_or(INVALID))
                 .transpose()?;
             ranges.push((s, t));
         }

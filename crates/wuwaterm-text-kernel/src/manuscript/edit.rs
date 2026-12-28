@@ -6,8 +6,6 @@ pub(super) struct Edit {
     start: usize,
     end: usize,
     text: String,
-    #[serde(default)]
-    hand: bool,
 }
 
 /// Map surviving content through a replacement. The two outer endpoints
@@ -55,7 +53,6 @@ impl Document {
             start,
             end,
             text,
-            hand,
         } in edits
         {
             let r = [start, end];
@@ -71,115 +68,39 @@ impl Document {
                         .collect(),
                 );
             }
-            self.splice(side, r, &text, hand, false);
+            self.splice(side, r, &text, false);
         }
         Ok(())
     }
 
-    /// A move needs an entire cut unit, a surviving unchanged partner,
-    /// and exactly one destination. Copies and ambiguous cuts get no ID.
-    fn restore_cut(&mut self, side: Side, inserted: Span) {
-        if !self.cuts.iter().any(|c| c.side == side) {
-            return;
-        }
-        let Some(content) = core(self.body(side), inserted) else {
-            return;
-        };
-        let rows = if self.cuts.iter().any(|c| {
-            c.side == side && self.body(side).slice(content[0]..content[1]) == c.text.as_str()
-        }) {
-            vec![content]
+    /// Only the immediately preceding intact block can be moved. All
+    /// positions are relative to that block, including repeated words and
+    /// multiple translation units on one line. Never search by paragraph.
+    fn paste(&mut self, cut: &Cut, start: usize) {
+        let items = Arc::make_mut(&mut self.units);
+        let shifted = |[a, b]: Span| [start + (a - cut.from), start + (b - cut.from)];
+        if cut.side == Source {
+            let mut restored = HashSet::new();
+            for mut u in cut.units.iter().cloned() {
+                u.s = shifted(u.s);
+                restored.extend(u.t);
+                items.push(u);
+            }
+            Arc::make_mut(&mut self.orphans).retain(|t| !restored.contains(t));
         } else {
-            rows(self.body(side), inserted, false)
-        };
-        if rows.is_empty() {
-            return;
-        }
-        let mut by_text: HashMap<String, Vec<usize>> = HashMap::new();
-        for (i, c) in self.cuts.iter().enumerate() {
-            if c.side == side {
-                by_text.entry(c.text.clone()).or_default().push(i)
-            }
-        }
-        let mut repeated = HashSet::new();
-        let mut once = HashSet::new();
-        for &span in &rows {
-            let s = text(self.body(side), span);
-            if !once.insert(s.clone()) {
-                repeated.insert(s);
-            }
-        }
-        let mut used = HashSet::new();
-        for span in rows {
-            if self
-                .units
-                .iter()
-                .any(|u| u.range(side).is_some_and(|r| overlap(r, span)))
-            {
-                continue;
-            }
-            let word = text(self.body(side), span);
-            let Some(indices) = by_text.get(&word) else {
-                if side == Source
-                    && self.cuts.iter().any(|c| {
-                        c.side == Source
-                            && c.unit.record.before.as_deref().map(str::trim) == Some(word.as_str())
-                    })
-                {
-                    Arc::make_mut(&mut self.units).push(self.session.unit(span, None, Doubt));
+            let by_id: HashMap<_, _> = cut.units.iter().map(|u| (&u.record.id, u)).collect();
+            for u in items {
+                if let Some(old) = by_id.get(&u.record.id) {
+                    u.t = old.t.map(shifted);
+                    u.record = old.record.clone();
                 }
-                continue;
-            };
-            let units = Arc::make_mut(&mut self.units);
-            if indices.len() > 1
-                || repeated.contains(&self.cuts[indices[0]].text)
-                || self.cuts[indices[0]].unit.t.is_none()
-            {
-                if side == Source {
-                    units.push(self.session.unit(span, None, Doubt))
-                } else {
-                    for u in units.iter_mut().filter(|u| {
-                        indices
-                            .iter()
-                            .any(|&i| self.cuts[i].unit.record.id == u.record.id)
-                    }) {
-                        u.reset(Doubt);
-                    }
-                }
-                continue;
             }
-            let i = indices[0];
-            if !used.insert(i) {
-                continue;
-            }
-            let mut back = self.cuts[i].unit.clone();
-            back.set(side, span);
-            if side == Target {
-                let Some(live) = units
-                    .iter_mut()
-                    .find(|u| u.record.id == back.record.id && u.record.origin == Pending)
-                else {
-                    continue;
-                };
-                back.s = live.s;
-                *live = back;
-            } else if let Some(at) = self.orphans.iter().position(|&r| Some(r) == back.t) {
-                Arc::make_mut(&mut self.orphans).remove(at);
-                units.push(back);
-            }
-        }
-        if !used.is_empty() {
-            let mut i = 0;
-            Arc::make_mut(&mut self.cuts).retain(|_| {
-                i += 1;
-                !used.contains(&(i - 1))
-            });
         }
     }
 
     /// A model write or an explicit pair is a range operation, never a
     /// simulated paste. It must not borrow a neighbouring occurrence.
-    pub(super) fn splice(&mut self, side: Side, r: Span, insert: &str, hand: bool, program: bool) {
+    pub(super) fn splice(&mut self, side: Side, r: Span, insert: &str, program: bool) {
         let [lo, hi] = r;
         let n = insert.chars().count();
         let prior = self.body(side).clone();
@@ -214,25 +135,7 @@ impl Document {
                 }
             });
         }
-        // A cut is invalidated when its other side is edited or removed.
-        Arc::make_mut(&mut self.cuts).retain_mut(|cut| {
-            if side == cut.side {
-                return true;
-            }
-            let Some(pair) = cut.unit.range(side) else {
-                return false;
-            };
-            if overlap(r, pair) || pair[0] < lo && lo < pair[1] {
-                return false;
-            }
-            if let Some(new) = mapped(pair, r, n) {
-                cut.unit.set(side, new);
-                true
-            } else {
-                false
-            }
-        });
-
+        let prior_cut = self.cut.take().filter(|c| c.side == side);
         let body = if side == Source {
             &mut self.source
         } else {
@@ -263,11 +166,13 @@ impl Document {
         // At an inline seam keep typing with the word on its left. A new
         // line is a new occurrence, not an extension of either paragraph.
         let mut owner = None;
-        let moving = writing
-            && self
-                .cuts
-                .iter()
-                .any(|c| c.side == side && c.text == insert.trim_matches(space));
+        let moving = !program
+            && lo == hi
+            && touched.is_empty()
+            && writing
+            && prior_cut
+                .as_ref()
+                .is_some_and(|c| !c.units.is_empty() && c.text == insert.trim_matches(space));
         if !program && !moving && (writing || (n > 0 && !insert.contains(['\r', '\n']))) {
             if touched.len() == 1 {
                 owner = Some(touched[0])
@@ -318,7 +223,7 @@ impl Document {
             }
         }
 
-        let old_cuts = self.cuts.len();
+        let mut taken = vec![];
         let items = Arc::make_mut(&mut self.units);
         let mut i = 0;
         let mut fill = side == Source && writing && owner.is_none();
@@ -350,11 +255,9 @@ impl Document {
                     && unit.t.is_some()
                     && includes(r, core(&prior, span).unwrap())
                 {
-                    Arc::make_mut(&mut self.cuts).push(Cut {
-                        side,
-                        text: text(&prior, span).trim_matches(space).into(),
-                        unit: unit.clone(),
-                    });
+                    let mut held = unit.clone();
+                    held.set(side, core(&prior, span).unwrap());
+                    taken.push(held);
                 }
                 if side == Source {
                     if let Some(t) = unit.t {
@@ -444,13 +347,6 @@ impl Document {
                         Arc::make_mut(&mut self.orphans).push(t);
                     }
                     unit.reset(Doubt);
-                    if unanchored_cut {
-                        Arc::make_mut(&mut self.cuts).push(Cut {
-                            side,
-                            text: text(&prior, r).trim_matches(space).into(),
-                            unit: unit.clone(),
-                        });
-                    }
                     return true;
                 }
                 Arc::make_mut(&mut unit.record)
@@ -460,7 +356,10 @@ impl Document {
                 // Replacing an entire target by differently segmented text
                 // cannot confer ownership of any new line.
                 if many
-                    || breaks(&original).count() != breaks(&now).count() && !words(&original, &now)
+                    || ((original.contains(['\r', '\n']) || now.contains(['\r', '\n']))
+                        && !words(&original, &now)
+                        && (breaks(&original).count() != breaks(&now).count()
+                            || visible_rows(&original) != visible_rows(&now)))
                 {
                     unit.reset(Doubt);
                     return true;
@@ -476,12 +375,14 @@ impl Document {
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
-        if self.cuts.len() > old_cuts {
-            let new = &self.cuts[old_cuts..];
+        if !taken.is_empty() {
+            let old = old.unwrap();
+            let mut copied = HashSet::new();
             if side == Source {
-                let words: HashSet<_> = new.iter().map(|c| c.text.as_str()).collect();
+                // A copy made *before* a deletion is not a move.
+                let lost: HashSet<_> = taken.iter().map(|u| text(&prior, u.s)).collect();
                 for u in items.iter_mut().filter(|u| u.record.origin == Pending) {
-                    if words.contains(text(body, u.s).trim_matches(space)) {
+                    if lost.contains(text(body, u.s).trim_matches(space)) {
                         u.reset(Doubt)
                     }
                 }
@@ -496,21 +397,31 @@ impl Document {
                     }
                     left = y;
                 }
-                let copied: HashSet<_> = new
-                    .iter()
-                    .filter(|c| loose.contains(&c.text))
-                    .map(|c| &c.unit.record.id)
-                    .collect();
+                copied.extend(
+                    taken
+                        .iter()
+                        .filter(|u| loose.contains(&text(&prior, u.t.unwrap())))
+                        .map(|u| u.record.id.clone()),
+                );
                 for u in items.iter_mut().filter(|u| copied.contains(&u.record.id)) {
                     u.reset(Doubt)
                 }
             }
+            let value = text(&prior, old);
+            if !copied.is_empty() || prior_cut.as_ref().is_some_and(|p| p.text == value) {
+                taken.clear();
+            }
+            self.cut = Some(Arc::new(Cut {
+                side,
+                text: value,
+                from: old[0],
+                units: taken,
+            }));
         }
         if !program && writing {
-            if owner.is_none() && self.cuts.iter().any(|c| c.side == side) {
-                self.restore_cut(side, after);
-                // A later paste cannot claim an old, unconsumed cut.
-                Arc::make_mut(&mut self.cuts).retain(|c| c.side != side);
+            if moving {
+                let at = core(body, after).unwrap()[0];
+                self.paste(prior_cut.as_ref().unwrap(), at);
                 fill = true;
             }
             if !was_linked && self.target.len_chars() != 0 {
@@ -523,44 +434,25 @@ impl Document {
         if side == Target && self.target.len_chars() == 0 {
             self.inferred = false;
         }
-        if hand
-            && side == Target
-            && writing
+        if side == Source
             && !program
+            && !moving
+            && prior_cut.is_some()
+            && writing
             && owner.is_none()
-            && !self.tickets.is_empty()
-            && !insert.trim_matches(space).contains(['\r', '\n'])
         {
-            self.accept_typing(after);
-        }
-    }
-
-    /// Typing at the next empty line after an anchored translation has a
-    /// destination. Pasted/imported bilingual text never uses this shortcut.
-    fn accept_typing(&mut self, added: Span) {
-        let Some(written) = core(&self.target, added) else {
-            return;
-        };
-        let mut end = 0;
-        for u in Arc::make_mut(&mut self.units) {
-            if let Some(t) = u.t {
-                if t[1] > written[0] {
-                    return;
-                }
-                end = t[1];
-                continue;
-            }
-            if u.record.origin != Pending
-                || !self.tickets.iter().any(|m| includes(m.at, u.s))
-                || ink(&self.target, [end, written[0]])
-                || !self.orphans.is_empty()
+            for u in Arc::make_mut(&mut self.units)
+                .iter_mut()
+                .filter(|u| u.record.origin == Pending && overlap(u.s, after))
             {
-                return;
+                u.reset(Doubt);
             }
-            u.t = Some(written);
-            Arc::make_mut(&mut u.record).origin = Hand;
-            self.inferred = false;
-            return;
         }
     }
+}
+
+fn visible_rows(s: &str) -> usize {
+    s.split(['\r', '\n'])
+        .filter(|r| !r.trim_matches(space).is_empty())
+        .count()
 }

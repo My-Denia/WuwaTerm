@@ -165,7 +165,7 @@ impl Document {
             return;
         }
         if let Some(written) = core(t, [lo, hi]) {
-            if !chosen && !self.orphans.iter().any(|&o| includes(o, written)) {
+            if !chosen {
                 let foreign = self
                     .units
                     .iter()
@@ -278,8 +278,8 @@ impl Document {
         pairs
             .into_iter()
             .filter_map(|p| {
-                let s = core(&self.source, p.source.span())?;
-                let t = core(&self.target, p.target?.span())?;
+                let s = p.source.present(&self.source)?;
+                let t = p.target?.present(&self.target)?;
                 let group = self.slice(s);
                 if !group.iter().all(Unit::trust)
                     || self.translation(s).as_deref() != Some(t.as_slice())
@@ -592,7 +592,7 @@ impl Document {
             },
             false,
         );
-        self.splice(Target, over, written, false, true);
+        self.splice(Target, over, written, true);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
