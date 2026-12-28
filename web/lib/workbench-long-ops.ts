@@ -206,7 +206,9 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
   const state = host.getState();
   const placed = state.semantic.placed.find(item => item.id === command.placedId);
   if (!placed) return { applied: false, reason: 'missing' };
-  if (placed.stale && command.kind !== 'ignored') return { applied: false, reason: 'needs_reconfirm' };
+  if (isHandled(issueStatus(state.semantic, placed).status) || (placed.stale && command.kind !== 'ignored')) {
+    return { applied: false, reason: 'needs_reconfirm' };
+  }
   const result = state.semantic.results.find(item => item.id === placed.resultId);
   if (!result?.doc) return { applied: false, reason: 'missing' };
 
@@ -263,7 +265,8 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
 
   if (host.rt.disposed || host.rt.documentEpoch !== startEpoch) return { applied: false, reason: 'stale' };
   const nowSnap = host.getState();
-  if (nowSnap.draft !== startDraft || !nowSnap.semantic.placed.includes(placed)) {
+  if (nowSnap.draft !== startDraft || !nowSnap.semantic.placed.includes(placed)
+    || isHandled(issueStatus(nowSnap.semantic, placed).status)) {
     host.commit({ semantic: x => x, notice: 'sem:needsReconfirm', remember: false });
     return { applied: false, reason: 'needs_reconfirm' };
   }

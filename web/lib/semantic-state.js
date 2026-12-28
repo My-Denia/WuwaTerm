@@ -157,8 +157,9 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
  * @param {any} before
  * @param {any} after
  * @param {import('./workbench-model.ts').DraftEditSplices} [splices]
+ * @param {import('./ownership.ts').PairAction} [pairing]
  */
-export function mapSemanticEdit(state, before, after, splices) {
+export function mapSemanticEdit(state, before, after, splices, pairing) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
@@ -168,6 +169,21 @@ export function mapSemanticEdit(state, before, after, splices) {
   const s = splices && 'source' in splices ? (splices.source ?? null) : diffSplice(before.source, after.source);
   const t = splices && 'target' in splices ? (splices.target ?? null) : diffSplice(before.target, after.target);
   if (!s && !t) {
+    // Pairing can replace the checked passage without changing a single
+    // character. Keep the decisions as history, not as permission to write.
+    if (state.results.length && full(before) && full(after) && before !== after) {
+      // Confirming the proposed order does not change the inputs of an
+      // AI check on the very same two ranges. Term requests do use links.
+      const retained = pairing === 'confirm'
+        ? new Set([...currentResults(after, state.results).values()].map(r => r.id))
+        : new Set([...currentResults(before, state.results)]
+          .filter(([index]) => reviewIndex(before, index, after) !== null).map(([, r]) => r.id));
+      if (retained.size !== state.results.length) return {
+        ...state, long,
+        results: state.results.map(r => retained.has(r.id) ? r : { ...r, invalid: true }),
+        placed: state.placed.map(p => retained.has(p.resultId) ? p : { ...p, stale: true }),
+      };
+    }
     return long === state.long ? state : { ...state, long };
   }
   const results = state.results.map(r => ({
