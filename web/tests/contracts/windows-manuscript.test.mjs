@@ -130,7 +130,7 @@ def build_v3(module, scenario):
     # A target-only edit of segment 0, as the editor reports it, then normalized to the new pairing.
     before, (old, new) = state['payload']['target'], scenario['target_edit']
     start = before.index(old)
-    parts = records.apply_edit(records.parts_of(state['payload']), before, 'target', start, start + len(old), len(new))
+    parts = records.apply_edits(records.parts_of(state['payload']), before, 'target', [(start, start + len(old), len(new))])
     edited = records.with_parts({**state['payload'], 'target': before.replace(old, new, 1)}, parts)
     state['payload'] = records.with_parts(edited, records.normalize(edited, pairs(edited), state['basis']))
     requests = check(0)
@@ -204,7 +204,7 @@ def duplicate_case(module, case, basis):
             side = edit['side']
             before = payload[side]
             start, old_end, inserted = edit['start'], edit['old_end'], edit['insert']
-            parts = records.apply_edit(parts, before, side, start, old_end, len(inserted))
+            parts = records.apply_edits(parts, before, side, [(start, old_end, len(inserted))])
             payload = records.with_parts({**payload, side: before[:start] + inserted + before[old_end:]}, parts)
         elif 'direction' in edit:
             payload = records.with_parts({**payload, 'direction': edit['direction']}, parts)
@@ -263,7 +263,7 @@ def run_operation_trace(module, trace, bases, candidates):
             suff += 1
         old_end = len(before) - suff
         new_len = len(after) - suff - pref
-        parts = records.apply_edit(records.parts_of(payload_now), before, side, pref, old_end, new_len)
+        parts = records.apply_edits(records.parts_of(payload_now), before, side, [(pref, old_end, new_len)])
         return records.with_parts({**payload_now, side: after}, parts)
 
     def normalize_payload(payload_now, basis_now):
@@ -334,8 +334,8 @@ def run_operation_trace(module, trace, bases, candidates):
             s_before, t_before = payload['source'], payload['target']
             s_after, s_start, s_end = delete_paragraph_splice(s_before, step['paragraph'])
             t_after, t_start, t_end = delete_paragraph_splice(t_before, step['paragraph'])
-            parts = records.apply_edit(records.parts_of(payload), s_before, 'source', s_start, s_end, 0)
-            parts = records.apply_edit(parts, t_before, 'target', t_start, t_end, 0)
+            parts = records.apply_edits(records.parts_of(payload), s_before, 'source', [(s_start, s_end, 0)])
+            parts = records.apply_edits(parts, t_before, 'target', [(t_start, t_end, 0)])
             edited = records.with_parts({**payload, 'source': s_after, 'target': t_after}, parts)
             payload = normalize_payload(edited, basis)
         elif op == 'replace_text':
