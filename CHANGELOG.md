@@ -5,6 +5,17 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.7 - 2026-12-28
+
+- An editor can now reserve a selected source and its translation before
+  sending a retranslation. The reply follows both passages through edits
+  elsewhere. Editing either occurrence or confirming the translation
+  withdraws the old request, including for identical sentences.
+- The native editor wheel is 0.4.10. The bundled [Web 1.1.1](web/releases/1.1.1.md)
+  uses the same kernel for retranslation, memory and review. Existing
+  clients can keep using the HTTP service with their own editor version.
+  No manuscript or dictionary migration is required.
+
 ## 1.0.6 - 2026-12-28
 
 - The native document kernel tracks earlier review windows across edits
