@@ -5,14 +5,8 @@
 /** @typedef {'en' | 'zh'} EffectiveDirection */
 /** @typedef {{source: string, direction: EffectiveDirection | null}} Directed */
 
-// Matches shipped Core 0.30.0 `normalize.py` `CJK_RE` (`[㐀-䶿一-鿿豈-\ufaff\U00020000-\U0002ebef]`,
-// where literal `豈` is U+8C48, merging U+4E00..U+9FFF and U+8C48..U+FAFF into U+4E00..U+FAFF).
-// The compatibility range is kept verbatim so quick-mode reference routing stays aligned with released Core 0.30.0.
-const CORE_CJK = /[\u3400-\u4dbf\u4e00-\ufaff\u{20000}-\u{2ebef}]/gu;
-const CORE_LATIN = /[A-Za-z]/g;
-
 /**
- * Automatic translation direction matching shipped Core 0.30.0's
+ * Automatic translation direction matching Core's
  * `_resolve_to_chinese(normalize_prose_text(text), None)`: after NFKC normalization,
  * zero Core-CJK characters or ASCII Latin letters strictly exceeding 4x Core-CJK count
  * resolve to `'zh'` (`en->zh`); otherwise `'en'` (`zh->en`).
@@ -20,14 +14,32 @@ const CORE_LATIN = /[A-Za-z]/g;
  */
 export function inferAutoTranslationDirection(text) {
   const normalized = text.normalize('NFKC');
-  const cjk = normalized.match(CORE_CJK)?.length ?? 0;
-  if (cjk === 0) return 'zh';
-  const latin = normalized.match(CORE_LATIN)?.length ?? 0;
+  // Count in one pass. Matching all letters creates two arrays of
+  // individual strings on every keystroke. Keep Core's compatibility
+  // range (the literal 豈 in CJK_RE makes U+4E00..U+FAFF continuous).
+  let cjk = 0, latin = 0;
+  for (let i = 0; i < normalized.length; i++) {
+    const c = normalized.codePointAt(i) ?? 0;
+    if ((c >= 0x3400 && c <= 0x4dbf) || (c >= 0x4e00 && c <= 0xfaff) || (c >= 0x20000 && c <= 0x2ebef)) cjk++;
+    else if ((c >= 65 && c <= 90) || (c >= 97 && c <= 122)) latin++;
+    if (c > 0xffff) i++;
+  }
+  if (!cjk) return 'zh';
   return latin > cjk * 4 ? 'zh' : 'en';
 }
 
 /** Inference scans the whole source; drafts are immutable, so the answer is kept per draft. */
 const inferred = /** @type {WeakMap<Directed, EffectiveDirection>} */ (new WeakMap());
+
+/** A translation or a target correction leaves the source language alone.
+ * @param {Directed} before @param {Directed} after
+ */
+export function carryDirection(before, after) {
+  if (!after.direction && before.source === after.source) {
+    const answer = inferred.get(before);
+    if (answer) inferred.set(after, answer);
+  }
+}
 
 /**
  * The pick; otherwise the source language; English while the source has no letters yet.

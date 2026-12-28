@@ -13,8 +13,8 @@ import {
 } from './entity-profiles.ts';
 import { changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
-import { directionOf } from './direction.js';
-import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
+import { carryDirection, directionOf } from './direction.js';
+import type { TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
@@ -464,6 +464,7 @@ export class WorkbenchController {
     const prev = this.state;
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
+      carryDirection(prev.draft, update.draft);
       followDraft(prev.draft, update.draft);
       patch.editorWrite = update.editorWrite;
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
@@ -496,10 +497,11 @@ export class WorkbenchController {
 
   // Only the kernel knows whether a change moved a pair or disturbed it.
   private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
-    const directionChanged = next.draft !== prev.draft && directionOf(next.draft) !== directionOf(prev.draft);
-    const textChanged = directionChanged || next.draft.source !== prev.draft.source;
     const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
     const pair = this.rt.pairRequest;
+    if (!revoked && (next.draft === prev.draft || (!pair && next.run.kind !== 'translate'))) return;
+    const directionChanged = directionOf(next.draft) !== directionOf(prev.draft);
+    const textChanged = directionChanged || next.draft.source !== prev.draft.source;
     if (pair && (revoked || directionChanged || (next.draft !== prev.draft && !pair.current(next.draft)))) {
       pair.abort();
       this.setState({ notice: 'sem:segmentChanged' });
@@ -957,7 +959,7 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
-  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; range?: EditRangeHint; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
+  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);

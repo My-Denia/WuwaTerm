@@ -5,13 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
-import {
-  computeMinimalScalarSplice, serializeWorkfile,
-} from '../lib/manuscript.js';
+import { serializeWorkfile } from '../lib/manuscript.js';
 import * as L from '../lib/long-review.ts';
 import { diffSplice } from '../lib/semantic-run.js';
 import { emptySemantic } from '../lib/semantic-state.js';
-import { applyDomChangesToRawWithRange, normalizeLineBreaks } from '../lib/editor-coords.ts';
+import { applyEditorChanges, normalizeLineBreaks } from '../lib/editor-coords.ts';
 import { MAX_UNDO, TYPING_COALESCE_MS, createWorkbenchController } from '../lib/workbench-controller.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('../contracts/workbench-state/edit-transactions.json', import.meta.url), 'utf8'));
@@ -286,7 +284,7 @@ test('long mode: undo after an invalidating edit restores the segment records, r
   doc.dispose();
 });
 
-// ---- EditRangeHint: diffSplice (scalar) reads as without it, computeMinimalScalarSplice (UTF-16) stays inside it --------------------------------
+// Text-only fallback when an editor cannot supply the actual changes.
 
 function refDiffSpliceScalar(oldText, newText) {
   if (oldText === newText) return null;
@@ -300,70 +298,27 @@ function refDiffSpliceScalar(oldText, newText) {
   return { start: prefix, oldEnd: a.length - suffix, newEnd: b.length - suffix };
 }
 
-// `tail`: how much text after the reported range stays as it was; the common prefix never reaches into it.
-function refComputeMinimalScalarSpliceUtf16(before, after, tail = 0) {
-  if (before === after) return null;
-  let prefixU = 0;
-  const minU = Math.min(before.length, after.length);
-  while (prefixU < minU - tail && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU += 1;
-  if (prefixU > 0) {
-    const prev = before.charCodeAt(prefixU - 1);
-    if (prev >= 0xD800 && prev <= 0xDBFF) prefixU -= 1;
-  }
-  let suffixU = 0;
-  const maxSuffixU = minU - prefixU;
-  while (
-    suffixU < maxSuffixU
-    && before.charCodeAt(before.length - 1 - suffixU) === after.charCodeAt(after.length - 1 - suffixU)
-  ) {
-    suffixU += 1;
-  }
-  if (suffixU > 0) {
-    const first = before.charCodeAt(before.length - suffixU);
-    if (first >= 0xDC00 && first <= 0xDFFF) suffixU -= 1;
-  }
-  const start = Array.from(before.slice(0, prefixU)).length;
-  const oldMid = Array.from(before.slice(prefixU, before.length - suffixU)).length;
-  const newMid = Array.from(after.slice(prefixU, after.length - suffixU)).length;
-  return { start, oldEnd: start + oldMid, newEnd: start + newMid, replacementLength: newMid };
-}
-
-test('EditRangeHint keeps an edit where it was made on repeated chars (aa -> aaa) and lone surrogates, and keeps diffSplice vs computeMinimalScalarSplice semantics separate', () => {
-  // Inserting 'a' at position 0, 1 or 2 of 'aa': a full scan reads it at the end, the alignments follow where it was typed.
-  for (const pos of [0, 1, 2]) {
-    const hint = { fromUtf16: pos, oldToUtf16: pos, newToUtf16: pos + 1 };
-    assert.deepEqual(diffSplice('aa', 'aaa'), { start: 2, oldEnd: 2, newEnd: 3 }, `diffSplice aa pos=${pos}`);
-    assert.deepEqual(
-      computeMinimalScalarSplice('aa', 'aaa', hint),
-      { start: pos, oldEnd: pos, newEnd: pos + 1, replacementLength: 1 },
-      `computeMinimalScalarSplice aa pos=${pos}`,
-    );
-  }
-
-  // Lone surrogate cases where scalar comparison (diffSplice) and UTF-16 comparison (computeMinimalScalarSplice) legitimately differ:
-  // each must stay strictly identical to its own reference.
-  const loneCases = [
-    { before: '\uD800a', after: '\uD800b', hint: { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 } },
-    { before: 'a\uDC00', after: 'b\uDC00', hint: { fromUtf16: 0, oldToUtf16: 1, newToUtf16: 1 } },
-    { before: '\uD83D\uDE00', after: '\uD83D\uDE01', hint: { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 } },
-    { before: '\uD83D\uDE00', after: '\uD83Dx', hint: { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 } },
-    { before: 'x\uDC00', after: 'x\uD83D\uDC00', hint: { fromUtf16: 1, oldToUtf16: 1, newToUtf16: 2 } },
-    { before: '\uD83D\uDC00', after: '\uD83D\uD83D\uDC00', hint: { fromUtf16: 0, oldToUtf16: 0, newToUtf16: 1 } },
-  ];
-  for (const c of loneCases) {
-    assert.deepEqual(diffSplice(c.before, c.after), refDiffSpliceScalar(c.before, c.after));
-    assert.deepEqual(computeMinimalScalarSplice(c.before, c.after), refComputeMinimalScalarSpliceUtf16(c.before, c.after));
-    assert.deepEqual(computeMinimalScalarSplice(c.before, c.after, c.hint),
-      refComputeMinimalScalarSpliceUtf16(c.before, c.after, c.before.length - c.hint.oldToUtf16));
-  }
-  assert.deepEqual(diffSplice('\uD800a', '\uD800b'), { start: 1, oldEnd: 2, newEnd: 2 });
-  assert.deepEqual(
-    computeMinimalScalarSplice('\uD800a', '\uD800b', { fromUtf16: 1, oldToUtf16: 2, newToUtf16: 2 }),
-    { start: 0, oldEnd: 2, newEnd: 2, replacementLength: 2 },
-  );
+test('exact repeated edits share an undo step only when adjacent in the editor', () => {
+  const { doc } = loaded({ source: '月月月月', target: '', direction: 'en', alignments: null });
+  const insert = start => spliceIn(doc, { side: 'source', start, end: start, replacement: '月' });
+  insert(0);
+  insert(1);
+  insert(5);
+  assert.equal(doc.getSnapshot().draft.source, '月'.repeat(7));
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '月'.repeat(6));
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '月'.repeat(4));
+  doc.redo();
+  assert.equal(doc.getSnapshot().draft.source, '月'.repeat(6));
+  doc.dispose();
 });
 
-test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScalarSplice match references across emoji, repeated chars, CRLF, empty, lone surrogates, multi-edits, and bad ranges', () => {
+test('snapshot fallback matches scalar boundaries across lone surrogates, emoji, repeats and CRLF', () => {
+  for (const [a, b] of [
+    ['\uD800a', '\uD800b'], ['a\uDC00', 'b\uDC00'], ['😀', '😁'], ['😀', '\uD83Dx'],
+    ['x\uDC00', 'x\uD83D\uDC00'], ['\uD83D\uDC00', '\uD83D\uD83D\uDC00'],
+  ]) assert.deepEqual(diffSplice(a, b), refDiffSpliceScalar(a, b));
   // Deterministic Mulberry32 PRNG with documented seed 20261201.
   let seed = 20261201 >>> 0;
   const nextRand = () => {
@@ -384,9 +339,8 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
   for (let trial = 0; trial < 2000; trial += 1) {
     const before = trial < 40 ? '' : randomText(14);
     let after;
-    let validRange;
     if (trial % 4 === 0 && before.length > 0) {
-      // Multi-change merged range via applyDomChangesToRawWithRange (real CM6 multi-edit path).
+      // Multi-change edit from CodeMirror's LF coordinates.
       const dom = normalizeLineBreaks(before);
       const cut1 = randInt(dom.length + 1);
       const cut2 = cut1 + randInt(dom.length - cut1 + 1);
@@ -396,47 +350,17 @@ test('randomized equivalence (seed=20261201): diffSplice and computeMinimalScala
         { fromA: cut1, toA: cut2, inserted: randomText(4) },
         ...(cut3 > cut2 ? [{ fromA: cut3, toA: cut4, inserted: randomText(4) }] : []),
       ];
-      const applied = applyDomChangesToRawWithRange(before, changes);
+      const applied = applyEditorChanges(before, changes);
       assert.notEqual(applied, null);
       after = applied.text;
-      validRange = { fromUtf16: applied.fromUtf16, oldToUtf16: applied.oldToUtf16, newToUtf16: applied.newToUtf16 };
-      assert.equal(before.slice(0, validRange.fromUtf16), after.slice(0, validRange.fromUtf16));
-      assert.equal(before.slice(validRange.oldToUtf16), after.slice(validRange.newToUtf16));
+      assert.equal(applied.ranges.length, changes.length);
     } else {
       const fromUtf16 = randInt(before.length + 1);
       const oldToUtf16 = fromUtf16 + randInt(before.length - fromUtf16 + 1);
       const inserted = randomText(6);
       after = before.slice(0, fromUtf16) + inserted + before.slice(oldToUtf16);
-      validRange = { fromUtf16, oldToUtf16, newToUtf16: fromUtf16 + inserted.length };
     }
-
-    const expectedDiff = refDiffSpliceScalar(before, after);
-    const expectedMinimal = refComputeMinimalScalarSpliceUtf16(before, after);
-
-    // Unhinted
-    assert.deepEqual(diffSplice(before, after), expectedDiff, `trial=${trial} unhinted diffSplice`);
-    assert.deepEqual(computeMinimalScalarSplice(before, after), expectedMinimal, `trial=${trial} unhinted computeMinimal`);
-
-    // Valid range hint
-    assert.deepEqual(computeMinimalScalarSplice(before, after, validRange),
-      refComputeMinimalScalarSpliceUtf16(before, after, before.length - validRange.oldToUtf16), `trial=${trial} valid hint computeMinimal`);
-
-    // Deliberately malformed / mismatched range hints must fall back to the full scan, unless on repeated characters the
-    // shifted one describes the same change.
-    const tailOf = r => (r.fromUtf16 >= 0 && r.fromUtf16 <= r.oldToUtf16 && r.oldToUtf16 <= before.length && r.fromUtf16 <= r.newToUtf16
-      && before.length - r.oldToUtf16 === after.length - r.newToUtf16 && before.slice(0, r.fromUtf16) === after.slice(0, r.fromUtf16)
-      && before.slice(r.oldToUtf16) === after.slice(r.newToUtf16) ? before.length - r.oldToUtf16 : 0);
-    const badRanges = [
-      { fromUtf16: -1, oldToUtf16: validRange.oldToUtf16, newToUtf16: validRange.newToUtf16 },
-      { fromUtf16: validRange.oldToUtf16 + 1, oldToUtf16: validRange.oldToUtf16, newToUtf16: validRange.newToUtf16 },
-      { fromUtf16: validRange.fromUtf16, oldToUtf16: before.length + 5, newToUtf16: after.length + 5 },
-      { fromUtf16: Math.min(before.length, validRange.fromUtf16 + 1), oldToUtf16: Math.min(before.length, validRange.oldToUtf16 + 1), newToUtf16: Math.min(after.length, validRange.newToUtf16 + 1) },
-      { fromUtf16: 0, oldToUtf16: 0, newToUtf16: 0 },
-      { fromUtf16: Number.NaN, oldToUtf16: 0, newToUtf16: 0 },
-    ];
-    for (const bad of badRanges) {
-      assert.deepEqual(computeMinimalScalarSplice(before, after, bad), refComputeMinimalScalarSpliceUtf16(before, after, tailOf(bad)), `trial=${trial} bad hint computeMinimal`);
-    }
+    assert.deepEqual(diffSplice(before, after), refDiffSpliceScalar(before, after), `trial=${trial}`);
   }
 });
 
@@ -446,13 +370,13 @@ test('a paragraph pasted before an aligned one that begins alike belongs to neit
     { source: { start: 6, end: 10, text: '第三段。' }, target: { start: 6, end: 12, text: 'Three.' } },
   ] });
   doc.editText('source', '第一段。\n\n第二段。\n\n第三段。', {
-    range: { beforeRevision: doc.getSnapshot().sourceRevision, fromUtf16: 6, oldToUtf16: 6, newToUtf16: 12 },
+    typed: { base: doc.getSnapshot().draft.source, ranges: [{ from: 6, to: 6, insert: '第二段。\n\n' }], pasted: true },
   });
   assert.deepEqual(planOf(doc.getSnapshot().draft).done.map(({ start, end }) => doc.getSnapshot().draft.source.slice(start, end).trim()), ['第一段。', '第三段。']);
   doc.dispose();
 });
 
-test('controller editText honors valid EditRangeHint, falls back on stale revision or wrong range, and ignores range during IME composition', () => {
+test('editor ranges must describe the live base and the resulting text, including the whole IME transaction', () => {
   const draft = {
     source: 'Alpha Beta\r\nGamma',
     target: '甲 乙\r\n丙',
@@ -468,40 +392,39 @@ test('controller editText honors valid EditRangeHint, falls back on stale revisi
 
   const ids = units(draft).map(r => r.id);
   const next1 = 'Alpha! Beta\r\nGamma';
-  doc.editText('source', next1, { range: { beforeRevision: rev0, fromUtf16: 5, oldToUtf16: 5, newToUtf16: 6 } });
+  doc.editText('source', next1, { typed: { base: draft.source, ranges: [{ from: 5, to: 5, insert: '!' }] } });
   const snap1 = doc.getSnapshot();
   assert.equal(snap1.sourceRevision, rev0 + 1);
   assert.deepEqual(
     units(snap1.draft).map(r => r.id), ids,
   );
 
-  // 2) Stale revision (rev0 instead of rev0 + 1) or wrong range coordinates still fall back cleanly to exact remap.
+  // The reported edit started on a different base.
   const next2 = 'Alpha! Beta?\r\nGamma';
-  doc.editText('source', next2, { range: { beforeRevision: rev0, fromUtf16: 0, oldToUtf16: 0, newToUtf16: 1 } });
+  doc.editText('source', next2, { typed: { base: draft.source, ranges: [{ from: 0, to: 0, insert: '?' }] } });
   const snap2 = doc.getSnapshot();
   assert.equal(snap2.sourceRevision, rev0 + 2);
   assert.deepEqual(
     units(snap2.draft).map(r => r.id), ids,
   );
 
-  // 3) Matching revision with deliberately wrong range coordinates falls back cleanly.
+  // Matching base, incorrect location.
   const next3 = 'Alpha! Beta?\r\nGamma!';
-  doc.editText('source', next3, { range: { beforeRevision: snap2.sourceRevision, fromUtf16: 0, oldToUtf16: 0, newToUtf16: 1 } });
+  doc.editText('source', next3, { typed: { base: next2, ranges: [{ from: 0, to: 0, insert: '!' }] } });
   const snap3 = doc.getSnapshot();
   assert.deepEqual(
     units(snap3.draft).map(r => r.id), ids,
   );
 
-  // 4) IME composition must ignore any range hint and compute against open.base.
+  // Only the composed changes against the original are authoritative.
   const beforeIme = snap3.draft;
-  const revBeforeIme = snap3.sourceRevision;
   doc.editText('source', 'Alpha!Xeta?\r\nGamma!', {
     composing: true,
-    range: { beforeRevision: revBeforeIme, fromUtf16: 6, oldToUtf16: 8, newToUtf16: 7 },
+    typed: { base: next3, ranges: [{ from: 6, to: 8, insert: 'X' }] },
   });
   doc.editText('source', 'AlpXha! Beta?\r\nGamma!', {
     composing: false,
-    range: { beforeRevision: doc.getSnapshot().sourceRevision, fromUtf16: 3, oldToUtf16: 3, newToUtf16: 4 },
+    typed: { base: next3, ranges: [{ from: 3, to: 3, insert: 'X' }] },
   });
   assert.deepEqual(
     units(doc.getSnapshot().draft).map(r => r.id), ids,
@@ -521,7 +444,7 @@ test('a repeated insertion moves the existing review suggestion with its aligned
   semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
   doc.editText('target', 'aaa', {
-    range: { beforeRevision: doc.getSnapshot().targetRevision, fromUtf16: 0, oldToUtf16: 0, newToUtf16: 1 },
+    typed: { base: draft.target, ranges: [{ from: 0, to: 0, insert: 'a' }] },
   });
   const state = doc.getSnapshot();
   const span = state.semantic.placed[0].live.target_span;
@@ -553,7 +476,6 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
       doc.setWorkspaceMode('manuscript');
       doc.editText(side, next, {
         typed: { base, ranges }, coalesce: false,
-        range: { beforeRevision: doc.getSnapshot()[side + 'Revision'], fromUtf16: 0, oldToUtf16: base.length, newToUtf16: next.length },
       });
     }
     assert.equal(doc.getSnapshot().draft[side], next);

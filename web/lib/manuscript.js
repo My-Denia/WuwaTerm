@@ -158,11 +158,11 @@ function object(x) { return !!x && typeof x === 'object' && !Array.isArray(x); }
 function keys(x, required) {
   return object(x) && Object.keys(x).length === required.length && required.every(k => Object.hasOwn(x, k));
 }
-// Same count as Array.from(x.slice(start, end)).length, without allocating an array or substring: a v3 text can be tens of MiB.
-/** @param {string} x @param {number} [start] @param {number} [end] @returns {number} */
-function scalarLengthRange(x, start = 0, end = x.length) {
-  let n = end - start;
-  for (let i = start; i < end - 1; i++) {
+// Count scalars without allocating an array or index for a file being validated.
+/** @param {string} x @returns {number} */
+function scalarLength(x) {
+  let n = x.length;
+  for (let i = 0; i < x.length - 1; i++) {
     const high = x.charCodeAt(i);
     if (high >= 0xD800 && high <= 0xDBFF) {
       const low = x.charCodeAt(i + 1);
@@ -170,10 +170,6 @@ function scalarLengthRange(x, start = 0, end = x.length) {
     }
   }
   return n;
-}
-/** @param {string} x @returns {number} */
-function scalarLength(x) {
-  return scalarLengthRange(x, 0, x.length);
 }
 /** @param {unknown} x @param {number} [max] @param {boolean} [empty] @returns {x is string} */
 function text(x, max = 2000, empty = true) {
@@ -212,61 +208,6 @@ export function validAlignments(items, source, target) {
     }
   }
   return true;
-}
-/**
- * Minimal Unicode-scalar splice `{ start, oldEnd, newEnd, replacementLength }` turning `before` into `after`, or null if equal.
- * Scans UTF-16 boundaries without allocating whole-document scalar arrays so 500-segment edits stay fast.
- * The raw UTF-16 `range` an editor reports `{ fromUtf16, oldToUtf16, newToUtf16 }` is only narrowed: a paragraph pasted
- * before one that begins alike stays outside it, where the texts alone would place it one character in. One that does not
- * describe this change is ignored.
- * @param {string} before
- * @param {string} after
- * @param {{ fromUtf16: number, oldToUtf16: number, newToUtf16: number } | null} [range]
- * @returns {{ start: number, oldEnd: number, newEnd: number, replacementLength: number } | null}
- */
-export function computeMinimalScalarSplice(before, after, range = null) {
-  if (before === after) return null;
-  const minU = Math.min(before.length, after.length);
-  let prefixU = 0;
-  let initSuffixU = 0;
-  if (
-    range
-    && Number.isSafeInteger(range.fromUtf16)
-    && Number.isSafeInteger(range.oldToUtf16)
-    && Number.isSafeInteger(range.newToUtf16)
-    && range.fromUtf16 >= 0
-    && range.fromUtf16 <= range.oldToUtf16
-    && range.oldToUtf16 <= before.length
-    && range.fromUtf16 <= range.newToUtf16
-    && range.newToUtf16 <= after.length
-    && before.length - range.oldToUtf16 === after.length - range.newToUtf16
-    && before.slice(0, range.fromUtf16) === after.slice(0, range.fromUtf16)
-    && before.slice(range.oldToUtf16) === after.slice(range.newToUtf16)
-  ) {
-    prefixU = range.fromUtf16;
-    initSuffixU = before.length - range.oldToUtf16;
-  }
-  while (prefixU < minU - initSuffixU && before.charCodeAt(prefixU) === after.charCodeAt(prefixU)) prefixU++;
-  if (prefixU > 0) {
-    const prev = before.charCodeAt(prefixU - 1);
-    if (prev >= 0xD800 && prev <= 0xDBFF) prefixU--;
-  }
-  const maxSuffixU = minU - prefixU;
-  let suffixU = Math.min(initSuffixU, maxSuffixU);
-  while (
-    suffixU < maxSuffixU
-    && before.charCodeAt(before.length - 1 - suffixU) === after.charCodeAt(after.length - 1 - suffixU)
-  ) {
-    suffixU++;
-  }
-  if (suffixU > 0) {
-    const first = before.charCodeAt(before.length - suffixU);
-    if (first >= 0xDC00 && first <= 0xDFFF) suffixU--;
-  }
-  const start = scalarLengthRange(before, 0, prefixU);
-  const oldMid = scalarLengthRange(before, prefixU, before.length - suffixU);
-  const newMid = scalarLengthRange(after, prefixU, after.length - suffixU);
-  return { start, oldEnd: start + oldMid, newEnd: start + newMid, replacementLength: newMid };
 }
 /** @param {unknown} x @param {string} version @returns {boolean} */
 function validDictionary(x, version) {

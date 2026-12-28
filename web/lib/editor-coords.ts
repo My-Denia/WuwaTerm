@@ -88,13 +88,6 @@ export type DomChange = {
   inserted: string;
 };
 
-export type EditRangeHint = {
-  beforeRevision: number;
-  fromUtf16: number;
-  oldToUtf16: number;
-  newToUtf16: number;
-};
-
 /** One change in raw offsets of the text before it. */
 export type RawChange = { from: number; to: number; insert: string };
 
@@ -108,14 +101,6 @@ export function cutText(data: DataTransfer, text: string) {
 }
 
 export type TypedChanges = { base: string; ranges: readonly RawChange[]; transfer?: string; pasted?: boolean };
-
-export type AppliedRawDomChanges = {
-  ranges?: RawChange[];
-  text: string;
-  fromUtf16: number;
-  oldToUtf16: number;
-  newToUtf16: number;
-};
 
 /**
  * Append `right` to `left` without allowing a standalone trailing `\r` in `left`
@@ -147,56 +132,22 @@ export function diffDomChange(oldDom: string, newDom: string): DomChange | null 
   return { fromA: start, toA: oldEnd, inserted: newDom.slice(start, newEnd) };
 }
 
-/**
- * Apply ascending, disjoint LF-normalized DOM/CodeMirror change ranges back onto
- * the raw document text and return both the next raw text and one merged covering
- * raw UTF-16 range (`[fromUtf16, oldToUtf16)` -> `[fromUtf16, newToUtf16)`).
- * Guarantees that `rawText.slice(0, fromUtf16) === text.slice(0, fromUtf16)` and
- * `rawText.slice(oldToUtf16) === text.slice(newToUtf16)`, including when standalone
- * `\r` before the edit is normalized to `\n` to prevent CRLF fusion.
- * Returns null if any offset falls outside the raw text.
- */
-export function applyDomChangesToRawWithRange(rawText: string, changes: readonly DomChange[]): AppliedRawDomChanges | null {
-  if (changes.length === 0) {
-    return { text: rawText, fromUtf16: 0, oldToUtf16: 0, newToUtf16: 0 };
-  }
+/** Keep each CodeMirror change in the raw text's coordinates. A single
+ * bounding interval cannot identify disjoint edits or repeated words. */
+export function applyEditorChanges(rawText: string, changes: readonly DomChange[]) {
   let out = '';
-  let rawCursor = 0;
-  let fromUtf16 = rawText.length;
-  let oldToUtf16 = 0;
-  let first = true;
+  let cursor = 0;
   const ranges: RawChange[] = [];
-  for (const change of changes) {
-    const rawFrom = rawOffset(rawText, change.fromA);
-    const rawTo = rawOffset(rawText, change.toA);
-    if (rawFrom === null || rawTo === null || rawFrom < rawCursor || rawTo < rawFrom) {
-      return null;
-    }
-    if (first) {
-      fromUtf16 = rawFrom;
-      first = false;
-    }
-    oldToUtf16 = rawTo;
-    const prefixChunk = rawText.slice(rawCursor, rawFrom);
-    if (out.endsWith('\r') && prefixChunk.startsWith('\n') && out.length - 1 < fromUtf16) {
-      fromUtf16 = out.length - 1;
-    }
-    out = appendWithoutCrLfFusion(out, prefixChunk);
-    if (out.endsWith('\r') && change.inserted.startsWith('\n') && out.length - 1 < fromUtf16) {
-      fromUtf16 = out.length - 1;
-    }
-    out = appendWithoutCrLfFusion(out, change.inserted);
-    ranges.push({ from: rawFrom, to: rawTo, insert: change.inserted });
-    rawCursor = rawTo;
+  for (const { fromA, toA, inserted } of changes) {
+    const from = rawOffset(rawText, fromA);
+    const to = rawOffset(rawText, toA);
+    if (from === null || to === null || from < cursor || to < from) return null;
+    out = appendWithoutCrLfFusion(out, rawText.slice(cursor, from));
+    out = appendWithoutCrLfFusion(out, inserted);
+    ranges.push({ from, to, insert: inserted });
+    cursor = to;
   }
-  const suffixChunk = rawText.slice(rawCursor);
-  if (out.endsWith('\r') && suffixChunk.startsWith('\n') && out.length - 1 < fromUtf16) {
-    fromUtf16 = out.length - 1;
-  }
-  out = appendWithoutCrLfFusion(out, suffixChunk);
-  const tailLen = rawText.length - oldToUtf16;
-  const newToUtf16 = out.length - tailLen;
-  return { text: out, fromUtf16, oldToUtf16, newToUtf16, ranges };
+  return { text: appendWithoutCrLfFusion(out, rawText.slice(cursor)), ranges };
 }
 
 /**
@@ -206,7 +157,7 @@ export function applyDomChangesToRawWithRange(rawText: string, changes: readonly
  * Returns null if any offset falls outside the raw text.
  */
 export function applyDomChangesToRaw(rawText: string, changes: readonly DomChange[]): string | null {
-  return applyDomChangesToRawWithRange(rawText, changes)?.text ?? null;
+  return applyEditorChanges(rawText, changes)?.text ?? null;
 }
 
 export type CompositionTrackerCallbacks = {

@@ -272,7 +272,7 @@ export type WorkbenchSnapshot = {
   downloadedCanonical: string | null;
   run: RunState;
   now: number;
-  /** Monotonic per-side raw-text revision counters used to validate editor EditRangeHint ranges. */
+  /** Per-side raw-text revisions for asynchronous results and saved review state. */
   sourceRevision: number;
   targetRevision: number;
   /** Only for projecting a command into a still-mounted editor. Never saved. */

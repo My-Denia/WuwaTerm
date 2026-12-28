@@ -1,11 +1,10 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
-import { scalarLength, type EditRangeHint, type TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './editor-coords.ts';
 import {
   REPORT_V4,
   REPORT_V5,
   REVIEW_FEATURE_AMBIGUOUS_MENTION,
-  computeMinimalScalarSplice,
   makeChoice,
   mentionId,
   recoverSpan,
@@ -17,12 +16,11 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, plan, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { carryChecks, isLong, reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
-import { diffSplice } from './semantic-run.js';
 import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
@@ -105,7 +103,7 @@ export function editText(
   side: 'source' | 'target',
   value: string,
   options: {
-    composing?: boolean; coalesce?: boolean; range?: EditRangeHint;
+    composing?: boolean; coalesce?: boolean;
     /** Where the editor, or a replacement of several places, wrote. */
     typed?: TypedChanges; changes?: readonly TextChange[];
   } = {},
@@ -125,35 +123,24 @@ export function editText(
   // match. A duplicate notification or cancelled composition is not.
   if (!open && value === state.draft[side]
     && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) return;
-  const { draft, reports } = state;
+  const { draft: before, reports } = state;
   const latest = reports.at(-1) ?? null;
-  const before = state.draft;
-  // Never pass an incremental range hint during IME composition (or its closing commit against `open.base`),
-  // or when the hint's revision does not match the controller's live text revision.
-  const currentRevision = side === 'source' ? state.sourceRevision : state.targetRevision;
-  const rangeHint = !composing && !open && options.range && options.range.beforeRevision === currentRevision
-    ? options.range
-    : undefined;
-  // A verified editor range identifies which occurrence changed. Review
-  // spans must follow the same occurrence as the manual alignment.
-  const splice = rangeHint ? computeMinimalScalarSplice(before[side], value, rangeHint) : diffSplice(before[side], value);
-  // An editor can bracket a set of disjoint changes by the entire draft.
-  // Only a single full selection (or clearing) replaces the source.
-  const replacedAll = side === 'source' && !!before.source && (typed?.ranges.length ?? 1) <= 1 && (rangeHint
-    ? rangeHint.fromUtf16 === 0 && rangeHint.oldToUtf16 === before.source.length
-    : splice?.start === 0 && splice.oldEnd === scalarLength(before.source));
-  const newText = side === 'source' && value !== before.source && state.workspaceMode === 'manuscript' && (replacedAll || !value.trim());
-  const next: Draft = { ...draft, [side]: value, direction: newText ? null : draft.direction, alignments: null };
-  // A composition is one change of the text it started from, which stands only while nothing else wrote meanwhile.
+  const next: Draft = { ...before, [side]: value, alignments: null };
+  // CodeMirror composes all IME transactions against the original text.
+  // Validate the actual ranges once. Without an exact edit, followDraft
+  // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const net = from === before ? splice : diffSplice(from[side], value);
   const applied = followDraft(from, next, () => ({
-    [side]: options.changes ?? (typed && typed.base === from[side]
-      // Not when stray line breaks were joined on the way, which moves what the ranges do not cover.
-      && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
-      ? changesFromEditor(typed) : net ? [{ ...changeOf(net, value), inferred: !rangeHint }] : undefined),
+    [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
   }));
+  const edits = applied?.[side];
+  const splice = edits?.length === 1 ? edits[0] : undefined;
+  // Disjoint corrections to both ends do not replace the manuscript.
+  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
+    && (!value.trim() || (splice?.start === 0 && splice.oldEnd === scalarLength(from.source)))) {
+    next.direction = null;
+  }
   const message = latest ? 'editedText' : '';
   const now = host.clock.now();
   const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
