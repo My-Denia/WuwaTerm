@@ -462,7 +462,8 @@ export function reviewAlignments(draft: Draft): Alignment[] | null {
   }, draft.source, draft.target);
 }
 
-type ReviewInputs = { long: boolean; items: SegmentInput[]; version: string; origins(): (string | null)[] };
+type Origins = { keys: (string | null)[]; index: Map<string, number> };
+type ReviewInputs = { long: boolean; items: SegmentInput[]; version: string; origins(): Origins };
 const infoCache = new WeakMap<object, ReviewInputs>();
 
 /**
@@ -509,12 +510,20 @@ export function segmentInputs(
     };
   });
   // Only needed when a result crosses a revision (editing or history).
-  let origins: (string | null)[] | undefined;
+  let origins: Origins | undefined;
   const value = {
     long: isLong(draft), items, version: labelled.version,
-    origins: () => origins ??= documentOf(draft).query<(string | null)[]>({
-      op: 'review_origins', ranges: items.map(({ range }) => [range.source_start, range.source_end]),
-    }),
+    origins() {
+      if (!origins) {
+        const keys = documentOf(draft).query<(string | null)[]>({
+          op: 'review_origins', ranges: items.map(({ range }) => [range.source_start, range.source_end]),
+        });
+        const index = new Map<string, number>();
+        keys.forEach((key, i) => { if (key) index.set(key, i); });
+        origins = { keys, index };
+      }
+      return origins;
+    },
   };
   infoCache.set(revision, value);
   return value;
@@ -937,9 +946,10 @@ export function reviewIndex(from: Draft, index: number, to: Draft): SegmentIndex
   const now = segmentInputs(to);
   if (before === now) return sent.pair.index;
   if (documentOf(from).info.id !== documentOf(to).info.id) return null;
-  const key = before.origins()[index];
+  const key = before.origins().keys[index];
   if (!key) return null;
-  const at = now.origins().indexOf(key);
+  const at = now.origins().index.get(key);
+  if (at === undefined) return null;
   const current = now.items[at];
   return current?.pair.status === 'ready' && current.sourceHash === sent.sourceHash
     && current.targetHash === sent.targetHash && current.alignmentInput === sent.alignmentInput
