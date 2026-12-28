@@ -149,6 +149,7 @@ export type JsonEnvelope = {
 export type StructuredFormatEnvelope = SrtEnvelope | CsvEnvelope | JsonEnvelope;
 
 export type StructuredParseResult = {
+  cellPairs?: FormatsParseData['cell_pairs'];
   envelope: StructuredFormatEnvelope;
   source: string;
   target: string;
@@ -512,6 +513,7 @@ async function runParse(
       source: res.data.source,
       target: res.data.target,
       alignments: toWebAlignments(res.data.alignments),
+      ...(res.data.cell_pairs ? { cellPairs: res.data.cell_pairs } : {}),
     };
   } catch (cause) {
     wrapKernelFailure(cause);
@@ -585,6 +587,7 @@ export async function reconfigureCsvColumns(
       source: res.data.source,
       target: res.data.target,
       alignments: toWebAlignments(res.data.alignments),
+      ...(res.data.cell_pairs ? { cellPairs: res.data.cell_pairs } : {}),
     };
   } catch (cause) {
     wrapKernelFailure(cause);

@@ -1,5 +1,5 @@
 import type { EntityProfile } from './entity-profiles.ts';
-import type { StructuredFormatEnvelope } from './structured-formats.ts';
+import type { StructuredFormatEnvelope, StructuredParseResult } from './structured-formats.ts';
 import type {
   ChoiceKind,
   ContractFormatEnvelopeV6,
@@ -216,12 +216,8 @@ export type PendingWorkfile = {
   notice: string | null;
   fromLocalDraft?: boolean;
 };
-export type PendingStructuredImport = {
-  envelope: StructuredFormatEnvelope;
+export type PendingStructuredImport = StructuredParseResult & {
   formatEnvelope: FormatEnvelopeV6 | null;
-  source: string;
-  target: string;
-  alignments: Alignment[] | null;
   notice: string;
 };
 export type ImportOutcome =

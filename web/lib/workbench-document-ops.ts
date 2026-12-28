@@ -18,7 +18,7 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { plan, realign, type PairAction } from './ownership.ts';
+import { Document, plan, realign, type PairAction } from './ownership.ts';
 import {
   setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
@@ -674,13 +674,16 @@ export function replaceWithText(host: WorkbenchHost, text: string, notice: Notic
 }
 
 export function replaceWithStructured(host: WorkbenchHost, pending: PendingStructuredImport): void {
-  const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
+  const { history: nextHistory, checkpoint } = host.pushDocumentUndo(pending.notice === 'structuredColumnsUpdated' ? 'replace' : 'import');
   const nextDraft: Draft = {
     source: pending.source,
     target: pending.target,
     direction: keptPick(host.getState()),
     alignments: pending.alignments,
   };
+  if (pending.cellPairs?.length) {
+    setDocument(nextDraft, Document.seed(pending.source, pending.target, pending.cellPairs));
+  }
   host.replaceDocumentState({
     draft: nextDraft,
     choices: [],
@@ -727,11 +730,8 @@ export async function setStructuredCsvColumns(
       return { status: 'unchanged' };
     }
     const pendingStructured: PendingStructuredImport = {
-      envelope: next.envelope,
+      ...next,
       formatEnvelope: live.formatEnvelope ? formatEnvelopeOf(next.envelope, live.formatEnvelope.raw) : null,
-      source: next.source,
-      target: next.target,
-      alignments: next.alignments,
       notice: 'structuredColumnsUpdated',
     };
     const hasUnsavedColumnEdits = !options.force && (
@@ -748,27 +748,7 @@ export async function setStructuredCsvColumns(
     if (hasUnsavedColumnEdits) {
       return { status: 'needs_confirm', pendingStructured };
     }
-    const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-    const nextDraft: Draft = {
-      source: pendingStructured.source,
-      target: pendingStructured.target,
-      direction: keptPick(live),
-      alignments: pendingStructured.alignments,
-    };
-    host.replaceDocumentState({
-      draft: nextDraft,
-      choices: [],
-      imported: [],
-      reports: [],
-      history: nextHistory,
-      documentCheckpoint: checkpoint,
-      importedCanonical: null,
-      structuredFormat: pendingStructured.envelope,
-      formatEnvelope: pendingStructured.formatEnvelope,
-      sourceDirtyForTranslation: false,
-      notice: pendingStructured.notice,
-      workspaceMode: 'manuscript',
-    }, freshSemantic(nextDraft) as SemanticState);
+    replaceWithStructured(host, pendingStructured);
     return { status: 'updated' };
   } catch (cause) {
     const live = host.getState();

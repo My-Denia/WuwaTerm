@@ -15,7 +15,7 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { protectedLines } from '../../../lib/workbench-protection';
+import { protectedParagraphs } from '../../../lib/workbench-protection';
 import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset, Span } from '../../../lib/workbench-model';
 import {
@@ -809,7 +809,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
           )}
           {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
-          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || protectedLines(snapshot.draft, null).length > 0) && (
+          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || protectedParagraphs(snapshot.draft) > 0) && (
             <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
           )}
           <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>

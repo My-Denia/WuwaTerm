@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { scanConsistencyLqa } from '../lib/consistency-lqa.ts';
-import { documentOf } from '../lib/draft-ownership.ts';
 import { segmentInputs } from '../lib/long-review.ts';
-import { target_lines } from '../lib/ownership.ts';
+import { memorySlots } from '../lib/tm-segment.ts';
 import { freshSemantic } from '../lib/semantic-state.js';
 import { structureViews } from '../lib/structure-layer.ts';
 import {
@@ -20,7 +19,6 @@ import {
 } from '../lib/translation-memory.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { scalarOffset, segmentIndex } from '../lib/workbench-model.ts';
-import { confirmTranslation } from '../lib/workbench-protection.ts';
 import {
   applyAutoPropagateToDraft,
   batchConfirmSegmentsToTm,
@@ -43,7 +41,7 @@ function makeDraft(source, target, direction = 'en', alignments = null) {
 /** The lines of the translation that read as a machine wrote them. */
 function machineLines(doc) {
   const { draft } = doc.getSnapshot();
-  return target_lines(documentOf(draft)).filter(line => line.by === 'machine').map(line => draft.target.slice(line.start, line.end));
+  return memorySlots(draft).filter(row => row.automatic).map(row => row.targetText);
 }
 
 function makeTmEntry(sourceText, targetText, overrides = {}) {
@@ -386,7 +384,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
     translated.replaceWithText(source);
     await translated.translateInReview();
     const { draft } = translated.getSnapshot();
-    if (confirmed) confirmTranslation(draft, null, [{ ...buildSegmentStatusRows({ draft })[4].targetSpan, source: '领取奖励' }]);
+    if (confirmed) translated.recordConfirmedTargetProtection([buildSegmentStatusRows({ draft })[4]]);
     const { applied, skippedProtected } = translated.autoPropagateConfirmedSegment({ segmentIndex: 1, sourceText: '领取奖励', targetText: 'Claim Rewards' });
     assert.deepEqual({ applied, skippedProtected }, confirmed ? { applied: 0, skippedProtected: 1 } : { applied: 1, skippedProtected: 0 });
   }

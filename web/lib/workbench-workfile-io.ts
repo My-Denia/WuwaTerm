@@ -159,11 +159,8 @@ export async function importFile(
       if (overtaken()) return { status: 'ignored' };
       warmupTextKernel();
       const pendingStructured: PendingStructuredImport = {
-        envelope: parsed.envelope,
+        ...parsed,
         formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
-        source: parsed.source,
-        target: parsed.target,
-        alignments: parsed.alignments,
         notice: structuredImportNotice(parsed.envelope.kind),
       };
       if (shouldConfirmImport(host)) {
@@ -198,11 +195,8 @@ export async function importFile(
         if (overtaken()) return { status: 'ignored' };
         warmupTextKernel();
         const pendingStructured: PendingStructuredImport = {
-          envelope: parsed.envelope,
+          ...parsed,
           formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
-          source: parsed.source,
-          target: parsed.target,
-          alignments: parsed.alignments,
           notice: structuredImportNotice('json'),
         };
         if (shouldConfirmImport(host)) {
