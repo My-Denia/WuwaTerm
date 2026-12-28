@@ -674,6 +674,37 @@ test('Runtime step 2: shared duplicate-attribution contract cases preserve each 
   }
 });
 
+test('Pasting an identical review window preserves only the original decisions', () => {
+  const suite = JSON.parse(readFileSync(new URL('../contracts/workbench-state/duplicate-attribution.json', import.meta.url), 'utf8'));
+  const two = suite.cases.find(c => c.id === 'edit-first-duplicate').workfile;
+  const opened = L.longFromWorkfile(two);
+  const before = draftOf(two), after = { ...before }, splices = {};
+  for (const side of ['source', 'target']) {
+    const copy = before[side].split('\n\n')[0] + '\n\n';
+    after[side] = copy + before[side];
+    splices[side] = { start: 0, oldEnd: 0, newEnd: copy.length };
+  }
+  const edited = L.reconcileLong(opened, before, after, splices);
+  assert.deepEqual(edited.progress.completed, [1, 2]);
+  assert.deepEqual(edited.records.map(r => r.choices), [[], ...opened.records.map(r => r.choices)]);
+
+  // A legacy file has no splices. The first of two old copies was edited;
+  // the newly appended copy is still unchecked, even after reopening it.
+  const legacy = suite.cases.find(c => c.id === 'insert-duplicate-before').workfile;
+  for (const side of ['source', 'target']) {
+    const [head, first, second] = legacy[side].split('\n\n');
+    legacy[side] = [head, first.slice(0, -1) + 'Z', second, first].join('\n\n');
+  }
+  const parsed = parseWorkfile(JSON.stringify(legacy));
+  const long = L.longFromWorkfile(parsed);
+  assert.deepEqual(long.records.map(r => r.choices.map(c => [c.choice,c.confirmed])),
+    [[], [['official_pair', false]], [['not_a_term', true]], []]);
+  assert.deepEqual(long.progress.completed, [0, 2]);
+  const restored = L.longFromWorkfile(parseWorkfile(save(parsed, long, draftOf(parsed), suite.basis)));
+  assert.deepEqual(restored.progress, long.progress);
+  assert.deepEqual(restored.records.map(r => r.choices), long.records.map(r => r.choices));
+});
+
 test('Explicit edit splices disambiguate deleting the first of two identical paragraphs', () => {
   const dup = `甲术${'文'.repeat(1098)}`;
   const tdup = 'Alpha filler paragraph.';
