@@ -19,7 +19,79 @@ pub(super) struct Review {
     cuts: Vec<bool>,
 }
 
+/// Selection lanes are in reading order on each side. The other index is
+/// an explicit link or a labelled preview, never an implicit write permit.
+#[derive(Serialize)]
+pub(super) struct Cell {
+    span: Span,
+    other: Option<usize>,
+    kind: &'static str,
+}
+
 impl Document {
+    /// Only built when the user opens the alignment view. Include every
+    /// piece of unclaimed target text, even if all sources were translated.
+    pub(super) fn layout(&self) -> [Vec<Cell>; 2] {
+        let plan = self.plan(false);
+        let mut proposals = plan.proposed.iter().peekable();
+        let mut source = Vec::with_capacity(self.units.len());
+        let mut targets = Vec::new();
+        for unit in self.units.iter() {
+            let span = core(&self.source, unit.s).unwrap();
+            let mut target = unit.t.and_then(|t| core(&self.target, t));
+            let kind = if let Some(p) = proposals.next_if(|p| p.source.start == span[0]) {
+                target = p.target.as_ref().map(|r| [r.start, r.end]);
+                "proposal"
+            } else if unit.stale() {
+                "changed"
+            } else if unit.trust() {
+                "linked"
+            } else if unit.record.origin == Omitted {
+                "omitted"
+            } else if plan.allows(span) {
+                "pending"
+            } else {
+                "uncertain"
+            };
+            if let Some(t) = target {
+                targets.push((t, source.len()));
+            }
+            source.push(Cell {
+                span,
+                other: None,
+                kind,
+            });
+        }
+        targets.sort_unstable();
+        let mut target = Vec::with_capacity(targets.len());
+        let mut at = 0;
+        let loose = |t| Cell {
+            span: t,
+            other: None,
+            kind: "loose",
+        };
+        for (span, index) in targets {
+            target.extend(
+                rows(&self.target, [at, span[0]], true)
+                    .into_iter()
+                    .map(loose),
+            );
+            source[index].other = Some(target.len());
+            target.push(Cell {
+                span,
+                other: Some(index),
+                kind: source[index].kind,
+            });
+            at = span[1];
+        }
+        target.extend(
+            rows(&self.target, [at, self.target.len_chars()], true)
+                .into_iter()
+                .map(loose),
+        );
+        [source, target]
+    }
+
     /// Remove all links touched by one decision. Source and target order
     /// can differ. A displaced source is never silently queued again.
     pub(super) fn disconnect(&mut self, sources: &[Span], targets: &[Span], manual: bool) {
@@ -80,6 +152,34 @@ impl Document {
                 .transpose()?;
             ranges.push((s, t));
         }
+        if action == "order" {
+            // Both selections must contain the same number of complete
+            // cells. A user can explicitly combine a different number
+            // into one unit with "align", never by dropping a remainder.
+            let [(s, Some(t))] = ranges.as_slice() else {
+                return Err(INVALID.into());
+            };
+            let cells = |lane: Vec<Cell>, r: Span| -> Result<Vec<Span>> {
+                let spans: Vec<_> = lane
+                    .into_iter()
+                    .map(|c| c.span)
+                    .filter(|&a| includes(r, a))
+                    .collect();
+                if spans.first().is_none_or(|p| p[0] != r[0])
+                    || spans.last().is_none_or(|p| p[1] != r[1])
+                {
+                    return Err(INVALID.into());
+                }
+                Ok(spans)
+            };
+            let [left, right] = self.layout();
+            let src = cells(left, *s)?;
+            let tgt = cells(right, *t)?;
+            if src.len() != tgt.len() {
+                return Err(INVALID.into());
+            }
+            ranges = src.into_iter().zip(tgt.into_iter().map(Some)).collect();
+        }
         ranges.sort();
         let mut targets: Vec<_> = ranges.iter().filter_map(|&(_, t)| t).collect();
         targets.sort();
@@ -95,7 +195,9 @@ impl Document {
                 .slice(s)
                 .first()
                 .filter(|u| core(&self.source, u.s) == Some(s));
-            if let Some(held) = prior.filter(|u| action == "align" && u.t == t && u.trust()) {
+            if let Some(held) = prior.filter(|u| {
+                matches!(action, "align" | "order" | "confirm") && u.t == t && u.trust()
+            }) {
                 add.push((*held).clone());
                 continue;
             }
@@ -104,7 +206,7 @@ impl Document {
                 ("release", _) => Doubt,
                 ("omit", None) => Omitted,
                 ("pending", None) => Ready,
-                ("confirm", Some(_)) => Imported,
+                ("confirm" | "order", Some(_)) => Imported,
                 ("align", Some(_)) => Hand,
                 ("align", None) => Pending,
                 _ => return Err(INVALID.into()),

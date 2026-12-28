@@ -81,7 +81,6 @@ fn one_target_must_never_be_offered_to_two_disjoint_ranges() {
     for action in ["pending", "omit", "release"] {
         let d = change(&d, json!({"op":"align","pairs":[pair],"action":action}));
         assert_eq!(plan(&d)["proposed"], json!([]));
-        assert_eq!(plan(&d)["short"], json!([]));
         if action == "omit" {
             assert_eq!(plan(&d)["omitted"], json!([[2, 3]]))
         }
@@ -625,4 +624,67 @@ fn text_alone_cannot_restore_a_cut_id() {
         assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 1);
         assert_eq!(read(&d, json!({"op":"text","side":"target"})), "a\nb");
     }
+}
+
+#[test]
+fn alignment_lanes_include_unassigned_text_and_follow_explicit_order() {
+    let d = open("A\nA", "X\nY\nZ");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1},"target":{"start":4,"end":5}},
+            {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}
+        ]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["other"], 2);
+    assert_eq!(lanes[0][1]["other"], 0);
+    assert_eq!(
+        lanes[1][1],
+        json!({"span":[2,3],"other":null,"kind":"loose"})
+    );
+    assert_eq!(lanes[1][2]["other"], 0);
+    assert!(plan(&d)["pending"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn imported_target_proposals_keep_the_authors_inline_source_split() {
+    let d = change(
+        &open("AB", ""),
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1}},{"source":{"start":1,"end":2}}
+        ]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"replace_target","target":"First\nSecond","units":[]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["kind"], "proposal");
+    assert_eq!(lanes[0][1]["other"], 1);
+    assert_eq!(lanes[1][1]["span"], json!([6, 12]));
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(read(&d, json!({"op":"memory"}))[1]["trusted"], false);
+}
+
+#[test]
+fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pending() {
+    let d = open("One\nTwo\nThree\nFour", "二\n三\n四");
+    let action = |a, b| {
+        json!({"op":"align","action":"order","pairs":[{
+            "source":{"start":a,"end":b},"target":{"start":0,"end":5}
+        }]})
+    };
+    for invalid in [action(0, 18), action(5, 18), action(4, 16)] {
+        assert!(execute(Some(&d), &invalid.to_string()).is_err());
+    }
+    let d = change(&d, action(4, 18));
+    assert_eq!(plan(&d)["pending"][0]["end"], 3);
+    assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
+    let layout = read(&d, json!({"op":"layout"}));
+    assert_eq!(layout[0][0]["kind"], "pending");
+    assert_eq!(layout[1][0]["other"], 1);
+    let ids = read(&d, json!({"op":"memory"}));
+    let again = change(&d, action(4, 18));
+    assert_eq!(read(&again, json!({"op":"memory"})), ids);
 }

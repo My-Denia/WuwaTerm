@@ -7,14 +7,6 @@ pub(super) struct Notice {
     last: usize,
 }
 
-#[derive(Serialize)]
-pub(super) struct Short {
-    paragraphs: Vec<Span>,
-    translated: usize,
-    #[serde(skip)]
-    target: Vec<Span>,
-}
-
 #[derive(Clone, Serialize)]
 pub(super) struct Slot {
     start: usize,
@@ -45,9 +37,8 @@ pub(super) struct Plan {
     pending: Vec<Slot>,
     notices: Vec<Notice>,
     done: Vec<Done>,
-    short: Vec<Short>,
     unresolved: Vec<Span>,
-    proposed: Vec<Pair>,
+    pub(super) proposed: Vec<Pair>,
     omitted: Vec<Span>,
 }
 
@@ -117,28 +108,6 @@ fn line_start(body: &Rope, n: usize) -> usize {
 }
 
 impl Document {
-    fn gaps(&self, s: Span, t: Span) -> (Vec<Span>, Vec<Span>) {
-        let src = rows(&self.source, s, true);
-        let multi = src
-            .iter()
-            .any(|&[a, b]| self.source.slice(a..b).chars().any(line_break));
-        let mut written = rows(
-            &self.target,
-            t,
-            multi
-                || src.len() != rows(&self.source, s, false).len()
-                || breaks(&text(&self.source, s)).count() > src.len().saturating_sub(1),
-        );
-        if multi
-            && written.len() > 1
-            && written.len() == rows(&self.target, t, false).len()
-            && breaks(&text(&self.target, t)).count() == written.len() - 1
-        {
-            written = vec![[written[0][0], written.last().unwrap()[1]]];
-        }
-        (src, written)
-    }
-
     /// The only place that proposes order. It returns a preview, never
     /// claims an unrecorded translation is finished or usable as evidence.
     fn gap(
@@ -170,15 +139,17 @@ impl Document {
                     .units
                     .iter()
                     .any(|u| u.t.is_some_and(|span| overlap(span, written)));
-                let (src, tgt) = self.gaps(range, written);
+                // Source boundaries already exist. In particular a manual
+                // split inside a paragraph must survive a target import.
+                let src: Vec<_> = self
+                    .slice(range)
+                    .iter()
+                    .map(|u| core(s, u.s).unwrap())
+                    .collect();
+                let tgt = rows(t, written, true);
                 let kind = if foreign || self.orphans.iter().any(|&o| overlap(o, written)) {
                     "ambiguous"
                 } else if src.len() > tgt.len() {
-                    plan.short.push(Short {
-                        paragraphs: src,
-                        translated: tgt.len(),
-                        target: tgt,
-                    });
                     "short"
                 } else if src.len() == tgt.len() {
                     plan.proposed
@@ -421,40 +392,6 @@ impl Document {
         plan
     }
 
-    pub(super) fn answer(&mut self, start: usize, count: usize) -> Result<()> {
-        for short in self.plan(false).short {
-            let src = short.paragraphs;
-            let Some(first) = src.iter().position(|r| r[0] == start) else {
-                continue;
-            };
-            if first > short.translated || count == 0 {
-                return Err(INVALID.into());
-            }
-            let all = src.len() - short.translated;
-            let n = if first == short.translated {
-                all
-            } else {
-                all.min(count)
-            };
-            let take = if n == all {
-                short.translated
-            } else {
-                first + 1
-            };
-            let pairs = short
-                .target
-                .into_iter()
-                .take(take)
-                .enumerate()
-                .map(|(i, t)| Pair {
-                    source: src[if i < first { i } else { i + n }].into(),
-                    target: Some(t.into()),
-                })
-                .collect();
-            return self.align(pairs, "confirm");
-        }
-        Err(INVALID.into())
-    }
     // A reply may land on exactly one dispatched range or part of it.
     // A broader pending gap is not authority to fill neighbouring cells.
     pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>) -> Result<()> {
