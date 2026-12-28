@@ -218,6 +218,59 @@ for (const size of SIZES) {
   });
 }
 
+test('jump through repeated passages, extend a selection and follow a distant partner on a phone', async ({ page }) => {
+  const rec = await open(page, SIZES[1]);
+  await openManuscript(page, { review: false });
+  const a = Array(217).fill('原文🙂').join('\n\n');
+  const b = Array(217).fill('Translation.').join('\n\n');
+  await fillEditor(page, '#review-source', a);
+  await fillEditor(page, '#review-target', b);
+  await openPairs(page);
+  const root = page.locator('#pair-list');
+  const act = name => root.getByRole('button', { name, exact: true }).click();
+  const left = lane(page, 'source');
+  const right = lane(page, 'target');
+  const jump = page.getByRole('combobox', { name: '跳转到段落', exact: true });
+  await expect(root).toContainText('全部 217 组');
+  await expect(left).toHaveCount(100);
+  await left.last().click();
+  await page.keyboard.press('Shift+ArrowDown');
+  await expect(left.first()).toBeFocused();
+  await expect(left.first()).toHaveAttribute('aria-pressed', 'true');
+  await expect(right.first()).toContainText('101 ·');
+  await act('原文 100–101');
+  await expect(left.last()).toBeFocused();
+  await right.last().click();
+  await act('配成一组');
+  await expect(page.getByRole('combobox', { name: '原文 · 跳转到段落' })).toBeVisible();
+  await expect(left.last()).toContainText('已对应 ↔ 100');
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+
+  await jump.selectOption({ label: '201–217' });
+  await act('下一处待核对（217）');
+  await expect(left.first()).toContainText('201 ·');
+  await expect(right.first()).toHaveAttribute('aria-current', 'true');
+  await left.first().click();
+  await jump.selectOption({ label: '1–100' });
+  await left.nth(2).click();
+  await right.first().press('End');
+  await expect(right.last()).toBeFocused();
+  await expect(right.last()).toContainText('217 ·');
+  await right.last().click();
+  await act('配成一组');
+  await expect(right.last()).toContainText('已对应 ↔ 3');
+  await right.last().click();
+  await expect(left.nth(2)).toHaveAttribute('aria-current', 'true');
+  await expect(left.nth(2)).toContainText('已对应 ↔ 217');
+  await act('定位到正文');
+  await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(b.lastIndexOf('Translation.'));
+  await expectEditorValue(page, '#review-source', a);
+  await expectEditorValue(page, '#review-target', b);
+  expect(await page.evaluate(() => document.body.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(rec.translations).toHaveLength(0);
+  expect(rec.reviews).toHaveLength(0);
+});
+
 test('a part that has to be split by hand is counted on the closed panel and is the first thing it shows', async ({ page }, testInfo) => {
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });
