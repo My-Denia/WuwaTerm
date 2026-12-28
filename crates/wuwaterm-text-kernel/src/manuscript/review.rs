@@ -174,6 +174,7 @@ impl Document {
                 .transpose()?;
             ranges.push((s, t));
         }
+        let mut divided = None;
         if action == "order" {
             // Both selections must contain the same number of complete
             // cells. A user can explicitly combine a different number
@@ -199,6 +200,10 @@ impl Document {
                 && core(&self.source, u.s) == Some(*s)
                 && u.t == Some(*t)
             {
+                // Dividing an intact result does not make its words handwritten.
+                // Conversely, no part of a corrected or approved answer can lose
+                // protection just because its parent no longer exists.
+                divided = Some(if u.protected() { Hand } else { u.record.origin });
                 self.divisions(*s, *t).ok_or(INVALID)?
             } else {
                 let [left, right] = self.layout();
@@ -237,12 +242,15 @@ impl Document {
                 ("pending", None) => Ready,
                 // A user-supplied translation is protected before confirmation.
                 // Pairing it must not silently grant permission to edit it.
-                ("confirm" | "order" | "align", Some(_)) => Hand,
+                ("confirm" | "order" | "align", Some(_)) => divided.unwrap_or(Hand),
                 ("align", None) => Pending,
                 _ => return Err(INVALID.into()),
             };
             let t = t.filter(|_| origin != Doubt);
             let mut u = self.session.unit(s, t, origin);
+            // Only a real delivery has a receipt. Never propagate the parent’s
+            // request, evidence or TM reuse permission to its new children.
+            Arc::make_mut(&mut u.record).receipt = None;
             if let Some(id) = id {
                 Arc::make_mut(&mut u.record).id = id
             }
