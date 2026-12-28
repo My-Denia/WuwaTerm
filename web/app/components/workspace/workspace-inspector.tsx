@@ -244,7 +244,7 @@ type InspectorProps = {
   reviewDraft: InspectorReviewDraft;
   pool: PoolView;
   inspectorTab: 'review' | 'terms' | 'memory';
-  /** Hidden rather than unmounted, so what it holds and computes is the same open or closed. */
+  /** Keep keyboard navigation and the chosen filter while hidden. */
   open: boolean;
   /** Set while closed: the review's own keys open the panel before moving. */
   onReveal?: () => void;
@@ -486,7 +486,7 @@ export const WorkspaceInspector = memo(function WorkspaceInspector({
           <ConsistencyLqaLayer lang={lang} locate={onJumpTo} scan={consistencyScan} scanError={consistencyScanError} onPreview={openPreview} active={reviewActive} />
           <TargetedReviewLayer doc={doc} snapshot={snapshot} lang={lang} pool={pool} locate={onJumpTo} active={reviewActive} />
         </>}
-        segmentFilter={segmentStatusRows.length > 1 && (
+        segmentFilter={(
           <SegmentFilterBar
             lang={lang}
             rows={segmentStatusRows}
