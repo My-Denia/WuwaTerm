@@ -33,6 +33,7 @@ enum Action {
     },
     Mark {
         ranges: Option<Vec<Span>>,
+        over: Option<Span>,
     },
     Asked,
     Preview {
@@ -48,16 +49,6 @@ enum Action {
         human: bool,
         #[serde(default)]
         refs: Vec<Reference>,
-    },
-    Write {
-        source: Span,
-        over: Span,
-        written: String,
-        inside: Option<Span>,
-        #[serde(default)]
-        refs: Vec<Reference>,
-        #[serde(default)]
-        human: bool,
     },
     Translations {
         ranges: Vec<Span>,
@@ -246,7 +237,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Edit { edits } => new.edits(edits)?,
         Action::Align { pairs, action } => new.align(pairs, &action)?,
         Action::Plan { split } => return read(doc.detailed_plan(split)),
-        Action::Mark { ranges } => new.mark(ranges)?,
+        Action::Mark { ranges, over } => new.mark(ranges, over)?,
         Action::Land {
             range,
             sent,
@@ -258,39 +249,6 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                 return read(());
             };
             return next(new, encode(landing)?);
-        }
-        Action::Write {
-            source,
-            over,
-            written,
-            inside,
-            refs,
-            human,
-        } => {
-            let x = over[0];
-            // An explicit replacement names both sides of one closed set.
-            // A blank destination must still be authorised by the live plan.
-            let permitted = if x == over[1] {
-                doc.plan(false).allows(source)
-            } else {
-                core(&doc.target, over)
-                    .is_some_and(|r| doc.translation(source).as_deref() == Some(r.as_slice()))
-            };
-            if !permitted || x > doc.target.len_chars() {
-                return Err(INVALID.into());
-            }
-            let (written, inside) = if let Some(inside) = inside {
-                (written, inside)
-            } else {
-                let (lead, word) = doc.spacing(x, &written);
-                let start = x + lead.len();
-                (
-                    format!("{lead}{word}"),
-                    [start, start + word.chars().count()],
-                )
-            };
-            new.write(source, over, &written, inside, refs, human)?;
-            return next(new, encode(written)?);
         }
     };
     next(new, encode(value)?)

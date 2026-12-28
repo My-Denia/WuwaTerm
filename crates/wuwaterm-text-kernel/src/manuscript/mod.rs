@@ -194,6 +194,8 @@ struct Cut {
 struct Ticket {
     at: Span,
     sent: usize,
+    // A requested replacement needs the entire originally selected pair.
+    over: Option<Span>,
 }
 
 /// The client supplies a fresh random namespace on each open. The counter
