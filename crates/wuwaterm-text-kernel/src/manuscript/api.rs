@@ -114,7 +114,16 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         } else if let Some(seeds) = units {
             doc.seed(seeds)?
         } else {
-            doc.reopen(alignments, confirmed)?
+            // An obsolete legacy alignment is never a licence to retranslate
+            // or to use a matching row number as evidence. Keep both texts.
+            if doc.reopen(alignments, confirmed).is_err() {
+                doc.units = Arc::default();
+                doc.fill();
+                for unit in Arc::make_mut(&mut doc.units) {
+                    unit.reset(Doubt);
+                }
+                doc.inferred = false;
+            }
         }
         return next(doc, "null".into());
     }

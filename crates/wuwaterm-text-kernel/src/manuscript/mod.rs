@@ -108,19 +108,34 @@ impl Unit {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 struct Range {
     start: usize,
     end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    text: Option<String>,
 }
 impl Range {
-    fn span(self) -> Span {
-        [self.start, self.end]
+    fn present(&self, body: &Rope) -> Option<Span> {
+        let span = [self.start, self.end];
+        if !fits(body, span)
+            || self
+                .text
+                .as_deref()
+                .is_some_and(|value| body.slice(self.start..self.end) != value)
+        {
+            return None;
+        }
+        core(body, span)
     }
 }
 impl From<Span> for Range {
     fn from([start, end]: Span) -> Self {
-        Self { start, end }
+        Self {
+            start,
+            end,
+            text: None,
+        }
     }
 }
 
@@ -447,16 +462,17 @@ impl Document {
         let mut end = 0;
         let mut targets = vec![];
         for p in alignments.unwrap_or_default() {
-            let Some(s) = core(&self.source, p.source.span()) else {
-                continue;
-            };
+            let s = p.source.present(&self.source).ok_or(INVALID)?;
             if s[0] < end {
                 return Err(INVALID.into());
             }
             end = s[1];
             // A source-only row carries its own boundary. It cannot certify
             // empty target space; the plan checks that before a write.
-            let t = p.target.and_then(|r| core(&self.target, r.span()));
+            let t = p
+                .target
+                .map(|r| r.present(&self.target).ok_or(INVALID))
+                .transpose()?;
             let origin = if let Some(t) = t {
                 targets.push(t);
                 if confirmed.iter().any(|r| overlap(*r, t)) {
