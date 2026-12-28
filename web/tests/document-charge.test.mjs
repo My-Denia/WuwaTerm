@@ -44,9 +44,9 @@ for (const [name, open] of Object.entries(stores)) {
     const used = async () => (await one('SELECT character_used FROM shared_pool')).character_used;
     const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
     /** One request of the translation `run`; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
-    const ask = async (source, { run = RUN, done = [], answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
+    const ask = async (source, { run = RUN, done = [], scope, answer = body => frames(body, translated, { drafts: ['EN draft'] }) } = {}) => {
       await one('UPDATE shared_pool SET second_key = 0, minute_key = 0 RETURNING id');
-      const input = { source, to: 'en', max_units: 100, include_drafts: true, ...(done.length ? { done } : {}) };
+      const input = { source, to: 'en', max_units: 100, include_drafts: true, ...(done.length ? { done } : {}), ...(scope ? { scope } : {}) };
       return proxyDocumentTranslationRequest({ environment, input, run, fetchImpl: async (url, init) => (url.pathname.endsWith('/v1/capabilities')
         ? Response.json({ api_version: 'v1', capabilities: ['document-translation-v1'], request_id: 'cap' })
         : new Response(ReadableStream.from(answer(JSON.parse(init.body))).pipeThrough(new TextEncoderStream()), { headers: SSE_HEADERS })) });
@@ -148,6 +148,51 @@ for (const [name, open] of Object.entries(stores)) {
       await fill(5000);
       assert.equal(sent(await read(repeated, { run, done: received })), 2);
       assert.equal(await used(), LIMIT - 5000);
+    });
+
+    await t.test('only a fully settled stream can replay all its units on one resend', async () => {
+      const run = 'same-document-after-a-drop';
+      const original = text(['风', 1100], ['风', 1100]);
+      const changed = text(['风', 1100], ['雨', 1100]);
+      const counts = async () => {
+        const r = await one('SELECT character_used, translation_used, resends_used FROM shared_pool');
+        return [r.character_used, r.translation_used, r.resends_used];
+      };
+      await one('UPDATE shared_pool SET character_used=0, translation_used=0, resends_used=0 RETURNING id');
+      // A draft of the final unit never certifies a complete delivery.
+      assert.equal(sent(await read(original, { run, answer: failing })), 1);
+      assert.deepEqual(await counts(), [1100, 1, 0]);
+      // Lose the final frame after both settlements. The earlier unit took one resend.
+      assert.equal(sent(await read(original, { run, answer: body => frames(body, translated).slice(0, -1) })), 2);
+      assert.deepEqual(await counts(), [2200, 2, 0]);
+      assert.equal(sent(await read(original, { run })), 2);
+      assert.deepEqual(await counts(), [2200, 2, 1]);
+
+      assert.equal(sent(await read(changed, { run })), 2);
+      assert.deepEqual(await counts(), [3300, 3, 1]);
+      // The first occurrence is now spent, even though the batch was paid.
+      const spent = await read(original, { run });
+      assert.equal(sent(spent), 0);
+      assert.match(spent, /"code":"translation_pool_exhausted"/u);
+      assert.deepEqual(await counts(), [3300, 3, 2]);
+
+      const fresh = { run: 'another-document-with-identical-source' };
+      assert.equal(sent(await read(original, fresh)), 2);
+      assert.deepEqual(await counts(), [5500, 4, 2]);
+      const max = (environment.WUWATERM_LOCAL_LIMITS ?? POOL_LIMITS).translationsPerDay;
+      await one(`UPDATE shared_pool SET translation_used=${max} RETURNING id`);
+      await fill(0);
+      assert.equal(sent(await read(original, fresh)), 2);
+      assert.deepEqual(await counts(), [LIMIT, max, 3]);
+      await one('UPDATE shared_pool SET day_key=day_key-1 RETURNING id');
+      assert.equal(sent(await read(original, fresh)), 2);
+      assert.deepEqual(await counts(), [2200, 1, 0]);
+
+      // A single 1,900-scalar scope inside a longer draft still needs two units.
+      const last = { run: 'long-document-last-scope', scope: [{ start: 302, end: 2202 }] };
+      assert.equal(sent(await read(original, last)), 2);
+      assert.equal(sent(await read(original, last)), 2);
+      assert.deepEqual(await counts(), [4098, 2, 1]);
     });
 
     await t.test('an exact resend preserves the last fresh request and never renews a spent receipt', async () => {

@@ -1,12 +1,12 @@
 // A stand-in for `POST /api/documents/translations` in tests: cuts units as Core does for a request without protected
 // structures, translates the first pending one and answers with the frames Core would send. One request, one unit.
-import { segmentText } from '../../lib/segmentation.ts';
+import { SEGMENT_LIMIT, segmentText } from '../../lib/segmentation.ts';
 
 export const frame = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 
 export function units(body) {
   const list = Array.from(body.source);
-  const limit = list.length <= 2000 ? 2000 : 1800;
+  const limit = list.length <= 2000 ? 2000 : SEGMENT_LIMIT;
   return (body.scope ?? [{ start: 0, end: list.length }]).flatMap(({ start, end }) => segmentText(list.slice(start, end).join(''), limit)
     .map(part => ({ start: start + part.start, end: start + part.end, core_start: start + part.core_start, core_end: start + part.core_end })));
 }
