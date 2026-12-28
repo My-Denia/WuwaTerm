@@ -126,7 +126,7 @@ function tryAcquireDraftLock(id: string): Promise<(() => Promise<void>) | null> 
           });
         });
       })
-      .catch(() => resolve(null));
+      .then(() => undefined, () => resolve(null));
   });
 }
 
