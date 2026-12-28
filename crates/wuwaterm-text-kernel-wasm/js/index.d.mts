@@ -232,6 +232,7 @@ export interface FormatsParseData {
   slot_count: number;
   source: string;
   target: string;
+  cell_pairs?: { start: number; end: number; left: number; right: number }[];
   alignments: AlignmentItem[] | null;
   raw_sha256: string;
   source_slots_sha256: string;

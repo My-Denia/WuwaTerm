@@ -18,12 +18,12 @@ pub(crate) mod delimited;
 pub(crate) mod json;
 #[cfg(feature = "structure-check")]
 pub(crate) mod proofsheet;
+mod session;
 pub(crate) mod sha256;
 pub(crate) mod slots;
 pub(crate) mod srt;
 #[cfg(feature = "structure-check")]
 pub(crate) mod srt_qa;
-mod session;
 #[cfg(test)]
 mod tests;
 
@@ -213,9 +213,11 @@ pub enum FormatsEnvelope<T> {
 
 fn serialize_envelope<T: Serialize>(res: Result<T, StructuredError>) -> String {
     match res {
-        Ok(data) => serde_json::to_string(&FormatsEnvelope::Ok { ok: true, data }).unwrap_or_else(
-            |_| r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string(),
-        ),
+        Ok(data) => {
+            serde_json::to_string(&FormatsEnvelope::Ok { ok: true, data }).unwrap_or_else(|_| {
+                r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string()
+            })
+        }
         Err(error) => serde_json::to_string(&FormatsEnvelope::<()>::Err { ok: false, error })
             .unwrap_or_else(|_| {
                 r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string()
@@ -245,6 +247,16 @@ pub struct FormatsParseRequest {
     pub include_srt_metrics: bool,
 }
 
+/// One complete source/target cell pair. Multiple paragraphs in one cell
+/// prove just one link. These scalar spans seed a manuscript directly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct CellPair {
+    pub start: usize,
+    pub end: usize,
+    pub left: usize,
+    pub right: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FormatsParseData {
     pub format_version: String,
@@ -256,6 +268,8 @@ pub struct FormatsParseData {
     pub slot_count: usize,
     pub source: String,
     pub target: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cell_pairs: Vec<CellPair>,
     pub alignments: Option<Vec<AlignmentItemDto>>,
     pub raw_sha256: String,
     pub source_slots_sha256: String,
@@ -308,6 +322,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 slot_count: parsed.source_slots.len(),
                 source: parsed.source_slots.join("\n\n"),
                 target: String::new(),
+                cell_pairs: Vec::new(),
                 alignments: None,
                 raw_sha256,
                 source_slots_sha256,
@@ -328,6 +343,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 eol: parsed.eol.to_string(),
                 segment_count: parsed.entries.len(),
                 slot_count: parsed.source_slots.len(),
+                cell_pairs: parsed.cell_pairs(),
                 source: parsed.initial_source,
                 target: parsed.initial_target,
                 alignments: parsed.alignments,
@@ -352,6 +368,7 @@ pub fn formats_parse_v1(req: &FormatsParseRequest) -> Result<FormatsParseData, S
                 slot_count: parsed.source_slots.len(),
                 source: parsed.source_slots.join("\n\n"),
                 target: String::new(),
+                cell_pairs: Vec::new(),
                 alignments: None,
                 raw_sha256,
                 source_slots_sha256,
@@ -428,7 +445,9 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
             &filename,
             &options,
         ),
-        FormatKind::Json => export_parsed_json(&parse_structured_json(&req.raw)?, &filename, &options),
+        FormatKind::Json => {
+            export_parsed_json(&parse_structured_json(&req.raw)?, &filename, &options)
+        }
     }
 }
 
@@ -460,12 +479,8 @@ pub(crate) fn export_parsed_srt(
     filename: &str,
     options: &ExportOptions<'_>,
 ) -> Result<FormatsExportData, StructuredError> {
-    let resolved = resolve_srt_target_slots(
-        parsed,
-        options.target,
-        options.source,
-        options.alignments,
-    )?;
+    let resolved =
+        resolve_srt_target_slots(parsed, options.target, options.source, options.alignments)?;
     let out = export_srt(
         parsed,
         filename,
@@ -615,7 +630,13 @@ pub fn formats_validate_slots_v1(
                     req.alignments.as_deref(),
                 )?;
                 let (t, u) = validate_srt_slots(&parsed, &resolved)?;
-                (parsed.source_slots.len(), parsed.segment_count, t, u, slots_sha)
+                (
+                    parsed.source_slots.len(),
+                    parsed.segment_count,
+                    t,
+                    u,
+                    slots_sha,
+                )
             }
             FormatKind::Csv | FormatKind::Tsv => {
                 let parsed = parse_delimited(&req.raw, kind, req.columns)?;
@@ -632,7 +653,13 @@ pub fn formats_validate_slots_v1(
                     req.alignments.as_deref(),
                 )?;
                 let (t, u) = validate_delimited_slots(&parsed, &resolved)?;
-                (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)
+                (
+                    parsed.source_slots.len(),
+                    parsed.entries.len(),
+                    t,
+                    u,
+                    slots_sha,
+                )
             }
             FormatKind::Json => {
                 let parsed = parse_structured_json(&req.raw)?;
@@ -649,7 +676,13 @@ pub fn formats_validate_slots_v1(
                     req.alignments.as_deref(),
                 )?;
                 let (t, u) = validate_json_slots(&parsed, &resolved)?;
-                (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)
+                (
+                    parsed.source_slots.len(),
+                    parsed.entries.len(),
+                    t,
+                    u,
+                    slots_sha,
+                )
             }
         };
 

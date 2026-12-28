@@ -203,11 +203,7 @@ pub(crate) fn scalar_to_byte_offsets(text: &str) -> Vec<usize> {
 /// - every span non-empty (`start < end`), in bounds, `<= MAX_ALIGNMENT_SPAN_SCALARS` (2,000) scalars,
 ///   and slice-equal in Unicode scalar coordinates
 /// - source spans and non-null target spans are each monotonically non-overlapping.
-pub(crate) fn valid_alignments(
-    items: &[AlignmentItemDto],
-    source: &str,
-    target: &str,
-) -> bool {
+pub(crate) fn valid_alignments(items: &[AlignmentItemDto], source: &str, target: &str) -> bool {
     if items.len() > MAX_AUTO_ALIGNMENTS {
         return false;
     }
@@ -336,7 +332,9 @@ pub(crate) fn resolve_export_slots(
         let tgt_offsets = scalar_to_byte_offsets(target_text);
         let mut covered = 0usize;
         for (start, end) in target_spans {
-            if start < covered || !is_spec_blank(&target_text[tgt_offsets[covered]..tgt_offsets[start]]) {
+            if start < covered
+                || !is_spec_blank(&target_text[tgt_offsets[covered]..tgt_offsets[start]])
+            {
                 return Err(StructuredError::new("structured_export_alignment_mismatch"));
             }
             covered = end;
@@ -394,10 +392,7 @@ pub(crate) fn consume_resolved_slots(
 }
 
 pub(crate) fn basename(filename: &str) -> &str {
-    filename
-        .rsplit(['/', '\\'])
-        .next()
-        .unwrap_or(filename)
+    filename.rsplit(['/', '\\']).next().unwrap_or(filename)
 }
 
 pub(crate) fn make_output_filename(input_name: &str, ext: &str, suffix: &str) -> String {
