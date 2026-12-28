@@ -963,7 +963,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const manuscript = state.workspaceMode === 'manuscript';
   const priorQuick = !!target.trim() && state.lastTranslation?.text === target;
   if (scalarLength(source) > 2000 || plan(documentOf(draft)).omitted.length ||
-      (manuscript && (host.currentTmEntries().length && memorySlots(draft).length > 1 || (!replace && target.trim() && !priorQuick)))) {
+      (manuscript && (host.currentTmEntries().length && documentOf(draft).info.count > 1 || (!replace && target.trim() && !priorQuick)))) {
     if (replace || priorQuick) await host.replaceTranslationByRun();
     else await host.startTranslateRun();
     return;

@@ -24,6 +24,8 @@ export type TmActiveSegment = {
   targetRange: { start: number; end: number } | null;
   hasAlignedTarget: boolean;
   targetOffsetUnaligned?: boolean;
+  receipt?: string | null;
+  previous?: string | null;
   /** Why these two are no pair: the translation is another one's or stands elsewhere, or lines of the source wait for theirs. */
   doubt?: 'apart' | 'partial';
 };
@@ -78,10 +80,10 @@ export function receiptAt(draft: Draft, start: number) {
   } | null>({ op: 'receipt', start });
 }
 
-const byDocument = new WeakMap<object, { slots: MemorySlot[]; targets: MemorySlot[] }>();
+const byDocument = new WeakMap<object, MemorySlot[]>();
 
-function memoryView(draft: Draft) {
-  if (!draft.source) return { slots: [], targets: [] };
+export function memorySlots(draft: Draft): MemorySlot[] {
+  if (!draft.source) return [];
   const doc = documentOf(draft);
   const cached = byDocument.get(doc.revision);
   if (cached) return cached;
@@ -95,53 +97,42 @@ function memoryView(draft: Draft) {
     const t = row.trusted && row.target ? span(target, row.target) : null;
     return {
       protected: row.protected, confirmed: row.confirmed, automatic: row.automatic,
-      id: row.id, receipt: t ? row.receipt : null, previous: t ? row.previous : null,
+      id: row.id, receipt: row.receipt, previous: row.previous,
       index, source: { ...s, index, coreStart: s.start, coreEnd: s.end },
       sourceSpan: s, targetSpan: t, sourceText: s.text, targetText: t?.text ?? '',
       aligned: row.trusted || row.fillable, targetCoreStart: t?.start ?? null, targetCoreEnd: t?.end ?? null,
       partial: !row.trusted && !!row.target, omitted: row.origin === 'omitted',
     };
   });
-  const targets = slots.filter(s => s.targetSpan).sort((a, b) => a.targetSpan!.start - b.targetSpan!.start);
-  const view = { slots, targets };
-  byDocument.set(doc.revision, view);
-  return view;
+  byDocument.set(doc.revision, slots);
+  return slots;
 }
 
-export function memorySlots(draft: Draft) {
-  return memoryView(draft).slots;
-}
+type Focus = { index: number; row: NativeRow; prev: Coordinates | null; next: Coordinates | null };
 
-/** An unpaired target has no source cursor. Never borrow a nearby occurrence. */
 export function resolveActiveSegment(draft: Draft, cursor: TmSegmentCursor | null): TmActiveSegment {
-  if (!cursor) cursor = { kind: 'index', index: 0 };
-  const { slots, targets } = memoryView(draft);
-  let index = 0;
-  if (cursor.kind === 'index') index = Math.max(0, Math.min(Math.trunc(cursor.index), slots.length - 1));
-  else {
-    const target = cursor.side === 'target';
-    const items = target ? targets : slots;
-    const key = target ? 'targetSpan' : 'sourceSpan';
-    let lo = 0;
-    let hi = items.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (items[mid]![key]!.start <= cursor.offset) lo = mid + 1;
-      else hi = mid;
-    }
-    const row = items[Math.max(0, lo - 1)];
-    if (target && draft.target.trim() && (!row || cursor.offset < row.targetSpan!.start || cursor.offset > row.targetSpan!.end)) {
-      return { index: -1, total: slots.length, sourceText: '', targetText: '', prevSource: null, nextSource: null,
-        targetRange: null, hasAlignedTarget: false, targetOffsetUnaligned: true };
-    }
-    index = row?.index ?? 0;
+  const doc = draft.source ? documentOf(draft) : null;
+  const total = doc?.info.count ?? 0;
+  const at = cursor?.kind === 'offset' ? cursor.offset : Math.max(0, Math.trunc(cursor?.index ?? 0));
+  const side = cursor?.kind === 'offset' ? cursor.side : undefined;
+  const result = doc?.query<Focus | { loose: Coordinates } | null>({ op: 'focus', side, at });
+  if (!result || 'loose' in result) {
+    const loose = side === 'target' && !!draft.target;
+    return { index: loose ? -1 : 0, total, sourceText: '', targetText: '', prevSource: null, nextSource: null,
+      targetRange: null, hasAlignedTarget: false, ...(loose ? { targetOffsetUnaligned: true } : {}) };
   }
-  const slot = slots[index];
+  const { index, row, prev, next } = result;
+  const spanText = (text: string, [a, b]: Coordinates) => {
+    const pos = offsets(text);
+    return text.slice(pos.unit(a), pos.unit(b));
+  };
+  const t = row.trusted ? row.target : null;
   return {
-    index, total: slots.length, sourceText: slot?.sourceText ?? '', targetText: slot?.targetText ?? '',
-    prevSource: slots[index - 1]?.sourceText ?? null, nextSource: slots[index + 1]?.sourceText ?? null,
-    targetRange: slot?.targetSpan ?? null, hasAlignedTarget: !!slot?.targetSpan,
-    ...(slot && !slot.aligned ? { doubt: slot.partial ? 'partial' : 'apart' } : {}),
+    index, total, sourceText: spanText(draft.source, row.source), targetText: t ? spanText(draft.target, t) : '',
+    prevSource: prev && spanText(draft.source, prev), nextSource: next && spanText(draft.source, next),
+    targetRange: t ? { start: t[0], end: t[1] } : null, hasAlignedTarget: !!t,
+    receipt: row.receipt, previous: row.previous,
+    ...(!row.trusted && !row.fillable ? { doubt: row.target ? 'partial' : 'apart' } : {}),
   };
 }
 

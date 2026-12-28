@@ -15,8 +15,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   exposes the same operations. Install the matching wheels together.
 - Confirming long passages preserves reusable review windows. The request
   limit counts translation units even when a passage spans many sentences.
-- The bundled Web workbench holds disputed duplicate moves for manual
-  pairing. Clients adopt the new document engine independently.
+- The bundled Web workbench uses the shared manuscript to resume a draft
+  and review disputed passages. Knowledge evidence follows the selected
+  translation and is withdrawn when the source changes.
 - No HTTP API or game data migration is required.
 
 ## 1.0.4 - 2026-12-27

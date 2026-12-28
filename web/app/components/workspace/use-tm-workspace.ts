@@ -10,7 +10,7 @@ import {
   tmConfirmBasis,
   tmDisplayMatchBasis,
 } from '../../../lib/tm-live-provenance';
-import { describeTmSegmentAlignment, memorySlots, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
+import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
   TM_FORMAT,
@@ -347,13 +347,14 @@ export function useTmWorkspace(options: {
     promptReferences: readonly TmLexicalTermReference[];
   } => {
     const snap = doc.getSnapshot();
-    const slot = memorySlots(snap.draft)[segmentIndex];
-    if (!slot?.targetSpan || slot.sourceText !== source || slot.targetText !== target || direction !== directionOf(snap.draft)) {
+    const slot = resolveActiveSegment(snap.draft, { kind: 'index', index: segmentIndex });
+    if (slot.index !== segmentIndex || !slot.hasAlignedTarget || slot.sourceText !== source ||
+        slot.targetText !== target || direction !== directionOf(snap.draft)) {
       return { beforeTarget: null, promptReferences: [] };
     }
     const delivery = slot.receipt && (snap.documentPromptReference?.receipt === slot.receipt
       ? snap.documentPromptReference : snap.segmentPromptReferences[slot.receipt]);
-    return { beforeTarget: slot.previous, promptReferences: delivery ? delivery.references?.items ?? [] : [] };
+    return { beforeTarget: slot.previous ?? null, promptReferences: delivery ? delivery.references?.items ?? [] : [] };
   }, [doc]);
 
   const getSnapshotStamp = useCallback(() => captureSegmentRowSnapshotStamp(doc.getSnapshot()), [doc]);
