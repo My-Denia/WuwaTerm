@@ -8,7 +8,7 @@ import {
   segmentInputs,
   segmentRequest,
   termPlan,
-  termSegmentKey,
+  reviewIndex,
 } from './long-review.ts';
 import { REPORT_V4, REPORT_V5, REVIEW_FEATURE_AMBIGUOUS_MENTION, recoverSpan, validReport } from './manuscript.js';
 import { revisionOf } from './review-report.js';
@@ -18,7 +18,7 @@ import { addSegmentResult, decisionFor, placeSemanticResult } from './semantic-s
 import type { UiLanguage } from './ui-language.ts';
 import type {
   Decision, Draft, LongCtx, Pair, PairView, RunItem, RunKind, RunState,
-  SegmentInput, SemanticReport, SemanticState, Span,
+  SemanticReport, SemanticState, Span,
 } from './workbench-model.ts';
 import type { WorkbenchHost } from './workbench-store.ts';
 import { REVIEW_REQUEST_LIMIT, runFailure } from './workbench-transport.ts';
@@ -93,7 +93,7 @@ export function failRun(host: WorkbenchHost, event: Record<string, unknown> & { 
   pumpRun(host);
 }
 
-export function startBatch(host: WorkbenchHost, kind: RunKind, items: { key: string; index: number }[]): void {
+export function startBatch(host: WorkbenchHost, kind: RunKind, items: { key: string; index: number }[], whole = false): void {
   if (host.rt.disposed) return;
   clearWaitTimers(host);
   host.rt.runGeneration += 1;
@@ -101,6 +101,7 @@ export function startBatch(host: WorkbenchHost, kind: RunKind, items: { key: str
   host.rt.runAbort = null;
   host.rt.inflight = null;
   const nextRun = runReducer(host.getState().run, { type: 'start', kind, items }) as RunState;
+  if (kind !== 'translate') nextRun.review = { draft: host.getState().draft, whole };
   host.setState({ run: nextRun, contextTrimmed: false });
   syncWaitTimer(host);
   pumpRun(host);
@@ -190,7 +191,8 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
   const sentBasis = state.basis;
   const live = () => !host.rt.disposed && host.rt.runGeneration === generation && host.rt.documentEpoch === epoch && !signal.aborted;
   const { draft: d, pairs: list, items } = host.viewsFor();
-  const found = items.find(v => v.itemKey === item.key && v.pair.status === 'ready');
+  const index = state.run.review && reviewIndex(state.run.review.draft, item.index, d);
+  const found = index == null ? null : items[index];
   if (!found) { dispatchRun(host, { type: 'skip', key: item.key }); return; }
   const precedents = state.usePrecedents
     ? selectPrecedents({ items: precedentItems(host, d, state.semantic), source: d.source, pairs: list, segmentIndex: found.pair.index })
@@ -245,26 +247,26 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
 export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void> {
   const live = () => !host.rt.disposed && host.rt.runGeneration === generation && host.rt.documentEpoch === epoch && !signal.aborted;
   const fail = (code: string) => failRun(host, { type: 'failed', key: item.key, code, classification: { action: 'segment_failed' }, now: host.clock.now() });
-  const [, , sourceHash, targetHash] = item.key.split(':');
-  const locateItem = () => {
-    const { items } = segmentInputs(host.getState().draft);
-    const same = (x: SegmentInput | undefined) => !!x && x.sourceHash === sourceHash && x.targetHash === targetHash;
-    return same(items[item.index]) ? item.index : items.findIndex(same);
-  };
+  const scope = host.getState().run.review;
+  const skip = () => dispatchRun(host, { type: 'skip', key: item.key });
+  if (!scope) { skip(); return; }
   if (host.getState().capabilities === null && host.rt.capabilitiesPromise) {
     await host.requestFeatures();
     if (!live()) return;
   }
-  let at = locateItem();
-  let ctx: LongCtx = host.longCtx();
-  const first = at < 0 ? null : recordView(host.getState().semantic.long, at, ctx);
-  if (!first || !first.ready) { dispatchRun(host, { type: 'skip', key: item.key }); return; }
-  if (ctx.basis !== null && !first.needsCheck) { dispatchRun(host, { type: 'done', key: item.key }); return; }
-  let withResolutions = recheckPlan(host.getState().semantic.long, at, ctx) === 'with_resolutions';
+  let withResolutions: boolean | undefined;
   let sent = 0;
   for (;;) {
-    const request = segmentRequest(host.getState().semantic.long, at, ctx, { withResolutions });
-    if (!request) { dispatchRun(host, { type: 'skip', key: item.key }); return; }
+    const ctx = host.longCtx();
+    const at = reviewIndex(scope.draft, item.index, ctx.draft);
+    if (at === null) { skip(); return; }
+    const long = host.getState().semantic.long;
+    const view = recordView(long, at, ctx);
+    if (!view?.ready) { skip(); return; }
+    if (ctx.basis !== null && !view.needsCheck) { dispatchRun(host, { type: 'done', key: item.key }); return; }
+    withResolutions ??= recheckPlan(long, at, ctx) === 'with_resolutions';
+    const request = segmentRequest(long, at, ctx, { withResolutions });
+    if (!request) { skip(); return; }
     if (new TextEncoder().encode(JSON.stringify(request.body)).length > REVIEW_REQUEST_LIMIT) {
       fail('bodyTooLarge');
       return;
@@ -276,6 +278,9 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
       const body = value && typeof value === 'object' ? value as Record<string, unknown> : null;
       if (!live()) return;
       host.onPoolRefresh();
+      const curState = host.getState();
+      const current = reviewIndex(scope.draft, item.index, curState.draft);
+      if (current === null) { skip(); return; }
       if (!response.ok) {
         const failure = runFailure(response, body);
         if (Object.hasOwn(request.body, 'resolutions') && failure.code === 'invalid_request' && sent < 2) {
@@ -290,12 +295,11 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
         fail('responseInvalid');
         return;
       }
-      const curState = host.getState();
       const before = curState.basis;
       const result = applyResult(
         curState.semantic.long,
         host.longCtx(before),
-        request,
+        { ...request, index: current },
         body,
       );
       if (result.error === 'response_invalid') { fail('responseBasisMismatch'); return; }
@@ -303,21 +307,19 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
         ? { ...curState.semantic, long: result.long }
         : curState.semantic;
       host.setState({ semantic: nextSemantic, basis: result.basis });
-      if (!sameV3Basis(before, result.basis)) {
+      // A changed dictionary can invalidate earlier results. Only a whole
+      // review of this exact draft grants permission to extend the queue.
+      if (scope.whole && scope.draft === curState.draft && !sameV3Basis(before, result.basis)) {
         const nowCtx = host.longCtx(result.basis);
-        const { items } = segmentInputs(nowCtx.draft);
         const updatedLong = host.getState().semantic.long;
         const due = updatedLong.records.flatMap((_, i) =>
-          (recordView(updatedLong, i, nowCtx)?.needsCheck ? [{ key: termSegmentKey(i, items[i]), index: i }] : []),
+          (recordView(updatedLong, i, nowCtx)?.needsCheck ? [{ key: String(i), index: i }] : []),
         );
         if (due.length) dispatchRun(host, { type: 'extend', items: due });
       }
       if (result.error === 'segment_changed') { dispatchRun(host, { type: 'skip', key: item.key }); return; }
       if (result.error) { fail(result.error === 'no_basis' ? 'responseBasisMissing' : 'responseInvalid'); return; }
       if (result.secondRequest && sent < 2) {
-        at = locateItem();
-        if (at < 0) { dispatchRun(host, { type: 'skip', key: item.key }); return; }
-        ctx = host.longCtx(result.basis);
         withResolutions = true;
         continue;
       }
@@ -345,5 +347,5 @@ export function startTermRun(host: WorkbenchHost, onlyIndices?: readonly number[
     ? onlyIndices.filter(i => plan.order.includes(i as never) && items[i]?.pair.status === 'ready')
     : plan.order;
   if (!order.length) return;
-  startBatch(host, 'term', order.map((i: number) => ({ key: termSegmentKey(i, items[i]), index: i })));
+  startBatch(host, 'term', order.map(i => ({ key: String(i), index: i })), onlyIndices === undefined);
 }

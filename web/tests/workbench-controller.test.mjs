@@ -20,7 +20,7 @@ import { recordView } from '../lib/long-review.ts';
 import {
   makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
-import { freshSemantic, issueStatus } from '../lib/semantic-state.js';
+import { freshSemantic, issueStatus, semanticSegmentViews } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { admitRequest, chargeCharacters } from '../lib/shared-pool.js';
 import { translationNumber } from '../lib/translation-number.ts';
@@ -240,6 +240,57 @@ test('document review start, abort, stale generation guard, commit, undo and exp
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, 'Jinhsi');
   doc.dispose();
+});
+
+test('a scoped review follows the original duplicate and never buys a whole pass on its first live basis', async () => {
+  const s = '今汐。' + '文'.repeat(1065);
+  const t = 'Jinhsi.' + 'x'.repeat(1035);
+  for (const action of ['unchanged', 'paste', 'delete', 'neighbour', 'direction', 'semantic']) {
+    const answer = deferred();
+    let calls = 0;
+    const doc = createWorkbenchController({
+      initialCapabilities: ['semantic-review-v1'], disableLocalStructureWorker: true,
+      post: async (path, body) => {
+        calls++;
+        await answer.promise;
+        return jsonResponse(path === '/api/reviews' ? reviewReportFor(body) : await defaultSemanticResponse(body));
+      },
+    });
+    const draft = { source: [s, s, s].join('\n\n'), target: [t, t, t].join('\n\n'), direction: 'en', alignments: null };
+    load(doc, draft);
+    if (action === 'semantic') {
+      const snapshot = doc.getSnapshot();
+      doc.startSemanticRun(semanticSegmentViews(snapshot.draft, snapshot.semantic, null).items.slice(0, 1));
+    } else doc.startTermRun([0]);
+    await waitUntil(() => calls === 1);
+    function change(side, from, to, insert) {
+      const state = doc.getSnapshot();
+      const base = state.draft[side];
+      doc.editText(side, base.slice(0, from) + insert + base.slice(to), {
+        typed: { base, ranges: [{ from, to, insert }], pasted: true },
+        range: { beforeRevision: state[side + 'Revision'], fromUtf16: from, oldToUtf16: to, newToUtf16: from + insert.length },
+      });
+    }
+    if (action === 'paste' || action === 'semantic') {
+      change('source', 0, 0, s + '\n\n');
+      change('target', 0, 0, t + '\n\n');
+    } else if (action === 'delete') {
+      change('source', 0, s.length + 2, '');
+      change('target', 0, t.length + 2, '');
+    } else if (action === 'neighbour') change('source', s.length + 15, s.length + 17, '落下');
+    else if (action === 'direction') doc.setDirection('zh');
+    answer.resolve();
+    await waitUntil(() => doc.getSnapshot().run.phase === 'done');
+    const { semantic } = doc.getSnapshot();
+    assert.equal(calls, 1, action);
+    if (action === 'semantic') {
+      assert.deepEqual(semantic.results.map(r => r.region.source.start), [s.length + 2]);
+    } else {
+      const expected = action === 'delete' || action === 'direction' ? [] : [action === 'paste' ? 1 : 0];
+      assert.deepEqual(semantic.long.records.filter(r => r.result).map(r => r.index), expected, action);
+    }
+    doc.dispose();
+  }
 });
 
 test('reopened v3/v4 manuscript: live-basis probe -> term check -> extend on changed basis -> semantic check -> waiting backoff -> stop/reset', async () => {
