@@ -170,7 +170,7 @@ test('redo brings back an edit that took alignments out, and undo restores them 
   await expect(linked).toHaveCount(3);
   await expect(redo).toBeDisabled();
   // Deleting '。\n\n甲' joins the first two paragraphs: only the two entries it crosses leave the list.
-  await fillEditor(page, '#review-source', '甲一二。\n\n甲三。');
+  await page.locator('#review-source').evaluate(el => el.__cm6View.dispatch({ changes: { from: 2, to: 6 } }));
   await expect(lane(page, 'source').first()).toContainText(m.review.uncertain);
   await expect(linked).toHaveCount(1);
   await undo.click();
@@ -330,8 +330,10 @@ test('CM6 incremental highlights keep untouched marks with zero redundant dispat
   expect(afterInsideDelete.syncMarks).toEqual([]);
   expect(afterInsideDelete.settledMarks).toEqual([]);
 
-  // 4) Undo restores the edits and rebuilds highlights accurately on the restored text.
+  // Edits at two distant carets have separate undo steps. Only restore the word just repaired.
   const undo = page.getByRole('button', { name: m.review.undo, exact: true });
+  await undo.click();
+  await expect.poll(readHighlights).toEqual(['今汐']);
   await undo.click();
   await expect.poll(readHighlights).toEqual(['今汐', '声骸']);
 

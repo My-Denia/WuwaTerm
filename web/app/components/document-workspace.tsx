@@ -46,7 +46,7 @@ import {
   currentSubtitleQaView,
   effectiveSubtitleQaPreset,
   isRunActive,
-  snapshotMatchesDocument,
+  reviewSelection,
   workPresent,
   type WorkbenchSnapshot,
 } from '../../lib/workbench-controller';
@@ -137,23 +137,28 @@ export function DocumentWorkspace() {
   // Keep the server-rendered inputs live while the editor downloads. React hydrates
   // this boundary only after the first successful load, including a manual retry.
   const [ready] = useState(() => Promise.withResolvers<void>());
+  return <>
+    <EditorDownload onReady={ready.resolve} />
+    <Suspense fallback={<p role="status">{lang === 'zh' ? '正在打开翻译工作台…' : 'Opening the translation workspace…'}</p>}>
+      <OpenWorkspace ready={ready.promise} />
+    </Suspense>
+  </>;
+}
+
+function EditorDownload({ onReady }: { onReady: () => void }) {
+  const { lang } = useUiLanguage();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     if (failed) return;
     let active = true;
-    prepareEditorKernel().then(ready.resolve, () => { if (active) setFailed(true); });
+    prepareEditorKernel().then(onReady, () => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [failed, ready]);
-  const zh = lang === 'zh';
-  return <>
-    {failed && <section role="alert">
-      <p>{zh ? '编辑器未能载入。保存的草稿仍在原处。' : 'The editor could not load. Your saved drafts are unchanged.'}</p>
-      <button type="button" onClick={() => setFailed(false)}>{zh ? '重新打开' : 'Try again'}</button>
-    </section>}
-    <Suspense fallback={<p role="status">{zh ? '正在打开翻译工作台…' : 'Opening the translation workspace…'}</p>}>
-      <OpenWorkspace ready={ready.promise} />
-    </Suspense>
-  </>;
+  }, [failed, onReady]);
+  if (!failed) return null;
+  return <section role="alert">
+    <p>{lang === 'zh' ? '编辑器未能载入。保存的草稿仍在原处。' : 'The editor could not load. Your saved drafts are unchanged.'}</p>
+    <button type="button" onClick={() => setFailed(false)}>{lang === 'zh' ? '重新打开' : 'Try again'}</button>
+  </section>;
 }
 
 function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
@@ -339,17 +344,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const activeFindingId = reconcileActiveId(canonicalFindingId, visibleFindings);
   const activeVisibleIndex = visibleFindings.findIndex(finding => finding.id === activeFindingId);
 
-  const reconciled = useMemo(
-    () => (choices.length ? reconcileChoices(choices, draft, latest, imported) : EMPTY_RECONCILED),
-    [choices, draft, latest, imported],
-  );
-  const ready = useMemo(
-    () => (reconciled.length ? reconciled.flatMap(item => (item.resolution ? [item.resolution] : [])) : EMPTY_READY),
-    [reconciled],
-  );
-  const current = useMemo(
-    () => !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, draft, ready),
-    [latest, phase, draft, ready],
+  const { reconciled, ready, current } = useMemo(
+    () => latest || choices.length ? reviewSelection({ draft, choices, reports, imported, phase })
+      : { reconciled: EMPTY_RECONCILED, ready: EMPTY_READY, current: false },
+    [draft, choices, reports, latest, imported, phase],
   );
   const sourceLength = useMemo(() => scalarLength(source), [source]);
   const targetLength = useMemo(() => scalarLength(target), [target]);

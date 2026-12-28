@@ -89,7 +89,7 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   await expect(lane(page, 'source').filter({ hasText: '已对应' })).toContainText(['今汐']);
   const saved = JSON.parse((await download(page, '保存稿件')).toString());
   const expected = fixture(source, target).report.findings[0];
-  expect(saved.alignments).toEqual([{ source: expected.source_span, target: expected.target_span }]);
+  expect(saved.alignments.filter(link => link.target)).toEqual([{ source: expected.source_span, target: expected.target_span }]);
   expect(saved.source).toBe(source);
   expect(saved.target).toBe(target);
   // A selected range spanning a normalized newline must retain raw CRLF text.

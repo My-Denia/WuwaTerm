@@ -10,11 +10,12 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { reconcileLong, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { isLong, reconcileLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
   recoverableWorkPresent,
+  reconcileChoices,
 } from './manuscript.js';
 import { msg } from './messages.ts';
 import { paragraphProtectionOf } from './workbench-protection.ts';
@@ -485,6 +486,18 @@ function sameResolutions(a: readonly Resolution[] | null, b: readonly Resolution
     }
   }
   return true;
+}
+
+/** A check, its choices, history and both exports share the actual submitted
+ * correspondence. The editable draft does not store duplicate legacy spans. */
+export function reviewSelection({ draft, choices, imported, reports, phase }:
+  Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'reports' | 'phase'>) {
+  const latest = reports.at(-1) ?? null;
+  const submitted = { ...draft, alignments: isLong(draft) ? alignmentsForCopy(draft) : reviewAlignments(draft) };
+  const reconciled = reconcileChoices(choices, submitted, latest, imported);
+  const ready = reconciled.flatMap(item => item.resolution ? [item.resolution] : []);
+  const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, submitted, ready);
+  return { latest, submitted, reconciled, ready, current };
 }
 
 /**

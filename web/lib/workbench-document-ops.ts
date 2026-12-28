@@ -8,7 +8,6 @@ import {
   computeMinimalScalarSplice,
   makeChoice,
   mentionId,
-  reconcileChoices,
   recoverSpan,
   validReport,
   validSpan,
@@ -21,7 +20,7 @@ import {
   setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { reviewAlignments } from './long-review.ts';
+import { reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -50,6 +49,7 @@ import {
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
+  reviewSelection,
   workPresent,
   type ActiveTranslationStream,
   type PendingCompletedTranslation,
@@ -418,7 +418,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
     && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
-    && JSON.stringify(latest.alignments) === JSON.stringify(reviewAlignments(draft))
+    && sameAlignments(latest.alignments, reviewAlignments(draft))
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }
@@ -779,25 +779,22 @@ export function clearDraft(host: WorkbenchHost): boolean {
 }
 
 export async function checkDocument(host: WorkbenchHost, withChoices = true, options: { reviewsClosed?: boolean } = {}): Promise<void> {
-  const { draft, choices, imported, reports } = host.getState();
+  const { draft } = host.getState();
   const { source, target } = draft;
   const direction = directionOf(draft);
   const validInput = !!source.trim() && !!target.trim() && scalarLength(source) <= 2000 && scalarLength(target) <= 2000;
   if (!validInput || options.reviewsClosed) return;
 
-  const latest = reports.at(-1) ?? null;
-  const reconciled = reconcileChoices(choices, draft, latest, imported);
-  const ready = reconciled.flatMap(item => (item.resolution ? [item.resolution] : []));
+  const { latest, submitted, ready } = reviewSelection(host.getState());
 
   host.discardInFlight();
   const mine = host.rt.docGeneration;
   const abort = new AbortController();
   host.rt.docAbort = abort;
   const resolutions = withChoices ? ready : [];
-  const submitted = draft;
   host.setState({ phase: 'loading', notice: null, inFlight: true });
 
-  const alignments = reviewAlignments(draft);
+  const { alignments } = submitted;
   const body = {
     source, target, direction, review_version: 'review-v2',
     ...(alignments === null ? {} : { alignments }),

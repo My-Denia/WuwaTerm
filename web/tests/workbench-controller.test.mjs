@@ -2422,3 +2422,32 @@ test('reloading a tab keeps its own unfinished charge after another tab finishes
   restored.finish();
   assert.equal(translationNumber(true).pending(), false);
 });
+
+test('manual correspondence binds the confirmed occurrence to the same scope on review, save and export in either direction', async () => {
+  for (const [source, target] of [['今汐', 'Jinhsi'], ['Jinhsi', '今汐']]) {
+    const requests = [];
+    const doc = createWorkbenchController({ post: async (_, body) => {
+      requests.push(body);
+      return jsonResponse(reviewReportFor(body));
+    } });
+    doc.editText('source', source);
+    doc.editText('target', target);
+    const span = text => ({ start: 0, end: text.length, text });
+    doc.recordAlignment(span(source), span(target));
+    await doc.check();
+    const finding = doc.getSnapshot().reports[0].report.findings[0];
+    doc.choose(finding, finding.candidates[0]);
+    await doc.check();
+    const pair = [{ source: span(source), target: span(target) }];
+    assert.deepEqual(requests[1].alignments, pair);
+    assert.equal(requests[1].resolutions[0].mention_id, finding.id);
+    assert.deepEqual(JSON.parse(doc.save().content).history.at(-1).alignments, pair);
+    const result = JSON.parse(doc.exportResult().content);
+    assert.deepEqual(result.alignments, pair);
+    assert.equal(result.report_is_current, true);
+    doc.recordAlignment(span(source), null, 'release');
+    await doc.check();
+    assert.equal(requests[2].resolutions, undefined);
+    doc.dispose();
+  }
+});

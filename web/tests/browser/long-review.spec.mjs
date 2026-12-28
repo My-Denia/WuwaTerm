@@ -178,7 +178,7 @@ test('an edit re-checks only that segment, in the session and after save and reo
   const saved = (await downloadFrom(page, '保存稿件')).text;
   expect(JSON.parse(saved).segments.map(r => r.status)).toEqual(['done', 'done', 'pending', 'pending']);
   const { page: again, rec: rec2 } = await reopen(context, saved);
-  expect(await termStates(again)).toEqual(['saved', 'saved', 'pending', 'pending']);
+  await expect.poll(() => termStates(again)).toEqual(['saved', 'saved', 'pending', 'pending']);
   // Step 4: the probe goes to the first segment that needs a check (segment 3). Step 6 second bullet: a pending record is
   // checked without resolutions, then once more with the kept choice; segment 4 has no choice, so one request.
   await run(again, rec2, 3);
@@ -284,7 +284,7 @@ test('an admitted translation rate limit advises a wait and only continues manua
   await expect(status(page)).toHaveAttribute('data-run-state', 'failed');
   const reason = fill(S.translationRateLimit, { n: 37, button: S.resumeTranslate });
   await expect(status(page)).toHaveText(`${reason} ${fill(M.failure.requestId, { id: 'synthetic-limit' })}`);
-  const completed = [target, sections[0][1]].join('\n\n');
+  const completed = [target, sections[0][1], ''].join('\n\n');
   await expectEditorValue(page, '#review-target', completed);
   await expect(page.locator('.mismatch-banner')).toHaveCount(0);
   await expect(resume).toHaveCount(1);

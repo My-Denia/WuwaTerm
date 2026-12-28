@@ -53,6 +53,5 @@ export function selectInspectorState(s: WorkbenchSnapshot) {
     documentEpoch: s.documentEpoch,
     segmentPromptReferences: s.segmentPromptReferences,
     direction: directionOf(s.draft),
-    alignments: s.draft.alignments,
   };
 }

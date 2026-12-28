@@ -121,6 +121,7 @@ import {
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
+  reviewSelection,
   snapshotMatchesDocument,
   workPresent,
   type CommitInput,
@@ -185,6 +186,7 @@ export {
   liveSegmentMatchesView,
   manuscriptBody,
   shallowEqual,
+  reviewSelection,
   snapshotMatchesDocument,
   workPresent,
 };

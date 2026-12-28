@@ -33,7 +33,7 @@ async function openAligned(page) {
 test('an edit across one alignment boundary keeps the untouched alignment, and one undo restores the crossed ones', async ({ page }) => {
   await openAligned(page);
   // Deleting '。\n\n甲' joins the first two paragraphs: it crosses the end of 甲一。 and the start of 甲二。 only.
-  await fillEditor(page, '#review-source', '甲一二。\n\n甲三。');
+  await page.locator('#review-source').evaluate(el => el.__cm6View.dispatch({ changes: { from: 2, to: 6 } }));
   await expect(paired(page)).toHaveCount(1);
   await expect(paired(page).first()).toContainText('甲三。');
   await expect(lane(page, 'target').last()).toContainText('Three.');
@@ -53,7 +53,7 @@ test('an edit across one alignment boundary keeps the untouched alignment, and o
   await expect(page.locator('.notice-state')).toHaveText(m.notices.undoLocal);
 
   // A deleted translation keeps its source anchor as an untranslated alignment; the others stay.
-  await fillEditor(page, '#review-target', 'One.\n\n\n\nThree.');
+  await page.locator('#review-target').evaluate(el => el.__cm6View.dispatch({ changes: { from: 6, to: 10 } }));
   await expect(rows(page)).toHaveCount(3);
   await expect(rows(page).nth(1)).toContainText('甲二。');
   await expect(rows(page).nth(1)).toContainText(m.review.waiting);
