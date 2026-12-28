@@ -58,7 +58,7 @@ const unitCache = new WeakMap<object, readonly StructureUnit[]>();
 function computeStructureUnits(draft: Draft): StructureUnit[] {
   const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false });
   if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
-    const { cores } = extractPairCores(draft, labelled.pairs);
+    const cores = extractPairCores(draft, labelled.pairs);
     return labelled.pairs.map((pair, index) => {
       const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
       return {
