@@ -111,7 +111,7 @@ export function formatDraftTimestamp(timestamp: number, lang: UiLanguage): strin
   }
 }
 
-export function tryAcquireDraftLock(id: string): Promise<(() => void) | null> {
+function tryAcquireDraftLock(id: string): Promise<(() => void) | null> {
   return new Promise(resolve => {
     void navigator.locks
       .request(`${LOCK_PREFIX}${id}`, { ifAvailable: true }, lock => {
@@ -170,27 +170,44 @@ function withStore<T>(
   });
 }
 
-/** Stored drafts no open page is working on, plus `ownId`. */
-async function freeDrafts(ownId?: string): Promise<LocalDraftRecord[]> {
+/** A recovery suggestion is a snapshot. Only a held lock grants write access. */
+export type HeldDraft = {
+  id: string;
+  release: () => void;
+  stored: LocalDraftRecord | null;
+};
+
+async function freeDrafts(): Promise<LocalDraftRecord[]> {
   const [rows, lockState] = await Promise.all([
     withStore<LocalDraftRecord[]>('readonly', store => store.getAll()),
     navigator.locks.query(),
   ]);
   const held = new Set((lockState.held ?? []).map(item => item.name));
-  return rows.filter(row => row.id === ownId || !held.has(`${LOCK_PREFIX}${row.id}`));
+  return rows.filter(row => !held.has(`${LOCK_PREFIX}${row.id}`));
 }
 
-/** A free draft (or the page's own) that already holds exactly this text. */
-export async function findDraft(text: string, ownId: string): Promise<LocalDraftRecord | undefined> {
-  if (!isLocalDraftEnabled()) return undefined;
-  const same = (await freeDrafts(ownId)).filter(row => row.text === text);
-  return same.find(row => row.id === ownId) ?? same[0];
+export async function holdDraft(source: LocalDraftRecord | string): Promise<HeldDraft | null> {
+  const match = typeof source === 'string'
+    ? (await freeDrafts()).find(row => row.text === source)
+    : source;
+  if (match) {
+    const release = await tryAcquireDraftLock(match.id);
+    if (release) {
+      // Another tab could have edited and closed while the user was
+      // considering the restore dialog. Keep both versions in that case.
+      const stored = await readDraft(match.id).catch(() => null);
+      if (stored?.text === match.text) return { id: match.id, release, stored };
+      release();
+    }
+  }
+  const id = crypto.randomUUID();
+  const release = await tryAcquireDraftLock(id);
+  return release ? { id, release, stored: null } : null;
 }
 
-export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSummary[]> {
+export async function readRecoverableDrafts(): Promise<LocalDraftSummary[]> {
   if (!isLocalDraftEnabled()) return [];
   return (await freeDrafts())
-    .filter(row => row.id !== ownId)
     .sort((a, b) => b.savedAt - a.savedAt)
     .map(row => ({
       id: row.id,
@@ -199,12 +216,13 @@ export async function readRecoverableDrafts(ownId: string): Promise<LocalDraftSu
     }));
 }
 
-export async function readDraftText(id: string): Promise<string | null> {
+export async function readDraft(id: string): Promise<LocalDraftRecord | null> {
   const row = await withStore<LocalDraftRecord | undefined>('readonly', store => store.get(id));
-  return row ? row.text : null;
+  return row ?? null;
 }
 
-export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteResult> {
+export async function writeDraft(held: HeldDraft, text: string): Promise<DraftWriteResult> {
+  const record = { id: held.id, savedAt: Date.now(), text };
   if (!isLocalDraftEnabled()) return { ok: false, reason: 'disabled' };
   try {
     await withStore<void>('readwrite', store => {
@@ -218,6 +236,7 @@ export async function writeDraft(record: LocalDraftRecord): Promise<DraftWriteRe
     await clearAllDrafts();
     return { ok: false, reason: 'disabled' };
   }
+  held.stored = record;
   return { ok: true, savedAt: record.savedAt };
 }
 
@@ -230,11 +249,17 @@ async function runWrite(run: (store: IDBObjectStore) => void): Promise<boolean> 
   }
 }
 
-export function deleteDraft(id: string): Promise<boolean> {
-  if (!id) return Promise.resolve(true);
+function deleteDraft(id: string): Promise<boolean> {
   return runWrite(store => {
     store.delete(id);
   });
+}
+
+export async function removeHeldDraft(held: HeldDraft | null): Promise<boolean> {
+  if (!held) return true;
+  const deleted = await deleteDraft(held.id);
+  if (deleted) held.stored = null;
+  return deleted;
 }
 
 /** Deletes these drafts (all on disk by default) only when their lock is free, so a live tab's draft is never deleted. */
