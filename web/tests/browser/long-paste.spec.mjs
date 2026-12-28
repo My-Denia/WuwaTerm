@@ -2,7 +2,7 @@
 import { test, expect } from '@playwright/test';
 import { BASE, DOCUMENT, S, SE, downloadFrom, installRoutes, longPair, openWorkbench, switchTo } from '../helpers/semantic-routes.mjs';
 import { doneTexts } from '../helpers/document-fake.mjs';
-import { expectEditorContains, expectEditorValue, fillEditor, openMoreLookups, readEditorSelection } from '../helpers/editor.mjs';
+import { expectEditorContains, expectEditorValue, fillEditor, openMoreLookups, openParts, readEditorSelection } from '../helpers/editor.mjs';
 
 const CAPABILITIES = ['semantic-review-v1', 'translation-context-v1', 'knowledge-retrieval-v1', 'prompt-references-v1', DOCUMENT];
 const SIZES = [{ width: 1440, height: 900 }, { width: 390, height: 844 }];
@@ -110,14 +110,14 @@ test('a paused translation has one way to continue and a scrolled source box is 
   expect(await sourceScroll(page)).toBe(at);
   await shot(page, testInfo, '6-paused-1440-zh');
   const show = page.getByTestId('review-toggle');
-  await show.click();
+  await openParts(page);
   const pending = page.locator('[data-segment-filter="untranslated"]');
   await expect(pending).toBeVisible();
   await expect(pending).toHaveAttribute('data-segment-count', '2');
   await pending.click();
   await show.click();
   await expect(page.getByTestId('segment-filter-bar')).toHaveCount(0);
-  await show.click();
+  await openParts(page);
   await expect(pending).toHaveAttribute('aria-pressed', 'true');
   await show.click();
   release();

@@ -1,6 +1,6 @@
 // What a person wrote stays theirs: unifying a name skips it, however the paragraph is cut up afterwards.
 import { expect, test } from '@playwright/test';
-import { lane, openPairs, expectEditorValue, fillEditor, openInspectorTab, openMenu, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
+import { lane, openPairs, expectEditorValue, fillEditor, openInspectorTab, openMenu, openParts, readEditorValue, setEditorSelection } from '../helpers/editor.mjs';
 import { msg } from '../../lib/messages.ts';
 import { plan } from '../helpers/document-fake.mjs';
 import { DOCUMENT, S, openWorkbench } from '../helpers/semantic-routes.mjs';
@@ -31,16 +31,6 @@ async function unify(page) {
   await expect(apply).toBeEnabled();
   await apply.press('Enter');
   await expect(page.getByTestId('term-applied')).toBeVisible();
-}
-
-/** The review's list of parts, which folds up again when another tab was open. */
-async function openParts(page) {
-  await openInspectorTab(page, 'review');
-  const parts = page.locator('.segment-panel > details');
-  await expect(async () => {
-    if (await parts.getAttribute('open') === null) await parts.locator('summary').first().click();
-    await expect(page.getByTestId('segment-filter-bar')).toBeVisible({ timeout: 500 });
-  }).toPass();
 }
 
 /** Four paragraphs, each opening with the same misspelt name, just translated. `more` is added to each paragraph. */

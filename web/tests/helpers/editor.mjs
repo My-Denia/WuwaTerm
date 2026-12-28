@@ -181,6 +181,16 @@ export async function openInspectorTab(page, tab) {
   }
 }
 
+/** The review's list of parts, which folds up again when another tab was open. */
+export async function openParts(page) {
+  await openInspectorTab(page, 'review');
+  const parts = page.locator('.segment-panel > details');
+  await expect(async () => {
+    if (await parts.getAttribute('open') === null) await parts.locator('summary').first().click();
+    await expect(page.getByTestId('segment-filter-bar')).toBeVisible({ timeout: 500 });
+  }).toPass();
+}
+
 /** On an empty quick page the saved-term, concordance and memory cards wait behind one line. */
 export async function openMoreLookups(page) {
   const more = page.locator('.more-lookups');
