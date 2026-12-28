@@ -39,7 +39,7 @@ def _is_bidirectional_reference_only(entry: TermEntry) -> bool:
 
 
 def is_derived_name_entry(entry: TermEntry) -> bool:
-    """Return whether the builder derived ``entry`` instead of reading a pair.
+    """Return whether ``entry`` needs contextual treatment inside prose.
 
     Covers:
     - orphan ``Area_<n>_Title`` keys from ``MultiText.json`` (location);
@@ -198,16 +198,21 @@ def generic_speaker_system_label_sources(
 def select_preferred_exact_entry(
     candidates: Iterable[LookupCandidate],
 ) -> TermEntry | None:
-    """Choose the exact hit a fixed substitution may restore, if any.
+    """Pick one standalone translation from category-ordered exact hits.
 
-    An established row wins over a derived one so a builder-derived name never
-    displaces an established dictionary pair. If every exact hit is derived,
-    the first (highest-ranked) candidate is returned.
+    A directly paired BinData name retains its category (e.g. a monster
+    before a dialogue label). Within one category a full dictionary entry
+    still wins over a UI tag. Synthesized bases and orphan titles are a
+    fallback only. This choice never makes a name a hard lock in prose.
     """
-    first: TermEntry | None = None
+    fallback: TermEntry | None = None
+    label: TermEntry | None = None
     for candidate in candidates:
-        if first is None:
-            first = candidate.entry
-        if not is_derived_name_entry(candidate.entry):
-            return candidate.entry
-    return first
+        entry = candidate.entry
+        if entry.source_file in REFERENCE_ONLY_BIN_SOURCE_FILES:
+            label = label or entry
+        elif not is_derived_name_entry(entry):
+            return label if label and label.category != entry.category else entry
+        elif fallback is None:
+            fallback = entry
+    return label or fallback

@@ -87,18 +87,22 @@ class LocalizedTermsUnavailableError(RuntimeError):
     """
 
 
-def preferred_exact_entry(service: TermService, query: str) -> TermEntry | None:
-    """Return the exact hit a fixed substitution may restore, if any.
-
-    An established row wins over a derived one, so a name the builder derived
-    never displaces the meaning the dictionary already paired. Remaining
-    candidates stay available to dictionary lookup; only deterministic
-    whole-input translation picks one.
-    """
+def preferred_exact_entry(
+    service: TermService, query: str, *, source_lang: Literal["en", "zh"] | None = None
+) -> TermEntry | None:
+    """Return one official pair for translation or a directional lookup hint."""
     result = service.lookup_exact(query, limit=sys.maxsize)
-    if not result.exact or result.best is None:
+    if not result.exact:
         return None
-    return select_preferred_exact_entry(result.candidates)
+    if source_lang is None:
+        return select_preferred_exact_entry(result.candidates)
+    norm = normalize_text(query)
+    if not norm:
+        return None
+    return select_preferred_exact_entry(
+        c for c in result.candidates
+        if normalize_text(c.entry.en if source_lang == "en" else c.entry.zh) == norm
+    )
 
 
 def free_text_exclusions(
@@ -625,17 +629,7 @@ def _build_exact_index(
     ``zh_norm`` and some ``en_norm`` appears once, exactly as the ``OR`` in that
     statement returned the row once.
     """
-    ordered = sorted(
-        entries,
-        key=lambda entry: (
-            CATEGORY_ORDER.get(entry.category, 999),
-            len(entry.zh),
-            entry.category,
-            entry.source_file,
-            entry.source_id,
-            entry.id,
-        ),
-    )
+    ordered = sorted(entries, key=_exact_entry_order)
     grouped: dict[str, list[TermEntry]] = {}
     for entry in ordered:
         zh_norm = normalize_text(entry.zh)

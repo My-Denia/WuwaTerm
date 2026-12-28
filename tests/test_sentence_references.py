@@ -22,6 +22,7 @@ from wuwaterm.application import (
     ProtectedStructure,
     ProtectedText,
     TranslationJob,
+    lookup_official_collisions,
     translate_request_async,
 )
 from wuwaterm.constants import LOWERCASE_ENGLISH_PAIRS_KEY
@@ -704,6 +705,37 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
     assert SCOPED_REFERENCE_INSTRUCTION in prompt
     assert "守岸人 = Shorekeeper (resonator) / The Shorekeeper (resonator)" in prompt
     assert "speaker)" not in prompt.split("Dictionary term references:")[-1]
+
+
+def test_standalone_name_and_collision_hint_respect_the_same_source_pair(tmp_path):
+    translator = _service(
+        tmp_path,
+        (
+            _record("流放者", "Exile Commoner", "speaker", "speaker"),
+            _record("马仔", "Exile", "speaker", "speaker"),
+            _record("流放者", "Exile", "echo", "BinData/monster_Info/monsterinfo"),
+            _record("风蚀", "Aero Erosion", "core_term", "BinData/role/roletag"),
+            _record("风蚀效应", "Aero Erosion", "core_term", "term"),
+        ),
+    )
+    service = translator.service
+    for source, target in (("流放者", "Exile"), ("Exile", "流放者"), ("Aero Erosion", "风蚀效应")):
+        outcome = asyncio.run(
+            translate_request_async(service, translator, TranslationJob(text=source))
+        )
+        assert (outcome.kind, outcome.text) == (KIND_EXACT, target)
+
+    # Direction is the language of the surface being checked.
+    hits = lookup_official_collisions(
+        service, [("Exile", "zh"), ("Exile", "en"), ("流放者", "zh")]
+    )
+    assert [(h.source, h.zh, h.en) for h in hits] == [
+        ("Exile", "流放者", "Exile"),
+        ("流放者", "流放者", "Exile"),
+    ]
+    locked = _lock(translator, "Where can I find Exile?", to_chinese=True)
+    assert not locked.locks
+    assert {ref.as_tuple()[1] for ref in locked.references} == {"流放者", "马仔"}
 
 
 @pytest.mark.parametrize("derived_count", [1, 6])
