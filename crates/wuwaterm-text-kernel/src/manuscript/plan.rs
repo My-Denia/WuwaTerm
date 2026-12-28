@@ -200,66 +200,24 @@ impl Document {
         });
     }
 
-    fn done_row(&self, source: Span, target: Span, group: &[Unit]) -> Done {
-        let human = group.iter().any(Unit::human);
+    fn done_row(&self, unit: &Unit, target: Span) -> Done {
+        let human = unit.human();
         let rendered = text(&self.target, target).trim_matches(space).to_owned();
-        let mut baseline = None;
-        if human {
-            let mut draft = String::new();
-            let mut at = target[0];
-            for u in group {
-                let Some(r) = u.t else { continue };
-                if r[0] >= at {
-                    draft.push_str(&text(&self.target, [at, r[0]]))
-                }
-                if let Some(old) = &u.record.draft {
-                    draft.push_str(old)
-                } else if u.record.origin == Machine {
-                    draft.push_str(&text(&self.target, r))
-                } else {
-                    draft.clear();
-                    break;
-                }
-                at = r[1];
-            }
-            let b = draft.trim_matches(space);
-            if !b.is_empty() && b != rendered {
-                baseline = Some(b.into())
-            }
-        }
-        let mut refs = vec![];
-        for u in group.iter().filter(|u| u.trust()) {
-            for r in &u.record.refs {
-                if !refs.contains(r) {
-                    refs.push(r.clone())
-                }
-            }
-        }
+        let baseline = unit
+            .record
+            .draft
+            .as_deref()
+            .map(|old| old.trim_matches(space))
+            .filter(|old| human && !old.is_empty() && *old != rendered)
+            .map(str::to_owned);
         Done {
-            start: source[0],
-            end: source[1],
+            start: unit.s[0],
+            end: unit.s[1],
             origin: if human { "human" } else { "machine" },
             target: rendered,
             baseline,
-            refs,
+            refs: unit.record.refs.clone(),
         }
-    }
-
-    pub(super) fn segments(&self, pairs: Vec<Pair>) -> Vec<Done> {
-        pairs
-            .into_iter()
-            .filter_map(|p| {
-                let s = p.source.present(&self.source)?;
-                let t = p.target?.present(&self.target)?;
-                let group = self.slice(s);
-                if !group.iter().all(Unit::trust)
-                    || self.translation(s).as_deref() != Some(t.as_slice())
-                {
-                    return None;
-                }
-                Some(self.done_row(s, t, group))
-            })
-            .collect()
     }
 
     pub(super) fn plan(&self, detail: bool) -> Plan {
@@ -301,8 +259,7 @@ impl Document {
                         warn(&mut plan, s, unit.s, "rewrite");
                     }
                 } else if detail {
-                    plan.done
-                        .push(self.done_row(unit.s, [x, y], &items[i..end]));
+                    plan.done.push(self.done_row(unit, [x, y]));
                 }
                 floor = floor.max(y);
                 prev = Some([core(s, unit.s).unwrap()[1], y]);
