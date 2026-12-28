@@ -707,6 +707,27 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
     assert "speaker)" not in prompt.split("Dictionary term references:")[-1]
 
 
+def test_exact_choice_uses_original_rows_before_display_ranking_and_dedup(tmp_path):
+    translator = _service(
+        tmp_path,
+        (
+            _record("母亲", "Mother", "speaker", "a"),
+            _record("母亲", "Chisa's Mother", "speaker", "b"),
+            _record("杜克", "Duke", "speaker", "a"),
+            _record("杜柯", "Du Ke", "speaker", "b"),
+            _record("伴星任务", "Companion Stories", "core_term", "BinData/function/functioncondition"),
+            _record("伴星任务", "Companion Stories", "core_term", "BinData/questtype/questmaintype"),
+        ),
+    )
+    # Alphabetical English order is for browsing. The same localized pair
+    # may have both a contextual and an established source.
+    assert translator.service.lookup_exact("母亲").best.entry.en == "Chisa's Mother"
+    assert translator.preferred_exact_entry("母亲").en == "Mother"
+    assert translator.prepare_text("伴星任务：你好。") == "Companion Stories: 你好。"
+    assert translator.preferred_exact_entry("Duke").zh == "杜克"
+    assert translator.preferred_exact_entry("du  ke").zh == "杜柯"
+
+
 def test_standalone_name_and_collision_hint_respect_the_same_source_pair(tmp_path):
     translator = _service(
         tmp_path,

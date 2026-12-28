@@ -7,7 +7,6 @@ import json
 import logging
 import os
 import sqlite3
-import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -88,21 +87,23 @@ class LocalizedTermsUnavailableError(RuntimeError):
 
 
 def preferred_exact_entry(
-    service: TermService, query: str, *, source_lang: Literal["en", "zh"] | None = None
+    service: TermService,
+    query: str,
+    *,
+    source_lang: Literal["en", "zh"] | None = None,
+    in_prose: bool = False,
 ) -> TermEntry | None:
-    """Return one official pair for translation or a directional lookup hint."""
-    result = service.lookup_exact(query, limit=sys.maxsize)
-    if not result.exact:
-        return None
-    if source_lang is None:
-        return select_preferred_exact_entry(result.candidates)
+    """Keep the original sources, including ones hidden by display deduplication."""
     norm = normalize_text(query)
     if not norm:
         return None
-    return select_preferred_exact_entry(
-        c for c in result.candidates
-        if normalize_text(c.entry.en if source_lang == "en" else c.entry.zh) == norm
-    )
+    entries = service.exact_entries(norm)
+    if source_lang:
+        entries = tuple(
+            row for row in entries
+            if normalize_text(row.en if source_lang == "en" else row.zh) == norm
+        )
+    return select_preferred_exact_entry(entries, query, in_prose=in_prose)
 
 
 def free_text_exclusions(
@@ -1795,18 +1796,15 @@ class TermService:
         """Return the cached cryptographic dictionary identity for the current snapshot."""
         return self.snapshot().dictionary_identity
 
-    def _exact(self, query: str) -> list[LookupCandidate]:
-        # One normalization serves both sides: the surface is resolved against
-        # the snapshot's zh_norm/en_norm key space, which is built in the row
-        # order the retired per-call SQLite statement returned. Steady state is
-        # therefore one dict probe against the cached revision, with freshness
-        # still decided by snapshot()'s stat/PRAGMA data_version validation,
-        # removing the per-call SQLite query and its duplicate stat/connection path.
-        normalized = normalize_text(query)
+    def exact_entries(self, normalized: str) -> tuple[TermEntry, ...]:
+        """All source records for this index key, in stable dictionary order."""
         snapshot = self.snapshot()
-        rows = snapshot.exact_index.get(normalized, ())
-        if not rows:
-            rows = snapshot.zh_hant_exact_index.get(normalized, ())
+        return snapshot.exact_index.get(normalized) or snapshot.zh_hant_exact_index.get(
+            normalized, ()
+        )
+
+    def _exact(self, query: str) -> list[LookupCandidate]:
+        rows = self.exact_entries(normalize_text(query))
         if not rows:
             return []
         if len(rows) == 1:

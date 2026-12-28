@@ -15,7 +15,6 @@ import inspect
 import json
 import logging
 import re
-import sys
 import threading
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Sequence
@@ -64,7 +63,6 @@ from .llm_transport import (  # noqa: F401  (re-exported; same objects as llm_tr
 from .lookup import (
     LockableSnapshot,
     TermService,
-    is_derived_name_entry,
     preferred_exact_entry,
 )
 from .models import TermEntry
@@ -2509,14 +2507,10 @@ class SentenceTranslator:
         body = match.group("body").strip()
         # A dialogue label is part of a sentence. A contextual monster name
         # may head an isolated lookup but cannot replace a speaker in prose.
-        for candidate in self.service.lookup_exact(speaker, limit=sys.maxsize).candidates:
-            entry = candidate.entry
-            if is_derived_name_entry(entry):
-                continue
-            if not entry.en or "\n" in entry.en:
-                return line
-            return f"{entry.en}: {body}" if body else f"{entry.en}:"
-        return line
+        entry = preferred_exact_entry(self.service, speaker, in_prose=True)
+        if not entry or not entry.en or "\n" in entry.en:
+            return line
+        return f"{entry.en}: {body}" if body else f"{entry.en}:"
 
     def preferred_exact_entry(
         self, query: str, *, service: TermService | None = None

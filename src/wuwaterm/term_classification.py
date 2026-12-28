@@ -13,14 +13,15 @@ from collections.abc import Iterable
 from .constants import (
     ADVERTISING_VERSION_TITLE_RE,
     AREA_TITLE_KEY_RE,
+    CATEGORY_ORDER,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
     CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES,
     CORE_TERM_KEYS,
     ITEM_TIER_BASE_SOURCE_PREFIX,
     REFERENCE_ONLY_BIN_SOURCE_FILES,
 )
-from .models import LookupCandidate, TermEntry
-from .normalize import normalize_text
+from .models import TermEntry
+from .normalize import normalize_prose_text, normalize_text
 
 
 def _is_cjk_character(char: str) -> bool:
@@ -196,23 +197,30 @@ def generic_speaker_system_label_sources(
 
 
 def select_preferred_exact_entry(
-    candidates: Iterable[LookupCandidate],
+    entries: tuple[TermEntry, ...], query: str, *, in_prose: bool
 ) -> TermEntry | None:
-    """Pick one standalone translation from category-ordered exact hits.
+    """Preserve provenance and dictionary order when selecting one pair.
 
-    A directly paired BinData name retains its category (e.g. a monster
-    before a dialogue label). Within one category a full dictionary entry
-    still wins over a UI tag. Synthesized bases and orphan titles are a
-    fallback only. This choice never makes a name a hard lock in prose.
+    Only established names can rewrite dialogue. Standalone names include
+    directly paired BinData labels in their own category, after full terms.
+    Synthesized bases and orphan titles are a fallback across categories.
     """
-    fallback: TermEntry | None = None
-    label: TermEntry | None = None
-    for candidate in candidates:
-        entry = candidate.entry
-        if entry.source_file in REFERENCE_ONLY_BIN_SOURCE_FILES:
-            label = label or entry
-        elif not is_derived_name_entry(entry):
-            return label if label and label.category != entry.category else entry
-        elif fallback is None:
-            fallback = entry
-    return label or fallback
+    if in_prose:
+        entries = tuple(row for row in entries if not is_derived_name_entry(row))
+    if len(entries) < 2:
+        return entries[0] if entries else None
+
+    # The lookup index ignores spaces. Prefer the matching spelling within
+    # an equal rank, so "Duke" and "Du Ke" can still be distinct people.
+    spelling = normalize_prose_text(query).casefold()
+
+    def rank(row: TermEntry) -> tuple[bool, int, bool, bool]:
+        contextual = is_derived_name_entry(row)
+        return (
+            contextual and row.source_file not in REFERENCE_ONLY_BIN_SOURCE_FILES,
+            CATEGORY_ORDER.get(row.category, 999),
+            contextual,
+            all(normalize_prose_text(s).casefold() != spelling for s in (row.zh, row.en)),
+        )
+
+    return min(entries, key=rank)

@@ -43,7 +43,12 @@ a suggestion in running text. Within one category, the full term precedes a
 short UI tag. Synthesized bases and orphan titles remain fallbacks.
 `lookup.preferred_exact_entry` supplies the same choice to translation,
 official collision hints and the bilingual entry in Inspect. Japanese and
-Korean equivalents in Inspect must belong to that meaning.
+Korean equivalents in Inspect must belong to that meaning. The original
+rows also retain sources the browsing list folds into a single result.
+Within the same rank, keep word boundaries when comparing spellings
+(`Duke` and `Du Ke` share an index key), then use dictionary row order.
+Dialogue uses only established names, even when another source displays
+the same bilingual pair.
 
 On the model path, competing pairs are alternatives supplied together as
 `TermReference` items (`reason="ambiguous_alternative"`), never a forced
