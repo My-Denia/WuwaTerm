@@ -10,7 +10,7 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { asked, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow } from './ownership.ts';
+import { asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow } from './ownership.ts';
 import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -904,7 +904,7 @@ async function startIncrementalTmTranslateRun(
   }
 }
 
-/** `d`: the draft the segment was read from. Nothing is sent, nor placed, once the manuscript is no longer that. */
+/** The question belongs to the displayed draft. Its reply belongs to the dispatched occurrence. */
 export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView | TranslationPart | number, d = host.getState().draft): Promise<void> {
   const state = host.getState();
   if (host.rt.disposed || state.tmPreparing || state.translating || isRunActive(state.run, state.pairTranslating)) return;
@@ -921,16 +921,25 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
     return;
   }
+  if (directionOf(state.draft) !== directionOf(d) || !sameOwnershipForPairing(state.draft, d)) {
+    host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
+    return;
+  }
   const abort = new AbortController();
-  host.rt.pairAbort = abort;
+  const request = ++requests;
+  const planned = planOf(state.draft);
+  const sent = mark(planned, request, [range], region ? [region.start, region.end] : undefined);
+  setDocument(state.draft, sent);
+  const pair = {
+    abort: () => abort.abort(),
+    current(draft: Draft) {
+      const doc = documentOf(draft);
+      return doc.request === request && !!doc.query({ op: 'preview', range: [range.start, range.end] });
+    },
+  };
+  host.rt.pairRequest = pair;
   host.setState({ pairTranslating: index, tmReceipt: null });
   const gone = () => host.rt.disposed || host.rt.documentEpoch !== epoch || abort.signal.aborted;
-  const changed = () => {
-    const latest = host.getState().draft;
-    if (directionOf(latest) === directionOf(d) && sameOwnershipForPairing(latest, d)) return false;
-    host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
-    return true;
-  };
   try {
     const blocked = await documentBlocker(host, d.source);
     if (gone()) return;
@@ -944,10 +953,10 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       draft: d,
       to: directionOf(d),
       scope: [range],
-      done: planOf(d).done.filter(row => row.end <= range.start || row.start >= range.end),
+      done: planned.done.filter(row => row.end <= range.start || row.start >= range.end),
       drafts: false,
     });
-    if (changed()) return;
+    if (gone()) return;
     const numbers = host.rt.pairNumbers.get(d) ?? new Map<number, string>();
     host.rt.pairNumbers.set(d, numbers);
     const number = numbers.get(range.start) ?? newTranslationNumber();
@@ -964,73 +973,59 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       host.commit({ semantic: x => x, notice: `t:${reason}${detail}${id}`, remember: false });
       return;
     }
-    if (changed()) return;
-    numbers.delete(range.start);
+    await composed(host, () => !gone());
+    if (gone()) return;
     const curState = host.getState();
     const latest = curState.draft;
     const kind = translationKind(segment.kind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segment.prompt_references, kind) : null;
     // Without the space Core puts before a continuation: it is written only where nothing else separates the two.
     const said = segment.text.replace(/^ /, '');
-    const buildPairRecord = (nextDraft: Draft): PromptReferenceRecord | null => {
-      if (references === null) return null;
-      const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
-      return {
-        scope: 'segment',
-        segmentIndex: index,
-        entryKind: 'pair',
-        translationKind: kind,
-        sourceText: source.text,
-        targetText: said,
-        sourceRevision: nextSourceRevision,
-        targetRevision: nextTargetRevision,
-        references,
-        requestId: result.start.request_id || null,
-      };
-    };
-    const commitPair = (nextDraft: Draft, splice: Splice, notice: string) => {
-      const pairRecord = buildPairRecord(nextDraft);
-      const delivery = pairRecord && receiptAt(nextDraft, range.start);
-      host.commit({
-        draft: nextDraft,
-        splices: { target: [splice] },
-        notice,
-        ...(pairRecord && delivery ? {
-          extraPatch: () => ({
-            segmentPromptReferences: {
-              ...host.getState().segmentPromptReferences,
-              [delivery.receipt]: { ...pairRecord, segmentIndex: delivery.index },
-            },
-          }),
-        } : {}),
-      });
-    };
     if (segment.core_start !== range.start || segment.core_end !== range.end || !said.trim()) {
       host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
       return;
     }
-    const before = documentOf(latest);
-    const evidence = refsFrom(references?.items, directionOf(d));
-    const request = ++requests;
-    const fill = region ? null : land_over(mark(planOf(latest), request, [range]), request, latest.source,
-      range.start, range.end, segment.text, evidence);
-    if (!region && !fill) {
+    const fill = land_over(documentOf(latest), request, d.source, range.start, range.end,
+      segment.text, refsFrom(references?.items, directionOf(d)));
+    if (!fill) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
       return;
     }
-    const start = scalarOffset(fill?.at ?? region!.start);
-    const oldEnd = scalarOffset(fill ? fill.over?.[1] ?? start : region!.end);
-    const landed = fill?.document ?? replace_pair(before, range.start, range.end, start, oldEnd, segment.text, evidence);
-    const nextDraft = { ...latest, target: landed.target, alignments: null };
-    setDocument(nextDraft, landed);
-    const newEnd = scalarOffset(oldEnd + offsets(landed.target).length - offsets(latest.target).length);
-    commitPair(nextDraft, { start, oldEnd, newEnd }, region ? 'sem:retranslated' : 'sem:translated');
+    numbers.delete(range.start);
+    host.rt.pairRequest = null;
+    const nextDraft = { ...latest, target: fill.document.target, alignments: null };
+    setDocument(nextDraft, fill.document);
+    const start = scalarOffset(fill.at);
+    const oldEnd = scalarOffset(fill.over?.[1] ?? start);
+    const newEnd = scalarOffset(start + offsets(fill.written).length);
+    const delivery = references && receiptAt(nextDraft, fill.source[0]);
+    const record: PromptReferenceRecord | null = references && delivery ? {
+      scope: 'segment',
+      segmentIndex: delivery.index,
+      entryKind: 'pair',
+      translationKind: kind,
+      sourceText: source.text,
+      targetText: said,
+      ...nextDraftRevisions(curState, nextDraft),
+      references,
+      requestId: result.start.request_id || null,
+    } : null;
+    host.commit({
+      draft: nextDraft,
+      splices: { target: [{ start, oldEnd, newEnd }] },
+      notice: region ? 'sem:retranslated' : 'sem:translated',
+      ...(record && delivery ? {
+        extraPatch: () => ({
+          segmentPromptReferences: { ...curState.segmentPromptReferences, [delivery.receipt]: record },
+        }),
+      } : {}),
+    });
   } catch (cause) {
     if (!gone()) {
       host.commit({ semantic: x => x, notice: cause instanceof NetworkError ? 't:networkFailed' : 't:fallback', remember: false });
     }
   } finally {
-    if (host.rt.pairAbort === abort) host.rt.pairAbort = null;
+    if (host.rt.pairRequest === pair) host.rt.pairRequest = null;
     if (!host.rt.disposed && host.rt.documentEpoch === epoch) {
       host.setState({ pairTranslating: null });
     }

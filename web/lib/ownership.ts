@@ -156,9 +156,9 @@ export function translation_of(doc: Document, a: number, b: number): Span | [] |
 export function asked(doc: Document, request: unknown): boolean {
   return request != null && request === doc.request && doc.query<boolean>({ op: 'asked' });
 }
-export function mark({ document }: Plan, request: unknown, scope?: readonly { start: number; end: number }[]) {
+export function mark({ document }: Plan, request: unknown, scope?: readonly { start: number; end: number }[], over?: Span) {
   if (request == null) throw new Error('Missing translation request');
-  return document.change({ op: 'mark', ranges: scope?.map(r => [r.start, r.end]) }, document, request);
+  return document.change({ op: 'mark', over, ranges: scope?.map(r => [r.start, r.end]) }, document, request);
 }
 
 type Landing = {
@@ -203,15 +203,6 @@ export function land(
   text: string, refs: readonly Ref[] = [],
 ) {
   return land_over(doc, request, sent, start, end, text, refs)?.document ?? null;
-}
-export function replace_pair(
-  doc: Document, a: number, b: number, x: number, y: number, text: string, refs: readonly Ref[] = [], human = false,
-  inside?: Span,
-) {
-  const [snapshot, [info, written]] = doc.run<string>({
-    op: 'write', source: [a, b], over: [x, y], written: text, inside, refs, human,
-  });
-  return new Document({ source: doc.source, target: replace(doc.target, x, y, written) }, snapshot!, info!, doc.request);
 }
 
 export function realign(doc: Document, pairs: readonly AlignmentRow[], action: PairAction = 'align') {

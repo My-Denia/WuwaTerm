@@ -94,8 +94,8 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
   const accepted: { source?: RangeEdit[]; target?: RangeEdit[] } = {};
   for (const side of ['source', 'target'] as const) {
     const [a, b] = [before[side], after[side]];
-    if (a === b) continue;
     const supplied = changes?.[side];
+    if (a === b && !supplied?.some(change => change.pasted && change.oldEnd > change.start)) continue;
     if (supplied && exact(a, b, supplied)) {
       edits.push(...splices(side, supplied));
       accepted[side] = supplied.map(({ start, oldEnd, inserted }) => ({

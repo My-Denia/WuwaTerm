@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
-import { Document, land_over, mark, plan, replace_pair, translation_of } from '../lib/ownership.ts';
+import { Document, land_over, mark, plan, translation_of } from '../lib/ownership.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
@@ -53,7 +53,8 @@ for (const item of fixture.decisions) {
 test('a segment translated again replaces only its own pair, counted in code points', () => {
   const doc = Document.seed('𠀀\n\n乙', '💠\n\nb', [
     { start: 0, end: 1, left: 0, right: 1 }, { start: 3, end: 4, left: 3, right: 4, drafted: true }]);
-  const next = replace_pair(doc, 0, 1, 0, 1, 'new');
+  const sent = mark(plan(doc), 1, [{ start: 0, end: 1 }], [0, 1]);
+  const next = land_over(sent, 1, doc.source, 0, 1, 'new').document;
   assert.equal(next.target, 'new\n\nb');
   assert.deepEqual(plan(next).done.map(row => [row.start, row.end, row.target, row.origin]),
     [[0, 1, 'new', 'machine'], [3, 4, 'b', 'machine']]);

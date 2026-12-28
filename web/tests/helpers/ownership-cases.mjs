@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { edited } from '../../lib/draft-ownership.ts';
 import { decodeState, encodeState } from '../../lib/ownership-state.ts';
-import { Document, edit, land, mark, plan, realign, replace_pair } from '../../lib/ownership.ts';
+import { Document, edit, land, land_over, mark, plan, realign } from '../../lib/ownership.ts';
 /** Transactions keep the editor and the shared model in sync. */
 export function consistent(doc) {
   assert.equal(doc.query({ op: 'text', side: 'source' }), doc.source);
@@ -51,7 +51,10 @@ export function played(item) {
     else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text, hand: step.hand }]);
     else if (op === 'edit') doc = edit(doc, step.changes);
     else if (op === 'replace_pair') {
-      const write = () => replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);
+      const write = () => {
+        const sent = mark(plan(doc), 1, [{ start: step.a, end: step.b }], [step.x, step.y]);
+        return land_over(sent, 1, doc.source, step.a, step.b, step.text, step.refs, step.human).document;
+      };
       if (step.refused) assert.throws(write, /invalid manuscript/);
       else doc = write();
     }
