@@ -9,7 +9,9 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 - The native document kernel tracks earlier review windows across edits
   and recovery. A newly pasted copy cannot inherit another occurrence’s
-  completion by text similarity. The Python wheel is now 0.4.9.
+  completion by text similarity. The same kernel now prepares each
+  request’s exact links and checks both sides before reusing a result
+  after an edit. The Python wheel is now 0.4.9.
 
 - Standalone names use the official dictionary category order even when a
   dialogue label shares the name. For example, 流放者 and Exile resolve to

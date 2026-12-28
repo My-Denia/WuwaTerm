@@ -267,7 +267,15 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
 #[test]
 fn identical_text_is_not_an_undo_identity() {
     let before = open("同文\n同文", "");
-    let origins = |d: &Document, ranges| read(d, json!({"op":"review_origins","ranges":ranges}));
+    let origins = |d: &Document, ranges: Value| {
+        let ranges = ranges
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|s| json!([s, [0, 0]]))
+            .collect::<Vec<_>>();
+        read(d, json!({"op":"review_keys","ranges":ranges}))
+    };
     let old = origins(&before, json!([[0, 2], [3, 5], [0, 5], [1, 2]]));
     assert!(old[0].is_string() && old[1].is_string() && old[2].is_string());
     assert!(old[3].is_null());
@@ -283,6 +291,34 @@ fn identical_text_is_not_an_undo_identity() {
     assert_eq!(now[1], old[0]);
     assert_eq!(now[2], old[1]);
     assert_eq!(now[3], old[2]);
+}
+
+#[test]
+fn only_the_original_request_can_cross_a_revision() {
+    let d = open("今汐\n漂泊者", "Jinhsi\nRover");
+    let key =
+        |doc: &Document| read(doc, json!({"op":"review_keys","ranges":[[[0,2],[0,6]]]}))[0].clone();
+    let known = change(
+        &d,
+        json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
+    );
+    assert!(key(&d).is_string() && key(&known).is_string());
+    assert_ne!(key(&d), key(&known), "same text, different review inputs");
+    let edit = |start, end, text| {
+        change(
+            &known,
+            json!({"op":"edit","edits":[{"side":"target","start":start,"end":end,"text":text}]}),
+        )
+    };
+    assert_eq!(key(&known), key(&edit(7, 8, "p")));
+    assert_ne!(key(&known), key(&edit(0, 1, "j")));
+    assert!(
+        read(
+            &known,
+            json!({"op":"review_keys","ranges":[[[0,2],[0,999]]]})
+        )[0]
+        .is_null()
+    );
 }
 
 #[test]
@@ -363,17 +399,23 @@ fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
             &doc.unwrap(),
             json!({"op":"review","limit":1800,"merge":true}),
         );
-        let rows = result["rows"].as_array().unwrap();
-        assert_eq!(rows.len(), count);
+        let requests = result["windows"].as_array().unwrap();
         let windows = result["pairs"].as_array().unwrap();
         assert_eq!(windows.len(), count.div_ceil(64));
-        for (window, chunk) in windows.iter().zip(rows.chunks(64)) {
-            assert_eq!(window["source"]["core_start"], chunk[0]["source"][0]);
-            assert_eq!(
-                window["target"]["core_end"],
-                chunk.last().unwrap()["target"][1]
-            );
+        assert_eq!(requests.len(), windows.len());
+        let mut seen = 0;
+        for (window, request) in windows.iter().zip(requests) {
+            let chunk = request.as_array().unwrap();
+            assert_eq!(chunk.len(), 64.min(count - seen));
+            assert_eq!(window["source"]["core_start"], seen * 2);
+            assert_eq!(window["target"]["core_start"], seen * 4);
+            for (i, link) in chunk.iter().enumerate() {
+                assert_eq!(link, &json!([2 * i, 2 * i + 1, 4 * i, 4 * i + 3]));
+            }
+            seen += chunk.len();
         }
+        assert_eq!(seen, count);
+        assert_eq!(result["whole"].is_null(), count > 64);
     }
 }
 
@@ -389,7 +431,26 @@ fn confirming_long_units_keeps_reusable_review_windows() {
     let review = |doc: &Document| read(doc, json!({"op":"review","limit":1800,"merge":true}));
     let before = review(&d);
     let after = review(&confirmed);
-    assert_eq!(after["rows"].as_array().unwrap().len(), 3);
+    assert!(before["windows"].is_null());
+    assert!(after["whole"].is_null());
+    assert_eq!(after["windows"].as_array().unwrap().len(), 4);
+    for (window, request) in after["pairs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(after["windows"].as_array().unwrap())
+    {
+        let len = |side: &str| {
+            window[side]["core_end"].as_u64().unwrap()
+                - window[side]["core_start"].as_u64().unwrap()
+        };
+        for row in request.as_array().unwrap() {
+            assert!(
+                row[1].as_u64().unwrap() <= len("source")
+                    && row[3].as_u64().unwrap() <= len("target")
+            );
+        }
+    }
     assert_eq!(before["pairs"].as_array().unwrap().len(), 4);
     assert_eq!(before["pairs"], after["pairs"]);
 }
@@ -398,7 +459,8 @@ fn confirming_long_units_keeps_reusable_review_windows() {
 fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let d = open("甲\n甲\n丙", "A\nB\nC");
     let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
-    assert!(review(&d, true)["rows"].is_null());
+    assert!(review(&d, true)["windows"].is_null());
+    assert!(review(&d, true)["whole"].is_null());
     let explicit = execute(
         None,
         &json!({"op":"open","key":FIRST,"source":"甲","target":"A","alignments":[]}).to_string(),
@@ -406,7 +468,8 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     .unwrap()
     .0
     .unwrap();
-    assert_eq!(review(&explicit, true)["rows"], json!([]));
+    assert_eq!(review(&explicit, true)["windows"], json!([[]]));
+    assert_eq!(review(&explicit, true)["whole"], json!([]));
     let d = change(
         &d,
         json!({"op":"align","action":"confirm","pairs":plan(&d)["proposed"]}),
@@ -414,7 +477,11 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let merged = review(&d, true);
     assert_eq!(merged["pairs"].as_array().unwrap().len(), 1);
     assert_eq!(review(&d, false)["pairs"].as_array().unwrap().len(), 3);
-    assert_eq!(merged["rows"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        merged["windows"],
+        json!([[[0, 1, 0, 1], [2, 3, 2, 3], [4, 5, 4, 5]]])
+    );
+    assert_eq!(merged["whole"], merged["windows"][0]);
     let d = change(
         &d,
         json!({"op":"align","action":"align","pairs":[
@@ -425,7 +492,8 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     assert_eq!(r["reasons"], json!(["order_crossed", null]));
     assert_eq!(r["pairs"][0]["status"], "needs_manual_split");
     assert_eq!(r["pairs"][1]["status"], "ready");
-    assert_eq!(r["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(r["windows"], json!([[], [[0, 1, 0, 1]]]));
+    assert_eq!(r["whole"], json!([[4, 5, 4, 5]]));
     assert_eq!(plan(&d)["done"].as_array().unwrap().len(), 3);
 }
 

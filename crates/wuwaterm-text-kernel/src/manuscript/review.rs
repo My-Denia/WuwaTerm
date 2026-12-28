@@ -117,13 +117,29 @@ impl ReviewMap {
     }
 }
 
-#[derive(Serialize)]
-pub(super) struct Row {
+struct Row {
     source: Span,
     target: Option<Span>,
     trusted: bool,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
     crossed: bool,
+}
+
+// Confirmed links in request-relative scalar offsets. A crossed region
+// participates in partitioning but can never certify its interior.
+type Link = [usize; 4];
+
+fn links(rows: &[Row], [a, b]: Span, [x, y]: Span) -> Vec<Link> {
+    let start = rows.partition_point(|r| r.source[1] <= a);
+    rows[start..]
+        .iter()
+        .take_while(|r| r.source[0] < b)
+        .filter_map(|r| {
+            let [left, right] = r.target?;
+            let (s, e) = (a.max(r.source[0]), b.min(r.source[1]));
+            let (l, h) = (x.max(left), y.min(right));
+            (r.trusted && s < e && l < h).then(|| [s - a, e - a, l - x, h - x])
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -143,7 +159,10 @@ pub(super) struct MemoryRow<'a> {
 
 #[derive(Serialize)]
 pub(super) struct Review {
-    rows: Option<Vec<Row>>,
+    // "null" delegates to sentence matching. An explicitly empty list
+    // forbids it. Only short manuscripts can request the whole document.
+    whole: Option<Vec<Link>>,
+    windows: Option<Vec<Vec<Link>>>,
     pairs: Vec<crate::segmentation::SegmentPair>,
     version: &'static str,
     reasons: Vec<Option<&'static str>>,
@@ -479,6 +498,9 @@ impl Document {
     /// Only ordered spans can be expressed in a sequential Core request.
     /// Keep crossed, manually paired occurrences intact for other actions.
     fn review_rows(&self) -> Vec<Row> {
+        if self.units.iter().all(|u| u.record.origin == Pending) {
+            return Vec::new();
+        }
         let mut out: Vec<Row> = Vec::new();
         let mut anchors: Vec<usize> = Vec::new();
         for u in self.units.iter() {
@@ -518,12 +540,11 @@ impl Document {
         }
         let s: Vec<char> = self.source.chars().collect();
         let t: Vec<char> = self.target.chars().collect();
-        let mut rows = self.review_rows();
-        // An unaligned import may be checked as plain text. This never
-        // supplies evidence for memory, a resume or a replacement.
-        let unpaired = rows.is_empty() || self.units.iter().all(|u| u.record.origin == Pending);
+        // An unaligned import can be checked as text, without predicting a
+        // target for any source unit. Nothing here creates a correspondence.
+        let rows = self.review_rows();
+        let unpaired = rows.is_empty();
         let (pairs, version) = if unpaired {
-            rows.clear();
             (
                 pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
                 SEGMENTATION_VERSION,
@@ -545,11 +566,32 @@ impl Document {
             reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
             cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
         }
-        rows.retain(|r| r.trusted && !r.crossed);
+        // The unmerged view is for local structure checks only. It never
+        // sends a term request. Neither binding has to rebuild these windows
+        // from all the links or send either text back to the kernel.
+        let explicit = merge && !(unpaired && self.inferred);
+        let windows = explicit.then(|| {
+            pairs
+                .iter()
+                .map(|p| {
+                    links(
+                        &rows,
+                        [p.source.core_start, p.source.core_end],
+                        [p.target.core_start, p.target.core_end],
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
+        if windows.as_ref().is_some_and(|list| {
+            list.iter()
+                .any(|part| part.len() > crate::formats::MAX_AUTO_ALIGNMENTS)
+        }) {
+            return Err(INVALID.into());
+        }
         Ok(Review {
-            // Core's review API distinguishes automatic checks (null)
-            // from an explicit refusal to match any terms by order ([]).
-            rows: (!(unpaired && self.inferred)).then_some(rows),
+            whole: (explicit && !self.segmented())
+                .then(|| links(&rows, whole(&self.source), whole(&self.target))),
+            windows,
             pairs,
             version,
             reasons,
@@ -656,26 +698,43 @@ impl Document {
             .collect()
     }
 
-    /// Identity for carrying *later* checks back through undo/redo. A review
-    /// can span several paragraphs. A new copy, a different grouping, or a
-    /// fragment of a unit is not the same occurrence. File opens have their
-    /// own mapping and never depend on these session-only lookup keys.
-    pub(super) fn review_origin(&self, range: Span) -> Option<String> {
-        let [a, b] = core(&self.source, range)?;
-        let units = self.slice([a, b]);
-        if core(&self.source, units.first()?.s)?[0] != a
-            || core(&self.source, units.last()?.s)?[1] != b
-        {
-            return None;
-        }
-        // Valid unit ids contain only hex digits and a hyphen.
-        Some(
-            units
-                .iter()
-                .map(|u| u.record.id.as_ref())
-                .collect::<Vec<_>>()
-                .join("/"),
-        )
+    /// Requests can outlive a revision or the undo step that started them.
+    /// Resolve the original source occurrence, both cores and the actual
+    /// request links together. No text or ids cross the binding for this.
+    pub(super) fn review_keys(&self, ranges: Vec<[Span; 2]>) -> Vec<Option<String>> {
+        use sha2::Digest;
+        let rows = self.review_rows();
+        ranges
+            .into_iter()
+            .map(|[s, t]| {
+                let [a, b] = core(&self.source, s)?;
+                let units = self.slice([a, b]);
+                if core(&self.source, units.first()?.s)?[0] != a
+                    || core(&self.source, units.last()?.s)?[1] != b
+                    || t[0] > t[1]
+                    || t[1] > self.target.len_chars()
+                {
+                    return None;
+                }
+                let mut key = state::body_hash([
+                    self.source.slice(s[0]..s[1]),
+                    self.target.slice(t[0]..t[1]),
+                ]);
+                key.update(self.id.as_bytes());
+                // Unit ids contain only hex digits and a hyphen.
+                for u in units {
+                    key.update(b"/");
+                    key.update(u.record.id.as_bytes());
+                }
+                if !(rows.is_empty() && self.inferred) {
+                    key.update(b":");
+                    for n in links(&rows, s, t).into_iter().flatten() {
+                        key.update((n as u64).to_le_bytes());
+                    }
+                }
+                Some(format!("{:x}", key.finalize()))
+            })
+            .collect()
     }
 
     /// The two extents needed to scroll the other editor. In a gap, the
