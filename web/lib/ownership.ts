@@ -75,7 +75,11 @@ export class Document {
   readonly snapshot: ManuscriptSnapshot;
   readonly info: Info;
   readonly request: unknown;
-  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown) {
+  // A dispatch ticket changes the request that can write, not the document
+  // seen by a proofreader, a draft save or an undo step.
+  readonly revision: object;
+  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, revision = {}) {
+    this.revision = revision;
     this.source = texts.source;
     this.target = texts.target;
     this.snapshot = snapshot;
@@ -103,9 +107,9 @@ export class Document {
   query<T>(action: object): T {
     return this.run<T>(action)[1][1];
   }
-  change(action: object, texts: Texts = this, token = this.request) {
+  change<T extends { op: string }>(action: T, texts: Texts = this, token = this.request) {
     const [snapshot, [info]] = this.run<null>(action);
-    return new Document(texts, snapshot!, info!, token);
+    return new Document(texts, snapshot!, info!, token, action.op === 'mark' ? this.revision : undefined);
   }
 }
 

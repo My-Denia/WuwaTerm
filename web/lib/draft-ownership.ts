@@ -21,13 +21,6 @@ export type DraftChanges = { source?: readonly TextChange[]; target?: readonly T
 
 // Null: not worked out yet; the draft is read from its own texts when something needs it.
 const documents = new WeakMap<DraftLike, Document | null>();
-let revisionSeq = 0;
-const revisions = new WeakMap<DraftLike, number>();
-const touch = (draft: DraftLike): void => void revisions.set(draft, ++revisionSeq);
-
-/** Monotonic per-draft ownership revision; bumped whenever a draft's ownership document changes. */
-export const ownershipRevision = (draft: DraftLike): number => revisions.get(draft) ?? 0;
-
 export function documentOf(draft: DraftLike): Document {
   let doc = documents.get(draft);
   if (!doc) {
@@ -42,15 +35,11 @@ export const hasDocument = (draft: DraftLike): boolean => !!documents.get(draft)
 
 export function setDocument(draft: DraftLike, doc: Document): void {
   documents.set(draft, doc);
-  touch(draft);
 }
 
 /** A manuscript put in place of another is read from its own texts, unless this page has had that state before. */
 export function startDocument(draft: DraftLike): void {
-  if (!documents.has(draft)) {
-    documents.set(draft, null);
-    touch(draft);
-  }
+  if (!documents.has(draft)) documents.set(draft, null);
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
@@ -160,18 +149,18 @@ export function canTranslatePart(draft: Draft, { sourceSpan: s, targetSpan: t }:
 }
 
 export function sameOwnershipForPairing(before: Draft, after: Draft) {
-  return before === after || documentOf(before) === documentOf(after);
+  return before === after || documentOf(before).revision === documentOf(after).revision;
 }
 
 export const noticesToSay = (draft: Draft): readonly Notice[] => planOf(draft).notices;
 
-const states = new WeakMap<Document, TranslationState>();
+const states = new WeakMap<object, TranslationState>();
 
 /** The `translation_state` a manuscript file keeps of the draft (contracts/manuscript-v8). */
 export function translationStateFor(draft: Draft): TranslationState {
   const doc = documentOf(draft);
-  let state = states.get(doc);
-  if (!state) states.set(doc, state = encodeState(doc, false));
+  let state = states.get(doc.revision);
+  if (!state) states.set(doc.revision, state = encodeState(doc, false));
   return state;
 }
 

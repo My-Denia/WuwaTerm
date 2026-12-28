@@ -421,7 +421,7 @@ test('whole-document machine translation replaces the target and clears old prot
   const doc = createWorkbenchController({ streamPost: documentRoute(() => 'Machine target.').streamPost });
   await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
   assert.equal(protection(doc).length, 2);
-  await doc.translateInReview();
+  await doc.retranslate();
   const after = doc.getSnapshot();
   assert.equal(after.draft.target, 'Machine target.');
   assert.deepEqual(protection(doc), [], 'old anchors cannot survive a replaced target');

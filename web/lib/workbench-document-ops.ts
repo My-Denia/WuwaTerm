@@ -964,9 +964,9 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   // Replacing means the user explicitly chose the whole manuscript.
   const replace = !!target.trim() && options.replace;
   const manuscript = state.workspaceMode === 'manuscript';
-  const priorQuick = state.lastTranslation?.text === target && !manuscript;
+  const priorQuick = !!target.trim() && state.lastTranslation?.text === target;
   if (scalarLength(source) > 2000 || plan(documentOf(draft)).omitted.length ||
-      (manuscript && (target.trim() || (host.currentTmEntries().length && memorySlots(draft).length > 1)))) {
+      (manuscript && (host.currentTmEntries().length && memorySlots(draft).length > 1 || (!replace && target.trim() && !priorQuick)))) {
     if (replace || priorQuick) await host.replaceTranslationByRun();
     else await host.startTranslateRun();
     return;

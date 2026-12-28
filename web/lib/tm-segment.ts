@@ -1,7 +1,7 @@
 // The cursor, review filter and reuse actions address the same native units.
 // No paragraph-count fallback or separate index of inferred translations.
 import { documentOf, setDocument } from './draft-ownership.ts';
-import { offsets, reuse, strip, type Document, type Reuse } from './ownership.ts';
+import { offsets, reuse, strip, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
 import { scalarOffset, type Draft, type ScalarOffset, type Span, type Splice } from './workbench-model.ts';
 
@@ -78,11 +78,11 @@ export function receiptAt(draft: Draft, start: number) {
   } | null>({ op: 'receipt', start });
 }
 
-const byDocument = new WeakMap<Document, { slots: MemorySlot[]; targets: MemorySlot[] }>();
+const byDocument = new WeakMap<object, { slots: MemorySlot[]; targets: MemorySlot[] }>();
 
 function memoryView(draft: Draft) {
   const doc = documentOf(draft);
-  const cached = byDocument.get(doc);
+  const cached = byDocument.get(doc.revision);
   if (cached) return cached;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
@@ -103,7 +103,7 @@ function memoryView(draft: Draft) {
   });
   const targets = slots.filter(s => s.targetSpan).sort((a, b) => a.targetSpan!.start - b.targetSpan!.start);
   const view = { slots, targets };
-  byDocument.set(doc, view);
+  byDocument.set(doc.revision, view);
   return view;
 }
 

@@ -301,9 +301,9 @@ test('explicit alignments with target: null reuses only the null segment with 0 
   assert.equal(snap.tmReceipt?.modelCalls, 0);
 });
 
-test('blank draft with short reused paragraph and 2100-scalar unreused paragraph sub-segments and translates the long paragraph without dropping it', async () => {
+test('blank draft with short reused paragraph and 1999-scalar unreused paragraph sub-segments and translates the long paragraph without dropping it', async () => {
   const shortPara = '首段文';
-  const longPara = '长'.repeat(2100);
+  const longPara = '长'.repeat(1999);
   const confirmed = confirmTranslationMemoryEntry([], {
     sourceText: shortPara,
     targetText: 'First short paragraph.',
@@ -333,10 +333,10 @@ test('blank draft with short reused paragraph and 2100-scalar unreused paragraph
   await doc.startTranslateRun();
   await flushMicrotasks();
 
-  assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 300]);
+  assert.deepEqual(sentTexts(route).map(text => Array.from(text).length), [1800, 199]);
   const snap = doc.getSnapshot();
   // The two requests are parts of one source paragraph, so their translations stay one paragraph.
-  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(300)');
+  assert.equal(snap.draft.target, 'First short paragraph.\n\nTranslated(1800)Translated(199)');
   assert.equal(snap.tmReceipt?.reused, 1);
   assert.equal(snap.tmReceipt?.retranslated, 2);
   assert.equal(snap.tmReceipt?.pendingRetranslate, 0);

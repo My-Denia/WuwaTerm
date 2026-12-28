@@ -418,38 +418,16 @@ function OpenWorkspace() {
   const deferred = useDeferredValue(deferredInput);
   const reviewTabActive = !quick && activeTab === 'review';
   const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
-  const [settledReviewDraft, setSettledReviewDraft] = useState<{
-    documentEpoch: number;
-    sourceRevision: number;
-    targetRevision: number;
-    draft: Draft;
-  }>({ documentEpoch, sourceRevision, targetRevision, draft });
-  useEffect(() => {
-    if (!reviewTabActive) return;
-    const delayMs = isLargeDraft ? 150 : 0;
-    const timer = setTimeout(() => {
-      setSettledReviewDraft(prev => (
-        prev.documentEpoch === deferred.documentEpoch
-        && prev.sourceRevision === deferred.sourceRevision
-        && prev.targetRevision === deferred.targetRevision
-        && prev.draft === deferred.draft
-          ? prev
-          : {
-              documentEpoch: deferred.documentEpoch,
-              sourceRevision: deferred.sourceRevision,
-              targetRevision: deferred.targetRevision,
-              draft: deferred.draft,
-            }
-      ));
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [reviewTabActive, isLargeDraft, deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
-  const deferredReviewDraft = useMemo(() => ({
-    documentEpoch: deferred.documentEpoch,
-    sourceRevision: deferred.sourceRevision,
-    targetRevision: deferred.targetRevision,
+  const deferredReviewDraft = useMemo<SegmentRowSnapshotStamp>(() => ({
+    documentEpoch: deferred.documentEpoch, sourceRevision: deferred.sourceRevision, targetRevision: deferred.targetRevision,
     draft: deferred.draft,
   }), [deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
+  const [settledReviewDraft, setSettledReviewDraft] = useState(deferredReviewDraft);
+  useEffect(() => {
+    if (!reviewTabActive || !isLargeDraft) return;
+    const timer = setTimeout(() => setSettledReviewDraft(deferredReviewDraft), 150);
+    return () => clearTimeout(timer);
+  }, [reviewTabActive, isLargeDraft, deferredReviewDraft]);
   const effectiveReviewDraft = isLargeDraft || !reviewTabActive ? settledReviewDraft : deferredReviewDraft;
   const layer1 = useMemo(
     () => (quick ? EMPTY_LAYER1 : structureViews(deferred.draft, deferred.structure)),
@@ -513,10 +491,7 @@ function OpenWorkspace() {
     const seq = ++consistencySeqRef.current;
     const abort = new AbortController();
     const scanKey = {
-      documentEpoch: effectiveReviewDraft.documentEpoch,
-      sourceRevision: effectiveReviewDraft.sourceRevision,
-      targetRevision: effectiveReviewDraft.targetRevision,
-      draft: effectiveReviewDraft.draft,
+      ...effectiveReviewDraft,
       scanRetry,
       termbaseEntries: termbase.termbaseEntries,
       officialTerms: knownOfficialTerms,
@@ -538,20 +513,14 @@ function OpenWorkspace() {
   }, [
     shouldScheduleConsistency,
     scanRetry,
-    effectiveReviewDraft.documentEpoch,
-    effectiveReviewDraft.sourceRevision,
-    effectiveReviewDraft.targetRevision,
-    effectiveReviewDraft.draft,
+    effectiveReviewDraft,
     termbase.termbaseEntries,
     knownOfficialTerms,
   ]);
 
   const consistencyMatchesLive = consistencyState !== null
     && hasConsistencyContent
-    && consistencyState.documentEpoch === documentEpoch
-    && consistencyState.sourceRevision === sourceRevision
-    && consistencyState.targetRevision === targetRevision
-    && consistencyState.draft === draft
+    && isSegmentRowSnapshotCurrent({ documentEpoch, sourceRevision, targetRevision, draft }, consistencyState)
     && consistencyState.scanRetry === scanRetry
     && consistencyState.termbaseEntries === termbase.termbaseEntries
     && consistencyState.officialTerms === knownOfficialTerms;
@@ -596,10 +565,7 @@ function OpenWorkspace() {
         })),
     [quick, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
   );
-  const segmentRowStamp = useMemo<SegmentRowSnapshotStamp>(
-    () => captureSegmentRowSnapshotStamp(effectiveReviewDraft),
-    [effectiveReviewDraft],
-  );
+  const segmentRowStamp = effectiveReviewDraft;
   const segmentRowsStale = !isSegmentRowSnapshotCurrent(
     { documentEpoch, sourceRevision, targetRevision, draft },
     segmentRowStamp,

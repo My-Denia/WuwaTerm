@@ -410,7 +410,7 @@ test('cross-session whitelist protects reopened targets and context safety gate 
   assert.equal(propEmpty.skippedDifferentContext, 1);
 });
 
-test('lines split or run together are no longer a machine\'s, and those beside them still are', async () => {
+test('substantive splits invalidate the edited answer while removing only the separator keeps both unit identities', async () => {
   const splitTarget = ['Prev', 'Alpha Beta', 'Next', 'Prev', 'Untouched', 'Next'].join('\n\n');
   const splitDoc = makeMachineDoc(splitTarget);
   splitDoc.replaceWithText(['前', '甲', '后', '前', '甲', '后'].join('\n\n'));
@@ -422,7 +422,7 @@ test('lines split or run together are no longer a machine\'s, and those beside t
   mergeDoc.replaceWithText('A\n\nB\n\nC');
   await translateSeparately(mergeDoc);
   assert.equal(mergeDoc.mergeParagraphsAt('target', Array.from('DraftA').length, Array.from('DraftA\n\n').length), true);
-  assert.deepEqual(machineLines(mergeDoc), ['Untouched']);
+  assert.deepEqual(machineLines(mergeDoc), ['DraftA', 'DraftB', 'Untouched']);
 
   // Resegmenting the first answer does not give the new lines independent machine identities.
   const lineDoc = makeMachineDoc('Line1\nLine2\n\nUntouched');

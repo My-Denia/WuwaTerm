@@ -5,7 +5,7 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { documentOf, ownershipRevision, sameOwnershipForPairing } from './draft-ownership.ts';
+import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
 import { scalarLength } from './editor-coords.ts';
 import { MAX_ALIGNMENTS, MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import type { AlignmentRow } from './ownership.ts';
@@ -461,23 +461,19 @@ export function reviewAlignments(draft: Draft): Alignment[] | null {
   }, draft.source, draft.target);
 }
 
-type DraftInfo = {
-  rev: number;
-  value: { long: boolean; items: SegmentInput[]; version: string };
-};
-const infoCache = new WeakMap<Draft, DraftInfo>();
+const infoCache = new WeakMap<object, { long: boolean; items: SegmentInput[]; version: string }>();
 
 /**
- * Per-pair inputs of a draft, cached per draft object and ownership revision: `long`, the pairing label `version`, and for
+ * Per-pair inputs of a draft, cached per document revision: `long`, the pairing label `version`, and for
  * each pair of corePairs `{pair, range, sourceCore, targetCore, sourceHash, targetHash, alignments, alignmentInput}`, where
  * `alignments` is the list a request sends now (null: omitted) and `range` the core range in record field names.
  */
 export function segmentInputs(
   draft: Draft,
 ): { long: boolean; items: SegmentInput[]; version: string } {
-  const rev = ownershipRevision(draft);
-  const cached = infoCache.get(draft);
-  if (cached && cached.rev === rev) return cached.value;
+  const { revision } = documentOf(draft);
+  const cached = infoCache.get(revision);
+  if (cached) return cached;
   const labelled = labelledPairs(draft);
   const { cores } = extractPairCores(draft, labelled.pairs);
   const { rows } = labelled;
@@ -511,7 +507,7 @@ export function segmentInputs(
     };
   });
   const value = { long: isLong(draft), items, version: labelled.version };
-  infoCache.set(draft, { rev, value });
+  infoCache.set(revision, value);
   return value;
 }
 

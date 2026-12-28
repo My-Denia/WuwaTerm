@@ -252,7 +252,7 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   });
   const v1 = serializeWorkfile({ source: shortSrc, target: 'Old pasted translation.', direction: 'en', alignments: null, choices: [], history: [] });
   await v1Doc.importFile(fileFromText('old.json', v1));
-  await v1Doc.translateInReview();
+  await v1Doc.retranslate();
   assert.deepEqual(planOf(v1Doc.getSnapshot().draft).unresolved, []);
   assert.ok(v1Doc.save() !== null);
   assert.equal(v1Doc.getSnapshot().error, null);
@@ -448,7 +448,7 @@ test('translating around hand-aligned paragraphs pairs and checks the manuscript
   doc.editText('target', without, { coalesce: false });
   doc.editText('target', `${without}\n\n${trans[2]}`, { coalesce: false });
   assert.equal(planOf(doc.getSnapshot().draft).done.some(row => row.start === draft.source.indexOf(paras[2])), false);
-  assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'needs_manual_split']);
+  assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'unpaired_target']);
   atOnce.dispose();
   doc.dispose();
 });

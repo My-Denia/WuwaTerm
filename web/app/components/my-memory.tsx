@@ -31,7 +31,7 @@ import {
   type TmMatch,
 } from '../../lib/translation-memory';
 import type { TmSegmentAlignmentStatus } from '../../lib/tm-segment';
-import type { SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
+import { isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
 import { useUiLanguage } from './ui-language-context';
 
 type Feedback = { kind: 'notice' | 'error'; text: string } | null;
@@ -401,8 +401,7 @@ export function MyMemory({
     preConfirmCtx: { beforeTarget: string | null; promptReferences: readonly TmLexicalTermReference[] } | undefined,
   ) {
     const now = getSnapshotStamp?.();
-    if (!stamp || !now || stamp.documentEpoch !== now.documentEpoch || stamp.direction !== now.direction
-        || stamp.sourceRevision !== now.sourceRevision || stamp.targetRevision !== now.targetRevision || stamp.units !== now.units) {
+    if (!stamp || !now || !isSegmentRowSnapshotCurrent(now, stamp)) {
       setPromoteBar(null);
       return;
     }

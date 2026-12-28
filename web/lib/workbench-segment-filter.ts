@@ -34,7 +34,6 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { ownershipRevision } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -45,8 +44,7 @@ export type SegmentRowSnapshotStamp = {
   documentEpoch: number;
   sourceRevision: number;
   targetRevision: number;
-  direction: Direction;
-  units: number;
+  draft: Draft;
 };
 
 export type SegmentStatusRow = {
@@ -153,29 +151,16 @@ function buildTmConfirmedSet(entries: readonly TmEntry[] | null | undefined): Se
  * Captures the complete live snapshot stamp checked before and after async segment confirmations.
  */
 export function captureSegmentRowSnapshotStamp(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Draft },
+  { documentEpoch, sourceRevision, targetRevision, draft }: SegmentRowSnapshotStamp,
 ): SegmentRowSnapshotStamp {
-  return {
-    documentEpoch: live.documentEpoch,
-    sourceRevision: live.sourceRevision,
-    targetRevision: live.targetRevision,
-    direction: directionOf(live.draft),
-    units: ownershipRevision(live.draft),
-  };
+  return { documentEpoch, sourceRevision, targetRevision, draft };
 }
 
-/** Verifies whether a deferred segment filter snapshot still matches the live controller state. */
-export function isSegmentRowSnapshotCurrent(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Draft },
-  stamp: SegmentRowSnapshotStamp,
-): boolean {
-  return (
-    live.documentEpoch === stamp.documentEpoch
-    && live.sourceRevision === stamp.sourceRevision
-    && live.targetRevision === stamp.targetRevision
-    && directionOf(live.draft) === stamp.direction
-    && ownershipRevision(live.draft) === stamp.units
-  );
+/** The immutable draft identifies direction and unit decisions. Revision
+ * counters additionally reject stale async work across an edit and undo. */
+export function isSegmentRowSnapshotCurrent(live: SegmentRowSnapshotStamp, stamp: SegmentRowSnapshotStamp): boolean {
+  return live.draft === stamp.draft && live.documentEpoch === stamp.documentEpoch
+    && live.sourceRevision === stamp.sourceRevision && live.targetRevision === stamp.targetRevision;
 }
 
 export const extractAlignedParagraphSlots = memorySlots;
