@@ -2,12 +2,12 @@
 
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { isTranslated, noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
-import { numbered, offsets, type Notice, type NoticeKind, type Rule, type Short } from '../../../lib/ownership.ts';
+import { type Notice, type NoticeKind } from '../../../lib/ownership.ts';
 import { runProgress } from '../../../lib/semantic-run.js';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
@@ -30,57 +30,6 @@ function noticeLines(source: string, notices: readonly Notice[], texts: Record<N
   return [...found].map(([kind, stretches]) => fill(texts[kind], {
     lines: stretches.map(({ first, last }) => (first === last ? `${first}` : `${first}–${last}`)).join(separator),
   }));
-}
-
-/**
- * Fewer paragraphs of translation than of source: what is most often missing, the last ones, goes on in one press; anything
- * else is said under it. Nothing is sent before one of the two is pressed.
- */
-function AskMissing({ source, short, lang, disabled, onAnswer, children }: {
-  source: string;
-  short: Short;
-  lang: UiLanguage;
-  disabled: boolean;
-  onAnswer: (missing: NonNullable<Rule['missing']>) => void;
-  children?: ReactNode;
-}) {
-  const s = semanticMsg(lang);
-  const [open, setOpen] = useState(false);
-  const [start, setStart] = useState(0);
-  const [count, setCount] = useState(1);
-  const { unit: kind, numbers } = useMemo(() => numbered(source, short), [source, short]);
-  const { paragraphs, translated } = short;
-  const lacks = paragraphs.length - translated;
-  const unit = s.translateUnits[kind];
-  const at = useMemo(() => offsets(source), [source]);
-  const controls: Record<string, ReactNode> = {
-    start: <select key="start" aria-label={fill(s.translateMissingStart, { unit })} value={start} onChange={e => setStart(Number(e.target.value))}>
-      {paragraphs.slice(0, translated).map(([a, b], i) => <option key={a} value={i}>
-        {numbers[i]} {source.slice(at.unit(a), at.unit(Math.min(b, a + 16)))}
-      </option>)}
-    </select>,
-    count: lacks > 1
-      ? <select key="count" aria-label={fill(s.translateMissingCount, { unit })} value={count} onChange={e => setCount(Number(e.target.value))}>
-          {Array.from({ length: lacks }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}
-        </select>
-      : '1',
-    unit,
-  };
-  return <div className="long-translate" data-testid="ask-missing">
-    <p>{fill(s.translateShort, { from: numbers[0]!, to: numbers.at(-1)!, unit, target: translated })}</p>
-    <div className="actions">
-      <button type="button" className="primary-button" disabled={disabled} onClick={() => onAnswer({ start: paragraphs[translated]![0], count: lacks })}>
-        {fill(s.translateFrom, { n: numbers[translated]!, unit })}
-      </button>
-      <button type="button" className="text-button" aria-expanded={open} onClick={() => setOpen(!open)}>{fill(s.translateNotLast[lacks > 1 ? 1 : 0]!, { unit })}</button>
-      {children}
-    </div>
-    {open && <div className="ask-missing">
-      <p>{s.translateMissing.split(/\{(\w+)\}/u).map((part, i) => (i % 2 ? controls[part] : part))}</p>
-      <button type="button" className="secondary-button" disabled={disabled} onClick={() => onAnswer({ start: paragraphs[start]![0], count })}>{s.resumeTranslate}</button>
-      <p>{fill(s.translateMissingWhole, { source: paragraphs.length, unit })}</p>
-    </div>}
-  </div>;
 }
 
 /** Characters on one side. Up to here, reading what is left to translate was measured at 45 ms or less: nothing to put off. */
@@ -142,11 +91,11 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   // A retranslation interrupted after it wrote over the previous translation: the way back, beside going on.
   const restoreButton = resumeRun && doc.canRestorePreviousTranslation() && <button
     type="button" className="secondary-button" data-testid="restore-translation-btn" onClick={() => doc.undo()}>{s.restorePrevious}</button>;
-  const ask = resumeText === 'ask' ? planOf(deferred.draft).short[0] : undefined;
+
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
-  const showRun = translating && !ask && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && !isTranslated(deferred.draft))));
+  const showRun = translating && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && !isTranslated(deferred.draft))));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const resumeHint = useMemo(() => {
@@ -156,7 +105,6 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     if (!hasReplace) return s.translateResumeHint;
     return pending.every(slot => !!slot.replace) ? s.translateRetranslateChangedHint : s.translateResumeAndChangedHint;
   }, [offer, deferred.draft, s]);
-  const inBlock = !!ask || offer;
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
   const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
@@ -178,9 +126,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   }, [sending]);
 
   return <>
-    {translate && !inBlock && <div className="actions">{translate}</div>}
-    {ask ? <AskMissing key={`${ask.translated}:${ask.paragraphs.join(';')}`} source={deferred.draft.source} short={ask} lang={lang}
-      disabled={tmPreparing || translationClosed} onAnswer={missing => void doc.startTranslateRun(missing)}>{translate}{copyControls}{children}</AskMissing> : mismatch}
+    {translate && !offer && <div className="actions">{translate}</div>}
+    {mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
     {notices.length > 0 && <div className="long-translate">
       {noticeLines(deferred.draft.source, notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}

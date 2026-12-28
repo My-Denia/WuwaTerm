@@ -600,7 +600,8 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
             const typed = composed
               ? typedBy(composed.base, composed.changes)
               : applied?.ranges
-                ? { base: prevRaw, ranges: applied.ranges, transfer: applied.ranges.length === 1
+                ? { base: prevRaw, ranges: applied.ranges, pasted: update.transactions.some(tr => tr.isUserEvent('input.paste')),
+                  transfer: applied.ranges.length === 1
                   && update.transactions.some(tr => tr.isUserEvent('delete.cut') || tr.isUserEvent('input.paste')) ? transfer : undefined }
                 : undefined;
             transfer = undefined;

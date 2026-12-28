@@ -107,7 +107,7 @@ export function cutText(data: DataTransfer, text: string) {
   return transfer;
 }
 
-export type TypedChanges = { base: string; ranges: readonly RawChange[]; transfer?: string };
+export type TypedChanges = { base: string; ranges: readonly RawChange[]; transfer?: string; pasted?: boolean };
 
 export type AppliedRawDomChanges = {
   ranges?: RawChange[];

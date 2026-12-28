@@ -373,9 +373,11 @@ function TextareaPane({
       onChange={event => {
         const open = composingRef.current || (event.nativeEvent as InputEvent).isComposing === true;
         submittedRef.current = event.target.value;
-        const transfer = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste' ? paste.current : undefined;
+        const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
+        const transfer = pasted ? paste.current : undefined;
         paste.current = undefined;
         const typed = typedIn(composedRef.current ?? selectedRef.current, event.target, transfer);
+        if (typed && pasted) typed.pasted = true;
         selectedRef.current = null;
         onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}) });
         onCursorEl(event.target, event.target.value);

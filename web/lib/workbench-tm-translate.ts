@@ -3,14 +3,14 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  answered, documentOf, isBrokenPair, isTranslated, pairingKnown, planOf,
+  documentOf, isBrokenPair, isTranslated, pairingKnown, planOf,
   sameOwnershipForPairing, segmentRows, setDocument,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { asked, land, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow, type Rule } from './ownership.ts';
+import { asked, land, land_over, mark, offsets, plan as planUnits, replace_pair, strip, type DoneRow } from './ownership.ts';
 import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -117,26 +117,20 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
     && plan.expectedTarget === d.target && run.items.every(item => item.status === 'done');
 }
 
-/**
- * How a new run could go on from the boxes, if at all. 'ask' when there are fewer paragraphs of translation than of source
- * and nothing says which are missing: the person has to, and nothing is sent before. 'known' when the rest is.
- */
+/** Unlinked text cannot be resumed by choosing a number of missing paragraphs. */
 export function resumableTranslate(
   host: WorkbenchHost,
   d: Draft = host.getState().draft,
   last: WorkbenchSnapshot['lastTranslation'] = host.getState().lastTranslation,
-): 'known' | 'ask' | null {
+): 'known' | null {
   if (!d.source.trim() || !d.target.trim()) return null;
   // Where something says which part translates which, what waits says whether this translation is finished.
   const known = pairingKnown(d);
   if (!known && holdsFinishedTranslation(host, d)) return null;
-  const { short, pending } = planOf(d);
-  const asks = short.length > 0;
-  // With none of the source translated, and nothing saying which part is, what stands in the box is another text's.
-  if (!asks && !pending.length) return null;
+  if (!planOf(d).pending.length) return null;
   // A quick result left over from another source is not the start of this one.
   if (!known && last && last.text === d.target && last.source !== d.source) return null;
-  return asks ? 'ask' : 'known';
+  return 'known';
 }
 
 /**
@@ -558,24 +552,22 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   beginTranslateBatch(host, built);
 }
 
-/** `missing`: which paragraphs the translation lacks, as the person answered where `resumableTranslate` asks. */
-export async function startTranslateRun(host: WorkbenchHost, missing?: Rule['missing']): Promise<void> {
+export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
   if (state.tmPreparing || isRunActive(state.run, state.pairTranslating)) return;
-  const answer = missing && answered(state.draft, missing);
-  const d = answer ?? state.draft;
+  const d = state.draft;
   if (!d.source.trim()) return;
   const tmEntries = host.currentTmEntries();
-  if (!answer && tmEntries.length > 0 && memorySlots(d).length > 1) {
+  if (tmEntries.length > 0 && memorySlots(d).length > 1) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, !d.target.trim());
     if (handled) return;
   }
 
-  const built = buildTranslatePlan(host, answer ? d : host.getState().draft);
+  const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
   host.rt.translateRun = built.plan;
   const serial = host.commit({
-    ...(answer ? { draft: d } : built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
+    ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
     remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
   });
   if (serial !== null) built.plan.serials.push(serial);

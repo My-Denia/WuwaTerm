@@ -1,9 +1,8 @@
 'use client';
 
 import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
-import { offsets } from '../../../lib/ownership';
-import { planOf } from '../../../lib/draft-ownership';
-import { memorySlots } from '../../../lib/tm-segment';
+import { offsets, type AlignmentCell } from '../../../lib/ownership';
+import { documentOf, planOf } from '../../../lib/draft-ownership';
 import { scalarOffset } from '../../../lib/workbench-model';
 import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
@@ -162,60 +161,85 @@ const Pairing = memo(function Pairing({ doc, lang, draft, sourceEditor, targetEd
   const shown = useDeferredValue(draft);
   const { proposed, unresolved, omitted } = planOf(shown);
   const busy = disabled || shown !== draft;
-  const rows = useMemo(() => {
-    if (!open) return [];
-    const { proposed } = planOf(shown);
-    if (!proposed.length) return memorySlots(shown).map(slot => ({
-      source: slot.sourceSpan, target: slot.targetSpan,
-      label: slot.omitted ? m.skipped : slot.aligned ? m.waiting : m.uncertain,
-    }));
-    const span = (text: string, range: { start: number; end: number }) => {
-      const at = offsets(text);
-      return { start: scalarOffset(range.start), end: scalarOffset(range.end),
-        text: text.slice(at.unit(range.start), at.unit(range.end)) };
-    };
-    return proposed.map(pair => ({
-      source: span(shown.source, pair.source), target: span(shown.target, pair.target!), label: '',
-    }));
-  }, [m, open, shown]);
-  const record = (action: 'align' | 'release' | 'pending' | 'omit') => {
-    doc.recordAlignment(sourceEditor.current?.selection() ?? null,
-      targetEditor.current?.selection() ?? null, action, shown);
+  const lanes = useMemo(() => open
+    ? documentOf(shown).query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' }) : null, [open, shown]);
+  type Range = [number, number];
+  const [pick, setPick] = useState<{ draft: typeof draft; source?: Range; target?: Range }>();
+  const selected = pick?.draft === shown && (pick.source || pick.target) ? pick : null;
+  const labels = { proposal: m.uncertain, linked: m.paired, changed: m.changedSource, pending: m.waiting,
+    omitted: m.skipped, uncertain: m.uncertain, loose: m.loose };
+  function span(side: 'source' | 'target', [a, b]: Range): Span {
+    const at = offsets(shown[side]);
+    return { start: scalarOffset(a), end: scalarOffset(b), text: shown[side].slice(at.unit(a), at.unit(b)) };
+  }
+  const range = (side: 'source' | 'target') => {
+    if (!lanes || !selected) return (side === 'source' ? sourceEditor : targetEditor).current?.selection() ?? null;
+    const lane = lanes[side === 'source' ? 0 : 1];
+    const r = selected[side];
+    return r ? span(side, [lane[r[0]]!.span[0], lane[r[1]]!.span[1]]) : null;
   };
+  function record(action: 'align' | 'order' | 'release' | 'pending' | 'omit') {
+    if (doc.recordAlignment(range('source'), range('target'), action, shown)) setPick(undefined);
+  }
+  function locate() {
+    if (doc.getSnapshot().draft !== shown) return;
+    for (const side of ['source', 'target'] as const) {
+      const place = range(side);
+      if (place) onJumpTo(side, place);
+      else (side === 'source' ? sourceEditor : targetEditor).current?.setCaret(scalarOffset(0), shown[side]);
+    }
+    setPick(undefined);
+  }
+  function column(side: 'source' | 'target', lane: AlignmentCell[], title: string) {
+    const r = selected?.[side];
+    return <div><strong>{title} · {lane.length}</strong>
+      <ol aria-label={title}>{lane.map((cell, i) => {
+        const active = !!r && r[0] <= i && i <= r[1];
+        const [a, b] = cell.span;
+        return <li key={a}>
+          <button type="button" className="secondary-button" aria-pressed={active} disabled={busy}
+            onClick={() => {
+              const value: Range | undefined = active ? undefined
+                : r && r[0] === r[1] ? [Math.min(r[0], i), Math.max(r[0], i)] : [i, i];
+              setPick({ ...selected, draft: shown, [side]: value });
+            }}>
+            <span className="pair-number">{i + 1} · {labels[cell.kind]}{cell.other === null ? '' : ' ' + (cell.other + 1)}</span>
+            <span dir="auto">{span(side, [a, Math.min(b, a + 160)]).text}{b - a > 160 ? '…' : ''}</span>
+          </button>
+        </li>;
+      })}</ol>
+    </div>;
+  }
   const summary = proposed.length ? s.compareOrder : unresolved.length
     ? fill(m.uncertainCount, { n: unresolved.length }) : m.pairing;
+  const both = !selected || !!(selected.source && selected.target);
+  const equal = selected?.source && selected.target && selected.source[1] - selected.source[0] === selected.target[1] - selected.target[0];
   return <div className={proposed.length ? 'pair-tools pair-check' : 'pair-tools'}>
     <div className="pair-header">
       <button type="button" className="text-button" aria-expanded={open} aria-controls="pair-list"
-        onClick={() => setOpen(!open)}>{summary}</button>
-      {proposed.length > 0 && <>
-        <span>{fill(s.checkOrder, { count: proposed.length })}</span>
-        <button type="button" className="secondary-button" disabled={busy}
-          onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>
-      </>}
+        onClick={() => { setOpen(!open); setPick(undefined); }}>{summary}</button>
+      {proposed.length > 0 && <span>{fill(s.checkOrder, { count: proposed.length })}</span>}
       {!!omitted.length && <span>{fill(m.skippedCount, { n: omitted.length })}</span>}
     </div>
     <div id="pair-list" hidden={!open}>
       <p>{m.alignmentIntro}</p>
+      {lanes && <div className="pair-lanes">
+        {column('source', lanes[0], m.sourceLabel)}
+        {column('target', lanes[1], m.targetLabel)}
+      </div>}
       <div className="pair-actions">
-        <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => record('pending')}>{m.alignmentPending}</button>
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => record('omit')}>{m.alignmentOmit}</button>
-        <button type="button" className="secondary-button" disabled={busy} onClick={() => record('release')}>{m.alignmentRemove}</button>
+        {!selected && proposed.length > 0 && <button type="button" disabled={busy}
+          onClick={() => { if (doc.confirmOrder(shown)) setOpen(false); }}>{s.confirmOrder}</button>}
+        {selected && <button type="button" className="secondary-button" disabled={busy} onClick={locate}>{m.locatePair}</button>}
+        {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
+        {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
+        {(!selected || (selected.source && !selected.target)) && <>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('pending')}>{m.alignmentPending}</button>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('omit')}>{m.alignmentOmit}</button>
+          <button type="button" className="secondary-button" disabled={busy} onClick={() => record('release')}>{m.alignmentRemove}</button>
+        </>}
       </div>
-      <ol aria-label={m.pairing}>
-        {rows.map(({ source, target, label }, index) => <li key={source.start}>
-          <button type="button" className="secondary-button" disabled={busy} onClick={() => {
-            if (doc.getSnapshot().draft !== shown) return;
-            onJumpTo('source', source);
-            if (target) onJumpTo('target', target);
-          }}>
-            <span className="pair-number">{index + 1}</span>
-            <span dir="auto">{source.text}</span>
-            <span dir="auto">{target?.text ?? label}</span>
-          </button>
-        </li>)}
-      </ol>
     </div>
   </div>;
 });
@@ -669,7 +693,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
-          {checkSubmit && <button type="submit" className={doc.resumableTranslate() === 'ask' ? 'secondary-button' : undefined} disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
+          {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && translateButton}
           {(phase === 'loading' || translating) && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.review.cancelWait}</button>}
         </>}

@@ -158,7 +158,7 @@ export function editText(
   const typing = host.rt.activeTypingTx;
   const canCoalesce = allowCoalesce && !open && !composing
     && typing !== null
-    && typing.side === side && !typed?.transfer
+    && typing.side === side && !typed?.transfer && !typed?.pasted
     && (typing.end === splice?.start || typing.end === splice?.oldEnd)
     && now - typing.at <= TYPING_COALESCE_MS
     && deltaLen <= 1
@@ -173,7 +173,7 @@ export function editText(
     serial = pushed.serial;
   }
   host.rt.future = [];
-  host.rt.activeTypingTx = allowCoalesce && !typed?.transfer && !composing && !open && deltaLen <= 1 && splice
+  host.rt.activeTypingTx = allowCoalesce && !typed?.transfer && !typed?.pasted && !composing && !open && deltaLen <= 1 && splice
     ? { side, at: now, serial, end: splice.newEnd } : null;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
@@ -239,11 +239,12 @@ export function recordAlignment(
   const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
   if (shown !== draft || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return false;
   const doc = documentOf(draft);
-  if (action !== 'confirm' && (!source || !source.text.trim() || (action === 'align' && !target?.text.trim()))) {
-    host.setState({ notice: action === 'align' ? 'alignmentHint' : 'selectSourceFirst' });
+  const both = action === 'align' || action === 'order';
+  if (action !== 'confirm' && (!source || !source.text.trim() || (both && !target?.text.trim()))) {
+    host.setState({ notice: both ? 'alignmentHint' : 'selectSourceFirst' });
     return false;
   }
-  const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: action === 'align' ? target : null }];
+  const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: both ? target : null }];
   if (!pairs.length) return false;
   const next: Draft = { ...draft, alignments: null };
   try {
@@ -253,7 +254,7 @@ export function recordAlignment(
     return false;
   }
   editDraft(host, next, {
-    confirm: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
+    confirm: 'alignmentRecorded', order: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
     pending: 'alignmentWaiting', omit: 'alignmentSkipped',
   }[action]);
   return true;

@@ -12,12 +12,6 @@ type Span = [number, number];
 const OTHER = '\\t\\v\\f\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const WHITE = `${OTHER}\\r\\n`;
 export const SPACE = new RegExp(`[${WHITE}]`);
-const ROWS = new RegExp(`[^${WHITE}](?:[^\\r\\n]*[^${WHITE}])?`, 'g');
-const _NEWLINE = /\r\n|\r|\n/g;
-const BLANK_LINE = new RegExp(`(?:\\r\\n|\\r(?!\\n)|\\n)[${OTHER}]*(?:\\r\\n|\\r|\\n)`);
-const _LINE = `[${OTHER}]*[^${WHITE}][^\\r\\n]*`;
-const PARAGRAPH = new RegExp(`${_LINE}(?:(?:\\r\\n|\\r|\\n)${_LINE})*`, 'g');
-
 
 export function lstrip(text: string): string {
   let at = 0;
@@ -32,17 +26,6 @@ export function rstrip(text: string): string {
 }
 
 export const strip = (text: string) => rstrip(lstrip(text));
-function bisect(list: readonly number[], value: number): number {
-  let low = 0;
-  let high = list.length;
-  while (low < high) {
-    const middle = (low + high) >> 1;
-    if (list[middle]! < value) low = middle + 1;
-    else high = middle;
-  }
-  return low;
-}
-
 export function bisectRight(list: readonly number[], value: number): number {
   let low = 0;
   let high = list.length;
@@ -52,9 +35,6 @@ export function bisectRight(list: readonly number[], value: number): number {
     else high = middle;
   }
   return low;
-}
-export function _rows(text: string): Span[] {
-  return Array.from(text.matchAll(ROWS), match => [match.index, match.index + match[0].length]);
 }
 export type SeedUnit = {
   start: number; end: number; left: number; right: number; baseline?: string | null; refs?: readonly Ref[];
@@ -72,33 +52,14 @@ export type DoneRow = {
   start: number; end: number; origin: 'machine' | 'human'; target?: string; baseline?: string; refs?: Ref[];
 };
 
-/**
- * A stretch of source with fewer paragraphs of translation than it has: only the person knows which are missing (notice
- * `short`). `paragraphs`: where each of its paragraphs is; `translated`: how many stand on the other side.
- */
-export type Short = { paragraphs: Span[]; translated: number };
-export type Rule = { split?: boolean; exact?: true; missing?: { start: number; count: number } };
-
-/**
- * What the paragraphs of a `Short` are called: `numbers` from 1 in the whole source, by paragraph, or by line where they are
- * lines of one paragraph.
- */
-export function numbered(source: string, { paragraphs }: Short): { unit: 'paragraph' | 'line'; numbers: number[] } {
-  const at = offsets(source);
-  const starts = _paragraphs(source).map(([a]) => at.point(a));
-  const numbers = paragraphs.map(([a]) => bisectRight(starts, a));
-  if (numbers.every((number, i) => !i || number > numbers[i - 1]!)) return { unit: 'paragraph', numbers };
-  const breaks = Array.from(source.matchAll(_NEWLINE), match => at.point(match.index));
-  return { unit: 'line', numbers: paragraphs.map(([a]) => bisect(breaks, a) + 1) };
-}
-function _paragraphs(text: string, blank = BLANK_LINE.test(text)): Span[] {
-  if (!blank) return _rows(text);
-  return Array.from(text.matchAll(PARAGRAPH), m => [m.index, m.index + m[0].length]);
-}
-export type Splice = { side: Side; start: number; end: number; text: string; transfer?: string; inferred?: boolean };
-export type PairAction = 'align' | 'release' | 'pending' | 'omit' | 'confirm';
+export type AlignmentCell = {
+  span: Span; other: number | null;
+  kind: 'proposal' | 'linked' | 'uncertain' | 'omitted' | 'loose' | 'pending' | 'changed';
+};
+export type Splice = { side: Side; start: number; end: number; text: string; transfer?: string; pasted?: boolean; inferred?: boolean };
+export type PairAction = 'align' | 'order' | 'release' | 'pending' | 'omit' | 'confirm';
 export type Plan = {
-  document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[]; short: Short[];
+  document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
 type Info = Readonly<{ id: string; linked: boolean; inferred: boolean; pending: boolean }>;
@@ -168,14 +129,11 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
 }
 
 const plans = new WeakMap<Document, Plan>();
-export function plan(doc: Document, rule: Rule = {}): Plan {
-  const m = rule.missing;
-  const found = !m && !rule.split && plans.get(doc);
+export function plan(doc: Document, { split = false } = {}): Plan {
+  const found = !split && plans.get(doc);
   if (found) return found;
-  const [snapshot, [info, value]] = doc.run<Omit<Plan, 'document'>>({ op: 'plan', missing: m && [m.start, m.count], split: rule.split });
-  const document = snapshot ? new Document(doc, snapshot, info!) : doc;
-  const result = { document, ...value };
-  if (!rule.split) plans.set(document, result);
+  const result = { document: doc, ...doc.query<Omit<Plan, 'document'>>({ op: 'plan', split }) };
+  if (!split) plans.set(doc, result);
   return result;
 }
 

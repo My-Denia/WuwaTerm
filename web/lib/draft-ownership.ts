@@ -3,7 +3,7 @@
 import type { TypedChanges } from './editor-coords.ts';
 import {
   Document, edit, offsets, plan, strip, translation_of,
-  type DoneRow, type Notice, type Rule, type Splice, type SeedUnit,
+  type DoneRow, type Notice, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
 import { diffSplice } from './semantic-run.js';
@@ -14,7 +14,7 @@ type DraftLike = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Side = 'source' | 'target';
 type Range = { start: number; end: number };
 export type TextChange = {
-  start: number; oldEnd: number; inserted: string; transfer?: string; inferred?: boolean;
+  start: number; oldEnd: number; inserted: string; transfer?: string; pasted?: boolean; inferred?: boolean;
 };
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
@@ -60,20 +60,10 @@ export const isTranslated = (draft: Draft): boolean => {
   return !pending.length && !unresolved.length;
 };
 
-/**
- * The same texts with what the person said of the paragraphs a translation lacks, and what was paired for it. A state of its
- * own: undone, it is asked again.
- */
-export function answered(draft: Draft, missing: NonNullable<Rule['missing']>): Draft {
-  const next = { ...draft, alignments: null };
-  setDocument(next, plan(documentOf(draft), { missing }).document);
-  return next;
-}
-
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
-export function changesFromEditor({ base, ranges, transfer }: TypedChanges): TextChange[] {
+export function changesFromEditor({ base, ranges, transfer, pasted }: TypedChanges): TextChange[] {
   const at = offsets(base);
-  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert, transfer }));
+  return ranges.map(({ from, to, insert }) => ({ start: at.point(from), oldEnd: at.point(to), inserted: insert, transfer: transfer || undefined, pasted }));
 }
 
 /** The change a splice of a writer made, read from the text it produced. */
@@ -85,8 +75,8 @@ export function changeOf(splice: { start: number; oldEnd: number; newEnd: number
 // CodeMirror changes are simultaneous in the previous text. Send the
 // descending ranges as one native operation without materializing each draft.
 function splices(side: Side, changes: readonly TextChange[]): Splice[] {
-  return Array.from(changes, ({ start, oldEnd, inserted, transfer, inferred }) =>
-    ({ side, start, end: oldEnd, text: inserted, transfer, inferred })).reverse();
+  return Array.from(changes, ({ start, oldEnd, inserted, transfer, pasted, inferred }) =>
+    ({ side, start, end: oldEnd, text: inserted, transfer, pasted, inferred })).reverse();
 }
 
 export function edited(doc: Document, side: Side, changes: readonly TextChange[]) {

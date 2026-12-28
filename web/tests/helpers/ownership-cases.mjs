@@ -35,7 +35,7 @@ export function played(item) {
     } else if (op === 'confirm_order') {
       assert.ok(plan(doc).proposed.length);
       doc = realign(doc, plan(doc).proposed, 'confirm');
-    } else if (op === 'plan') doc = plan(doc, step.missing ? { missing: step.missing } : undefined).document;
+    } else if (op === 'plan') plan(doc);
     else if (op === 'confirm') {
       const unit = doc.query({ op: 'memory' })[step.index];
       assert.ok(unit.trusted);

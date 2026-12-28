@@ -208,16 +208,17 @@ footer div { display:flex; gap:20px; }
 .pair-header .text-button::before { content:'▸'; margin-inline-end:6px; }
 .pair-header .text-button[aria-expanded=true]::before { content:'▾'; }
 .pair-actions { gap:6px; margin-block:10px; }
-.pair-tools ol { max-height:36vh; overflow:auto; overscroll-behavior:contain; }
-.pair-tools li { content-visibility:auto; contain-intrinsic-height:auto 46px; }
-.pair-tools li button { display:grid; width:100%; grid-template-columns:2.4em repeat(2,minmax(0,1fr)); gap:4px 14px; color:var(--text); border:0; border-top:1px solid var(--line); border-radius:0; text-align:start; padding:10px 8px; line-height:1.6; font-size:14px; min-height:46px; }
+.pair-lanes { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin-top:12px; }
+.pair-tools ol { max-height:clamp(150px,34dvh,420px); overflow:auto; overscroll-behavior:contain; list-style:none; padding:0; margin:4px 0; }
+.pair-tools li { content-visibility:auto; contain-intrinsic-height:auto 64px; }
+.pair-tools li button { display:grid; grid-template-columns:minmax(0,1fr); width:100%; color:var(--text); background:transparent; border:1px solid transparent; border-top-color:var(--line); border-radius:0; text-align:start; padding:8px; line-height:1.5; font-size:14px; min-height:52px; }
 .pair-tools li button:is(:hover,:focus-visible) { background:var(--hover-overlay); outline-offset:-2px; }
+.pair-tools li button[aria-pressed=true] { background:color-mix(in srgb,var(--accent) 9%,transparent); border-color:var(--accent); border-radius:6px; }
 .pair-tools li span { overflow-wrap:anywhere; white-space:pre-wrap; }
-.pair-tools li span:last-child { color:var(--accent); }
-.pair-number { text-align:end; font-variant-numeric:tabular-nums; }
+.pair-number { font-size:12px; font-variant-numeric:tabular-nums; }
+.pair-tools [aria-pressed=true] .pair-number { color:var(--accent); }
 @media (max-width:700px) {
-  .pair-tools li button { grid-template-columns:2em minmax(0,1fr); column-gap:9px; }
-  .pair-number { grid-row:span 2; }
+  .pair-lanes { gap:6px; }
   .pair-header { gap:4px 10px; }
   .pair-header span { flex-basis:100%; }
 }

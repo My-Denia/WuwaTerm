@@ -12,7 +12,7 @@ import {
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
 import { changeOf, editedByHand, followDraft, isBrokenPair, startDocument } from './draft-ownership.ts';
-import type { PairAction, Rule } from './ownership.ts';
+import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -1071,7 +1071,7 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | 'ask' | null {
+  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | null {
     return tmResumableTranslate(this.host, d, last);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
@@ -1091,7 +1091,7 @@ export class WorkbenchController {
     }
     runStartTerm(this.host, onlyIndices);
   }
-  startTranslateRun(missing?: Rule['missing']): Promise<void> { return tmStartTranslateRun(this.host, missing); }
+  startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
   /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
   retranslationReplaces(view?: PairView): number {
