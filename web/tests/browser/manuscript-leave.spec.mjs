@@ -1,3 +1,4 @@
+import { lane, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { expectEditorValue, fillEditor, readEditorSelection, openMoreLookups } from '../helpers/editor.mjs';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
@@ -342,8 +343,10 @@ test('compare imported pairs and locate the second identical translation before 
   await page.getByLabel('选择稿件文件').setInputFiles({
     name: 'pairs.json', mimeType: 'application/json', buffer: Buffer.from(text),
   });
-  await page.getByText('逐组对照，点选后定位正文').click();
-  await page.locator('.pair-check li button').nth(1).click();
+  await openPairs(page);
+  await lane(page, 'source').nth(1).click();
+  await lane(page, 'target').nth(1).click();
+  await page.getByRole('button', { name: '定位到正文' }).click();
   await expect.poll(async () => (await readEditorSelection(page, '#review-source')).text).toBe('乙');
   await expect.poll(async () => (await readEditorSelection(page, '#review-target')).start).toBe(6);
   await page.getByRole('button', { name: '确认按顺序对应' }).click();

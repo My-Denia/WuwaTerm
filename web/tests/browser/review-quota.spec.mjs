@@ -1,3 +1,4 @@
+import { openPairs, lane } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor } from '../helpers/editor.mjs';
@@ -112,8 +113,9 @@ test('a full review quota disables the two admission buttons and leaves local ac
   }
   await fillEditor(page, '#review-source', '今汐在。');
   await expect(page.getByRole('button', { name: '撤销修订', exact: true })).toBeEnabled();
-  await page.locator('.alignment-panel > summary').click();
-  await expect(page.getByRole('button', { name: '确认选中范围对应', exact: true })).toBeEnabled();
+  await openPairs(page);
+  await lane(page, 'source').first().click();
+  await expect(page.getByRole('button', { name: '跳过选段', exact: true })).toBeEnabled();
 
   await switchTo(page, 'English');
   expect(await cellStrongText(page, 'Checks today')).toBe('0 / 60');

@@ -1,3 +1,4 @@
+import { pairAsOne } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { fillEditor, readEditorSelection, readEditorValue } from '../helpers/editor.mjs';
@@ -243,8 +244,7 @@ for (const viewport of [
       const reviews = await open(page, preservationReportFor);
       await fillEditor(page, '#review-source', SOURCE);
       await fillEditor(page, '#review-target', TARGET);
-      await page.locator('.alignment-panel > summary').click();
-      await page.getByRole('button', { name: '确认全文为一个对应段', exact: true }).click();
+      await pairAsOne(page);
       await page.getByRole('button', { name: '检查术语', exact: true }).click();
       await expect(page.locator('.review-current')).toBeVisible();
       await page.getByRole('button', { name: '全部 4', exact: true }).click();

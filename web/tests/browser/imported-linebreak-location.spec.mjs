@@ -1,3 +1,4 @@
+import { openPairs, lane } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { openManuscript, revealAction } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, readEditorSelection, readEditorValue, setEditorSelection, openReview } from '../helpers/editor.mjs';
@@ -81,21 +82,23 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
     const start = val.indexOf(term);
     await setEditorSelection(page, selector, start, start + term.length);
   }
-  await page.locator('.alignment-panel > summary').click();
-  await page.locator('.alignment-panel .actions button').first().click();
-  await expect(page.locator('.alignment-row')).toHaveCount(1);
+  await openPairs(page);
+  await page.locator('.pair-selection summary').click();
+  const pair = page.locator('.pair-selection').getByRole('button', { name: '配成一组' });
+  await pair.click();
+  await expect(lane(page, 'source').filter({ hasText: '已对应' })).toContainText(['今汐']);
   const saved = JSON.parse((await download(page, '保存稿件')).toString());
   const expected = fixture(source, target).report.findings[0];
   expect(saved.alignments).toEqual([{ source: expected.source_span, target: expected.target_span }]);
   expect(saved.source).toBe(source);
   expect(saved.target).toBe(target);
   // A selected range spanning a normalized newline must retain raw CRLF text.
-  await page.getByRole('button', { name: '清空对应', exact: true }).click();
+  // The full selection replaces the inner link in one step.
   for (const selector of ['#review-source', '#review-target']) {
     const val = await readEditorValue(page, selector);
     await setEditorSelection(page, selector, 0, val.length);
   }
-  await page.getByRole('button', { name: '确认选中范围对应', exact: true }).click();
+  await pair.click();
   const whole = JSON.parse((await download(page, '保存稿件')).toString());
   expect(whole.alignments).toEqual([{
     source: { start: 0, end: Array.from(source).length, text: source },
