@@ -108,6 +108,45 @@ test('1. enabling with existing content saves immediately, and restoring drafts 
   expect(afterH.drafts.some(d => d.text.includes('稿件丙'))).toBe(true);
 });
 
+test('undoing an edit before disk confirmation keeps the restored version on disk', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '稿件甲：今汐在今州城巡视。');
+  await fillEditor(page, '#review-target', 'First revision.');
+  await page.getByTestId('local-draft-toggle').check();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+
+  await page.evaluate(() => {
+    const proto = IDBTransaction.prototype;
+    const done = Object.getOwnPropertyDescriptor(proto, 'oncomplete');
+    Object.defineProperty(proto, 'oncomplete', {
+      ...done,
+      set(fn) {
+        if (this.mode === 'readwrite' && this.objectStoreNames.contains('drafts')) {
+          Object.defineProperty(proto, 'oncomplete', done);
+          done.set.call(this, event => { window.finishCommit = () => fn.call(this, event); });
+        } else done.set.call(this, fn);
+      },
+    });
+  });
+  await fillEditor(page, '#review-target', 'Edits that will be undone.');
+  await page.waitForFunction(() => typeof window.finishCommit === 'function');
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'First revision.');
+  // Force the same flush as switching tabs, even before the idle timer.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await expect(page.getByTestId('local-draft-status')).not.toContainText('已暂存到当前浏览器');
+  await page.evaluate(() => {
+    delete document.visibilityState;
+    window.finishCommit();
+  });
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  await expect.poll(async () => (await readStorage(page)).drafts.map(d => JSON.parse(d.text).target))
+    .toEqual(['First revision.']);
+});
+
 test('2. continuous typing flushes to disk within the 5s max-wait without pausing', async ({ page }) => {
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();

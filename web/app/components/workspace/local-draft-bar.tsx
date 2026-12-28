@@ -84,7 +84,7 @@ export function LocalDraftBar({
     statusLine = fill(ld.savedAt, { time: formatDraftTimestamp(savedAt, lang) });
   } else if (status === 'cleared') statusLine = ld.cleared;
 
-  const showClear = enabled && (status === 'saved' || recoverable.length > 0 || Boolean(errorLine));
+  const showClear = enabled && (savedAt !== null || recoverable.length > 0 || Boolean(errorLine));
   const primary = recoverable.slice(0, VISIBLE_RECOVERY_LIMIT);
   const folded = recoverable.slice(VISIBLE_RECOVERY_LIMIT);
 

@@ -1149,7 +1149,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
           waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
-          localDraft={localDraft}
+          localDraft={localDraft.status === 'saved' && holdsWork && !manuscriptSavedLocally
+            ? { ...localDraft, status: 'saving' } : localDraft}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
           termbaseFeedback={termbase.termbaseFeedback} editorLayout={editorLayout}
           onToggleEditorLayout={() => setEditorLayout(prev => (prev === 'split' ? 'stacked' : 'split'))}
