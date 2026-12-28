@@ -59,6 +59,41 @@ test('a delayed retranslation of the second copy leaves the edited first copy al
   expect(asked(rec)).toEqual([text, text, text]);
 });
 
+test('only the lost occurrence can pass the replacement dialog when the daily pool is empty', async ({ page }) => {
+  const pool = { translations: 1 };
+  const rec = await openWorkbench(page, { pool, translateFailures: { 1: failure(502, 'upstream_network_error') } });
+  const runs = [];
+  page.on('request', request => {
+    if (request.url().endsWith('/api/documents/translations')) runs.push(request.headers()['x-wuwaterm-translation-run']);
+  });
+  const text = zhParagraph(1);
+  const target = 'Jinhsi came.';
+  const file = serializeWorkfile({
+    source: [text, text].join('\n\n'), target: [target, target].join('\n\n'), direction: 'en', choices: [], history: [],
+    alignments: [0, 1].map(i => {
+      const span = s => ({ start: i * (s.length + 2), end: i * (s.length + 2) + s.length, text: s });
+      return { source: span(text), target: span(target) };
+    }),
+  });
+  await page.getByLabel('选择稿件文件').setInputFiles({ name: 'saved.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+  await expectEditorValue(page, '#review-target', [target, target].join('\n\n'));
+  await openReview(page);
+  const retranslate = i => chips(page).nth(i).getByRole('button', { name: S.segRetranslate, exact: true });
+  const confirm = page.getByRole('dialog').getByRole('button', { name: '替换并翻译', exact: true });
+  await retranslate(1).click();
+  pool.translations = 0;
+  await confirm.click();
+  await expect.poll(() => rec.translations.length).toBe(1);
+  await expect(retranslate(0)).toBeDisabled();
+  await expect(retranslate(1)).toBeEnabled();
+  await retranslate(1).click();
+  await confirm.click();
+  await expectEditorValue(page, '#review-target', target + '\n\nTranslated 2.');
+  expect(runs[0]).toBeTruthy();
+  expect(runs).toEqual([runs[0], runs[0]]);
+  await expect(retranslate(1)).toBeDisabled();
+});
+
 test('single line breaks on one side need a manual split, and one click turns every line into a paragraph', async ({ page }) => {
   await openWorkbench(page);
   const paragraphs = [1, 2, 3].map(i => zhParagraph(i));

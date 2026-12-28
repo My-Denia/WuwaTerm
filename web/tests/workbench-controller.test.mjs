@@ -1741,7 +1741,11 @@ test('an interrupted retranslation follows only the same saved occurrence after 
   doc.dispose();
   doc = open();
   assert.equal((await doc.importFile(makeDraftFile(saved), { localDraft: true })).status, 'imported');
-  assert.deepEqual([...doc.pendingPairs(doc.getSnapshot().draft, slots())], [7]);
+  const poolView = { kind: 'success', data: { translation_enabled: true, translations: { remaining: 0 }, characters: { remaining: 0 } } };
+  assert.equal(doc.translationClosed(poolView), true);
+  assert.equal(doc.translationClosed(poolView, slots()[0]), true);
+  assert.equal(doc.translationClosed(poolView, slots()[1]), false);
+  assert.equal(doc.translationClosed({ ...poolView, data: { ...poolView.data, translation_enabled: false } }, slots()[1]), true);
   await doc.translatePair(slots()[1]);
   assert.equal(doc.getSnapshot().draft.target, 'A 🌙\n\nEN 今汐');
   assert.equal(runs[0], runs[1]);

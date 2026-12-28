@@ -155,8 +155,8 @@ type Props = {
 
 /** Read editor selections on demand. Opening the list is the only action
  * that materialises previews for the manuscript. */
-const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, translationClosed }:
-  Pick<Props, 'pairingOpen' | 'setPairing' | 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'translationClosed'> & {
+const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, doc, lang, draft, sourceEditor, targetEditor, onJumpTo, onTranslateSegment, disabled, pool }:
+  Pick<Props, 'pairingOpen' | 'setPairing' | 'doc' | 'lang' | 'sourceEditor' | 'targetEditor' | 'onJumpTo' | 'onTranslateSegment' | 'pool'> & {
     draft: WorkbenchSnapshot['draft']; disabled: boolean;
   }) {
   const m = msg(lang).review;
@@ -281,6 +281,8 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const divide = single ?? unit;
   const paired = unit?.other != null && (unit.kind === 'linked' || unit.kind === 'changed')
     ? lanes?.[1][unit.other] : null;
+  const part = unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT
+    ? { index, sourceSpan: span('source', unit.span), targetSpan: paired ? span('target', paired.span) : null } : null;
   const splitGroup = !!divide?.divisions && divide.other !== null && lanes && <button type="button" className="secondary-button" disabled={busy}
       onClick={() => {
         const target = lanes[1][divide.other!];
@@ -289,11 +291,9 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const commands = <>
     {peer && (cell?.kind === 'proposal' || cell?.kind === 'changed') &&
       <button type="button" disabled={busy} onClick={() => record('align')}>{m.confirmThisPair}</button>}
-    {unit && typeof index === 'number' && (paired || unit.kind === 'pending') && unit.span[1] - unit.span[0] <= SEGMENT_LIMIT &&
-      <button type="button" disabled={busy || translationClosed} onClick={() => {
-        if (doc.getSnapshot().draft !== shown) return;
-        onTranslateSegment({ index, sourceSpan: span('source', unit.span), targetSpan: paired ? span('target', paired.span) : null });
-      }}>{paired ? s.segRetranslate + ' ↔ ' + (unit.other! + 1) : s.segTranslate}</button>}
+    {part && <button type="button" disabled={busy || doc.translationClosed(pool, part)} onClick={() => {
+      if (doc.getSnapshot().draft === shown) onTranslateSegment(part);
+    }}>{paired ? s.segRetranslate + ' ↔ ' + (unit!.other! + 1) : s.segTranslate}</button>}
     {both && (!selected || (equal && selected.source![0] !== selected.source![1])) &&
       <button type="button" className="secondary-button" disabled={busy} onClick={() => record('order')}>{m.pairOrder}</button>}
     {both && <button type="button" className="secondary-button" disabled={busy || !shown.target.trim()} onClick={() => record('align')}>{m.alignmentConfirm}</button>}
@@ -806,7 +806,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         pairingOpen={pairingOpen} setPairing={setPairing}
         disabled={semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading'}
         sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
-        onTranslateSegment={onTranslateSegment} translationClosed={translationClosed} />}
+        onTranslateSegment={onTranslateSegment} pool={pool} />}
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}

@@ -16,6 +16,7 @@ import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
+import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
 import { emptyStructure } from './structure-layer.ts';
@@ -1084,17 +1085,25 @@ export class WorkbenchController {
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
     return translateInReviewDocument(this.host, { ...options, replace: true });
   }
-  /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
-  translationPending(): boolean { return this.rt.translationNumber.pending(); }
+  /** The quota can be empty while a specific delivery is still owed. */
+  translationClosed(pool: PoolView, view?: PairView | TranslationPart): boolean {
+    if (pool.kind !== 'success') return false;
+    if (!pool.data.translation_enabled) return true;
+    if (pool.data.translations.remaining && pool.data.characters.remaining) return false;
+    return view ? !this.pendingPairs(this.state.draft, [view]).has(view) : !this.rt.translationNumber.pending();
+  }
 
   pendingPairs(draft: Draft, views: readonly (PairView | TranslationPart)[]) {
-    const pending = new Set<number>();
+    const pending = new Set<PairView | TranslationPart>();
     const numbers = this.rt.translationNumber.pendingPairs();
     if (numbers.size) {
-      const parts = views.map(translationPart).filter(part => part !== null);
+      const candidates = views.flatMap(view => {
+        const part = translationPart(view);
+        return part ? [{ view, part }] : [];
+      });
       const prefix = directionOf(draft) + '.';
-      translationKeys(draft, parts).forEach((key, i) => {
-        if (key && numbers.has(prefix + key)) pending.add(parts[i]!.sourceSpan.start);
+      translationKeys(draft, candidates.map(c => c.part)).forEach((key, i) => {
+        if (key && numbers.has(prefix + key)) pending.add(candidates[i]!.view);
       });
     }
     return pending;

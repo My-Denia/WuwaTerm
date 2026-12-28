@@ -69,7 +69,7 @@ const SQL = `WITH admission AS MATERIALIZED (
     AND (?2=0 OR (CASE WHEN day_key=excluded.day_key THEN terms_used ELSE 0 END) < ?7)
     AND (?1=0 OR CASE
       WHEN (SELECT resend FROM admission) THEN resends_used < ?8 AND
-        CASE WHEN ?15 IS NOT NULL THEN json_extract(receipts, '$."' || ?15 || '"') > 0 ELSE ${OWED('?13', '?14')} END
+        COALESCE(json_extract(receipts, '$."' || ?15 || '"') > 0, ${OWED('?13', '?14')})
       ELSE (CASE WHEN day_key=excluded.day_key THEN character_used ELSE 0 END)+?3<=?9
         OR (day_key=excluded.day_key AND ${OWED('?13', '?14')}) END)
     AND (?4=0 OR (CASE WHEN day_key=excluded.day_key THEN meta_used ELSE 0 END) < ?10)
@@ -78,9 +78,10 @@ const SQL = `WITH admission AS MATERIALIZED (
 
 const SNAPSHOT_SQL = `SELECT unixepoch() AS clock, ${COUNTERS.map(name => `COALESCE(${name},0) AS ${name}`).join(', ')},
   COALESCE(day_key=unixepoch()/86400 AND ${OWED('?1', '?2')}, 0) AS owed,
-  CASE WHEN day_key=unixepoch()/86400 AND length(?1)=48 THEN json_extract(receipts, '$."' || ?1 || '"') END AS sends
+  CASE WHEN day_key=unixepoch()/86400 THEN json_extract(receipts, '$."' || ?3 || '"') END AS sends
   FROM (SELECT 1) LEFT JOIN shared_pool ON id=1`;
-const readPool = (environment, key = null, received = '') => bounded(() => environment.DB.prepare(SNAPSHOT_SQL).bind(key, received).first());
+const readPool = (environment, key = null, received = '', exact = null) =>
+  bounded(() => environment.DB.prepare(SNAPSHOT_SQL).bind(key, received, exact).first());
 
 function validRow(row, environment) {
   if (!row || typeof row !== 'object') return false;
@@ -184,7 +185,7 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
     return deny('shared_pool_unavailable');
   }
   if (row !== null) {
-    if (!validRow(row, environment) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
+    if (!validRow(row, environment) || (kind === 'translations' && ![0, 1].includes(row.paid_only)) || row.second_key !== row.clock || row.minute_key !== Math.floor(row.clock / 60) || row.day_key !== Math.floor(row.clock / 86400)) return deny('shared_pool_unavailable');
     return { ok: true, left: limits.charactersPerDay - row.character_used, paidOnly: row.paid_only === 1 };
   }
   // The admission answered and declined, so the database is demonstrably live;
@@ -194,7 +195,7 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
   // claimed unavailability the database had just disproved. Busy with the
   // shortest retry tells the truth and keeps the refusal class stable.
   try {
-    const current = await readPool(environment, exact || key, receivedKeys);
+    const current = await readPool(environment, key, receivedKeys, exact);
     if (!validRow(current, environment)) return deny('shared_pool_unavailable');
     const s = snapshot(current, environment); const untilDay = 86400 - current.clock % 86400;
     if (exact && current.sends != null && (!current.sends || current.resends_used >= limits.translationsPerDay)) {
