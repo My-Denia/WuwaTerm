@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { isTranslated, noticesToSay, planOf } from '../../../lib/draft-ownership.ts';
+import { documentOf, isTranslated, noticesToSay } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/editor-coords';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -96,10 +96,9 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const resumeHint = useMemo(() => {
     if (!offer) return s.translateResumeHint;
-    const { pending } = planOf(deferred.draft);
-    const hasReplace = pending.some(slot => !!slot.replace);
-    if (!hasReplace) return s.translateResumeHint;
-    return pending.every(slot => !!slot.replace) ? s.translateRetranslateChangedHint : s.translateResumeAndChangedHint;
+    const { insert, replace } = documentOf(deferred.draft).overview;
+    if (!replace) return s.translateResumeHint;
+    return insert ? s.translateResumeAndChangedHint : s.translateRetranslateChangedHint;
   }, [offer, deferred.draft, s]);
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.

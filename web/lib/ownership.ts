@@ -60,10 +60,13 @@ export type AlignmentCell = {
 export type Splice = { side: Side; start: number; end: number; text: string; transfer?: string; pasted?: boolean; inferred?: boolean };
 export type PairAction = 'align' | 'order' | 'release' | 'pending' | 'omit' | 'confirm';
 export type Plan = {
-  document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[];
+  pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
-type Info = Readonly<{ id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; segmented: boolean }>;
+type Info = Readonly<{ id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean }>;
+type Overview = Readonly<{
+  notices: Notice[]; proposed: number; omitted: number; unresolved: number; insert: boolean; replace: boolean;
+}>;
 type Texts = { source: string; target: string };
 
 function key() {
@@ -88,6 +91,12 @@ export class Document {
     this.request = request;
   }
   get inferred() { return this.info.inferred; }
+  // These views live only as long as the immutable revision they describe.
+  // Showing progress must not retain every completed translation on undo.
+  #overview?: Overview;
+  #plan?: Plan;
+  get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
+  get planned() { return this.#plan ??= this.query<Plan>({ op: 'plan' }); }
   static open(source: string, target: string, fields: object) {
     const [snapshot, [info]] = editorKernel().manuscript<Info, null>(null,
       { op: 'open', key: key(), source, target, ...fields });
@@ -140,13 +149,8 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
   return new Document(texts, snapshot!, info!, doc.request);
 }
 
-const plans = new WeakMap<Document, Plan>();
 export function plan(doc: Document, { split = false } = {}): Plan {
-  const found = !split && plans.get(doc);
-  if (found) return found;
-  const result = { document: doc, ...doc.query<Omit<Plan, 'document'>>({ op: 'plan', split }) };
-  if (!split) plans.set(doc, result);
-  return result;
+  return split ? doc.query<Plan>({ op: 'plan', split }) : doc.planned;
 }
 
 export function translation_of(doc: Document, a: number, b: number): Span | [] | null {
@@ -156,7 +160,7 @@ export function translation_of(doc: Document, a: number, b: number): Span | [] |
 export function asked(doc: Document, request: unknown): boolean {
   return request != null && request === doc.request && doc.query<boolean>({ op: 'asked' });
 }
-export function mark({ document }: Plan, request: unknown, scope?: readonly { start: number; end: number }[], over?: Span) {
+export function mark(document: Document, request: unknown, scope?: readonly { start: number; end: number }[], over?: Span) {
   if (request == null) throw new Error('Missing translation request');
   return document.change({ op: 'mark', over, ranges: scope?.map(r => [r.start, r.end]) }, document, request);
 }

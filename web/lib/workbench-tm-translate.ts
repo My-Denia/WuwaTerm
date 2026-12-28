@@ -82,7 +82,7 @@ function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
   if (plan.staged) {
     return draft === plan.staged.base;
   }
-  return !draft.target.trim() || planOf(draft).pending.length > 0;
+  return !draft.target.trim() || documentOf(draft).info.resumable;
 }
 
 /** Whether the run in memory can go on where it paused or stopped. The same test `sendTranslate` makes before each unit. */
@@ -115,7 +115,7 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 /** An unfinished run may be retried independently. A new run may only
  * fill the locations the current manuscript still offers. */
 export function resumableTranslate(d: Draft): 'known' | null {
-  return d.target.trim() && planOf(d).pending.length ? 'known' : null;
+  return d.target.trim() && documentOf(d).info.resumable ? 'known' : null;
 }
 
 /**
@@ -276,14 +276,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (!runCanWrite(plan, host.getState().draft)) return targetChanged();
   const working = () => plan.staged?.draft ?? host.getState().draft;
   const sentDraft = working();
-  const planned = planUnits(documentOf(sentDraft), { split: !!host.getState().structuredFormat });
+  const snapshot = documentOf(sentDraft);
+  const planned = planUnits(snapshot, { split: !!host.getState().structuredFormat });
   const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
     finishDone();
     return;
   }
   const request = ++requests;
-  setDocument(sentDraft, mark(planned, request, scope));
+  setDocument(sentDraft, mark(snapshot, request, scope));
   const body = documentBody(host, {
     draft: sentDraft,
     to: plan.direction,
@@ -425,23 +426,21 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           return false;
         }
         if (deliveredCount > 0 && host.getState().run.phase === 'paused') return 'pause';
-        const typed = host.getState().draft;
-        if (sourceEdited(typed)) {
-          const doc = documentOf(typed);
-          if (doc.request !== request || !doc.query({ op: 'preview', range: [unit.start, unit.end] })) {
-            skipped = true;
-            return 'pause';
-          }
+        // A staged replacement still shows the original. Its first draft
+        // goes above it. Later offsets exist only in the staged document.
+        if (plan.staged) {
+          if (!plan.staged.draft.target) liveDraft = draftSlot(host, 0);
+          return;
         }
-        // A staged run still has the previous translation on screen. When all of it is being replaced, the draft of the first
-        // unit goes above it; with reused segments not yet written, the draft's offset is not on screen, so none shows.
-        if (plan.staged?.draft.target) return;
-        const latest = host.getState().draft;
-        const at = plan.staged ? 0
-          : latest.source === sentDraft.source
-            ? planOf(latest).pending.find(slot => slot.start <= unit.core_start && unit.core_end <= slot.end)?.at
-            : undefined;
-        if (at !== undefined) liveDraft = draftSlot(host, at);
+        const typed = host.getState().draft;
+        const doc = documentOf(typed);
+        const place = doc.request === request
+          ? doc.query<{ at: number } | null>({ op: 'preview', range: [unit.start, unit.end] }) : null;
+        if (!place && sourceEdited(typed)) {
+          skipped = true;
+          return 'pause';
+        }
+        if (place) liveDraft = draftSlot(host, place.at);
       },
       draft: text => { if (live()) liveDraft?.write(text); },
       segment: async (segment, start) => {
@@ -475,9 +474,9 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    const remaining = planOf(working()).pending.length;
+    const remaining = documentOf(working()).info.resumable;
     if (!remaining && plan.staged) return targetChanged();
-    if (handledCount > 0 && remaining === 0) {
+    if (handledCount > 0 && !remaining) {
       finishDone();
       return;
     }
@@ -485,13 +484,13 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       host.failRun({ type: 'failed', key: item.key, ...inOrder(runFailure(result.response, result.body)), now: host.clock.now() });
       return;
     }
-    if (remaining > 0 && handledCount === 0 && skipped) {
+    if (remaining && handledCount === 0 && skipped) {
       fail('translateSourceChanged');
       host.commit({ semantic: x => x, notice: 'sem:translateSourceChanged', remember: false });
       return;
     }
     if (remaining && !handledCount && plan.staged) return fail(thrownCode(new StreamCutError()));
-    if (remaining === 0 || handledCount === 0) {
+    if (!remaining || handledCount === 0) {
       finishDone();
       return;
     }
@@ -501,7 +500,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    if (!plan.staged && handledCount > 0 && planOf(host.getState().draft).pending.length === 0) {
+    if (!plan.staged && handledCount > 0 && !documentOf(host.getState().draft).info.resumable) {
       finishDone();
       return;
     }
@@ -924,8 +923,9 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   }
   const abort = new AbortController();
   const request = ++requests;
-  const planned = planOf(state.draft);
-  const sent = mark(planned, request, [range], region ? [region.start, region.end] : undefined);
+  const snapshot = documentOf(state.draft);
+  const planned = snapshot.planned;
+  const sent = mark(snapshot, request, [range], region ? [region.start, region.end] : undefined);
   setDocument(state.draft, sent);
   const pair = {
     abort: () => abort.abort(),

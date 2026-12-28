@@ -44,10 +44,7 @@ export function startDocument(draft: DraftLike): void {
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
 /** Whether nothing of the source is left to translate or to ask about. */
-export const isTranslated = (draft: Draft): boolean => {
-  const { pending, unresolved } = planOf(draft);
-  return !pending.length && !unresolved.length;
-};
+export const isTranslated = (draft: Draft): boolean => !documentOf(draft).info.pending;
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
 export function changesFromEditor({ base, ranges, transfer, pasted }: TypedChanges): TextChange[] {
@@ -181,7 +178,7 @@ export function sameOwnershipForPairing(before: Draft, after: Draft) {
   return before === after || documentOf(before).revision === documentOf(after).revision;
 }
 
-export const noticesToSay = (draft: Draft): readonly Notice[] => planOf(draft).notices;
+export const noticesToSay = (draft: Draft): readonly Notice[] => documentOf(draft).overview.notices;
 
 const states = new WeakMap<object, TranslationState>();
 
