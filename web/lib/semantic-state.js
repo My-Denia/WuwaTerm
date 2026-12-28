@@ -8,7 +8,7 @@
 import { diffSplice, mapRegion, mapSpan, placeSegmentIssues, segmentKey } from './semantic-run.js';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
-import { emptyLong, reconcileLong, recordView, segmentInputs, termSegmentKey } from './long-review.ts';
+import { emptyLong, reconcileLong, recordView, reviewIndex, segmentInputs } from './long-review.ts';
 import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
@@ -92,7 +92,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
       : null;
     const edited = !result && hasResults && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
     return {
-      pair, sCore, tCore, key, itemKey: `${key}#${ordinal}`, termKey: termSegmentKey(index, item),
+      pair, sCore, tCore, key, itemKey: `${key}#${ordinal}`,
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
       ...(item.manualReason ? { manualReason: item.manualReason } : {}),
     };
@@ -102,27 +102,27 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
 
 /** Place a returned segment on the current draft, preserving unrelated edits. */
 export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, key, sourceRevision, targetRevision, imported = false }) {
-  if (directionOf(current) !== directionOf(sentDoc) || JSON.stringify(current.alignments) !== JSON.stringify(sentDoc.alignments)) return null;
-  const sourceEdit = diffSplice(sentDoc.source, current.source);
-  const targetEdit = diffSplice(sentDoc.target, current.target);
+  const index = reviewIndex(sentDoc, pair.index, current);
+  if (index === null) return null;
+  const { range } = segmentInputs(current).items[index];
   const region = {
-    source: mapRegion({ start: pair.source.core_start, end: pair.source.core_end }, sourceEdit),
-    target: mapRegion({ start: pair.target.core_start, end: pair.target.core_end }, targetEdit),
+    source: { start: range.source_start, end: range.source_end },
+    target: { start: range.target_start, end: range.target_end },
   };
-  const slice = (text, range) => Array.from(text).slice(range.start, range.end).join('');
-  if (slice(current.source, region.source) !== sentSource || slice(current.target, region.target) !== sentTarget) return null;
   const result = { id, segmentKey: key, index: pair.index, sentSource, sentTarget, report, imported,
     doc: { source: sentDoc.source, target: sentDoc.target, sourceRevision, targetRevision }, region };
-  const follow = (span, edit, text) => span === null ? null : edit ? mapSpan(span, edit, text) : span;
+  const follow = (span, side) => {
+    if (!span) return null;
+    const delta = region[side].start - pair[side].core_start;
+    return { ...span, start: span.start + delta, end: span.end + delta };
+  };
   const placed = placeSegmentIssues({ report, pair }).map(issue => {
     const live = {
-      source_span: follow(issue.source_span, sourceEdit, current.source),
-      target_span: follow(issue.target_span, targetEdit, current.target),
-      suggestion_span: follow(issue.suggestion?.target_span ?? null, targetEdit, current.target),
+      source_span: follow(issue.source_span, 'source'),
+      target_span: follow(issue.target_span, 'target'),
+      suggestion_span: follow(issue.suggestion?.target_span, 'target'),
     };
-    const stale = (issue.source_span !== null && live.source_span === null) || (issue.target_span !== null && live.target_span === null)
-      || (issue.suggestion !== null && live.suggestion_span === null);
-    return { id: `${id}:${issue.id}`, resultId: id, issue, occurrence: placedOccurrence(result, issue), live, stale };
+    return { id: `${id}:${issue.id}`, resultId: id, issue, occurrence: placedOccurrence(result, issue), live, stale: false };
   });
   return { result, placed };
 }

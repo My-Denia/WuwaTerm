@@ -11,7 +11,7 @@ import {
   itemDisplayState, runProgress,
 } from '../../lib/semantic-run.js';
 import {
-  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, sessionReviewFeatures, splitAmbiguousSegments,
+  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, reviewIndex, sessionReviewFeatures, splitAmbiguousSegments,
   summarizeTermCandidates, termGroupCounts, termPlan, termSegments, uncheckedTermSegments,
 } from '../../lib/long-review.ts';
 import { layerTwoCounts, layerTwoRows, structureViews } from '../../lib/structure-layer';
@@ -556,12 +556,15 @@ export function SemanticWorkbench(props: Props) {
     [panelActive, long, deferredSemantic.long, longCtx],
   );
   const poolData = pool.kind === 'success' ? pool.data : null;
-  const runItemsByKey = useMemo(() => {
-    if (run.kind !== 'term' && run.kind !== 'semantic') return null;
-    const map = new Map<string, RunItem>();
-    for (const item of run.items) map.set(item.key, item);
+  const runItemsByIndex = useMemo(() => {
+    if (!run.review) return null;
+    const map = new Map<number, RunItem>();
+    for (const item of run.items) {
+      const index = reviewIndex(run.review.draft, item.index, deferredDraft);
+      if (index !== null) map.set(index, item);
+    }
     return map;
-  }, [run]);
+  }, [run, deferredDraft]);
   const deferredSourceLength = useMemo(() => scalarLength(deferredSource), [deferredSource]);
   const translateBlankLong = useMemo(
     () => deferredSourceLength > 2000 && !deferredTarget.trim() && !!deferredSource.trim(),
@@ -1058,7 +1061,7 @@ export function SemanticWorkbench(props: Props) {
         deferredDraft={deferredDraft}
         deferredSegmentPromptRefs={deferredSegmentPromptRefs}
         run={run}
-        runItemsByKey={runItemsByKey}
+        runItemsByIndex={runItemsByIndex}
         runActive={runActive}
         pairTranslating={pairTranslating}
         semanticOn={semanticOn}
@@ -1089,7 +1092,7 @@ const SegmentChips = memo(function SegmentChips({
   deferredDraft,
   deferredSegmentPromptRefs,
   run,
-  runItemsByKey,
+  runItemsByIndex,
   runActive,
   pairTranslating,
   semanticOn,
@@ -1111,7 +1114,7 @@ const SegmentChips = memo(function SegmentChips({
   deferredDraft: Draft;
   deferredSegmentPromptRefs: Record<string, PromptReferenceRecord>;
   run: RunState;
-  runItemsByKey: Map<string, RunItem> | null;
+  runItemsByIndex: Map<number, RunItem> | null;
   runActive: boolean;
   pairTranslating: number | null;
   semanticOn: boolean;
@@ -1138,9 +1141,7 @@ const SegmentChips = memo(function SegmentChips({
   };
   return <ol className="segment-chips" role="list">
     {views.map(view => {
-      const item = runItemsByKey
-        ? (run.kind === 'term' ? runItemsByKey.get(view.termKey) ?? null : runItemsByKey.get(view.itemKey) ?? null)
-        : null;
+      const item = runItemsByIndex?.get(view.pair.index);
       const itemState = item ? itemDisplayState(run, item) as string : null;
       const record = view.record;
       let label: string;

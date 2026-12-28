@@ -462,7 +462,8 @@ export function reviewAlignments(draft: Draft): Alignment[] | null {
   }, draft.source, draft.target);
 }
 
-const infoCache = new WeakMap<object, { long: boolean; items: SegmentInput[]; version: string }>();
+type ReviewInputs = { long: boolean; items: SegmentInput[]; version: string; origins(): (string | null)[] };
+const infoCache = new WeakMap<object, ReviewInputs>();
 
 /**
  * Per-pair inputs of a draft, cached per document revision: `long`, the pairing label `version`, and for
@@ -471,7 +472,7 @@ const infoCache = new WeakMap<object, { long: boolean; items: SegmentInput[]; ve
  */
 export function segmentInputs(
   draft: Draft,
-): { long: boolean; items: SegmentInput[]; version: string } {
+): ReviewInputs {
   const { revision } = documentOf(draft);
   const cached = infoCache.get(revision);
   if (cached) return cached;
@@ -507,7 +508,14 @@ export function segmentInputs(
       ...(proportionalCut ? { proportionalCut: true } : {}),
     };
   });
-  const value = { long: isLong(draft), items, version: labelled.version };
+  // Only needed when a result crosses a revision (editing or history).
+  let origins: (string | null)[] | undefined;
+  const value = {
+    long: isLong(draft), items, version: labelled.version,
+    origins: () => origins ??= documentOf(draft).query<(string | null)[]>({
+      op: 'review_origins', ranges: items.map(({ range }) => [range.source_start, range.source_end]),
+    }),
+  };
   infoCache.set(revision, value);
   return value;
 }
@@ -919,33 +927,41 @@ export function reconcileLong(
   return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
 }
 
+/** Only the same intact units and the same local request inputs can
+ * receive a result. Text equality alone is not an occurrence. */
+export function reviewIndex(from: Draft, index: number, to: Draft): SegmentIndex | null {
+  if (directionOf(from) !== directionOf(to)) return null;
+  const before = segmentInputs(from);
+  const sent = before.items[index];
+  if (sent?.pair.status !== 'ready') return null;
+  const now = segmentInputs(to);
+  if (before === now) return sent.pair.index;
+  if (documentOf(from).info.id !== documentOf(to).info.id) return null;
+  const key = before.origins()[index];
+  if (!key) return null;
+  const at = now.origins().indexOf(key);
+  const current = now.items[at];
+  return current?.pair.status === 'ready' && current.sourceHash === sent.sourceHash
+    && current.targetHash === sent.targetHash && current.alignmentInput === sent.alignmentInput
+    ? current.pair.index : null;
+}
+
 /** A review may finish after the undo snapshot was taken. Keep only the
  * check for an intact occurrence, never the later user's decisions. */
 export function carryChecks(later: LongState, from: Draft, snapshot: LongState, to: Draft): LongState {
   if (later === snapshot || !later.records.some(r => r.status === 'done')
-    || !snapshot.records.some(r => r.status === 'pending') || directionOf(from) !== directionOf(to)) return snapshot;
-  const source = documentOf(from);
-  const restored = documentOf(to);
-  if (source.info.id !== restored.info.id) return snapshot;
-  const keys = (doc: typeof source, records: RuntimeRecord[]) => doc.query<(string | null)[]>({
-    op: 'review_origins', ranges: records.map(r => [r.source_start, r.source_end]),
-  });
-  const done = later.records.filter(r => r.status === 'done');
-  const byUnit = new Map<string, RuntimeRecord>();
-  keys(source, done).forEach((key, i) => { if (key) byUnit.set(key, done[i]); });
-  const pending = snapshot.records.filter(r => r.status === 'pending');
-  const items = segmentInputs(to).items;
+    || !snapshot.records.some(r => r.status === 'pending')) return snapshot;
   let records = snapshot.records;
-  keys(restored, pending).forEach((key, i) => {
-    const old = key && byUnit.get(key);
-    if (!old) return;
-    const { index, choices } = pending[i];
-    const item = items[index];
-    if (item?.pair.status !== 'ready' || !reusable(old, item, to)
-      || JSON.stringify(choices) !== JSON.stringify(old.choices)) return;
+  for (const old of later.records) {
+    if (old.status !== 'done') continue;
+    const index = reviewIndex(from, old.index, to);
+    if (index === null || records[index]?.status !== 'pending') continue;
+    const { choices } = records[index];
+    const item = segmentInputs(to).items[index];
+    if (!reusable(old, item, to) || JSON.stringify(choices) !== JSON.stringify(old.choices)) continue;
     if (records === snapshot.records) records = [...records];
     records[index] = { ...old, ...item.range, index, choices };
-  });
+  }
   return records === snapshot.records ? snapshot : { ...snapshot, records };
 }
 
@@ -1000,11 +1016,6 @@ export function probeIndex(long: LongState, ctx: Context): SegmentIndex | null {
   if (items[fallback]?.pair.status === 'ready' && long.records[fallback]) return segmentIndex(fallback);
   const ready = items.findIndex((item, i) => item.pair.status === 'ready' && long.records[i]);
   return ready >= 0 ? segmentIndex(ready) : null;
-}
-
-/** The segment identity used by both the term planner and the run scheduler. */
-export function termSegmentKey(index: number, item: Pick<SegmentInput, 'sourceHash' | 'targetHash'>): string {
-  return `t:${index}:${item.sourceHash}:${item.targetHash}`;
 }
 
 /** Plan the pending checks, including the first live-basis probe after opening a file. */
