@@ -15,7 +15,7 @@ import { changeOf, editedByHand, followDraft, canTranslatePart, translationPart,
 import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
-import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
+import { emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
 import { emptyStructure } from './structure-layer.ts';
@@ -71,7 +71,6 @@ import {
   undoStep,
 } from './workbench-document-ops.ts';
 import {
-  applyPreviewedRepair as longApplyPreviewedRepair,
   applySemanticDecision as longApplySemanticDecision,
   applyTermOccurrenceAction as longApplyTermOccurrenceAction,
   autoPropagateConfirmedSegment as longAutoPropagateConfirmedSegment,
@@ -897,12 +896,9 @@ export class WorkbenchController {
   setTermbaseEntries(entries: readonly TermbaseEntry[]): void { this.termbaseEntries = entries; }
   reviewFeatures(): string[] | null { return sessionReviewFeatures(this.state.capabilities); }
   runStructureChecks(): Promise<void> { return longRunStructureChecks(this.host); }
-  runTargetedReview(): Promise<void> { return longRunTargetedReview(this.host); }
-  previewTargetedRepair(input: { segmentIndex: number; targetSpan: Span; replacement: string }): Promise<{ ok: true; preview: RepairPreviewResult } | { ok: false; reason: string; requestId?: string }> {
-    return longPreviewTargetedRepair(this.host, input);
-  }
-  applyPreviewedRepair(preview: RepairPreviewResult): { applied: boolean; error?: string } {
-    return longApplyPreviewedRepair(this.host, preview);
+  runTargetedReview(plan: Parameters<typeof longRunTargetedReview>[1]): Promise<void> { return longRunTargetedReview(this.host, plan); }
+  previewTargetedRepair(input: Parameters<typeof longPreviewTargetedRepair>[1], signal?: AbortSignal) {
+    return longPreviewTargetedRepair(this.host, input, signal);
   }
 
   setWorkspaceMode(mode: WorkspaceMode): boolean {

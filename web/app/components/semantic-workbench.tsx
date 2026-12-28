@@ -20,7 +20,7 @@ import {
   CAPABILITY_SEMANTIC_REVIEW, SEMANTIC_CATEGORIES,
 } from '../../lib/semantic-review.js';
 import { PromptReferencesPanel } from './prompt-references-panel';
-import { RepairPreviewBox } from './review-layers';
+import { RepairAction } from './review-layers';
 import { RunActions, RunProgress } from './run-status';
 import { checkedThisSession, isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
@@ -767,12 +767,12 @@ export function SemanticWorkbench(props: Props) {
         return <div className="term-pair" key={c.candidate_id}><strong>{c.zh}</strong><span>{c.en}</span><small>{m.terms.category}{labelJoiner(lang)}{categoryLabel(lang, c.category)}</small>
           <div className="finding-actions">
             <button type="button" className="text-button" onClick={() => runTermOccurrenceAction(view, { type: 'adopt', segmentIndex: occ.segmentIndex, finding, candidate: c })}>{m.review.adopt}</button>
-            {live && rendering(c) !== occ.translation && <button type="button" className="text-button" title={fill(s.occReplaceAria, { n: occ.segmentNumber, term: rendering(c) })} onClick={() => runTermOccurrenceAction(view, { type: 'replace', docTarget: occ.docTarget, candidate: c })}>{fill(s.occReplace, { term: rendering(c) })}</button>}
+            {live && rendering(c) !== occ.translation && <RepairAction doc={doc} snapshot={snapshot} lang={lang} pool={pool}
+              segmentIndex={occ.segmentIndex} targetSpan={occ.docTarget} replacement={rendering(c)} disabled={isDeferred}
+              title={fill(s.occReplaceAria, { n: occ.segmentNumber, term: rendering(c) })} label={fill(s.occReplace, { term: rendering(c) })}
+              onApply={() => runTermOccurrenceAction(view, { type: 'replace', docTarget: occ.docTarget, candidate: c })} />}
             <button type="button" className="text-button" onClick={() => onPromoteToTermbase({ source: pairSource, target: pairTarget, direction: deferredDirection })}>{inTermbase ? m.termbase.alreadyInTermbase : m.termbase.promoteButton}</button>
           </div>
-          {live && rendering(c) !== occ.translation && occ.docTarget && (
-            <RepairPreviewBox doc={doc} snapshot={snapshot} lang={lang} pool={pool} segmentIndex={occ.segmentIndex} targetSpan={occ.docTarget} replacement={rendering(c)} />
-          )}
         </div>;
       })}
       <div className="finding-actions">
@@ -1320,27 +1320,23 @@ function IssueCard({ doc, snapshot, lang, pool, s, m, row, source, target, direc
         </div>}
         <p className="review-excerpt"><strong>{choice === 'alternative' && alternative ? s.alternative : s.suggestion}</strong> {placed.live.suggestion_span ? <><del>{placed.live.suggestion_span.text}</del> → </> : null}<ins>{replacement}</ins></p>
         {s.termEffects[effect] && <p className="term-effect">{s.termEffects[effect]}</p>}
-        {!handled && !placed.stale && suggestionLive && placed.live.suggestion_span && row.segment !== null && (
-          <RepairPreviewBox key={`${placed.id}:${choice}`} doc={doc} snapshot={snapshot} lang={lang} pool={pool} segmentIndex={row.segment} targetSpan={placed.live.suggestion_span} replacement={replacement} />
-        )}
       </div> : <p className="semantic-withheld">{s.noSuggestion}</p>}
     {editing && range && <div className="semantic-adjust">
       <p><strong>{s.adjustRange}</strong> <span className="review-excerpt">{range.text}</span></p>
       <label htmlFor={`adjust-${placed.id}`}>{s.adjustText}</label>
       <textarea id={`adjust-${placed.id}`} rows={3} value={editing.text} onChange={e => setAdjusting({ placedId: placed.id, text: e.target.value })} />
       <p className="review-excerpt">{s.adjustPreview}：<del>{range.text}</del> → <ins>{editing.text}</ins></p>
-      {row.segment !== null && editing.text.trim() && editing.text !== range.text && (
-        <RepairPreviewBox key={`${placed.id}:adjust`} doc={doc} snapshot={snapshot} lang={lang} pool={pool} segmentIndex={row.segment} targetSpan={range} replacement={editing.text} onApplied={() => setAdjusting(null)} />
-      )}
-      <div className="actions">
-        <button type="button" className="primary-button" disabled={!editing.text.trim() || editing.text === range.text} onClick={() => decide('adjusted', editing.text)}>{s.adjustApply}</button>
-        <button type="button" className="secondary-button" onClick={() => setAdjusting(null)}>{s.adjustCancel}</button>
-      </div>
     </div>}
     <div className="finding-actions semantic-actions">
       {!handled && <>
-        {!withheld && issue.suggestion && <button type="button" className="primary-button" disabled={!suggestionLive || placed.stale} onClick={() => decide('accepted')}>{s.accept}</button>}
-        <button type="button" className="secondary-button" disabled={!range || placed.stale} onClick={() => setAdjusting({ placedId: placed.id, text: suggestionLive && !withheld ? replacement : range?.text ?? '' })}>{s.adjust}</button>
+        {(editing || (!withheld && issue.suggestion)) && <RepairAction key={placed.id} doc={doc} snapshot={snapshot} lang={lang} pool={pool}
+          segmentIndex={row.segment} targetSpan={editing ? range : placed.live.suggestion_span} replacement={editing?.text ?? replacement}
+          disabled={placed.stale || !snapshot.semantic.placed.includes(placed)
+            || (editing ? !range || !editing.text.trim() || editing.text === range.text : !suggestionLive)}
+          label={editing ? s.adjustApply : s.accept}
+          onApply={() => editing ? decide('adjusted', editing.text) : decide('accepted')} />}
+        {editing ? <button type="button" className="secondary-button" onClick={() => setAdjusting(null)}>{s.adjustCancel}</button>
+          : <button type="button" className="secondary-button" disabled={!range || placed.stale} onClick={() => setAdjusting({ placedId: placed.id, text: suggestionLive && !withheld ? replacement : range?.text ?? '' })}>{s.adjust}</button>}
         <button type="button" className="secondary-button" onClick={() => decide('ignored')}>{s.ignore}</button>
       </>}
       {handled && <button type="button" className="secondary-button" disabled={!canUndo} title={canUndo ? undefined : s.undoBlocked} onClick={undo}>{s.undoDecision}</button>}
