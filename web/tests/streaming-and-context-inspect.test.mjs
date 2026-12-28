@@ -2,6 +2,7 @@
 // translation does, and the zero-LLM content helpers.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { memorySlots } from '../lib/tm-segment.ts';
 import { POST as postDocumentTranslationRoute } from '../app/api/documents/translations/route.ts';
 import { POST as postKnowledgeInspectRoute } from '../app/api/knowledge/inspect/route.ts';
 import {
@@ -331,12 +332,16 @@ test('single-unit review and pair translations keep a delivered segment even if 
     assert.equal(ctrl.getSnapshot().draft.target, 'Jinhsi arrives.');
     assert.equal(ctrl.getSnapshot().error, null);
 
-    // Pair retranslation uses the same single-unit path and must also keep the delivered segment.
-    ctrl.editText('source', `${'甲'.repeat(1100)}。\n\n${'乙'.repeat(1100)}。`);
-    ctrl.editText('target', 'Old A.\n\nOld B.');
-    await ctrl.translatePair(1);
-    assert.equal(ctrl.getSnapshot().draft.target, 'Old A.\n\nJinhsi arrives.');
-    assert.equal(ctrl.getSnapshot().error, null);
+    // Open a second manuscript. A full source change in the first one
+    // would leave the previous reply attached to its earlier version.
+    const other = createWorkbenchController({ initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION], streamPost });
+    t.after(() => other.dispose());
+    other.editText('source', `${'甲'.repeat(1100)}。\n\n${'乙'.repeat(1100)}。`);
+    other.editText('target', 'Old A.\n\nOld B.');
+    assert.ok(other.confirmOrder(other.getSnapshot().draft));
+    await other.translatePair(1);
+    assert.equal(other.getSnapshot().draft.target, 'Old A.\n\nJinhsi arrives.');
+    assert.equal(other.getSnapshot().error, null);
   }
 });
 
@@ -356,7 +361,7 @@ test('an edit of the translation during a request is never overwritten; an edit 
   assert.equal(ctrl.getSnapshot().draft.target, 'Hand edit meanwhile');
   assert.equal(ctrl.getSnapshot().translationStream?.status, 'ready_unapplied');
   assert.equal(ctrl.getSnapshot().translationStream?.previewText, 'Jinhsi');
-  assert.equal(ctrl.getTranslationBaseline('en', '今汐'), null);
+  assert.ok(memorySlots(ctrl.getSnapshot().draft).every(row => !row.receipt));
   // Adopting replaces the text as one step, and undo brings the hand edit back.
   assert.equal(ctrl.adoptPendingStreamTranslation(), true);
   assert.equal(ctrl.getSnapshot().draft.target, 'Jinhsi');

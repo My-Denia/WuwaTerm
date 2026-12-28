@@ -308,7 +308,7 @@ export async function buildFixtures() {
   const documentContent = canonicalV5(documentPayload());
   ok('valid-v5-document-ambiguous.json', documentContent,
     'document mode: a review-v2 report sent with ambiguous-mention-v1 (two judged names, then one ambiguous_mention finding) and an adopted candidate that waits for the next check; review_features ["ambiguous-mention-v1"]');
-  padded('valid-v5-document-ambiguous.json', MAX_V2_BYTES + 1, cases.valid, content => ({
+  padded('valid-v5-document-ambiguous.json', MAX_V2_BYTES + 1, cases.valid, () => ({
     canonical: 'valid-v5-document-ambiguous.json',
     note: 'the same v5 file padded with spaces to 1 MiB plus one byte: a v5 reader accepts it (44 MiB cap); an older reader stops at its 1 MiB check',
   }));
@@ -379,7 +379,7 @@ export async function buildFixtures() {
   bad('invalid-v5-v4-format-review-features.json', mutate(gapsContent, x => { x.format = V4_FORMAT; for (const r of x.segments) r.segmentation_version = 'segmentation-v1'; }), unsupported,
     'the v4 label with the 14 v5 keys');
   bad('invalid-v5-format-v6.json', mutate(documentContent, x => { x.format = 'wuwaterm-manuscript-v6'; }), unsupported, 'an unknown format version falls through to the v2 reader');
-  padded('valid-v5-document-ambiguous.json', MAX_V5_BYTES + 1, cases.invalid, content => ({
+  padded('valid-v5-document-ambiguous.json', MAX_V5_BYTES + 1, cases.invalid, () => ({
     error: 'workfile_too_large', note: 'a v5 file one byte over 44 MiB (46,137,345 bytes)',
   }));
 

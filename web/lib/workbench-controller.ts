@@ -11,8 +11,8 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changeOf, documentOf, editedByHand, followDraft, isBrokenPair, isUnsaid, planOf, startDocument } from './draft-ownership.ts';
-import type { Rule } from './ownership.ts';
+import { changeOf, editedByHand, followDraft, canTranslatePart, translationPart, startDocument } from './draft-ownership.ts';
+import type { PairAction } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -51,8 +51,6 @@ import {
   canConfirmChoice as docCanConfirmChoice,
   checkDocument,
   chooseFinding,
-  confirmOrder,
-  clearAlignments as docClearAlignments,
   clearDraft as docClearDraft,
   confirmChoice as docConfirmChoice,
   dismissTranslationStream as docDismissTranslationStream,
@@ -61,13 +59,11 @@ import {
   isRevisionEligible as docIsRevisionEligible,
   recordAlignment as docRecordAlignment,
   redoStep,
-  removeAlignment as docRemoveAlignment,
   removeChoice as docRemoveChoice,
   replaceTerm as docReplaceTerm,
   replaceWithStructured as docReplaceWithStructured,
   replaceWithText as docReplaceWithText,
   replaceWithWorkfile as docReplaceWithWorkfile,
-  resetAlignments as docResetAlignments,
   restoreDocumentCheckpoint as docRestoreDocumentCheckpoint,
   setDirection as docSetDirection,
   setStructuredCsvColumns as docSetStructuredCsvColumns,
@@ -100,7 +96,7 @@ import {
 } from './workbench-long-ops.ts';
 import type {
   Candidate, CompatibleCopyTarget, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
-  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView,
+  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
   ParagraphCut, PendingStructuredImport, PendingWorkfile, PromptReferenceCall, PromptReferenceEntryKind,
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
   RunKind, RunState, SemanticDecisionCommand, SemanticDecisionResult, SemanticState,
@@ -125,13 +121,13 @@ import {
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
+  reviewSelection,
   snapshotMatchesDocument,
   workPresent,
   type CommitInput,
   type CurrentSubtitleQaView,
   type QuickTranslation,
   type SubtitleQaState,
-  type TranslationBaseline,
   type TranslationStreamState,
   type UndoEntry,
   type WorkbenchClock,
@@ -153,7 +149,6 @@ import {
   resumableTranslate as tmResumableTranslate,
   pendingTranslateSources as tmPendingTranslateSources,
   sendTranslate,
-  startIncrementalTmTranslateRun as tmStartIncrementalRun,
   replaceTranslationByRun as tmReplaceTranslationByRun,
   startTranslateRun as tmStartTranslateRun,
   translatePair as tmTranslatePair,
@@ -191,6 +186,7 @@ export {
   liveSegmentMatchesView,
   manuscriptBody,
   shallowEqual,
+  reviewSelection,
   snapshotMatchesDocument,
   workPresent,
 };
@@ -208,7 +204,6 @@ export type {
   QuickTranslation,
   RunSubtitleQaOptions,
   SubtitleQaState,
-  TranslationBaseline,
   TranslationStreamState,
   WorkbenchClock,
   WorkbenchControllerOptions,
@@ -236,7 +231,6 @@ export class WorkbenchController {
   private readonly disableLocalStructureWorker: boolean;
   private tmEntries: readonly TmEntry[] = [];
   private termbaseEntries: readonly TermbaseEntry[] = [];
-  private readonly translationBaselines = new Map<string, TranslationBaseline>();
 
   private state: WorkbenchSnapshot;
   private readonly listeners = new Set<() => void>();
@@ -287,7 +281,7 @@ export class WorkbenchController {
       inflight: null,
       translateRun: null,
       translationNumber: translationNumber(!isLocalCore()),
-      pairNumbers: new Map(),
+      pairNumbers: new WeakMap(),
       pairAbort: null,
       waitTimeout: null,
       waitInterval: null,
@@ -306,7 +300,6 @@ export class WorkbenchController {
       capabilities: options.initialCapabilities ?? null,
       phase: 'idle',
       translating: false,
-      sourceDirtyForTranslation: false,
       notice: null,
       contextTrimmed: false,
       error: null,
@@ -328,7 +321,6 @@ export class WorkbenchController {
       lastTranslation: null,
       translationStream: null,
       segmentDraft: null,
-      handNotices: null,
       redoCount: 0,
       structure: emptyStructure(),
       targetedReview: emptyTargetedReview(),
@@ -342,7 +334,6 @@ export class WorkbenchController {
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
       formatEnvelope: null,
-      confirmations: 0,
       autoPropagateOnConfirm: true,
       lastAutoPropagate: null,
       entityProfiles: [],
@@ -365,8 +356,6 @@ export class WorkbenchController {
       currentTmServiceBasis: () => (this.getTmServiceBasisOption
         ? this.getTmServiceBasisOption(this.state.reports.at(-1) ?? null)
         : { currentTermsDbRevision: null, currentGameVersion: null }),
-      recordTranslationBaseline: (direction, sourceText, baseline) => this.recordTranslationBaseline(direction, sourceText, baseline),
-      getTranslationBaseline: (direction, sourceText) => this.getTranslationBaseline(direction, sourceText),
       reviewFeatures: () => this.reviewFeatures(),
       longCtx: basis => this.longCtx(basis),
       requestFeatures: () => this.requestFeatures(),
@@ -391,8 +380,6 @@ export class WorkbenchController {
       executeRunItem: (kind, item, signal, generation, epoch) => this.executeRunItem(kind, item, signal, generation, epoch),
       startTranslateRun: () => this.startTranslateRun(),
       replaceTranslationByRun: () => this.replaceTranslationByRun(),
-      startIncrementalTmTranslateRun: (startDraft, entries, isBlankMode, opts) =>
-        tmStartIncrementalRun(this.host, startDraft, entries, isBlankMode, opts),
     };
   }
 
@@ -474,7 +461,6 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun = null;
-    this.translationBaselines.clear();
   }
 
   private setState(update: Partial<WorkbenchSnapshot>): void {
@@ -482,6 +468,7 @@ export class WorkbenchController {
     const prev = this.state;
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
+      followDraft(prev.draft, update.draft);
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
@@ -502,7 +489,6 @@ export class WorkbenchController {
     }
     if (!changed) return;
     const next = { ...prev, ...patch };
-    if (next.draft !== prev.draft) followDraft(prev.draft, next.draft);
     this.state = next;
     for (const listener of this.listeners) listener();
     this.interruptRequests(prev, next);
@@ -517,12 +503,12 @@ export class WorkbenchController {
    * goes; a segment run keeps its unit, whose reply lands only if what was sent is still there.
    */
   private interruptRequests(prev: WorkbenchSnapshot, next: WorkbenchSnapshot): void {
-    const textChanged = next.draft !== prev.draft
-      && (next.draft.source !== prev.draft.source || directionOf(next.draft) !== directionOf(prev.draft));
+    const directionChanged = next.draft !== prev.draft && directionOf(next.draft) !== directionOf(prev.draft);
+    const textChanged = directionChanged || next.draft.source !== prev.draft.source;
     const revoked = prev.sendUserMemoryReferences && !next.sendUserMemoryReferences;
     if (!textChanged && !revoked) return;
     this.rt.pairAbort?.abort();
-    if (!revoked && !this.rt.translateRun?.staged && directionOf(next.draft) === directionOf(prev.draft)) return;
+    if (!revoked && !this.rt.translateRun?.staged && !directionChanged) return;
     if (revoked && this.rt.docAbort) {
       this.rt.docAbort.abort();
       this.rt.docAbort = null;
@@ -540,8 +526,9 @@ export class WorkbenchController {
       this.dispatchRun({ type: 'failed', key: sending.key, code: 'consent', classification: { action: 'wait', seconds: 0 } });
       return;
     }
-    runFail(this.host, { type: 'failed', key: sending.key, code: 'translateTargetChanged', classification: { action: 'stop' }, now: this.clock.now() });
-    this.setState({ notice: 'sem:translateTargetChanged' });
+    const code = directionChanged ? 'translateDirectionChanged' : 'translateSourceChanged';
+    runFail(this.host, { type: 'failed', key: sending.key, code, classification: { action: 'stop' }, now: this.clock.now() });
+    this.setState({ notice: `sem:${code}` });
   }
 
   private scheduleReconcileSemantic(): void {
@@ -601,7 +588,6 @@ export class WorkbenchController {
     if (nextPatch.draft) {
       startDocument(nextPatch.draft);
     }
-    const opened = nextPatch.draft && isUnsaid(nextPatch.draft) ? nextPatch.draft : null;
     this.setState({
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
@@ -611,10 +597,6 @@ export class WorkbenchController {
       importedCanonical: null,
       downloadedCanonical: null,
       ...nextPatch,
-      // Paired by lines, one paragraph's translation can be taken for the next one's. With nothing left to translate
-      // there is no press to say it at, so it is said on opening.
-      handNotices: opened && documentOf(opened).by_line && !planOf(opened).pending.length
-        ? { source: opened.source, notices: planOf(opened).notices.filter(notice => notice.kind === 'kept') } : null,
       phase: 'idle',
       translating: false,
       translationStream: null,
@@ -656,7 +638,6 @@ export class WorkbenchController {
     }
     this.rt.targetedAbort?.abort();
     this.rt.targetedAbort = null;
-    this.translationBaselines.clear();
   }
 
   private pushUndo(): { history: UndoEntry[]; serial: number } {
@@ -664,7 +645,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles, sourceDirtyForTranslation } = this.state;
+    const { draft, choices, imported, semantic, history, formatEnvelope, entityProfiles } = this.state;
     return {
       serial,
       history: [...history.slice(-(MAX_UNDO - 1)), {
@@ -675,7 +656,6 @@ export class WorkbenchController {
         serial,
         formatEnvelope: formatEnvelope ?? null,
         entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-        sourceDirtyForTranslation,
       }],
     };
   }
@@ -685,7 +665,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.future = [];
     const serial = ++this.rt.historySerial;
-    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, sourceDirtyForTranslation, importedCanonical, downloadedCanonical } = this.state;
+    const { draft, choices, imported, reports, semantic, history, documentCheckpoint, structuredFormat, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical } = this.state;
     const saved: UndoEntry = {
       draft,
       choices,
@@ -697,7 +677,6 @@ export class WorkbenchController {
       structuredFormat,
       formatEnvelope: formatEnvelope ?? null,
       entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-      sourceDirtyForTranslation,
       importedCanonical,
       downloadedCanonical,
     };
@@ -730,7 +709,6 @@ export class WorkbenchController {
     }
     let nextDraft = before.draft;
     let nextSemantic = before.semantic;
-    let sourceDirtyForTranslation = before.sourceDirtyForTranslation;
     let contextTrimmed = before.contextTrimmed;
     let phase = before.phase;
     let translating = before.translating;
@@ -758,7 +736,6 @@ export class WorkbenchController {
       }));
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
-      sourceDirtyForTranslation = false;
       contextTrimmed = false;
     }
     if (update) {
@@ -769,7 +746,6 @@ export class WorkbenchController {
       history,
       draft: nextDraft,
       semantic: nextSemantic,
-      sourceDirtyForTranslation,
       contextTrimmed,
       phase,
       translating,
@@ -911,15 +887,6 @@ export class WorkbenchController {
   }
 
   clearPromptReferences(): void {
-    for (const [key, baseline] of this.translationBaselines.entries()) {
-      if (baseline.promptReferences !== null) {
-        this.translationBaselines.set(key, {
-          targetText: baseline.targetText,
-          promptReferences: null,
-          ...(baseline.origin ? { origin: baseline.origin } : {}),
-        });
-      }
-    }
     if (this.rt.translateRun?.staged) delete this.rt.translateRun.staged.segmentPromptReferences;
     this.setState({ documentPromptReference: null, segmentPromptReferences: {} });
   }
@@ -928,27 +895,6 @@ export class WorkbenchController {
   setCapabilities(capabilities: string[] | null): void { this.setState({ capabilities }); }
   setTmEntries(entries: readonly TmEntry[]): void { this.tmEntries = entries; }
   setTermbaseEntries(entries: readonly TermbaseEntry[]): void { this.termbaseEntries = entries; }
-  recordTranslationBaseline(direction: 'en' | 'zh', sourceText: string, baseline: TranslationBaseline): void {
-    const trimmedSource = sourceText.trim();
-    const trimmedTarget = baseline.targetText.trim();
-    if (!trimmedSource || !trimmedTarget) return;
-    const key = `${direction}\u0000${trimmedSource}`;
-    if (this.translationBaselines.has(key)) this.translationBaselines.delete(key);
-    this.translationBaselines.set(key, {
-      targetText: baseline.targetText,
-      promptReferences: baseline.promptReferences ? [...baseline.promptReferences] : null,
-      ...(baseline.origin ? { origin: baseline.origin } : {}),
-    });
-    if (this.translationBaselines.size > 128) {
-      const oldest = this.translationBaselines.keys().next().value;
-      if (oldest !== undefined) this.translationBaselines.delete(oldest);
-    }
-  }
-  getTranslationBaseline(direction: 'en' | 'zh', sourceText: string): TranslationBaseline | null {
-    const trimmedSource = sourceText.trim();
-    if (!trimmedSource) return null;
-    return this.translationBaselines.get(`${direction}\u0000${trimmedSource}`) ?? null;
-  }
   reviewFeatures(): string[] | null { return sessionReviewFeatures(this.state.capabilities); }
   runStructureChecks(): Promise<void> { return longRunStructureChecks(this.host); }
   runTargetedReview(): Promise<void> { return longRunTargetedReview(this.host); }
@@ -1037,11 +983,11 @@ export class WorkbenchController {
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
   }
-  recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
-  confirmOrder(shown: Draft): void { confirmOrder(this.host, shown); }
-  clearAlignments(): void { docClearAlignments(this.host); }
-  resetAlignments(): void { docResetAlignments(this.host); }
-  removeAlignment(index: number): void { docRemoveAlignment(this.host, index); }
+  recordAlignment(source: Span | null, target: Span | null, action: Exclude<PairAction, 'confirm'> = 'align', shown?: Draft): boolean {
+    return docRecordAlignment(this.host, source, target, action, shown);
+  }
+  confirmOrder(shown: Draft): boolean { return docRecordAlignment(this.host, null, null, 'confirm', shown); }
+
   applyMemorySuggestion(activeIndex: number, suggestionText: string): TmApplySegmentResult { return docApplyMemorySuggestion(this.host, activeIndex, suggestionText); }
   choose(finding: Finding, candidate: Candidate | null): void { chooseFinding(this.host, finding, candidate); }
   removeChoice(index: number): void { docRemoveChoice(this.host, index); }
@@ -1119,14 +1065,10 @@ export class WorkbenchController {
   retryFailedRunItems(): void { runRetryFailed(this.host); }
   resetRun(): void { runReset(this.host); }
   stopRun(): void { this.resetRun(); }
-  resumableTranslate(d: Draft = this.state.draft, last = this.state.lastTranslation): 'known' | 'ask' | null {
-    return tmResumableTranslate(this.host, d, last);
+  resumableTranslate(d: Draft = this.state.draft): 'known' | null {
+    return tmResumableTranslate(d);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
-  canRestorePreviousTranslation(): boolean {
-    const serial = this.rt.translateRun?.replacedSerial;
-    return serial !== undefined && this.canUndoLast(serial);
-  }
   translateRunMatches(): boolean { return tmTranslateRunMatches(this.host); }
   holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
@@ -1139,37 +1081,36 @@ export class WorkbenchController {
     }
     runStartTerm(this.host, onlyIndices);
   }
-  startTranslateRun(missing?: Rule['missing']): Promise<void> { return tmStartTranslateRun(this.host, missing); }
+  startTranslateRun(): Promise<void> { return tmStartTranslateRun(this.host); }
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
   /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
-  retranslationReplaces(view?: PairView): number {
-    const { draft, formatEnvelope } = this.state;
-    return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
+  retranslationReplaces(view?: PairView | TranslationPart): number {
+    const span = view && translationPart(view)?.targetSpan;
+    return view && !span ? 0 : protectedParagraphs(this.state.draft, span ?? undefined);
   }
   /**
    * Translating again, all or the segment of `view`, would replace what a person confirmed, changed or wrote; or, all of it, a
    * long translation that is not just the last result.
    */
-  retranslationNeedsConfirm(view?: PairView): boolean {
+  retranslationNeedsConfirm(view?: PairView | TranslationPart): boolean {
     const { draft, lastTranslation } = this.state;
     if (view) {
-      const [source, target] = [view.pair.source, view.pair.target].map(side => ({ start: side.core_start, end: side.core_end }));
-      // `translatePair` refuses it.
-      if (isBrokenPair(draft, { source: source!, target: target! })) return false;
-      return this.retranslationReplaces(view) > 0 || editedByHand(draft, source, target);
+      const part = translationPart(view);
+      if (!part?.targetSpan || !canTranslatePart(draft, part)) return false;
+      return this.retranslationReplaces(part) > 0 || editedByHand(draft, part.sourceSpan, part.targetSpan);
     }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
       || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {
-    return chars(this.state.draft.source).length > 2000 ? this.replaceTranslationByRun() : this.translateInReview(options);
+    return translateInReviewDocument(this.host, { ...options, replace: true });
   }
   /** Whether something charged for may not have arrived: the server sends that also when the day's allowance is used up. */
-  translationPending(segmentSource?: string): boolean {
-    return segmentSource === undefined ? this.rt.translationNumber.pending() : this.rt.pairNumbers.has(segmentSource);
+  translationPending(start?: number): boolean {
+    return start === undefined ? this.rt.translationNumber.pending() : !!this.rt.pairNumbers.get(this.state.draft)?.has(start);
   }
-  translatePair(viewOrIndex: PairView | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
+  translatePair(viewOrIndex: PairView | TranslationPart | number, asked?: Draft): Promise<void> { return tmTranslatePair(this.host, viewOrIndex, asked); }
 }
 
 export function createWorkbenchController(options?: WorkbenchControllerOptions): WorkbenchController {

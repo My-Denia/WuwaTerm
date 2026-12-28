@@ -26,5 +26,5 @@ export function useRuntimeStore(): RuntimeStore {
 
 export function useRuntime(): RuntimeSnapshot {
   const store = useRuntimeStore();
-  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot);
+  return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
 }

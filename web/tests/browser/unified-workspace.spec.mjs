@@ -1,3 +1,4 @@
+import { lane, openPairs } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { msg } from '../../lib/messages.ts';
@@ -162,27 +163,27 @@ test('redo brings back an edit that took alignments out, and undo restores them 
   const file = serializeWorkfile({ source: SOURCE, target: TARGET, direction: 'en', alignments, choices: [], history: [] });
   await page.getByLabel(m.review.importFileAria).setInputFiles({ name: 'aligned.json', mimeType: 'application/json', buffer: Buffer.from(file) });
   await openReview(page);
-  const summary = page.locator('.alignment-panel summary');
-  const count = n => m.review.alignmentSummaryCount.replace('{n}', String(n));
+  await openPairs(page);
+  const linked = lane(page, 'source').filter({ hasText: m.review.paired });
   const redo = page.getByRole('button', { name: w.redo, exact: true });
   const undo = page.getByRole('button', { name: m.review.undo, exact: true });
-  await expect(summary).toHaveText(count(3));
+  await expect(linked).toHaveCount(3);
   await expect(redo).toBeDisabled();
   // Deleting '。\n\n甲' joins the first two paragraphs: only the two entries it crosses leave the list.
-  await fillEditor(page, '#review-source', '甲一二。\n\n甲三。');
-  await expect(page.locator('.notice-state')).toHaveText(m.notices.editedAlignmentsPartial);
-  await expect(summary).toHaveText(count(1));
+  await page.locator('#review-source').evaluate(el => el.__cm6View.dispatch({ changes: { from: 2, to: 6 } }));
+  await expect(lane(page, 'source').first()).toContainText(m.review.uncertain);
+  await expect(linked).toHaveCount(1);
   await undo.click();
-  await expect(summary).toHaveText(count(3));
+  await expect(linked).toHaveCount(3);
   await expect(redo).toBeEnabled();
   await redo.click();
   await expectEditorValue(page, '#review-source', '甲一二。\n\n甲三。');
   await expect(page.locator('.notice-state')).toHaveText(m.notices.redoLocal);
-  await expect(summary).toHaveText(count(1));
+  await expect(linked).toHaveCount(1);
   await expect(redo).toBeDisabled();
   await undo.click();
   await expectEditorValue(page, '#review-source', SOURCE);
-  await expect(summary).toHaveText(count(3));
+  await expect(linked).toHaveCount(3);
   // A new edit makes the undone step unreachable.
   await fillEditor(page, '#review-target', TARGET + ' ');
   await expect(redo).toBeDisabled();
@@ -329,8 +330,10 @@ test('CM6 incremental highlights keep untouched marks with zero redundant dispat
   expect(afterInsideDelete.syncMarks).toEqual([]);
   expect(afterInsideDelete.settledMarks).toEqual([]);
 
-  // 4) Undo restores the edits and rebuilds highlights accurately on the restored text.
+  // Edits at two distant carets have separate undo steps. Only restore the word just repaired.
   const undo = page.getByRole('button', { name: m.review.undo, exact: true });
+  await undo.click();
+  await expect.poll(readHighlights).toEqual(['今汐']);
   await undo.click();
   await expect.poll(readHighlights).toEqual(['今汐', '声骸']);
 

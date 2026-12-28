@@ -5,6 +5,7 @@
 // Supports AbortSignal cancellation (discarding stale in-flight replies) and
 // background Worker warm-up so structured exports stay inside browser transient
 // user-activation windows. Zero React imports.
+import { sha256Hex } from './sha256.js';
 import { STRUCTURE_LIMITS } from './structure-check.js';
 import type {
   LqaPlanSelectionRequest,
@@ -65,14 +66,14 @@ import {
   type SrtQaSelection,
   type StructureBatchResult,
   type StructureBatchSegmentInput,
-  type WuwaTermTextKernel,
+  WuwaTermTextKernel,
 } from './wasm/index.mjs';
 
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = 'f9fe9096f5d24e4e349b305f4081e0d59dc0af87';
-export const STRUCTURE_KERNEL_WASM_SHA256 = '01fa7a8add7aa358444f7732a1065c0f74dcd4d4543180685a2f7392837f2f5c';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '58e937d4eb41d29572bbeb9f476b3abfa13c9c78';
+export const STRUCTURE_KERNEL_WASM_SHA256 = '0c2c7fc3f93a49e8bd2516ef7f06e32c894670c60b6c7fdf7f594ddf03ebdb05';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
@@ -159,7 +160,7 @@ export function resolveStructureKernelWasmUrl(
   sha256 = STRUCTURE_KERNEL_WASM_SHA256,
 ): string | null {
   const path = `${workbenchPath(STRUCTURE_KERNEL_WASM_PATH)}?v=${sha256.slice(0, 12)}`;
-  const origin = baseHref ?? (typeof window !== 'undefined' && window.location ? window.location.href : undefined);
+  const origin = baseHref ?? globalThis.location?.href;
   if (!origin) return null;
   try {
     return new URL(path, origin).href;
@@ -443,33 +444,38 @@ function verifyKernelInfo(kernel: WuwaTermTextKernel): void {
   }
 }
 
+// A live document needs synchronous edits. The workspace waits for the
+// verified module once, before accepting the first editor transaction.
+let editor: WuwaTermTextKernel | undefined;
+export function editorKernel(): WuwaTermTextKernel {
+  if (editor) return editor;
+  if (typeof process !== 'undefined' && process.versions?.node && process.getBuiltinModule) {
+    const { readFileSync } = process.getBuiltinModule('fs');
+    const { createHash } = process.getBuiltinModule('crypto');
+    const { fileURLToPath } = process.getBuiltinModule('url');
+    const { dirname, join } = process.getBuiltinModule('path');
+    const path = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', STRUCTURE_KERNEL_WASM_PATH);
+    const bytes = readFileSync(path);
+    if (createHash('sha256').update(bytes).digest('hex') !== STRUCTURE_KERNEL_WASM_SHA256) {
+      throw new Error('WASM SHA-256 mismatch');
+    }
+    const kernel = new WuwaTermTextKernel(new WebAssembly.Instance(new WebAssembly.Module(bytes)));
+    verifyKernelInfo(kernel);
+    editor = kernel;
+    return kernel;
+  }
+  throw new Error('The manuscript editor has not been loaded');
+}
+
+export async function prepareEditorKernel(): Promise<void> {
+  editor ??= await loadDirectWasmKernel();
+}
+
 async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
+  if (editor) return editor;
   if (directKernelPromise) return directKernelPromise;
   const promise = (async () => {
-    // Node.js runtime (unit tests, scripts, server-side): load the committed WASM binary directly.
-    if (typeof window === 'undefined' && typeof process !== 'undefined' && Boolean(process.versions?.node)) {
-      const fsSpec = ['node', 'fs/promises'].join(':');
-      const cryptoSpec = ['node', 'crypto'].join(':');
-      const urlSpec = ['node', 'url'].join(':');
-      const pathSpec = ['node', 'path'].join(':');
-      const [{ readFile }, { createHash }, { fileURLToPath }, { dirname, join }] = await Promise.all([
-        import(/* @vite-ignore */ /* webpackIgnore: true */ fsSpec) as Promise<typeof import('node:fs/promises')>,
-        import(/* @vite-ignore */ /* webpackIgnore: true */ cryptoSpec) as Promise<typeof import('node:crypto')>,
-        import(/* @vite-ignore */ /* webpackIgnore: true */ urlSpec) as Promise<typeof import('node:url')>,
-        import(/* @vite-ignore */ /* webpackIgnore: true */ pathSpec) as Promise<typeof import('node:path')>,
-      ]);
-      const wasmPath = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', 'wasm', 'wuwaterm_text_kernel_wasm.wasm');
-      const bytes = await readFile(wasmPath);
-      const actualSha = createHash('sha256').update(bytes).digest('hex');
-      if (actualSha !== STRUCTURE_KERNEL_WASM_SHA256) {
-        throw new Error('WASM SHA-256 mismatch');
-      }
-      const kernel = await loadKernel(bytes);
-      verifyKernelInfo(kernel);
-      return kernel;
-    }
-
-    // Browser without Web Worker support: fetch and verify the same-origin WASM binary directly.
+    if (typeof process !== 'undefined' && process.versions?.node && typeof window === 'undefined') return editorKernel();
     const wasmUrl = resolveStructureKernelWasmUrl();
     if (!wasmUrl || typeof fetch === 'undefined') {
       throw new Error('WASM kernel unavailable');
@@ -479,11 +485,11 @@ async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
       throw new Error(`WASM fetch failed with HTTP ${response.status}`);
     }
     const bytes = await response.arrayBuffer();
-    if (typeof globalThis.crypto === 'undefined' || !globalThis.crypto.subtle) {
-      throw new Error('Web Crypto subtle.digest unavailable for WASM verification');
-    }
-    const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
-    const actualSha = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    // Private HTTP installations have getRandomValues but no SubtleCrypto.
+    const actualSha = globalThis.crypto?.subtle
+      ? Array.from(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)),
+        byte => byte.toString(16).padStart(2, '0')).join('')
+      : sha256Hex(new Uint8Array(bytes));
     if (actualSha !== STRUCTURE_KERNEL_WASM_SHA256) {
       throw new Error('WASM SHA-256 mismatch');
     }

@@ -31,7 +31,7 @@ import {
   type TmMatch,
 } from '../../lib/translation-memory';
 import type { TmSegmentAlignmentStatus } from '../../lib/tm-segment';
-import type { SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
+import { isSegmentRowSnapshotCurrent, type SegmentRowSnapshotStamp } from '../../lib/workbench-segment-filter';
 import { useUiLanguage } from './ui-language-context';
 
 type Feedback = { kind: 'notice' | 'error'; text: string } | null;
@@ -88,6 +88,7 @@ type Props = {
   segmentIndex?: number;
   segmentTotal?: number;
   alignmentStatus: TmSegmentAlignmentStatus;
+  reviewPairs?: () => void;
   direction: TmDirection;
   currentTermsDbRevision?: string | null;
   currentGameVersion?: string | null;
@@ -108,13 +109,11 @@ type Props = {
   onOpenChange?: (open: boolean) => void;
   termbaseEntries?: readonly TermbaseEntry[];
   documentEpoch?: number;
-  getDocumentEpoch?: () => number;
   getSnapshotStamp?: () => SegmentRowSnapshotStamp;
-  getTermPromoteContext?: (direction: TmDirection, sourceText: string) => {
+  getTermPromoteContext?: (direction: TmDirection, segmentIndex: number, sourceText: string, targetText: string) => {
     beforeTarget: string | null;
     promptReferences: readonly TmLexicalTermReference[];
   };
-  onConfirmedBaseline?: (direction: TmDirection, sourceText: string, targetText: string, expectedEpoch?: number) => void;
   onConfirmedSegment?: (info: {
     segmentIndex: number;
     sourceText: string;
@@ -151,6 +150,7 @@ export function MyMemory({
   segmentIndex = 0,
   segmentTotal = 1,
   alignmentStatus,
+  reviewPairs,
   direction,
   currentTermsDbRevision = null,
   currentGameVersion = null,
@@ -170,10 +170,8 @@ export function MyMemory({
   onOpenChange,
   termbaseEntries,
   documentEpoch = 0,
-  getDocumentEpoch,
   getSnapshotStamp,
   getTermPromoteContext,
-  onConfirmedBaseline,
   onConfirmedSegment,
   autoPropagateOnConfirm,
   onAutoPropagateOnConfirmChange,
@@ -234,34 +232,10 @@ export function MyMemory({
   const matches = matchBundle.matches;
   const directionLabel = direction === 'en' ? t.directionEn : t.directionZh;
   const isMultiSegment = segmentTotal > 1;
-  // `describeTmSegmentAlignment` is the single source of truth for alignment status.
-  const targetHasMoreSegments = alignmentStatus.status === 'target_extra_paragraphs';
-  const targetHasFewerSegments = alignmentStatus.status === 'target_fewer_paragraphs';
   const isTargetCursorUnaligned = alignmentStatus.status === 'target_cursor_unaligned';
-  const isPartlyTranslated = alignmentStatus.status === 'partly_translated';
-  const alignmentBannerText = alignmentStatus.status === 'target_cursor_unaligned'
-    ? t.segmentTargetCursorUnalignedHint
-    : alignmentStatus.status === 'whitespace_target_alignment'
-      ? t.segmentWhitespaceAlignmentHint
-      : alignmentStatus.status === 'cleared_alignments_skip'
-        ? t.segmentClearedSkipHint
-        : alignmentStatus.status === 'target_extra_paragraphs'
-          ? fill(t.segmentUnalignedHint, {
-            sourceTotal: alignmentStatus.sourceTotal,
-            targetTotal: alignmentStatus.targetTotal,
-          })
-          : alignmentStatus.status === 'target_fewer_paragraphs'
-            ? fill(t.segmentFewerTargetHint, {
-              sourceTotal: alignmentStatus.sourceTotal,
-              targetTotal: alignmentStatus.targetTotal,
-            })
-            : alignmentStatus.status === 'alignment_ambiguous'
-              ? t.segmentAmbiguousHint
-              : isPartlyTranslated
-                ? t.segmentPartlyTranslatedHint
-                : alignmentStatus.status === 'target_gap_occupied'
-                  ? t.segmentGapOccupiedHint
-                  : null;
+  const alignmentBannerText = isTargetCursorUnaligned ? t.segmentTargetCursorUnalignedHint
+    : alignmentStatus.status === 'alignment_ambiguous' ? t.segmentAmbiguousHint
+    : alignmentStatus.status === 'partly_translated' ? t.segmentPartlyTranslatedHint : null;
 
   const dictionaryStatusText = (() => {
     if (!dictionaryStatus) return null;
@@ -291,7 +265,7 @@ export function MyMemory({
 
   const storageNotReady = storageMode === 'selfhost_sqlite' && storageState !== 'ready';
   const mutationsDisabled = busy || storageNotReady;
-  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && !isTargetCursorUnaligned && !isPartlyTranslated;
+  const canConfirm = !mutationsDisabled && !!sourceText.trim() && !!targetText.trim() && alignmentStatus.status === 'ok';
 
   function storageNotReadyMessage() {
     return storageState === 'loading' ? t.storageLoading : t.storageError;
@@ -424,37 +398,22 @@ export function MyMemory({
   }
 
   function offerLexicalPromote(
-    priorEntries: readonly TmEntry[],
     alreadyExactInTm: boolean,
-    startEpoch: number,
+    stamp: SegmentRowSnapshotStamp | null,
     preConfirmCtx: { beforeTarget: string | null; promptReferences: readonly TmLexicalTermReference[] } | undefined,
   ) {
-    const liveEpoch = getDocumentEpoch ? getDocumentEpoch() : documentEpoch;
-    if (liveEpoch !== startEpoch) {
+    const now = getSnapshotStamp?.();
+    if (!stamp || !now || !isSegmentRowSnapshotCurrent(now, stamp)) {
       setPromoteBar(null);
       return;
     }
     const trimmedSource = sourceText.trim();
     const trimmedTarget = targetText.trim();
-    onConfirmedBaseline?.(direction, sourceText, targetText, startEpoch);
     if (!onPromoteTerm || alreadyExactInTm || !trimmedSource || !trimmedTarget) {
       setPromoteBar(null);
       return;
     }
-    let fallbackPriorTarget: string | null = null;
-    for (const entry of priorEntries) {
-      if (
-        entry.direction === direction
-        && entry.source_text.trim() === trimmedSource
-        && entry.target_text.trim() !== trimmedTarget
-      ) {
-        fallbackPriorTarget = entry.target_text;
-        break;
-      }
-    }
-    const beforeTarget = preConfirmCtx?.beforeTarget && preConfirmCtx.beforeTarget.trim() !== trimmedTarget
-      ? preConfirmCtx.beforeTarget
-      : fallbackPriorTarget;
+    const beforeTarget = preConfirmCtx?.beforeTarget;
     if (!beforeTarget) {
       setPromoteBar(null);
       return;
@@ -510,13 +469,12 @@ export function MyMemory({
       failure(storageNotReadyMessage());
       return;
     }
-    const startEpoch = getDocumentEpoch ? getDocumentEpoch() : documentEpoch;
+    if (!canConfirm) return;
     const startStamp = getSnapshotStamp ? getSnapshotStamp() : null;
-    const preConfirmCtx = getTermPromoteContext?.(direction, sourceText);
-    const priorEntries = entries;
+    const preConfirmCtx = getTermPromoteContext?.(direction, segmentIndex, sourceText, targetText);
     const trimmedSource = sourceText.trim();
     const trimmedTarget = targetText.trim();
-    const alreadyExactInTm = priorEntries.some(
+    const alreadyExactInTm = entries.some(
       entry => entry.direction === direction
         && entry.source_text.trim() === trimmedSource
         && entry.target_text.trim() === trimmedTarget,
@@ -543,14 +501,14 @@ export function MyMemory({
         if (outcome.status === 'added') {
           setEntries(outcome.entries);
           notice(t.notices.confirmedAdded);
-          offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+          offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
           if (startStamp) {
             onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
           }
         } else if (outcome.status === 'updated') {
           setEntries(outcome.entries);
           notice(fill(t.notices.confirmedUpdated, { count: outcome.entry.use_count }));
-          offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+          offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
           if (startStamp) {
             onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
           }
@@ -569,7 +527,7 @@ export function MyMemory({
     if (outcome.status === 'added') {
       setEntries(outcome.entries);
       notice(t.notices.confirmedAdded);
-      offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+      offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
       if (startStamp) {
         onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
       }
@@ -578,7 +536,7 @@ export function MyMemory({
     if (outcome.status === 'updated') {
       setEntries(outcome.entries);
       notice(fill(t.notices.confirmedUpdated, { count: outcome.entry.use_count }));
-      offerLexicalPromote(priorEntries, alreadyExactInTm, startEpoch, preConfirmCtx);
+      offerLexicalPromote(alreadyExactInTm, startStamp, preConfirmCtx);
       if (startStamp) {
         onConfirmedSegment?.({ segmentIndex, sourceText, targetText, entries: outcome.entries, expectedStamp: startStamp });
       }
@@ -613,22 +571,6 @@ export function MyMemory({
       const reason = typeof outcome === 'object' && outcome ? outcome.reason : undefined;
       if (reason === 'multi_paragraph_suggestion') {
         failure(t.errors.multiParagraphSuggestion);
-      } else if (reason === 'target_fewer_paragraphs' || targetHasFewerSegments) {
-        failure(fill(t.errors.targetFewerParagraphs, {
-          sourceTotal: alignmentStatus.sourceTotal,
-          targetTotal: alignmentStatus.targetTotal,
-        }));
-      } else if (reason === 'target_gap_occupied') {
-        failure(t.errors.targetGapOccupied);
-      } else if (reason === 'whitespace_target_alignment') {
-        failure(t.errors.whitespaceTargetAlignment);
-      } else if (reason === 'cleared_alignments_skip') {
-        failure(t.errors.clearedAlignmentsSkip);
-      } else if (targetHasMoreSegments) {
-        failure(fill(t.errors.segmentUnaligned, {
-          sourceTotal: alignmentStatus.sourceTotal,
-          targetTotal: alignmentStatus.targetTotal,
-        }));
       } else {
         failure(t.errors.segmentAlignmentRequired);
       }
@@ -781,6 +723,8 @@ export function MyMemory({
             {t.exportButton}
           </button>
         </div>
+        {reviewPairs && (alignmentBannerText || (canConfirm && /[\r\n]/.test(sourceText))) &&
+          <button type="button" className="text-button" onClick={reviewPairs}>{m.review.pairing}</button>}
         {showPreview && canConfirm && (
           <dl className="local-memory-preview" key={segmentIndex}>
             <dt>{m.review.sourceLabel}</dt>
@@ -949,7 +893,7 @@ export function MyMemory({
                   <button
                     type="button"
                     className="secondary-button"
-                    disabled={!matchesCurrentSegment || isTargetCursorUnaligned}
+                    disabled={!matchesCurrentSegment || alignmentStatus.status !== 'ok'}
                     onClick={() => applySuggestion(match, matchBundle.query)}
                   >
                     {t.applyButton}

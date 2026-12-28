@@ -187,3 +187,31 @@ export async function openMoreLookups(page) {
   const summary = more.locator('summary').first();
   if (await summary.isVisible() && await more.getAttribute('open') === null) await summary.click();
 }
+
+/** Real user operations on correspondence, without relying on row order to mean identity. */
+export async function openPairs(page) {
+  const toggle = page.locator('button[aria-controls="pair-list"]');
+  await expect(toggle).toBeVisible();
+  if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click();
+  await expect(page.locator('.pair-lanes')).toBeVisible();
+}
+
+export const lane = (page, side) => page.locator('.pair-lanes ol').nth(side === 'source' ? 0 : 1).getByRole('button');
+
+export async function pairAsOne(page) {
+  await openPairs(page);
+  for (const side of ['source', 'target']) {
+    const rows = lane(page, side);
+    await rows.first().click();
+    if (await rows.count() > 1) await rows.last().click();
+  }
+  await page.locator('#pair-list').getByRole('button', { name: '配成一组' }).click();
+  await expect(lane(page, 'source')).toHaveCount(1);
+  await expect(lane(page, 'source')).toContainText(['已对应 ↔ 1']);
+}
+
+export async function confirmOrder(page) {
+  await openPairs(page);
+  await page.locator('#pair-list').getByRole('button', { name: /^(确认按顺序对应|Confirm pairs in order)$/ }).click();
+  await expect(page.locator('#pair-list')).toBeHidden();
+}

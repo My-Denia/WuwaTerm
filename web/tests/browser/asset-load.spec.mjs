@@ -156,3 +156,20 @@ test('words typed before the scripts arrive stay, and the page can act on them',
   await page.getByRole('button', { name: '翻译全文', exact: true }).click();
   await expect.poll(() => rec.translations.map(body => body.source)).toEqual(['早打的原文']);
 });
+
+test('retrying the editor download keeps text typed into the page and sends nothing on its own', async ({ page }) => {
+  const rec = await installRoutes(page);
+  await page.route('**/wasm/**', route => route.abort('failed'), { times: 1 });
+  await page.goto(BASE + '/');
+  const retry = page.getByRole('button', { name: '重新打开', exact: true });
+  await expect(retry).toBeVisible();
+  await page.locator('#review-source').fill('重试前的原文');
+  await page.locator('#term-query').fill('乘霄山');
+  await retry.click();
+  await expect(page.locator('.pool-strip')).toContainText('/60');
+  await expect(page.locator('#review-source')).toHaveValue('重试前的原文');
+  await expect(page.locator('#term-query')).toHaveValue('乘霄山');
+  expect(rec.translations).toHaveLength(0);
+  await page.getByRole('button', { name: '翻译全文', exact: true }).click();
+  await expect.poll(() => rec.translations.map(body => body.source)).toEqual(['重试前的原文']);
+});

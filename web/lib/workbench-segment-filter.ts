@@ -3,13 +3,9 @@
 // Zero React imports, zero third-party packages, ES2017 safe.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { scalarLength } from './editor-coords.ts';
-import { isAmbiguousMention, sameAlignments, segmentInputs } from './long-review.ts';
-import { validAlignments } from './manuscript.js';
-import { target_lines } from './ownership.ts';
-import { holding } from './workbench-protection.ts';
-import { core } from './segmentation.ts';
+import { isAmbiguousMention, segmentInputs } from './long-review.ts';
 import { judgedReport, type StructureView } from './structure-layer.ts';
-import { applySegmentSuggestionResult, segmentParagraphs, type TmSegment } from './tm-segment.ts';
+import { adopt, memorySlots, segmentParagraphs, type MemorySlot as AlignedParagraphSlot, type TmSegment } from './tm-segment.ts';
 import {
   MAX_TM_BYTES,
   MAX_TM_ENTRIES,
@@ -29,19 +25,15 @@ import {
   type TmEntry,
 } from './translation-memory.ts';
 import {
-  scalarOffset,
-  type Alignment,
   type Direction,
   type Draft,
   type PairView,
-  type ScalarOffset,
   type SemanticState,
   type Snapshot,
   type Span,
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { changeOf, documentOf, followDraft, pairDoubts, type TextChange } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -52,8 +44,7 @@ export type SegmentRowSnapshotStamp = {
   documentEpoch: number;
   sourceRevision: number;
   targetRevision: number;
-  direction: Direction;
-  alignments: Alignment[] | null;
+  draft: Draft;
 };
 
 export type SegmentStatusRow = {
@@ -134,18 +125,6 @@ export type BatchConfirmTmResult = {
   stoppedError: 'list_full' | 'list_too_large' | null;
 };
 
-type AlignedParagraphSlot = {
-  index: number;
-  source: TmSegment;
-  sourceText: string;
-  targetText: string;
-  sourceSpan: Span;
-  targetSpan: Span | null;
-  aligned: boolean;
-  targetCoreStart: ScalarOffset | null;
-  targetCoreEnd: ScalarOffset | null;
-};
-
 const UTF8_ENCODER = new TextEncoder();
 const TM_ENTRIES_SUFFIX_BYTES = UTF8_ENCODER.encode('\n  ]\n}\n').byteLength;
 
@@ -172,180 +151,19 @@ function buildTmConfirmedSet(entries: readonly TmEntry[] | null | undefined): Se
  * Captures the complete live snapshot stamp checked before and after async segment confirmations.
  */
 export function captureSegmentRowSnapshotStamp(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
+  { documentEpoch, sourceRevision, targetRevision, draft }: SegmentRowSnapshotStamp,
 ): SegmentRowSnapshotStamp {
-  return {
-    documentEpoch: live.documentEpoch,
-    sourceRevision: live.sourceRevision,
-    targetRevision: live.targetRevision,
-    direction: directionOf(live.draft),
-    alignments: live.draft.alignments,
-  };
+  return { documentEpoch, sourceRevision, targetRevision, draft };
 }
 
-/** Verifies whether a deferred segment filter snapshot still matches the live controller state. */
-export function isSegmentRowSnapshotCurrent(
-  live: { documentEpoch: number; sourceRevision: number; targetRevision: number; draft: Pick<Draft, 'source' | 'direction' | 'alignments'> },
-  stamp: SegmentRowSnapshotStamp,
-): boolean {
-  return (
-    live.documentEpoch === stamp.documentEpoch
-    && live.sourceRevision === stamp.sourceRevision
-    && live.targetRevision === stamp.targetRevision
-    && directionOf(live.draft) === stamp.direction
-    && (live.draft.alignments === stamp.alignments || sameAlignments(live.draft.alignments, stamp.alignments))
-  );
+/** The immutable draft identifies direction and unit decisions. Revision
+ * counters additionally reject stale async work across an edit and undo. */
+export function isSegmentRowSnapshotCurrent(live: SegmentRowSnapshotStamp, stamp: SegmentRowSnapshotStamp): boolean {
+  return live.draft === stamp.draft && live.documentEpoch === stamp.documentEpoch
+    && live.sourceRevision === stamp.sourceRevision && live.targetRevision === stamp.targetRevision;
 }
 
-/**
- * Extracts deterministic paragraph-level segment slots with verified target alignment.
- * Mirrors `tm-segment.ts` alignment safety: refuses positional guessing when multi-paragraph
- * target count disagrees with source without explicit alignments.
- */
-export function extractAlignedParagraphSlots(draft: Draft): AlignedParagraphSlot[] {
-  const sourceSegments = segmentParagraphs(draft.source);
-  const total = sourceSegments.length;
-  if (total === 0) return [];
-
-  const effectiveAlignments =
-    draft.alignments && draft.alignments.length > 0 && validAlignments(draft.alignments, draft.source, draft.target)
-      ? draft.alignments
-      : null;
-  const { apart } = pairDoubts(draft);
-
-  if (effectiveAlignments !== null) {
-    // validAlignments guarantees disjoint source spans. Only an exact core can own a slot.
-    const sourceChars = Array.from(draft.source);
-    const targetChars = Array.from(draft.target);
-    const byStart = new Map<number, { end: number; entry: Alignment }>();
-    for (const entry of effectiveAlignments) {
-      const [start, end] = core(sourceChars, entry.source.start, entry.source.end);
-      if (start < end) byStart.set(start, { end, entry });
-    }
-    return sourceSegments.map((seg, index): AlignedParagraphSlot => {
-      const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
-      const match = byStart.get(seg.coreStart);
-      const align = match?.end === seg.coreEnd ? match.entry : null;
-      if (!align || apart.has(index)) {
-        return {
-          index,
-          source: seg,
-          sourceText: seg.text,
-          targetText: '',
-          sourceSpan,
-          targetSpan: null,
-          aligned: false,
-          targetCoreStart: null,
-          targetCoreEnd: null,
-        };
-      }
-      if (align.target === null) {
-        return {
-          index,
-          source: seg,
-          sourceText: seg.text,
-          targetText: '',
-          sourceSpan,
-          targetSpan: null,
-          aligned: true,
-          targetCoreStart: null,
-          targetCoreEnd: null,
-        };
-      }
-      const [tCoreStart, tCoreEnd] = core(targetChars, align.target.start, align.target.end);
-      if (tCoreStart >= tCoreEnd) {
-        return {
-          index,
-          source: seg,
-          sourceText: seg.text,
-          targetText: '',
-          sourceSpan,
-          targetSpan: null,
-          aligned: false,
-          targetCoreStart: null,
-          targetCoreEnd: null,
-        };
-      }
-      const targetText = targetChars.slice(tCoreStart, tCoreEnd).join('');
-      return {
-        index,
-        source: seg,
-        sourceText: seg.text,
-        targetText,
-        sourceSpan,
-        targetSpan: { start: scalarOffset(tCoreStart), end: scalarOffset(tCoreEnd), text: targetText },
-        aligned: true,
-        targetCoreStart: scalarOffset(tCoreStart),
-        targetCoreEnd: scalarOffset(tCoreEnd),
-      };
-    });
-  }
-
-  if (total === 1 && !apart.size) {
-    const seg = sourceSegments[0]!;
-    const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
-    const tChars = Array.from(draft.target);
-    if (!draft.target.trim()) {
-      return [{
-        index: 0,
-        source: seg,
-        sourceText: seg.text,
-        targetText: '',
-        sourceSpan,
-        targetSpan: null,
-        aligned: true,
-        targetCoreStart: null,
-        targetCoreEnd: null,
-      }];
-    }
-    const [tCoreStart, tCoreEnd] = core(tChars, 0, tChars.length);
-    const targetText = tChars.slice(tCoreStart, tCoreEnd).join('');
-    return [{
-      index: 0,
-      source: seg,
-      sourceText: seg.text,
-      targetText,
-      sourceSpan,
-      targetSpan: { start: scalarOffset(tCoreStart), end: scalarOffset(tCoreEnd), text: targetText },
-      aligned: true,
-      targetCoreStart: scalarOffset(tCoreStart),
-      targetCoreEnd: scalarOffset(tCoreEnd),
-    }];
-  }
-
-  // Multi-paragraph without explicit alignments.
-  const targetSegments = segmentParagraphs(draft.target);
-  const exactPositional = targetSegments.length === total;
-  const allBlankTarget = targetSegments.length === 0;
-  return sourceSegments.map((seg, index): AlignedParagraphSlot => {
-    const sourceSpan: Span = { start: seg.coreStart, end: seg.coreEnd, text: seg.text };
-    if (exactPositional && !apart.has(index)) {
-      const tSeg = targetSegments[index]!;
-      return {
-        index,
-        source: seg,
-        sourceText: seg.text,
-        targetText: tSeg.text,
-        sourceSpan,
-        targetSpan: { start: tSeg.coreStart, end: tSeg.coreEnd, text: tSeg.text },
-        aligned: true,
-        targetCoreStart: tSeg.coreStart,
-        targetCoreEnd: tSeg.coreEnd,
-      };
-    }
-    return {
-      index,
-      source: seg,
-      sourceText: seg.text,
-      targetText: '',
-      sourceSpan,
-      targetSpan: null,
-      aligned: allBlankTarget,
-      targetCoreStart: null,
-      targetCoreEnd: null,
-    };
-  });
-}
+export const extractAlignedParagraphSlots = memorySlots;
 
 /** Ordered, non-overlapping spans. The target index can omit unaligned slots. */
 function overlappingIndices<T>(
@@ -419,8 +237,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
   for (const range of input.pendingSource ?? []) {
     for (const idx of overlappingSourceSlots(slots, range.start, range.end)) untranslatedFlags[idx] = true;
   }
-  const { partial } = pairDoubts(draft);
-  for (const idx of partial) untranslatedFlags[idx] = true;
+  for (const slot of slots) if (slot.partial) untranslatedFlags[slot.index] = true;
 
   // 1. Layer 1 structure findings.
   if (input.layer1 && input.layer1.length > 0) {
@@ -612,7 +429,7 @@ export function buildSegmentStatusRows(input: SegmentFilterBuildInput): SegmentS
     const withinTmLimits =
       scalarLength(slot.sourceText) <= TM_LIMITS.source.max
       && scalarLength(slot.targetText) <= TM_LIMITS.target.max;
-    const confirmable = slot.aligned && hasTargetText && !partial.has(i);
+    const confirmable = slot.aligned && hasTargetText && !slot.partial;
     const eligibleForBatchConfirm =
       confirmable
       && !untranslated
@@ -1012,18 +829,12 @@ export function applyAutoPropagateToDraft(options: {
 
   const originPrev = sourceSegmentIndex > 0 ? slots[sourceSegmentIndex - 1]!.sourceText : '';
   const originNext = sourceSegmentIndex + 1 < slots.length ? slots[sourceSegmentIndex + 1]!.sourceText : '';
-  const beforeTargetParagraphs = segmentParagraphs(draft.target);
   const tmConfirmedSet = buildTmConfirmedSet(options.tmEntries);
   const { finished: finishedSet, semanticDecided: semanticDecidedSet } = collectLockedSemanticSegments(
     draft,
     slots,
     options.semantic,
   );
-
-  // Nothing taken as it stood is this page's own machine translation, and neither is a line a person changed.
-  const others = target_lines(documentOf(draft)).filter(line => line.by !== 'machine' || line.stood);
-  const filled = slots.flatMap(slot => (slot.targetSpan ? [{ ...slot.targetSpan, index: slot.index }] : []));
-  const machineOnly = new Set(holding(others, filled).flatMap((line, i) => (line ? [] : [filled[i]!.index])));
 
   const eligibleSlots: AlignedParagraphSlot[] = [];
   const skippedSegments: AutoPropagateSkippedSegment[] = [];
@@ -1071,7 +882,7 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason: 'semantic_decided' });
       continue;
     }
-    if (hasExistingTarget && !machineOnly.has(slot.index)) {
+    if (hasExistingTarget && !slot.automatic) {
       skippedProtected += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
       continue;
@@ -1091,108 +902,13 @@ export function applyAutoPropagateToDraft(options: {
 
   if (eligibleSlots.length === 0) return noopResult();
 
-  // Where each copy was written, in the target as it was.
-  const changes: TextChange[] = [];
-  const finishApplied = (
-    nextDraft: Draft,
-    appliedSegments: number[],
-    singleSplice: Splice | null,
-  ): AutoPropagateDraftResult => {
-    followDraft(draft, nextDraft, () => ({ target: changes }));
-    return {
-      draft: nextDraft,
-      singleSplice,
-      applied: appliedSegments.length,
-      appliedSegments,
-      skippedProtected,
-      skippedConfirmed,
-      skippedDifferentContext,
-      skippedUnaligned,
-      skippedSegments,
-    };
+  const result = adopt(draft, eligibleSlots.map(slot => ({ slot, text: targetText })));
+  if (!result) return noopResult(eligibleSlots.length);
+  return {
+    ...noopResult(),
+    draft: result.draft,
+    applied: eligibleSlots.length,
+    appliedSegments: eligibleSlots.map(slot => slot.index),
+    singleSplice: result.splice,
   };
-
-  const hasExplicitAlignments = draft.alignments !== null && draft.alignments.length > 0;
-
-  // Fast O(N + L) path for plain multi-paragraph drafts (and cleared-alignment drafts with exact paragraph parity):
-  // replaces all eligible target paragraph cores in a single forward pass preserving all separators and slot count.
-  if (!hasExplicitAlignments) {
-    if (beforeTargetParagraphs.length !== slots.length) {
-      for (const slot of eligibleSlots) {
-        skippedUnaligned += 1;
-        skippedSegments.push({ segmentIndex: slot.index, reason: 'unaligned' });
-      }
-      return noopResult();
-    }
-
-    const tChars = Array.from(draft.target);
-    const parts: string[] = [];
-    const appliedSegments: number[] = [];
-    let cursor = 0;
-    let singleSplice: Splice | null = null;
-    const repLen = scalarLength(targetText);
-
-    for (const slot of eligibleSlots) {
-      const tSeg = beforeTargetParagraphs[slot.index]!;
-      if (tSeg.coreStart < cursor) continue;
-      parts.push(tChars.slice(cursor, tSeg.coreStart).join(''), targetText);
-      cursor = tSeg.coreEnd;
-      appliedSegments.push(slot.index);
-      changes.push({ start: tSeg.coreStart, oldEnd: tSeg.coreEnd, inserted: targetText });
-      singleSplice = appliedSegments.length === 1
-        ? { start: tSeg.coreStart, oldEnd: tSeg.coreEnd, newEnd: scalarOffset(tSeg.coreStart + repLen) }
-        : null;
-    }
-    parts.push(tChars.slice(cursor).join(''));
-    if (appliedSegments.length === 0) return noopResult();
-
-    return finishApplied({ ...draft, target: parts.join('') }, appliedSegments, singleSplice);
-  }
-
-  // Explicit-alignments path (including structured SRT/CSV/JSON with partial or empty target slots):
-  // apply right-to-left via `applySegmentSuggestionResult` so earlier offsets remain exact and gaps fill safely.
-  const sourceSegments = segmentParagraphs(draft.source);
-  let currentTarget = draft.target;
-  let currentAlignments: Alignment[] | null = draft.alignments;
-  const appliedSegments: number[] = [];
-  let singleSplice: Splice | null = null;
-
-  for (let i = eligibleSlots.length - 1; i >= 0; i -= 1) {
-    const slot = eligibleSlots[i]!;
-    const outcome = applySegmentSuggestionResult(currentTarget, sourceSegments, slot.index, targetText, {
-      source: draft.source,
-      alignments: currentAlignments,
-    });
-    if (!outcome.applied) {
-      skippedUnaligned += 1;
-      const reason: AutoPropagateSkipReason =
-        outcome.reason === 'target_gap_occupied'
-          ? 'gap_occupied'
-          : outcome.reason === 'whitespace_target_alignment'
-            ? 'whitespace_alignment'
-            : 'unaligned';
-      skippedSegments.push({ segmentIndex: slot.index, reason });
-      continue;
-    }
-    // Right to left, so these positions still hold for the target as it was.
-    if (outcome.splice) changes.push(changeOf(outcome.splice, outcome.target));
-    currentTarget = outcome.target;
-    currentAlignments = outcome.alignments;
-    appliedSegments.push(slot.index);
-    singleSplice = appliedSegments.length === 1 ? outcome.splice : null;
-  }
-
-  if (appliedSegments.length === 0) return noopResult();
-
-  // Fail closed if explicit alignments ever became invalid.
-  if (currentAlignments !== null && currentAlignments.length > 0 && !validAlignments(currentAlignments, draft.source, currentTarget)) {
-    return noopResult(appliedSegments.length);
-  }
-
-  appliedSegments.sort((a, b) => a - b);
-  return finishApplied(
-    { ...draft, target: currentTarget, alignments: currentAlignments },
-    appliedSegments,
-    singleSplice,
-  );
 }

@@ -1,6 +1,7 @@
 // Exercise the emitted static site in Chromium without a backend, network access or model calls.
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
+import { confirmOrder } from './editor.mjs';
 
 const browser = await chromium.launch();
 try {
@@ -152,12 +153,18 @@ try {
   await source.press('Control+Home');
   const memory = page.getByRole('region', { name: /我的翻译记忆/ });
   await memory.getByRole('button', { name: '展开' }).click();
+  // Two external texts need explicit alignment before they may enter memory.
+  const confirm = memory.getByRole('button', { name: '确认当前段存入记忆' });
+  await expect(confirm).toBeDisabled();
+  await memory.getByRole('button', { name: '查看或调整对应' }).click();
+  await confirmOrder(page);
+  await expect(confirm).toBeEnabled();
   await expect(memory.getByText('第一段。', { exact: true })).toBeVisible();
   await expect(memory.getByText('First paragraph.', { exact: true })).toBeVisible();
   await memory.getByRole('button', { name: '下一段' }).click();
   await expect(memory.getByText('第二段。', { exact: true })).toBeVisible();
   await expect(memory.getByText('Second paragraph.', { exact: true })).toBeVisible();
-  await memory.getByRole('button', { name: '确认当前段存入记忆' }).click();
+  await confirm.click();
   const saved = memory.locator('.my-memory-list .term-pair');
   await expect(saved.getByText('第二段。', { exact: true })).toBeVisible();
   await expect(saved.getByText('Second paragraph.', { exact: true })).toBeVisible();

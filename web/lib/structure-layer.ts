@@ -2,7 +2,7 @@
 // browser-safe. A result is kept per segment by the content hashes of its two cores, so it describes exactly the texts it was
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
-import { ownershipRevision } from './draft-ownership.ts';
+import { documentOf } from './draft-ownership.ts';
 import { escapeRegExp, extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
 import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
@@ -48,7 +48,7 @@ type StructureUnit = {
   proportionalCut?: boolean;
 };
 
-const unitCache = new WeakMap<Draft, { rev: number; units: readonly StructureUnit[] }>();
+const unitCache = new WeakMap<object, readonly StructureUnit[]>();
 
 /**
  * Layer 1 units of a draft, derived from the single pairing source (`labelledPairs` / `segmentInputs`).
@@ -92,11 +92,9 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
 }
 
 function structureUnits(draft: Draft): readonly StructureUnit[] {
-  const rev = ownershipRevision(draft);
-  const cached = unitCache.get(draft);
-  if (cached && cached.rev === rev) return cached.units;
-  const units = computeStructureUnits(draft);
-  unitCache.set(draft, { rev, units });
+  const { revision } = documentOf(draft);
+  let units = unitCache.get(revision);
+  if (!units) unitCache.set(revision, units = computeStructureUnits(draft));
   return units;
 }
 

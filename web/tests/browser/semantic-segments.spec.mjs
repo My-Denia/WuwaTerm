@@ -192,7 +192,7 @@ test('changing the direction during segment translation stops it and drops the r
   await expect.poll(() => rec.translations.length).toBe(1);
   await page.locator('select[aria-label="译文语言"]').selectOption('zh');
   release();
-  await expect(page.locator('.run-phase')).toContainText(S.notices.translateTargetChanged);
+  await expect(page.locator('.notice-state')).toContainText(S.notices.translateDirectionChanged);
   await page.waitForTimeout(1_000);
   expect(rec.translations.map(body => body.to)).toEqual(['en']);
   await expectEditorValue(page, '#review-target', '');
@@ -350,6 +350,8 @@ test('reopened partial manuscript batch-resumes, ready segment retranslate prese
 
   // Single-segment retranslate of ready pair 0 keeps shifted alignments for pairs 1 and 2, and Undo restores target & alignments.
   await chips(page).nth(0).getByRole('button', { name: S.segRetranslate, exact: true }).click();
+  // A reopened result has no live automatic-write right. Protect it until explicitly replaced.
+  await page.getByRole('dialog').getByRole('button', { name: '替换并翻译', exact: true }).click();
   await expectEditorValue(page, '#review-target', 'Translated 3.\n\nTranslated 1.\n\nTranslated 2.', { timeout: 30_000 });
   await expect(page.locator('.notice-state')).toHaveText(S.notices.retranslated);
   await undo(page).click();

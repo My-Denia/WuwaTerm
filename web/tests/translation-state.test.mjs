@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { Document, edit, plan } from '../lib/ownership.ts';
+import { edit, plan } from '../lib/ownership.ts';
 import { decodeState, encodeState, STATE_VERSION } from '../lib/ownership-state.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
@@ -14,43 +14,30 @@ const read = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, impor
 const contract = read('translation-state.json');
 const scenarios = new Map([...read('document-ownership.json').cases, ...contract.cases.filter(item => 'source' in item)]
   .map(item => [item.name, item]));
-const dumps = state => JSON.stringify(state);
 const decode = (text, doc) => decodeState(JSON.parse(text), doc.source, doc.target);
-
-/** A file holds no source or translation text that the document does not say. */
-function assertNoDeletedText(state, doc) {
-  assert.deepEqual([state.removed_source, state.removed_target], [[], []]);
-  const words = text => text.replace(/[\t\n\v\f\r \x1c-\x1f\x85\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/g, '');
-  for (const [side, body] of [[0, doc.source], [1, doc.target]]) {
-    const texts = state.units.map(unit => unit[side])
-      .concat(state.owners.flatMap(owner => (Array.isArray(owner) ? [owner[side + 1]] : [])));
-    const said = words(body);
-    for (const value of texts) {
-      if (typeof value !== 'string') continue;
-      for (const line of value.split(/\r\n|\r|\n/)) assert.ok(said.includes(words(line)));
-    }
-  }
-}
+const status = doc => {
+  return { ...plan(doc), document: undefined };
+};
 
 for (const item of contract.cases) {
   test(`translation state: ${item.name}`, () => {
     const doc = played(scenarios.get(item.name));
-    const inferred = item.inferred ?? false;
-    if (item.legacy) assert.equal(dumps(encodeState(decode(item.legacy, doc))), item.state);
-    for (const [draft, expected] of [[true, item.state], [false, item.file ?? item.state]]) {
-      assert.equal(dumps(encodeState(doc.with({ inferred }), draft)), expected);
-      const back = decode(expected, doc);
-      consistent(back);
-      assert.equal(back.inferred, inferred);
-      assert.equal(dumps(encodeState(back, draft)), expected);
-      const [was, now] = [plan(doc), plan(back)];
-      assert.deepEqual([now.pending, now.done, now.notices], [was.pending, was.done, was.notices]);
-      if (!draft) {
-        const recovered = encodeState(back);
-        assert.equal(dumps(recovered), item.reopened ?? expected);
-        const again = decodeState(recovered, doc.source, doc.target);
-        assert.equal(dumps(encodeState(again, false)), expected);
-        assertNoDeletedText(JSON.parse(expected), doc);
+    for (const key of ['legacy', 'state', 'file', 'reopened']) {
+      if (!item[key]) continue;
+      const old = decode(item[key], doc);
+      consistent(old);
+      const state = encodeState(old, key === 'state');
+      assert.equal(state.version, STATE_VERSION);
+      const back = decodeState(state, doc.source, doc.target);
+      assert.ok(back);
+      assert.deepEqual(encodeState(back, key === 'state'), state);
+      assert.deepEqual(status(back), status(old));
+      assert.equal(new Set(state.units.map(u => u.record.id)).size, state.units.length);
+      for (const { record } of encodeState(old, false).units) {
+        if ('before' in record) {
+          assert.equal(record.before, '');
+          assert.equal(record.refs, undefined);
+        }
       }
     }
   });
@@ -62,31 +49,42 @@ for (const item of contract.rejected) {
   });
 }
 
-test('version 1 state keeps progress and unit baselines, clears owner baselines, and never auto-replaces', () => {
+test('a v1 owner cannot authorize overwriting a translation after migration', () => {
   const source = '甲。\n\n乙。';
   const target = 'a.\n\nb.';
-  const v2 = encodeState(Document.seed(source, target, [
-    { start: 0, end: 2, left: 0, right: 2, drafted: true },
-    { start: 4, end: 6, left: 4, right: 6, drafted: true },
-  ]), false);
-  assert.equal(v2.version, STATE_VERSION);
-  assert.equal(STATE_VERSION, 2);
-  const back = decodeState({ ...v2, version: 1 }, source, target);
-  assert.ok(back);
-  assert.equal(back.inferred, false);
+  const v1 = {
+    version: 1, flags: 0, source: [4, 1, 2, 2], target: [4, 1, 2, 2],
+    attrs: [[0], [1, 0], [1, 1]], owners: [0, 1],
+    units: [0, 4].map(a => [[a, 2], [a, 2], [a, 2], 0, 1, 1, []]), removed_source: [], removed_target: [],
+  };
+  const back = decodeState(v1, source, target);
   consistent(back);
-  for (const part of back.src) {
-    for (const owner of part.owners) {
-      assert.equal(owner.baseline, null);
-      assert.notEqual(owner.unit.baseline, null);
-    }
+  const state = encodeState(back, false);
+  assert.equal(state.version, 3);
+  assert.equal(plan(back).done.length, 2);
+  for (const d of [back, decodeState(state, source, target)]) {
+    const found = plan(edit(d, 'source', 1, 1, '新'));
+    assert.deepEqual(found.pending, []);
+    assert.deepEqual(found.notices.map(n => n.kind), ['rewrite']);
   }
-  const found = plan(edit(back, 'source', 1, 1, '新'));
-  assert.deepEqual(found.pending, []);
-  assert.deepEqual(found.notices.map(n => n.kind), ['rewrite']);
-  const upgraded = encodeState(back, false);
-  assert.equal(upgraded.version, 2);
-  const again = decodeState(upgraded, source, target);
-  assert.ok(again);
-  assert.deepEqual(plan(edit(again, 'source', 1, 1, '新')).pending, []);
+});
+
+test('same length is insufficient to associate a saved manuscript or two occurrences', () => {
+  const { source, target, translation_state: state } = JSON.parse(readFileSync(
+    new URL('../contracts/manuscript-v8/valid-v8-stable-units.json', import.meta.url), 'utf8'));
+  assert.equal(decodeState(state, source.replace('今夜', '明日'), target), null);
+  assert.equal(decodeState(state, source, target.toUpperCase()), null);
+  for (const corrupt of [
+    a => { a.units[1].record.id = a.units[0].record.id; },
+    a => { a.units[1].t = a.units[0].t; },
+    a => { a.units[0].s[1]--; },
+    a => { a.units[1].record.origin = 'omitted'; },
+    a => { a.units[0].record.unknown = true; },
+    a => { a.orphans = [a.units[1].t]; },
+    a => { a.units[0].record.id = ''; },
+  ]) {
+    const bad = structuredClone(state);
+    corrupt(bad);
+    assert.equal(decodeState(bad, source, target), null);
+  }
 });

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { isUnsaid, pairingKnown, usesOwnershipForPairing, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
+import { planOf, pairingKnown, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
 import { exportSegments, segmentInputs, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { Document } from '../lib/ownership.ts';
@@ -143,13 +143,16 @@ test('edits, hand rewrites, mismatched paste-over, undo, and order crossing beha
   doc.undo();
   assert.deepEqual(segmentInputs(doc.getSnapshot().draft).items.map(it => it.pair), basePairs);
 
-  // 6. Order crossing inside a needs_manual_split block (para 1 split first, then para 2 & 3 swapped):
-  //    pairSegments flags needs_manual_split (4 vs 5 paras), and ownership marks the swapped middle order_crossed.
-  //    (An equal-paragraph-count swap stays on pairSegments's position pairing and does not trigger order_crossed, matching main.)
+  // A paste makes no claim that the middle paragraphs moved. Only a
+  // recorded pairing can put a translated occurrence in a different order.
   const splitFirst = [`${trans[0].slice(0, 40)}\n\n${trans[0].slice(40)}`, trans[1], trans[2], trans[3]].join('\n\n');
   doc.editText('target', splitFirst, { coalesce: false });
   const swappedTarget = [`${trans[0].slice(0, 40)}\n\n${trans[0].slice(40)}`, trans[2], trans[1], trans[3]].join('\n\n');
   doc.editText('target', swappedTarget, { coalesce: false });
+  const part = (value, text) => ({ start: value.indexOf(text), end: value.indexOf(text) + text.length, text });
+  for (const index of [1, 2]) {
+    assert.ok(doc.recordAlignment(part(source, paras[index]), part(swappedTarget, trans[index])));
+  }
   const crossed = segmentInputs(doc.getSnapshot().draft);
   const crossedItems = crossed.items.filter(it => it.manualReason === 'order_crossed');
   assert.equal(crossedItems.length, 1, 'swapped middle paragraphs merge into one order_crossed block');
@@ -249,8 +252,8 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
   });
   const v1 = serializeWorkfile({ source: shortSrc, target: 'Old pasted translation.', direction: 'en', alignments: null, choices: [], history: [] });
   await v1Doc.importFile(fileFromText('old.json', v1));
-  await v1Doc.translateInReview();
-  assert.equal(isUnsaid(v1Doc.getSnapshot().draft), false);
+  await v1Doc.retranslate();
+  assert.deepEqual(planOf(v1Doc.getSnapshot().draft).unresolved, []);
   assert.ok(v1Doc.save() !== null);
   assert.equal(v1Doc.getSnapshot().error, null);
   v1Doc.dispose();
@@ -419,29 +422,38 @@ test('translating around hand-aligned paragraphs pairs and checks the manuscript
   assert.deepEqual(pairsOf(doc), pairsOf(atOnce));
 
   // Core judges no term outside the rows it is given, in a check of the whole text or of one segment.
-  const rows = paras.map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) }));
+  const rows = paras.slice(0, 4).map((p, i) => ({ source: span(draft.source, p), target: span(draft.target, trans[i]) }));
+  rows.push({
+    source: span(draft.source, paras.slice(4).join('\n\n')),
+    target: span(draft.target, trans.slice(4).join('\n\n')),
+  });
   await doc.check();
   assert.deepEqual(reviews.at(-1).alignments, rows);
   assert.deepEqual(segmentInputs(draft).items[0].alignments, rows);
 
   // Two translations changed places: which answers which is asked, not claimed in a request.
   doc.editText('target', [...trans.slice(0, 4), trans[5], trans[4]].join('\n\n'), { coalesce: false });
+  for (const i of [4, 5]) {
+    assert.ok(doc.recordAlignment(span(draft.source, paras[i]), span(doc.getSnapshot().draft.target, trans[i])));
+  }
   assert.deepEqual(segmentInputs(doc.getSnapshot().draft).items.map(it => it.manualReason), [undefined, 'order_crossed']);
   await doc.check();
   assert.deepEqual(reviews.at(-1).alignments, rows.slice(0, 4));
+  doc.undo();
+  doc.undo();
   doc.undo();
 
   // "Gamma." moved past the aligned "Delta.": its own paragraph has nothing beside it, and the end has one too many.
   const without = trans.filter((_, i) => i !== 2).join('\n\n');
   doc.editText('target', without, { coalesce: false });
   doc.editText('target', `${without}\n\n${trans[2]}`, { coalesce: false });
-  assert.equal(doc.getSnapshot().draft.alignments.length, 2);
-  assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'needs_manual_split']);
+  assert.equal(planOf(doc.getSnapshot().draft).done.some(row => row.start === draft.source.indexOf(paras[2])), false);
+  assert.deepEqual(pairsOf(doc).map(pair => pair.status), ['ready', 'untranslated', 'ready', 'unpaired_target']);
   atOnce.dispose();
   doc.dispose();
 });
 
-test('lines around a hand-aligned line of the same paragraph stay paired, and a segment with more rows than a request takes leaves the pairing to Core', () => {
+test('short manuscripts with many confirmed rows keep every alignment across review requests', () => {
   // One paragraph of three lines, its middle line aligned by hand, then more short paragraphs than a request has rows for.
   const paras = ['甲一。\n甲二。\n甲三。', ...Array.from({ length: 65 }, (_, i) => `第${i}段。`)];
   const trans = ['One.\nTwo.\nThree.', ...paras.slice(1).map((_, i) => `No. ${i}.`)];
@@ -452,9 +464,13 @@ test('lines around a hand-aligned line of the same paragraph stay paired, and a 
   const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
   setDocument(draft, owned);
 
-  const { items } = segmentInputs(draft);
-  assert.deepEqual(items.map(it => it.pair.status), ['ready']);
-  assert.deepEqual([items[0].alignments, items[0].alignmentInput], [null, 'automatic']);
+  const { items, long } = segmentInputs(draft);
+  assert.equal(long, true);
+  assert.deepEqual(items.map(it => it.pair.status), ['ready', 'ready']);
+  assert.deepEqual(items.map(it => it.alignments.length), [64, 2]);
+  assert.deepEqual(items.flatMap(it => it.alignments.map(row => row.source.text)), paras);
+  assert.deepEqual(items.flatMap(it => it.alignments.map(row => row.target.text)), trans);
+  assert.ok(items.every(it => it.alignmentInput !== 'automatic'));
 });
 
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {
@@ -524,27 +540,26 @@ test('confirming imported pairs changes only the current draft and survives undo
   await doc.importFile(fileFromText('old.json', text));
   const current = () => doc.getSnapshot().draft;
   const shown = current();
-  assert.ok(isUnsaid(shown));
+  const pendingConfirmation = draft => planOf(draft).proposed.length === 2;
+  assert.ok(pendingConfirmation(shown));
   doc.confirmOrder(shown);
-  assert.equal(isUnsaid(current()), false);
-  assert.equal(isUnsaid(shown), true);
+  assert.equal(pendingConfirmation(current()), false);
+  assert.equal(pendingConfirmation(shown), true);
   assert.equal(pairingKnown(current()), true);
-  assert.equal(usesOwnershipForPairing(current()), true);
   assert.equal(current().target, shown.target);
   const loaded = { ...current() };
   assert.ok(readTranslationState(loaded, translationStateFor(current())));
-  assert.equal(isUnsaid(loaded), false);
+  assert.equal(pendingConfirmation(loaded), false);
   assert.equal(pairingKnown(loaded), true);
-  assert.equal(usesOwnershipForPairing(loaded), true);
   doc.undo();
-  assert.ok(isUnsaid(current()));
+  assert.ok(pendingConfirmation(current()));
   assert.equal(pairingKnown(current()), false);
   doc.redo();
-  assert.equal(isUnsaid(current()), false);
+  assert.equal(pendingConfirmation(current()), false);
   const result = await doc.importFile(fileFromText('another.json', text));
   if (result.status === 'needs_confirm_workfile') doc.replaceWithWorkfile(result.pendingWorkfile);
   assert.notEqual(current(), shown);
   doc.confirmOrder(shown);
-  assert.ok(isUnsaid(current()));
+  assert.ok(pendingConfirmation(current()));
   doc.dispose();
 });

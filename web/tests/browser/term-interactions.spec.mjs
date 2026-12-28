@@ -1,3 +1,4 @@
+import { pairAsOne } from '../helpers/editor.mjs';
 import { test, expect } from '@playwright/test';
 import { openManuscript } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue, fillEditor, openInspectorTab, openReview } from '../helpers/editor.mjs';
@@ -273,12 +274,9 @@ test('clear draft in review workbench empties manuscript and undo restores it', 
   await expectEditorValue(page, '#review-source', '测试原文');
   await expectEditorValue(page, '#review-target', 'Test target');
 
-  // Empty alignments array is also treated as clearable work
+  // An explicitly linked draft is clearable as a single undo step.
   await openReview(page);
-  await page.locator('.alignment-panel > summary').click();
-  await page.getByRole('button', { name: '清空对应', exact: true }).click();
-  await fillEditor(page, '#review-source', '');
-  await fillEditor(page, '#review-target', '');
+  await pairAsOne(page);
   await expect(clearBtn).toBeEnabled();
   await clearBtn.click();
   await expect(page.locator('.notice-state')).toContainText('已清空稿件');

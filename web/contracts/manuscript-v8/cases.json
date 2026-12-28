@@ -2,9 +2,15 @@
   "format": "wuwaterm-manuscript-v8",
   "limits": {
     "max_workfile_bytes": 46137344,
-    "state_version": 2
+    "state_version": 3
   },
   "valid": [
+    {
+      "file": "valid-v8-stable-units.json",
+      "canonical": "valid-v8-stable-units.json",
+      "state": "read",
+      "note": "Two lines paired to one, one paired to two, a stale manual translation, an intentional omission and an untranslated paragraph."
+    },
     {
       "file": "valid-v8-basic.json",
       "canonical": "valid-v8-basic.json",
