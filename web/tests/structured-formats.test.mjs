@@ -635,6 +635,7 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
   dirDoc.editText('target', '一二三四五六七八九十一二三四五六七八'); // 18 chars / 1s = 18 CPS
   assert.equal(dirDoc.getSnapshot().draft.direction, 'en');
   assert.equal(effectiveSubtitleQaPreset(dirDoc.getSnapshot()), 'latin_standard');
+  assert.ok(dirDoc.confirmOrder(dirDoc.getSnapshot().draft));
   const enQa = await dirDoc.runSubtitleQa();
   assert.ok(enQa);
   assert.equal(enQa.preset, 'latin_standard');

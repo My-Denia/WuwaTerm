@@ -370,11 +370,12 @@ test('more confirmed paragraphs than a file lists are saved, and all are protect
   const rows = rowsOf(doc).slice(100);
   doc.recordConfirmedTargetProtection(rows);
   const held = rows.map(row => row.index);
-  assert.deepEqual(protection(doc).map(entry => entry.target_index), held);
+  assert.deepEqual(protection(doc).filter(e => e.origin === 'confirmed').map(entry => entry.target_index), held);
+  assert.equal(protection(doc).length, 700, 'the first 100 typed paragraphs are protected, too');
   const { content } = doc.save();
   assert.equal(JSON.parse(content).paragraph_protection.length, 512);
   for (const reopened of await openedAgain(content)) {
-    assert.deepEqual(protection(reopened).map(entry => entry.target_index), held, 'and no other line is');
+    assert.deepEqual(protection(reopened), protection(doc), 'the 512-entry legacy limit does not drop approvals');
     assert.equal(reopened.save().content, content);
   }
 });
@@ -392,7 +393,7 @@ test('recording an alignment and taking it away again changes no protection', as
   const target = 'Brought 1.\n\nBrought 2.\n\nBrought 3.\n\nLine 4.';
   assert.equal(doc.getSnapshot().draft.target, target);
   doc.editText('target', target.replace('Brought 1', 'Mine 1'));
-  const held = [entry(0, 'Mine 1.')];
+  const held = [entry(0, 'Mine 1.'), entry(1, 'Brought 2.'), entry(2, 'Brought 3.')];
   assert.deepEqual(protection(doc), held);
   assert.equal(doc.recordAlignment(span(doc, 'source', '第2句。'), span(doc, 'target', 'Brought 2.')), true);
   assert.equal(doc.recordAlignment(span(doc, 'source', '第4句。'), span(doc, 'target', 'Line 4.')), true);
@@ -402,11 +403,11 @@ test('recording an alignment and taking it away again changes no protection', as
   assert.deepEqual(protection(doc), held);
   // Opened again, each line is held as it was: the changed and the confirmed one now, a brought and a machine's once changed.
   doc.recordConfirmedTargetProtection([rowsOf(doc)[1]]);
-  held.push(entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' }));
+  held[1] = entry(1, 'Brought 2.', 'confirmed', { source: '第2句。', direction: 'en' });
   for (const again of [doc, ...await openedAgain(doc.save().content)]) {
     assert.deepEqual(protection(again), held);
     again.editText('target', 'Mine 1.\n\nBrought 2.\n\nMine 3.\n\nMine 4.');
-    assert.deepEqual(protection(again), [...held, entry(2, 'Mine 3.'), entry(3, 'Mine 4.')]);
+    assert.deepEqual(protection(again), [...held.slice(0, 2), entry(2, 'Mine 3.'), entry(3, 'Mine 4.')]);
   }
 });
 
