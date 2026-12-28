@@ -20,7 +20,7 @@ import {
   setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { reviewAlignments, sameAlignments } from './long-review.ts';
+import { isLong, reviewAlignments, sameAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
@@ -782,7 +782,7 @@ export async function checkDocument(host: WorkbenchHost, withChoices = true, opt
   const { draft } = host.getState();
   const { source, target } = draft;
   const direction = directionOf(draft);
-  const validInput = !!source.trim() && !!target.trim() && scalarLength(source) <= 2000 && scalarLength(target) <= 2000;
+  const validInput = !!source.trim() && !!target.trim() && !isLong(draft);
   if (!validInput || options.reviewsClosed) return;
 
   const { latest, submitted, ready } = reviewSelection(host.getState());

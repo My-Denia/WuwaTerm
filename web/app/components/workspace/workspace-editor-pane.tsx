@@ -438,7 +438,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   // there, that is the main action and translating everything again is not.
   const translatePrimary = !target.trim();
   // Over 2,000 characters the whole-text check is disabled; the segment panel checks segment by segment.
-  const longInput = sourceLength > 2000 || targetLength > 2000;
   const kindLabel = quickResult?.kind
     ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
     : null;
@@ -484,7 +483,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const bothTexts = !!source.trim() && !!target.trim();
   // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
   // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
-  const checkSubmit = !quick && !longInput && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
+  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
   // A translation on its way is not offered for checking yet; an open panel can still be closed.
   const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>

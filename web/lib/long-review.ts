@@ -218,7 +218,6 @@ const docScalars = (text: string): readonly string[] => {
   return list;
 };
 const hex = (x: unknown): x is string => typeof x === 'string' && HEX.test(x);
-const longText = (text: string): boolean => text.length > LONG_LIMIT && (text.length > 2 * LONG_LIMIT || scalars(text).length > LONG_LIMIT);
 const replaceAt = <T>(list: readonly T[], i: number, value: T): T[] => list.map((x, j) => (j === i ? value : x));
 const sameSpan = (a: { start: number; end: number }, b: { start: number; end: number }): boolean => a.start === b.start && a.end === b.end;
 
@@ -297,9 +296,9 @@ const orderResult = (r: CompactResult): CompactResult => ({
 
 // ---- pairing, hashes and request inputs ----
 
-/** Long mode: either side has more than 2,000 scalars. */
-export function isLong(draft: Pick<Draft, 'source' | 'target'>): boolean {
-  return longText(draft.source) || longText(draft.target);
+/** The native plan respects both the character and confirmed-row limits of a single check. */
+export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
+  return documentOf(draft).info.segmented;
 }
 
 /** Both workbenches request the same review windows. A window can merge
@@ -437,11 +436,12 @@ export function alignmentInput(
 }
 
 /**
- * What a request about `range` says of which text answers which: `rows`, clipped to it. Null, and Core pairs by itself, also
- * where they are more than a request takes.
+ * Clip the native review window to its core. Only a plain-text check can
+ * omit the list and delegate pairing to Core. An explicit list stays explicit.
  */
 function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange, sourceCore: string, targetCore: string): Alignment[] | null {
-  if (rows === null || rows.length > MAX_ALIGNMENTS) return null;
+  if (rows === null) return null;
+  if (rows.length > MAX_ALIGNMENTS) throw new RangeError('review window exceeds the alignment limit');
   const from = range.source_start;
   const to = range.target_start;
   return alignmentList(
@@ -455,6 +455,7 @@ function requestAlignments(rows: readonly KnownRow[] | null, range: SegmentRange
 
 /** The `alignments` a review of the whole draft sends, as `segmentInputs` reads them for one segment. */
 export function reviewAlignments(draft: Draft): Alignment[] | null {
+  if (isLong(draft)) return [];
   return requestAlignments(labelledPairs(draft).rows, {
     source_start: scalarOffset(0), source_end: scalarOffset(scalarLength(draft.source)),
     target_start: scalarOffset(0), target_end: scalarOffset(scalarLength(draft.target)),

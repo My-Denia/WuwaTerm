@@ -357,12 +357,9 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   );
   const sourceLength = useMemo(() => scalarLength(source), [source]);
   const targetLength = useMemo(() => scalarLength(target), [target]);
-  const validInput = useMemo(
-    () => sourceLength <= 2000 && targetLength <= 2000 && !!source.trim() && !!target.trim(),
-    [source, target, sourceLength, targetLength],
-  );
+  const longDocument = isLong(draft);
+  const validInput = !longDocument && !!source.trim() && !!target.trim();
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
-  const longDocument = useMemo(() => isLong(draft), [draft]);
   const translationClosed = pool.kind === 'success' && (!pool.data.translation_enabled
     || ((pool.data.translations.remaining === 0 || pool.data.characters.remaining === 0) && !doc.translationPending()));
   const sourceCompatible = !!latest?.trusted && latest.source === source && latest.direction === direction;

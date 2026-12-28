@@ -453,7 +453,7 @@ test('translating around hand-aligned paragraphs pairs and checks the manuscript
   doc.dispose();
 });
 
-test('lines around a hand-aligned line of the same paragraph stay paired, and a segment with more rows than a request takes leaves the pairing to Core', () => {
+test('short manuscripts with many confirmed rows keep every alignment across review requests', () => {
   // One paragraph of three lines, its middle line aligned by hand, then more short paragraphs than a request has rows for.
   const paras = ['甲一。\n甲二。\n甲三。', ...Array.from({ length: 65 }, (_, i) => `第${i}段。`)];
   const trans = ['One.\nTwo.\nThree.', ...paras.slice(1).map((_, i) => `No. ${i}.`)];
@@ -464,9 +464,13 @@ test('lines around a hand-aligned line of the same paragraph stay paired, and a 
   const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
   setDocument(draft, owned);
 
-  const { items } = segmentInputs(draft);
-  assert.deepEqual(items.map(it => it.pair.status), ['ready']);
-  assert.deepEqual([items[0].alignments, items[0].alignmentInput], [null, 'automatic']);
+  const { items, long } = segmentInputs(draft);
+  assert.equal(long, true);
+  assert.deepEqual(items.map(it => it.pair.status), ['ready', 'ready']);
+  assert.deepEqual(items.map(it => it.alignments.length), [64, 2]);
+  assert.deepEqual(items.flatMap(it => it.alignments.map(row => row.source.text)), paras);
+  assert.deepEqual(items.flatMap(it => it.alignments.map(row => row.target.text)), trans);
+  assert.ok(items.every(it => it.alignmentInput !== 'automatic'));
 });
 
 test('segmentInputs and structurePlan caches invalidate when ownership attaches to an existing Draft object', () => {

@@ -468,6 +468,7 @@ export class WorkbenchController {
     const prev = this.state;
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
+      followDraft(prev.draft, update.draft);
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
@@ -488,7 +489,6 @@ export class WorkbenchController {
     }
     if (!changed) return;
     const next = { ...prev, ...patch };
-    if (next.draft !== prev.draft) followDraft(prev.draft, next.draft);
     this.state = next;
     for (const listener of this.listeners) listener();
     this.interruptRequests(prev, next);
