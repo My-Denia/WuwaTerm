@@ -5,6 +5,19 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.8 - 2026-12-28
+
+- The shared editor now reports progress without copying completed
+  translations. Continuing to type in a long passage keeps its original
+  wording once for comparison. An editor can confirm the order it inspected
+  and move to a specific name in a passage with multiple speakers.
+- Review can read just trusted pairs and active delivery identifiers.
+  Repeated source and target text no longer needs the full memory table
+  to locate evidence. The native Python wheel is 0.4.15.
+- Bundled [Web 1.1.2](web/releases/1.1.2.md) keeps retry and new translation
+  requests distinct. This changes the workbench, with no change to provider
+  billing, HTTP requirements, the dictionary or the manuscript format.
+
 ## 1.0.7 - 2026-12-28
 
 - An editor can now reserve a selected source and its translation before
