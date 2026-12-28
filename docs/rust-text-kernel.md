@@ -43,6 +43,11 @@ clients reopening the same file cannot allocate the same new unit ID.
   cannot create a new mapping. A request can carry up to 64 confirmed
   rows. Crossed links remain usable for editing even where a sequential
   API cannot check them together.
+- `reading` returns the closest linked span on the scrolling side and its
+  counterpart, in that order. Only usable pairs participate. Editors map
+  positions inside those bounds with their own layout, clamping in gaps.
+  With no links they can follow scroll fraction. This read has no effect
+  on confirmation, review or reuse.
 - `review_map` moves review choices and progress with the surviving
   source ranges. A boundary insertion precedes the old occurrence. A
   saved file without the editor's transaction can also recover a shifted

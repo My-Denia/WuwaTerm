@@ -67,6 +67,10 @@ enum Action {
         side: Option<Side>,
         at: usize,
     },
+    Reading {
+        side: Side,
+        at: usize,
+    },
     Layout,
     Slots,
     Legacy,
@@ -201,6 +205,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
         Action::Memory => return read(doc.memory()),
         Action::Focus { side, at } => return read(doc.focus(side, at)),
+        Action::Reading { side, at } => return read(doc.reading(side, at)),
         Action::Layout => return read(doc.layout()),
         Action::Slots => return read(doc.slots()),
         Action::Legacy => return read(doc.legacy_rows()),
