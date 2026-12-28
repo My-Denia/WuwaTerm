@@ -31,9 +31,6 @@ enum Action {
         #[serde(default)]
         split: bool,
     },
-    Segments {
-        pairs: Vec<Pair>,
-    },
     Mark {
         ranges: Option<Vec<Span>>,
     },
@@ -159,10 +156,23 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             return Ok((None, format!("[null,{}]", doc.save(draft)?)));
         }
         Action::Translations { ranges } => {
+            // Unassigned target text may cover any source in its gap. Only
+            // a known vacancy may be shown or written as an empty slot.
+            let mut plan = None;
             return read(
                 ranges
                     .into_iter()
-                    .map(|s| doc.translation(s))
+                    .map(|s| {
+                        let at = doc.translation(s)?;
+                        if at.is_empty()
+                            && !plan
+                                .get_or_insert_with(|| doc.plan(false))
+                                .allows(core(&doc.source, s)?)
+                        {
+                            return None;
+                        }
+                        Some(at)
+                    })
                     .collect::<Vec<_>>(),
             );
         }
@@ -179,7 +189,6 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             return next(new, encode(writes)?);
         }
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
-        Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
             range,

@@ -55,6 +55,14 @@ pub(super) fn remap_ticket(mark: Ticket, [a, b]: Span, n: usize) -> impl Iterato
     spans.into_iter().flatten()
 }
 
+impl Cut {
+    fn matches(&self, side: Side, token: Option<&str>, insert: &str) -> bool {
+        self.side == side
+            && Some(self.transfer.as_str()) == token
+            && self.text == insert.trim_matches(space)
+    }
+}
+
 impl Document {
     pub(super) fn edits(&mut self, edits: Vec<Edit>) -> Result<()> {
         for Edit {
@@ -71,7 +79,14 @@ impl Document {
             if start > end || end > self.body(side).len_chars() {
                 return Err(INVALID.into());
             }
-            if pasted && start == 0 && end == self.body(side).len_chars() && transfer.is_none() {
+            if pasted
+                && start == 0
+                && end == self.body(side).len_chars()
+                && !self
+                    .cut
+                    .as_ref()
+                    .is_some_and(|c| c.matches(side, transfer.as_deref(), &text))
+            {
                 if side == Target {
                     self.replace_target(text, vec![])?;
                 } else {
@@ -228,9 +243,9 @@ impl Document {
             && touched
                 .iter()
                 .all(|&i| includes(r, self.units[i].range(side).unwrap()))
-            && prior_cut.as_ref().is_some_and(|c| {
-                Some(&c.transfer) == transfer.as_ref() && c.text == insert.trim_matches(space)
-            });
+            && prior_cut
+                .as_ref()
+                .is_some_and(|c| c.matches(side, transfer.as_deref(), insert));
         if !program && !moving && (writing || (n > 0 && !insert.contains(['\r', '\n']))) {
             if touched.len() == 1 {
                 owner = Some(touched[0])
