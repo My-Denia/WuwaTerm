@@ -26,9 +26,22 @@ pub(super) struct Cell {
     span: Span,
     other: Option<usize>,
     kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    divisions: Option<usize>,
 }
 
 impl Document {
+    /// A single reported answer may cover several paragraphs. Only an
+    /// explicit decision can split it. Neither side may have a remainder.
+    fn divisions(&self, s: Span, t: Span) -> Option<(Vec<Span>, Vec<Span>)> {
+        let left = rows(&self.source, s, true);
+        if left.len() < 2 {
+            return None;
+        }
+        let right = rows(&self.target, t, true);
+        (left.len() == right.len()).then_some((left, right))
+    }
+
     /// Only built when the user opens the alignment view. Include every
     /// piece of unclaimed target text, even if all sources were translated.
     pub(super) fn layout(&self) -> [Vec<Cell>; 2] {
@@ -60,6 +73,13 @@ impl Document {
                 span,
                 other: None,
                 kind,
+                divisions: if kind == "linked" {
+                    target
+                        .and_then(|t| self.divisions(span, t))
+                        .map(|(rows, _)| rows.len())
+                } else {
+                    None
+                },
             });
         }
         targets.sort_unstable();
@@ -69,6 +89,7 @@ impl Document {
             span: t,
             other: None,
             kind: "loose",
+            divisions: None,
         };
         for (span, index) in targets {
             target.extend(
@@ -81,6 +102,7 @@ impl Document {
                 span,
                 other: Some(index),
                 kind: source[index].kind,
+                divisions: None,
             });
             at = span[1];
         }
@@ -172,9 +194,16 @@ impl Document {
                 }
                 Ok(spans)
             };
-            let [left, right] = self.layout();
-            let src = cells(left, *s)?;
-            let tgt = cells(right, *t)?;
+            let (src, tgt) = if let [u] = self.slice(*s)
+                && u.trust()
+                && core(&self.source, u.s) == Some(*s)
+                && u.t == Some(*t)
+            {
+                self.divisions(*s, *t).ok_or(INVALID)?
+            } else {
+                let [left, right] = self.layout();
+                (cells(left, *s)?, cells(right, *t)?)
+            };
             if src.len() != tgt.len() {
                 return Err(INVALID.into());
             }
@@ -206,6 +235,7 @@ impl Document {
                 ("release", _) => Doubt,
                 ("omit", None) => Omitted,
                 ("pending", None) => Ready,
+                ("order", Some(_)) if self.slice(s).iter().any(Unit::protected) => Hand,
                 ("confirm" | "order", Some(_)) => Imported,
                 ("align", Some(_)) => Hand,
                 ("align", None) => Pending,

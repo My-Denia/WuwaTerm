@@ -668,6 +668,32 @@ fn imported_target_proposals_keep_the_authors_inline_source_split() {
 }
 
 #[test]
+fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
+    let d = change(&open("A\n\nA\n\nB", ""),
+        json!({"op":"replace_target","target":"X\n\nY\n\nZ","units":[
+            {"start":0,"end":4,"left":0,"right":4,"drafted":true},
+            {"start":6,"end":7,"left":6,"right":7,"drafted":true}
+        ]}));
+    let layout = read(&d, json!({"op":"layout"}));
+    assert_eq!(layout[0][0]["divisions"], 2);
+    let original = read(&d, json!({"op":"memory"}));
+    assert_eq!(original.as_array().unwrap().len(), 2);
+    let split = change(&d, json!({"op":"align","action":"order","pairs":[
+        {"source":{"start":0,"end":4},"target":{"start":0,"end":4}}
+    ]}));
+    let rows = read(&split, json!({"op":"memory"}));
+    assert_eq!(rows[2],original[1]);
+    assert_eq!(rows[0]["target"],json!([0,1]));
+    assert_eq!(rows[1]["target"],json!([3,4]));
+    assert_ne!(rows[0]["id"], rows[1]["id"]);
+    assert_ne!(rows[0]["id"], original[0]["id"]);
+    assert_eq!(rows[1]["automatic"],false);
+    let restored = execute(None,&json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
+        "target":"X\n\nY\n\nZ","state":saved(&split)}).to_string()).unwrap().0.unwrap();
+    assert_eq!(read(&restored,json!({"op":"memory"})),rows);
+}
+
+#[test]
 fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pending() {
     let d = open("One\nTwo\nThree\nFour", "二\n三\n四");
     let action = |a, b| {
