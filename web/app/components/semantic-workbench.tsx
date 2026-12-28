@@ -973,15 +973,12 @@ export function SemanticWorkbench(props: Props) {
         </p>
       </section>
     )}
-    {panelActive && long && (!translateBlankLong || deferredDraft.alignments !== null) && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
-      {long && !translateBlankLong && <div className="long-terms">
+    {panelActive && long && !translateBlankLong && <div className="long-tools" role="group" aria-label={s.segmentsTitle}>
+      <div className="long-terms">
         <div className="actions">
           <button type="button" className={`${translateResumable ? 'secondary-button' : 'primary-button'}${needsRecheck > 0 && termRows.length > 0 && !runActive ? ' recheck-prominent' : ''}`} data-recheck={needsRecheck > 0 && termRows.length > 0 ? 'true' : undefined} disabled={runActive || reviewsClosed || !plan?.cost} onClick={() => doc.startTermRun()}>{runTermLabel}</button>
         </div>
-      </div>}
-      {long && deferredDraft.alignments !== null && <div className="actions">
-        <button type="button" className="secondary-button" disabled={runActive} onClick={() => doc.resetAlignments()}>{s.useAutoAlignment}</button>
-      </div>}
+      </div>
     </div>}
 
     {showSegments && run.kind !== 'translate' && <>

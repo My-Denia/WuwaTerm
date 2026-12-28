@@ -12,16 +12,15 @@ import {
   recoverSpan,
   remapForFreeEdit,
   remapForSplice,
-  validAlignments,
   validReport,
   validSpan,
 } from './manuscript.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { plan, realign } from './ownership.ts';
+import { plan, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange, unalignDraft,
+  setDocument, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -242,62 +241,35 @@ export function setDirection(host: WorkbenchHost, direction: Draft['direction'])
   } else editDraft(host, { ...next, alignments: draft.alignments === null ? null : [] }, 'directionChanged');
 }
 
-export function recordAlignment(host: WorkbenchHost, sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean {
-  const { draft } = host.getState();
-  const a = whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.source)), text: draft.source } : sourceSpan;
-  const b = omit ? null : whole ? { start: scalarOffset(0), end: scalarOffset(scalarLength(draft.target)), text: draft.target } : targetSpan;
-  if (!a || (!omit && !b)) {
-    host.setState({ notice: 'alignmentHint' });
+/** One editor history step for any pairing decision. The table in older
+ * workfiles is an input. Native units survive re-pairing and reordering
+ * even when the old ordered list could not represent those links. */
+export function recordAlignment(
+  host: WorkbenchHost, source: Span | null, target: Span | null,
+  action: PairAction = 'align', shown = host.getState().draft,
+): boolean {
+  const { draft, formatEnvelope, run, pairTranslating, tmPreparing, inFlight } = host.getState();
+  if (shown !== draft || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return false;
+  const doc = documentOf(draft);
+  if (action !== 'confirm' && (!source || !source.text.trim() || (action === 'align' && !target?.text.trim()))) {
+    host.setState({ notice: action === 'align' ? 'alignmentHint' : 'selectSourceFirst' });
     return false;
   }
-  const next = [...(whole ? [] : draft.alignments ?? []), { source: a, target: b }]
-    .sort((x, y) => x.source.start - y.source.start);
-  if (!validAlignments(next, draft.source, draft.target)) {
+  const pairs = action === 'confirm' ? plan(doc).proposed : [{ source: source!, target: action === 'align' ? target : null }];
+  if (!pairs.length) return false;
+  const next: Draft = { ...draft, alignments: formatEnvelope ? draft.alignments : null };
+  try {
+    setDocument(next, realign(doc, pairs, action));
+  } catch {
     host.setState({ notice: 'alignmentInvalid' });
     return false;
   }
-  const aligned: Draft = { ...draft, alignments: next };
-  alignDraft(draft, aligned);
-  editAlignments(host, aligned, 'alignmentRecorded');
+  if (needsProtection(doc, formatEnvelope)) sameProtection(draft, next, formatEnvelope);
+  editDraft(host, next, {
+    confirm: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
+    pending: 'alignmentWaiting', omit: 'alignmentSkipped',
+  }[action]);
   return true;
-}
-
-/** Alignments change no text, so no line's protection either. */
-function editAlignments(host: WorkbenchHost, next: Draft, message: string): void {
-  const { draft, formatEnvelope } = host.getState();
-  if (needsProtection(documentOf(draft), formatEnvelope)) sameProtection(draft, next, formatEnvelope);
-  editDraft(host, next, message);
-}
-
-export function confirmOrder(host: WorkbenchHost, shown: Draft): void {
-  const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
-  if (draft !== shown || draft.alignments !== null || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return;
-  const doc = documentOf(draft);
-  const { proposed } = plan(doc);
-  if (!proposed.length) return;
-  const next = { ...draft };
-  setDocument(next, realign(doc, proposed, 'confirm'));
-  editDraft(host, next, 'alignmentRecorded');
-}
-
-function unalign(host: WorkbenchHost, alignments: Draft['alignments'], message: string): void {
-  const { draft } = host.getState();
-  const next: Draft = { ...draft, alignments };
-  unalignDraft(draft, next);
-  editAlignments(host, next, message);
-}
-
-export function clearAlignments(host: WorkbenchHost): void {
-  unalign(host, [], 'alignmentsCleared');
-}
-
-export function resetAlignments(host: WorkbenchHost): void {
-  unalign(host, null, 'alignmentsReset');
-}
-
-export function removeAlignment(host: WorkbenchHost, index: number): void {
-  const { alignments } = host.getState().draft;
-  if (alignments) unalign(host, alignments.filter((_, j) => index !== j), 'alignmentRemoved');
 }
 
 export function applyMemorySuggestion(host: WorkbenchHost, activeIndex: number, suggestionText: string): TmApplySegmentResult {

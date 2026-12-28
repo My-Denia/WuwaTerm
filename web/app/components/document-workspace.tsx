@@ -183,7 +183,7 @@ function OpenWorkspace() {
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
-  const { source, target, alignments } = draft;
+  const { source, target } = draft;
   const direction = directionOf(draft);
   const quick = workspaceMode === 'quick';
 
@@ -712,9 +712,6 @@ function OpenWorkspace() {
       ...(edit.range ? { range: edit.range } : {}),
       ...(edit.typed ? { typed: edit.typed } : {}),
     });
-  function addAlignment(omit = false, whole = false) {
-    doc.recordAlignment(whole ? null : sourceEditor.current?.selection() ?? null, omit || whole ? null : targetEditor.current?.selection() ?? null, omit, whole);
-  }
   const insertTerm = useCallback((text: string) => {
     const cur = doc.getSnapshot().draft.source;
     doc.editText('source', cur ? cur + ' ' + text : text);
@@ -1216,7 +1213,7 @@ function OpenWorkspace() {
             if (side === 'target') lastTargetCaretRef.current = offset;
             tm.setTmCursor(prev => (prev?.kind === 'offset' && prev.side === side && prev.offset === offset ? prev : { kind: 'offset', side, offset }));
           }}
-          onEditSide={editSide} onCopyTranslation={() => void copyTranslation()} onAddAlignment={addAlignment}
+          onEditSide={editSide} onCopyTranslation={() => void copyTranslation()}
           onImportFile={file => void importFile(file)}
           onClearDraft={() => { if (!doc.clearDraft()) return; localDraft.deleteOwnDraft(); sourceEditor.current?.focus(); }}
           onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt}

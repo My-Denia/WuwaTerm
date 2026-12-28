@@ -12,7 +12,7 @@ import {
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
 import { changeOf, editedByHand, followDraft, isBrokenPair, startDocument } from './draft-ownership.ts';
-import type { Rule } from './ownership.ts';
+import type { PairAction, Rule } from './ownership.ts';
 import { directionOf } from './direction.js';
 import type { EditRangeHint, TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures, type RepairPreviewResult } from './long-review.ts';
@@ -51,8 +51,6 @@ import {
   canConfirmChoice as docCanConfirmChoice,
   checkDocument,
   chooseFinding,
-  confirmOrder,
-  clearAlignments as docClearAlignments,
   clearDraft as docClearDraft,
   confirmChoice as docConfirmChoice,
   dismissTranslationStream as docDismissTranslationStream,
@@ -61,13 +59,11 @@ import {
   isRevisionEligible as docIsRevisionEligible,
   recordAlignment as docRecordAlignment,
   redoStep,
-  removeAlignment as docRemoveAlignment,
   removeChoice as docRemoveChoice,
   replaceTerm as docReplaceTerm,
   replaceWithStructured as docReplaceWithStructured,
   replaceWithText as docReplaceWithText,
   replaceWithWorkfile as docReplaceWithWorkfile,
-  resetAlignments as docResetAlignments,
   restoreDocumentCheckpoint as docRestoreDocumentCheckpoint,
   setDirection as docSetDirection,
   setStructuredCsvColumns as docSetStructuredCsvColumns,
@@ -1033,11 +1029,11 @@ export class WorkbenchController {
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
   }
-  recordAlignment(sourceSpan: Span | null, targetSpan: Span | null, omit = false, whole = false): boolean { return docRecordAlignment(this.host, sourceSpan, targetSpan, omit, whole); }
-  confirmOrder(shown: Draft): void { confirmOrder(this.host, shown); }
-  clearAlignments(): void { docClearAlignments(this.host); }
-  resetAlignments(): void { docResetAlignments(this.host); }
-  removeAlignment(index: number): void { docRemoveAlignment(this.host, index); }
+  recordAlignment(source: Span | null, target: Span | null, action: Exclude<PairAction, 'confirm'> = 'align', shown?: Draft): boolean {
+    return docRecordAlignment(this.host, source, target, action, shown);
+  }
+  confirmOrder(shown: Draft): boolean { return docRecordAlignment(this.host, null, null, 'confirm', shown); }
+
   applyMemorySuggestion(activeIndex: number, suggestionText: string): TmApplySegmentResult { return docApplyMemorySuggestion(this.host, activeIndex, suggestionText); }
   choose(finding: Finding, candidate: Candidate | null): void { chooseFinding(this.host, finding, candidate); }
   removeChoice(index: number): void { docRemoveChoice(this.host, index); }

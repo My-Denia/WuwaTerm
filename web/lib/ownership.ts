@@ -275,11 +275,6 @@ export function realign(doc: Document, pairs: readonly AlignmentRow[], action: P
   return pairs.length ? doc.change({ op: 'align', pairs, action }) : doc;
 }
 
-export function proposedPairs(doc: Document) {
-  const at = (text: string, r: Range_): Span => [offsets(text).unit(r.start), offsets(text).unit(r.end)];
-  return plan(doc).proposed.map(p => ({ source: at(doc.source, p.source), target: at(doc.target, p.target!) }));
-}
-
 const lines = new WeakMap<Document, readonly Line[]>();
 export function target_lines(doc: Document): readonly Line[] {
   const cached = lines.get(doc);

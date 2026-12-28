@@ -16,7 +16,10 @@ for (const item of fixture.cases) {
     const doc = played(item);
     const found = plan(doc);
     consistent(found.document);
-    const { translation_of: spans = [], short = [], ...expected } = item.expected;
+    const { translation_of: spans = [], short = [], unresolved = [], proposed = [], omitted = [], ...expected } = item.expected;
+    assert.deepEqual(found.unresolved, unresolved);
+    assert.deepEqual(found.proposed, proposed);
+    assert.deepEqual(found.omitted, omitted);
     assert.deepEqual(found.short.map(asked => ({ ...asked, ...numbered(doc.source, asked) })), short);
     for (const [a, b, span] of spans) assert.deepEqual(translation_of(doc, a, b), span);
     assert.ok(found.pending.every(slot => found.done.every(row => slot.end <= row.start || slot.start >= row.end)));
@@ -28,8 +31,13 @@ for (const item of fixture.cases) {
       done: found.done,
     }, expected);
     // What is on screen is what a file keeps: opened again, the same is translated, waits and is asked about.
-    const opened = plan(decodeState(encodeState(doc, false), doc.source, doc.target));
-    for (const key of ['pending', 'short', 'done']) assert.deepEqual(opened[key], found[key], key);
+    for (const draft of [false, true]) {
+      const state = encodeState(doc, draft);
+      const restored = decodeState(state, doc.source, doc.target);
+      const opened = plan(restored);
+      for (const key of ['pending', 'short', 'done', 'notices', 'unresolved', 'proposed', 'omitted']) assert.deepEqual(opened[key], found[key], key);
+      assert.deepEqual(encodeState(restored, draft), state);
+    }
   });
 }
 

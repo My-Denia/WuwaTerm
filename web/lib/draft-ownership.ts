@@ -2,7 +2,7 @@
 // Neither undo nor a cross-tab restore replays text matching.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, edit, offsets, plan, realign, replace_pair, stand, strip, translation_of,
+  Document, edit, offsets, plan, replace_pair, stand, strip, translation_of,
   type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
@@ -127,16 +127,6 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
     }
   }
   setDocument(after, edit(documentOf(before), edits, after));
-}
-
-export function alignDraft(before: Draft, after: Draft) {
-  const fresh = after.alignments?.filter(row => !before.alignments?.includes(row)) ?? [];
-  setDocument(after, realign(documentOf(before), fresh));
-}
-
-export function unalignDraft(before: Draft, after: Draft) {
-  const dropped = before.alignments?.filter(row => !after.alignments?.includes(row)) ?? [];
-  setDocument(after, realign(documentOf(before), dropped, 'release'));
 }
 
 export function editedByHand(draft: Draft, source?: Range, target?: Range): boolean {

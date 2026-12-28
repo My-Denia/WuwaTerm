@@ -34,7 +34,7 @@ export function played(item) {
     } else if (op === 'land') {
       const result = land(doc, request, sent, step.start, step.end, step.text);
       assert.equal(result === null, step.expect_none ?? false);
-      if (result === null) break;
+      if (result === null) continue;
       doc = result;
     } else if (op === 'confirm_order') {
       assert.ok(plan(doc).proposed.length);
@@ -43,8 +43,12 @@ export function played(item) {
     else if (op === 'save') doc = decodeState(encodeState(doc, false), doc.source, doc.target);
     else if (op === 'replace') doc = edited(doc, step.side, [{ start: step.start, oldEnd: step.end, inserted: step.text, hand: step.hand }]);
     else if (op === 'edit') doc = edit(doc, step.changes);
-    else if (op === 'replace_pair') doc = replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);
-    else if (op === 'realign') doc = realign(doc, step.alignments);
+    else if (op === 'replace_pair') {
+      const write = () => replace_pair(doc, step.a, step.b, step.x, step.y, step.text, step.refs, step.human);
+      if (step.refused) assert.throws(write, /invalid manuscript/);
+      else doc = write();
+    }
+    else if (op === 'realign') doc = realign(doc, step.alignments, step.action);
     else doc = edit(doc, [step]);
     consistent(doc);
   }
