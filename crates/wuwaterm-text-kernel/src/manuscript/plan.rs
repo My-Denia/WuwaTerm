@@ -711,7 +711,9 @@ impl Document {
                 let word = value.trim_matches(space);
                 let prefix = if let Some(last) = previous {
                     let gap = text(&self.source, [last, source[0]]);
-                    let line: String = breaks(&gap).take(2).collect();
+                    let line: String = breaks(&gap[gap.trim_end_matches(space).len()..])
+                        .take(2)
+                        .collect();
                     if line.is_empty() && gap.chars().any(space) {
                         seam(&target, word).into()
                     } else {

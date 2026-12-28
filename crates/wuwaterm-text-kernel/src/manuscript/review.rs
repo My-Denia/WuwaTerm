@@ -124,16 +124,21 @@ impl Document {
             if i < sources.len() && overlap(u.s, sources[i]) {
                 // If a person takes only part of an existing pair, its
                 // remaining words no longer have a proven counterpart.
-                if manual && u.t.is_some() {
+                if manual && (u.t.is_some() || u.record.origin != Pending) {
+                    let keep = if u.t.is_some() {
+                        Doubt
+                    } else {
+                        u.record.origin
+                    };
                     let mut at = u.s[0];
                     for &[x, y] in sources[i..].iter().take_while(|r| r[0] < u.s[1]) {
                         if let Some(part) = core(&self.source, [at, x]) {
-                            loose.push(self.session.unit(part, None, Doubt));
+                            loose.push(self.session.unit(part, None, keep));
                         }
                         at = y;
                     }
                     if let Some(rest) = core(&self.source, [at, u.s[1]]) {
-                        loose.push(self.session.unit(rest, None, Doubt));
+                        loose.push(self.session.unit(rest, None, keep));
                     }
                 }
                 return false;
@@ -311,85 +316,26 @@ impl Document {
         result
     }
 
-    /// One memory entry for each group of paragraphs spanned by an
-    /// indivisible unit. An interrupted, stale or partial group is visible
-    /// for navigation but ineligible for reuse.
-    pub(super) fn memory(&self, spans: Option<Vec<Span>>) -> Result<Vec<Value>> {
-        let spans = spans.unwrap_or_else(|| {
-            self.units
-                .iter()
-                .filter_map(|u| core(&self.source, u.s))
-                .collect()
-        });
-        if spans.iter().any(|&s| !ink(&self.source, s))
-            || spans.windows(2).any(|w| w[1][0] < w[0][1])
-        {
-            return Err(INVALID.into());
-        }
-        let mut out = vec![];
-        let open = self.plan(false);
-        let mut i = 0;
-        while i < spans.len() {
-            let a = spans[i][0];
-            let mut b = spans[i][1];
-            let mut j = i + 1;
-            while j < spans.len()
-                && self
-                    .slice([a, b])
-                    .last()
-                    .is_some_and(|u| u.s[1] > spans[j][0])
-            {
-                b = spans[j][1];
-                j += 1;
-            }
-            let group = self.slice([a, b]);
-            let mut target: Vec<_> = group
-                .iter()
-                .filter_map(|u| u.t.and_then(|t| core(&self.target, t)))
-                .collect();
-            target.sort();
-            let mut runs: Vec<Span> = vec![];
-            for t in target {
-                if let Some(last) = runs
-                    .last_mut()
-                    .filter(|last| !ink(&self.target, [last[1], t[0]]))
-                {
-                    last[1] = t[1];
-                } else {
-                    runs.push(t)
-                }
-            }
-            let cut = group
-                .iter()
-                .any(|u| core(&self.source, u.s).is_some_and(|s| !includes([a, b], s)));
-            // The same decision controls automatic work and memory. Do
-            // not block a safe gap because another gap needs its author's help.
-            let whole = !cut
-                && spans[i..j]
-                    .windows(2)
-                    .all(|w| !ink(&self.source, [w[0][1], w[1][0]]));
-            let ready = whole && runs.len() == 1 && group.iter().all(Unit::trust);
-            let clean = ready || whole && runs.is_empty() && open.allows([a, b]);
-            let owner = if ready && group.len() == 1 && i + 1 == j {
-                let u = &group[0];
-                Some((&u.record.id, u.record.draft.as_deref()))
-            } else {
-                None
-            };
-            let omitted =
-                !cut && !group.is_empty() && group.iter().all(|u| u.record.origin == Omitted);
-            out.push(json!([
-                i,
-                [[a, b]],
-                runs,
-                ready,
-                clean,
-                cut,
-                owner,
-                omitted
-            ]));
-            i = j;
-        }
-        Ok(out)
+    /// The same occurrence drives navigation, manual adoption, propagation
+    /// and automatic reuse. Displaying a stale translation is allowed,
+    /// confirming it or replacing it implicitly is not.
+    pub(super) fn memory(&self) -> Vec<Value> {
+        let plan = self.plan(false);
+        self.units
+            .iter()
+            .map(|u| {
+                let source = core(&self.source, u.s).unwrap();
+                let target = u.t.and_then(|t| core(&self.target, t));
+                json!({
+                    "id":u.record.id,
+                    "source":source,
+                    "target":target,
+                    "origin":u.record.origin,
+                    "trusted":u.trust(),
+                    "draft":u.record.draft,
+                    "fillable":target.is_none() && plan.allows(source)
+                })
+            })
+            .collect()
     }
 }
