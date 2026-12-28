@@ -425,7 +425,7 @@ footer div { display:flex; gap:20px; }
 .term-view-bar select,.term-steps select { min-width:0; min-height:38px; background:var(--surface); color:var(--text); border:1px solid var(--field-line); border-radius:6px; font:inherit; font-size:13px; padding:5px; }
 .term-view-bar select { width:100%; }
 .term-steps { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px; font-size:13px; font-variant-numeric:tabular-nums; border-bottom:1px solid var(--line); background:var(--surface); }
-@media(min-width:981px) and (min-height:520px) { .term-steps { position:sticky; top:0; z-index:1; } }
+@media(min-height:520px) { .term-steps { position:sticky; top:0; z-index:1; } }
 .term-steps button:disabled { opacity:.6; }
 .term-steps select { max-width:100%; }
 .term-result.long-term { padding:0; overflow-wrap:anywhere; }
@@ -435,7 +435,9 @@ footer div { display:flex; gap:20px; }
 .term-pick[aria-pressed="true"] { background:var(--raised); box-shadow:inset 3px 0 var(--accent); padding-inline-start:10px; }
 .term-pick:hover:not(:disabled) { background:var(--raised-hover); }
 .term-word { flex:1 1 105px; font-weight:600; overflow-wrap:anywhere; }
-.term-at { font-size:12px; color:var(--muted); }
+.term-at,.term-cue { font-size:12px; color:var(--muted); }
+.term-cue { flex:1 0 100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; line-height:1.5; }
+.term-cue strong { color:var(--text); }
 .term-evidence { padding-top:4px; }
 .term-evidence .excerpt-labeled { margin-top:4px; }
 .term-evidence .review-excerpt { margin-block:0 6px; }
@@ -636,7 +638,7 @@ footer div { display:flex; gap:20px; }
 .document-workspace[data-mode="manuscript"] .manuscript-workspace { grid-template-columns:minmax(0,1.2fr) minmax(340px,0.85fr); align-items:start; }
 .document-workspace[data-mode="quick"] .manuscript-workspace { grid-template-columns:minmax(0,1fr); }
 .manuscript-editor-pane,.manuscript-review-pane { padding:18px; border:1px solid var(--line); border-radius:12px; background:var(--surface); transition:border-color .15s ease, background-color .15s ease; }
-.workspace-inspector { padding:0; overflow:hidden; }
+.workspace-inspector { padding:0; overflow:clip; }
 @media(min-width:1040px) {
   .workspace-inspector { position:sticky; top:16px; max-height:calc(100dvh - 32px); display:flex; flex-direction:column; }
   .workspace-inspector .inspector-panel { overflow-y:auto; flex:1 1 auto; }

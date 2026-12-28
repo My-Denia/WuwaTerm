@@ -364,7 +364,11 @@ test('a repeated name past 100 places keeps its position in both editors across 
   await expect(range).toHaveValue('0');
   await steps.getByRole('button', { name: M.review.navNext }).click();
   await expect(range).toHaveValue('100');
-  await rows.nth(5).locator('.term-pick').click();
+  const fourth = rows.nth(4).locator('.term-pick');
+  await expect(fourth.locator('.term-cue')).toContainText('椿点头');
+  await fourth.click();
+  await fourth.press('ArrowDown');
+  await expect(rows.nth(5).locator('.term-pick')).toBeFocused();
   await expect(current).toHaveAttribute('data-segment', '2');
   await page.getByLabel(S.termViewAria, { exact: true }).selectOption('segments');
   await expect(current).toHaveAttribute('data-segment', '2');

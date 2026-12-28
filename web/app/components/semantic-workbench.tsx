@@ -629,12 +629,13 @@ export function SemanticWorkbench(props: Props) {
   const startAt = Math.floor(placeIndex / LONG_ROWS) * LONG_ROWS;
   const collapsedCount = filteredGroups.reduce((n, g) => n + (openGroups.has(g.key) ? 0 : g.hidden), 0);
   const currentPlace = useRef<HTMLElement | null>(null);
-  function visit(index: number) {
+  function visit(index: number, focus = false) {
     const next = places[index];
     if (!next || isDeferred) return;
     readAt({ placeKey: next.key });
     requestAnimationFrame(() => {
       const row = currentPlace.current;
+      if (focus) row?.querySelector<HTMLButtonElement>('.term-pick')?.focus({ preventScroll: true });
       row?.scrollIntoView({ block: 'nearest' });
     });
   }
@@ -741,19 +742,27 @@ export function SemanticWorkbench(props: Props) {
       <button type="button" className="secondary-button" onClick={() => readAt({ revising: null })}>{s.reviseCancel}</button>
     </div>
   </div>;
-  const renderOccurrence = (occ: Occurrence) => {
+  const renderOccurrence = (occ: Occurrence, repeated: boolean) => {
     const finding = occ.finding as TermFinding;
     const view = views[occ.segmentIndex];
     const chosen = occ.choice;
     const paired = occ.docTarget;
     const selected = occ === place;
+    const range = fill(m.review.spanRange, { start: occ.docSource.start + 1, end: occ.docSource.end });
+    const cue = repeated && !selected && occ.sourceContext;
     const live = selected && paired !== null && targetSpanMatches(paired);
     const passage = occ.targetExcerpt?.pairedStart;
     const at = { index: occ.segmentIndex, start: finding.source_span.start, end: finding.source_span.end };
     const stateText = { saved: s.segTermSaved, current: s.segTermChecked, stale: s.segTermStale }[occ.freshness];
     return <article className="term-result long-term" key={occ.key} ref={selected ? currentPlace : null} data-selected={selected}
       data-segment={occ.segmentIndex} data-mention-id={finding.id} data-term-state={occ.freshness} data-verdict={occ.verdict} data-attention={occ.attention}>
-      <button type="button" className="term-pick" aria-pressed={selected} disabled={isDeferred} onClick={() => visit(places.indexOf(occ))}>
+      <button type="button" className="term-pick" aria-pressed={selected} disabled={isDeferred}
+        onClick={() => visit(places.indexOf(occ))} onKeyDown={e => {
+          if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.nativeEvent.isComposing) return;
+          if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+          e.preventDefault();
+          visit(places.indexOf(occ) + (e.key === 'ArrowDown' ? 1 : -1), true);
+        }}>
         <span className="term-word">{occ.docSource.text}
           {(occ.translation !== null || occ.verdict !== 'not_evaluated') && <span className="occurrence-translation" data-hit={occ.translation !== null}>
             {occ.translation === null ? s.occurrenceNoHit : ' → ' + occ.translation}
@@ -761,11 +770,14 @@ export function SemanticWorkbench(props: Props) {
         </span>
         <span className="term-at">{fill(s.segmentLabel, { n: occ.segmentNumber })}</span>
         <span className={`verdict-badge verdict-${occ.verdict}`}>{(m.review.verdicts as Record<string, string>)[occ.verdict]}</span>
+        {cue && <span className="term-cue">
+          {range} · {chars(cue.before).slice(-7).join('')}<strong>{cue.hit}</strong>{cue.after}
+        </span>}
       </button>
       {occ.freshness !== 'current' && <p className="track-note">{stateText}</p>}
       {occ.reason && <p className="finding-reason" data-reason={occ.reason}>{fill(m.review.reasonLabel, { reason: (m.review.reasons as Record<string, string>)[occ.reason] ?? occ.reason })}</p>}
       {selected && <div className="term-evidence">
-      <p className="occurrence-position">{fill(m.review.spanRange, { start: occ.docSource.start + 1, end: occ.docSource.end })}</p>
+      <p className="occurrence-position">{range}</p>
       <div className="excerpt-labeled"><span className="excerpt-tag">{m.review.excerptSourceLabel}</span><ContextLine context={occ.sourceContext} missing={s.sourceMissing} /></div>
       <div className="excerpt-labeled"><span className="excerpt-tag">{occ.targetExcerpt
           ? passage != null ? s.occurrencePaired : s.occurrenceExcerpt
@@ -895,9 +907,9 @@ export function SemanticWorkbench(props: Props) {
         }).join(lang === 'en' ? '; ' : '；') })}</p>}
         {g.hidden > 0 && <button type="button" className="text-button group-rest-toggle" aria-expanded={openGroups.has(g.key)} onClick={() => toggleGroup(g.key)}>{fill(openGroups.has(g.key) ? s.groupHideRest : s.groupShowRest, { n: g.hidden })}</button>}
       </header>
-      {g.occurrences.map(renderOccurrence)}
+      {g.occurrences.map(o => renderOccurrence(o, g.occurrenceCount > g.segments.length))}
     </section>)}
-    {long && termView === 'segments' && places.slice(startAt, startAt + LONG_ROWS).map(renderOccurrence)}
+    {long && termView === 'segments' && places.slice(startAt, startAt + LONG_ROWS).map(o => renderOccurrence(o, true))}
     {long && ambiguousPlaces.length > 0 && <details className="ambiguous-mentions" data-count={ambiguousPlaces.length}>
       <summary>{fill(s.ambiguous.title, { n: ambiguousPlaces.length })}</summary>
       <p className="track-note">{s.ambiguous.note}</p>
