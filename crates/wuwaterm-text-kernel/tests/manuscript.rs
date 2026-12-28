@@ -803,6 +803,58 @@ fn the_two_identical_occurrences_have_distinct_corrections_and_each_answer_has_i
 }
 
 #[test]
+fn long_revisions_keep_one_original_and_restore_only_the_edited_occurrence() {
+    let s = "甲🌊".repeat(900);
+    let t = "A🌊".repeat(900);
+    let (source, target) = (format!("{s}\n{s}"), format!("{t}\n{t}"));
+    let mut file = saved(&change(
+        &open(&source, ""),
+        json!({"op":"replace_target","target":target,"units":[
+            {"start":0,"end":1800,"left":0,"right":1800,"drafted":true},
+            {"start":1801,"end":3601,"left":1801,"right":3601,"drafted":true}
+        ]}),
+    ));
+    file["units"][0]["t"] = json!([1801, 3601]);
+    file["units"][1]["t"] = json!([0, 1800]);
+    let original = checked(
+        execute(
+            None,
+            &json!({"op":"open","key":SECOND,"source":source,"target":target,"state":file})
+                .to_string(),
+        )
+        .unwrap(),
+    );
+    let edit = |d: &Document, side: &str, at: usize, text: &str| {
+        change(
+            d,
+            json!({"op":"edit","edits":[{"side":side,"start":at,"end":at+1,"text":text}]}),
+        )
+    };
+    let first = edit(&original, "source", 2701, "乙");
+    let second = edit(&first, "source", 2703, "丙");
+    let restore = edit(&second, "source", 2701, "甲");
+    assert_eq!(
+        saved(&edit(&restore, "source", 2703, "甲")),
+        saved(&original)
+    );
+    for snapshot in [&first, &second, &restore] {
+        let draft = read(snapshot, json!({"op":"save","draft":true}));
+        assert!(draft["units"][0]["record"]["before"].is_null());
+        assert_eq!(draft["units"][1]["record"]["before"], s);
+        assert_eq!(plan(snapshot)["pending"][0]["start"], 1801);
+    }
+    // The first target belongs to the second source, despite identical words.
+    let hand = edit(&edit(&original, "target", 900, "B"), "target", 902, "C");
+    let memory = read(&hand, json!({"op":"memory"}));
+    assert!(memory[0]["previous"].is_null());
+    assert_eq!(memory[1]["previous"], t);
+    assert_eq!(saved(&hand)["units"][1]["record"]["draft"], t);
+    let review = edit(&hand, "source", 2701, "乙");
+    assert_eq!(plan(&review)["unresolved"], json!([[1801, 3601]]));
+    assert_eq!(plan(&review)["pending"], json!([]));
+}
+
+#[test]
 fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph() {
     let s = "A\nA";
     let t = "X\nX";

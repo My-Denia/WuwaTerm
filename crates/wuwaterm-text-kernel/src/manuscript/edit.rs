@@ -1,4 +1,5 @@
 use super::*;
+use std::borrow::Cow;
 
 #[derive(Deserialize)]
 pub(super) struct Edit {
@@ -258,7 +259,16 @@ impl Document {
         let prior_cut = self.cut.take().filter(|c| c.side == side);
         let mut touched = vec![];
         let (mut left, mut right) = (None, None);
-        for (i, u) in self.units.iter().enumerate() {
+        // A source-ordered document can jump directly to the splice and
+        // its two seams. The other side may have been freely reordered.
+        let nearby = if side == Source {
+            self.units.partition_point(|u| u.s[1] < lo)
+                ..self.units.partition_point(|u| u.s[0] <= hi)
+        } else {
+            0..self.units.len()
+        };
+        for i in nearby {
+            let u = &self.units[i];
             let Some([a, b]) = u.range(side) else {
                 continue;
             };
@@ -342,11 +352,8 @@ impl Document {
         }
         let mut taken = vec![];
         let items = Arc::make_mut(&mut self.units);
-        let mut i = 0;
         let mut fill = side == Source && writing && owner.is_none();
-        items.retain_mut(|unit| {
-            let index = i;
-            i += 1;
+        let mut update = |index: usize, unit: &mut Unit| {
             let Some(span) = unit.range(side) else {
                 return true;
             };
@@ -400,13 +407,20 @@ impl Document {
             if unit.t.is_none() && !matches!(unit.record.origin, Omitted | Ready) {
                 return true;
             }
-            let original = text(&prior, span);
-            let now = text(body, next);
-            if original.trim_matches(space) == now.trim_matches(space) {
+            let original = prior.slice(span[0]..span[1]);
+            let now = body.slice(next[0]..next[1]);
+            let [a, b] = core(&prior, span).unwrap();
+            let [x, y] = if side == Target {
+                next
+            } else {
+                core(body, next).unwrap()
+            };
+            let live = body.slice(x..y);
+            if prior.slice(a..b) == live {
                 if side == Source
-                    && lo >= core(&prior, span).unwrap()[1]
+                    && lo >= b
                     && next[1] > span[1]
-                    && prior.slice(span[0]..span[1]).chars().any(line_break)
+                    && original.chars().any(line_break)
                 {
                     unit.s[1] = span[1];
                 }
@@ -414,6 +428,7 @@ impl Document {
             }
             if side == Source
                 && !unit.stale()
+                && (lo != hi || !writing)
                 && original
                     .chars()
                     .filter(|&c| !line_break(c))
@@ -426,34 +441,28 @@ impl Document {
                 return true;
             }
             if side == Source {
-                let then = unit
-                    .record
-                    .before
-                    .as_deref()
-                    .unwrap_or(&original)
-                    .trim_matches(space);
-                let live = now.trim_matches(space);
-                if live == then && !then.is_empty() {
+                // Keep the first source on the same shared record through
+                // the typing run. Restoring that exact text revives its link.
+                let before = unit.record.before.as_deref().map(|s| s.trim_matches(space));
+                if before.is_some_and(|then| live == then) {
                     Arc::make_mut(&mut unit.record).before = None;
                     return true;
                 }
-                if insert.contains(['\n', '\r']) && !then.is_empty() {
+                if insert.contains(['\n', '\r']) && before != Some("") {
                     // Enter at the edge of an unchanged passage detaches the
                     // newly typed paragraph. Only the original keeps its id.
-                    let core = core(body, next).unwrap();
+                    let live: Cow<'_, str> = live.into();
+                    let then: Cow<'_, str> =
+                        before.map_or_else(|| prior.slice(a..b).into(), Cow::Borrowed);
                     let left = live
-                        .strip_prefix(then)
+                        .strip_prefix(then.as_ref())
                         .is_some_and(|rest| rest.starts_with(line_break));
                     let right = live
-                        .strip_suffix(then)
+                        .strip_suffix(then.as_ref())
                         .is_some_and(|rest| rest.ends_with(line_break));
                     if left != right {
                         let len = then.chars().count();
-                        unit.s = if left {
-                            [core[0], core[0] + len]
-                        } else {
-                            [core[1] - len, core[1]]
-                        };
+                        unit.s = if left { [x, x + len] } else { [y - len, y] };
                         Arc::make_mut(&mut unit.record).before = None;
                         fill = true;
                         return true;
@@ -470,19 +479,20 @@ impl Document {
                     unit.reset(Doubt);
                     return true;
                 }
-                Arc::make_mut(&mut unit.record)
-                    .before
-                    .get_or_insert(original);
+                if !unit.stale() {
+                    Arc::make_mut(&mut unit.record).before = Some(original.to_string());
+                }
             } else {
                 // Replacing an entire target by differently segmented text
                 // cannot confer ownership of any new line.
-                if many
-                    || ((original.contains(['\r', '\n']) || now.contains(['\r', '\n']))
-                        && !words(&original, &now)
-                        && (breaks(&original).count() != breaks(&now).count()
-                            || visible_rows(&original) != visible_rows(&now)))
-                {
+                if many || resegmented(original, now) {
                     unit.reset(Doubt);
+                    return true;
+                }
+                if unit.record.origin == Hand
+                    && unit.record.confirmed.is_none()
+                    && unit.record.correction_from.is_some()
+                {
                     return true;
                 }
                 let rec = Arc::make_mut(&mut unit.record);
@@ -490,7 +500,7 @@ impl Document {
                 // these words. The first edit of a model answer also keeps
                 // its original wording for document context.
                 if rec.correction_from.is_none() {
-                    rec.correction_from = Some(original.into());
+                    rec.correction_from = Some(original.to_string().into());
                     if rec.origin == Machine {
                         rec.draft = rec.correction_from.clone()
                     }
@@ -499,7 +509,21 @@ impl Document {
                 rec.origin = Hand;
             }
             true
-        });
+        };
+        if n == hi - lo && touched.len() == 1 {
+            // A same-width correction cannot shift its neighbours.
+            let i = touched[0];
+            if !update(i, &mut items[i]) {
+                items.remove(i);
+            }
+        } else {
+            let mut i = 0;
+            items.retain_mut(|unit| {
+                let keep = update(i, unit);
+                i += 1;
+                keep
+            });
+        }
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
@@ -596,6 +620,20 @@ impl Document {
             }
         }
     }
+}
+
+fn resegmented(a: ropey::RopeSlice<'_>, b: ropey::RopeSlice<'_>) -> bool {
+    if !a
+        .chunks()
+        .chain(b.chunks())
+        .any(|c| c.contains(['\r', '\n']))
+    {
+        return false;
+    }
+    let a: Cow<'_, str> = a.into();
+    let b: Cow<'_, str> = b.into();
+    !words(&a, &b)
+        && (breaks(&a).count() != breaks(&b).count() || visible_rows(&a) != visible_rows(&b))
 }
 
 fn visible_rows(s: &str) -> usize {
