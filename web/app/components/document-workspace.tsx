@@ -7,6 +7,7 @@ import {
   type ConsistencyScanResult,
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
+import { documentOf, hasDocument } from '../../lib/draft-ownership';
 import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
 import { memorySlots } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
@@ -309,8 +310,11 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   }, []);
   const handleEditorScroll = useCallback((origin: 'source' | 'target', ratio: number) => {
     if (!syncScroll || syncSuspended.current) return;
-    (origin === 'source' ? targetEditor : sourceEditor).current?.setScrollRatio(ratio);
-  }, [syncScroll]);
+    const [owner, follower] = origin === 'source' ? [sourceEditor, targetEditor] : [targetEditor, sourceEditor];
+    const draft = doc.getSnapshot().draft;
+    const reading = hasDocument(draft) ? owner.current?.reading(documentOf(draft), origin) : undefined;
+    follower.current?.setScrollRatio(ratio, reading);
+  }, [doc, syncScroll]);
 
   const latest = reports.at(-1) ?? null;
   const previous = reports.at(-2) ?? null;

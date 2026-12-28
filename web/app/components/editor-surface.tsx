@@ -3,9 +3,12 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type EditRangeHint, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
+import type { Document as Manuscript } from '../../lib/ownership';
 import type { ScalarOffset, Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
+
+export type ReadingPosition = { text: string; range: [number, number]; fraction: number };
 
 /**
  * The thin seam between the workspace and one text editor. The workspace speaks in document terms (scalar spans of the raw
@@ -27,7 +30,8 @@ export type EditorSurfaceHandle = {
   /** Current vertical scroll ratio in [0, 1], or null when the active surface cannot scroll. */
   scrollRatio(): number | null;
   /** Programmatically scroll the active surface to a [0, 1] ratio without firing `onScrollRatio`. */
-  setScrollRatio(ratio: number): void;
+  setScrollRatio(ratio: number, reading?: ReadingPosition): void;
+  reading(doc: Manuscript, side: 'source' | 'target'): ReadingPosition | undefined;
 };
 
 export type { EditRangeHint };
@@ -568,7 +572,10 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       if (useCm6Ref.current && cm6Ref.current) return cm6Ref.current.scrollRatio();
       return readScrollRatio(activeTextareaScroller());
     },
-    setScrollRatio(ratio) {
+    reading(doc, side) {
+      if (!previewRef.current && useCm6Ref.current) return cm6Ref.current?.reading(doc, side);
+    },
+    setScrollRatio(ratio, reading) {
       if (previewRef.current) {
         const element = previewBox.current;
         if (!element) return;
@@ -581,7 +588,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
         return;
       }
       if (useCm6Ref.current && cm6Ref.current) {
-        cm6Ref.current.setScrollRatio(ratio);
+        cm6Ref.current.setScrollRatio(ratio, reading);
         return;
       }
       if (composing.current) return;

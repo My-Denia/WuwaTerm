@@ -369,6 +369,55 @@ test('segment checks send trusted local spans and release only changes the selec
   expect(rec.reviews).toHaveLength(2);
 });
 
+test('undo keeps later checks only on untouched occurrences and redo sends nothing', async ({ page }) => {
+  const rec = await openWorkbench(page, { capabilities: [] });
+  const { source, target } = termPair(3);
+  await fillPair(page, source, target);
+  await openReview(page);
+  const position = source.indexOf('今汐在第2段') + 20;
+  await page.locator('#review-source').evaluate((el, from) => {
+    const view = el.__cm6View ?? el.cmView.view;
+    view.dispatch({ changes: { from, insert: '改' } });
+  }, position);
+  await run(page, rec, 3);
+  await page.getByRole('button', { name: M.review.undo, exact: true }).click();
+  await expectEditorValue(page, '#review-source', source);
+  await expect.poll(() => termStates(page)).toEqual(['current', 'pending', 'current']);
+  await page.getByRole('button', { name: M.workspace.redo, exact: true }).click();
+  await expect.poll(() => termStates(page)).toEqual(['current', 'current', 'current']);
+  expect(rec.reviews).toHaveLength(3);
+});
+
+test('linked reading follows the passage in both editors despite unequal heights', async ({ page }) => {
+  const rec = await openWorkbench(page, { capabilities: [] });
+  const lines = (s, n) => Array.from({ length: n }, (_, i) => s + i).join('\n');
+  const left = [lines('今汐🙂', 30), '乙段', lines('乙后', 12), '丙段', lines('末尾', 48)];
+  const right = ['Jinhsi', 'Part B', lines('Body ', 28), 'Part C', lines('Epilogue ', 48)];
+  const source = left.join('\n\n');
+  const target = right.join('\n\n');
+  const span = (body, text) => {
+    const start = [...body.slice(0, body.indexOf(text))].length;
+    return { start, end: start + [...text].length, text };
+  };
+  const alignments = left.map((text, i) => ({ source: span(source, text), target: span(target, right[i]) }));
+  const file = serializeWorkfile({ source, target, direction: 'en', alignments, choices: [], history: [] });
+  await page.getByLabel('选择稿件文件').setInputFiles(asFile(file));
+  await expectEditorValue(page, '#review-source', source);
+  const at = (side, mark, move = false) => page.locator('#review-' + side).evaluate((el, { mark, move }) => {
+    const view = el.__cm6View ?? el.cmView.view;
+    const block = view.lineBlockAt(view.state.doc.toString().indexOf(mark));
+    const y = block.top + view.documentPadding.top;
+    if (move) view.scrollDOM.scrollTop = y;
+    return Math.abs(y - view.scrollDOM.scrollTop);
+  }, { mark, move });
+  await at('source', '乙段', true);
+  await expect.poll(() => at('target', 'Part B')).toBeLessThan(3);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await at('target', 'Part C', true);
+  await expect.poll(() => at('source', '丙段')).toBeLessThan(3);
+  expect(rec.reviews).toHaveLength(0);
+});
+
 test('a handled semantic suggestion stays handled after saving a v3 manuscript, reopening it and reviewing again', async ({ page, context }) => {
   // Each target paragraph starts with its own line, so the issue on that line survives an edit later in the segment
   // (old spans are only followed inside an identical line).
