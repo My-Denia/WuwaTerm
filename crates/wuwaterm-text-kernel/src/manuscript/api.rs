@@ -84,6 +84,10 @@ enum Action {
         ranges: Vec<[Span; 2]>,
     },
     ReviewMap(review::ReviewMap),
+    ReviewPositions {
+        edits: Vec<[usize; 3]>,
+        ranges: Vec<Span>,
+    },
     TermGroups(terms::Terms),
     Review {
         limit: usize,
@@ -175,13 +179,18 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         }
         return next(doc, "null".into());
     }
+    if let Action::ReviewPositions { edits, ranges } = action {
+        return read(review::positions(edits, ranges)?);
+    }
     if let Action::ReviewMap(mapping) = action {
         return read(mapping.resolve()?);
     }
     let doc = current.ok_or(INVALID)?;
     let mut new = doc.clone();
     let value = match action {
-        Action::Open { .. } | Action::ReviewMap(_) => unreachable!(),
+        Action::Open { .. } | Action::ReviewMap(_) | Action::ReviewPositions { .. } => {
+            unreachable!()
+        }
         Action::Text { side } => return read(doc.body(side).to_string()),
         Action::Save { draft } => {
             return Ok((None, format!("[null,{}]", doc.save(draft)?)));

@@ -58,13 +58,23 @@ clients reopening the same file cannot allocate the same new unit ID.
   request links. It excludes absolute editor positions. A fragment of
   a unit has no key. Bindings still check direction, status, choices and
   service freshness. No key is saved.
+- Both `review_map` and `review_positions` take nonoverlapping
+  replacements in ascending order in the original text. Each entry
+  holds the scalar start, exclusive end and inserted length. A boundary
+  insertion shifts the next occurrence, leaving the previous one alone.
+  Edits before and after a passage never invalidate the middle. A range
+  touched by a replacement can still be located for rechecking. It cannot
+  authorize a correction, even when the replacement has the same length.
 - `review_map` moves review choices and progress with the surviving
-  source ranges. A boundary insertion precedes the old occurrence. A
-  saved file without the editor's transaction can also recover a shifted
+  source ranges. A saved file without the editor's transaction can also recover a shifted
   source fingerprint unique on both sides. Count duplicates before
   assignment, including records already matched by position. Only ranges
   and progress cross the binding while editing. A matching location
   alone cannot validate a result against new text or a new dictionary.
+- `term_groups` reads places from the open manuscript. An English
+  spelling can join another form only with the same complete set of
+  official candidates. A passage supplied for a missing name is a trusted
+  link for navigation. It never becomes a matched or replaceable span.
 - The request snapshot records the actual units sent. A reply can follow
   an unchanged occurrence past edits elsewhere. A replaced source,
   changed destination or different document cannot accept that reply.
