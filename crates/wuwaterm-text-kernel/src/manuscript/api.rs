@@ -58,7 +58,10 @@ enum Action {
         ranges: Vec<Span>,
     },
     Memory {
-        ranges: Vec<Span>,
+        ranges: Option<Vec<Span>>,
+    },
+    Reuse {
+        matches: Vec<(Span, Option<Span>, String)>,
     },
     Rows {
         paragraphs: bool,
@@ -134,6 +137,10 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             );
         }
         Action::Memory { ranges } => return read(doc.memory(ranges)?),
+        Action::Reuse { matches } => {
+            let writes = new.reuse(matches)?;
+            return next(new, encode(writes)?);
+        }
         Action::Rows { paragraphs, stops } => return read(doc.rows(paragraphs, &stops)),
         Action::Segments { pairs } => return read(doc.segments(pairs)),
         Action::Edited { source, target } => return read(doc.edited(source, target)),

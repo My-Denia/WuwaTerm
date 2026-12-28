@@ -166,3 +166,47 @@ fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
     assert_eq!(plan(&part)["done"][0]["target"], "Y");
     assert_eq!(plan(&second)["done"][0]["target"], "Z\nY");
 }
+
+#[test]
+fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
+    let blank = open("甲\r\n乙\r\n丙\r\n丁", "");
+    let d = change(
+        &blank,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":3,"end":4}}]}),
+    );
+    let old = saved(&d);
+    let reuse = json!({"op":"reuse","matches":[[[0,1],null,"one"],[[9,10],null,"four"]]});
+    let d = change(&d, reuse.clone());
+    let p = plan(&d);
+    assert_eq!(p["done"].as_array().unwrap().len(), 2);
+    assert_eq!(p["omitted"], json!([[3, 4]]));
+    assert_eq!(p["pending"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        saved(&d)["units"][3]["record"]["id"],
+        old["units"][3]["record"]["id"]
+    );
+    assert_eq!(saved(&d)["units"][3]["record"]["origin"], "memory");
+    assert!(execute(Some(&d), &reuse.to_string()).is_err());
+    let d = change(&d, json!({"op":"reuse","matches":[[[6,7],null,"three"]]}));
+    assert_eq!(plan(&d)["pending"], json!([]));
+    let blank = change(&d, json!({"op":"replace_target","target":"","units":[]}));
+    assert_eq!(plan(&blank)["omitted"], p["omitted"]);
+
+    let d = open("甲\n甲", "one\ntwo");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+        {"source":{"start":0,"end":1},"target":{"start":4,"end":7}},
+        {"source":{"start":2,"end":3},"target":{"start":0,"end":3}}]}),
+    );
+    let wrong = json!({"op":"reuse","matches":[[[0,1],[0,3],"X"]]});
+    assert!(execute(Some(&d), &wrong.to_string()).is_err());
+    let d = change(
+        &d,
+        json!({"op":"reuse","matches":[[[0,1],[4,7],"X"],[[2,3],[0,3],"Second"]]}),
+    );
+    assert_eq!(read(&d, json!({"op":"text","side":"target"})), "Second\nX");
+    let slots = read(&d, json!({"op":"memory"}));
+    assert_eq!(slots[0][2], json!([[7, 8]]));
+    assert_eq!(slots[1][2], json!([[0, 6]]));
+}
