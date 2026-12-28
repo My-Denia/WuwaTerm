@@ -156,8 +156,8 @@ export function DocumentWorkspace() {
   </>;
 }
 
-function OpenWorkspace({ ready }: { ready: Promise<void> }) {
-  if (typeof window !== 'undefined') use(ready);
+function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
+  if (typeof window !== 'undefined') use(editorReady);
   const { lang } = useUiLanguage();
   const runtime = useRuntimeStore();
   const { pool, capabilities: runtimeCapabilities } = useRuntime();
