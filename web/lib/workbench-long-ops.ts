@@ -12,9 +12,7 @@ import {
 } from './consistency-lqa.ts';
 import {
   buildRepairPreviewRequest,
-  canApplyRepairPreview,
   chooseTerm,
-  emptyTargetedReview,
   hasTargetedRepairCapability,
   hasTargetedReviewCapability,
   isLong,
@@ -28,8 +26,8 @@ import {
   setCurrent, withReviewRecords,
   setFinished,
   spliceTargetSpan,
-  summarizeRepairPreview,
-  targetedReviewPlan,
+  reviewIndex,
+  type targetedReviewPlan,
   type RepairPreviewResult,
   type TargetedReviewReason,
   type TargetedReviewState,
@@ -116,78 +114,50 @@ export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   }
 }
 
-export async function runTargetedReview(host: WorkbenchHost): Promise<void> {
+export async function runTargetedReview(
+  host: WorkbenchHost, { draft, batches, retained }: ReturnType<typeof targetedReviewPlan>,
+): Promise<void> {
   const state = host.getState();
-  if (!hasTargetedReviewCapability(state.capabilities) || state.targetedReview.phase === 'running') return;
-  const { items, batches, skipped } = targetedReviewPlan(state.draft);
-  if (!batches.length) {
-    host.setState({ targetedReview: { ...emptyTargetedReview(), phase: 'done', skipped: skipped.length } });
-    return;
-  }
-  host.rt.targetedAbort?.abort();
+  if (draft !== state.draft || !hasTargetedReviewCapability(state.capabilities)
+    || state.targetedReview.phase === 'running' || !batches.length) return;
   const abort = new AbortController();
   host.rt.targetedAbort = abort;
   const epoch = host.rt.documentEpoch;
   const live = () => !host.rt.disposed && !abort.signal.aborted && host.rt.documentEpoch === epoch && host.rt.targetedAbort === abort;
-  const keyOf = new Map(items.map(item => [item.id, item.key]));
-  const results: TargetedReviewState['results'] = {};
-  const checkedKeys: TargetedReviewState['checkedKeys'] = {};
+  const results: TargetedReviewState['results'] = { ...retained };
+  const finish = (error: TargetedReviewState['error']) => {
+    host.setState({ targetedReview: { phase: error ? 'failed' : 'done', draft, results, error } });
+  };
   host.setState({ targetedReview: { ...state.targetedReview, phase: 'running', error: null } });
   try {
-    for (const batch of batches) {
+    for (const planned of batches) {
+      if (!live()) return;
+      const now = host.getState().draft;
+      const batch = now === draft ? planned : {
+        ...planned,
+        segments: planned.segments.filter(({ segment_id }) => {
+          const i = Number(segment_id.slice(1));
+          const status = segmentInputs(draft).items[i]?.pair.status;
+          return (status === 'ready' || status === 'untranslated') && reviewIndex(draft, i, now, status) !== null;
+        }),
+      };
+      if (!batch.segments.length) continue;
       const { response, value } = await host.post('/api/reviews/targets', batch, { signal: abort.signal, allowInvalidJson: true });
       if (!live()) return;
       host.onPoolRefresh();
       const body = value && typeof value === 'object' ? value as Record<string, unknown> : null;
       if (!response.ok) {
-        const failure = runFailure(response, body);
-        host.setState({
-          targetedReview: {
-            phase: 'failed',
-            results,
-            checkedKeys,
-            skipped: skipped.length,
-            error: { reason: failure.code, ...(failure.requestId ? { requestId: failure.requestId } : {}) },
-          },
-        });
-        return;
+        const { code, requestId } = runFailure(response, body);
+        return finish({ reason: code, ...(requestId && { requestId }) });
       }
-      if (!validTargetedReviewResponse(body, batch)) {
-        host.setState({
-          targetedReview: {
-            phase: 'failed',
-            results,
-            checkedKeys,
-            skipped: skipped.length,
-            error: { reason: 'responseInvalid' },
-          },
-        });
-        return;
-      }
-      for (const segment of batch.segments) {
-        const key = keyOf.get(segment.segment_id);
-        if (key) checkedKeys[key] = true;
-      }
-      const answer = body as { targets: { segment_id: string | null; priority: number; reasons: TargetedReviewReason[] }[] };
-      for (const target of answer.targets) {
-        if (!target.segment_id) continue;
-        const key = keyOf.get(target.segment_id);
-        if (key) results[key] = { priority: target.priority, reasons: [...target.reasons] };
-      }
+      if (!validTargetedReviewResponse(body, batch)) return finish({ reason: 'responseInvalid' });
+      for (const segment of batch.segments) results[segment.segment_id] = null;
+      const answer = body as { targets: { segment_id: string; priority: number; reasons: TargetedReviewReason[] }[] };
+      for (const { segment_id, priority, reasons } of answer.targets) results[segment_id] = { priority, reasons };
     }
-    host.setState({ targetedReview: { phase: 'done', results, checkedKeys, skipped: skipped.length, error: null } });
+    finish(null);
   } catch {
-    if (live()) {
-      host.setState({
-        targetedReview: {
-          phase: 'failed',
-          results,
-          checkedKeys,
-          skipped: skipped.length,
-          error: { reason: 'requestFailed' },
-        },
-      });
-    }
+    if (live()) finish({ reason: 'requestFailed' });
   } finally {
     if (host.rt.targetedAbort === abort) host.rt.targetedAbort = null;
   }
@@ -195,7 +165,7 @@ export async function runTargetedReview(host: WorkbenchHost): Promise<void> {
 
 export async function previewTargetedRepair(
   host: WorkbenchHost,
-  input: { segmentIndex: number; targetSpan: Span; replacement: string },
+  input: { segmentIndex: number; targetSpan: Span; replacement: string }, signal?: AbortSignal,
 ): Promise<{ ok: true; preview: RepairPreviewResult } | { ok: false; reason: string; requestId?: string }> {
   const state = host.getState();
   if (!hasTargetedRepairCapability(state.capabilities)) {
@@ -206,9 +176,11 @@ export async function previewTargetedRepair(
     return { ok: false, reason: built.error };
   }
   const epoch = host.rt.documentEpoch;
+  const live = () => !signal?.aborted && !host.rt.disposed && host.rt.documentEpoch === epoch
+    && reviewIndex(state.draft, input.segmentIndex, host.getState().draft) === input.segmentIndex;
   try {
-    const { response, value } = await host.post('/api/reviews/repair-preview', built.request, { allowInvalidJson: true });
-    if (host.rt.disposed || host.rt.documentEpoch !== epoch) {
+    const { response, value } = await host.post('/api/reviews/repair-preview', built.request, { signal, allowInvalidJson: true });
+    if (!live()) {
       return { ok: false, reason: 'stale' };
     }
     host.onPoolRefresh();
@@ -221,50 +193,20 @@ export async function previewTargetedRepair(
       || !await verifyTargetedRepairIdentity(body as { target_revision_before: string; target_revision_after: string; repaired_target: string }, built.request)) {
       return { ok: false, reason: 'responseInvalid' };
     }
-    if (host.rt.disposed || host.rt.documentEpoch !== epoch) {
+    if (!live()) {
       return { ok: false, reason: 'stale' };
     }
-    return {
-      ok: true,
-      preview: summarizeRepairPreview(
-        body as {
-          request_id: string;
-          repaired_target: string;
-          target_revision_before: string;
-          target_revision_after: string;
-          term_effect: string;
-          structure_delta: { resolved_rules: string[]; introduced_rules: string[] };
-          attribution_cleared: boolean;
-          safe_to_apply: boolean;
-        },
-        {
-          segmentIndex: built.segmentIndex,
-          targetCoreBefore: built.targetCoreBefore,
-          targetSpan: input.targetSpan,
-          replacement: input.replacement,
-        },
-      ),
-    };
+    return { ok: true, preview: body as RepairPreviewResult };
   } catch {
-    return { ok: false, reason: 'requestFailed' };
+    return { ok: false, reason: live() ? 'requestFailed' : 'stale' };
   }
-}
-
-export function applyPreviewedRepair(
-  host: WorkbenchHost,
-  preview: RepairPreviewResult,
-): { applied: boolean; error?: string } {
-  const currentCore = segmentTargetCore(host, preview.segmentIndex);
-  if (!canApplyRepairPreview(preview, currentCore)) {
-    return { applied: false, error: preview.safeToApply ? 'core_mismatch' : 'unsafe_repair' };
-  }
-  return reviseSegmentText(host, preview.segmentIndex, preview.targetCoreBefore, preview.repairedTarget);
 }
 
 export async function applySemanticDecision(host: WorkbenchHost, command: SemanticDecisionCommand): Promise<SemanticDecisionResult> {
   const state = host.getState();
   const placed = state.semantic.placed.find(item => item.id === command.placedId);
   if (!placed) return { applied: false, reason: 'missing' };
+  if (placed.stale && command.kind !== 'ignored') return { applied: false, reason: 'needs_reconfirm' };
   const result = state.semantic.results.find(item => item.id === placed.resultId);
   if (!result?.doc) return { applied: false, reason: 'missing' };
 
@@ -321,7 +263,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
 
   if (host.rt.disposed || host.rt.documentEpoch !== startEpoch) return { applied: false, reason: 'stale' };
   const nowSnap = host.getState();
-  if (nowSnap.draft !== startDraft) {
+  if (nowSnap.draft !== startDraft || !nowSnap.semantic.placed.includes(placed)) {
     host.commit({ semantic: x => x, notice: 'sem:needsReconfirm', remember: false });
     return { applied: false, reason: 'needs_reconfirm' };
   }

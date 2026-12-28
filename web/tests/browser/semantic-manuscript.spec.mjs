@@ -1,6 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { S, fill, openWorkbench, fillPair, downloadFrom, TRIO, trioResponse, zhParagraph, enParagraph, failure } from '../helpers/semantic-routes.mjs';
+import { revisionOf } from '../../lib/review-report.js';
+import { FULL, S, fill, openWorkbench, fillPair, downloadFrom, TRIO, trioResponse, zhParagraph, enParagraph, failure } from '../helpers/semantic-routes.mjs';
 import { expectEditorValue } from '../helpers/editor.mjs';
 
 const card = page => page.locator('.semantic-card');
@@ -24,6 +25,46 @@ async function handleTrio(page, { accept = true, ...options } = {}) {
   await expect(filter(page, S.statusHandled, 2)).toBeVisible();
   return rec;
 }
+
+test('checking a change uses the same acceptance, decision and undo path as direct editing', async ({ page }) => {
+  const rec = await openWorkbench(page, { respond: trioResponse(), capabilities: [...FULL, 'targeted-repair-v1'] });
+  let calls = 0;
+  await page.route('**/api/reviews/repair-preview', async route => {
+    const { target, edit, repair_version, segment_id } = route.request().postDataJSON();
+    const { start, end } = edit.target_span;
+    const after = target.slice(0, start) + edit.replacement + target.slice(end);
+    const blocked = ++calls === 1;
+    await route.fulfill({ json: {
+      request_id: 'check', repair_version, segment_id, repaired_target: after,
+      target_revision_before: await revisionOf(target), target_revision_after: await revisionOf(after),
+      term_effect: blocked ? 'alters_official_match' : 'none',
+      structure_delta: { resolved_rules: [], introduced_rules: [] },
+      attribution_cleared: false, safe_to_apply: !blocked,
+    } });
+  });
+  await fillPair(page, TRIO.source, TRIO.target);
+  await page.getByRole('button', { name: S.start, exact: true }).click();
+  await expect(act(page, S.accept)).toBeEnabled();
+  expect(calls).toBe(0);
+  await act(page, S.layers.rpButton).click();
+  await expect(card(page).getByText(S.layers.rpBlocked)).toBeVisible();
+  await expect(act(page, S.accept)).toBeDisabled();
+  await act(page, S.adjust).click();
+  await expect(act(page, S.adjustApply)).toBeDisabled();
+  await act(page, S.adjustCancel).click();
+  await card(page).getByRole('radio', { name: S.alternative, exact: true }).check();
+  await act(page, S.layers.rpButton).click();
+  await expect(card(page).getByText(S.layers.rpSafe)).toBeVisible();
+  await expectEditorValue(page, '#review-target', TRIO.target);
+  await act(page, S.accept).click();
+  await expectEditorValue(page, '#review-target', TRIO.target.replace('two', 'several'));
+  const file = JSON.parse((await downloadFrom(page, '保存稿件')).text);
+  expect(file.semantic_decisions.map(d => [d.decision, d.applied_text])).toEqual([['accepted', 'several']]);
+  await page.locator('.semantic-last').getByRole('button', { name: S.undoDecision, exact: true }).click();
+  await expectEditorValue(page, '#review-target', TRIO.target);
+  expect(calls).toBe(2);
+  expect(rec.semantic).toHaveLength(1);
+});
 
 test('the Markdown report lists semantic issues under a heading that says they may be wrong', async ({ page }) => {
   await handleTrio(page);

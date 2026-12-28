@@ -2,13 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildRepairPreviewRequest,
-  canApplyRepairPreview,
   emptyTargetedReview,
   focusedTermOrder,
   hasTargetedRepairCapability,
   hasTargetedReviewCapability,
   prioritizeTargetedSegments,
-  summarizeRepairPreview,
   targetedReviewPlan,
 } from '../lib/long-review.ts';
 import { revisionOf } from '../lib/review-report.js';
@@ -18,7 +16,9 @@ import {
   TARGETED_REPAIR_VERSION,
   TARGETED_REVIEW_REASONS,
   TARGETED_REVIEW_VERSION,
+  targetedReviewBatches,
 } from '../lib/targeted-review.js';
+import { emptySemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import {
   parseTargetedRepairPreviewRequest,
@@ -225,10 +225,11 @@ test('targeted review degrades cleanly without capability and prioritizes flagge
   const state = {
     ...emptyTargetedReview(),
     phase: 'done',
-    checkedKeys: Object.fromEntries(plan.items.map(item => [item.key, true])),
+    draft,
     results: {
-      [plan.items[2].key]: { priority: 3, reasons: ['negation_polarity'] },
-      [plan.items[1].key]: { priority: 1, reasons: ['structure'] },
+      s0: null,
+      s2: { priority: 3, reasons: ['negation_polarity'] },
+      s1: { priority: 1, reasons: ['structure'] },
     },
   };
   const { flagged, checked, unchecked } = prioritizeTargetedSegments(draft, state);
@@ -238,47 +239,13 @@ test('targeted review degrades cleanly without capability and prioritizes flagge
   assert.deepEqual(focusedTermOrder([0, 1, 2], flagged), [1, 2]);
 });
 
-test('repair preview enforces safe_to_apply gate and unchanged target buffer before explicit user confirmation', async () => {
+test('a preview is read only and rejects a late answer after a direction change', async () => {
   const draft = { source: '获得 3 个声骸。', target: 'Obtain Echoes.', direction: 'en', alignments: null };
   const targetSpan = { start: 7, end: 13, text: 'Echoes' };
   const built = buildRepairPreviewRequest(draft, 0, targetSpan, '3 Echoes');
   assert.equal(built.ok, true);
 
-  const safe = summarizeRepairPreview(
-    {
-      request_id: 'req-safe',
-      repaired_target: 'Obtain 3 Echoes.',
-      target_revision_before: await revisionOf('Obtain Echoes.'),
-      target_revision_after: await revisionOf('Obtain 3 Echoes.'),
-      term_effect: 'none',
-      structure_delta: { resolved_rules: ['number_missing'], introduced_rules: [] },
-      attribution_cleared: false,
-      safe_to_apply: true,
-    },
-    { segmentIndex: built.segmentIndex, targetCoreBefore: built.targetCoreBefore, targetSpan, replacement: '3 Echoes' },
-  );
-  assert.equal(safe.verdict, 'safe');
-  assert.equal(canApplyRepairPreview(safe, 'Obtain Echoes.'), true);
-  assert.equal(canApplyRepairPreview(safe, 'Obtain some Echoes.'), false, 'edited buffer invalidates stale preview');
-
-  const unsafe = summarizeRepairPreview(
-    {
-      request_id: 'req-unsafe',
-      repaired_target: 'Obtain 3 Echoes.',
-      target_revision_before: await revisionOf('Obtain Echoes.'),
-      target_revision_after: await revisionOf('Obtain 3 Echoes.'),
-      term_effect: 'alters_official_match',
-      structure_delta: { resolved_rules: [], introduced_rules: ['placeholder_missing'] },
-      attribution_cleared: false,
-      safe_to_apply: false,
-    },
-    { segmentIndex: built.segmentIndex, targetCoreBefore: built.targetCoreBefore, targetSpan, replacement: '3 Echoes' },
-  );
-  assert.equal(unsafe.verdict, 'blocked');
-  assert.deepEqual(unsafe.newLayer1Issues, ['placeholder_missing']);
-  assert.equal(canApplyRepairPreview(unsafe, 'Obtain Echoes.'), false);
-
-  // Controller preview never mutates draft on its own; only explicit applyPreviewedRepair edits the buffer.
+  assert.equal(buildRepairPreviewRequest(draft, 0, { ...targetSpan, text: 'Echo' }, '3 Echoes').ok, false);
   const calls = [];
   const doc = createWorkbenchController({
     initialCapabilities: [CAPABILITY_TARGETED_REPAIR],
@@ -308,7 +275,58 @@ test('repair preview enforces safe_to_apply gate and unchanged target buffer bef
   assert.equal(calls[0].path, '/api/reviews/repair-preview');
   assert.equal(doc.getSnapshot().draft.target, 'Obtain Echoes.', 'preview must not mutate the editor buffer');
 
-  const applied = doc.applyPreviewedRepair(previewOut.preview);
-  assert.equal(applied.applied, true);
-  assert.equal(doc.getSnapshot().draft.target, 'Obtain 3 Echoes.');
+  const late = doc.previewTargetedRepair({ segmentIndex: 0, targetSpan, replacement: '3 Echoes' });
+  doc.setDirection('zh');
+  assert.deepEqual(await late, { ok: false, reason: 'stale' });
+  assert.equal(doc.getSnapshot().draft.target, draft.target);
+  doc.dispose();
+});
+
+test('a copied paragraph is unchecked until a resume scans only that occurrence', async () => {
+  const calls = [];
+  const doc = createWorkbenchController({
+    initialCapabilities: [CAPABILITY_TARGETED_REVIEW],
+    post: async (path, body) => {
+      assert.equal(path, '/api/reviews/targets');
+      calls.push(body.segments.map(s => s.segment_id));
+      return { response: json({}), value: {
+        request_id: 'scan', targets_version: body.targets_version, segments_checked: body.segments.length,
+        reasons: [...TARGETED_REVIEW_REASONS], targets: calls.length > 1 ? [] : [
+          { index: 0, segment_id: body.segments[0].segment_id, priority: 1, reasons: ['structure'] },
+        ],
+      } };
+    },
+  });
+  const p = { source: '今汐。' + '文'.repeat(1065), target: 'Jinhsi.' + 'x'.repeat(1035) };
+  const draft = { source: [p.source, p.source].join('\n\n'), target: [p.target, p.target].join('\n\n'), direction: 'en', alignments: null };
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: emptySemantic(), importedBody: null });
+  const summary = () => prioritizeTargetedSegments(doc.getSnapshot().draft, doc.getSnapshot().targetedReview);
+  const scan = () => doc.runTargetedReview(targetedReviewPlan(doc.getSnapshot().draft, summary()));
+  const pending = scan();
+  for (const side of ['source', 'target']) {
+    const base = draft[side], insert = p[side] + '\n\n';
+    doc.editText(side, insert + base, {
+      typed: { base, ranges: [{ from: 0, to: 0, insert }], pasted: true },
+      range: { beforeRevision: doc.getSnapshot()[side + 'Revision'], fromUtf16: 0, oldToUtf16: 0, newToUtf16: insert.length },
+    });
+  }
+  await pending;
+  assert.deepEqual(summary().flagged.map(f => f.index), [1]);
+  assert.equal(summary().checked, 2);
+  assert.equal(summary().unchecked, 1);
+  await scan();
+  assert.deepEqual(calls, [['s0', 's1'], ['s0']]);
+  assert.equal(summary().checked, 3);
+  assert.deepEqual(summary().flagged.map(f => f.index), [1]);
+  doc.setDirection('zh');
+  assert.equal(summary().unchecked, 3);
+  doc.dispose();
+});
+
+test('batch budgets count exact UTF-8 bytes, including quotes, escapes and commas', () => {
+  const items = ['鸣潮', '雪"📝', '\t\\'].map((source, i) => ({ id: String(i), source, target: '\n' }));
+  const size = n => Buffer.byteLength(JSON.stringify(targetedReviewBatches(items.slice(0, n), 'zh').batches[0]));
+  assert.deepEqual(targetedReviewBatches(items, 'zh', size(3)).batches.map(b => b.segments.length), [3]);
+  assert.deepEqual(targetedReviewBatches(items, 'zh', size(3) - 1).batches.map(b => b.segments.length), [2, 1]);
+  assert.deepEqual(targetedReviewBatches(items.slice(0, 1), 'zh', size(1) - 1).skipped, ['0']);
 });

@@ -136,32 +136,48 @@ export function validStructureCheckResponse(body, input) {
  * @returns {{batches: Array<{check_version: string, segments: Array<{segment_id: string, source: string, target: string}>}>, skipped: string[]}}
  */
 export function structureCheckBatches(items, maxBytes = STRUCTURE_LIMITS.batchBytes) {
+  return reviewBatches(items, { check_version: STRUCTURE_CHECK_VERSION }, STRUCTURE_LIMITS, maxBytes);
+}
+
+/**
+ * Both deterministic checks send a JSON object with one segments array.
+ * Only the commas and encoded segment objects change its empty byte count.
+ * @template {object} T
+ * @param {Array<{id: string, source: string, target: string}>} items
+ * @param {T} header
+ * @param {{segments: number, side: number, total: number}} limits
+ * @param {number} maxBytes
+ */
+export function reviewBatches(items, header, limits, maxBytes) {
   const encoder = new TextEncoder();
-  /** @param {Array<{segment_id: string, source: string, target: string}>} segments */
-  const bytes = segments => encoder.encode(JSON.stringify({ check_version: STRUCTURE_CHECK_VERSION, segments })).length;
-  /** @type {Array<{check_version: string, segments: Array<{segment_id: string, source: string, target: string}>}>} */
-  const batches = [];
+  const budget = maxBytes - encoder.encode(JSON.stringify({ ...header, segments: [] })).length;
   /** @type {string[]} */
   const skipped = [];
   /** @type {Array<{segment_id: string, source: string, target: string}>} */
   let current = [];
+  /** @type {Array<T & {segments: typeof current}>} */
+  const batches = [];
   let scalars = 0;
-  const flush = () => {
-    if (current.length) batches.push({ check_version: STRUCTURE_CHECK_VERSION, segments: current });
-    current = []; scalars = 0;
-  };
+  let bytes = 0;
   for (const item of items) {
     const segment = { segment_id: item.id, source: item.source, target: item.target };
-    const length = scalarCount(item.source) + scalarCount(item.target);
-    if (scalarCount(item.source) > STRUCTURE_LIMITS.side || scalarCount(item.target) > STRUCTURE_LIMITS.side || bytes([segment]) > maxBytes) {
+    const source = scalarCount(item.source);
+    const target = scalarCount(item.target);
+    const size = encoder.encode(JSON.stringify(segment)).length;
+    if (source > limits.side || target > limits.side || source + target > limits.total || size > budget) {
       skipped.push(item.id);
       continue;
     }
-    if (current.length >= STRUCTURE_LIMITS.segments || scalars + length > STRUCTURE_LIMITS.total || bytes([...current, segment]) > maxBytes) flush();
+    if (!current.length || current.length === limits.segments || scalars + source + target > limits.total || bytes + 1 + size > budget) {
+      current = [];
+      batches.push({ ...header, segments: current });
+      scalars = 0;
+      bytes = 0;
+    }
+    bytes += (current.length ? 1 : 0) + size;
+    scalars += source + target;
     current.push(segment);
-    scalars += length;
   }
-  flush();
   return { batches, skipped };
 }
 
