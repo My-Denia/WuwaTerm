@@ -150,6 +150,30 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal(await used(), LIMIT - 5000);
     });
 
+    await t.test('an exact resend preserves the last fresh request and never renews a spent receipt', async () => {
+      const run = 'lost-single-passage';
+      const max = (environment.WUWATERM_LOCAL_LIMITS ?? POOL_LIMITS).translationsPerDay;
+      const counters = async () => {
+        const r = await one('SELECT translation_used, resends_used FROM shared_pool');
+        return [r.translation_used, r.resends_used];
+      };
+      await one(`UPDATE shared_pool SET translation_used=${max - 2}, resends_used=0 RETURNING id`);
+      const before = await used();
+      assert.equal(sent(await read('重试', { run })), 1);
+      for (let i = 1; i <= 3; i++) {
+        assert.equal(sent(await read('重试', { run })), 1);
+        assert.deepEqual(await counters(), [max - 1, i]);
+      }
+      assert.equal((await ask('重试', { run })).status, 429);
+      assert.equal(sent(await read('独立', { run })), 1);
+      assert.deepEqual(await counters(), [max, 3]);
+      assert.equal((await ask('其他', { run: 'another-number' })).status, 429);
+      assert.equal(sent(await read('独立', { run })), 1);
+      assert.deepEqual(await counters(), [max, 4]);
+      assert.equal(await used(), before + 4);
+      await one('UPDATE shared_pool SET translation_used = 1, resends_used = 0 RETURNING id');
+    });
+
     await t.test('two connections with one request are charged once', async () => {
       const before = await used();
       const both = [await ask(text(['西', 300])), await ask(text(['西', 300]))];

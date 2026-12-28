@@ -1,3 +1,4 @@
+import { inferAutoTranslationDirection } from './direction.js';
 import { FRAME_SEPARATOR } from './sse-frame.js';
 import { admitRequest, chargeCharacters, chargeUnit, configuredUpstream, coreAuth, sensitiveToUpstream, unitFits } from './hosted-core.js';
 import {
@@ -1204,7 +1205,15 @@ export async function proxyDocumentTranslationRequest({
       }
     }
   }
-  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received });
+  // Only claim an exact retry if all pending text fits in one range.
+  // Core remains authoritative for its boundaries and direction at settlement.
+  const [scope] = ranges.scope;
+  let single = null;
+  if (run && ranges.scope.length === 1 && pending.count <= 2_000 && scope.end - scope.start === pending.count) {
+    const text = sourceChars.slice(scope.start, scope.end).join('').replace(/^[^\S\uFEFF]+|[^\S\uFEFF]+$/gu, '');
+    if (text) single = { text, direction: input.to || inferAutoTranslationDirection(input.source), index: counts.get(text) ?? 0 };
+  }
+  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received, single });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
   const { paidOnly } = admission;

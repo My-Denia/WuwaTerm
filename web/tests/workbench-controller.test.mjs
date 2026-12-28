@@ -1709,6 +1709,52 @@ function browserStorage(t) {
   return stored;
 }
 
+test('an interrupted retranslation follows only the same saved occurrence after other edits', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const runs = [];
+  const open = () => createWorkbenchController({
+    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+    onPoolRefresh() {},
+    streamPost: async (_path, input, { run }) => {
+      runs.push(run);
+      pool.DB.advance(60);
+      const response = await proxyDocumentTranslationRequest({ ...pool, input, run });
+      if (runs.length !== 1) return response;
+      assert.match(await response.text(), /event: segment/u);
+      throw new TypeError('lost after settlement');
+    },
+  });
+  let doc = open();
+  t.after(() => { doc.dispose(); pool.doc.dispose(); pool.DB.close(); });
+  const slots = () => memorySlots(doc.getSnapshot().draft);
+  load(doc, { source: '今汐\n\n今汐', target: 'Jinhsi\n\nJinhsi', direction: 'en', alignments: null });
+  doc.confirmOrder(doc.getSnapshot().draft);
+  await doc.translatePair(slots()[1]);
+  assert.equal(pool.DB.row().character_used, 2);
+  assert.equal(stored.size, 1);
+  assert.doesNotMatch(JSON.stringify([...stored]), /今汐|Jinhsi/u);
+  doc.editText('target', 'A 🌙\n\nJinhsi');
+  doc.editText('source', '秧秧来了。\n\n今汐');
+  const saved = doc.save().content;
+  assert.ok(!saved.includes(runs[0]));
+  doc.dispose();
+  doc = open();
+  assert.equal((await doc.importFile(makeDraftFile(saved), { localDraft: true })).status, 'imported');
+  assert.deepEqual([...doc.pendingPairs(doc.getSnapshot().draft, slots())], [7]);
+  await doc.translatePair(slots()[1]);
+  assert.equal(doc.getSnapshot().draft.target, 'A 🌙\n\nEN 今汐');
+  assert.equal(runs[0], runs[1]);
+  assert.equal(pool.DB.row().character_used, 2);
+  assert.equal(pool.DB.row().translation_used, 1);
+  assert.equal(pool.DB.row().resends_used, 1);
+  assert.equal(stored.size, 0);
+  await doc.translatePair(slots()[1]);
+  assert.notEqual(runs[1], runs[2]);
+  assert.equal(pool.DB.row().character_used, 4);
+  assert.equal(pool.DB.row().translation_used, 2);
+});
+
 test('a translation that did not arrive is not charged again by a page opened later, and one that did is', async t => {
   const stored = browserStorage(t);
   const characters = Array.from(PIECES.join('')).length;
