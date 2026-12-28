@@ -559,21 +559,18 @@ impl Document {
                 // Only coordinates are inspected. A moved translation can
                 // precede its source neighbour. At shared edges prefer the right.
                 for (i, u) in units.iter().enumerate() {
-                    let Some([a, b]) = u.t else { continue };
-                    if b < at {
-                        free[0] = free[0].max(b)
-                    } else if a > at {
-                        free[1] = free[1].min(a)
-                    } else if let Some(t) = core(&self.target, [a, b]) {
-                        if t[1] < at {
-                            free[0] = free[0].max(t[1]);
-                        } else if t[0] > at {
-                            free[1] = free[1].min(t[0]);
-                        } else {
-                            found = Some((i, t));
-                            if at < t[1] {
-                                break;
-                            }
+                    let Some(mut t) = u.t else { continue };
+                    if t[0] <= at && at <= t[1] {
+                        t = core(&self.target, t)?;
+                    }
+                    if t[1] < at {
+                        free[0] = free[0].max(t[1]);
+                    } else if t[0] > at {
+                        free[1] = free[1].min(t[0]);
+                    } else {
+                        found = Some((i, t));
+                        if at < t[1] {
+                            break;
                         }
                     }
                 }

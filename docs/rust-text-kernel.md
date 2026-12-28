@@ -35,6 +35,10 @@ clients reopening the same file cannot allocate the same new unit ID.
   Uncertain passages remain visible and cannot supply memory or completion.
   A deliberate omission belongs to the source and survives clearing the
   translation. Ordinary editing keeps unmodified neighbours intact.
+- A memory lookup at the caret reads the selected unit and its two
+  source neighbours. A target cursor needs a current link. Loose text
+  and whitespace between passages never inherit a nearby receipt.
+  Batch reuse and consistency checks can still request the full table.
 - A review window may group several units or split an oversized one. It
   cannot create a new mapping. A request can carry up to 64 confirmed
   rows. Crossed links remain usable for editing even where a sequential
