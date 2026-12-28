@@ -21,7 +21,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { plan, realign } from './ownership.ts';
 import {
-  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, noteReplaced, type TextChange, unalignDraft,
+  setDocument, alignDraft, changeOf, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange, unalignDraft,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewAlignments } from './long-review.ts';
@@ -85,7 +85,8 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
-  followDraft(before, next);
+  if (next.alignments?.length && next.alignments !== before.alignments) startDocument(next);
+  else followDraft(before, next);
   const nextSemantic = mapSemanticEdit(state.semantic, before, next) as SemanticState;
   host.setState({
     history,

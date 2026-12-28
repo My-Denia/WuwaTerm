@@ -2,7 +2,7 @@
 // Neither undo nor a cross-tab restore replays text matching.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, edit, offsets, plan, realign, replace_pair, stand, strip,
+  Document, edit, offsets, plan, realign, replace_pair, stand, strip, translation_of,
   type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
@@ -55,7 +55,7 @@ export function startDocument(draft: DraftLike): void {
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
 /** Whether a notice is about translation of a person's just paired: planned again, the document no longer says it. */
-export const isTaken = ({ kind }: Notice): boolean => kind === 'manual' || kind === 'counted';
+export const isTaken = ({ kind }: Notice): boolean => kind === 'manual';
 
 /** Whether nothing of the source is left to translate or to ask about. */
 export const isTranslated = (draft: Draft): boolean => {
@@ -198,15 +198,15 @@ export function isUnsaid(draft: DraftLike): boolean {
 export const pairingKnown = (draft: Draft) => draft.alignments !== null || documentOf(draft).info.linked;
 
 export function isBrokenPair(draft: Draft, pair: PairRanges) {
-  return !documentOf(draft).query<DoneRow[]>({ op: 'segments', pairs: [pair] }).length;
+  const target = translation_of(documentOf(draft), pair.source.start, pair.source.end);
+  return target?.[0] !== pair.target.start || target?.[1] !== pair.target.end;
 }
 
 export function usesOwnershipForPairing(draft: DraftLike) {
   return documentOf(draft).info.linked;
 }
 export function sameOwnershipForPairing(before: Draft, after: Draft) {
-  return before === after || documentOf(before) === documentOf(after)
-    || (!usesOwnershipForPairing(before) && !usesOwnershipForPairing(after));
+  return before === after || documentOf(before) === documentOf(after);
 }
 
 export const noticesToSay = (draft: Draft): readonly Notice[] => planOf(draft).notices;

@@ -308,9 +308,10 @@ export function labelledPairs(
   draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
   options: { limit?: number; merge?: boolean } = {},
 ) {
-  return documentOf(draft).query<{
+  const review = documentOf(draft).query<{
     pairs: Pair[]; version: string; reasons: (ManualReason | null)[]; proportionalCuts: boolean[]; rows: KnownRow[];
   }>({ op: 'review', limit: options.limit ?? SEGMENT_LIMIT, merge: options.merge !== false });
+  return { ...review, rows: review.rows.length || draft.alignments !== null ? review.rows : null };
 }
 
 /** Extract core slices and content hashes for each pair of a draft without duplicating BMP/scalar logic. */

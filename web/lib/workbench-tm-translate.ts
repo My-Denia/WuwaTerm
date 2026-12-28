@@ -11,7 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, sameAlignments, segmentInputs } from './long-review.ts';
 import { MAX_ALIGNMENTS, remapForSplice, remapForTargetFill } from './manuscript.js';
-import { asked, SPACE, _rows, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Notice, type Rule } from './ownership.ts';
+import { asked, kept_notices, land, land_over, mark, offsets, spacing, strip, type DoneRow, type Rule } from './ownership.ts';
 import { SEGMENT_LIMIT, core, paragraphRanges, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -52,25 +52,6 @@ import {
 } from './workbench-store.ts';
 import { NetworkError, runFailure, thrownCode } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
-
-/** The untranslated parts of source `[start, end)` (scalar offsets). */
-function within(slots: readonly Range[], source: string, start: number, end: number): Range[] {
-  const at = offsets(source);
-  return slots.flatMap(slot => {
-    const a = Math.max(slot.start, start);
-    const b = Math.min(slot.end, end);
-    return a < b && strip(source.slice(at.unit(a), at.unit(b))) ? [{ start: a, end: b }] : [];
-  });
-}
-
-function mergeHandNotices(host: WorkbenchHost, source: string, added: readonly Notice[]): void {
-  if (!added.length) return;
-  const current = host.getState().handNotices;
-  const existing = current?.source === source ? current.notices : [];
-  const seen = new Set(existing.map(n => `${n.kind}:${n.first}:${n.last}`));
-  const fresh = added.filter(n => !seen.has(`${n.kind}:${n.first}:${n.last}`));
-  if (fresh.length) host.setState({ handNotices: { source, notices: existing.concat(fresh) } });
-}
 
 const TRANSLATE_RUN_ITEMS = [{ key: 'tr', index: 0 }];
 
@@ -528,58 +509,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     }
     return true;
   };
-  /**
-   * Someone typed a translation for part of this unit while it was on its way. Where its lines answer the source one for
-   * one, they still fill the paragraphs left waiting, so none of them is asked for again.
-   */
-  const writeWaiting = (
-    latest: Draft, segStart: number, segEnd: number, segText: string, segKind: string,
-    segPromptRefs: unknown, requestId: string,
-  ): boolean => {
-    if (plan.staged || latest.source !== sentDraft.source) return false;
-    const latestPlan = planOf(latest);
-    mergeHandNotices(host, latest.source, latestPlan.notices.filter(isTaken));
-    const waiting = within(latestPlan.pending, sentDraft.source, segStart, segEnd);
-    if (!waiting.length) {
-      // All of it was typed: nothing to write, however the answer is cut.
-      plan.edited = true;
-      plan.expectedTarget = latest.target;
-      handledCount += 1;
-      return true;
-    }
-    const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
-    const lines = _rows(raw);
-    const answers = _rows(segText);
-    if (lines.length !== answers.length
-        || (waiting.length === 1 && waiting[0]!.start === segStart && waiting[0]!.end === segEnd)) {
-      return false;
-    }
-    const rawAt = offsets(raw);
-    const linePoints = lines.map(([x, y]) => [rawAt.point(x), rawAt.point(y)] as const);
-    const srcChars = chars(sentDraft.source);
-    const pieces: { start: number; end: number; text: string }[] = [];
-    for (const { start: ws, end: we } of waiting) {
-      const ours: number[] = [];
-      linePoints.forEach(([x, y], idx) => {
-        if (ws < segStart + y && segStart + x < we) ours.push(idx);
-      });
-      if (!ours.length) return false;
-      let first = segStart + linePoints[ours[0]!]![0];
-      const last = segStart + linePoints[ours.at(-1)!]![1];
-      if (first < ws || last > we) return false;
-      // The line's indentation belongs to it: the module copies it over.
-      while (first > ws && srcChars[first - 1] !== '\n' && srcChars[first - 1] !== '\r' && SPACE.test(srcChars[first - 1]!)) {
-        first -= 1;
-      }
-      const [ansStart] = answers[ours[0]!]!;
-      const [, ansEnd] = answers[ours.at(-1)!]!;
-      pieces.push({ start: first, end: last, text: segText.slice(ansStart, ansEnd) });
-    }
-    for (const piece of pieces) {
-      if (!commitSegment(piece.start, piece.end, piece.text, segKind, segPromptRefs, requestId)) return false;
-    }
-    return true;
-  };
   try {
     const result = await translateDocument(host.streamPost, body, signal, {
       start: event => {
@@ -615,22 +544,21 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         if (!live() || stoppedToAsk()) return false;
         const curState = host.getState();
         const latest = curState.draft;
-        if (host.rt.translateRun !== plan || !runCanWrite(plan, latest)) {
-          if (host.rt.translateRun === plan && directionOf(latest) === plan.direction
-              && writeWaiting(latest, segment.start, segment.end, segment.text, segment.kind, segment.prompt_references, start.request_id)) {
-            return !live() ? false : host.getState().run.phase === 'paused' ? 'pause' : true;
+        if (host.rt.translateRun !== plan) return false;
+        const writable = runCanWrite(plan, latest);
+        if (!writable || !commitSegment(segment.start, segment.end, segment.text, segment.kind, segment.prompt_references, start.request_id)) {
+          // A model result owns its reported span only. Never match a
+          // partly edited reply by line count or attach its evidence there.
+          if (sourceEdited(latest)) skipped = true;
+          else if (!plan.staged && latest.source === sentDraft.source && directionOf(latest) === plan.direction
+              && isTranslated(latest)) {
+            plan.edited = true;
+            plan.expectedTarget = latest.target;
+            handledCount += 1;
+          } else {
+            targetChanged();
+            return false;
           }
-          if (sourceEdited(latest)) { skipped = true; return host.getState().run.phase === 'paused' ? 'pause' : true; }
-          targetChanged();
-          return false;
-        }
-        if (!commitSegment(segment.start, segment.end, segment.text, segment.kind, segment.prompt_references, start.request_id)) {
-          if (writeWaiting(latest, segment.start, segment.end, segment.text, segment.kind, segment.prompt_references, start.request_id)) {
-            return !live() ? false : host.getState().run.phase === 'paused' ? 'pause' : true;
-          }
-          if (sourceEdited(latest)) { skipped = true; return host.getState().run.phase === 'paused' ? 'pause' : true; }
-          targetChanged();
-          return false;
         }
         if (!live()) return false;
         return host.getState().run.phase === 'paused' ? 'pause' : true;
@@ -982,7 +910,7 @@ export async function startIncrementalTmTranslateRun(
       return out;
     };
 
-    if (remainingCount === 0 && reusedUnits.length > 0) {
+    if (remainingCount === 0 && reusedUnits.length > 0 && !planOf(updatedDraft).pending.length) {
       for (const unit of reusedUnits) {
         host.recordTranslationBaseline(directionOf(startDraft), unit.sourceText, {
           targetText: unit.targetText,
