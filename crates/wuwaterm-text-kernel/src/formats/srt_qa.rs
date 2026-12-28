@@ -20,7 +20,7 @@ use crate::formats::srt::{
     srt_boundary_blank_lines, visible_line_scalars, visit_visible_scalars,
 };
 use crate::formats::{
-    AlignmentItemDto, ColumnSelection, FormatKind, SrtCueMetric, StructuredError,
+    SlotMap, ColumnSelection, FormatKind, SrtCueMetric, StructuredError,
     resolve_kind_and_filename, serialize_envelope,
 };
 use crate::structure_check::markup::{markup_findings, markup_tokens};
@@ -236,7 +236,7 @@ pub struct SrtQaData {
 pub(crate) struct SrtQaOptions<'a> {
     pub target: &'a str,
     pub source: Option<&'a str>,
-    pub alignments: Option<&'a [AlignmentItemDto]>,
+    pub alignments: Option<&'a SlotMap>,
     pub preset: SrtQaPreset,
     pub thresholds: Option<&'a SrtQaThresholdOverrides>,
     pub report_untranslated: bool,
@@ -689,7 +689,7 @@ pub struct FormatsSrtQaRequest {
     #[serde(default)]
     pub source: Option<String>,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     pub preset: SrtQaPreset,
     #[serde(default)]
     pub thresholds: Option<SrtQaThresholdOverrides>,
@@ -705,7 +705,7 @@ pub fn formats_srt_qa_v1(req: &FormatsSrtQaRequest) -> Result<SrtQaData, Structu
         &SrtQaOptions {
             target: &req.target,
             source: req.source.as_deref(),
-            alignments: req.alignments.as_deref(),
+            alignments: req.alignments.as_ref(),
             preset: req.preset,
             thresholds: req.thresholds.as_ref(),
             report_untranslated: req.report_untranslated,
@@ -734,7 +734,7 @@ pub(crate) struct SrtQaSessionRequest {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
-    alignments: Option<Vec<AlignmentItemDto>>,
+    alignments: Option<SlotMap>,
     preset: SrtQaPreset,
     #[serde(default)]
     thresholds: Option<SrtQaThresholdOverrides>,
@@ -751,7 +751,7 @@ impl SrtQaSessionRequest {
         SrtQaOptions {
             target: &self.target,
             source: self.source.as_deref(),
-            alignments: self.alignments.as_deref(),
+            alignments: self.alignments.as_ref(),
             preset: self.preset,
             thresholds: self.thresholds.as_ref(),
             report_untranslated: self.report_untranslated,

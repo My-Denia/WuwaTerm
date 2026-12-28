@@ -264,6 +264,59 @@ impl Document {
         })
     }
 
+    /// Project only proven pairs. The format parser, which knows the original
+    /// cells/cues, checks complete coverage before any export or QA pass.
+    pub(super) fn slots(&self) -> crate::formats::SlotMap {
+        crate::formats::SlotMap::Units {
+            units: self
+                .units
+                .iter()
+                .filter(|u| u.trust())
+                .map(|u| {
+                    [
+                        core(&self.source, u.s).unwrap(),
+                        core(&self.target, u.t.unwrap()).unwrap(),
+                    ]
+                })
+                .collect(),
+        }
+    }
+
+    /// Old workfiles can only store a small, ordered set of text spans.
+    /// Never encode a stale, omitted or uncertain row as a translation.
+    pub(super) fn legacy(&self) -> Option<Vec<Pair>> {
+        use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
+        if self.units.len() > MAX_AUTO_ALIGNMENTS || !self.units.iter().any(Unit::trust) {
+            return None;
+        }
+        let range = |body: &Rope, span| {
+            let [start, end] = core(body, span)?;
+            (end - start <= MAX_ALIGNMENT_SPAN_SCALARS).then(|| Range {
+                start,
+                end,
+                text: Some(text(body, [start, end])),
+            })
+        };
+        let mut at = 0;
+        self.units
+            .iter()
+            .map(|u| {
+                let source = range(&self.source, u.s)?;
+                let target = if u.trust() {
+                    let t = range(&self.target, u.t?)?;
+                    if t.start < at {
+                        return None;
+                    }
+                    at = t.end;
+                    Some(t)
+                } else {
+                    None
+                };
+                Some(Pair { source, target })
+            })
+            .collect()
+    }
+
     /// The editor can show a particular call's metadata without projecting
     /// every pair each time a piece arrives. Ignore indentation at the seam.
     pub(super) fn receipt(&self, start: usize) -> Option<Value> {

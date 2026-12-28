@@ -18,12 +18,12 @@ pub(crate) mod delimited;
 pub(crate) mod json;
 #[cfg(feature = "structure-check")]
 pub(crate) mod proofsheet;
-mod session;
 pub(crate) mod sha256;
 pub(crate) mod slots;
 pub(crate) mod srt;
 #[cfg(feature = "structure-check")]
 pub(crate) mod srt_qa;
+mod session;
 #[cfg(test)]
 mod tests;
 
@@ -138,6 +138,15 @@ pub struct AlignmentItemDto {
     pub target: Option<AlignmentSpanDto>,
 }
 
+/// Legacy files have a bounded, ordered alignment list. Live manuscripts
+/// instead supply trusted source/target ranges without duplicating text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum SlotMap {
+    Legacy(Vec<AlignmentItemDto>),
+    Units { units: Vec<[[usize; 2]; 2]> },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SrtCueMetric {
     pub cue_index: usize,
@@ -213,11 +222,9 @@ pub enum FormatsEnvelope<T> {
 
 fn serialize_envelope<T: Serialize>(res: Result<T, StructuredError>) -> String {
     match res {
-        Ok(data) => {
-            serde_json::to_string(&FormatsEnvelope::Ok { ok: true, data }).unwrap_or_else(|_| {
-                r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string()
-            })
-        }
+        Ok(data) => serde_json::to_string(&FormatsEnvelope::Ok { ok: true, data }).unwrap_or_else(
+            |_| r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string(),
+        ),
         Err(error) => serde_json::to_string(&FormatsEnvelope::<()>::Err { ok: false, error })
             .unwrap_or_else(|_| {
                 r#"{"ok":false,"error":{"code":"structured_invalid_request"}}"#.to_string()
@@ -411,7 +418,7 @@ pub struct FormatsExportRequest {
     pub source: Option<String>,
     pub target: String,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     #[serde(default)]
     pub bilingual: bool,
     #[serde(default)]
@@ -445,9 +452,7 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
             &filename,
             &options,
         ),
-        FormatKind::Json => {
-            export_parsed_json(&parse_structured_json(&req.raw)?, &filename, &options)
-        }
+        FormatKind::Json => export_parsed_json(&parse_structured_json(&req.raw)?, &filename, &options),
     }
 }
 
@@ -455,7 +460,7 @@ pub fn formats_export_v1(req: &FormatsExportRequest) -> Result<FormatsExportData
 pub(crate) struct ExportOptions<'a> {
     pub target: &'a str,
     pub source: Option<&'a str>,
-    pub alignments: Option<&'a [AlignmentItemDto]>,
+    pub alignments: Option<&'a SlotMap>,
     pub bilingual: bool,
     pub bilingual_order: BilingualOrder,
     pub include_srt_metrics: bool,
@@ -466,7 +471,7 @@ impl FormatsExportRequest {
         ExportOptions {
             target: &self.target,
             source: self.source.as_deref(),
-            alignments: self.alignments.as_deref(),
+            alignments: self.alignments.as_ref(),
             bilingual: self.bilingual,
             bilingual_order: self.bilingual_order,
             include_srt_metrics: self.include_srt_metrics,
@@ -479,8 +484,12 @@ pub(crate) fn export_parsed_srt(
     filename: &str,
     options: &ExportOptions<'_>,
 ) -> Result<FormatsExportData, StructuredError> {
-    let resolved =
-        resolve_srt_target_slots(parsed, options.target, options.source, options.alignments)?;
+    let resolved = resolve_srt_target_slots(
+        parsed,
+        options.target,
+        options.source,
+        options.alignments,
+    )?;
     let out = export_srt(
         parsed,
         filename,
@@ -508,6 +517,7 @@ pub(crate) fn export_parsed_delimited(
 ) -> Result<FormatsExportData, StructuredError> {
     let resolved = resolve_export_slots(
         &parsed.source_slots,
+        parsed.entries.iter().map(|e| e.slot_meta.slot_count),
         options.target,
         options.source,
         options.alignments,
@@ -532,6 +542,7 @@ pub(crate) fn export_parsed_json(
 ) -> Result<FormatsExportData, StructuredError> {
     let resolved = resolve_export_slots(
         &parsed.source_slots,
+        parsed.entries.iter().map(|e| e.slot_meta.slot_count),
         options.target,
         options.source,
         options.alignments,
@@ -579,7 +590,7 @@ pub struct FormatsValidateSlotsRequest {
     pub source: Option<String>,
     pub target: String,
     #[serde(default)]
-    pub alignments: Option<Vec<AlignmentItemDto>>,
+    pub alignments: Option<SlotMap>,
     #[serde(default)]
     pub expected_raw_sha256: Option<String>,
     #[serde(default)]
@@ -627,16 +638,10 @@ pub fn formats_validate_slots_v1(
                     &parsed,
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_srt_slots(&parsed, &resolved)?;
-                (
-                    parsed.source_slots.len(),
-                    parsed.segment_count,
-                    t,
-                    u,
-                    slots_sha,
-                )
+                (parsed.source_slots.len(), parsed.segment_count, t, u, slots_sha)
             }
             FormatKind::Csv | FormatKind::Tsv => {
                 let parsed = parse_delimited(&req.raw, kind, req.columns)?;
@@ -648,18 +653,13 @@ pub fn formats_validate_slots_v1(
                 }
                 let resolved = resolve_export_slots(
                     &parsed.source_slots,
+                    parsed.entries.iter().map(|e| e.slot_meta.slot_count),
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_delimited_slots(&parsed, &resolved)?;
-                (
-                    parsed.source_slots.len(),
-                    parsed.entries.len(),
-                    t,
-                    u,
-                    slots_sha,
-                )
+                (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)
             }
             FormatKind::Json => {
                 let parsed = parse_structured_json(&req.raw)?;
@@ -671,18 +671,13 @@ pub fn formats_validate_slots_v1(
                 }
                 let resolved = resolve_export_slots(
                     &parsed.source_slots,
+                    parsed.entries.iter().map(|e| e.slot_meta.slot_count),
                     &req.target,
                     req.source.as_deref(),
-                    req.alignments.as_deref(),
+                    req.alignments.as_ref(),
                 )?;
                 let (t, u) = validate_json_slots(&parsed, &resolved)?;
-                (
-                    parsed.source_slots.len(),
-                    parsed.entries.len(),
-                    t,
-                    u,
-                    slots_sha,
-                )
+                (parsed.source_slots.len(), parsed.entries.len(), t, u, slots_sha)
             }
         };
 
