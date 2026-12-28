@@ -626,3 +626,44 @@ fn text_alone_cannot_restore_a_cut_id() {
         assert_eq!(read(&d, json!({"op":"text","side":"target"})), "a\nb");
     }
 }
+
+#[test]
+fn alignment_lanes_include_unassigned_text_and_follow_explicit_order() {
+    let d = open("A\nA", "X\nY\nZ");
+    let d = change(
+        &d,
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1},"target":{"start":4,"end":5}},
+            {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}
+        ]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["other"], 2);
+    assert_eq!(lanes[0][1]["other"], 0);
+    assert_eq!(
+        lanes[1][1],
+        json!({"span":[2,3],"other":null,"kind":"loose"})
+    );
+    assert_eq!(lanes[1][2]["other"], 0);
+    assert!(plan(&d)["pending"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn imported_target_proposals_keep_the_authors_inline_source_split() {
+    let d = change(
+        &open("AB", ""),
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1}},{"source":{"start":1,"end":2}}
+        ]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"replace_target","target":"First\nSecond","units":[]}),
+    );
+    let lanes = read(&d, json!({"op":"layout"}));
+    assert_eq!(lanes[0][0]["kind"], "proposal");
+    assert_eq!(lanes[0][1]["other"], 1);
+    assert_eq!(lanes[1][1]["span"], json!([6, 12]));
+    assert_eq!(plan(&d)["done"], json!([]));
+    assert_eq!(read(&d, json!({"op":"memory"}))[1]["trusted"], false);
+}
