@@ -3,7 +3,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sites } from '@openai/sites-vite-plugin';
 import vinext from 'vinext';
-import { defineConfig } from 'vite';
+import { defineConfig, type Plugin } from 'vite';
 import hostingConfig from './.openai/hosting.json' with { type: 'json' };
 
 const SITE_CREATOR_PLACEHOLDER_DATABASE_ID =
@@ -74,7 +74,7 @@ export default defineConfig(async ({ command }) => {
           const sums = [...assets, kernel].sort().map(name => `${digest(join(dir, name))}  client/${name}\n`);
           writeFileSync(join(dir, '..', 'site-assets.sha256'), sums.join(''));
         },
-      },
+      } satisfies Plugin,
       cloudflare({
         viteEnvironment: { name: 'rsc', childEnvironments: ['ssr'] },
         config: localBindingConfig,
