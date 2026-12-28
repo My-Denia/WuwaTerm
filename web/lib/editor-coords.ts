@@ -6,6 +6,10 @@ import { scalarOffset, type ScalarOffset, type Span, type Utf16Offset } from './
 import { offsets } from './text-offsets.js';
 export { offsets };
 
+export function spanAt(at: ReturnType<typeof offsets>, [a, b]: [number, number]): Span {
+  return { start: scalarOffset(a), end: scalarOffset(b), text: at.text.slice(at.unit(a), at.unit(b)) };
+}
+
 export function isBmpText(text: string): boolean {
   return offsets(text).length === text.length;
 }

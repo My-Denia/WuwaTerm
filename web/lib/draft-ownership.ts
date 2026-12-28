@@ -43,8 +43,11 @@ export function startDocument(draft: DraftLike): void {
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
-/** Whether nothing of the source is left to translate or to ask about. */
-export const isTranslated = (draft: Draft): boolean => !documentOf(draft).info.pending;
+/** A delivered passage may still merit a check. Never retry or withhold a write on that basis. */
+export function isTranslated(draft: Draft): boolean {
+  const { pending, unchanged } = documentOf(draft).info;
+  return !pending && !unchanged;
+}
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
 export function changesFromEditor({ base, ranges, transfer, pasted }: TypedChanges): TextChange[] {

@@ -1,7 +1,7 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
 import { semanticMsg } from '../../lib/semantic-messages.ts';
-import { expectEditorValue, fillEditor } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, readEditorSelection } from '../helpers/editor.mjs';
 import { BASE, openManuscript, poolBody } from '../helpers/semantic-routes.mjs';
 import { frame, plan } from '../helpers/document-fake.mjs';
 
@@ -11,7 +11,7 @@ const SOURCE = [1, 2, 3].map(n => `第${n}段。${'夜归军的队伍正在集�
 const TALL = 'Jinhsi stands on the walls of Jinzhou. '.repeat(20).trim();
 
 /** Replaces the translation route with replies this test writes frame by frame, so that one can stop in the middle. */
-async function openWithHeldStreams(page) {
+async function openWithHeldStreams(page, source = SOURCE) {
   await page.addInitScript(() => {
     const real = window.fetch.bind(window);
     window.__streams = [];
@@ -36,7 +36,7 @@ async function openWithHeldStreams(page) {
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
   await openManuscript(page, { review: false });
-  await fillEditor(page, '#review-source', SOURCE);
+  await fillEditor(page, '#review-source', source);
 }
 
 /** The n-th request the page sent, from 1, answered as far as the unit it translates. */
@@ -62,6 +62,43 @@ async function heldStream(page, n) {
 }
 
 const twoFrames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+
+for (const width of [390, 1440]) test(`compare an unchanged delivery and retry just that passage at ${width}px`, async ({ page }) => {
+  const s = semanticMsg('zh');
+  const middle = Array.from({ length: 42 }, (_, i) => `第${i + 1}步，沿着标记穿过山谷，和同伴一起找到传送点再回来。`).join('\n');
+  const [before, , after] = SOURCE.split('\n\n');
+  const source = ['🌿' + before, middle, after].join('\n\n');
+  await page.setViewportSize({ width, height: 850 });
+  await openWithHeldStreams(page, source);
+  const click = name => page.getByRole('button', { name, exact: true }).click();
+  await click(s.translateLong);
+  const alert = page.getByTestId('unchanged-passage');
+  await (await heldStream(page, 1)).finish('First.');
+  await (await heldStream(page, 2)).finish(middle);
+  const last = await heldStream(page, 3);
+  await expect(alert).toHaveCount(0);
+  await last.finish('Last.');
+  await expect(alert).toContainText(s.unchanged.replace('{n}', '2'));
+  await expect(page.getByText(s.notices.translateRunDone, { exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('translate-run')).toHaveCount(0);
+  await click(s.compareUnchanged);
+  for (const side of ['source', 'target']) {
+    await expect.poll(async () => (await readEditorSelection(page, '#review-' + side)).text).toBe(middle);
+  }
+  await click(s.keepUnchanged);
+  await expect(alert).toHaveCount(0);
+  await click(M.review.undo);
+  await expect(alert).toBeVisible();
+  expect(await page.evaluate(() => window.__streams.length)).toBe(3);
+  await click(s.segRetranslate);
+  const retry = await heldStream(page, 4);
+  const start = Array.from('🌿' + before + '\n\n').length;
+  expect(await page.evaluate(() => window.__streams[3].sent.scope)).toEqual([{ start, end: start + middle.length }]);
+  await retry.finish('Middle.');
+  await expectEditorValue(page, '#review-target', 'First.\n\nMiddle.\n\nLast.');
+  await expect(alert).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
 
 test('on a phone the draft stays in view until the reader takes over, and following never moves the source', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });

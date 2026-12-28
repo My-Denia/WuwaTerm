@@ -91,7 +91,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
-  const showRun = translating && (runActive || (doc.translateRunMatches() && !(run.phase === 'done' && !isTranslated(deferred.draft))));
+  const showRun = translating && (runActive || (doc.translateRunMatches() && (run.phase !== 'done' || (settled && isTranslated(draft)))));
   // Edits can take the progress report away while the run can still go on: its way to continue must not go with it.
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const resumeHint = useMemo(() => {

@@ -696,22 +696,26 @@ export function autoPropagateConfirmedSegment(
   };
 }
 
-/**
- * Records that the translations of `rows` of the segment list were confirmed into memory: automatic propagation can never
- * overwrite them from then on, and a file says so with the source hash and language pair. The memory entry and its confirmation
- * count are written by the memory path itself.
- */
+/** Protect this occurrence in the manuscript. Only the memory workflow writes a reusable entry. */
 export function recordConfirmedTargetProtection(
-  host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[],
+  host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[] | { unchangedIn: Draft },
 ): void {
   const { draft } = host.getState();
-  const slots = extractAlignedParagraphSlots(draft);
   const direction = languageDirectionOf(directionOf(draft));
-  const ids = rows.flatMap(({ index, sourceText, targetText }) => {
-    const slot = slots[index];
-    return slot?.targetSpan && slot.confirmed !== direction && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
-      ? [slot.id] : [];
-  });
+  let ids: string[];
+  if ('unchangedIn' in rows) {
+    if (rows.unchangedIn !== draft) return;
+    const hint = documentOf(draft).info.unchanged;
+    if (!hint) return;
+    ids = [hint.id];
+  } else {
+    const slots = extractAlignedParagraphSlots(draft);
+    ids = rows.flatMap(({ index, sourceText, targetText }) => {
+      const slot = slots[index];
+      return slot?.targetSpan && slot.confirmed !== direction && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
+        ? [slot.id] : [];
+    });
+  }
   if (!ids.length) return;
   const next = { ...draft };
   setDocument(next, documentOf(draft).change({ op: 'approve', ids, direction }));
