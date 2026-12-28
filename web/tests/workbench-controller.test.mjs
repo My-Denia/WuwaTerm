@@ -1428,7 +1428,7 @@ test('local edits remap the source identities and clearing their targets leaves 
   // R4: deleting the first target span in full keeps it as untranslated and shifts the second.
   doc.editText('target', ' 乙');
   assert.deepEqual(units().map(u => [u.sourceText, u.targetText]), [['Alpha', ''], ['Beta', '乙']]);
-  assert.equal(units()[1].targetCoreStart, 1);
+  assert.equal(units()[1].targetSpan.start, 1);
   // R3: an edit across the Alpha/Beta source boundary invalidates both crossed entries only; nothing else is left here.
   doc.undo();
   doc.editText('source', 'AlphXeta');

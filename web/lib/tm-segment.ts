@@ -52,14 +52,12 @@ export type MemorySlot = {
   confirmed: string | null;
   automatic: boolean;
   index: number;
-  source: TmSegment;
+  readonly revision: object;
   sourceText: string;
   targetText: string;
   sourceSpan: Span;
   targetSpan: Span | null;
   aligned: boolean;
-  targetCoreStart: ScalarOffset | null;
-  targetCoreEnd: ScalarOffset | null;
   partial: boolean;
   omitted: boolean;
 };
@@ -75,7 +73,9 @@ export function receiptAt(draft: Draft, start: number) {
   } | null>({ op: 'receipt', start });
 }
 
-const byDocument = new WeakMap<object, MemorySlot[]>();
+// A visible segment table can serve several consumers. Only its immutable
+// revision is needed to validate an edit, even after the table is collected.
+const byDocument = new WeakMap<object, WeakRef<MemorySlot[]>>();
 
 /** Follow the live deliveries, never the wording or original row number. */
 export function* liveReferences(
@@ -86,7 +86,7 @@ export function* liveReferences(
   if (!whole?.receipt && !Object.keys(parts).length) return;
   const doc = documentOf(draft);
   if (!doc.info.linked) return;
-  const receipts = byDocument.get(doc.revision)?.map(row => row.receipt)
+  const receipts = byDocument.get(doc.revision)?.deref()?.map(row => row.receipt)
     ?? doc.query<string[]>({ op: 'receipts' });
   if (whole?.receipt && receipts.includes(whole.receipt)) yield whole;
   for (const key of receipts) {
@@ -100,7 +100,7 @@ export function* liveReferences(
 export function reviewPairs(draft: Draft) {
   const doc = documentOf(draft);
   if (!doc.info.linked) return [];
-  const rows = byDocument.get(doc.revision);
+  const rows = byDocument.get(doc.revision)?.deref();
   if (rows) return rows;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
@@ -113,7 +113,7 @@ export function reviewPairs(draft: Draft) {
 export function memorySlots(draft: Draft): MemorySlot[] {
   if (!draft.source) return [];
   const doc = documentOf(draft);
-  const cached = byDocument.get(doc.revision);
+  const cached = byDocument.get(doc.revision)?.deref();
   if (cached) return cached;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
@@ -123,13 +123,13 @@ export function memorySlots(draft: Draft): MemorySlot[] {
     return {
       protected: row.protected, confirmed: row.confirmed, automatic: row.automatic,
       id: row.id, receipt: row.receipt, previous: row.previous,
-      index, source: { ...s, index, coreStart: s.start, coreEnd: s.end },
+      index, revision: doc.revision,
       sourceSpan: s, targetSpan: t, sourceText: s.text, targetText: t?.text ?? '',
-      aligned: row.trusted || row.fillable, targetCoreStart: t?.start ?? null, targetCoreEnd: t?.end ?? null,
+      aligned: row.trusted || row.fillable,
       partial: !row.trusted && !!row.target, omitted: row.origin === 'omitted',
     };
   });
-  byDocument.set(doc.revision, slots);
+  byDocument.set(doc.revision, new WeakRef(slots));
   return slots;
 }
 
@@ -170,12 +170,12 @@ export function describeTmSegmentAlignment(active: TmActiveSegment): TmSegmentAl
 
 /** Apply the choices to their original occurrences as one native edit. */
 export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: string }[]) {
-  const current = memorySlots(draft);
-  if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot !== current[slot.index])) return null;
+  const current = documentOf(draft);
+  if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot.revision !== current.revision)) return null;
   const matches = choices.map(({ slot: { sourceSpan: s, targetSpan: t }, text }): Reuse =>
     [[s.start, s.end], t ? [t.start, t.end] : null, text]);
   try {
-    const { document, splices } = reuse(documentOf(draft), matches);
+    const { document, splices } = reuse(current, matches);
     const next = { ...draft, target: document.target, alignments: null };
     setDocument(next, document);
     return { draft: next, splices };
