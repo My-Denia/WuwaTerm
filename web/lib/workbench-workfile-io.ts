@@ -262,7 +262,8 @@ export async function importFile(
       }
     }
     openProtection(nextDraft, hasV6Fields ? value.paragraph_protection ?? [] : [],
-      value.format === WORKFILE_FORMAT_V8 && !stateNotice, nextSemantic.long);
+      value.format === WORKFILE_FORMAT_V8 && !stateNotice ? (value.translation_state as { version: number }).version : null,
+      nextSemantic.long);
     // v7 and v8: restore entity_profiles verbatim (never through anchor projection); v1–v6 reset to [].
     const entityProfiles: EntityProfile[] = hasV7Fields
       ? (value.entity_profiles ?? []).map(profile => ({

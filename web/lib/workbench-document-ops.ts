@@ -28,7 +28,7 @@ import { highlightSegments, revisionOf } from './review-report.js';
 import { diffSplice } from './semantic-run.js';
 import { emptySemantic, freshSemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
-import { formatEnvelopeOf, needsProtection, protectedLines, sameProtection } from './workbench-protection.ts';
+import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
 import { adopt, memorySlots, receiptAt, segmentParagraphs, type TmApplySegmentResult } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
@@ -160,7 +160,6 @@ export function editText(
       && typed.ranges.reduce((length, range) => length + range.insert.length - (range.to - range.from), from[side].length) === value.length
       ? changesFromEditor(typed) : undefined),
   }));
-  if (options.changes) sameProtection(before, next, state.formatEnvelope);
   // An alignment left the list or lost its translation.
   const touched = !!alignments && (alignments.length < base.alignments!.length
     || alignments.some((row, i) => !row.target && base.alignments![i]!.target));
@@ -264,7 +263,6 @@ export function recordAlignment(
     host.setState({ notice: 'alignmentInvalid' });
     return false;
   }
-  if (needsProtection(doc, formatEnvelope)) sameProtection(draft, next, formatEnvelope);
   editDraft(host, next, {
     confirm: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
     pending: 'alignmentWaiting', omit: 'alignmentSkipped',
@@ -739,7 +737,7 @@ export async function setStructuredCsvColumns(
     const hasUnsavedColumnEdits = !options.force && (
       live.draft.source !== current.initialSource
       || live.draft.target !== current.initialTarget
-      || protectedLines(live.draft, live.formatEnvelope).length > 0
+      || protectedParagraphs(live.draft) > 0
       || live.entityProfiles.length > 0
       || live.choices.length > 0
       || live.reports.length > 0

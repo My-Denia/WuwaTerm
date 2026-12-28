@@ -18,7 +18,7 @@ import {
   recoverableWorkPresent,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { listedProtection, paragraphProtectionOf } from './workbench-protection.ts';
+import { paragraphProtectionOf } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -338,8 +338,6 @@ export type WorkbenchSnapshot = {
    * skeleton was imported or its columns changed, never per keystroke. Written to saved v6+ files and, when enabled, the opt-in browser local draft.
    */
   formatEnvelope: FormatEnvelopeV6 | null;
-  /** How many times a translation was confirmed: that changes what a file says and leaves the draft the same object. */
-  confirmations: number;
   /** Session-only toggle: auto-propagate confirmed segment translations to untouched same-context identical segments (default ON). */
   autoPropagateOnConfirm: boolean;
   /** Session-only feedback for the most recent auto-propagation check/batch, carrying its optional single-step undo serial. */
@@ -623,8 +621,7 @@ export function manuscriptBody(
   const draft = state ? nextDraft : { ...nextDraft, alignments: alignmentsForCopy(nextDraft) };
   const long = draft === nextDraft ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
   const parts = workfileParts(long, draft, { basis });
-  const listed = listedProtection(
-    extras.paragraphProtection ?? paragraphProtectionOf(nextDraft, extras.formatEnvelope ?? null), state, nextDraft);
+  const listed = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft);
   const base = {
     ...draft,
     direction: directionOf(nextDraft),
@@ -633,10 +630,10 @@ export function manuscriptBody(
     ...parts,
     // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
     ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    ...(listed.entries.length ? { paragraph_protection: listed.entries } : {}),
+    ...(listed.length ? { paragraph_protection: listed } : {}),
     // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
     ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
-    ...(listed.state ? { translation_state: listed.state } : {}),
+    ...(state ? { translation_state: state } : {}),
   };
   return semanticWorkfileParts(base, semantic);
 }

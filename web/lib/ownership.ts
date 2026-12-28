@@ -133,17 +133,13 @@ export function spacing(before: string, text: string): [string, string] {
   const core = text.slice(1);
   return [!before || !hasInk(before) ? '' : _seam(before, core), core];
 }
-export type Line = Readonly<{ start: number; end: number; by: 'machine' | 'edited' | 'hand'; stood: Stood | null }>;
-export const MANUAL = { origin: 'manual', source_hash: null, direction: null } as const;
-
-type Stood = Readonly<{ kept: unknown }>;
 export type Splice = { side: Side; start: number; end: number; text: string; hand?: boolean };
 export type PairAction = 'align' | 'release' | 'pending' | 'omit' | 'confirm';
 export type Plan = {
   document: Document; pending: Slot[]; notices: Notice[]; done: DoneRow[]; short: Short[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
-type Info = Readonly<{ id: string; guarded: boolean; linked: boolean; inferred: boolean; pending: boolean }>;
+type Info = Readonly<{ id: string; linked: boolean; inferred: boolean; pending: boolean }>;
 type Texts = { source: string; target: string };
 
 function key() {
@@ -274,21 +270,3 @@ export function replace_pair(
 export function realign(doc: Document, pairs: readonly AlignmentRow[], action: PairAction = 'align') {
   return pairs.length ? doc.change({ op: 'align', pairs, action }) : doc;
 }
-
-const lines = new WeakMap<Document, readonly Line[]>();
-export function target_lines(doc: Document): readonly Line[] {
-  const cached = lines.get(doc);
-  if (cached) return cached;
-  const rows = doc.query<(Omit<Line, 'stood'> & { stood: [unknown] | null })[]>({ op: 'lines' });
-  const result = rows.map(line => ({ ...line, stood: line.stood && { kept: line.stood[0] } }));
-  lines.set(doc, result);
-  return result;
-}
-export function stand(doc: Document, kept: (line: Line, index: number) => unknown) {
-  const marks = target_lines(doc).flatMap((line, i) => {
-    const value = kept(line, i);
-    return value === undefined ? [] : [[[line.start, line.end], value]];
-  });
-  return marks.length ? doc.change({ op: 'approve', marks }) : doc;
-}
-export const guarded = (doc: Document) => doc.info.guarded;

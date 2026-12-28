@@ -335,7 +335,6 @@ export class WorkbenchController {
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
       formatEnvelope: null,
-      confirmations: 0,
       autoPropagateOnConfirm: true,
       lastAutoPropagate: null,
       entityProfiles: [],
@@ -1098,8 +1097,7 @@ export class WorkbenchController {
   replaceTranslationByRun(): Promise<void> { return tmReplaceTranslationByRun(this.host); }
   /** How many paragraphs a person confirmed or changed that translating again, all or the segment of `view`, would replace. */
   retranslationReplaces(view?: PairView): number {
-    const { draft, formatEnvelope } = this.state;
-    return protectedParagraphs(draft, formatEnvelope, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
+    return protectedParagraphs(this.state.draft, view && { start: view.pair.target.core_start, end: view.pair.target.core_end });
   }
   /**
    * Translating again, all or the segment of `view`, would replace what a person confirmed, changed or wrote; or, all of it, a

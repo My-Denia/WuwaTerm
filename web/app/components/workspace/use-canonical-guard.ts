@@ -30,8 +30,6 @@ export function useCanonicalAndLeaveGuard(options: {
   semantic: SemanticState;
   basis: SessionBasis;
   formatEnvelope: FormatEnvelopeV6 | null;
-  /** Confirming a translation changes what a file says, not the draft. */
-  confirmations: number;
   entityProfiles: readonly EntityProfile[];
   importedCanonical: string | null;
   downloadedCanonical: string | null;
@@ -41,7 +39,7 @@ export function useCanonicalAndLeaveGuard(options: {
   sidebarUnsaved?: SidebarUnsavedState;
 }) {
   const {
-    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, confirmations, entityProfiles,
+    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, resetSignal, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
@@ -66,7 +64,6 @@ export function useCanonicalAndLeaveGuard(options: {
     forSemantic: SemanticState | null;
     forBasis: SessionBasis | null;
     forFormatEnvelope: FormatEnvelopeV6 | null;
-    forConfirmations: number;
     forEntityProfiles: readonly EntityProfile[] | null;
   }>({
     value: null,
@@ -77,7 +74,6 @@ export function useCanonicalAndLeaveGuard(options: {
     forSemantic: null,
     forBasis: null,
     forFormatEnvelope: null,
-    forConfirmations: 0,
     forEntityProfiles: null,
   });
 
@@ -111,7 +107,6 @@ export function useCanonicalAndLeaveGuard(options: {
           forSemantic: null,
           forBasis: null,
           forFormatEnvelope: null,
-          forConfirmations: 0,
           forEntityProfiles: null,
         }));
       }, 0);
@@ -140,13 +135,12 @@ export function useCanonicalAndLeaveGuard(options: {
           forSemantic: inputSnap.semantic,
           forBasis: inputSnap.basis,
           forFormatEnvelope: inputSnap.formatEnvelope,
-          forConfirmations: confirmations,
           forEntityProfiles: inputSnap.entityProfiles,
         });
       });
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [trackSaveState, holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, confirmations, entityProfiles, importedCanonical, downloadedCanonical, resetSignal]);
+  }, [trackSaveState, holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles, importedCanonical, downloadedCanonical, resetSignal]);
 
   const canonicalMatchesCurrent = canonicalState.computed
     && canonicalState.forDraft === draft
@@ -155,7 +149,6 @@ export function useCanonicalAndLeaveGuard(options: {
     && canonicalState.forSemantic === semantic
     && canonicalState.forBasis === basis
     && canonicalState.forFormatEnvelope === formatEnvelope
-    && canonicalState.forConfirmations === confirmations
     && canonicalState.forEntityProfiles === entityProfiles;
   const canonical = canonicalMatchesCurrent ? canonicalState.value : null;
   const saveView = !trackSaveState

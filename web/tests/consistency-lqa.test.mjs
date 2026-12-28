@@ -378,8 +378,8 @@ test('making a name the same everywhere leaves the confirmed paragraphs, and onl
     const file = new TextEncoder().encode(doc.save().content);
     await again.importFile({ name: 'saved.json', size: file.byteLength, arrayBuffer: async () => file.slice().buffer });
     for (const opened of [doc, again]) {
-      const { draft, formatEnvelope } = opened.getSnapshot();
-      assert.deepEqual(paragraphProtectionOf(draft, formatEnvelope).map(entry => [entry.target_index, entry.origin]),
+      const { draft } = opened.getSnapshot();
+      assert.deepEqual(paragraphProtectionOf(draft).map(entry => [entry.target_index, entry.origin]),
         confirmed.map(at => [at, 'confirmed']));
       opened.setTermbaseEntries(entries);
       const preview = await opened.previewConsistencyFix((await scanConsistencyLqa(draft, { termbaseEntries: entries })).termbaseDrifts[0], index);

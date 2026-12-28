@@ -58,7 +58,7 @@ import {
 } from './workbench-segment-filter.ts';
 import { scalarOffset } from './workbench-model.ts';
 import { validateStructuredSlots } from './structured-formats.ts';
-import { confirmTranslation, holding, protectedLines, sameProtection } from './workbench-protection.ts';
+import { languageDirectionOf } from './workbench-protection.ts';
 import type {
   Decision, Draft, ParagraphCut, Region, SemanticDecisionCommand, SemanticDecisionResult,
   SemanticState, Span, Splice, TermCandidateRef, TermFindingRef, TermOccurrenceAction,
@@ -66,7 +66,7 @@ import type {
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
-import { documentOf, followDraft } from './draft-ownership.ts';
+import { documentOf, followDraft, setDocument } from './draft-ownership.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -590,8 +590,7 @@ export async function previewConsistencyFix(
   }
   const extracted = extractConsistencySegments(draft);
   const segments = new Map(extracted.map(seg => [seg.index, seg]));
-  const protectedSegments = new Set(holding(protectedLines(draft, state.formatEnvelope),
-    extracted.map(seg => ({ start: seg.targetStart, end: seg.targetEnd }))).flatMap((line, i) => (line ? [extracted[i]!.index] : [])));
+  const protectedSegments = new Set(extractAlignedParagraphSlots(draft).filter(slot => slot.protected).map(slot => slot.index));
   // Official terms suppress drift findings. List only segments whose source really contains
   // the term here without submitting a personal replacement for them, even if it equals the
   // official rendering; unrelated segments must never be reported as collisions.
@@ -621,7 +620,6 @@ export async function previewConsistencyFix(
     followDraft(draft, applied.draft, () => ({
       target: patches.map(p => ({ start: p.docSpan.start, oldEnd: p.docSpan.end, inserted: p.replacement })),
     }));
-    sameProtection(draft, applied.draft, state.formatEnvelope);
     const review = new Set<number>();
     if (!isLong(applied.draft)) {
       // The short-document endpoint reviews the whole draft even when local pairing splits it.
@@ -770,14 +768,17 @@ export function autoPropagateConfirmedSegment(
 export function recordConfirmedTargetProtection(
   host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[],
 ): void {
-  const { draft, formatEnvelope, confirmations } = host.getState();
+  const { draft } = host.getState();
   const slots = extractAlignedParagraphSlots(draft);
-  const confirmed = rows.flatMap(({ index, sourceText, targetText }) => {
+  const direction = languageDirectionOf(directionOf(draft));
+  const ids = rows.flatMap(({ index, sourceText, targetText }) => {
     const slot = slots[index];
-    return slot?.targetSpan && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
-      ? [{ ...slot.targetSpan, source: sourceText }] : [];
+    return slot?.targetSpan && slot.confirmed !== direction && slot.sourceText === sourceText && slot.targetText.trim() === targetText.trim()
+      ? [slot.id] : [];
   });
-  if (!confirmed.length) return;
-  confirmTranslation(draft, formatEnvelope, confirmed);
-  host.setState({ confirmations: confirmations + 1 });
+  if (!ids.length) return;
+  const next = { ...draft };
+  setDocument(next, documentOf(draft).change({ op: 'approve', ids, direction }));
+  // The text is identical. Preserve reviews and in-flight writes on other units.
+  host.setState({ draft: next, history: host.pushUndo().history });
 }

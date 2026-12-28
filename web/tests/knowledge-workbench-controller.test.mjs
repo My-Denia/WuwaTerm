@@ -176,6 +176,7 @@ test('quick and single translation record PromptReferenceRecord, keep lastTransl
     requestId: 'req-exact',
   });
   assert.deepEqual(snap.documentPromptReference, {
+    receipt: memorySlots(snap.draft)[0].receipt,
     scope: 'document',
     segmentIndex: null,
     entryKind: 'quick',

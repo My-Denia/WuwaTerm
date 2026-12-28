@@ -36,7 +36,6 @@ import type {
   Draft, DraftEditSplices, PairView, PromptReferenceRecord, RunItem, RunState, SemanticState, Splice,
   TmRunReceipt,
 } from './workbench-model.ts';
-import { standing } from './workbench-protection.ts';
 import {
   alignmentNotice,
   chars,
@@ -378,7 +377,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const kind = translationKind(segKind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
     // What memory filled in before a staged run's first reply stands like the rest.
-    const before = standing(documentOf(workingDraft), staged ? null : curState.formatEnvelope);
+    const before = documentOf(workingDraft);
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
     if (!result) return false;
@@ -1101,7 +1100,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       };
     };
     const note = (nextDraft: Draft, splice: Splice, at: Range) => {
-      setDocument(nextDraft, writePair(standing(documentOf(latest), curState.formatEnvelope), changeOf(splice, nextDraft.target), range, at,
+      setDocument(nextDraft, writePair(documentOf(latest), changeOf(splice, nextDraft.target), range, at,
         refsFrom(references?.items, directionOf(d))));
     };
     const commitPair = (nextDraft: Draft, splice: Splice, notice: string) => {

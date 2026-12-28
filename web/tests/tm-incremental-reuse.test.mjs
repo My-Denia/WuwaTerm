@@ -1360,13 +1360,13 @@ test('replacing a translation through translation memory is one undo step, whate
 
 test('matching a protected line or a memory entry does not reauthor another occurrence', async () => {
   const { documentBody } = await import('../lib/workbench-tm-translate.ts');
-  const { Document, stand } = await import('../lib/ownership.ts');
+  const { Document } = await import('../lib/ownership.ts');
   const { setDocument, planOf } = await import('../lib/draft-ownership.ts');
   const draft = { source: '甲\n乙\n丙\n丁', target: '同\n同\n另', direction: 'en', alignments: null };
   const doc = Document.seed(draft.source, draft.target, [0, 2, 4].map(start => ({
     start, end: start + 1, left: start, right: start + 1, human: start === 0,
   })));
-  setDocument(draft, stand(doc, (_, i) => i === 0 ? { origin: 'confirmed' } : null));
+  setDocument(draft, doc.change({ op: 'approve', ids: [doc.query({ op: 'memory' })[0].id], direction: 'zh-en' }));
   let reads = 0;
   const body = documentBody({
     getState: () => ({ usePrecedents: true, entityProfiles: [], semantic: { long: { progress: { completed: [] }, records: [] } } }),

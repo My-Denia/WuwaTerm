@@ -145,7 +145,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
             semantic: input.semantic,
             basis: input.basis,
             formatEnvelope,
-            paragraphProtection: paragraphProtectionOf(input.draft, formatEnvelope),
+            paragraphProtection: paragraphProtectionOf(input.draft),
             entityProfiles: input.entityProfiles ?? [],
           });
         } catch {

@@ -62,7 +62,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   formatEnvelope: s.formatEnvelope,
   entityProfiles: s.entityProfiles,
   /** Confirming protects a line without changing the draft. */
-  confirmations: s.confirmations,
 });
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');

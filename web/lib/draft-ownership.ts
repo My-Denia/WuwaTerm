@@ -2,7 +2,7 @@
 // Neither undo nor a cross-tab restore replays text matching.
 import type { TypedChanges } from './editor-coords.ts';
 import {
-  Document, edit, offsets, plan, replace_pair, stand, strip, translation_of,
+  Document, edit, offsets, plan, replace_pair, strip, translation_of,
   type DoneRow, type Notice, type Plan, type Ref, type Rule, type Splice, type SeedUnit,
 } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
@@ -31,7 +31,7 @@ export const ownershipRevision = (draft: DraftLike): number => revisions.get(dra
 export function documentOf(draft: DraftLike): Document {
   let doc = documents.get(draft);
   if (!doc) {
-    doc = stand(Document.reopen(draft.source, draft.target, draft.alignments), () => null);
+    doc = Document.reopen(draft.source, draft.target, draft.alignments);
     documents.set(draft, doc);
   }
   return doc;

@@ -13,14 +13,15 @@ export type TranslationState = {
     s: Span; t: Span | null;
     record: {
       id: string; origin: 'machine' | 'hand' | 'memory' | 'imported' | 'pending' | 'ready' | 'doubt' | 'omitted';
+      confirmed?: 'zh-en' | 'en-zh';
       refs?: Ref[]; draft?: string; before?: string;
     };
   }[];
   orphans: Span[];
 };
 
-export function encodeState(doc: Document, draft = true, manual: readonly { start: number; end: number }[] = []) {
-  return doc.query<TranslationState>({ op: 'save', draft, manual: manual.map(({ start, end }) => [start, end]) });
+export function encodeState(doc: Document, draft = true) {
+  return doc.query<TranslationState>({ op: 'save', draft });
 }
 
 export function decodeState(value: unknown, source: string, target: string) {

@@ -4,8 +4,6 @@
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { scalarLength } from './editor-coords.ts';
 import { isAmbiguousMention, segmentInputs } from './long-review.ts';
-import { target_lines } from './ownership.ts';
-import { holding } from './workbench-protection.ts';
 import { judgedReport, type StructureView } from './structure-layer.ts';
 import { adopt, memorySlots, segmentParagraphs, type MemorySlot as AlignedParagraphSlot, type TmSegment } from './tm-segment.ts';
 import {
@@ -36,7 +34,7 @@ import {
   type Splice,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
-import { documentOf, ownershipRevision } from './draft-ownership.ts';
+import { ownershipRevision } from './draft-ownership.ts';
 
 export const SEGMENT_FILTER_KINDS = ['all', 'untranslated', 'issues', 'dirty', 'confirmed'] as const;
 export type SegmentFilterKind = (typeof SEGMENT_FILTER_KINDS)[number];
@@ -853,11 +851,6 @@ export function applyAutoPropagateToDraft(options: {
     options.semantic,
   );
 
-  // Nothing taken as it stood is this page's own machine translation, and neither is a line a person changed.
-  const others = target_lines(documentOf(draft)).filter(line => line.by !== 'machine' || line.stood);
-  const filled = slots.flatMap(slot => (slot.targetSpan ? [{ ...slot.targetSpan, index: slot.index }] : []));
-  const machineOnly = new Set(holding(others, filled).flatMap((line, i) => (line ? [] : [filled[i]!.index])));
-
   const eligibleSlots: AlignedParagraphSlot[] = [];
   const skippedSegments: AutoPropagateSkippedSegment[] = [];
   let skippedProtected = 0;
@@ -904,7 +897,7 @@ export function applyAutoPropagateToDraft(options: {
       skippedSegments.push({ segmentIndex: slot.index, reason: 'semantic_decided' });
       continue;
     }
-    if (hasExistingTarget && !machineOnly.has(slot.index)) {
+    if (hasExistingTarget && !slot.automatic) {
       skippedProtected += 1;
       skippedSegments.push({ segmentIndex: slot.index, reason: 'protected_target' });
       continue;

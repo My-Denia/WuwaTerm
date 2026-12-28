@@ -52,6 +52,9 @@ export type MemorySlot = {
   id: string;
   receipt: string | null;
   previous: string | null;
+  protected: boolean;
+  confirmed: string | null;
+  automatic: boolean;
   index: number;
   source: TmSegment;
   sourceText: string;
@@ -66,7 +69,7 @@ export type MemorySlot = {
 };
 
 type Coordinates = [number, number];
-type NativeRow = Pick<MemorySlot, 'id' | 'receipt' | 'previous'> & {
+type NativeRow = Pick<MemorySlot, 'id' | 'receipt' | 'previous' | 'protected' | 'confirmed' | 'automatic'> & {
   source: Coordinates; target: Coordinates | null; origin: string; trusted: boolean; fillable: boolean;
 };
 /** Evidence follows the particular delivery, including across edits and moves. */
@@ -91,6 +94,7 @@ function memoryView(draft: Draft) {
     const s = span(source, row.source);
     const t = row.trusted && row.target ? span(target, row.target) : null;
     return {
+      protected: row.protected, confirmed: row.confirmed, automatic: row.automatic,
       id: row.id, receipt: t ? row.receipt : null, previous: t ? row.previous : null,
       index, source: { ...s, index, coreStart: s.start, coreEnd: s.end },
       sourceSpan: s, targetSpan: t, sourceText: s.text, targetText: t?.text ?? '',

@@ -118,7 +118,6 @@ const selectWorkspaceReview = (s: WorkbenchSnapshot) => ({
   importedCanonical: s.importedCanonical,
   downloadedCanonical: s.downloadedCanonical,
   formatEnvelope: s.formatEnvelope,
-  confirmations: s.confirmations,
   entityProfiles: s.entityProfiles,
   structuredFormat: s.structuredFormat,
   documentPromptReference: s.documentPromptReference,
@@ -180,7 +179,7 @@ function OpenWorkspace() {
   const {
     choices, imported, reports, semantic, basis, capabilities, structure,
     run, pairTranslating, importedCanonical, downloadedCanonical,
-    formatEnvelope, confirmations, entityProfiles, structuredFormat,
+    formatEnvelope, entityProfiles, structuredFormat,
     documentPromptReference, segmentPromptReferences, autoPropagateOnConfirm,
     subtitleQa, subtitleQaPresetChoice,
   } = review;
@@ -614,7 +613,7 @@ function OpenWorkspace() {
 
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
   const { canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
-    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, confirmations, entityProfiles,
+    holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
