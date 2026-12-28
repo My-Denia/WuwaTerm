@@ -3,6 +3,7 @@
 import type { Alignment, Pair, PairRegion, PairStatus, ScalarOffset } from './workbench-model.ts';
 import { scalarOffset } from './workbench-model.ts';
 import { editorKernel } from './structure-worker-client.ts';
+import { SEGMENT_LIMIT } from './wire-text.js';
 
 export type Segment = {
   start: ScalarOffset;
@@ -20,7 +21,7 @@ export const SEGMENTATION_VERSION = 'segmentation-v1';
  * region and turns only the uncovered text into gap regions.
  */
 export const GAP_SEGMENTATION_VERSION = 'segmentation-v1-gaps';
-export const SEGMENT_LIMIT = 1800;
+export { SEGMENT_LIMIT };
 export const HARD_CUT_WINDOW = 200;
 export const BOUNDARY_PUNCTUATION = '，、；：,;:';
 

@@ -9,7 +9,7 @@ import {
   TRANSLATION_RUN_HEADER,
   validDocumentRequest,
 } from './document-wire.js';
-import { boundedText, nonEmptyString, retryAfterSeconds } from './wire-text.js';
+import { boundedText, nonEmptyString, retryAfterSeconds, SEGMENT_LIMIT } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 export { configuredUpstream, runtimeEnvironment } from './hosted-core.js';
 import { MAX_CHOICES, MAX_V4_CHOICES, REASON_VALUES, REASON_VALUES_V5, validAlignments, validReport } from './manuscript.js';
@@ -1189,10 +1189,10 @@ export async function proxyDocumentTranslationRequest({
     counts.set(text, index + 1);
     return { text, index };
   };
-  const unitText = ({ start, end }) => {
+  const unitText = ({ start, end }, limit = 2_000) => {
     while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
     while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
-    return end > start && end - start <= 2_000 ? sourceChars.slice(start, end).join('') : '';
+    return end > start && end - start <= limit ? sourceChars.slice(start, end).join('') : '';
   };
   const received = [];
   // A selected passage has its own run. Other completed passages supply
@@ -1213,15 +1213,22 @@ export async function proxyDocumentTranslationRequest({
   const [scope] = ranges.scope;
   let single = null;
   if (run && ranges.scope.length === 1 && pending.count <= 2_000 && scope.end - scope.start === pending.count) {
-    const text = unitText(scope);
+    const text = unitText(scope, sourceChars.length > 2_000 && input.max_units > 1 ? SEGMENT_LIMIT : 2_000);
     if (text) single = { text, direction: input.to || inferAutoTranslationDirection(input.source), index: counts.get(text) ?? 0 };
   }
-  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000), { run, direction: input.to, received, single });
+  // Neither guess Core's segments nor turn a partially delivered run into a
+  // free retry. A distinct prefix keeps the request digest out of unit lookups.
+  const batch = run && !single && input.max_units > 1
+    ? 'g' + (await revisionOf(JSON.stringify([run, input.to, input.source,
+      ranges.scope.map(({ start, end }) => [start, end]), pending.done]))).slice(0, 32) : null;
+  const admission = await admitRequest(environment, 'translations', Math.min(pending.count, 2_000),
+    { run, direction: input.to, received, single, batch });
   if (!admission.ok) return admission.response;
   const metered = admission.left !== undefined;
   const { paidOnly } = admission;
   // The room the day had when the pool last answered. Other requests spend it too, so it only says when to ask early.
   let left = admission.left;
+  let remaining = 0;
   let activeUnit = null;
   let activeUnitLines = null;
   let billing = null;
@@ -1229,7 +1236,7 @@ export async function proxyDocumentTranslationRequest({
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
-    body: input.max_units === undefined || paidOnly ? { ...input, max_units: 1 } : input,
+    body: input.max_units === undefined || (paidOnly && !admission.batchPaid) ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,
     idleTimeoutMs: Math.min(idleTimeoutMs, timeoutMs),
@@ -1274,6 +1281,7 @@ export async function proxyDocumentTranslationRequest({
         started = true;
         requestId = value.request_id;
         direction = value.direction;
+        remaining = value.remaining;
       } else if (eventName === 'unit') {
         if (
           !started
@@ -1299,7 +1307,8 @@ export async function proxyDocumentTranslationRequest({
         }
         if (eventName === 'segment') {
           if (metered) {
-            const charged = await chargeUnit(environment, billing);
+            remaining -= 1;
+            const charged = await chargeUnit(environment, billing, remaining === 0 ? batch : null, admission.day);
             if (!charged.ok) return refuse(charged.exhausted);
             left = charged.left ?? left;
           }
