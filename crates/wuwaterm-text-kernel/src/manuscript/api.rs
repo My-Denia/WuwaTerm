@@ -197,7 +197,15 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             human,
         } => {
             let x = over[0];
-            if x > doc.target.len_chars() {
+            // An explicit replacement names both sides of one closed set.
+            // A blank destination must still be authorised by the live plan.
+            let permitted = if x == over[1] {
+                doc.plan(false).allows(source)
+            } else {
+                core(&doc.target, over)
+                    .is_some_and(|r| doc.translation(source).as_deref() == Some(r.as_slice()))
+            };
+            if !permitted || x > doc.target.len_chars() {
                 return Err(INVALID.into());
             }
             let (written, inside) = if let Some(inside) = inside {

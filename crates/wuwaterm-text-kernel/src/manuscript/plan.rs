@@ -15,7 +15,7 @@ pub(super) struct Short {
     target: Vec<Span>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub(super) struct Slot {
     start: usize,
     end: usize,
@@ -387,6 +387,28 @@ impl Document {
             }
             i = end;
         }
+        // Keep the independent request boundaries of a partly prefilled
+        // manuscript. Marking and landing still operate on the whole free
+        // range, even if Core further splits a request for its own limit.
+        if detail && items.iter().any(|u| u.record.origin == Memory) {
+            for slot in std::mem::take(&mut plan.pending) {
+                let units = self.slice([slot.start, slot.end]);
+                if slot.replace.is_some() || units.len() < 2 {
+                    plan.pending.push(slot);
+                    continue;
+                }
+                let mut start = slot.start;
+                for pair in units.windows(2) {
+                    plan.pending.push(Slot {
+                        start,
+                        end: pair[0].s[1],
+                        ..slot.clone()
+                    });
+                    start = pair[1].s[0];
+                }
+                plan.pending.push(Slot { start, ..slot });
+            }
+        }
         if detail && !self.orphans.is_empty() {
             if let Some(span) = plan.done.first().map(|d| [d.start, d.end]) {
                 warn(&mut plan, s, span, "mismatch")
@@ -629,6 +651,10 @@ impl Document {
             .find(|p| includes([p.start, p.end], source))?;
         let word = translated.strip_prefix(' ').unwrap_or(translated);
         let (at, prefix, suffix) = if let Some([x, _]) = slot.replace {
+            // A partial reply cannot erase the rest of a stale unit.
+            if core(&self.source, source) != core(&self.source, [slot.start, slot.end]) {
+                return None;
+            }
             let (lead, _) = self.spacing(x, translated);
             (x, lead.to_owned(), String::new())
         } else {

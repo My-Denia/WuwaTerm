@@ -237,6 +237,11 @@ impl Document {
                 targets.push(core(&self.target, t)?)
             }
         }
+        // A selection that also contains untranslated material has
+        // no single destination. Only the closed portion may be replaced.
+        if !targets.is_empty() && targets.len() != units.len() {
+            return None;
+        }
         targets.sort();
         if targets
             .windows(2)
@@ -320,19 +325,20 @@ impl Document {
         let mut rows = self.review_rows();
         // An unaligned import may be checked as plain text. This never
         // supplies evidence for memory, a resume or a replacement.
-        let (pairs, version) =
-            if rows.is_empty() || (self.inferred && rows.iter().all(|row| row.target.is_none())) {
-                rows.clear();
-                (
-                    pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
-                    SEGMENTATION_VERSION,
-                )
-            } else {
-                let src: Vec<_> = rows.iter().map(|r| r.source.into()).collect();
-                let tgt: Vec<_> = rows.iter().map(|r| r.target.map(Into::into)).collect();
-                let decisions: Vec<_> = rows.iter().map(|r| (r.trusted, r.crossed)).collect();
-                pair_regions(&s, &t, &src, &tgt, limit, merge, &decisions)
-            };
+        let (pairs, version) = if rows.is_empty()
+            || (self.inferred && self.units.iter().all(|u| u.record.origin == Pending))
+        {
+            rows.clear();
+            (
+                pair_chars(&s, &t, limit, None).map_err(|_| INVALID)?,
+                SEGMENTATION_VERSION,
+            )
+        } else {
+            let src: Vec<_> = rows.iter().map(|r| r.source.into()).collect();
+            let tgt: Vec<_> = rows.iter().map(|r| r.target.map(Into::into)).collect();
+            let decisions: Vec<_> = rows.iter().map(|r| (r.trusted, r.crossed)).collect();
+            pair_regions(&s, &t, &src, &tgt, limit, merge, &decisions)
+        };
         let mut reasons = Vec::with_capacity(pairs.len());
         let mut cuts = Vec::with_capacity(pairs.len());
         let mut i = 0;
