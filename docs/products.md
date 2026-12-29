@@ -6,9 +6,9 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `65db65be` | [v1.0.8](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.8) | 1.0.8 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.2，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.8 和原生内核 0.4.15。回退时一起换回 1.0.7 发布包里的两个 wheel。 |
-| Web | `65db65be` | [web-v1.1.2](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.2) | 公共站已部署 Sites 第 72 版，源码与 `65db65be:web` 一致。保留原有 D1 绑定。可回退到第 71 版（1.1.1），无需回退数据库。自托管建议使用 Core 1.0.0 或更高版本，最低 0.43.0。 |
-| Windows | `d936ed76` | [v1.1.2](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.2) | 未签名便携包内置编辑器内核 0.4.15、Core 1.0.8 和本地 Web 1.1.2。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
+| Core / API | `7773b7ea` | [v1.0.9](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.9) | 1.0.9 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.3，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.9 和原生内核 0.4.17。回退时一起换回 1.0.8 发布包里的两个 wheel。 |
+| Web | `7773b7ea` | [web-v1.1.3](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.3) | 公共站已部署 Sites 第 73 版，源码与 `7773b7ea:web` 一致。保留原有 D1 绑定。可回退到第 72 版（1.1.2），无需回退数据库。自托管建议使用 Core 1.0.0 或更高版本，最低 0.43.0。 |
+| Windows | `7a949cb4` | [v1.1.3](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.3) | 未签名便携包内置编辑器内核 0.4.17、Core 1.0.9 和本地 Web 1.1.3。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
 | Telegram | `6d58764d` | [v0.20.6](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.6) | 0.20.6 已发布，生产切换尚未核实。机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.5 时保留配置和状态，只运行一个轮询进程。 |
 
 **稿件互通**　Web 和 Windows 1.1.0 可打开 v1–v8 稿件。两端往返校订时，请都使用 1.1.0 或更高版本。新版 v8 保存的配对、跳过和人工保护记录可能无法在旧版中完整恢复。回退应用前请保留原文件，需要给旧版使用时选择「另存兼容副本」。
