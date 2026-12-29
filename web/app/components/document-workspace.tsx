@@ -883,8 +883,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   async function copyTranslation() {
     try { await navigator.clipboard.writeText(target); setCopy({ targetRevision, result: 'done' }); } catch { setCopy({ targetRevision, result: 'failed' }); }
   }
-  function save() { const out = doc.save(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
-  function resolveConflictsAndSave() { const out = doc.resolveConflictingChoicesAndSave(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
+  function save(resolveConflicts: boolean) { doc.save({ resolveConflicts, download: downloadFile }); }
   function exportProseTxt() { const out = doc.exportProseTxt(); downloadFile(out.filename, out.content, out.mimeType); }
 
   const summaryParts = useMemo(() => (judged ? summarizeReviewParts(judged.report) : null), [judged]);
@@ -1128,7 +1127,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       revision={rev.revision} revisionDialog={rev.revisionDialog} fragmentBox={rev.fragmentBox}
       onUpdateRevision={rev.updateRevision} onCancelRevision={() => rev.cancelRevision()} onConfirmRevision={rev.confirmRevision}
       leaveDialog={leaveDialog} stayLeaveButton={stayLeaveButton} onDismissLeave={() => setPendingLeaveUrl(null)}
-      onSave={save} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt} onLeaveAnyway={leaveAnyway}
+      onSave={save} onExportProseTxt={exportProseTxt} onLeaveAnyway={leaveAnyway}
       pendingImport={pendingImport} importDialog={importDialog} keepImportButton={keepImportButton}
       onCancelImport={() => setPendingImport(null)}
       onConfirmImport={pending => {
@@ -1209,7 +1208,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
             if (!quick) localDraft.deleteOwnDraft();
             sourceEditor.current?.focus();
           }}
-          onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt}
+          onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onExportProseTxt={exportProseTxt}
           onExportTxt={() => { const out = doc.exportTxt(); downloadFile(out.filename, out.content, out.mimeType); }}
           onExportStructured={bilingual => {
             void doc.exportStructured({ bilingual }).then(out => {

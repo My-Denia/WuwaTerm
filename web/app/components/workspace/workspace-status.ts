@@ -47,7 +47,7 @@ export function formatWorkspaceStatus(options: {
   const statusText = [noticeText, contextTrimmed ? m.notices.contextTrimmed : ''].filter(Boolean).join(' ');
 
   const errorTextValue = !error ? ''
-    : error.saveConflict ? m.review.saveConflictBody
+    : error.saveConflict && error.code === 'workfile_duplicate_choices' ? m.review.saveConflictBody
     : error.reason !== undefined && error.reason !== null ? (
       (error.reason === 'llm_unavailable' ? llmFailureDetailMessage(lang, error.detail) : null)
       ?? (m.rMsg as Record<string, string>)[error.reason] ?? (m.tMsg as Record<string, string>)[error.reason] ?? m.rMsg.fallback

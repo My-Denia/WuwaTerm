@@ -162,7 +162,6 @@ import {
   exportStructured as ioExportStructured,
   exportTxt as ioExportTxt,
   importFile as ioImportFile,
-  resolveConflictingChoicesAndSave as ioResolveConflictsAndSave,
   runSubtitleQa as ioRunSubtitleQa,
   saveCompatibleCopy as ioSaveCompatibleCopy,
   saveWorkfile as ioSaveWorkfile,
@@ -1000,12 +999,11 @@ export class WorkbenchController {
 
   replacementNeedsConfirm(): boolean { return ioShouldConfirmImport(this.host); }
   importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
-  save(): ExportArtifact | null { return ioSaveWorkfile(this.host); }
+  save(options?: Parameters<typeof ioSaveWorkfile>[1]): ExportArtifact | null { return ioSaveWorkfile(this.host, options); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(rows: Parameters<typeof longRecordConfirmedTargetProtection>[1]): void {
     longRecordConfirmedTargetProtection(this.host, rows);
   }
-  resolveConflictingChoicesAndSave(): ExportArtifact | null { return ioResolveConflictsAndSave(this.host); }
   exportProseTxt(): ExportArtifact { return ioExportProseTxt(this.host); }
   exportTxt(): ExportArtifact { return ioExportTxt(this.host); }
   exportStructured(options?: { bilingual?: boolean }): Promise<ExportArtifact | null> { return ioExportStructured(this.host, options); }

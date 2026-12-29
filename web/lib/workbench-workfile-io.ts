@@ -299,77 +299,61 @@ export async function importFile(
 const saveNotice = (notice: string, { checks_left_out }: { checks_left_out?: true }): string => (
   checks_left_out ? `${notice}+someChecks` : notice);
 
-export function saveWorkfile(host: WorkbenchHost): ExportArtifact | null {
-  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = host.getState();
-  try {
-    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
-    const content = serializeWorkfile(body);
-    host.rt.activeTypingTx = null;
-    host.setState({ downloadedCanonical: content, error: null, notice: saveNotice('saved', body) });
-    return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
-  } catch (cause) {
-    const parsed = errorFrom(cause, 'saveFailed');
-    host.setState({
-      error: parsed?.code === 'workfile_duplicate_choices' ? { ...parsed, saveConflict: true } : parsed,
-    });
-    return null;
-  }
-}
-
-export function resolveConflictingChoicesAndSave(host: WorkbenchHost): ExportArtifact | null {
+export function saveWorkfile(host: WorkbenchHost, options: {
+  resolveConflicts?: boolean;
+  download?: (filename: string, content: string, mimeType: string) => void;
+} = {}): ExportArtifact | null {
   const state = host.getState();
-  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = state;
-  const cleaned = sanitizeDuplicateChoices({
+  const { draft, reports, basis, formatEnvelope, entityProfiles } = state;
+  let cleaned = options.resolveConflicts ? sanitizeDuplicateChoices({
     source: draft.source,
     direction: directionOf(draft),
-    choices,
-    semantic_decisions: semantic.decisions,
-    segments: semantic.long.records,
-  });
-  if (cleaned.dropped <= 0) {
-    return saveWorkfile(host);
-  }
-  const { history } = host.pushUndo();
-  const nextSemantic: SemanticState = {
-    ...semantic,
+    choices: state.choices,
+    semantic_decisions: state.semantic.decisions,
+    segments: state.semantic.long.records,
+  }) : null;
+  if (cleaned?.dropped === 0) cleaned = null;
+  const choices = cleaned ? cleaned.choices : state.choices;
+  const semantic: SemanticState = cleaned ? {
+    ...state.semantic,
     decisions: cleaned.semantic_decisions,
-    long: { ...semantic.long, records: cleaned.segments },
-  };
-  host.rt.docAbort?.abort();
-  host.rt.docAbort = null;
-  host.rt.docGeneration += 1;
+    long: { ...state.semantic.long, records: cleaned.segments },
+  } : state.semantic;
+
+  // Validate and hand off the file before touching decisions, undo history
+  // or a running check. The browser cannot confirm a write to disk.
+  let file: ExportArtifact;
+  let notice: string;
   try {
-    const body = manuscriptBody(draft, cleaned.choices, reports, nextSemantic, basis, { formatEnvelope, entityProfiles });
-    const content = serializeWorkfile(body);
-    host.setState({
-      history,
-      phase: 'idle',
-      translating: false,
-      inFlight: false,
-      generation: host.rt.docGeneration,
-      choices: cleaned.choices,
-      imported: state.imported.filter(c => cleaned.choices.includes(c)),
-      semantic: nextSemantic,
-      downloadedCanonical: content,
-      error: null,
-      notice: saveNotice('resolvedConflictsSaved', body),
-    });
-    return { filename: 'wuwaterm-manuscript.json', content, mimeType: 'application/json' };
+    const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+    file = { filename: 'wuwaterm-manuscript.json', content: serializeWorkfile(body), mimeType: 'application/json' };
+    notice = saveNotice(cleaned ? 'resolvedConflictsSaved' : 'saved', body);
+    options.download?.(file.filename, file.content, file.mimeType);
   } catch (cause) {
-    const parsed = errorFrom(cause, 'saveFailed');
+    const error = errorFrom(cause, 'saveFailed');
     host.setState({
-      history,
-      phase: 'idle',
-      translating: false,
-      inFlight: false,
-      generation: host.rt.docGeneration,
-      choices: cleaned.choices,
-      imported: state.imported.filter(c => cleaned.choices.includes(c)),
-      semantic: nextSemantic,
-      error: parsed?.code === 'workfile_duplicate_choices' ? { ...parsed, saveConflict: true } : parsed,
+      error: cleaned || error?.code === 'workfile_duplicate_choices' ? { ...error, saveConflict: true } : error,
+      notice: null,
     });
     return null;
   }
+
+  const saved = { downloadedCanonical: file.content, error: null, notice };
+  if (cleaned) {
+    const { history } = host.pushUndo();
+    host.rt.docAbort?.abort();
+    host.rt.docAbort = null;
+    host.rt.docGeneration += 1;
+    host.setState({
+      ...saved, history, choices, semantic,
+      phase: 'idle', translating: false, inFlight: false, generation: host.rt.docGeneration,
+      imported: state.imported.filter(c => choices.includes(c)),
+    });
+  } else {
+    host.rt.activeTypingTx = null;
+    host.setState(saved);
+  }
+  return file;
 }
 
 /**
