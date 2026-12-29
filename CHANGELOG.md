@@ -5,6 +5,25 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.15 - 2026-12-29
+
+- Check a monster's own name and discovery notes alongside its Echo
+  links. Run **Update data** to refresh existing local knowledge bases,
+  including those built from version 4.0.0. Your old data stays readable.
+- When reviewing a name, avoid picking up another character's details
+  through a shared translation. Select the shared spelling itself to
+  check both meanings. A different apostrophe can still find a candidate
+  without making that spelling official. Distinct translations appear
+  before repeats from multiple sources in limited results.
+- Reuse verified game files across consecutive local upgrades. Where a
+  retained cache covers all required files, a normal rebuild can run
+  offline. Keep the previous working dictionary for rollback even when
+  a restored folder has a newer timestamp.
+- The standalone bundles include [Web 1.1.9](web/releases/1.1.9.md). Select
+  the text to revise on both sides to preview one change. Save personal
+  terms from the original spellings on bilingual cards. Python installs
+  should use the accompanying 0.4.22 wheel built from this release.
+
 ## 1.0.14 - 2026-12-29
 
 - Leave a passage pending when the provider reports a structured error,
