@@ -1063,8 +1063,8 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
 DEFAULT_TELEGRAM_VERSION=v0.20.7
-DEFAULT_WEB_VERSION=web-v1.1.10
-DEFAULT_WINDOWS_VERSION=v1.1.7
+DEFAULT_WEB_VERSION=web-v1.1.11
+DEFAULT_WINDOWS_VERSION=v1.1.8
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
