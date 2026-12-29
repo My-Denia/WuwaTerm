@@ -15,7 +15,7 @@ import { usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { protectedParagraphs } from '../../../lib/workbench-protection';
-import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
+import { quickReplies, userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { CompatibleCopyTarget, ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
@@ -48,7 +48,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   translating: s.translating,
   tmPreparing: s.tmPreparing,
   error: s.error,
-  lastTranslation: s.lastTranslation,
   translationStream: s.translationStream,
   redoCount: s.redoCount,
   structuredFormat: s.structuredFormat,
@@ -466,7 +465,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const {
     draft, choices, reports, historyLength, documentCheckpoint,
     phase, translating, error,
-    lastTranslation, translationStream, redoCount, structuredFormat, lastAutoPropagate,
+    translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
   const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
   const [streamCopyState, setStreamCopyState] = useState<string | null>(null);
@@ -535,7 +534,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const { source, target } = draft;
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
-  const quickResult = lastTranslation && lastTranslation.source === source && lastTranslation.text === target ? lastTranslation : null;
+  const quickResult = quickReplies.get(draft);
   // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
   // between the source and the translation (above both when they are side by side).
   const longSource = sourceLength > 2000;
@@ -601,7 +600,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const bothTexts = !!source.trim() && !!target.trim();
   // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
   // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
-  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && lastTranslation?.text !== target;
+  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && !quickReplies.has(draft);
   // A translation on its way is not offered for checking yet; an open panel can still be closed.
   const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>

@@ -205,15 +205,17 @@ export type WorkbenchFetchCapabilities = (signal: AbortSignal) => Promise<string
  */
 export type WorkspaceMode = 'quick' | 'manuscript';
 
-/** What the last whole-text translation returned, for the quick view; it describes the draft only while both texts match. */
 export type QuickTranslation = {
-  source: string;
-  text: string;
   kind: 'noop' | 'exact' | 'fuzzy' | 'llm' | null;
   direction: 'en' | 'zh';
   dictionaryMiss: boolean;
   requestId: string | null;
 };
+
+// One-request deliveries belong to the exact history step, including undo
+// and redo. A source-only edit keeps the untouched machine target eligible
+// for replacement, but no longer describes this answer (null).
+export const quickReplies = new WeakMap<Draft, QuickTranslation | null>();
 
 export type WorkbenchClock = {
   now: () => number;
@@ -283,7 +285,6 @@ export type WorkbenchSnapshot = {
   usePrecedents: boolean;
   lastSemanticAction: SemanticActionRecord | null;
   workspaceMode: WorkspaceMode;
-  lastTranslation: QuickTranslation | null;
   /** Session-only progressive streaming preview & edit-protected completion state; never persisted or auto-committed to TM. */
   translationStream: TranslationStreamState | null;
   segmentDraft: SegmentDraft | null;
