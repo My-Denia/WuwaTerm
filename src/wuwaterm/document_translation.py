@@ -596,7 +596,8 @@ async def translate_document(
     # before replaying history. A miss must still translate just the remainder.
     recovery: tuple[list[int], TranslationContext] | None = None
     if (
-        request.resume and translate_batch is not None and request.done and pending
+        (request.resume or request.retranslation is not None)
+        and translate_batch is not None and request.done and pending
         and not request.structures and not request.choices and not request.profiles
         and len(request.source) <= WHOLE_DOC_BATCH_CHAR_LIMIT
         and len(request.done) == len(done) == len(segments) - len(pending)

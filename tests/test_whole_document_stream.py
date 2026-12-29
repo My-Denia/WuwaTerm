@@ -451,10 +451,24 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
                 left, final = await translate(resume=resume, done=(previous,))
                 assert len(left) == 4 and final == Complete(1)
             assert calls == preparations == 6
+
+            # A replacement can also lose its tail after the server finishes.
+            # Even with identical first groups the two tails must not mix.
+            targets[-1] = targets[-1].replace("Wind crosses", "A breeze crosses")
+            attempt = "a" * 32
+            rewritten, final = await translate(retranslation=attempt)
+            assert final == Complete(1) and rewritten[-1].done != landed[-1].done
+            assert rewritten[0].done == first
+            for intent, expected in (({"retranslation": attempt}, rewritten), ({"resume": True}, landed)):
+                left, final = await translate(done=(first,), **intent)
+                assert final == Complete(0)
+                assert [s.done for s in left] == [s.done for s in expected[1:]]
+                assert [s.result for s in left] == [s.result for s in expected[1:]]
+            assert calls == preparations == 7
             cache = TranslationCache(max_entries=0)
             assert (await translate())[1] == Complete(1)
             assert (await translate())[1] == Complete(1)
-            assert calls == preparations == 8
+            assert calls == preparations == 9
         finally:
             release.set()
             await tr.aclose()
