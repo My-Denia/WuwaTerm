@@ -589,8 +589,12 @@ Translation characters are charged with the result, so nothing is ever refunded:
   the batch in one stream. The digest is written in the same statement as
   the last charge. It grants no extra sends. Every unit still needs its own
   unspent receipt, even when a different request used some of them earlier.
-  A partially settled or changed request may contain new work and still uses
-  an ordinary slot when available. All attempts count against the short
+  A changed scope or two tabs admitted before the first settlement can
+  still contain new work. Each starts with an ordinary slot when available.
+  If all remaining units use receipts, the final settlement moves that slot
+  to the resend allowance, provided there is room on the same UTC day.
+  An incomplete stream or any new charge keeps its ordinary slot.
+  All attempts count against the short
   windows. A resend can call Core again. The site receipt gives no guarantee
   about a model provider's usage or bill.
 - Receipts end with the UTC day. After three resends the unit is refused instead of

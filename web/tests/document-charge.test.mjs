@@ -41,6 +41,10 @@ for (const [name, open] of Object.entries(stores)) {
     t.after(() => store.close());
     const { environment } = store;
     const one = async sql => environment.DB.prepare(sql).first();
+    const counts = async () => {
+      const r = await one('SELECT character_used, translation_used, resends_used FROM shared_pool');
+      return [r.character_used, r.translation_used, r.resends_used];
+    };
     const used = async () => (await one('SELECT character_used FROM shared_pool')).character_used;
     const fill = left => one(`UPDATE shared_pool SET character_used = ${LIMIT - left} RETURNING id`);
     /** One request of the translation `run`; `answer` makes Core's frames, one chunk each. The minute gate is opened first: pacing is not what is tested here. */
@@ -150,14 +154,42 @@ for (const [name, open] of Object.entries(stores)) {
       assert.equal(await used(), LIMIT - 5000);
     });
 
+    await t.test('an editor that kept the first unit can fetch the paid tail on one resend', async () => {
+      const run = 'kept-first-unit';
+      const original = text(['甲', 1900], ['乙', 200]);
+      const tail = {
+        run, done: [{ start: 0, end: 1800, origin: 'machine', target: 'One.' }],
+        scope: [{ start: 1800, end: original.length }],
+      };
+      // Core keeps the original hard cuts on resume. Both subsequent
+      // receipts matter, even though their combined length is below 1800.
+      const resume = (source, reply = body => frames(body, translated)) =>
+        read(source, { ...tail, answer: body => reply({ ...body, scope: undefined }) });
+      await one('UPDATE shared_pool SET character_used=0, translation_used=0, resends_used=0 RETURNING id');
+      assert.equal(sent(await read(original, { run })), 3);
+      assert.deepEqual(await counts(), [2100, 1, 0]);
+      assert.equal(sent(await resume(original, failing)), 1);
+      assert.deepEqual(await counts(), [2100, 2, 0], 'an incomplete retry keeps its reservation');
+      assert.equal(sent(await resume(original)), 2);
+      assert.deepEqual(await counts(), [2100, 2, 1]);
+
+      const edited = original.slice(0, 1800) + '丙'.repeat(100) + original.slice(1900);
+      assert.equal(sent(await resume(edited)), 2);
+      assert.deepEqual(await counts(), [2200, 3, 1], 'new first unit, paid last unit');
+      assert.equal(sent(await resume(edited.replaceAll('乙', '丁'))), 2);
+      assert.deepEqual(await counts(), [2400, 4, 1], 'paid first unit, new last unit');
+
+      const max = (environment.WUWATERM_LOCAL_LIMITS ?? POOL_LIMITS).translationsPerDay;
+      await one(`UPDATE shared_pool SET resends_used=${max} RETURNING id`);
+      // Paid units, a new scope and no room to reclassify the request.
+      assert.equal(sent(await resume(original.replaceAll('乙', '丁'))), 2);
+      assert.deepEqual(await counts(), [2400, 5, max]);
+    });
+
     await t.test('only a fully settled stream can replay all its units on one resend', async () => {
       const run = 'same-document-after-a-drop';
       const original = text(['风', 1100], ['风', 1100]);
       const changed = text(['风', 1100], ['雨', 1100]);
-      const counts = async () => {
-        const r = await one('SELECT character_used, translation_used, resends_used FROM shared_pool');
-        return [r.character_used, r.translation_used, r.resends_used];
-      };
       await one('UPDATE shared_pool SET character_used=0, translation_used=0, resends_used=0 RETURNING id');
       // A draft of the final unit never certifies a complete delivery.
       assert.equal(sent(await read(original, { run, answer: failing })), 1);
@@ -220,10 +252,10 @@ for (const [name, open] of Object.entries(stores)) {
     });
 
     await t.test('two connections with one request are charged once', async () => {
-      const before = await used();
+      const [before, requests, retries] = await counts();
       const both = [await ask(text(['西', 300])), await ask(text(['西', 300]))];
       for (const reply of await Promise.all(both.map(response => response.text()))) assert.equal(sent(reply), 1);
-      assert.equal(await used(), before + 300);
+      assert.deepEqual(await counts(), [before + 300, requests + 1, retries + 1]);
     });
 
     await t.test('a charge whose answer is lost withholds the translation, and the next try pays at most once', async () => {

@@ -1228,6 +1228,9 @@ export async function proxyDocumentTranslationRequest({
   const { paidOnly } = admission;
   // The room the day had when the pool last answered. Other requests spend it too, so it only says when to ask early.
   let left = admission.left;
+  // A resume can change the scope, or another tab can settle first.
+  // Stop checking on the first fresh charge. Never move an existing resend.
+  let allPaid = Boolean(!paidOnly && run);
   let remaining = 0;
   let activeUnit = null;
   let activeUnitLines = null;
@@ -1308,9 +1311,10 @@ export async function proxyDocumentTranslationRequest({
         if (eventName === 'segment') {
           if (metered) {
             remaining -= 1;
-            const charged = await chargeUnit(environment, billing, remaining === 0 ? batch : null, admission.day);
+            const charged = await chargeUnit(environment, billing, { batch, day: admission.day, allPaid, last: remaining === 0 });
             if (!charged.ok) return refuse(charged.exhausted);
             left = charged.left ?? left;
+            allPaid = charged.resent;
           }
           activeUnit = null;
         }

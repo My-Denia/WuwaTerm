@@ -113,13 +113,20 @@ const RECEIPTS = `(CASE WHEN day_key = unixepoch()/86400 THEN receipts ELSE '{}'
 const RECEIPT = `'$."' || ?3 || '"'`;
 const SENDS_LEFT = `COALESCE(json_extract(${RECEIPTS}, ${RECEIPT}), 0)`;
 const BALANCE = `(CASE WHEN ${SENDS_LEFT} > 0 THEN ${SENDS_LEFT} - 1 ELSE ${RESENDS_PER_CHARGE} END)`;
+// A resumed range or a concurrent request can lack a batch receipt. Its normal
+// request slot moves to the resend budget only on the last settlement, if
+// every preceding unit was paid too. Never carry a reservation across days.
+const TRANSFER = `(CASE WHEN ?6 > resends_used AND translation_used > 0 AND day_key = ?5 AND ?5 = unixepoch()/86400
+  THEN ${SENDS_LEFT} > 0 ELSE 0 END)`;
 // On the last unit, record the exact scope in this same settlement. The
 // JSON null signals only that the set was paid. It carries no sends, so
 // admission still requires an owed unit and settlement checks every one.
 // A request crossing UTC midnight cannot certify the new day's receipts.
 const CHARGE_SQL = `UPDATE shared_pool SET
   day_key = unixepoch()/86400,
-  ${['terms_used', 'translation_used', 'meta_used', 'review_used', 'resends_used'].map(name => `${name} = ${today(name)}`).join(', ')},
+  translation_used = ${today('translation_used')} - ${TRANSFER},
+  resends_used = ${today('resends_used')} + ${TRANSFER},
+  ${['terms_used', 'meta_used', 'review_used'].map(name => `${name} = ${today(name)}`).join(', ')},
   character_used = ${today('character_used')} + CASE WHEN ${SENDS_LEFT} > 0 THEN 0 ELSE ?1 END,
   receipts = CASE
     WHEN ?3 IS NULL THEN ${RECEIPTS}
@@ -131,7 +138,7 @@ const CHARGE_SQL = `UPDATE shared_pool SET
       ${today('character_used')} + ?1 <= ?2 AND
       (?3 IS NULL OR (json_type(${RECEIPTS}, ${RECEIPT}) IS NULL AND length(${RECEIPTS}) < ${MAX_RECEIPTS_LENGTH}))
     ))
-  RETURNING character_used`;
+  RETURNING character_used, CASE WHEN ?7 THEN json_extract(receipts, ${RECEIPT}) < ${RESENDS_PER_CHARGE} END AS resent`;
 
 async function bounded(operation) {
   // This deadline bounds dispatch, not D1 cancellation. A late write may still
@@ -231,12 +238,18 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
  * Not `ok` means it must not be sent; `response` says why. A write whose answer is lost may have landed: then the next try finds
  * its receipt, and otherwise it is charged, so either way once.
  */
-export async function chargeCharacters(environment, characters, key = null, paidOnly = false, batch = null, day = null) {
-  const { charactersPerDay } = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
+export async function chargeCharacters(environment, characters, {
+  key = null, paidOnly = false, batch = null, day = null, allPaid = false, last = false,
+} = {}) {
+  const { charactersPerDay, translationsPerDay } = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
   try {
-    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(characters, paidOnly ? -1 : charactersPerDay, key, batch, day).first());
+    // A new receipt starts full. Only a consumed resend has a smaller balance.
+    const row = await bounded(() => environment.DB.prepare(CHARGE_SQL).bind(
+      characters, paidOnly ? -1 : charactersPerDay, key, last ? batch : null, day,
+      allPaid && last ? translationsPerDay : 0, Number(allPaid && !last),
+    ).first());
     if (row === null) return { ...deny('translation_pool_exhausted', 86400 - Math.floor(Date.now() / 1000) % 86400), exhausted: true };
-    return { ok: true, left: charactersPerDay - row.character_used };
+    return { ok: true, left: charactersPerDay - row.character_used, resent: row.resent === 1 };
   } catch { return { ...deny('shared_pool_unavailable'), exhausted: false }; }
 }
 
@@ -256,8 +269,8 @@ export async function unitFits(environment, { run, direction, text, index, paidO
 }
 
 /** Charges one document unit that is ready to be sent, unless the same translation was charged for it today and has a free send left. */
-export async function chargeUnit(environment, { run, direction, text, index, paidOnly }, batch, day) {
-  return chargeCharacters(environment, Array.from(text).length, unitKey(run, direction, text, index), paidOnly, batch, day);
+export async function chargeUnit(environment, { run, direction, text, index, paidOnly }, delivery) {
+  return chargeCharacters(environment, Array.from(text).length, { ...delivery, key: unitKey(run, direction, text, index), paidOnly });
 }
 
 export async function poolStatus(environment) {
