@@ -182,6 +182,25 @@ def _seed_full_knowledge(
         conn.commit()
 
 
+def test_inspection_reserves_space_for_distinct_renderings(tmp_path: Path):
+    path, revision = _seed_terms(tmp_path)
+    kb = tmp_path / "knowledge.db"
+    _seed_full_knowledge(kb, terms_db_revision=revision, with_corpus=False)
+    with closing(sqlite3.connect(kb)) as conn:
+        conn.executemany(
+            "INSERT INTO kb_senses(surface_zh, en_norm, field_role, key_family, "
+            "occurrence_count, is_multi_translation, is_multi_role) "
+            "VALUES ('流光', ?, 'skill', ?, ?, 1, 0)",
+            [("flowing light", str(n), n) for n in range(2, 7)] + [("glow", "other", 1)],
+        )
+        conn.commit()
+    result = inspect_knowledge(build_term_service(path), build_knowledge_runtime(kb), "流光")
+    assert [(s.en_norm, s.occurrence_count) for s in result.senses[:2]] == [
+        ("flowing light", 6), ("glow", 1)
+    ]
+    assert [s.key_family for s in result.senses[2:]] == ["5", "4", "3"]
+
+
 def test_shared_translation_does_not_attach_another_namesakes_profile(tmp_path: Path):
     path, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
     revision = make_terms_db(
