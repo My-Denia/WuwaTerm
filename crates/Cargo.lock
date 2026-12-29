@@ -413,7 +413,7 @@ dependencies = [
 
 [[package]]
 name = "wuwaterm-text-kernel-py"
-version = "0.4.17"
+version = "0.4.18"
 dependencies = [
  "pyo3",
  "wuwaterm-text-kernel",
