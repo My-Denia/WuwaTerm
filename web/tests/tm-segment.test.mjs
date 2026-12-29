@@ -10,7 +10,7 @@ import {
   matchTmLookupIndex,
 } from '../lib/translation-memory.ts';
 import {
-  adopt, liveReferences, memorySlots, resolveActiveSegment, segmentParagraphs,
+  adopt, liveReferences, memorySlots, resolveActiveSegment, segmentParagraphs, selectionReferences,
 } from '../lib/tm-segment.ts';
 import { documentOf, setDocument, planOf } from '../lib/draft-ownership.ts';
 import { edit, realign } from '../lib/ownership.ts';
@@ -149,6 +149,27 @@ test('memory edits keep original scalar offsets when target occurrences are reve
   assert.equal(draft.target, '🌙first\nKeep\nlast');
   assert.deepEqual(splices, [{ start: 0, oldEnd: 1, newEnd: 6 }, { start: 7, oldEnd: 8, newEnd: 11 }]);
   assert.deepEqual(memorySlots(draft).map(r => r.id), memorySlots(d).map(r => r.id));
+});
+
+test('inspection matches the selected live delivery, never its identical neighbour or a failed attempt', () => {
+  const draft = take(take(fresh('甲\n\n甲'), 0, 'A'), 1, 'A');
+  const second = resolveActiveSegment(draft, { kind: 'offset', side: 'source', offset: 3 });
+  const term = { zh: '甲', en: 'A', source: '甲', call_indexes: [1] };
+  const parts = { [second.receipt]: { ...second, references: {
+    items: [term, { ...term, en: 'wrong', call_indexes: [0] }],
+    calls: [{ outcome: 'failed' }, { outcome: 'response_received' }],
+  } } };
+  const inspect = (d, side, start, end, text) =>
+    selectionReferences(d, side, { start, end, text }, text, 'en', null, parts);
+  assert.deepEqual(inspect(draft, 'source', 3, 4, '甲').items, [term]);
+  assert.deepEqual(inspect(draft, 'target', 3, 4, 'A').items, [term]);
+  assert.equal(inspect(draft, 'target', 0, 1, 'A'), null);
+  assert.equal(inspect(draft, 'target', 1, 4, 'A'), null);
+  assert.equal(inspect(take(draft, 1, 'A'), 'target', 3, 4, 'A'), null);
+  const changed = edit(documentOf(draft), 'source', 3, 4, '乙');
+  const next = fresh(changed.source, changed.target);
+  setDocument(next, changed);
+  assert.equal(inspect(next, 'target', 3, 4, 'A'), null);
 });
 
 test('the memory panel uses only the delivery for this occurrence, even beside an identical pair', () => {

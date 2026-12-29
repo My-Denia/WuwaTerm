@@ -21,6 +21,14 @@ const ITEM_GROUPS: ReadonlyArray<PromptReferenceItem['kind']> = [
   'memory_reference',
 ];
 
+export function referenceHeading(p: ReturnType<typeof msg>['promptRefs'], kind: PromptReferenceItem['kind']) {
+  if (kind === 'locked_term') return p.groupLocked;
+  if (kind === 'dictionary_reference') return p.groupDictionary;
+  if (kind === 'domain_knowledge') return p.groupKnowledge;
+  if (kind === 'user_glossary') return p.groupUserGlossary;
+  return p.groupMemoryReference;
+}
+
 function noModelReason(
   entryKind: PromptReferenceEntryKind,
   translationKind: PromptReferenceRecord['translationKind'],
@@ -97,14 +105,6 @@ export function PromptReferencesPanel({
   for (const item of items) {
     grouped[item.kind].push(item);
   }
-
-  const groupHeading = (kind: PromptReferenceItem['kind']) => {
-    if (kind === 'locked_term') return p.groupLocked;
-    if (kind === 'dictionary_reference') return p.groupDictionary;
-    if (kind === 'domain_knowledge') return p.groupKnowledge;
-    if (kind === 'user_glossary') return p.groupUserGlossary;
-    return p.groupMemoryReference;
-  };
 
   const itemCategoryLabel = (item: PromptReferenceItem) => {
     if (!item.category) return null;
@@ -232,7 +232,7 @@ export function PromptReferencesPanel({
                     data-testid={`prompt-references-group-${groupKind}`}
                   >
                     <h5>
-                      {groupHeading(groupKind)} ({groupItems.length})
+                      {referenceHeading(p, groupKind)} ({groupItems.length})
                     </h5>
                     {groupItems.length === 0 ? (
                       <p className="lookup-empty">{p.groupEmpty}</p>
