@@ -58,6 +58,55 @@ fn established_renderings() {
 }
 
 #[test]
+fn matching_scope_filters_before_classifying_and_never_widens_an_explicit_list() {
+    let segments: Vec<_> = [
+        "category",
+        "CAT!",
+        "cat①",
+        "cat's",
+        "ｃａｔ",
+        "café",
+        "New  York",
+        "共鸣者们",
+        "🐾cat",
+        "cat-1",
+    ]
+    .map(|s| json!({"source":s, "target":"甲", "protected":true}))
+    .into();
+    let snapshot = json!({"direction":"zh", "segments":segments});
+    let session = LqaSession::open(&snapshot.to_string()).unwrap();
+    let plan = |source: &str, scope: Value| {
+        let mut req = json!({"source":source, "replacement":"乙", "segment_indices":scope});
+        let cached: Value = serde_json::from_str(&session.plan_json(&req.to_string())).unwrap();
+        req["snapshot"] = snapshot.clone();
+        let plain: Value = serde_json::from_str(&lqa_plan_v1_json(&req.to_string())).unwrap();
+        assert_eq!(cached, plain);
+        cached
+    };
+    for (source, scope, indices) in [
+        (" cat ", json!("matching"), vec![1, 2, 8]),
+        ("CAFÉ", json!("matching"), vec![]),
+        ("New York", json!("matching"), vec![]),
+        ("共鸣者", json!("matching"), vec![7]),
+        ("cat", json!([1, 0, 1]), vec![0, 1]),
+        ("cat", json!([]), vec![]),
+    ] {
+        let skipped = indices
+            .into_iter()
+            .map(|i| json!({"segment_index":i,"reason":"protected"}))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            plan(source, scope),
+            json!({"ok":true, "data":{"truncated":false,"patches":[],"skipped":skipped}})
+        );
+    }
+    for bad in [Value::Null, json!(1), json!("all")] {
+        assert_eq!(plan("cat", bad)["error"]["code"], "invalid_request");
+    }
+    assert_eq!(plan("cat", json!([10]))["error"]["code"], "invalid_index");
+}
+
+#[test]
 fn long_manuscript_past_512_segments_scans_and_plans_completely() {
     let mut segments: Vec<Value> = (0..10_000)
         .map(|i| {

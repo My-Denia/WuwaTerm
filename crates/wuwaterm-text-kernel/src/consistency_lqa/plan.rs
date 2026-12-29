@@ -4,13 +4,22 @@ use super::*;
 use aho_corasick::AhoCorasick;
 use std::collections::BTreeSet;
 
+/// An explicit list remains authoritative, including an empty selection.
+/// "matching" narrows the scope before classifying protected/official rows.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Scope {
+    Indices(Vec<usize>),
+    Named(String),
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Request {
     snapshot: Snapshot,
     source: String,
     replacement: String,
-    segment_indices: Vec<usize>,
+    segment_indices: Scope,
     #[serde(default)]
     omit_expected_target: bool,
 }
@@ -21,7 +30,7 @@ pub(super) struct Request {
 pub(super) struct SessionRequest {
     source: String,
     replacement: String,
-    segment_indices: Vec<usize>,
+    segment_indices: Scope,
     #[serde(default)]
     omit_expected_target: bool,
 }
@@ -158,16 +167,35 @@ fn selected_indices(
     doc: &Snapshot,
     source: &str,
     replacement: &str,
-    segment_indices: Vec<usize>,
+    scope: Scope,
 ) -> Result<BTreeSet<usize>, &'static str> {
-    if segment_indices.len() > SEGMENTS
-        || source.trim().is_empty()
+    if source.trim().is_empty()
         || source.len() > 512
         || replacement.len() > 512
         || replacement.contains(['\r', '\n', '\0'])
     {
         return Err("invalid_selection");
     }
+    let segment_indices = match scope {
+        Scope::Indices(v) if v.len() <= SEGMENTS => v,
+        Scope::Indices(_) => return Err("invalid_selection"),
+        Scope::Named(name) if name == "matching" => {
+            let matcher = automaton([source.trim()])?;
+            return Ok(doc
+                .segments
+                .iter()
+                .take(SEGMENTS)
+                .enumerate()
+                .filter(|(_, seg)| {
+                    matcher
+                        .find_overlapping_iter(&seg.source)
+                        .any(|hit| boundary(&seg.source, hit.start(), hit.end()))
+                })
+                .map(|(index, _)| index)
+                .collect());
+        }
+        Scope::Named(_) => return Err("invalid_request"),
+    };
     let indices: BTreeSet<_> = segment_indices.into_iter().collect();
     if indices.last().is_some_and(|&i| i >= doc.segments.len()) {
         return Err("invalid_index");
