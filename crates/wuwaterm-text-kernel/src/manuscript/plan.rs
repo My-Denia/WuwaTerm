@@ -587,6 +587,18 @@ impl Document {
         let right: String = t.chars_at(x).take_while(|&c| !line_break(c)).collect();
         let left_ink = !left.trim_matches(space).is_empty();
         let right_ink = !right.trim_matches(space).is_empty();
+        // Core may include the space at an inline cut in the *left*
+        // receipt. At the open end there is no right word yet. Let its
+        // landing choose the seam from the source, just as when the space
+        // belongs to the right receipt. Otherwise an unused space can
+        // travel past every later insertion, even onto the next line.
+        if x == t.len_chars()
+            && b < slot.end
+            && !space(s.char(b))
+            && suffix.bytes().all(|c| c == b' ')
+        {
+            suffix.clear()
+        }
         if left_ink && !continuation && !prefix.contains(['\n', '\r']) {
             prefix.insert_str(0, separator(&before))
         }
