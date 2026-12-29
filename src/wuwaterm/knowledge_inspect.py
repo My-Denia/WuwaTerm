@@ -395,7 +395,11 @@ def _lookup_senses(
         "SELECT surface_zh, en_norm, field_role, key_family, occurrence_count, "
         "is_multi_translation, is_multi_role "
         f"FROM kb_senses WHERE surface_zh IN ({placeholders}) "
-        "ORDER BY occurrence_count DESC, en_norm, field_role, key_family LIMIT ?",
+        # Show each rendering once before spending the remaining slots on
+        # further roles or tables. Each count still describes its own row.
+        "ORDER BY ROW_NUMBER() OVER (PARTITION BY surface_zh, en_norm "
+        "ORDER BY occurrence_count DESC, field_role, key_family), "
+        "occurrence_count DESC, en_norm, field_role, key_family, surface_zh LIMIT ?",
         [*keys, INSPECT_MAX_SENSES],
     ).fetchall()
     return tuple(
