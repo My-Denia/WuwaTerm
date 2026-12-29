@@ -305,9 +305,7 @@ fn coerce_span(
 
 #[inline]
 fn has_non_ws(chars: &[char], start: usize, end: usize) -> bool {
-    chars[start..end]
-        .iter()
-        .any(|&ch| !is_spec_whitespace(ch))
+    chars[start..end].iter().any(|&ch| !is_spec_whitespace(ch))
 }
 
 type SpanBounds = (usize, usize);
@@ -493,9 +491,7 @@ fn fallback_pairs(
 ) -> Vec<RawPair> {
     let (s_a, s_b) = segment_core_chars(src_chars, s_range.0, s_range.1);
     let (t_a, t_b) = segment_core_chars(tgt_chars, t_range.0, t_range.1);
-    let k = (s_b - s_a)
-        .div_ceil(limit)
-        .max((t_b - t_a).div_ceil(limit));
+    let k = (s_b - s_a).div_ceil(limit).max((t_b - t_a).div_ceil(limit));
     let manual = || {
         vec![RawPair {
             status: PairStatus::NeedsManualSplit,
@@ -619,7 +615,9 @@ fn classify_region_pair(
                 t_end: t_piece.1,
             });
         } else {
-            pairs.extend(fallback_pairs(src_chars, tgt_chars, s_piece, t_piece, limit));
+            pairs.extend(fallback_pairs(
+                src_chars, tgt_chars, s_piece, t_piece, limit,
+            ));
         }
     }
     pairs
@@ -817,7 +815,11 @@ fn gap_items(
     let mut items: Vec<GapItem> = Vec::new();
     let source_gap = |k: usize| -> Option<SpanBounds> {
         let from = if k > 0 { src_spans[k - 1].1 } else { 0 };
-        let to = if k < n { src_spans[k].0 } else { src_chars.len() };
+        let to = if k < n {
+            src_spans[k].0
+        } else {
+            src_chars.len()
+        };
         gap_extent(src_chars, from, to)
     };
     let anchors: Vec<usize> = tgt_spans
@@ -873,7 +875,11 @@ fn gap_items(
                 Some(p) => src_spans[p].1,
                 None => 0,
             };
-            let s_to = if b < n { src_spans[b].0 } else { src_chars.len() };
+            let s_to = if b < n {
+                src_spans[b].0
+            } else {
+                src_chars.len()
+            };
             items.push(GapItem {
                 kind: GapItemKind::Gap,
                 s: gap_extent(src_chars, s_from, s_to),
@@ -1068,9 +1074,7 @@ pub(crate) fn pair_regions(
 
     let kept: Vec<(GapItemKind, (usize, usize, usize, usize))> = (0..m)
         .map(|i| (items[i].kind, (s_b[i], s_b[i + 1], t_b[i], t_b[i + 1])))
-        .filter(|&(_, r)| {
-            core_len(src_chars, r.0, r.1) > 0 || core_len(tgt_chars, r.2, r.3) > 0
-        })
+        .filter(|&(_, r)| core_len(src_chars, r.0, r.1) > 0 || core_len(tgt_chars, r.2, r.3) > 0)
         .collect();
 
     let mut pairs: Vec<RawPair> = Vec::new();
@@ -1177,8 +1181,56 @@ fn piece(chars: &[char], start: usize, end: usize, hard_cut: bool) -> Segment {
     }
 }
 
+// A cut owns tags on its right. EOF tags belong to the final character.
+fn append_scope(
+    units: &mut Vec<Segment>,
+    chars: &[char],
+    range: std::ops::Range<usize>,
+    tags: &[usize],
+    limit: usize,
+    cap: usize,
+) {
+    let mut i = tags.partition_point(|&at| at < range.start);
+    let segments = split_at(chars, range.start, range.end, limit);
+    if i == tags.len() {
+        units.extend(segments);
+        return;
+    }
+    for unit in segments {
+        let mut start = unit.start;
+        let mut used = 0;
+        while i < tags.len() && (tags[i] < unit.end || unit.end == chars.len()) {
+            let at = tags[i];
+            let first = i;
+            while i < tags.len() && tags[i] == at {
+                i += 1;
+            }
+            let count = i - first;
+            if used + count > cap {
+                let cut = if count <= cap {
+                    at.min(unit.end - 1)
+                } else {
+                    at
+                };
+                if start < cut && cut < unit.end {
+                    units.push(piece(chars, start, cut, true));
+                    start = cut;
+                }
+                used = 0;
+            }
+            if count <= cap {
+                used += count;
+            }
+        }
+        units.push(if start == unit.start {
+            unit
+        } else {
+            piece(chars, start, unit.end, true)
+        });
+    }
+}
+
 /// Scalar positions are relative to the entire manuscript, even after a scope edit.
-/// A cut owns tags on its right. EOF tags belong to the final character.
 pub fn plan_document(
     source: &str,
     scopes: &[(i64, i64)],
@@ -1197,120 +1249,108 @@ pub fn plan_document(
     }
     let mut units = Vec::new();
     let mut cursor = 0;
-    let mut i = 0;
+    let mut prior = 0;
     for &(lo, hi) in scopes {
         let a = usize::try_from(lo).map_err(|_| "invalid_scope")?;
         let b = usize::try_from(hi).map_err(|_| "invalid_scope")?;
         if a < cursor || a >= b || b > chars.len() {
             return Err("invalid_scope");
         }
-        cursor = b;
-        for unit in split_at(&chars, a, b, limit) {
-            let mut start = unit.start;
-            let mut used = 0;
-            while i < tags.len() && tags[i] < start {
-                i += 1;
-            }
-            while i < tags.len() && (tags[i] < unit.end || unit.end == chars.len()) {
-                let at = tags[i];
-                let first = i;
-                while i < tags.len() && tags[i] == at {
-                    i += 1;
-                }
-                let count = i - first;
-                if used + count > cap {
-                    let cut = if count <= cap {
-                        at.min(unit.end - 1)
-                    } else {
-                        at
-                    };
-                    if start < cut && cut < unit.end {
-                        units.push(piece(&chars, start, cut, true));
-                        start = cut;
-                    }
-                    used = 0;
-                }
-                if count <= cap {
-                    used += count;
-                }
-            }
-            units.push(if start == unit.start {
-                unit
-            } else {
-                piece(&chars, start, unit.end, true)
-            });
-        }
-    }
-    let bounds: Vec<_> = units.iter().map(|s| (s.start, s.end)).collect();
-    let rows = resume_units(chars.len(), &bounds, done)?;
-    let mut queue = units.into_iter().peekable();
-    let mut table = Vec::with_capacity(rows.len());
-    let mut pending = Vec::new();
-    cursor = 0;
-    for (start, end, needs_translation) in rows {
-        if needs_translation {
-            pending.push(start);
-        }
-        if chars[cursor..start].iter().any(|&c| !is_spec_whitespace(c)) {
-            table.extend(split_at(&chars, cursor, start, SEGMENT_LIMIT));
-        }
-        table.push(
-            queue
-                .next_if(|s| s.start == start)
-                .unwrap_or_else(|| piece(&chars, start, end, false)),
-        );
-        cursor = end;
-    }
-    table.extend(split_at(&chars, cursor, chars.len(), SEGMENT_LIMIT));
-    Ok((table, pending))
-}
 
-/// Merge ordered scope units and completed intervals. Only an exact match may
-/// suppress a unit. History outside the scope remains available as context.
-pub fn resume_units(
-    length: usize,
-    units: &[(usize, usize)],
-    done: &[(i64, i64)],
-) -> Result<Vec<(usize, usize, bool)>, &'static str> {
-    let mut rows = Vec::with_capacity(units.len() + done.len());
-    let mut queue = units.iter().copied().peekable();
-    let mut cursor = 0;
+        // Starting inside a hard-cut sentence can make its last fragment
+        // merge with the next paragraph. Replay just the adjoining history
+        // back to the previous scope or a gap. Accept its cuts only when
+        // every completed unit is reproduced exactly, including tag splits.
+        while prior < done.len() && done[prior].1 <= lo {
+            prior += 1;
+        }
+        let (mut first, mut start) = (prior, a);
+        while first > 0 {
+            let (x, y) = done[first - 1];
+            if y != start as i64 || x < cursor as i64 || x >= y {
+                break;
+            }
+            first -= 1;
+            start = x as usize;
+        }
+        let old_len = units.len();
+        append_scope(&mut units, &chars, start..b, tags, limit, cap);
+        if start != a
+            && !units[old_len..]
+                .iter()
+                .take(prior - first)
+                .map(|u| (u.start as i64, u.end as i64))
+                .eq(done[first..prior].iter().copied())
+        {
+            // A manual selection or an edited passage keeps its own limits.
+            units.truncate(old_len);
+            append_scope(&mut units, &chars, a..b, tags, limit, cap);
+        }
+        cursor = b;
+    }
+
+    // Merge in source order, directly from segments to the context table.
+    // Only exact completed ranges can remove work from the queue.
+    let mut table = Vec::with_capacity(units.len());
+    let mut pending = Vec::new();
+    let mut append = |unit: Segment, translate: bool| {
+        let pos = table.last().map_or(0, |s: &Segment| s.end);
+        if chars[pos..unit.start]
+            .iter()
+            .any(|&c| !is_spec_whitespace(c))
+        {
+            table.extend(split_at(&chars, pos, unit.start, SEGMENT_LIMIT));
+        }
+        if translate {
+            pending.push(unit.start);
+        }
+        table.push(unit);
+    };
+    let mut queue = units.into_iter().peekable();
+    cursor = 0;
     for &(lo, hi) in done {
         let start = usize::try_from(lo).map_err(|_| "done_misaligned")?;
         let end = usize::try_from(hi).map_err(|_| "done_misaligned")?;
-        if start < cursor || start >= end || end > length {
+        if start < cursor || start >= end || end > chars.len() {
             return Err("done_misaligned");
         }
         cursor = end;
-        while let Some(&(a, b)) = queue.peek() {
-            if b <= start {
-                rows.push((a, b, true));
-                queue.next();
-            } else {
-                if a < end {
-                    if (a, b) != (start, end) {
-                        return Err("done_misaligned");
-                    }
-                    queue.next();
-                }
-                break;
-            }
+        while let Some(unit) = queue.next_if(|u| u.end <= start) {
+            append(unit, true);
         }
-        rows.push((start, end, false));
+        let finished = match queue.next_if(|u| u.start < end) {
+            Some(u) if (u.start, u.end) == (start, end) => u,
+            Some(_) => return Err("done_misaligned"),
+            None => piece(&chars, start, end, false),
+        };
+        append(finished, false);
     }
-    rows.extend(queue.map(|(a, b)| (a, b, true)));
-    Ok(rows)
+    for unit in queue {
+        append(unit, true);
+    }
+    let end = table.last().map_or(0, |s| s.end);
+    table.extend(split_at(&chars, end, chars.len(), SEGMENT_LIMIT));
+    Ok((table, pending))
 }
 
 #[test]
 fn resume_keeps_history_and_rejects_partial_ownership() {
-    let units = [(2, 4), (4, 7), (9, 10)];
+    let run = |done: &[(i64, i64)]| {
+        plan_document("abcdefghij", &[(2, 4), (4, 7), (9, 10)], done, &[], 5, 10)
+    };
+    let (table, pending) = run(&[(0, 2), (4, 7)]).unwrap();
+    assert_eq!(pending, [2, 9]);
     assert_eq!(
-        resume_units(10, &units, &[(0, 2), (4, 7)]).unwrap(),
-        [(0, 2, false), (2, 4, true), (4, 7, false), (9, 10, true)]
+        table.iter().map(|s| (s.start, s.end)).collect::<Vec<_>>(),
+        [(0, 2), (2, 4), (4, 7), (7, 9), (9, 10)]
     );
-    for bad in [vec![(-1, 1)], vec![(3, 4)], vec![(2, 4), (2, 4)], vec![(7, 11)]] {
-        assert!(resume_units(10, &units, &bad).is_err());
+    for bad in [
+        vec![(-1, 1)],
+        vec![(3, 4)],
+        vec![(2, 4), (2, 4)],
+        vec![(7, 11)],
+    ] {
+        assert_eq!(run(&bad), Err("done_misaligned"));
     }
 }
 
@@ -1321,7 +1361,10 @@ mod tests {
     #[test]
     fn proportional_cut_target_avoids_32bit_mul_overflow() {
         // i * n = 10_000_000_000 > u32::MAX, must not wrap on wasm32.
-        assert_eq!(proportional_cut_target(10, 100_000, 100_000, 200_000), 50_010);
+        assert_eq!(
+            proportional_cut_target(10, 100_000, 100_000, 200_000),
+            50_010
+        );
         // Near-u32::MAX range with large k.
         assert_eq!(
             proportional_cut_target(0, 2_000_000_000, 1_500_000_000, 2_000_000_000),

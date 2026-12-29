@@ -95,7 +95,11 @@ def test_structure_offsets_survive_hard_cut_and_resume():
     units, _ = plan_document(dense)
     assert [s.start for s in units] == [0, 3, 1800]
     assert [len(document_parts(dense, s)) for s in units] == [257, 2, 1]
-    assert plan_document(replace(dense, done=(Done(0, 3),))) == (units, {3, 1800})
+    for scope in (None, ((3, len(source)),)):
+        assert plan_document(replace(dense, done=(Done(0, 3),), scope=scope)) == (
+            units,
+            {3, 1800},
+        )
     assert plan_document(
         DocumentRequest("", False, structures=(DocumentStructure(0),))
     ) == ((), set())
