@@ -5,6 +5,18 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.10 - 2026-12-29
+
+- Resuming inside a long sentence keeps the remaining delivery units at
+  their original boundaries when the adjoining history matches. This
+  allows the site to recognize paid units, including the last fragment
+  before a paragraph break. Manual selections keep their own limits.
+- [Web 1.1.4](web/releases/1.1.4.md) accounts for a fully paid continuation
+  as a resend when capacity remains that day. Provider requests and costs
+  are separate. Quick translation and lookup now stay with the text.
+- Use the Python kernel 0.4.18 bundled with this release. Existing API
+  clients, game data and manuscript files remain compatible.
+
 ## 1.0.9 - 2026-12-29
 
 - The shared editor flags a long machine reply that repeats the source.
