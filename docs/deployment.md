@@ -569,11 +569,14 @@ existing `llm_unavailable` error.
 
 An answer the provider interrupted (`finish_reason`
 `insufficient_system_resource`, `aborted` or `error`) is unfinished as well, but
-it fails like a dropped connection with `reason=request`. A transient retry can
-run before the provider starts sending text. After any text, or a reported
-positive completion token count, a connection error does not automatically
-resubmit the generation. A user can resume from the last committed segment.
-An interrupted attempt may still incur provider charges.
+it fails like a dropped connection with `reason=request`. A missing answer cannot tell us
+whether the upstream provider already generated or billed for it. A gateway
+error (502/504), an interrupted answer, a read timeout or a lost response does
+not trigger an automatic replay, even before the first visible word. Only
+connection setup failures and explicit temporary refusals (503, or 429
+without a quota signal) qualify for bounded transport retries. A user can
+resume from the last committed segment. Resuming an unconfirmed segment
+can still incur another provider charge.
 
 A streamed answer requires an explicit successful finish on the choice.
 `[DONE]` alone closes the stream without confirming the answer. A clean EOF

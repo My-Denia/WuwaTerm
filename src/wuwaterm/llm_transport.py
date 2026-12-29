@@ -119,7 +119,9 @@ _WIRE_DETAIL_BY_REASON: dict[str, LlmFailureDetail] = {
 
 
 class _UpstreamStreamError(httpx.RemoteProtocolError):
-    """Stream-level error reported by the upstream provider (still retryable)."""
+    """The provider interrupted the answer, possibly after billable work."""
+
+
 _MAX_LLM_DIAGNOSTIC_COUNT = 2_147_483_647
 
 # ``choices[0].finish_reason`` reports why the provider stopped generating.
@@ -952,7 +954,6 @@ _MAX_RETRY_DELAY_SECONDS = 8.0
 _MIN_RETRY_REMAINING_SECONDS = 5.0
 _RETRY_BACKOFF_MIN_BASE_SECONDS = 0.25
 _RETRY_BACKOFF_MAX_BASE_SECONDS = 0.75
-_RETRYABLE_STATUS_CODES = frozenset({502, 503, 504})
 
 
 def _parse_retry_after_seconds(headers: httpx.Headers) -> float | None:
@@ -1001,35 +1002,26 @@ def _remaining_budget_seconds(
 
 
 def _transient_retry_delay(
-    exc: LLMTranslationError,
-    *,
-    retry_number: int,
-    immediate_reconnect_used: bool,
-) -> tuple[float, bool] | None:
-    """Return ``(delay_seconds, used_immediate_reconnect)`` for retryable errors."""
+    exc: LLMTranslationError, *, retry_number: int,
+) -> float | None:
+    """Only retry connection setup or an explicit temporary refusal.
+
+    A completion POST is not idempotent. A gateway failure or disconnect
+    before the first visible token says nothing about execution upstream.
+    """
     if exc.reason == "cancelled":
         return None
     cause = exc.__cause__
     if isinstance(cause, httpx.HTTPStatusError):
         response = cause.response
-        if response.status_code in _RETRYABLE_STATUS_CODES or (
+        if response.status_code == 503 or (
             response.status_code == 429
             and not has_structured_quota_exhaustion_signal(response)
         ):
             parsed = _parse_retry_after_seconds(response.headers)
-            delay = (
-                parsed
-                if parsed is not None
-                else _full_jitter_backoff_seconds(retry_number)
-            )
-            return delay, False
-        return None
-    if isinstance(cause, httpx.RemoteProtocolError):
-        if not immediate_reconnect_used:
-            return 0.0, True
-        return _full_jitter_backoff_seconds(retry_number), False
+            return parsed if parsed is not None else _full_jitter_backoff_seconds(retry_number)
     if isinstance(cause, (httpx.ConnectError, httpx.ConnectTimeout)):
-        return _full_jitter_backoff_seconds(retry_number), False
+        return _full_jitter_backoff_seconds(retry_number)
     return None
 
 
@@ -1432,16 +1424,11 @@ async def _post_chat_completion_once(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
             ) from exc
         outcome = "request"
-        error = LLMTranslationError(
+        raise LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="request",
             detail="upstream_error" if isinstance(exc, _UpstreamStreamError) else "unspecified",
-        )
-        # Only attach a retryable connection cause before generation. The
-        # provider may already have charged for a prefix or reasoning tokens.
-        if first_content_ms is not None or output_chars or completion_tokens:
-            raise error from None
-        raise error from exc
+        ) from None
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
         if active_budget is not None and active_budget.is_cancelled:
             outcome = "cancelled"
@@ -1512,8 +1499,8 @@ async def post_chat_completion(
 
     ``extra_body`` adds provider-specific top-level fields (for example
     DeepSeek's ``thinking``); it may not replace the fields built here.
-    ``max_transient_retries`` bounds automatic retries on transient upstream
-    statuses (502/503/504, transient 429) and connection/protocol errors.
+    ``max_transient_retries`` bounds automatic retries on temporary refusals
+    (503 and non-quota 429) and connection setup failures.
     ``on_content`` asks the provider to stream and receives the unchecked
     answer so far. Once text has arrived we never reconnect and replay
     that generation automatically.
@@ -1598,7 +1585,6 @@ async def post_chat_completion(
             raise
 
     max_retries = max(0, int(max_transient_retries))
-    immediate_reconnect_used = False
     attempt_timeout_seconds = timeout_seconds
     transient_retry_count = 0
     applied_adaptations: dict[tuple[str, str], str] = {}
@@ -1688,17 +1674,10 @@ async def post_chat_completion(
                 raise
             if active_budget is not None and active_budget.is_cancelled:
                 raise
-            decision = _transient_retry_delay(
-                exc,
-                retry_number=transient_retry_count + 1,
-                immediate_reconnect_used=immediate_reconnect_used,
-            )
-            if decision is None:
+            delay = _transient_retry_delay(exc, retry_number=transient_retry_count + 1)
+            if delay is None:
                 _log_unrecovered_parameter_rejection(exc.diagnostic.detail)
                 raise
-            delay, used_immediate = decision
-            if used_immediate:
-                immediate_reconnect_used = True
             if request_trace.deadline_expired():
                 raise
             remaining = _remaining_budget_seconds(active_budget)

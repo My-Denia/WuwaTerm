@@ -445,19 +445,16 @@ def test_complete_plain_answer_allows_omitted_finish_reason(choice):
 @pytest.mark.parametrize(
     "finish_reason", ["insufficient_system_resource", "aborted", "error"]
 )
-def test_only_retry_a_provider_interruption_before_generation(finish_reason):
+def test_provider_interruption_does_not_replay_an_uncertain_generation(finish_reason):
     def handler(request):
         return answers.pop(0)
 
-    empty = _completion("", finish_reason=finish_reason)
-    half = _completion("Jinhsi equ", finish_reason=finish_reason)
-    answers = [empty, _completion("Jinhsi equipped")]
-    assert _post(handler, purpose="t", max_transient_retries=1) == "Jinhsi equipped"
-
-    answers = [half]
-    with pytest.raises(lt.LLMTranslationError) as excinfo:
-        _post(handler, purpose="t", max_transient_retries=1)
-    assert excinfo.value.reason == "request"
+    for text in ("", "Jinhsi equ"):
+        answers = [_completion(text, finish_reason=finish_reason)]
+        with pytest.raises(lt.LLMTranslationError) as excinfo:
+            _post(handler, purpose="t", max_transient_retries=1)
+        assert excinfo.value.reason == "request"
+        assert not answers
 
 
 def test_blank_output_without_a_cap_stop_signal_stays_empty_output():
@@ -791,6 +788,16 @@ def test_partial_stream_is_neither_delivered_nor_replayed(ending):
     assert error.value.reason == "request"
     expected = "connection_failed" if ending.get("done") is False else "upstream_error"
     assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == expected
+
+
+def test_lost_stream_with_reasoning_only_is_not_replayed():
+    raw = _sse(["hidden"], finish_reason=None, done=False).replace(b'"content"', b'"reasoning_content"')
+    responses = [_streamed(_Body([raw]))]
+    seen = []
+    with pytest.raises(lt.LLMTranslationError) as error:
+        _post(lambda req: responses.pop(), purpose="translation", on_content=seen.append, max_transient_retries=2)
+    assert error.value.reason == "request"
+    assert not seen and not responses
 
 
 @pytest.mark.parametrize("finish", ["content_filter", "tool_calls", "function_call", "max_new_tokens", 7])
