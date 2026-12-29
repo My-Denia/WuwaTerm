@@ -929,6 +929,9 @@ def update_revision(
             on_progress(stage, dict(fields or {}))
 
     def download_progress(completed: int, total: int, downloaded: int) -> None:
+        if completed == total and downloaded == 0:
+            check_cancelled()
+            return
         report(
             "downloading",
             {
@@ -971,16 +974,36 @@ def update_revision(
             check_cancelled()
             source: Path | None = None
             seed_source: Path | None = None
-            if pinned_active is not None:
-                candidate_source = layout.source_dir(pinned_active.revision)
-                try:
-                    inspect_data_source(candidate_source, profile.name)
-                except Exception:  # noqa: BLE001 - incomplete cache seeds incremental fetch
-                    if not force and candidate_source.is_dir():
-                        seed_source = candidate_source
+            if pinned_active is not None and (not force or not pinned_active.knowledge):
+                candidate = layout.source_dir(pinned_active.revision)
+                if not force and not candidate.exists():
+                    # Earlier builds borrowed the previous revision's source
+                    # without keeping a cache of their own. Only consider an
+                    # HTTP seed here, never open a retained checkout.
+                    seed_source = max(
+                        (
+                            path
+                            for path in layout.revisions_dir.glob(
+                                f"{profile.pinned_commit}-r*/{SOURCE_DIR_NAME}"
+                            )
+                            if not path.parent.is_symlink()
+                            and not path.is_symlink()
+                            and (path / HTTP_SOURCE_METADATA_FILENAME).is_file()
+                        ),
+                        key=_last_modified,
+                        default=None,
+                    )
+                elif not force and (candidate / HTTP_SOURCE_METADATA_FILENAME).is_file():
+                    # The HTTP fetcher verifies the pin and every digest, links
+                    # verified files into this revision and fetches only gaps.
+                    seed_source = candidate
                 else:
-                    if not force or not pinned_active.knowledge:
-                        source = candidate_source
+                    try:
+                        inspect_data_source(candidate, profile.name)
+                    except Exception:  # noqa: BLE001 - fall back to a fresh download
+                        pass
+                    else:
+                        source = candidate
             if source is None:
                 fetch_pinned_source_http(
                     source_dir,
