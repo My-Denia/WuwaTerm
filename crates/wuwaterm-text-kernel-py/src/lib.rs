@@ -1012,6 +1012,10 @@ type PairingView = ((PairingLane, PairingLane), usize, bool, Vec<(usize, usize)>
 
 #[pymethods]
 impl Manuscript {
+    fn changed_texts(&self, current: &Manuscript) -> (Option<String>, Option<String>) {
+        self.0.changed_texts(&current.0)
+    }
+
     fn pairing(&self) -> PairingView {
         let view = self.0.pairing();
         let [left, right] = view.lanes;

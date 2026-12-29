@@ -147,6 +147,19 @@ def test_native_pairing_reads_only_displayed_cells_on_the_inspected_snapshot():
     assert landed.receipts() == [json.loads(response)[1]["receipt"]]
 
 
+def test_native_undo_reads_only_modified_texts_and_distinguishes_empty():
+    apply = _require_native_module().manuscript
+    doc, _ = apply(json.dumps(dict(op="open", key="c" * 32, source="甲🌙", target="A")), None)
+    paired, _ = apply('{"op":"confirm_order"}', doc)
+    assert paired.changed_texts(doc) == (None, None)
+    cleared, _ = apply('{"op":"edit","edits":[{"side":"target","start":0,"end":1,"text":""}]}', paired)
+    assert paired.changed_texts(cleared) == (None, "A")
+    assert cleared.changed_texts(paired) == (None, "")
+    edited, _ = apply('{"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"乙"}]}', cleared)
+    assert edited.changed_texts(cleared) == ("乙🌙", None)
+    assert doc.changed_texts(edited) == ("甲🌙", "A")
+
+
 def _require_native_module():
     native_kernel.reset_native_kernel_cache()
     mod = native_kernel.load_native_module()
