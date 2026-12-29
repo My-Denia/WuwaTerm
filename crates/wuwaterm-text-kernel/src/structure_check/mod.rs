@@ -315,6 +315,27 @@ mod tests {
     }
 
     #[test]
+    fn build_positions_and_zero_counts_survive_punctuation_changes() {
+        for (written, marker) in [("2链1专", "S2R1"), ("２鏈１專", "S2R1"), ("3鏈5精", "S3R5")] {
+            assert!(finding_pairs(written, marker).is_empty());
+            assert!(finding_pairs(marker, written).is_empty());
+            assert_eq!(
+                finding_pairs(written, "S1R2"),
+                vec![
+                    ("number_missing", Some(written.into())),
+                    ("number_unexpected", Some("S1R2".into())),
+                ]
+            );
+        }
+        assert!(finding_pairs("抽取：0+1＞2+1", "Pulls: 0+1 > 2+1").is_empty());
+        assert_eq!(
+            finding_pairs("剩余：0", "Remaining"),
+            vec![("number_missing", Some("0".into()))]
+        );
+        assert!(finding_pairs("凌晨6:00", "6 AM").is_empty());
+    }
+
+    #[test]
     fn core_structure_rules_and_batch_work() {
         assert!(finding_pairs("获得1.5万星声", "Obtain 15,000 Astrite").is_empty());
         assert!(finding_pairs("攻击提升30%-45%", "ATK +30-45%").is_empty());
