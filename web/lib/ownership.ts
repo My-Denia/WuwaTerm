@@ -120,6 +120,10 @@ export class Document {
   query<T>(action: object): T {
     return this.run<T>(action)[1][1];
   }
+  /** Nearest trusted pair, in reading order from this side. It can be outside a gap. */
+  reading(side: Side, at: number) {
+    return this.info.linked ? this.query<[Span, Span] | null>({ op: 'reading', side, at }) : null;
+  }
   change<T extends { op: string }>(action: T, texts: Texts = this, token = this.request) {
     const [snapshot, [info]] = this.run<null>(action);
     return new Document(texts, snapshot!, info!, token, action.op === 'mark' ? this.revision : undefined);

@@ -1,6 +1,6 @@
 import { test, expect } from '@playwright/test';
 import { msg } from '../../lib/messages.ts';
-import { expectEditorValue, fillEditor, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
+import { confirmOrder, expectEditorValue, fillEditor, openMoreLookups, setEditorSelection } from '../helpers/editor.mjs';
 import { BASE, fillPair, openManuscript, poolBody, switchTo } from '../helpers/semantic-routes.mjs';
 import { dictionary, echo, FRESH_MATCHER_REVISION, hash } from '../fixtures/manuscript.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
@@ -263,12 +263,40 @@ for (const [label, viewport] of [
     const current = preview.locator('[aria-current=true]');
     await expect(current).toContainText('was only a sound');
     await expect(current.locator('ins')).toBeInViewport();
+    await expect(current.locator('.context-original')).toHaveCount(0);
     await page.getByTestId('context-apply-confirm').click();
     await expectEditorValue(page, '#review-target', original.replace('Echo was', 'A reverberation was'));
     await page.keyboard.press('Escape');
     await expect(popover).toHaveCount(0);
     await page.getByRole('button', { name: '撤销修订', exact: true }).click();
     await expectEditorValue(page, '#review-target', original);
+
+    // Fourteen identical strings, only two of them about sound. Re-check
+    // the dictionary without rebuilding the preview or losing a decision.
+    await page.reload();
+    await openManuscript(page, { review: false });
+    const source = Array.from({ length: 14 }, (_, i) => i === 7 ? '山谷的回声' : i === 10 ? '🌙 洞里的回声' : '装备声骸');
+    const targets = source.map(() => 'Echo');
+    await fillPair(page, source.join('\n\n'), targets.join('\n\n'));
+    await confirmOrder(page);
+    const start = 'Echo\n\n'.length * 7;
+    await setEditorSelection(page, '#review-target', start, start + 4);
+    await page.getByTestId('inspect-selection').click();
+    await expect(page.getByTestId('context-occurrences-section')).toContainText('原文「声骸」12 处');
+    const toggle = page.getByTestId('context-apply-toggle');
+    await toggle.click();
+    await replacement.fill('A reverberation');
+    await expect(current).toContainText('山谷');
+    await preview.locator('.context-apply-item').filter({ hasText: '洞里' }).getByRole('checkbox').check();
+    const lookups = inspectRequests.length;
+    await toggle.click();
+    await expect(page.getByTestId('context-official-section')).toBeVisible();
+    await toggle.click();
+    await expect(replacement).toHaveValue('A reverberation');
+    await expect(preview.locator('input:checked')).toHaveCount(2);
+    await page.getByTestId('context-apply-confirm').click();
+    await expectEditorValue(page, '#review-target', targets.map((t, i) => i === 7 || i === 10 ? 'A reverberation' : t).join('\n\n'));
+    expect(inspectRequests).toHaveLength(lookups);
     expect(await storageState(page)).toEqual({ local: 0, session: 0, idb: 0 });
   });
 }
