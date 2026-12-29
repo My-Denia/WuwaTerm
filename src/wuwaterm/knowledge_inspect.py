@@ -297,6 +297,7 @@ def _lookup_official_match(
 def _lookup_entity_ids(
     conn: sqlite3.Connection,
     surfaces: Sequence[str],
+    official: InspectOfficialMatch | None = None,
 ) -> tuple[str, ...]:
     norms = tuple(
         dict.fromkeys(n for s in surfaces if (n := normalize_text(s)))
@@ -304,13 +305,16 @@ def _lookup_entity_ids(
     if not norms:
         return ()
     placeholders = ",".join("?" for _ in norms)
+    # A localized selection can identify a pair even when neither name is unique.
+    pair = (normalize_text(official.zh), normalize_text(official.en)) if official else (None, None)
     entity_ids: list[str] = []
     seen: set[str] = set()
     rows = conn.execute(
         f"SELECT entity_id FROM kb_entities "
         f"WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
+        "OR (zh_norm = ? AND en_norm = ?) "
         f"ORDER BY entity_id LIMIT ?",
-        [*norms, *norms, _ENTITY_LOOKUP_LIMIT],
+        [*norms, *norms, *pair, _ENTITY_LOOKUP_LIMIT],
     ).fetchall()
     for row in rows:
         eid = str(row["entity_id"])
@@ -817,10 +821,16 @@ def inspect_knowledge(
     if has_cjk(cleaned_surface):
         zh_keys.append(cleaned_surface)
     if official is not None:
-        if official.zh and official.zh not in lookup_surfaces:
-            lookup_surfaces.append(official.zh)
-        if official.en and official.en not in lookup_surfaces:
-            lookup_surfaces.append(official.en)
+        # The selected spelling may have multiple senses. Do not fan out
+        # through a translation that doubles as another entity's name.
+        # The same name with or without its title marks is still one sense.
+        marks = "「」『』【】《》"
+        for name in (official.zh, official.en):
+            if name and name not in lookup_surfaces and all(
+                entry.en == official.en and entry.zh.strip(marks) == official.zh.strip(marks)
+                for entry in service.exact_entries(normalize_text(name))
+            ):
+                lookup_surfaces.append(name)
         if official.zh and official.zh not in zh_keys:
             zh_keys.append(official.zh)
 
@@ -859,7 +869,17 @@ def inspect_knowledge(
                         )
                         examples_available = corpus_has_rows
 
-                        entity_ids = _lookup_entity_ids(conn, lookup_surfaces)
+                        entity_ids = _lookup_entity_ids(conn, lookup_surfaces, official)
+                        if not entity_ids and official is None:
+                            # A selection from typeset prose can still find a card.
+                            # Never promote the alternate spelling to an official match.
+                            spelling = re.sub(
+                                r"(?<=\w)['’](?=\w)",
+                                "'" if "’" in cleaned_surface else "’",
+                                cleaned_surface,
+                            )
+                            if spelling != cleaned_surface:
+                                entity_ids = _lookup_entity_ids(conn, [spelling])
                         if has_structured:
                             dossiers = _lookup_dossiers(conn, entity_ids)
                             senses = _lookup_senses(conn, zh_keys)
