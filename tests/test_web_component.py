@@ -231,6 +231,36 @@ def test_startup_prefers_a_compatible_selection_and_falls_back(
     assert unresolved.version is None
 
 
+def test_missing_editor_or_truncated_entry_keeps_workbench_usable(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    builtin = _workbench(tmp_path / "builtin", "0.18.0")
+    sizes = {"assets/index.js": 2, "assets/editor.js": 3}
+    source = _workbench(tmp_path / "build", asset_sizes=sizes)
+    (source / "assets").mkdir()
+    (source / "assets/index.js").write_bytes(b"ab")
+    archive = tmp_path / "web.tar.gz"
+    archive.write_bytes(_tar(source))
+    with pytest.raises(web.WebComponentError, match="editor.js"):
+        web.install_workbench(archive, version="0.19.0", state_dir=state)
+
+    (source / "assets/editor.js").write_bytes(b"abc")
+    archive.write_bytes(_tar(source))
+    active = web.install_workbench(archive, version="0.19.0", state_dir=state)
+    web.select_version("0.19.0", web_dir=builtin, state_dir=state)
+    assert web.resolve_workbench_dir(None, builtin, state_dir=state).source == "installed"
+    for name in sizes:
+        file = active / name
+        old = file.read_bytes()
+        if name.endswith("index.js"):
+            file.write_bytes(old[:1])
+        else:
+            file.unlink()
+        chosen = web.resolve_workbench_dir(None, builtin, state_dir=state)
+        assert chosen.source == "built-in" and name in (chosen.note or "")
+        assert web.read_selection_version(state) == "0.19.0"
+        file.write_bytes(old)
+
+
 def test_select_refuses_a_version_below_the_builtin(tmp_path: Path) -> None:
     state = tmp_path / "state"
     builtin = _workbench(tmp_path / "builtin", "0.20.0")
