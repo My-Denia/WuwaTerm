@@ -108,6 +108,14 @@ def test_balanced_passage_swap_never_commits_the_wrong_owner():
         assert split.feed(f"## 东\n{right}返回。\n休息。\n## 西\n{left}离开。\n停留。") == []
         assert split.finish() == [] and split.aborted and split.committed_count == 0
 
+        # The same marker duplicated *after* an intact new heading cannot
+        # invalidate the already translated first passage, even at EOF.
+        for terminator in ("", "\n"):
+            split = StreamingGroupSplitter(source)
+            first = f"## 东\n{left}离开。\n休息。"
+            got = split.feed(f"{first}\n## 西\n{left}离开。{terminator}") + split.finish()
+            assert got == [(0, first)] and split.aborted and split.committed_count == 1
+
     # Renumbered typography, shared markers, a missing fact and a new number
     # that belongs to no passage are not proof of a cross-passage swap.
     split = StreamingGroupSplitter(["1. East\nCost 2000\nCost 3000", "2. West\nCost 2000\nCost 4000"])
