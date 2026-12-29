@@ -312,7 +312,14 @@ def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db
 @pytest.mark.parametrize(
     ("status", "error_body", "reason", "expected_detail"),
     [
-        (400, {"error": {"code": "invalid_request_error", "param": "thinking", "message": UNTRUSTED}}, "http", "invalid_parameters"),
+        pytest.param(
+            400, {"error": {"param": "messages[0].content", "code": "invalid_type"}},
+            "http", "invalid_parameters", id="named-content",
+        ),
+        pytest.param(
+            422, {"detail": [{"loc": ["body", "messages", 0, "content"], "type": "string_type"}]},
+            "http", "invalid_parameters", id="body-content",
+        ),
         (401, {"error": {"message": UNTRUSTED}}, "http", "auth_failed"),
         (402, {"error": {"message": "Insufficient Balance"}}, "http", "insufficient_balance"),
         (403, {"error": {"message": UNTRUSTED}}, "http", "auth_failed"),
@@ -328,10 +335,6 @@ def test_max_tokens_adaptation_and_long_document_cap_recovery(provider, empty_db
 def test_ordinary_http_failures_never_retry_and_classify_detail(
     provider, empty_db, status, error_body, reason, expected_detail
 ):
-    # Mark thinking as already succeeded so generic 400 tests the non-retry path.
-    provider.responder = lambda _b, _i: (200, {"choices": [{"message": {"content": ANSWER}}]})
-    assert translate(empty_db) == ANSWER
-    provider.calls.clear()
     provider.responder = lambda _b, _i: (status, error_body)
 
     with pytest.raises(lt.LLMTranslationError) as caught:
@@ -351,6 +354,7 @@ def test_ordinary_http_failures_never_retry_and_classify_detail(
         {"code": "unsupported_parameter"},
         {"type": "unsupported_parameter", "param": "thinking"},
         {"code": "invalid_request_error", "param": "thinking"},
+        {"code": "invalid_request_error", "param": "thinking", "message": UNTRUSTED},
         {"message": "unsupported thinking and temperature"},
         "unsupported thinking and temperature",
     ],
