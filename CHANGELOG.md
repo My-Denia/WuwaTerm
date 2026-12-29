@@ -5,6 +5,16 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.17 - 2026-12-29
+
+- When starting a separately installed [local Web 1.1.12](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.12)
+  or a later build with the same asset list format, Core falls back to
+  the bundled workbench if a script or stylesheet is missing or truncated.
+  The selection stays on disk. See [recovering a local installation](docs/standalone-core.md#update-the-web-workbench).
+- Standalone bundles include Web 1.1.12. Existing game data and drafts
+  stay usable. Hosted sites need no change. Python installations should
+  use the accompanying 0.4.24 native wheel.
+
 ## 1.0.16 - 2026-12-29
 
 - When translating a long English line in parts, a space between sentences
