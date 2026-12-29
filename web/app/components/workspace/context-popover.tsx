@@ -271,13 +271,13 @@ export function ContextPopover({
       : { source: en, target: zh, direction };
   }
 
-  function adoptionButton(zh: string, en: string, dossier: boolean) {
+  function adoptionButton(zh: string, en: string) {
     const adopted = isAdoptedPair(termbaseEntries, termPair(zh, en));
     return (
       <button
         type="button"
-        className={dossier ? 'chip-button' : 'text-button'}
-        data-testid={dossier ? 'context-adopt-candidate' : undefined}
+        className="chip-button"
+        data-testid="context-adopt-candidate"
         disabled={adopted}
         onClick={() => handleAdoptPairAsUser(zh, en)}
       >
@@ -484,7 +484,7 @@ export function ContextPopover({
                       {d.summary && <p className="context-summary-text">{d.summary}</p>}
                       {d.zh && d.en && !state.data.official && (
                         <div className="term-actions">
-                          {adoptionButton(d.zh, d.en, true)}
+                          {adoptionButton(d.zh, d.en)}
                         </div>
                       )}
                     </article>
@@ -493,8 +493,8 @@ export function ContextPopover({
               )}
 
               {state.data.senses.length > 0 && (
-                <section className="context-section" data-testid="context-senses-section">
-                  <h3>{fill(c.sensesHeading, { n: state.data.senses.length })}</h3>
+                <details className="context-section" data-testid="context-senses-section">
+                  <summary>{c.sensesHeading} · {[...new Set(state.data.senses.map(s => s.en_norm))].join(' / ')}</summary>
                   <ul className="context-compact-list">
                     {state.data.senses.map((s, idx) => (
                       <li key={`${s.en_norm}:${s.field_role}:${idx}`}>
@@ -506,11 +506,10 @@ export function ContextPopover({
                             {s.is_multi_role ? ` · ${c.senseMultiRole}` : ''}
                           </small>
                         </div>
-                        {s.surface && s.en_norm && !state.data.official && adoptionButton(s.surface, s.en_norm, false)}
                       </li>
                     ))}
                   </ul>
-                </section>
+                </details>
               )}
 
               {state.data.phrases.length > 0 && (
