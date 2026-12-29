@@ -126,12 +126,12 @@ _MAX_LLM_DIAGNOSTIC_COUNT = 2_147_483_647
 # The documented Chat Completions value for "hit the length/token cap" is
 # ``length``; some OpenAI-compatible gateways echo Anthropic's stop
 # vocabulary, where ``max_tokens`` names the same cap. Both mean the content is
-# a prefix of an answer, never a finished one. Every value no set here knows
-# keeps the pre-existing behaviour: only the content is judged.
+# a prefix of an answer, never a finished one.
 _TRUNCATED_FINISH_REASONS = frozenset({"length", "max_tokens"})
-# The provider broke off by itself, so whatever content it sent is unfinished
-# and the same request may succeed: DeepSeek documents the first two, other
-# gateways send ``error``.
+# A completed plain JSON response can omit the field. A stream needs
+# affirmative closure of the choice as well as the HTTP/SSE transport.
+_COMPLETE_FINISH_REASONS = ("stop", "end_turn", "stop_sequence", "eos")
+# DeepSeek documents the first two, other gateways send ``error``.
 _INTERRUPTED_FINISH_REASONS = frozenset(
     {"insufficient_system_resource", "aborted", "error"}
 )
@@ -407,16 +407,15 @@ def extract_llm_content(data: Any) -> str:
     if not isinstance(first, dict):
         raise ValueError("LLM choice is not an object")
     finish_reason = first.get("finish_reason")
-    if not isinstance(finish_reason, str):
-        finish_reason = None
+    if finish_reason is not None and not isinstance(finish_reason, str):
+        raise ValueError("invalid finish reason")
     if finish_reason in _INTERRUPTED_FINISH_REASONS:
-        # Fails like a dropped connection, so ``max_transient_retries`` of each
-        # caller decides about a retry. Checked before the content, which an
-        # interrupted answer may not have at all.
         raise _UpstreamStreamError("the provider interrupted its answer")
     message = first["message"]
     if not isinstance(message, dict):
         raise ValueError("LLM message is not an object")
+    if message.get("refusal") or message.get("tool_calls") or message.get("function_call"):
+        raise ValueError("expected a text answer")
     content = message["content"]
     if not isinstance(content, str):
         raise ValueError("LLM content is not text")
@@ -430,6 +429,8 @@ def extract_llm_content(data: Any) -> str:
             reason="invalid_response",
             detail="truncated_output",
         )
+    if finish_reason is not None and finish_reason not in _COMPLETE_FINISH_REASONS:
+        raise ValueError("provider did not confirm a complete answer")
     return require_nonblank_llm_output(content)
 
 
@@ -1135,16 +1136,21 @@ async def _read_streamed_answer(
                 continue
             data = line[len(b"data:") :].strip()
             if data == b"[DONE]":
+                if answer["finish_reason"] is None:
+                    raise ValueError("stream closed without a choice finish reason")
                 return body
             event = json.loads(data)
             if event.get("error"):
                 raise _UpstreamStreamError("the provider reported an error")
             body["usage"] = event.get("usage") or body["usage"]
             for choice in event["choices"][:1]:
-                answer["finish_reason"] = (
-                    choice.get("finish_reason") or answer["finish_reason"]
-                )
-                piece = (choice.get("delta") or {}).get("content")
+                delta = choice.get("delta") or {}
+                if answer["finish_reason"] is not None:
+                    raise ValueError("unexpected choice after stream finish")
+                if delta.get("refusal") or delta.get("tool_calls") or delta.get("function_call"):
+                    raise ValueError("expected a text answer")
+                answer["finish_reason"] = choice.get("finish_reason")
+                piece = delta.get("content")
                 if piece:
                     message["content"] += piece
                     on_content(message["content"])
@@ -1164,7 +1170,7 @@ async def _post_streamed(
     """POST a ``stream: true`` payload and return the response it adds up to.
 
     Status mapping, accounting and content checks then stay one path. A stream
-    that breaks off fails like a dropped connection, so it is retried.
+    that breaks off after text has arrived leaves the work unfinished.
     ``on_content`` gets the whole answer so far after every new piece. It runs
     inside the read, so it must neither wait nor raise.
 
@@ -1426,11 +1432,16 @@ async def _post_chat_completion_once(
                 TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled"
             ) from exc
         outcome = "request"
-        raise LLMTranslationError(
+        error = LLMTranslationError(
             TRANSLATION_UNAVAILABLE_NOTICE,
             reason="request",
             detail="upstream_error" if isinstance(exc, _UpstreamStreamError) else "unspecified",
-        ) from exc
+        )
+        # Only attach a retryable connection cause before generation. The
+        # provider may already have charged for a prefix or reasoning tokens.
+        if first_content_ms is not None or output_chars or completion_tokens:
+            raise error from None
+        raise error from exc
     except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
         if active_budget is not None and active_budget.is_cancelled:
             outcome = "cancelled"
@@ -1504,8 +1515,8 @@ async def post_chat_completion(
     ``max_transient_retries`` bounds automatic retries on transient upstream
     statuses (502/503/504, transient 429) and connection/protocol errors.
     ``on_content`` asks the provider to stream and receives the unchecked
-    answer so far; a retry starts it over. The whole answer is still checked
-    and returned as usual.
+    answer so far. Once text has arrived we never reconnect and replay
+    that generation automatically.
     """
     if llm_config is not None:
         base_url, api_key, resolved_model = resolve_llm_config(
