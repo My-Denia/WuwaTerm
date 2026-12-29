@@ -939,8 +939,10 @@ footer div { display:flex; gap:20px; }
 .context-status-warn { border-color:var(--warn-line); background:var(--warn-bg); color:var(--warn-text); }
 .context-section { padding-top:10px; border-top:1px solid var(--line); min-width:0; overflow-wrap:anywhere; }
 .context-section:first-child,.context-status-pills + .context-section { padding-top:0; border-top:0; }
-.context-section h3 { margin:0 0 6px; font-size:12.5px; font-weight:700; color:var(--text-strong); }
-.context-lang-rows { margin:0 0 6px; }
+.context-section h3, .context-section > summary { margin:0 0 6px; font-size:12.5px; font-weight:700; color:var(--text-strong); }
+.context-lang-rows { display:grid; gap:4px; margin:0 0 6px; }
+.context-lang-rows dt { color:var(--muted); font-size:12px; }
+.context-lang-rows dd { margin:0; font-size:14px; line-height:1.5; }
 .context-supplied { display:grid; gap:5px; overflow-wrap:anywhere; font-size:13px; line-height:1.5; padding-bottom:10px; border-bottom:1px solid var(--line); }
 .context-supplied p { margin:0; }
 .context-supplied span,.context-supplied small { font-size:12px; color:var(--muted); }
@@ -973,7 +975,7 @@ footer div { display:flex; gap:20px; }
 .context-apply-item + .context-apply-item { border-top:1px solid var(--line); }
 .context-apply-item:has(:checked) { background:var(--raised); }
 .context-original { font-size:13px; white-space:pre-line; color:var(--muted); margin:0; padding:0 6px 10px 28px; overflow-wrap:anywhere; }
-.context-original summary { cursor:pointer; }
+.context-original summary, .context-section > summary { cursor:pointer; }
 .context-apply-item:has(.context-original) .context-apply-row { padding-bottom:3px; }
 .context-apply-row small { font-variant-numeric:tabular-nums; color:var(--muted); }
 .context-apply-row span { flex:1; min-width:0; overflow-wrap:anywhere; }
