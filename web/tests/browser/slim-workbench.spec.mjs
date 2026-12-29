@@ -29,6 +29,25 @@ const panel = page => page.locator('#workspace-inspector');
 const toggle = page => page.getByTestId('review-toggle');
 
 for (const size of SIZES) {
+  test(`quick mode continues around a paired duplicate at ${size.width}px`, async ({ page }) => {
+    const rec = await open(page, size);
+    await openManuscript(page, { review: false });
+    await fillEditor(page, '#review-source', '甲说。\n\n乙答。\n\n甲说。');
+    await fillEditor(page, '#review-target', 'My own final line.');
+    await openPairs(page);
+    await lane(page, 'source').nth(2).click();
+    await lane(page, 'target').first().click();
+    await page.getByRole('button', { name: '配成一组', exact: true }).click();
+    await expect(lane(page, 'source').nth(2)).toContainText('已对应 ↔ 1');
+    await page.locator('.mode-switch button').first().click();
+    await page.locator('.quick-run').getByRole('button', { name: S.resumeTranslate, exact: true }).click();
+    await expect(page.locator('.document-workspace')).toHaveAttribute('data-mode', 'manuscript');
+    await expectEditorContains(page, '#review-target', 'Translated 1.');
+    await expectEditorContains(page, '#review-target', 'My own final line.');
+    await expect(page.getByRole('button', { name: S.resumeTranslate, exact: true })).toHaveCount(0);
+    expect(rec.translations.map(body => plan(body).text).join('\n\n')).toBe('甲说。\n\n乙答。');
+  });
+
   test(`each step offers its own next action at ${size.width}px`, async ({ page }, testInfo) => {
     let release;
     const hold = new Promise(resolve => { release = resolve; });

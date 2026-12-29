@@ -86,7 +86,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const resumeText = !resumeRun && !runActive && settled ? resumable : null;
   const continueButton = (resumeRun || resumeText === 'known') && <button
     type="button" className="primary-button" disabled={!resumeRun && (tmPreparing || translationClosed)}
-    onClick={() => { if (resumeRun) doc.resumeRun(); else void doc.startTranslateRun(); }}>{s.resumeTranslate}</button>;
+    onClick={() => doc.continueTranslation()}>{s.resumeTranslate}</button>;
 
   // One explanation at a time: the run's report gives way once the boxes no longer match it, and it never says the
   // translation is complete beside the offer to go on with what still waits.
