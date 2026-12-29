@@ -1068,8 +1068,18 @@ def document_events(
                     try:
                         if (reason := _deadline_refusal(call.budget)) is not None:
                             raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=reason)
+                        skip = len(call.received)
+                        if skip and (
+                            cached is None
+                            or len(cached.translated_segments) != len(call.units)
+                            or any(
+                                text.strip("".join(_SEGMENT_WHITESPACE)) != received
+                                for text, received in zip(cached.translated_segments, call.received)
+                            )
+                        ):
+                            return BatchEnd(0, "cache_miss")
                         if cached is not None:
-                            for index, text in enumerate(cached.translated_segments):
+                            for index, text in enumerate(cached.translated_segments[skip:], skip):
                                 refs = cached.group_references[index] if cached.group_references else None
                                 publish(runtime, index, text, refs)
                             return BatchEnd(len(call.units), "done")
