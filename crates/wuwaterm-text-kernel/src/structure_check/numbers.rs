@@ -840,22 +840,24 @@ fn try_match_build(fence: &str, pos: usize) -> Option<(usize, Option<u8>, Option
     {
         return Some((pos + 3, Some(b - b'0'), Some(bytes[pos + 2] - b'0')));
     }
-    // Branch 4: `(?<![0-9.])[0-6]链(?:[0-9]精)?(?![接条])`
+    // Read both positions as one build. The same digits in reverse order
+    // are different investments, even when all the numbers are present.
     if (b'0'..=b'6').contains(&b)
-        && fence[pos + 1..].starts_with('链')
+        && let Some(chain @ ('链' | '鏈')) = next_char(fence, pos + 1)
         && !prev_char(fence, pos).is_some_and(|(_, c)| c.is_ascii_digit() || c == '.')
     {
-        let (s4, after_chain) = (b - b'0', pos + 1 + '链'.len_utf8());
-        if bytes.get(after_chain).is_some_and(u8::is_ascii_digit)
-            && fence[after_chain + 1..].starts_with('精')
+        let after = pos + 1 + chain.len_utf8();
+        let sequence = Some(b - b'0');
+        if let Some(rank @ b'0'..=b'9') = bytes.get(after).copied()
+            && let Some(suffix @ ('精' | '专' | '專')) = next_char(fence, after + 1)
         {
-            let end_with_r = after_chain + 1 + '精'.len_utf8();
-            if !matches!(next_char(fence, end_with_r), Some('接' | '条')) {
-                return Some((end_with_r, Some(s4), Some(bytes[after_chain] - b'0')));
+            let end = after + 1 + suffix.len_utf8();
+            if !matches!(next_char(fence, end), Some('接' | '条' | '條')) {
+                return Some((end, sequence, Some(rank - b'0')));
             }
         }
-        if !matches!(next_char(fence, after_chain), Some('接' | '条')) {
-            return Some((after_chain, Some(s4), None));
+        if !matches!(next_char(fence, after), Some('接' | '条' | '條')) {
+            return Some((after, sequence, None));
         }
     }
     None
@@ -1457,8 +1459,12 @@ pub(super) fn number_tokens(
         let (canonical, single_plain) = digit_values(token);
 
         let label = is_list_label(&nv.view, start, end, token);
-        let clock_zero =
-            start > 0 && view_bytes[start - 1] == b':' && token.bytes().all(|b| b == b'0');
+        // Only the minutes of a clock can disappear in "6:00" → "6 AM".
+        // A label followed by a colon still owns its zero.
+        let clock_zero = token == "00"
+            && start >= 2
+            && view_bytes[start - 1] == b':'
+            && view_bytes[start - 2].is_ascii_digit();
         let hyphen_word = if start >= 2
             && view_bytes[start - 1] == b'-'
             && view_bytes[start - 2].is_ascii_alphabetic()
