@@ -5,6 +5,21 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.14 - 2026-12-29
+
+- Leave a passage pending when the provider reports a structured error,
+  even if the gateway returns HTTP 200 and ends the stream normally. The
+  error text stays out of the draft and the translation. A retry may
+  still cost tokens if the provider already ran the request.
+- Keep combat names and skills separate from the personal names, aliases
+  and biographies of unrelated Resonators. Run **Update data** after
+  upgrading to apply this correction to an existing local dictionary
+  and knowledge base. Existing databases remain readable.
+- Native Python kernel 0.4.21 lets the desktop editor restore just the
+  changed side of a manuscript from its undo history. Install the wheel
+  from this release with the matching Python package. Standalone Core
+  bundles include it and keep Web 1.1.7.
+
 ## 1.0.13 - 2026-12-29
 
 - Stop automatically resending a completion after a 502, a 504, a lost
