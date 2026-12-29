@@ -105,6 +105,30 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   expect(await storage(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 
+test('one quick answer stays put until a deliberate retranslation, new input or new direction', async ({ page }) => {
+  const { runs } = await open(page);
+  const source = page.locator('#review-source');
+  const submit = page.locator('.quick-run button[type="submit"]');
+  await source.fill('今汐。');
+  await source.press('Control+Enter');
+  await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
+  await expect(submit).toHaveCount(0);
+  await source.press('Meta+Enter');
+  await source.evaluate(el => el.form.requestSubmit());
+  await expect(page.locator('.translation-result')).toContainText(m.translation.kindExact);
+  expect(runs).toHaveLength(1);
+
+  await page.getByTestId('tools-menu').locator('summary').click();
+  await page.getByRole('button', { name: m.review.translateUpdate, exact: true }).click();
+  await expect.poll(() => runs.length).toBe(2);
+  await expect(page.locator('.translation-result')).toBeVisible();
+  expect(runs[0]).toBeTruthy();
+  expect(runs[1]).not.toBe(runs[0]);
+  await page.getByLabel(m.translation.directionAria).selectOption('zh');
+  await expect(submit).toBeEnabled();
+  expect(runs).toHaveLength(2);
+});
+
 test('send another quick message independently and undo the clear without losing a correction', async ({ page }) => {
   const { runs } = await open(page);
   const source = page.locator('#review-source');

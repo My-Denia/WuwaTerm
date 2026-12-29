@@ -1028,6 +1028,14 @@ export class WorkbenchController {
     return tmResumableTranslate(d);
   }
   canResumeTranslateRun(): boolean { return tmCanResumeTranslateRun(this.host); }
+  /** Both layouts continue the same run, with progress and pause alongside the manuscript. */
+  continueTranslation(): void {
+    const paused = this.canResumeTranslateRun();
+    if (!paused && !this.resumableTranslate()) return;
+    this.setWorkspaceMode('manuscript');
+    if (paused) this.resumeRun();
+    else void this.startTranslateRun();
+  }
   translateRunMatches(): boolean { return tmTranslateRunMatches(this.host); }
   holdsFinishedTranslation(): boolean { return tmHoldsFinishedTranslation(this.host); }
   pendingTranslateSources(run: RunState): { start: number; end: number }[] { return tmPendingTranslateSources(this.host, run); }
