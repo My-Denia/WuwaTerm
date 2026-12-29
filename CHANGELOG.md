@@ -5,6 +5,21 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.11 - 2026-12-29
+
+- Interrupted and filtered translations no longer mark the open tail of
+  a document as delivered. Streaming providers must send a successful
+  finish reason. A bare `[DONE]`, a refusal or a tool response cannot
+  finish a translation. Earlier confirmed units remain resumable.
+- An identical document batch can reuse a finished result and its own
+  per-unit references after a lost reply. This uses the existing bounded
+  in-memory cache, including its disable switch and expiration. A restart,
+  a changed request or a missing result can still lead to a provider call.
+  Site quota and provider charges remain separate.
+- Native kernel 0.4.19 lets editors check and preview term changes against
+  the current bilingual document without reconstructing paragraph pairs.
+  Existing documents and the public HTTP contract remain compatible.
+
 ## 1.0.10 - 2026-12-29
 
 - Resuming inside a long sentence keeps the remaining delivery units at
