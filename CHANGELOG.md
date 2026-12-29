@@ -18,7 +18,11 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 - Native Python kernel 0.4.21 lets the desktop editor restore just the
   changed side of a manuscript from its undo history. Install the wheel
   from this release with the matching Python package. Standalone Core
-  bundles include it and keep Web 1.1.7.
+  bundles include it and [Web 1.1.8](web/releases/1.1.8.md).
+- While checking a skill, compare the actor on its bilingual card with
+  the subject of your sentence. Alternate names and bilingual excerpts
+  have room alongside each other. Updated data excludes localized
+  service error messages from names, nicknames and example senses.
 
 ## 1.0.13 - 2026-12-29
 
