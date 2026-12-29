@@ -204,6 +204,30 @@ def test_document_limits_count_attempts_and_reject_bad_history(tmp_path, monkeyp
         asyncio.run(translator.aclose())
 
 
+def test_replacement_attempt_does_not_replay_the_first_translation_or_replace_its_cache(tmp_path, monkeypatch):
+    enable_llm_env(monkeypatch)
+    upstream = ScriptedLlm("First.", "Second.", "Third.")
+    translator = SentenceTranslator(tmp_path / "terms.db", llm_transport=upstream.transport)
+    app, token = _make_app(tmp_path, translator)
+    try:
+        def translate(attempt=""):
+            headers = {"Prefer": "retranslate=" + attempt} if attempt else {}
+            reply = post(app, PATH, {"source": "山谷里的风停了。", "to": "en"}, token=token, headers=headers)
+            events = dict(_parse_sse(reply.text))
+            return events["segment"]["text"], events["complete"]["usage"]["model_calls"]
+
+        assert translate() == ("First.", 1)
+        assert translate("a" * 32) == ("Second.", 1)
+        assert translate("a" * 32) == ("Second.", 0)
+        assert translate("b" * 32) == ("Third.", 1)
+        assert translate() == translate("invalid") == ("First.", 0)
+        assert upstream.calls == 3
+        assert all("prefer" not in req.headers for req in upstream.requests)
+        assert upstream.bodies[0] == upstream.bodies[1] == upstream.bodies[2]
+    finally:
+        asyncio.run(translator.aclose())
+
+
 def test_disconnect_cancels_the_current_unit_and_never_starts_the_next(
     tmp_path, monkeypatch
 ):
