@@ -115,7 +115,7 @@ export class LqaSessionHandle {
   }
 
   /**
-   * @param {{ source: string, replacement: string, segment_indices: number[], omit_expected_target?: boolean }} request
+   * @param {{ source: string, replacement: string, segment_indices: number[] | "matching", omit_expected_target?: boolean }} request
    */
   plan(request) {
     this._assertLive();

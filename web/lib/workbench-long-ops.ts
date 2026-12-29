@@ -2,10 +2,9 @@
 // and Layer 1 structure checks for WorkbenchController. Zero React imports.
 import {
   applyConsistencyPatchesToDraft,
-  extractConsistencySegments,
   findOfficialTermCollision,
-  officialCollisionSkips,
-  planConsistencyPropagationFromExtraction,
+  planConsistencyPropagation,
+  type ConsistencyScanResult,
   type ConsistencyPropagationRequest,
   type ConsistencyPropagationResult,
   type OfficialTermIndex,
@@ -512,6 +511,7 @@ export async function previewConsistencyFix(
   host: WorkbenchHost,
   request: ConsistencyPropagationRequest,
   officialTerms: OfficialTermIndex,
+  scan?: ConsistencyScanResult,
 ) {
   const state = host.getState();
   const generation = host.rt.docGeneration;
@@ -528,17 +528,9 @@ export async function previewConsistencyFix(
     });
     if (!slots.valid || slots.slot_count !== structuredFormat.slotCount) throw new Error('structured_export_alignment_mismatch');
   }
-  const extracted = extractConsistencySegments(draft);
-  const segments = new Map(extracted.map(seg => [seg.index, seg]));
-  // Official terms suppress drift findings. List only segments whose source really contains
-  // the term here without submitting a personal replacement for them, even if it equals the
-  // official rendering; unrelated segments must never be reported as collisions.
-  const plan = collision ? {
-    patches: [], appliedSegments: [], truncated: false,
-    skippedSegments: officialCollisionSkips(extracted, request.source),
-  } : await planConsistencyPropagationFromExtraction(draft, extracted, request, {
+  const plan = await planConsistencyPropagation(draft, request, {
     termbaseEntries: entries, officialTerms,
-  });
+  }, scan);
   const current = (official: OfficialTermIndex) => {
     const live = host.getState();
     return !host.rt.disposed && host.rt.docGeneration === generation && host.rt.documentEpoch === epoch
@@ -552,7 +544,7 @@ export async function previewConsistencyFix(
   const apply = (selected: ReadonlySet<number>, official: OfficialTermIndex): ConsistencyPropagationResult | null => {
     if (!current(official) || collision || plan.truncated) return null;
     const patches = plan.patches.filter(p => selected.has(p.segmentIndex)).sort((a, b) => a.docSpan.start - b.docSpan.start);
-    if (!patches.length || patches.some(p => /[\r\n]/.test(p.oldSurface + p.replacement))) return null;
+    if (!patches.length || patches.some(p => /[\r\n]/.test(p.docSpan.text + p.replacement))) return null;
     const applied = applyConsistencyPatchesToDraft(draft, patches);
     // Reject the whole selection on a failed slice check or overlapping patches.
     if (applied.appliedCount !== patches.length) return null;
@@ -585,7 +577,7 @@ export async function previewConsistencyFix(
       reviewIndices: [...review],
     };
   };
-  return { plan, segments, collision, current, apply };
+  return { plan, collision, current, apply };
 }
 
 export type AutoPropagateResult = {

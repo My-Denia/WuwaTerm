@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useRef, useState } from 'react';
+import { findOfficialTermCollision } from '../../../lib/consistency-lqa';
+import { directionOf } from '../../../lib/direction.js';
 import type {
   ConsistencyPropagationRequest, ConsistencyPropagationResult, ConsistencyScanResult,
   ConsistencySkippedReason, OfficialTermIndex,
@@ -50,12 +52,15 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
     const issue = request.kind === 'termbase_drift'
       ? scan.termbaseDrifts.find(d => d.entryId === request.entryId)
       : scan.inconsistencies.find(d => d.source === request.source && d.variants.some(v => v.display === request.chosenTarget));
-    const selection = { ...request, segmentIndices: issue?.segmentIndices ?? [] };
-    void doc.previewConsistencyFix(selection, official).then(value => {
+    // A known official spelling suppresses the glossary finding. Count real
+    // mentions for that explanation only. A vanished choice stays empty.
+    const collision = findOfficialTermCollision({ source: request.source, direction: directionOf(snapshot.draft) }, official);
+    const selection = { ...request, segmentIndices: issue?.segmentIndices ?? (collision ? undefined : []) };
+    void doc.previewConsistencyFix(selection, official, scan).then(value => {
       if (active) setPreview(value);
     }, () => { if (active) setFailed(true); });
     return () => { active = false; };
-  }, [doc, scan, stale, pending, done, preview, request, official]);
+  }, [doc, scan, stale, pending, done, preview, request, official, snapshot.draft]);
 
   const close = <button type="button" className="text-button" onClick={onClose}>{c.close}</button>;
   if (done) {
@@ -108,8 +113,8 @@ export function ConsistencyPreview({ doc, snapshot, lang, request, official, sca
               else next.add(p.segmentIndex);
               setExcluded(next);
             }} />
-            <span>{fill(c.jumpSegment, { n: p.segmentIndex + 1 })} · <del>{p.oldSurface}</del> → <strong>{p.replacement}</strong>
-              <small>{preview?.segments.get(p.segmentIndex)?.target}</small>
+            <span>{fill(c.jumpSegment, { n: p.segmentIndex + 1 })} · <del>{p.docSpan.text}</del> → <strong>{p.replacement}</strong>
+              <small>{p.segment.target}</small>
             </span>
           </label>)}
         </div>

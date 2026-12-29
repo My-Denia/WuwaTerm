@@ -1,6 +1,6 @@
 // Thin async WASM adapter for zero-LLM cross-segment consistency LQA scanning
 // and safe deterministic previewed propagation backed by the shared Core Rust
-// text kernel (`consistency-lqa-v1`, 0.3.0), plus synchronous session
+// text kernel (`consistency-lqa-v1`), plus synchronous session
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
 import type { RuntimeRecord } from './long-review.ts';
@@ -75,51 +75,6 @@ export function normalizeSourceKey(text: string): string {
 /** NFKC-normalized lookup key matching Core's `consistency-lqa-v1` official collision gate. */
 function collisionKey(surface: string): string {
   return normalizeSourceKey(surface.normalize('NFKC'));
-}
-
-// Mirrors the `consistency-lqa-v1` kernel's word-character class (normalize.rs): ASCII
-// alphanumerics plus `-`, `'`, `’`, `_` and the Latin ranges, so an ASCII source term like
-// `cat` never matches inside `category` while CJK terms stay plain substrings.
-function isKernelWordCode(code: number): boolean {
-  return (code >= 0x30 && code <= 0x39)
-    || (code >= 0x41 && code <= 0x5a)
-    || (code >= 0x61 && code <= 0x7a)
-    || code === 0x27 || code === 0x2d || code === 0x5f || code === 0x2019
-    || (code >= 0xc0 && code <= 0xd6)
-    || (code >= 0xd8 && code <= 0xf6)
-    || (code >= 0xf8 && code <= 0x24f)
-    || (code >= 0x1e00 && code <= 0x1eff);
-}
-
-/** ASCII-only case folding, exactly the kernel's `ascii_case_insensitive` automaton. */
-function asciiFold(text: string): string {
-  return text.replace(/[A-Z]/gu, c => c.toLowerCase());
-}
-
-/**
- * Whether `termSource` actually occurs in `segmentSource`, matching the kernel's
- * `consistency-lqa-v1` source hit rule (scan.rs): the trimmed term matched literally against
- * the raw text, ASCII case-insensitively only (so `CAFÉ` misses `café`, `New  York` misses
- * `New York` and `ｃａｔ` misses `cat`), with word boundaries around word characters (so
- * `cat` misses `category` but matches `cat①`). Collision keys keep their own NFKC rule.
- */
-export function sourceTermOccursIn(segmentSource: string, termSource: string): boolean {
-  const needle = termSource.trim();
-  if (!needle) return false;
-  const folded = asciiFold(needle);
-  const haystack = asciiFold(segmentSource);
-  const startsWord = isKernelWordCode(needle.charCodeAt(0));
-  const endsWord = isKernelWordCode(needle.charCodeAt(needle.length - 1));
-  for (let from = 0; from + needle.length <= haystack.length; from += 1) {
-    const start = haystack.indexOf(folded, from);
-    if (start < 0) return false;
-    const end = start + needle.length;
-    const before = start > 0 ? segmentSource.charCodeAt(start - 1) : -1;
-    const after = end < segmentSource.length ? segmentSource.charCodeAt(end) : -1;
-    if (!((startsWord && isKernelWordCode(before)) || (endsWord && isKernelWordCode(after)))) return true;
-    from = start;
-  }
-  return false;
 }
 
 function isOfficialTermIndex(value: OfficialTermIndex | readonly KnownOfficialTerm[]): value is OfficialTermIndex {
@@ -334,6 +289,7 @@ export type ConsistencyScanOptions = {
 };
 
 export type ConsistencyScanResult = {
+  readonly reviewed?: PreparedSnapshot;
   issues: ConsistencyIssue[];
   inconsistencies: SourceInconsistencyIssue[];
   termbaseDrifts: TermbaseDriftIssue[];
@@ -371,7 +327,7 @@ export type ConsistencySegmentPatch = {
   segmentIndex: number;
   docSpan: Span;
   replacement: string;
-  oldSurface: string;
+  segment: ConsistencySegment;
 };
 
 export type ConsistencyPropagationPlan = {
@@ -431,6 +387,11 @@ function locateJumpSpan(segStart: ScalarOffset, localText: string, needle: strin
 }
 
 type PreparedSnapshot = {
+  revision: object;
+  draft: Draft;
+  termbaseEntries: ConsistencyScanOptions['termbaseEntries'];
+  officialTerms: ConsistencyScanOptions['officialTerms'];
+  segments: readonly ConsistencySegment[];
   snapshot: LqaSnapshot;
   sentEntries: Array<{
     entry: TermbaseEntry;
@@ -440,11 +401,17 @@ type PreparedSnapshot = {
   }>;
 };
 
-function buildLqaSnapshot(
-  segments: readonly ConsistencySegment[],
-  direction: TermbaseDirection,
-  options: ConsistencyScanOptions,
+function prepareReview(
+  draft: Draft, options: ConsistencyScanOptions, scan?: ConsistencyScanResult | null,
 ): PreparedSnapshot {
+  const revision = documentOf(draft).revision;
+  const prior = scan?.reviewed;
+  const { termbaseEntries, officialTerms } = options;
+  if (prior && prior.revision === revision && prior.draft === draft
+    && prior.termbaseEntries === termbaseEntries && prior.officialTerms === officialTerms) return prior;
+
+  const segments = extractConsistencySegments(draft);
+  const direction = directionOf(draft);
   const officialIndex = options.officialTerms
     ? (isOfficialTermIndex(options.officialTerms) ? options.officialTerms : buildOfficialTermIndex(options.officialTerms))
     : EMPTY_OFFICIAL_INDEX;
@@ -506,6 +473,7 @@ function buildLqaSnapshot(
   }
 
   return {
+    revision, draft, segments, termbaseEntries, officialTerms,
     snapshot: {
       direction,
       segments: segments.map(seg => ({
@@ -531,22 +499,17 @@ function observedSpan(base: ScalarOffset, text: string, start: number, end: numb
   };
 }
 
-// ---- Core 0-LLM WASM Consistency Scanner ----
-
-/**
- * Pure 0-LLM scan over already-extracted translated segments, delegated to the
- * shared Core Rust WASM kernel (`consistency-lqa-v1`).
- */
-export async function scanConsistencySegments(
-  segments: readonly ConsistencySegment[],
-  direction: TermbaseDirection,
+/** Keep exactly the prepared inputs from the scan the user is inspecting. */
+export async function scanConsistencyLqa(
+  draft: Draft,
   options: ConsistencyScanOptions = {},
 ): Promise<ConsistencyScanResult> {
+  const reviewed = prepareReview(draft, options);
+  const { segments, snapshot, sentEntries } = reviewed;
   if (segments.length === 0) {
     return { issues: [], inconsistencies: [], termbaseDrifts: [], scannedSegments: 0, truncated: false };
   }
 
-  const { snapshot, sentEntries } = buildLqaSnapshot(segments, direction, options);
   const scan = await wasmLqaScan(snapshot, options.signal);
   if (!scan.ok) {
     if (scan.error.code === 'request_limit') {
@@ -634,6 +597,7 @@ export async function scanConsistencySegments(
   }
 
   return {
+    reviewed,
     issues: [...inconsistencies, ...termbaseDrifts],
     inconsistencies,
     termbaseDrifts,
@@ -642,58 +606,18 @@ export async function scanConsistencySegments(
   };
 }
 
-/**
- * Skip list shown when a personal term collides with an official one: only segments whose
- * source really contains the term, keeping the kernel's reason order (protected before
- * official_collision). Unrelated segments never appear.
- */
-export function officialCollisionSkips(
-  segments: readonly ConsistencySegment[],
-  termSource: string,
-): ConsistencySkippedSegment[] {
-  return segments
-    .filter(seg => sourceTermOccursIn(seg.source, termSource))
-    .map(seg => ({
-      segmentIndex: seg.index,
-      reason: seg.protected ? 'protected' as const : 'official_collision' as const,
-    }));
-}
-
-/** Runs the full 0-LLM cross-segment consistency LQA scan directly on a workbench `Draft`. */
-export function scanConsistencyLqa(
-  draft: Draft,
-  options: ConsistencyScanOptions = {},
-): Promise<ConsistencyScanResult> {
-  return scanConsistencySegments(extractConsistencySegments(draft), directionOf(draft), options);
-}
-
-// ---- Safe Deterministic Propagation ----
-
-/**
- * Computes an exact, deterministic propagation plan on the LIVE draft via the
- * shared Core Rust WASM kernel (`lqa_plan_v1`). Every segment whose old
- * rendering cannot be uniquely and safely located is skipped explicitly.
- */
+/** A stale or absent scan never authorizes reuse of a different manuscript. */
 export async function planConsistencyPropagation(
   draft: Draft,
   request: ConsistencyPropagationRequest,
   options: ConsistencyScanOptions = {},
+  scan?: ConsistencyScanResult | null,
 ): Promise<ConsistencyPropagationPlan> {
-  return planConsistencyPropagationFromExtraction(draft, extractConsistencySegments(draft), request, options);
-}
-
-/** `planConsistencyPropagation` over an extraction already computed for the same immutable draft. */
-export async function planConsistencyPropagationFromExtraction(
-  draft: Draft,
-  segments: readonly ConsistencySegment[],
-  request: ConsistencyPropagationRequest,
-  options: ConsistencyScanOptions = {},
-): Promise<ConsistencyPropagationPlan> {
+  const { segments, snapshot, sentEntries } = prepareReview(draft, options, scan);
   if (segments.length === 0) {
     return { patches: [], appliedSegments: [], skippedSegments: [] };
   }
 
-  const { snapshot, sentEntries } = buildLqaSnapshot(segments, directionOf(draft), options);
   let source = '';
   let replacement = '';
 
@@ -723,12 +647,11 @@ export async function planConsistencyPropagationFromExtraction(
     replacement = live.expectedTarget;
   }
 
-  const snapIdxBySegIndex = new Map<number, number>(segments.map((seg, idx) => [seg.index, idx]));
   const missingSkipped: ConsistencySkippedSegment[] = [];
   const selectedSnapIndices: number[] = [];
   const explicitSelection = Array.isArray(request.segmentIndices);
-
   if (explicitSelection) {
+    const snapIdxBySegIndex = new Map(segments.map((seg, idx) => [seg.index, idx]));
     for (const segIdx of request.segmentIndices!) {
       const snapIdx = snapIdxBySegIndex.get(segIdx);
       if (snapIdx === undefined) {
@@ -737,17 +660,7 @@ export async function planConsistencyPropagationFromExtraction(
         selectedSnapIndices.push(snapIdx);
       }
     }
-  } else {
-    // No explicit selection: only segments whose source really contains the term may reach
-    // the kernel. The kernel classifies every submitted segment (official collision before
-    // source matching), so unrelated segments would otherwise be reported as collisions.
-    for (let i = 0; i < segments.length; i += 1) {
-      if (sourceTermOccursIn(segments[i]!.source, source)) selectedSnapIndices.push(i);
-    }
-  }
-
-  if (selectedSnapIndices.length === 0) {
-    return { patches: [], appliedSegments: [], skippedSegments: missingSkipped };
+    if (!selectedSnapIndices.length) return { patches: [], appliedSegments: [], skippedSegments: missingSkipped };
   }
 
   const res = await wasmLqaPlan(
@@ -755,7 +668,7 @@ export async function planConsistencyPropagationFromExtraction(
       snapshot,
       source,
       replacement,
-      segment_indices: selectedSnapIndices,
+      segment_indices: explicitSelection ? selectedSnapIndices : 'matching',
     },
     options.signal,
   );
@@ -783,7 +696,7 @@ export async function planConsistencyPropagationFromExtraction(
         text: patch.expected_slice,
       },
       replacement: patch.replacement,
-      oldSurface: patch.expected_slice,
+      segment: seg,
     });
     appliedSegments.push(seg.index);
   }
