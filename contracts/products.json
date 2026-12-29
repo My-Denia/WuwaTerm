@@ -4,21 +4,21 @@
     {
       "id": "core",
       "release": {
-        "version": "1.0.16",
-        "tag": "v1.0.16",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.16",
-        "source_commit": "77fb010c4420d7c565916b80643458988ba04f0c",
+        "version": "1.0.17",
+        "tag": "v1.0.17",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.17",
+        "source_commit": "4677afaa5aa473decc0cf003598d021d0335e67c",
         "asset_sha256": {
-          "release-manifest.json": "b695e5d12414ef2ff9a8d9be33f17874b596e4f91d4780af16e526c2ccf0561b",
-          "SHA256SUMS": "f9d2665424ae546e09954b797b51a9f74ed25ed2adc807cf27ea3b930d01ff17",
-          "wuwaterm-1.0.16-py3-none-any.whl": "a6e45dfbb2df792f75e52fff7ca654ad5755a2bf418426eb632ec3bff37efc6c",
-          "wuwaterm-1.0.16.tar.gz": "c91a0b823eed0a53705ffecdd49fb6c3acf0e2b8fc3144116d4baabfbad17c30",
-          "wuwaterm-core-1.0.16-linux-x64.tar.gz": "44eba6b5761b164170aa8ac8154c00937eb4420c78acc5f161ff4b0183ad1c3c",
-          "wuwaterm-core-1.0.16-windows-x64.zip": "2f3fb0cff7f3dcf2ddd2d4d5bd17a4e9ac9770002a9a18dd3a9cddc2a3f9f352",
-          "wuwaterm-selfhost-1.0.16.tar.gz": "a0ea5440884f6cbe62585242ba109d1406194217c662153a36022db06365cb9f",
-          "wuwaterm-text-kernel-wasm-1.0.16.tar.gz": "6982f4b03815b38d7b8a0fc5ff7d9f7481188beddc47341ca9a096efea4546ec",
-          "wuwaterm_text_kernel-0.4.23-cp311-abi3-manylinux_2_34_x86_64.whl": "8ee42c0ef55c1b6e696fbbe1b4d3f2b81e29ded69e9db72786e503c16c8b4ba9",
-          "wuwaterm_text_kernel-0.4.23-cp311-abi3-win_amd64.whl": "797cab6d0a8d95efeb9bfac3a60a81f2fd228b1ae2e08fb854966fa1e1ddf112"
+          "release-manifest.json": "bfaca3a276a4f7191713bd675e57b5230edd1d71cf99509b7c771d4e9a50b488",
+          "SHA256SUMS": "1ae259e5e627fe11fc4f76a7760f47464e0c438d9ccfa25f14319c4972bb9244",
+          "wuwaterm-1.0.17-py3-none-any.whl": "fe915c80bf16fda3447fd4ba87fbf66116fa53d5827600e5262a6b9b384a934c",
+          "wuwaterm-1.0.17.tar.gz": "3f1805d10ea8454a23253242133c7370b871882df424516ff077e4003ca49e63",
+          "wuwaterm-core-1.0.17-linux-x64.tar.gz": "33dfdf34909951001e690ab827ae2fd3926acc5e9b7ad88dcff1dcb8b2301870",
+          "wuwaterm-core-1.0.17-windows-x64.zip": "1a9cf2e472ed8e180c38120586e9087a898d9ba0c6ca5af79cb34812ad14f483",
+          "wuwaterm-selfhost-1.0.17.tar.gz": "a9b6fe07e029f16e908ac5b71b4202bbc5f87e558c2eb40d3181532da3649335",
+          "wuwaterm-text-kernel-wasm-1.0.17.tar.gz": "bf3e0e8782182828f3047b3d15749051bfd9d3e1b38d6d8edc777f6cca37bc93",
+          "wuwaterm_text_kernel-0.4.24-cp311-abi3-manylinux_2_34_x86_64.whl": "35b7cbd2d3f29eec211d57704cef9d0f75bacc09cfb15d99ccc8fcaba49fc40e",
+          "wuwaterm_text_kernel-0.4.24-cp311-abi3-win_amd64.whl": "9f3a7d6fd86e0a5a1efaba24b453f9ccf5e1c5dc4b2e9e63c2fc2bdb6edda215"
         }
       }
     },
