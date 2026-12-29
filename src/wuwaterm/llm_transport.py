@@ -399,20 +399,34 @@ def require_nonblank_llm_output(content: str) -> str:
 _require_nonblank_llm_output = require_nonblank_llm_output
 
 
-def extract_llm_content(data: Any) -> str:
+def _first_choice(data: Any) -> dict[str, Any] | None:
     if not isinstance(data, dict):
         raise ValueError("LLM response is not an object")
+    # A gateway may close a failed request with model="error", a diagnostic
+    # as content, "stop" and [DONE]. Never inspect the user's prose for it.
+    if data.get("error") or data.get("model") == "error":
+        raise _UpstreamStreamError("the provider reported an error")
     choices = data["choices"]
-    if not isinstance(choices, list) or not choices:
-        raise ValueError("LLM response has no choices")
+    if not isinstance(choices, list):
+        raise ValueError("invalid LLM choices")
+    if not choices:
+        return None  # A usage-only stream event.
     first = choices[0]
     if not isinstance(first, dict):
         raise ValueError("LLM choice is not an object")
     finish_reason = first.get("finish_reason")
     if finish_reason is not None and not isinstance(finish_reason, str):
         raise ValueError("invalid finish reason")
-    if finish_reason in _INTERRUPTED_FINISH_REASONS:
+    if first.get("error") or finish_reason in _INTERRUPTED_FINISH_REASONS:
         raise _UpstreamStreamError("the provider interrupted its answer")
+    return first
+
+
+def extract_llm_content(data: Any) -> str:
+    first = _first_choice(data)
+    if first is None:
+        raise ValueError("LLM response has no choices")
+    finish_reason = first.get("finish_reason")
     message = first["message"]
     if not isinstance(message, dict):
         raise ValueError("LLM message is not an object")
@@ -1132,10 +1146,9 @@ async def _read_streamed_answer(
                     raise ValueError("stream closed without a choice finish reason")
                 return body
             event = json.loads(data)
-            if event.get("error"):
-                raise _UpstreamStreamError("the provider reported an error")
+            choice = _first_choice(event)
             body["usage"] = event.get("usage") or body["usage"]
-            for choice in event["choices"][:1]:
+            if choice is not None:
                 delta = choice.get("delta") or {}
                 if answer["finish_reason"] is not None:
                     raise ValueError("unexpected choice after stream finish")
