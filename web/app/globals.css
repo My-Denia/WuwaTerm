@@ -920,7 +920,7 @@ footer div { display:flex; gap:20px; }
 .context-popover { pointer-events:auto; position:fixed; top:84px; left:max(12px, calc(50% - 210px)); width:min(420px, calc(100vw - 24px)); max-height:min(74dvh, 580px); display:flex; flex-direction:column; border:1px solid var(--line-strong); border-radius:12px; background:var(--surface); color:var(--text); box-shadow:0 14px 36px var(--shadow); overflow:hidden; }
 .context-popover-head { display:flex; align-items:flex-start; justify-content:space-between; gap:10px; padding:12px 14px; border-bottom:1px solid var(--line); background:var(--raised); flex:0 0 auto; }
 .context-popover-title-block { min-width:0; flex:1 1 auto; display:grid; gap:6px; }
-.context-popover-surface { font-size:16px; line-height:1.35; overflow-wrap:anywhere; }
+.context-popover-surface { font-size:16px; line-height:1.35; overflow-wrap:anywhere; max-height:2.7em; overflow:auto; overscroll-behavior:contain; }
 .context-popover-badges { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
 .context-provenance-badge { display:inline-flex; align-items:center; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; border:1px solid var(--neutral-line); background:var(--neutral-bg); color:var(--neutral-text); }
 .context-provenance-badge[data-provenance="official_confirmed"] { border-color:var(--ok-line); background:var(--ok-bg); color:var(--ok-text); }
@@ -964,8 +964,12 @@ footer div { display:flex; gap:20px; }
 .context-edit-range { font-size:13px; color:var(--muted); }
 .context-apply-list { min-height:72px; overflow-y:auto; overscroll-behavior:contain; border-block:1px solid var(--line); }
 .context-apply-list .context-apply-row { display:flex; gap:8px; align-items:baseline; cursor:pointer; padding:10px 6px; margin:0; font-size:14px; line-height:1.55; font-weight:400; }
-.context-apply-row + .context-apply-row { border-top:1px solid var(--line); }
-.context-apply-row:has(:checked) { background:var(--raised); }
+.context-popover-body[hidden] { display:none; }
+.context-apply-item + .context-apply-item { border-top:1px solid var(--line); }
+.context-apply-item:has(:checked) { background:var(--raised); }
+.context-original { font-size:13px; white-space:pre-line; color:var(--muted); margin:0; padding:0 6px 10px 28px; overflow-wrap:anywhere; }
+.context-original summary { cursor:pointer; }
+.context-apply-item:has(.context-original) .context-apply-row { padding-bottom:3px; }
 .context-apply-row small { font-variant-numeric:tabular-nums; color:var(--muted); }
 .context-apply-row span { flex:1; min-width:0; overflow-wrap:anywhere; }
 .context-apply-row del { color:var(--danger); }
@@ -977,4 +981,9 @@ footer div { display:flex; gap:20px; }
   .context-popover { top:auto !important; left:0 !important; right:0 !important; bottom:0 !important; width:100% !important; max-width:100% !important; max-height:76dvh; border-radius:16px 16px 0 0; border-left:0; border-right:0; border-bottom:0; }
   .context-popover-close { width:40px; height:40px; min-height:40px; min-width:40px; }
   .stream-adopt-btn { min-height:40px; }
+}
+@media(max-height:500px) {
+  .context-popover { max-height:calc(100dvh - 24px); }
+  .context-popover-head,.context-popover-body { padding-block:8px; }
+  .context-apply-preview { gap:4px; }
 }
