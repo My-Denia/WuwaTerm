@@ -34,8 +34,15 @@ test('a translation edited while in flight is offered, never written over the ed
 
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
-  await page.locator('#review-source').fill('今汐来了。\n\n声骸觉醒。');
-  await page.locator('.manuscript-editor-pane form button[type="submit"]').click();
+  await page.setViewportSize({ width: 320, height: 568 });
+  const source = page.locator('#review-source');
+  const submit = page.locator('.manuscript-editor-pane form button[type="submit"]');
+  const top = await source.evaluate(el => el.getBoundingClientRect().top + scrollY);
+  await source.fill('今汐来了。\n\n声骸觉醒。');
+  await expect(submit).toBeInViewport({ ratio: 1 });
+  expect(await source.evaluate(el => el.getBoundingClientRect().top + scrollY)).toBeCloseTo(top, 0);
+  await submit.click();
+  await expect(page.locator('#review-target')).toBeInViewport();
   await page.locator('#review-target').fill('Manual draft kept.');
 
   const readyBanner = page.getByTestId('stream-ready-banner');
@@ -180,8 +187,13 @@ for (const [label, viewport] of [
       await switchTo(page, '中文');
     }
 
-    await page.locator('#review-source').fill('夜归');
+    await page.locator('#review-source').fill('Midnight Rangers');
     expect(inspectRequests).toHaveLength(0);
+    await page.getByTestId('inspect-selection').click();
+    await expect.poll(() => inspectRequests[0]?.surface).toBe('Midnight Rangers');
+    await page.getByTestId('context-popover-close').click();
+
+    await page.locator('#review-source').fill('夜归');
     await page.getByTestId('inspect-selection').click();
 
     const popover = page.getByTestId('context-popover');
