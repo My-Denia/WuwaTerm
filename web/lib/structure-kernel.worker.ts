@@ -32,6 +32,7 @@ import {
   type FormatsSrtQaRequest,
   type FormatsValidateSlotsData,
   type FormatsValidateSlotsRequest,
+  type LqaPlanSelection,
   type LqaPlanWithoutExpectedTarget,
   type LqaReport,
   type LqaSnapshot,
@@ -55,16 +56,6 @@ export type StructureCheckWorkerRequest = TextKernelWorkerBaseRequest & {
   maxFindings: number;
 };
 
-/** A conflict location always comes from the scan that produced it. */
-export type TextKernelLqaScanReply = { scan: ReviewResult<LqaReport>; sessionKey: string };
-
-/** Selection fields of a plan; the snapshot is omitted when `sessionKey` names a live session. */
-export type LqaPlanSelectionRequest = {
-  source: string;
-  replacement: string;
-  segment_indices: number[];
-};
-
 export type TextKernelWorkerRequest =
   | StructureCheckWorkerRequest
   | (TextKernelWorkerBaseRequest & { op: 'warmup' })
@@ -81,7 +72,7 @@ export type TextKernelWorkerRequest =
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_parse_rows'; request: Rfc4180ParseRowsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'rfc4180_format_rows'; request: Rfc4180FormatRowsRequest })
   | (TextKernelWorkerBaseRequest & { op: 'lqa_scan'; request: LqaSnapshot })
-  | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelectionRequest; snapshot?: LqaSnapshot; snapshotKey?: string; sessionKey?: string });
+  | (TextKernelWorkerBaseRequest & { op: 'lqa_plan'; request: LqaPlanSelection; snapshot?: LqaSnapshot; sessionKey?: number });
 
 export type StructureKernelWorkerFailureReason =
   | 'wasm_load_failed'
@@ -101,7 +92,7 @@ export type TextKernelWorkerResult =
   | FormatsResult<FormatsValidateSlotsData>
   | FormatsResult<Rfc4180ParseRowsData>
   | FormatsResult<Rfc4180FormatRowsData>
-  | TextKernelLqaScanReply
+  | ReviewResult<LqaReport>
   | ReviewResult<LqaPlanWithoutExpectedTarget>
   | Record<string, never>;
 
@@ -120,7 +111,7 @@ class KernelFailure extends Error {
 let kernel: WuwaTermTextKernel;
 const sessions = createKernelSessions();
 
-async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernelWorkerRequest): Promise<TextKernelWorkerResult> {
+function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernelWorkerRequest): TextKernelWorkerResult {
   const op = req.op ?? 'structure_check';
   if (op === 'warmup') {
     return { version: kernel.version().version };
@@ -189,8 +180,7 @@ async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernel
   }
   if (op === 'lqa_scan') {
     const scanReq = req as Extract<TextKernelWorkerRequest, { op: 'lqa_scan' }>;
-    const { result: scan, sessionKey } = await scanLqaSession(sessions, kernel, scanReq.request);
-    return { scan, sessionKey };
+    return scanLqaSession(sessions, kernel, scanReq.request, req.id);
   }
   if (op === 'lqa_plan') {
     const planReq = req as Extract<TextKernelWorkerRequest, { op: 'lqa_plan' }>;
@@ -200,21 +190,18 @@ async function dispatchKernelRequest(kernel: WuwaTermTextKernel, req: TextKernel
       throw new KernelFailure('handle_miss', 'LQA session is not cached');
     }
     if (planReq.snapshot) {
-      return planLqaWithSnapshot(sessions, kernel, planReq.snapshot, planReq.request, planReq.snapshotKey);
+      return planLqaWithSnapshot(sessions, kernel, planReq.snapshot, planReq.request, req.id);
     }
     throw new KernelFailure('handle_miss', 'LQA plan has neither a snapshot nor a session');
   }
   throw new KernelFailure('execution_failed', `Unknown kernel operation: ${String(op)}`);
 }
 
-// One WASM instance, one handle table: serialize requests so an interleaved
-// async key computation can never free another request's session mid-flight.
-let kernelQueue: Promise<void> = Promise.resolve();
-
-async function handleMessage(req: TextKernelWorkerRequest): Promise<void> {
+// Every operation now completes inside a single worker message event.
+function handleMessage(req: TextKernelWorkerRequest): void {
   try {
     if (!kernel) throw new KernelFailure('wasm_load_failed', 'Missing editor module');
-    const result = await dispatchKernelRequest(kernel, req);
+    const result = dispatchKernelRequest(kernel, req);
     const reply: TextKernelWorkerResponse = { id: req.id, ok: true, result };
     self.postMessage(reply);
   } catch (error) {
@@ -233,5 +220,5 @@ self.addEventListener('message', (event: MessageEvent<WebAssembly.Module | TextK
     kernel = new WuwaTermTextKernel(new WebAssembly.Instance(req));
     return;
   }
-  kernelQueue = kernelQueue.then(() => handleMessage(req)).catch(() => {});
+  handleMessage(req);
 });

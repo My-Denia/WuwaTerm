@@ -11,7 +11,6 @@ import {
   officialTargetForDirection,
   planConsistencyPropagation,
   scanConsistencyLqa,
-  sourceTermOccursIn,
 } from '../lib/consistency-lqa.ts';
 import { Document } from '../lib/ownership.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
@@ -454,7 +453,7 @@ test('official collision preview and planning only select segments whose source 
   assert.deepEqual(preview.plan.patches, []);
   assert.deepEqual(preview.plan.skippedSegments, [{ segmentIndex: 7, reason: 'official_collision' }]);
 
-  // The kernel sees only that segment, so it can no longer mark all 25 as official collisions.
+  // Automatic matching excludes unrelated segments before the conflict check.
   const plan = await planConsistencyPropagation(draft, request, { termbaseEntries: [entry], officialTerms });
   assert.deepEqual(plan.patches, []);
   assert.deepEqual(plan.skippedSegments, [{ segmentIndex: 7, reason: 'official_collision' }]);
@@ -483,15 +482,6 @@ test('official collision preview and planning only select segments whose source 
 });
 
 test('ASCII source terms respect kernel word boundaries in collision previews and plans', async () => {
-  assert.equal(sourceTermOccursIn('category note', 'cat'), false);
-  assert.equal(sourceTermOccursIn('The CAT sat.', 'cat'), true);
-  assert.equal(sourceTermOccursIn('共鸣者：唯一。', '共鸣者'), true);
-  // Kernel source-hit rule: raw literal text, ASCII case folding only, raw boundaries.
-  assert.equal(sourceTermOccursIn('cat①', 'cat'), true);
-  assert.equal(sourceTermOccursIn('CAFÉ', 'café'), false);
-  assert.equal(sourceTermOccursIn('New  York', 'New York'), false);
-  assert.equal(sourceTermOccursIn('ｃａｔ', 'cat'), false);
-
   const officialTerms = [{ zh: 'cat', en: '猫' }];
   const index = buildOfficialTermIndex(officialTerms);
   const entry = makeTermbaseEntry({ id: 'tb-cat', source: 'cat', target: '猫', direction: 'en' });
@@ -524,5 +514,10 @@ test('a manuscript over the request limit says the check is partial instead of a
   const draft = makeDraft(lines('心：第', '长'), lines('Heart: Line ', 'x'));
   assert.equal((await scanConsistencyLqa(draft)).truncated, true);
   const plan = await planConsistencyPropagation(draft, { kind: 'source_rendering_inconsistency', source: '心', chosenTarget: 'Hsin' });
-  assert.deepEqual([plan.truncated, plan.patches.length, plan.skippedSegments.length], [true, 0, 3000]);
+  // No scan means no claim that an arbitrary segment contained this name.
+  assert.deepEqual([plan.truncated, plan.patches.length, plan.skippedSegments.length], [true, 0, 0]);
+  const explicit = await planConsistencyPropagation(draft, {
+    kind: 'source_rendering_inconsistency', source: '心', chosenTarget: 'Hsin', segmentIndices: [2, 4],
+  });
+  assert.deepEqual(explicit.skippedSegments, [2, 4].map(segmentIndex => ({ segmentIndex, reason: 'truncated' })));
 });

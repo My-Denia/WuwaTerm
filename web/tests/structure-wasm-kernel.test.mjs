@@ -36,7 +36,6 @@ import {
   exportFormatsFromSession,
   exportProofsheetFromSession,
   formatsDocumentKey,
-  lqaSnapshotKey,
   planLqaSession,
   reconfigureFormatsSession,
   releaseFormatsSession,
@@ -628,21 +627,21 @@ test('kernel session cache keeps one LQA and one formats handle, frees on switch
   );
 
   // Twenty different LQA snapshots: scan reuses/frees the one session, plan hits
-  // it only for the same content key.
+  // it only for the very same snapshot.
   for (let i = 0; i < 20; i += 1) {
     const snapshot = {
       direction: 'en',
       segments: [{ source: `心${i}：来了。`, target: `Heart${i}: Here.` }],
     };
-    const { result, sessionKey } = await scanLqaSession(sessions, kernel, snapshot);
+    const result = scanLqaSession(sessions, kernel, snapshot);
     assert.deepEqual(result, kernel.lqaScan(snapshot), `scan ${i} must equal the stateless scan`);
     const selection = { source: `心${i}`, replacement: `Hsin${i}`, segment_indices: [0] };
     assert.deepEqual(
-      planLqaSession(sessions, kernel, selection, sessionKey),
+      planLqaSession(sessions, kernel, selection, snapshot),
       kernel.lqaPlan({ snapshot, ...selection, omit_expected_target: true }),
       `plan ${i} must equal the stateless plan`,
     );
-    assert.equal(planLqaSession(sessions, kernel, selection, `${sessionKey}-stale`), null);
+    assert.equal(planLqaSession(sessions, kernel, selection, { ...snapshot }), null);
   }
 
   // Identical bytes under a different file name are a different document: the
@@ -663,16 +662,29 @@ test('kernel session cache keeps one LQA and one formats handle, frees on switch
   assert.equal(reopened.ok, true);
 });
 
-test('lqaSnapshotKey reuses the digest for the same immutable snapshot object', async () => {
-  const snapshot = {
-    direction: 'en',
-    segments: [{ source: '心：来了。', target: 'Heart: Here.' }],
-  };
-  const first = lqaSnapshotKey(snapshot);
-  const second = lqaSnapshotKey(snapshot);
-  assert.equal(first, second);
-  assert.equal(await first, await second);
-  assert.equal(await lqaSnapshotKey({ ...snapshot }), await first);
+test('a selection travels alone only to its own worker session, with one recovery after eviction', async () => {
+  const snapshot = { direction: 'en', segments: [{ source: '心：来了。', target: 'Heart: Here.' }] };
+  const selection = { source: '心', replacement: 'Hsin', segment_indices: 'matching' };
+  const ops = [];
+  const client = createStructureKernelClient({
+    workerFactory: () => new FakeWorker((req, worker) => {
+      ops.push(req);
+      const answer = req.sessionKey === 1
+        ? { ok: false, reason: 'handle_miss' }
+        : { ok: true, result: { ok: true, data: {} } };
+      worker.emit('message', { data: { ...answer, id: req.id } });
+    }),
+  });
+  await client.lqaScan(snapshot);
+  await client.lqaPlan({ snapshot, ...selection });
+  await client.lqaPlan({ snapshot, ...selection });
+  await client.lqaPlan({ snapshot: { ...snapshot }, ...selection });
+  assert.deepEqual(ops.map(o => [o.op, !!(o.request.segments || o.snapshot), o.sessionKey]), [
+    ['lqa_scan', true, undefined], ['lqa_plan', false, 1], ['lqa_plan', true, undefined],
+    ['lqa_plan', false, 3], ['lqa_plan', true, undefined],
+  ]);
+  assert.equal(ops[2].snapshot, snapshot);
+  client.dispose();
 });
 
 test('structure kernel worker reuses one LQA session and one formats document across requests and misses stale keys', async () => {
@@ -779,14 +791,14 @@ test('structure kernel worker reuses one LQA session and one formats document ac
     };
     const scan = await send({ op: 'lqa_scan', request: snapshot });
     assert.equal(scan.ok, true);
-    assert.equal(scan.result.scan.ok, true);
-    assert.deepEqual(scan.result.scan.data.variants['心'].hsin.positions, [[1, 0, 1, 0, 4]]);
-    assert.equal(typeof scan.result.sessionKey, 'string');
+    assert.equal(scan.result.ok, true);
+    assert.deepEqual(scan.result.data.variants['心'].hsin.positions, [[1, 0, 1, 0, 4]]);
+    assert.equal(typeof scan.id, 'number');
 
     const plan = await send({
       op: 'lqa_plan',
       request: { source: '心', replacement: 'Hsin', segment_indices: [0] },
-      sessionKey: scan.result.sessionKey,
+      sessionKey: scan.id,
     });
     assert.equal(plan.ok, true);
     assert.equal(plan.result.ok, true);
@@ -796,7 +808,7 @@ test('structure kernel worker reuses one LQA session and one formats document ac
     const stalePlan = await send({
       op: 'lqa_plan',
       request: { source: '心', replacement: 'Hsin', segment_indices: [0] },
-      sessionKey: `${scan.result.sessionKey}-stale`,
+      sessionKey: scan.id - 1,
     });
     assert.equal(stalePlan.ok, false);
     assert.equal(stalePlan.reason, 'handle_miss');
@@ -808,6 +820,11 @@ test('structure kernel worker reuses one LQA session and one formats document ac
     });
     assert.equal(planWithSnapshot.ok, true);
     assert.deepEqual(planWithSnapshot.result, plan.result);
+    const expired = await send({
+      op: 'lqa_plan', sessionKey: scan.id,
+      request: { source: '心', replacement: 'Hsin', segment_indices: 'matching' },
+    });
+    assert.equal(expired.reason, 'handle_miss');
   } finally {
     if (originalSelf === undefined) delete globalThis.self;
     else globalThis.self = originalSelf;

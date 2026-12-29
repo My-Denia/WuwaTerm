@@ -8,9 +8,7 @@
 import { sha256Hex } from './sha256.js';
 import { STRUCTURE_LIMITS } from './structure-check.js';
 import type {
-  LqaPlanSelectionRequest,
   StructureKernelWorkerFailureReason,
-  TextKernelLqaScanReply,
   TextKernelWorkerRequest,
   TextKernelWorkerResponse,
 } from './structure-kernel.worker.ts';
@@ -19,8 +17,6 @@ import {
   createKernelSessions,
   exportFormatsFromSession,
   exportProofsheetFromSession,
-  lqaSnapshotKey,
-  planLqaSession,
   planLqaWithSnapshot,
   reconfigureFormatsSession,
   releaseFormatsSession,
@@ -69,8 +65,8 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = '0fc6f43ec56cf55332cfb74ccf854025a9b9c094';
-export const STRUCTURE_KERNEL_WASM_SHA256 = '8398fe23fc87113e5ba7bd837893e385e99405e7f4ad40ed533aa5ab06623f05';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '2d6268067ee7d879cdb6c1aa1393dcba74f4a04a';
+export const STRUCTURE_KERNEL_WASM_SHA256 = 'b4d4bdd54b8865ebe1a01713010b4ccf7250b9396db22bbf8e3b06ab566a6bbe';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
@@ -116,9 +112,7 @@ export type StructureKernelClient = {
   rfc4180ParseRows(request: Rfc4180ParseRowsRequest, signal?: AbortSignal): Promise<TextKernelOutcome<FormatsResult<Rfc4180ParseRowsData>>>;
   rfc4180FormatRows(request: Rfc4180FormatRowsRequest, signal?: AbortSignal): Promise<TextKernelOutcome<FormatsResult<Rfc4180FormatRowsData>>>;
   lqaScan(request: LqaSnapshot, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaReport>>>;
-  lqaPlan(request: LqaPlanRequest, signal?: AbortSignal, snapshotKey?: string): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
-  /** Plans on the session named by `sessionKey`; `handle_miss` when it is gone. */
-  lqaPlanSelection(selection: LqaPlanSelectionRequest, sessionKey: string, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
+  lqaPlan(request: LqaPlanRequest, signal?: AbortSignal): Promise<TextKernelOutcome<ReviewResult<LqaPlanWithoutExpectedTarget>>>;
   dispose(): void;
 };
 
@@ -163,11 +157,11 @@ export function createStructureKernelClient(options: StructureKernelClientOption
   let nextId = 0;
   // Identity of the LQA session the Worker holds for this client; cleared
   // whenever the Worker (and with it every handle) is torn down.
-  let lqaSessionKey: string | null = null;
+  let review: { snapshot: WeakRef<LqaSnapshot>; id: number } | null = null;
   const pending = new Map<number, PendingRequest>();
 
   function teardownWorker(reason: LocalStructureFailureReason) {
-    lqaSessionKey = null;
+    review = null;
     if (worker) {
       try { worker.terminate(); } catch { /* ignore */ }
       worker = null;
@@ -334,40 +328,23 @@ export function createStructureKernelClient(options: StructureKernelClientOption
       return send<FormatsResult<Rfc4180FormatRowsData>>(base => ({ ...base, op: 'rfc4180_format_rows', request }), signal);
     },
     lqaScan(request: LqaSnapshot, signal?: AbortSignal) {
-      return send<TextKernelLqaScanReply>(base => ({ ...base, op: 'lqa_scan', request }), signal).then(outcome => {
-        if (!outcome.ok) return outcome;
-        lqaSessionKey = outcome.result.sessionKey;
-        return { ok: true as const, result: outcome.result.scan };
-      });
+      return send<ReviewResult<LqaReport>>(base => {
+        review = { snapshot: new WeakRef(request), id: base.id };
+        return { ...base, op: 'lqa_scan', request };
+      }, signal);
     },
-    lqaPlan(request: LqaPlanRequest, signal?: AbortSignal, snapshotKey?: string) {
-      const selection: LqaPlanSelectionRequest = {
-        source: request.source,
-        replacement: request.replacement,
-        segment_indices: request.segment_indices,
-      };
-      return send<ReviewResult<LqaPlanWithoutExpectedTarget>>(
-        base => ({
-          ...base,
-          op: 'lqa_plan',
-          request: selection,
-          snapshot: request.snapshot,
-          ...(snapshotKey === undefined ? {} : { snapshotKey }),
-        }),
-        signal,
-      );
-    },
-    lqaPlanSelection(selection: LqaPlanSelectionRequest, sessionKey: string, signal?: AbortSignal) {
-      if (!lqaSessionKey || lqaSessionKey !== sessionKey) {
-        return Promise.resolve({ ok: false, reason: 'handle_miss' } as const);
+    async lqaPlan({ snapshot, ...selection }: LqaPlanRequest, signal?: AbortSignal) {
+      if (review?.snapshot.deref() === snapshot) {
+        const sessionKey = review.id;
+        const planned = await send<ReviewResult<LqaPlanWithoutExpectedTarget>>(
+          base => ({ ...base, op: 'lqa_plan', request: selection, sessionKey }), signal,
+        );
+        if (planned.ok || planned.reason !== 'handle_miss') return planned;
       }
-      return send<ReviewResult<LqaPlanWithoutExpectedTarget>>(
-        base => ({ ...base, op: 'lqa_plan', request: selection, sessionKey }),
-        signal,
-      ).then(outcome => {
-        if (!outcome.ok && outcome.reason === 'handle_miss') lqaSessionKey = null;
-        return outcome;
-      });
+      return send<ReviewResult<LqaPlanWithoutExpectedTarget>>(base => {
+        review = { snapshot: new WeakRef(snapshot), id: base.id };
+        return { ...base, op: 'lqa_plan', request: selection, snapshot };
+      }, signal);
     },
     dispose(): void {
       if (disposed) return;
@@ -783,41 +760,19 @@ export function wasmRfc4180FormatRows(
 export function wasmLqaScan(request: LqaSnapshot, signal?: AbortSignal): Promise<ReviewResult<LqaReport>> {
   return runSharedOp(
     client => client.lqaScan(request, signal),
-    async kernel => (await scanLqaSession(directSessions, kernel, request)).result,
+    kernel => scanLqaSession(directSessions, kernel, request),
     signal,
   );
 }
 
-export async function wasmLqaPlan(
+export function wasmLqaPlan(
   request: LqaPlanRequest,
   signal?: AbortSignal,
 ): Promise<ReviewResult<LqaPlanWithoutExpectedTarget>> {
-  const selection = {
-    source: request.source,
-    replacement: request.replacement,
-    segment_indices: request.segment_indices,
-  };
-  // Only reuse the scan's session when the plan runs on exactly that snapshot;
-  // the key is content-derived, so a changed draft can never hit it.
-  const sessionKey = await lqaSnapshotKey(request.snapshot);
-  try {
-    return await runSharedOp(
-      client => typeof client.lqaPlanSelection === 'function'
-        ? client.lqaPlanSelection(selection, sessionKey, signal)
-        : Promise.resolve({ ok: false, reason: 'handle_miss' } as const),
-      kernel => {
-        const planned = planLqaSession(directSessions, kernel, selection, sessionKey);
-        if (!planned) throw new HandleMissError();
-        return planned;
-      },
-      signal,
-    );
-  } catch (error) {
-    if (!(error instanceof HandleMissError)) throw error;
-  }
+  const { snapshot, ...selection } = request;
   return runSharedOp(
-    client => client.lqaPlan(request, signal, sessionKey),
-    kernel => planLqaWithSnapshot(directSessions, kernel, request.snapshot, selection, sessionKey),
+    client => client.lqaPlan(request, signal),
+    kernel => planLqaWithSnapshot(directSessions, kernel, snapshot, selection),
     signal,
   );
 }
