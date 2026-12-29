@@ -1,4 +1,4 @@
-# Delivery checks for Core 1.0.17
+# Delivery checks for Core 1.0.17 and 1.0.18
 
 29 December 2026 • [Core 1.0.17](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.17) • [local Web 1.1.12](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.12) • [Windows 1.1.8](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.8)
 
@@ -113,6 +113,35 @@ steps and five disk reads. The Windows bursts finished before the periodic
 save timer fired, so those Windows writes were explicitly flushed. Linux
 also observed seven automatic timer firings. These checks do not measure
 hardware input methods, physical display latency or human editing time.
+
+## Follow-up for [Core 1.0.18](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.18)
+
+The new wheel fixes one kind of unnecessary retry on the first request
+to an endpoint. When the provider names a problem with message content,
+removing `thinking` cannot fix that message. A local HTTP server received
+two POSTs with 1.0.17 and one with 1.0.18 in all four combinations of
+400 / 422 and streaming / non-streaming. Neither version accepted the error
+as a translation. Eight controls retained the previous behavior, including
+one compatibility retry for an unnamed error. Request counts alone do not
+measure provider charges.
+
+- All ten published files matched the [build](https://github.com/My-Denia/WuwaTerm/actions/runs/52574404134).
+  The [promoted images](https://github.com/My-Denia/WuwaTerm/actions/runs/52576156257)
+  matched the manifest. All 42 earlier patch tags checked kept their digests.
+- The 20 recorded texts, 11 submissions, 21 injected failures and 13 cases
+  of missing or truncated Web resources gave the same results as 1.0.17.
+  Replaying responses locally did not require fresh provider calls.
+- The [Windows run](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/52576249989)
+  checked the 1.1.8 archive and used its matching client to launch the
+  released executables. After the first upgrade to 1.0.17, truncating the
+  1.0.18 download left 1.0.17 active. Completing the update, restarting,
+  switching back and forth offline and restoring the bundled Core preserved
+  the test dictionary and edited workfile. The editor stayed on 0.4.23.
+- On Linux, interrupting the update from a 3.8.0 dataset built by 0.33.0
+  left 13,083 terms and 3,146 entities available in 1.0.17. Restoring
+  connectivity and updating the same directory gave 13,990 terms and
+  5,050 entities on 4.0.0. Both database files matched the current build.
+  With current data, 1.0.17 → 1.0.18 → restart → 1.0.17 required no download.
 
 ## Maintenance boundary
 
