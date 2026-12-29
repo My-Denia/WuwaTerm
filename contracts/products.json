@@ -4,21 +4,21 @@
     {
       "id": "core",
       "release": {
-        "version": "1.0.12",
-        "tag": "v1.0.12",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.12",
-        "source_commit": "4478e470458535a04b28d9a8763adaa61a1d172f",
+        "version": "1.0.13",
+        "tag": "v1.0.13",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.13",
+        "source_commit": "9da6d54d22e746681ef5ec69a6ad4b793c75dcbc",
         "asset_sha256": {
-          "release-manifest.json": "d661dc1aee7c4b6f8b7a7f37c4558b15836f7c2adacb9f270a1f5c60b1e24c4e",
-          "SHA256SUMS": "e1f0658156daf3d7abf93fde738e9595b839f2d7cba08a291cfe44991949e7aa",
-          "wuwaterm-1.0.12-py3-none-any.whl": "0436a0e2b31070f782d72115b7122d14d135c70060f2ab8067aaef4661b28d7c",
-          "wuwaterm-1.0.12.tar.gz": "ff0c8b1a46f9e4d36a87447366c1215aabd4ef3e2ba1b6289cd7daad5116df64",
-          "wuwaterm-core-1.0.12-linux-x64.tar.gz": "08e002f17471d52ca09f93d24bb7079a69200bb6dcf8f8dc12c3046e737d8654",
-          "wuwaterm-core-1.0.12-windows-x64.zip": "e6dbe0181c187b776b2bd0d5fad50a7c4ea908fc047109d72bfbd3d35e500c74",
-          "wuwaterm-selfhost-1.0.12.tar.gz": "fbd0b2253501b1f1d5da14e1f0d68c2dfcfb137365bfd5723c117aa34ce82286",
-          "wuwaterm-text-kernel-wasm-1.0.12.tar.gz": "3c317cb77e1c3c1cd353fa6ff4a0ef900998bc12eddca94429d702193d476a0a",
-          "wuwaterm_text_kernel-0.4.20-cp311-abi3-manylinux_2_34_x86_64.whl": "b072328a8a319b8cd6a7b5fb6ba974630a7bcd2cd6711801b3430f552f79c4eb",
-          "wuwaterm_text_kernel-0.4.20-cp311-abi3-win_amd64.whl": "885629e0799ce0112f2068322c392dfae3b3ec7ab6c6944764c27130d0c04a00"
+          "release-manifest.json": "7a06a91308492fb42d96dc2a625aef736f58931fe540dfc30ac9ee31ba8a87af",
+          "SHA256SUMS": "437888d4c9fbebc33f08abff67f2c99c5547eb92d7239f3df883a2b0ec96f07e",
+          "wuwaterm-1.0.13-py3-none-any.whl": "bdc0f45ff47f0710d626d54f5db743e9a46b85fc37f1055af038e57112989d94",
+          "wuwaterm-1.0.13.tar.gz": "d8431a84162c2e8b8cfa692e4d0f7df4a168d72809cb14c71afd2aba4aa954c8",
+          "wuwaterm-core-1.0.13-linux-x64.tar.gz": "ff89b7ea5fc9253ba571fb097aacab205ad94be6763bb287ebd249ef1899f436",
+          "wuwaterm-core-1.0.13-windows-x64.zip": "f89d1a7704ac54df206e848518e027bc24a3ed71f18d95586da53b88d93d6fb2",
+          "wuwaterm-selfhost-1.0.13.tar.gz": "33759990ac9bd86e9f3a910e394f8434021a96830eb39b234cbf68876d47aa22",
+          "wuwaterm-text-kernel-wasm-1.0.13.tar.gz": "9cd1b773e8ceb045be30a9c86d83a5c3881feee7dc8a7ff349bac658ef1be9eb",
+          "wuwaterm_text_kernel-0.4.20-cp311-abi3-manylinux_2_34_x86_64.whl": "3cd3e0acd516fb71c3715d5b3a92b3cd21d31533c6a6f41b3f615563fb5c1007",
+          "wuwaterm_text_kernel-0.4.20-cp311-abi3-win_amd64.whl": "fd827da18bd7c16ad600c1d6221b4fb491bfa80e7b3e7890b198bc0b90260a56"
         }
       }
     },
@@ -40,19 +40,19 @@
     {
       "id": "windows",
       "release": {
-        "version": "1.1.6",
-        "tag": "v1.1.6",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.6",
-        "source_commit": "25e772e3ea5c9db0cc56391c245a9c16767ccde5",
+        "version": "1.1.7",
+        "tag": "v1.1.7",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.7",
+        "source_commit": "da55a8ac7e06944e1ba8d17cca44a2cab3aa2efa",
         "assets": [
           "manifest.json",
           "SHA256SUMS",
-          "WuwaTerm-1.1.6-windows-x64.zip"
+          "WuwaTerm-1.1.7-windows-x64.zip"
         ],
         "asset_sha256": {
-          "manifest.json": "9fb764f99d6c65c93617bd062340e55fb3b698e535bcb41eb871c8d0c3bd53bc",
-          "SHA256SUMS": "5e58ef7ea16fb51aa0a47a3a5b3ee2d3a8139c1ea12c230749de9769172edba7",
-          "WuwaTerm-1.1.6-windows-x64.zip": "b83a3a1fdf041c5d96b3997f657dbb6cb7727196f442b14ee6d78e2bad552f18"
+          "manifest.json": "b3a793a4348a746b7cb4811a5d07e513220d5e4c965b4db4cccb4f517b692688",
+          "SHA256SUMS": "65331677a0e5c73b717a0d443d70d9168203336444e9af4bc0484587c9d236ab",
+          "WuwaTerm-1.1.7-windows-x64.zip": "e8c2c6f1e83801d20c821cc047b1861a3a5cd3ec11096d6371ed9a3dd29471ad"
         }
       }
     },
