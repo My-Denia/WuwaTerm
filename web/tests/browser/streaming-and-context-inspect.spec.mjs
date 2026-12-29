@@ -282,6 +282,7 @@ for (const [label, viewport] of [
     const start = 'Echo\n\n'.length * 7;
     await setEditorSelection(page, '#review-target', start, start + 4);
     await page.getByTestId('inspect-selection').click();
+    await expect(page.getByTestId('context-provenance-badge')).toHaveText('官方词条');
     await expect(page.getByTestId('context-occurrences-section')).toContainText('原文「声骸」12 处');
     const toggle = page.getByTestId('context-apply-toggle');
     await toggle.click();

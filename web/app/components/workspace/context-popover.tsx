@@ -195,9 +195,9 @@ export function ContextPopover({
   // Evidence can arrive while the reader is already typing a correction.
   // Only offer the official rendering, never a whole memory or the first search result.
   const official = state.kind === 'ready' ? state.data.official : null;
-  const terms = official && termPair(official.zh, official.en);
-  const rendering = terms?.target ?? '';
-  const sourceTerm = trigger.side === 'source' ? surface : terms?.source || surface;
+  const original = official ? (direction === 'en' ? official.zh : official.en) : '';
+  const rendering = official ? (direction === 'en' ? official.en : official.zh) : '';
+  const sourceTerm = trigger.side === 'source' ? surface : original || surface;
   const targetTerm = trigger.side === 'target' ? surface : rendering || surface;
   const sourceOccurrences = useMemo(() => findScalarSpans(source, sourceTerm), [source, sourceTerm]);
   const targetOccurrences = useMemo(() => findScalarSpans(target, targetTerm), [target, targetTerm]);
@@ -391,7 +391,7 @@ export function ContextPopover({
                       className={`chip-button${copiedKey === 'official-render' ? ' chip-copied' : ''}`}
                       onClick={() => void copyValue(
                         'official-render',
-                        direction === 'en' ? state.data.official!.en : state.data.official!.zh,
+                        rendering,
                       )}
                     >
                       {copiedKey === 'official-render' ? c.copied : c.copyOfficial}
