@@ -360,7 +360,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     [draft, choices, reports, latest, imported, phase],
   );
   const sourceLength = useMemo(() => scalarLength(source), [source]);
-  const targetLength = useMemo(() => scalarLength(target), [target]);
+  const targetLength = useMemo(() => quick ? 0 : scalarLength(target), [quick, target]);
   const longDocument = isLong(draft);
   const validInput = useMemo(() => !longDocument && !!source.trim() && !!target.trim(),
     [longDocument, source, target]);
@@ -1151,7 +1151,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           pairingOpen={pairingFor === resetSignal} setPairing={setPairing}
           lang={lang} doc={doc} pool={pool} quick={quick}
           promptRefsOn={promptRefsOn} contextOn={contextOn} semanticOn={semanticOn}
-          sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
+          sourceLength={sourceLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
           waitedSeconds={waitedSeconds} copied={copy?.targetRevision === targetRevision ? copy.result : null} saveStateText={saveStateText}
@@ -1192,7 +1192,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           }}
           onEditSide={editSide} onCopyTranslation={() => void copyTranslation()}
           onImportFile={file => void importFile(file)}
-          onClearDraft={() => { if (!doc.clearDraft()) return; localDraft.deleteOwnDraft(); sourceEditor.current?.focus(); }}
+          onClearDraft={() => {
+            if (!doc.clearDraft()) return;
+            // Starting another quick message leaves a previously saved manuscript available for recovery.
+            if (!quick) localDraft.deleteOwnDraft();
+            sourceEditor.current?.focus();
+          }}
           onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onResolveConflictsAndSave={resolveConflictsAndSave} onExportProseTxt={exportProseTxt}
           onExportTxt={() => { const out = doc.exportTxt(); downloadFile(out.filename, out.content, out.mimeType); }}
           onExportStructured={bilingual => {

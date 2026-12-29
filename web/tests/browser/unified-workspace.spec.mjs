@@ -25,6 +25,7 @@ const POOL = {
 async function open(page) {
   const calls = [];
   const translations = [];
+  const runs = [];
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
     calls.push(path);
@@ -32,6 +33,7 @@ async function open(page) {
     if (path === '/api/pool') return route.fulfill({ json: POOL });
     if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
+      runs.push(route.request().headers()['x-wuwaterm-translation-run']);
       translations.push(body);
       return fulfillDocument(route, body, 'Jinhsi.', { kind: 'exact', requestId: 'synthetic-translation' });
     }
@@ -43,7 +45,7 @@ async function open(page) {
   });
   await page.goto(BASE + '/');
   await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
-  return { calls, translations };
+  return { calls, translations, runs };
 }
 
 const mode = page => page.locator('.document-workspace');
@@ -103,12 +105,51 @@ test('quick translation fills the shared document, and passing 2,000 characters 
   expect(await storage(page)).toEqual({ local: 0, session: 0, idb: 0 });
 });
 
+test('send another quick message independently and undo the clear without losing a correction', async ({ page }) => {
+  const { runs } = await open(page);
+  const source = page.locator('#review-source');
+  const target = page.locator('#review-target');
+  const direction = page.getByLabel(m.translation.directionAria);
+  await direction.selectOption('en');
+  await source.fill('今汐。');
+  await expect(page.locator('.more-lookups')).toHaveJSProperty('open', false);
+  await source.press('Enter');
+  await expect(source).toHaveValue('今汐。\n');
+  await source.press('Backspace');
+  for (const flags of [{ isComposing: true }, { repeat: true }]) {
+    await source.dispatchEvent('keydown', { key: 'Enter', ctrlKey: true, ...flags });
+  }
+  await expect(source).toHaveValue('今汐。');
+  expect(runs).toEqual([]);
+  await source.press('Control+Enter');
+  await expect(target).toHaveValue('Jinhsi.');
+  await target.fill('Jinhsi! 🌙');
+  await page.getByRole('button', { name: m.translation.clearQuick }).click();
+  await expect(source).toBeFocused();
+  await expect(source).toHaveValue('');
+  await expect(target).toHaveValue('');
+  await expect(direction).toHaveValue('en');
+  await page.getByRole('button', { name: m.review.undo, exact: true }).click();
+  await expect(source).toHaveValue('今汐。');
+  await expect(target).toHaveValue('Jinhsi! 🌙');
+  await page.getByRole('button', { name: w.redo, exact: true }).click();
+  await expect(target).toHaveValue('');
+  expect(runs).toHaveLength(1);
+  await source.fill('今汐。');
+  await source.press('Meta+Enter');
+  await expect(target).toHaveValue('Jinhsi.');
+  expect(runs).toHaveLength(2);
+  expect(runs[0]).toBeTruthy();
+  expect(runs[1]).toBeTruthy();
+  expect(runs[1]).not.toBe(runs[0]);
+});
+
 test('continuing over a changed source is the main button only while the translation is still machine text', async ({ page }) => {
   await open(page);
   await page.locator('#review-source').fill('今汐。');
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
-  await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: w.modeManuscript, exact: true }).click();
   await fillEditor(page, '#review-source', '今汐。今汐。');
   const update = page.getByRole('button', { name: m.review.translateUpdate, exact: true });
   const resume = page.getByRole('button', { name: S.resumeTranslate, exact: true });
@@ -126,7 +167,7 @@ test('opening manuscript review keeps the quick translation and its direction, a
   await page.locator('#review-source').fill('今汐。');
   await page.getByRole('button', { name: m.translation.submitIdle, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
-  await page.getByRole('button', { name: w.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: w.modeManuscript, exact: true }).click();
   await expect(mode(page)).toHaveAttribute('data-mode', 'manuscript');
   await expectEditorValue(page, '#review-source', '今汐。');
   await expect(page.getByLabel(m.review.directionAria)).toHaveValue('en');
