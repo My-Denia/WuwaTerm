@@ -7,7 +7,6 @@ import { POST as postDocumentTranslationRoute } from '../app/api/documents/trans
 import { POST as postKnowledgeInspectRoute } from '../app/api/knowledge/inspect/route.ts';
 import {
   applySelectedReplacements,
-  detectSingleTermCandidate,
   isAdoptedPair,
   resolveFallbackInspectOutcome,
   resolveInspectDirection,
@@ -391,13 +390,7 @@ test('dossier adoption covers a folded sense only for the same pair and directio
   assert.equal(isAdoptedPair([], sense), false);
 });
 
-test('content-intent: zero-LLM term detection, target-box direction flip, fallback provenance matrix, and selective replacement', () => {
-  assert.equal(detectSingleTermCandidate('今汐').isTermCandidate, true);
-  assert.equal(detectSingleTermCandidate('Midnight Rangers').isTermCandidate, true);
-  assert.equal(detectSingleTermCandidate('今汐抵达了今州城。').isTermCandidate, false);
-  assert.equal(detectSingleTermCandidate('Jinhsi arrived in Jinzhou yesterday and met everyone.').isTermCandidate, false);
-
-  // Crucial direction flip for target-box selection!
+test('content-intent: target-box direction flip, fallback provenance and selective replacement', () => {
   assert.equal(resolveInspectDirection('source', 'en', false, '今汐'), 'en');
   assert.equal(resolveInspectDirection('target', 'en', false, 'Jinhsi'), 'zh');
   assert.equal(resolveInspectDirection('source', 'zh', false, 'Jinhsi'), 'zh');

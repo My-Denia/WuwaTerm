@@ -569,8 +569,7 @@ const zh = {
   contextInspect: {
     toolbarButton: '查证选区',
     toolbarTitle: '查译名、看出处或修订选中的译文（Alt+I）',
-    quickTermHint: '检测到术语「{surface}」',
-    quickTermOpen: '打开知识查证卡',
+    quickTermOpen: '查词',
     dialogAria: '上下文知识查证：{surface}',
     close: '关闭',
     loading: '正在查证词典与知识库…',
@@ -2006,8 +2005,7 @@ const en: typeof zh = {
   contextInspect: {
     toolbarButton: 'Inspect selection',
     toolbarTitle: 'Look up a name, check sources or edit this translation (Alt+I)',
-    quickTermHint: 'Term detected: {surface}',
-    quickTermOpen: 'Open knowledge card',
+    quickTermOpen: 'Look up',
     dialogAria: 'Contextual knowledge inspect: {surface}',
     close: 'Close',
     loading: 'Inspecting dictionary and knowledge base…',
