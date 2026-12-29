@@ -46,7 +46,7 @@ export type AlignmentRow = { source: { start: number; end: number }; target: { s
 
 export type Slot = { start: number; end: number; at: number; replace?: [number, number] };
 /** `kept` is raised by the run, not by `plan`: translation a reopened manuscript already holds, on its first press. */
-export type NoticeKind = 'align' | 'mixed' | 'manual' | 'counted' | 'order' | 'rewrite' | 'changed' | 'short' | 'ambiguous' | 'mismatch' | 'blocked' | 'kept';
+export type NoticeKind = 'align' | 'counted' | 'order' | 'rewrite' | 'changed' | 'short' | 'ambiguous' | 'mismatch' | 'blocked';
 export type Notice = { kind: NoticeKind; first: number; last: number };
 
 export type DoneRow = {
