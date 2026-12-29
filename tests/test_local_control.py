@@ -1954,7 +1954,7 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
     # 0.40.0-style install: current terms/kb builders, but 46-file .wuwaterm-source.json
     # missing the 15 archive-only tables.
     archive_only = set(KNOWLEDGE_ARCHIVE_TABLE_PATHS.values()) - {
-        "BinData/role/roleinfo.json", "BinData/influence/country.json",
+        "BinData/role/roleinfo.json", "BinData/influence/country.json", "BinData/monster_Info/monsterinfo.json",
         "BinData/skill/skill.json", "BinData/Term/termconfig.json", "BinData/item/iteminfo.json",
     }
     data = tmp_path / "data"
