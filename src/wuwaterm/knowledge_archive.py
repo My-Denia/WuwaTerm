@@ -795,9 +795,10 @@ def extract_knowledge_archive(
         if isinstance(parent_id, int) and parent_id != 0:
             _add_unique_relation(card, "variant_of", f"role:{parent_id}")
         skill_group_id = row.get("SkillId")
-        # Only playable resonators (RoleType == 1) own a skill group; stub/puppet
-        # entries (RoleType != 1) reuse placeholder SkillId values in upstream data.
-        if row.get("RoleType") == 1 and isinstance(skill_group_id, int) and skill_group_id > 0:
+        # Playable forms can share a group. A combat object can own its
+        # own group, but a borrowed SkillId does not make it a co-owner.
+        if (isinstance(skill_group_id, int) and skill_group_id > 0
+                and (skill_group_id == rid or row.get("RoleType") == 1)):
             skill_group_to_roles.setdefault(skill_group_id, []).append(rid)
         role_cards[rid] = card
         cards.append(card)
@@ -996,9 +997,6 @@ def extract_knowledge_archive(
         _add_semantic(skill_card, "skill_resume", resume_key, resume_triple, max_chars=max_semantic_chars)
         if not resume_triple:
             _add_semantic(skill_card, "skill_desc", desc_key, desc_triple, max_chars=max_semantic_chars)
-        for ref_id in (*resume_refs, *desc_refs):
-            t_zh, t_en = term_titles.get(ref_id, ("", ""))
-            _add_unique_relation(skill_card, "references_term", f"term:{ref_id}", label_zh=t_zh, label_en=t_en)
         group_id = row.get("SkillGroupId")
         if isinstance(group_id, int):
             for owner_rid in skill_group_to_roles.get(group_id, ()):
@@ -1018,6 +1016,11 @@ def extract_knowledge_archive(
                         label_zh=owner.names.get("zh-Hans", ""),
                         label_en=owner.names.get("en", ""),
                     )
+        # Keep the owner in the bounded inspect result even when the
+        # description mentions many terms.
+        for ref_id in (*resume_refs, *desc_refs):
+            t_zh, t_en = term_titles.get(ref_id, ("", ""))
+            _add_unique_relation(skill_card, "references_term", f"term:{ref_id}", label_zh=t_zh, label_en=t_en)
         cards.append(skill_card)
 
     # 6. FavorStory & FavorGoods -> linked via has_lore_item on owning role
