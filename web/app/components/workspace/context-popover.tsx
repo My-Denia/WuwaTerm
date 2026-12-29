@@ -177,14 +177,13 @@ export function ContextPopover({
   // Match local in-memory personal termbase & confirmed TM entries for the four-state overlay.
   const localMatches = useMemo(() => {
     const norm = normMatch(surface);
-    const matchingTermbase = termbaseEntries.filter(
-      e => normMatch(e.source) === norm || normMatch(e.target) === norm,
-    );
-    const matchingTm = tmEntries.filter(
-      e => normMatch(e.source_text) === norm || normMatch(e.target_text) === norm,
-    );
+    const fromSource = trigger.side === 'source';
+    const matchingTermbase = termbaseEntries.filter(e => e.direction === direction &&
+      normMatch(fromSource || e.kind === 'do_not_translate' ? e.source : e.target) === norm);
+    const matchingTm = tmEntries.filter(e => e.direction === direction &&
+      normMatch(fromSource ? e.source_text : e.target_text) === norm);
     return { termbase: matchingTermbase, tm: matchingTm };
-  }, [surface, termbaseEntries, tmEntries]);
+  }, [surface, termbaseEntries, tmEntries, trigger.side, direction]);
 
   const hasUserConfirmed = localMatches.termbase.length > 0 || localMatches.tm.length > 0;
 
@@ -197,7 +196,7 @@ export function ContextPopover({
   }, [state, hasUserConfirmed]);
 
   // Evidence can arrive while the reader is already typing a correction.
-  // Only offer the official rendering, never a whole memory or the first search result.
+  // Never substitute a whole memory or the first search result.
   const official = state.kind === 'ready' ? state.data.official : null;
   // Search relations can combine namesakes. Only the skill card itself
   // links its bilingual name to the actors that use it.
@@ -210,6 +209,23 @@ export function ContextPopover({
     : null;
   const original = official ? (direction === 'en' ? official.zh : official.en) : '';
   const rendering = official ? (direction === 'en' ? official.en : official.zh) : '';
+  // A shared source spelling can have different renderings. Keep the
+  // reader's choice local to this edit, even when a personal term exists.
+  const alternatives = new Map<string, string>();
+  if (applyOpen !== null && trigger.side === 'source') {
+    const name = normMatch(surface);
+    if (state.kind === 'ready') {
+      for (const d of state.data.dossiers) {
+        if (d[direction] && normMatch(direction === 'en' ? d.zh : d.en) === name) {
+          alternatives.set(d[direction], entityTypeLabel(lang, d.entity_type));
+        }
+      }
+    }
+    for (const term of localMatches.termbase) {
+      alternatives.set(term.kind === 'do_not_translate' ? term.source : term.target, m.termbase.title);
+    }
+    alternatives.delete(rendering);
+  }
   const sourceTerm = trigger.side === 'source' ? surface : original || surface;
   const targetTerm = trigger.side === 'target' ? surface : rendering || surface;
   const sourceOccurrences = useMemo(() => findScalarSpans(source, sourceTerm), [source, sourceTerm]);
@@ -331,7 +347,8 @@ export function ContextPopover({
 
         {applyOpen !== null && (
           <TargetCorrection hidden={!applyOpen} supplied={supplied} lang={lang} trigger={trigger} stale={stale} rendering={rendering}
-            targetTerm={targetTerm} hits={targetOccurrences} onApplyTargetSpans={onApplyTargetSpans} onJumpTo={onJumpTo} />
+            alternatives={alternatives} targetTerm={targetTerm} hits={targetOccurrences}
+            onApplyTargetSpans={onApplyTargetSpans} onJumpTo={onJumpTo} />
         )}
         <div className="context-popover-body" hidden={!!applyOpen}>
           {supplied && <section className="context-supplied" data-testid="context-supplied">
@@ -636,16 +653,16 @@ const SourcePassage = memo(function SourcePassage({ draft, start, end, label }: 
 });
 
 function TargetCorrection({
-  hidden, lang, trigger, supplied, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
+  hidden, lang, trigger, supplied, stale, rendering, alternatives, targetTerm, hits, onApplyTargetSpans, onJumpTo,
 }: Pick<Props, 'lang' | 'trigger' | 'supplied' | 'stale' | 'onApplyTargetSpans' | 'onJumpTo'> & {
-  hidden: boolean; rendering: string; targetTerm: string; hits: readonly Span[];
+  hidden: boolean; rendering: string; alternatives: ReadonlyMap<string, string>; targetTerm: string; hits: readonly Span[];
 }) {
   const c = msg(lang).contextInspect;
   const target = trigger.draft.target;
   const origin = trigger.side === 'target' ? trigger.span : trigger.targetSpan;
   const cue = !origin && supplied?.query ? supplied : null;
   const [query, setQuery] = useState(origin?.text.trim() ?? cue?.query ?? '');
-  const [replacement, setReplacement] = useState(rendering === query ? '' : rendering);
+  const [replacement, setReplacement] = useState(alternatives.size || rendering === query ? '' : rendering);
   const [picks, setPicks] = useState<Set<number> | null>(null);
   const [page, setPage] = useState<number | null>(null);
   const [result, setResult] = useState<number | null>(null);
@@ -694,10 +711,16 @@ function TargetCorrection({
       </label>
     </div>
     {prompted && !picks && <p className="context-meta-line">{c.chooseMatch}</p>}
-    {!!rendering && rendering !== replacement && rendering !== query &&
-      <button type="button" className="text-button context-offer" onClick={() => setReplacement(rendering)}>
-        {fill(c.applyOfficial, { term: rendering })}
-      </button>}
+    <div className="term-actions context-offers">
+      {!!rendering && rendering !== replacement && rendering !== query &&
+        <button type="button" className="text-button" onClick={() => setReplacement(rendering)}>
+          {fill(c.applyOfficial, { term: rendering })}
+        </button>}
+      {[...alternatives].map(([word, origin]) => word !== query && word !== replacement &&
+        <button key={word} type="button" className="chip-button" onClick={() => setReplacement(word)}>
+          {origin} · <bdi>{word}</bdi>
+        </button>)}
+    </div>
     {!matches.length ? <p className="context-meta-line">{search ? c.applyPreviewEmpty : c.applySearchHint}</p> : <>
       <div className="context-edit-range">
         <span aria-live="polite">{fill(c.applyPreviewSummary, { start: start + 1, end, n: matches.length })}</span>
