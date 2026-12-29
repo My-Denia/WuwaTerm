@@ -2,9 +2,9 @@
   "schema": 2,
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm",
-    "web_revision": "65db65be6a91e8021a2244e81bc5ac51622b4b6f",
+    "web_revision": "7773b7eae95241a8bf146db360822023b194d09a",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
-    "windows_revision": "d936ed760ec441559a1b265aca45f2ceb5b02b8b"
+    "windows_revision": "7a949cb423be0971df80cfcdcb661b6bfdd54150"
   },
   "jobs": {
     "common": [
