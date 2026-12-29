@@ -140,6 +140,7 @@ class DocumentRequest:
     fallback_to_plain: bool = False
     retrieval_mode: KnowledgeRetrievalMode = "auto"
     max_units: int | None = None
+    resume: bool = False
 
 
 @dataclass(frozen=True)
@@ -166,6 +167,8 @@ class BatchCall:
     context: TranslationContext
     budget: OperationExecutionBudget
     include_drafts: bool
+    # Non-empty only for a lookup. Never send the received prefix to a provider.
+    received: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -183,7 +186,7 @@ class BatchGroupResult:
 @dataclass(frozen=True)
 class BatchEnd:
     committed_count: int
-    reason: Literal["done", "misaligned", "truncated", "upstream_error", "fallback_single"]
+    reason: Literal["done", "misaligned", "truncated", "upstream_error", "fallback_single", "cache_miss"]
     error: TranslationOutcome | None = None
 
 
@@ -587,6 +590,25 @@ async def translate_document(
         history.feed(unit_index, finished)
         return CompletedSegment(unit, finished, result)
 
+    # Reuse a complete response only when all of the history is an unchanged
+    # machine prefix of one possible batch. Capture its original prompt context
+    # before replaying history. A miss must still translate just the remainder.
+    recovery: tuple[list[int], TranslationContext] | None = None
+    if (
+        request.resume and translate_batch is not None and request.done and pending
+        and not request.structures and not request.choices and not request.profiles
+        and len(request.source) <= WHOLE_DOC_BATCH_CHAR_LIMIT
+        and len(request.done) == len(done) == len(segments) - len(pending)
+        and all(
+            d.origin == "machine" and d.target and d.baseline is None
+            and (d.start, d.end) == (s.start, s.end)
+            for d, s in zip(request.done, segments)
+        )
+    ):
+        original = _select_batch(request, segments, pending | done.keys(), 0, remaining_unit_limit=None)
+        if len(original) == len(segments):
+            recovery = original, history.batch_context(original)
+
     count = 0
     index = 0
     force_single_at: int | None = None
@@ -607,29 +629,28 @@ async def translate_document(
         remaining_limit = (
             request.max_units - count if request.max_units is not None else None
         )
-        batch_indices = (
-            [index]
-            if translate_batch is None or force_single_at == index
-            else _select_batch(
-                request,
-                segments,
-                pending,
-                index,
-                remaining_unit_limit=remaining_limit,
-            )
-        )
-        if force_single_at == index:
+        context = None
+        if recovery is not None:
+            batch_indices, context = recovery
+            recovery = None
+        elif translate_batch is None or force_single_at == index:
+            batch_indices = [index]
             force_single_at = None
+        else:
+            batch_indices = _select_batch(
+                request, segments, pending, index, remaining_unit_limit=remaining_limit,
+            )
 
         if len(batch_indices) >= 2 and translate_batch is not None:
-            batch_units = tuple(Unit(segments[i], i, starts_call=(k == 0)) for k, i in enumerate(batch_indices))
+            batch_units = tuple(Unit(segments[i], i, starts_call=(i == index)) for i in batch_indices)
             batch_cores = tuple(request.source[segments[i].core_start : segments[i].core_end] for i in batch_indices)
             batch_source = request.source[segments[batch_indices[0]].core_start : segments[batch_indices[-1]].core_end]
-            if announced_index != batch_indices[0]:
-                announced_index = batch_indices[0]
-                yield batch_units[0]
+            if announced_index != index:
+                announced_index = index
+                yield batch_units[index - batch_indices[0]]
             batch_call = BatchCall(
-                batch_units, batch_cores, batch_source, history.batch_context(batch_indices), budget, request.include_drafts
+                batch_units, batch_cores, batch_source, context or history.batch_context(batch_indices),
+                budget, request.include_drafts, tuple(d.target for d in request.done) if context else (),
             )
             stop_event: BatchEnd | None = None
             hit_limit = False
@@ -667,6 +688,8 @@ async def translate_document(
                 break
             if stop_event is None or stop_event.reason == "done":
                 index = batch_indices[-1] + 1
+                continue
+            if stop_event.reason == "cache_miss":
                 continue
             if stop_event.reason == "fallback_single":
                 force_single_at = index
