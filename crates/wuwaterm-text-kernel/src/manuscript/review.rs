@@ -372,6 +372,23 @@ impl Document {
             .collect()
     }
 
+    /// Positions in a consistency report refer to this filtered sequence,
+    /// never to the original order of unpaired or stale rows.
+    pub fn consistency(
+        &self,
+        rules: &str,
+    ) -> std::result::Result<(Vec<ReviewLink>, crate::consistency_lqa::LqaSession), &'static str>
+    {
+        let links = self.review_links();
+        let review = crate::consistency_lqa::LqaSession::from_units(
+            rules,
+            links.iter().map(|&(_, s, t, protected)| {
+                (text(&self.source, s), text(&self.target, t), protected)
+            }),
+        )?;
+        Ok((links, review))
+    }
+
     /// Remove all links touched by one decision. Source and target order
     /// can differ. A displaced source is never silently queued again.
     pub(super) fn disconnect(&mut self, sources: &[Span], targets: &[Span], manual: bool) {
