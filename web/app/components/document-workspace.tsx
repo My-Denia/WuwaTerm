@@ -1184,8 +1184,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
             openPanel('review');
           }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
-          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); translateAll(); }}
-          onTranslateInReview={translateAll}
+          onTranslate={translateAll}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;

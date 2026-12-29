@@ -121,7 +121,6 @@ type Props = {
   targetEditor: RefObject<EditorSurfaceHandle | null>;
   fileBox: RefObject<HTMLInputElement | null>;
   onSubmit: (event: FormEvent) => void;
-  onTranslateQuick: (event: FormEvent) => void;
   /** The review panel beside the manuscript: closed until asked for, with the number of things it holds to handle. */
   reviewOpen: boolean;
   reviewCount: number;
@@ -132,7 +131,7 @@ type Props = {
   onOpenPanel: (tab: 'review' | 'terms' | 'memory') => void;
   hasPersonalEntries: boolean;
   semanticOn: boolean;
-  onTranslateInReview: () => void;
+  onTranslate: () => void;
   onEditorScroll: (origin: 'source' | 'target', ratio: number) => void;
   onCursorChange: (side: 'source' | 'target', offset: ScalarOffset) => void;
   onEditSide: (side: 'source' | 'target') => (value: string, edit: EditorEdit) => void;
@@ -432,7 +431,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   targetEditor,
   fileBox,
   onSubmit,
-  onTranslateQuick,
   reviewOpen,
   reviewCount,
   manualSplits,
@@ -441,7 +439,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onOpenPanel,
   hasPersonalEntries,
   semanticOn,
-  onTranslateInReview,
+  onTranslate,
   onEditorScroll,
   onCursorChange,
   onEditSide,
@@ -597,7 +595,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const part = unchanged?.part;
   const retryHere = !quick && part && !unchanged?.single && part.sourceSpan.end - part.sourceSpan.start <= SEGMENT_LIMIT;
   const translateButton = !quick && !canResumeRun && (!!source.trim() || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
-    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslateInReview}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
+    && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || phase === 'loading' || translating || semanticRunActive || snapshot.tmPreparing || translationClosed} onClick={onTranslate}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
   const hasText = Boolean(source.trim() || target.trim());
   const bothTexts = !!source.trim() && !!target.trim();
@@ -739,7 +737,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
       <p className="track-note">{m.review.emptyGuide}</p>
     )}
-    <form onSubmit={quick ? onTranslateQuick : onSubmit}>
+    <form onSubmit={quick ? event => {
+      event.preventDefault();
+      // Make room for the answer on submit, while the reader is still here.
+      // A later reply must never move them back to the translation.
+      if (!target.trim()) event.currentTarget.querySelector('#review-target')?.scrollIntoView({ block: 'nearest' });
+      onTranslate();
+    } : onSubmit}>
       {!quick && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>{inspect}{tools}</div>}
       {showHighlightLegend && (
         <div className="highlight-legend" role="note" aria-label={w.highlightLegendAria}>
