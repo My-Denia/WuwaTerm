@@ -10,6 +10,7 @@ use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyInt, PyMapping, PySequ
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
+use wuwaterm_text_kernel::consistency_lqa::LqaSession;
 use wuwaterm_text_kernel::formats::{
     MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES,
     MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, PROOFSHEET_SLOT_COLUMNS,
@@ -939,6 +940,37 @@ fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
 #[pyclass(frozen)]
 struct Manuscript(Document);
 
+/// Keep the analysis and its sparse document coordinates together. Only
+/// materialize positions for the issues and patches the client displays.
+#[pyclass(frozen, sequence)]
+struct Consistency(Vec<ReviewLink>, LqaSession);
+
+#[pymethods]
+impl Consistency {
+    fn __len__(&self) -> usize {
+        self.0.len()
+    }
+
+    fn __getitem__(&self, index: usize) -> PyResult<ReviewLink> {
+        self.0
+            .get(index)
+            .copied()
+            .ok_or_else(|| PyIndexError::new_err("no such link"))
+    }
+
+    fn position(&self, unit: usize) -> Option<usize> {
+        self.0.binary_search_by_key(&unit, |link| link.0).ok()
+    }
+
+    fn scan(&self, py: Python<'_>) -> String {
+        py.allow_threads(|| self.1.scan_json(r#"{"include_positions":true}"#))
+    }
+
+    fn plan(&self, py: Python<'_>, selection: &str) -> String {
+        py.allow_threads(|| self.1.plan_json(selection))
+    }
+}
+
 /// QListView/QTableView can ask for any visible row in any order. Keep the
 /// two immutable vectors native and materialize only the rows Qt requests.
 #[pyclass(frozen, sequence)]
@@ -993,6 +1025,12 @@ impl Manuscript {
 
     fn receipts(&self) -> Vec<&str> {
         self.0.receipts()
+    }
+
+    fn consistency(&self, py: Python<'_>, rules: &str) -> PyResult<Consistency> {
+        py.allow_threads(|| self.0.consistency(rules))
+            .map(|(links, session)| Consistency(links, session))
+            .map_err(PyValueError::new_err)
     }
 
     fn review_links(&self) -> Vec<ReviewLink> {

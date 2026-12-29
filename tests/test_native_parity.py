@@ -123,6 +123,21 @@ def test_native_pairing_reads_only_displayed_cells_on_the_inspected_snapshot():
     assert doc.review_links() == []
     confirmed, _ = mod.manuscript('{"op":"confirm_order"}', doc)
     assert confirmed.review_links() == [(0, [0, 2], [0, 1], True), (1, [3, 4], [2, 3], True)]
+    rules = dict(direction="en", terms=[], official_pairs=[])
+    assert not doc.consistency(json.dumps(rules))
+    review = confirmed.consistency(json.dumps(rules))
+    assert review.position(1) == 1 and review.position(2) is None
+    assert len(review) == 2 and review[1] == (1, [3, 4], [2, 3], True)
+    with pytest.raises(IndexError):
+        review[2]
+    snapshot = dict(rules, segments=[dict(source=s, target="A", protected=True) for s in ("甲🌙", "甲")])
+    scan = mod.lqa_scan_v1_json(json.dumps(dict(snapshot, include_positions=True)))
+    assert json.loads(review.scan()) == json.loads(scan)
+    selection = dict(source="甲", replacement="B", segment_indices="matching")
+    plan = mod.lqa_plan_v1_json(json.dumps(dict(selection, snapshot=snapshot)))
+    assert json.loads(review.plan(json.dumps(selection))) == json.loads(plan)
+    with pytest.raises(ValueError, match="invalid_request"):
+        confirmed.consistency(json.dumps(snapshot))
     assert confirmed.pairing()[0][0].first_row(None) is None
     assert left[1]["kind"] == "proposal"
     assert doc.receipts() == confirmed.receipts() == []

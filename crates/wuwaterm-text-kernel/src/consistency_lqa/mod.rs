@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 pub(crate) const SEGMENTS: usize = 32_768;
+const REQUEST_BYTES: usize = 8 * 1024 * 1024;
 const TERMS: usize = 2000;
 const DETAILS: usize = 65_536;
 const RAW_HITS: usize = 4_194_304;
@@ -29,7 +30,7 @@ fn automaton<S: AsRef<[u8]>>(
 }
 
 pub(crate) fn parse_request<I: DeserializeOwned>(input: &str) -> Result<I, &'static str> {
-    if input.len() > 8 * 1024 * 1024 {
+    if input.len() > REQUEST_BYTES {
         return Err("request_limit");
     }
     if !input.trim_start().starts_with('{') {
