@@ -790,6 +790,34 @@ def test_partial_stream_is_neither_delivered_nor_replayed(ending):
     assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == expected
 
 
+def test_gateway_error_content_is_never_published_or_replayed():
+    diagnostic = "[Error: time limit]"
+    choice = {"delta": {"content": diagnostic}, "finish_reason": "stop"}
+    terminal = json.dumps({"model": "error", "choices": [choice]})
+    failed = f"data: {terminal}\n\ndata: [DONE]\n\n".encode()
+    for prefix in ([], ["first"]):
+        stream = _sse(prefix, finish_reason=None, done=False) + failed
+        responses = [_streamed(_Body([stream]))]
+        seen = []
+        with pytest.raises(lt.LLMTranslationError) as error:
+            _post(lambda req: responses.pop(), purpose="translation", on_content=seen.append, max_transient_retries=2)
+        assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == "upstream_error"
+        assert seen == prefix and not responses
+    # The same words can be a legitimate translation.
+    assert _post(lambda req: _ok(diagnostic), purpose="translation") == diagnostic
+
+
+def test_http_success_with_provider_error_is_not_an_answer():
+    choice = {"message": {"content": "unusable"}, "finish_reason": "stop"}
+    for body in ({"model": "error"}, {"error": {"message": "failed"}}, {}):
+        first = choice if body else {**choice, "error": {"message": "failed"}}
+        responses = [httpx.Response(200, json={**body, "choices": [first]})]
+        with pytest.raises(lt.LLMTranslationError) as error:
+            _post(lambda req: responses.pop(), purpose="translation", max_transient_retries=2)
+        assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == "upstream_error"
+        assert not responses
+
+
 def test_lost_stream_with_reasoning_only_is_not_replayed():
     raw = _sse(["hidden"], finish_reason=None, done=False).replace(b'"content"', b'"reasoning_content"')
     responses = [_streamed(_Body([raw]))]
