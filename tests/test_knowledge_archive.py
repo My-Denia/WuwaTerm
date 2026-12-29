@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 import json
 from pathlib import Path
 
@@ -315,10 +316,13 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     # Monster -> Echo FK link
     assert any(r["type"] == "has_echo" and r["target"] == "echo:200" for r in by_id["monster:201"].relations)
 
-    # Compact card rendering budget
-    compact = render_compact_card(role, max_lines=12, max_chars=600)
-    assert len(compact.splitlines()) <= 12
-    assert len(compact) <= 600
+    compact = render_compact_card(role)
+    assert "清風" in compact and "Wind Wing" in compact
+    assert "巡查官" in compact and "Wind Guard Inspector" in compact
+    assert "[resonator]" not in compact and "Rel[" not in compact
+    long_skill = replace(skill, semantics=[{"zh-Hans": "声" * 300, "en": "Echo " * 60}])
+    excerpt = render_compact_card(long_skill)
+    assert len(excerpt) <= 240 and "声…" in excerpt and "Echo" in excerpt and excerpt.endswith("…")
 
     # 3. Single-pass streaming mining
     mining = mine_aligned_corpus(root, archive.cards, archive.cv_names)
