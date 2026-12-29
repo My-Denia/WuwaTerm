@@ -386,7 +386,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
         draft: nextDraft,
         ...(splices ? { splices } : {}),
         remember: Boolean(staged) || editedSince,
-        notice: done && !landed.info.unchanged ? 'sem:translateRunDone' : null,
+        notice: done && !landed.deliveryCheck ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
           ...(staged?.structure ? { structure: staged.structure } : {}),
           ...(receipt ? { tmReceipt: receipt } : {}),
@@ -823,7 +823,7 @@ async function startIncrementalTmTranslateRun(
         draft: updatedDraft,
         splices,
         remember: true,
-        notice: isTranslated(updatedDraft) ? 'sem:translateRunDone' : null,
+        notice: isTranslated(updatedDraft) && !documentOf(updatedDraft).deliveryCheck ? 'sem:translateRunDone' : null,
         extraPatch: () => ({
           structure: nextStructure,
           tmReceipt,
@@ -1009,7 +1009,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     host.commit({
       draft: nextDraft,
       splices: { target: [{ start, oldEnd, newEnd }] },
-      notice: fill.document.info.unchanged ? null : region ? 'sem:retranslated' : 'sem:translated',
+      notice: fill.document.deliveryCheck ? null : region ? 'sem:retranslated' : 'sem:translated',
       ...(record && delivery ? {
         extraPatch: () => ({
           segmentPromptReferences: { ...curState.segmentPromptReferences, [delivery.receipt]: record },

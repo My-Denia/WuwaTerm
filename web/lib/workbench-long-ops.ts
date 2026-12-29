@@ -690,14 +690,14 @@ export function autoPropagateConfirmedSegment(
 
 /** Protect this occurrence in the manuscript. Only the memory workflow writes a reusable entry. */
 export function recordConfirmedTargetProtection(
-  host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[] | { unchangedIn: Draft },
+  host: WorkbenchHost, rows: readonly Pick<SegmentStatusRow, 'index' | 'sourceText' | 'targetText'>[] | { reviewDraft: Draft },
 ): void {
   const { draft } = host.getState();
   const direction = languageDirectionOf(directionOf(draft));
   let ids: string[];
-  if ('unchangedIn' in rows) {
-    if (rows.unchangedIn !== draft) return;
-    const hint = documentOf(draft).info.unchanged;
+  if ('reviewDraft' in rows) {
+    if (rows.reviewDraft !== draft) return;
+    const hint = documentOf(draft).deliveryCheck;
     if (!hint) return;
     ids = [hint.id];
   } else {

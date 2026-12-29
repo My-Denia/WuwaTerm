@@ -585,17 +585,19 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const quickClosed = quickResume ? !canResumeRun && resumeClosed : translationClosed;
   const quickDisabled = !source.trim() || sourceLength > 2000 || busy || quickClosed;
   const translationClosedNotice = (quick ? quickClosed && !quickDone : translationClosed && resumeClosed) && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
-  const unchanged = useMemo(() => {
+  const check = useMemo(() => {
     if (!hasDocument(draft)) return null;
-    const { unchanged: hint, count } = documentOf(draft).info;
+    const { deliveryCheck: hint, info } = documentOf(draft);
     if (!hint) return null;
+    const at = offsets(draft.target);
     return {
-      part: { index: hint.index, sourceSpan: spanAt(offsets(draft.source), hint.source), targetSpan: spanAt(offsets(draft.target), hint.target) },
-      single: count === 1,
+      part: { index: hint.index, sourceSpan: spanAt(offsets(draft.source), hint.source), targetSpan: spanAt(at, hint.target) },
+      focus: hint.focus && spanAt(at, hint.focus),
+      single: info.count === 1,
     };
   }, [draft]);
-  const part = unchanged?.part;
-  const retryHere = !quick && part && !unchanged?.single && part.sourceSpan.end - part.sourceSpan.start <= SEGMENT_LIMIT;
+  const part = check?.part;
+  const retryHere = !quick && part && !check?.single && part.sourceSpan.end - part.sourceSpan.start <= SEGMENT_LIMIT;
   const translateButton = !canResumeRun && (!!source.trim() || translating) && (translatePrimary || (!semanticRunActive && !translating && !snapshot.tmPreparing))
     && <button className={translatePrimary ? undefined : 'secondary-button'} type="button" disabled={!source.trim() || busy || translationClosed} onClick={onTranslate}>{translating || snapshot.tmPreparing ? m.review.translateLoading : target.trim() ? m.review.translateUpdate : semanticMsg(lang).translateLong}</button>;
   const sendingRun = useWorkbenchSelector(doc, selectSendingRun);
@@ -618,17 +620,17 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     });
   };
   const sm = semanticMsg(lang);
-  const compare = part && !busy && <div className="long-translate" data-testid="unchanged-passage">
-    <p role="status">{fill(sm.unchanged, { n: part.index + 1 })}</p>
+  const compare = part && !busy && <div className="long-translate" data-testid="delivery-check">
+    <p role="status">{fill(check?.focus ? sm.repeated : sm.unchanged, { n: part.index + 1 })}</p>
     <div className="actions">
       <button type="button" onClick={() => {
         if (doc.getSnapshot().draft !== draft) return;
         onJumpTo('source', part.sourceSpan);
-        onJumpTo('target', part.targetSpan);
+        onJumpTo('target', check?.focus ?? part.targetSpan);
       }}>{sm.compareUnchanged}</button>
       {retryHere && <button type="button" className="secondary-button" disabled={doc.translationClosed(pool, part)}
         onClick={() => { if (doc.getSnapshot().draft === draft) onTranslateSegment(part); }}>{sm.segRetranslate}</button>}
-      <button type="button" className="text-button" onClick={() => doc.recordConfirmedTargetProtection({ unchangedIn: draft })}>{sm.keepUnchanged}</button>
+      <button type="button" className="text-button" onClick={() => doc.recordConfirmedTargetProtection({ reviewDraft: draft })}>{check?.focus ? sm.keepRepeated : sm.keepUnchanged}</button>
     </div>
   </div>;
   const mismatchNotice = !reviewOpen && manualSplits > 0 && <p className="notice-state manual-split-notice" role="status">
