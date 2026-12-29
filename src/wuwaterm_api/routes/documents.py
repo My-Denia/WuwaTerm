@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from bisect import bisect_right
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
@@ -145,8 +146,11 @@ async def translate_document_stream(
 
     def prepare():
         job = body.to_job()
-        if body.done and request.headers.get("prefer") == "resume":
+        preference = request.headers.get("prefer", "")
+        if body.done and preference == "resume":
             job = replace(job, resume=True)
+        elif match := re.fullmatch(r"retranslate=([0-9a-f]{32})", preference):
+            job = replace(job, retranslation=match[1])
         return job, plan_document(job)
 
     try:

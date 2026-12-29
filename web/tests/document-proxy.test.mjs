@@ -68,16 +68,21 @@ test('multiple units stream with explicit max_units, default omitted max_units t
   await legacyRes.text();
 });
 
-test('only a continuing document asks Core to recover a suffix, without forwarding the site receipt', async () => {
-  for (const max_units of [100, undefined]) {
+test('a continuing document can recover a suffix and a replacement has its own attempt', async () => {
+  for (const [max_units, run, expected] of [
+    [100, 'recovered-document', /^resume$/u],
+    [undefined, 'translate-new-unit', null],
+    [100, '1.r-' + 'a'.repeat(32), /^retranslate=[a-f0-9]{32}$/u],
+    [undefined, '1.r-' + 'b'.repeat(32), /^retranslate=[a-f0-9]{32}$/u],
+  ]) {
     const { db, environment } = pool();
-    const run = 'recovered-document';
     const upstream = core();
     const input = { ...INPUT, max_units, done: [{ start: 0, end: UNIT.end, target: 'tide', origin: 'machine' }],
       scope: [{ start: UNIT.end, end: UNIT_TWO.end }] };
     const response = await proxyDocumentTranslationRequest({ environment, input, run, fetchImpl: async (url, init) => {
       if (init.method === 'POST') {
-        assert.equal(init.headers.prefer, max_units ? 'resume' : undefined);
+        if (expected) assert.match(init.headers.prefer, expected);
+        else assert.equal(init.headers.prefer, undefined);
         assert.ok(!JSON.stringify(init.headers).includes(run));
       }
       return upstream.fetchImpl(url, init);

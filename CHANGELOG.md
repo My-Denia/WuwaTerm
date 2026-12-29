@@ -11,6 +11,10 @@ Web workbench changes are listed in [Web release notes](web/releases/).
   its passage and gains one unique to a different passage. This catches
   some swaps that preserve line counts. Recovery can require more provider
   requests for the uncommitted part. Earlier committed passages stay put.
+- On a supported client's continuation, an intact machine prefix can
+  recover the rest of a single completed batch from the existing cache.
+  A deliberate retranslation has its own cache entry for that attempt.
+  Fresh requests can incur provider costs and return the same wording.
 - Native kernel 0.4.20 lets editors locate a previous closing line repeated
   in a longer machine translation. It also checks both ranks in builds
   such as 0链1专 and S0R1 together and keeps zero counts after labels.

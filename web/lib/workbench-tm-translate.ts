@@ -956,7 +956,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     });
     if (gone()) return;
     const [key] = translationKeys(d, [part]);
-    const retry = host.rt.translationNumber.pair(key ? directionOf(d) + '.' + key : null);
+    const retry = host.rt.translationNumber.pair(key ? directionOf(d) + '.' + key : null, !!part.targetSpan);
     const result = await translateDocument(host.streamPost, body, abort.signal, {}, retry);
     if (!host.rt.disposed) host.onPoolRefresh();
     if (gone()) return;

@@ -303,6 +303,7 @@ def build_translation_cache_key(
     llm_config: Any = None,
     knowledge_scope: KnowledgeReadScope | None = None,
     group_memory_references: Any = None,
+    retranslation: str | None = None,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -366,4 +367,8 @@ def build_translation_cache_key(
         "input_sha256": sha256_bytes(canonical_json(input_payload)),
         "context_sha256": sha256_bytes(canonical_json(_serialize_context(context))),
     }
+    # A requested replacement gets its own fill lock and result. A retry of
+    # that action still has to match the complete prompt and service identity.
+    if retranslation:
+        key_payload["retranslation"] = retranslation
     return sha256_bytes(canonical_json(key_payload))

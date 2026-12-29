@@ -76,6 +76,15 @@ the prefix as new history. On a miss, send only pending text under the
 usual continuation rules. Never put a partial response into the cache or
 forward the browser's receipt. Older servers ignore the preference.
 
+When a user explicitly requests a replacement, the client may instead
+send `Prefer: retranslate=<32 lowercase hexadecimal digits>`. Mint a new
+random identifier per action and keep it for retries. The site sends a
+digest of the replacement ticket. The identifier separates cache fills
+for that replacement only. It never enters a prompt, bypasses a quota
+check or changes a dictionary answer. Cache expiry, a different provider
+or context, and a lost process can still require a new model call. The
+model can return identical wording. Older servers may replay the original.
+
 Clients must not cut translation units, loop over them or cache per-unit
 prompt projections. They retain editing and review boundaries, alignment,
 undo, local translation memory reuse, profile editing and delivery splits.

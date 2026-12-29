@@ -141,6 +141,7 @@ class DocumentRequest:
     retrieval_mode: KnowledgeRetrievalMode = "auto"
     max_units: int | None = None
     resume: bool = False
+    retranslation: str | None = None
 
 
 @dataclass(frozen=True)
