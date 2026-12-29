@@ -1566,3 +1566,71 @@ fn unchanged_text_is_reviewed_by_occurrence_without_an_automatic_retry() {
         assert!(hint.is_null());
     }
 }
+
+#[test]
+fn an_extra_copy_of_the_previous_tail_is_a_location_not_a_new_request() {
+    fn step(d: Option<&Document>, action: Value) -> (Document, Value) {
+        let output = execute(d, &action.to_string()).unwrap();
+        let info = serde_json::from_str::<Value>(&output.1).unwrap()[0].take();
+        assert!(info["unchanged"].is_null());
+        (checked(output), info["repeated"].clone())
+    }
+    let line = "🌘 The last ferry crosses the bay shortly before sunrise.";
+    let opening = "码头。\n末班船经过海湾。";
+    let next = "从码头继续走。";
+    let prefix = "The road turns left.\r\n  ";
+    let answer = format!("{prefix}{line}  \r\nWalk on from the pier.");
+    let build = |tail: &str, fresh: &str, human: bool| {
+        let source = format!("{opening}\n{tail}");
+        let prior = format!("Pier.\n{line}");
+        let target = format!("{prior}\n{fresh}");
+        let n = opening.chars().count();
+        let m = prior.chars().count();
+        let (doc, hint) = step(
+            None,
+            json!({"op":"open","key":FIRST,"source":source,"target":target,
+            "units":[{"start":0,"end":n,"left":0,"right":m,"drafted":true},
+                     {"start":n+1,"end":source.chars().count(),"left":m+1,"right":target.chars().count(),
+                      "human":human,"drafted":!human}]}),
+        );
+        (doc, hint, source, target, m + 1)
+    };
+    let (doc, hint, source, target, left) = build(next, &answer, false);
+    let hit = left + prefix.chars().count();
+    assert_eq!(hint["index"], 1);
+    assert_eq!(hint["focus"], json!([hit, hit + line.chars().count()]));
+    assert_eq!(hint["target"], json!([left, target.chars().count()]));
+    assert_eq!(plan(&doc)["pending"], json!([]));
+    let restored = |d: &Document| {
+        step(
+            None,
+            json!({"op":"open","key":SECOND,"source":source,"target":target,"state":saved(d)}),
+        )
+    };
+    let (again, restored_hint) = restored(&doc);
+    assert_eq!(restored_hint, hint);
+    let (kept, after) = step(
+        Some(&again),
+        json!({"op":"approve","ids":[hint["id"]],"direction":"zh-en"}),
+    );
+    assert!(after.is_null() && restored(&kept).1.is_null());
+    // The check depends on the preceding occurrence too. A snapshot may share
+    // its own record with the undo history, but never a stale neighbour.
+    for at in [9, hit + 2] {
+        let (_, after) = step(
+            Some(&doc),
+            json!({"op":"edit","edits":[{"side":"target","start":at,"end":at+1,"text":"Z"}]}),
+        );
+        assert!(after.is_null());
+    }
+    assert_eq!(restored(&doc).1, hint);
+    assert!(build(next, &answer, true).1.is_null());
+    assert!(build("末班船经过海湾。", &answer, false).1.is_null());
+    assert!(build(next, line, false).1.is_null());
+    assert!(
+        build(next, "🌘 The last ferry crosses the bay.\nWalk on.", false)
+            .1
+            .is_null()
+    );
+    assert!(build(next, &format!("{line}\n\n"), false).1.is_null());
+}

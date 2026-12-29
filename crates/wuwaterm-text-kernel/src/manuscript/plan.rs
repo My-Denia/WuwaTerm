@@ -119,6 +119,48 @@ fn line_start(body: &Rope, n: usize) -> usize {
     body.line_to_char(body.char_to_line(n))
 }
 
+// Only intrinsic facts belong to a delivery's record. Its neighbours can
+// change when the reader moves a passage or reopens an older draft.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum AnswerShape {
+    Original,
+    MoreLines,
+    Other,
+}
+
+pub(super) struct DeliveryCheck {
+    pub index: usize,
+    pub repeat: Option<Span>,
+}
+
+const MIN_LETTERS: usize = 32;
+
+fn nonempty_lines(part: ropey::RopeSlice<'_>) -> usize {
+    part.lines()
+        .filter(|line| line.chars().any(|c| !space(c)))
+        .count()
+}
+
+// An exact, whole line at the end of the earlier delivery. Return the
+// corresponding range in the new one, without copying either passage.
+fn repeated_tail(body: &Rope, before: Span, [start, end]: Span) -> Option<Span> {
+    let [lo, hi] = core(body, before)?;
+    let [a, b] = core(body, [line_start(body, hi - 1).max(lo), hi])?;
+    let tail = body.slice(a..b);
+    let mut at = start;
+    for line in body.slice(start..end).lines() {
+        let first = at;
+        at += line.len_chars();
+        if line.len_chars() >= tail.len_chars()
+            && let Some([x, y]) = core(body, [first, at])
+            && body.slice(x..y) == tail
+        {
+            return Some([x, y]);
+        }
+    }
+    None
+}
+
 // One decision per linked unit or contiguous unpaired region. The action
 // bar can stop at the first safe write without asking for any translations,
 // proposals, warnings or insertion coordinates.
@@ -196,39 +238,75 @@ impl Document {
         })
     }
 
-    // A CAT review aid, not a language verdict. Compare one whole delivery,
-    // ignoring layout, numbering and punctuation. Short labels often stay
-    // identical. Only the first longer match needs the reader's attention.
-    fn unchanged_answer(&self, unit: &Unit) -> bool {
-        const MIN_LETTERS: usize = 32;
-        if unit.record.origin != Machine || unit.protected() || unit.s[1] - unit.s[0] < MIN_LETTERS
-        {
-            return false;
+    // A check never schedules work or changes what the reader receives.
+    fn delivery_check(&self, index: usize) -> Option<DeliveryCheck> {
+        let unit = &self.units[index];
+        let [x, y] = unit.t?;
+        if unit.record.origin != Machine || unit.protected() || y - x < MIN_LETTERS {
+            return None;
         }
-        let Some([x, y]) = unit.t else {
-            return false;
-        };
-        *unit.record.same_letters.get_or_init(|| {
-            let mut count = 0;
+        let shape = unit.record.answer.get_or_init(|| {
+            let source = self.source.slice(unit.s[0]..unit.s[1]);
+            let target = self.target.slice(x..y);
             let letters = |c: &char| c.is_alphabetic();
-            self.source
-                .slice(unit.s[0]..unit.s[1])
+            let mut count = 0;
+            if source
                 .chars()
                 .filter(letters)
                 .inspect(|_| count += 1)
-                .eq(self.target.slice(x..y).chars().filter(letters))
+                .eq(target.chars().filter(letters))
                 && count >= MIN_LETTERS
-        })
+            {
+                AnswerShape::Original
+            } else if target.len_lines() > 1 && nonempty_lines(target) > nonempty_lines(source) {
+                AnswerShape::MoreLines
+            } else {
+                AnswerShape::Other
+            }
+        });
+        match shape {
+            AnswerShape::Other => None,
+            AnswerShape::Original => Some(DeliveryCheck {
+                index,
+                repeat: None,
+            }),
+            AnswerShape::MoreLines => {
+                let prior = &self.units[index.checked_sub(1)?];
+                let previous = prior.t?;
+                if prior.record.origin != Machine
+                    || !prior.trust()
+                    || previous[1] > x
+                    || ink(&self.target, [previous[1], x])
+                {
+                    return None;
+                }
+                let [a, b] = repeated_tail(&self.target, previous, [x, y])?;
+                if self
+                    .target
+                    .slice(a..b)
+                    .chars()
+                    .filter(|c| c.is_alphabetic())
+                    .take(MIN_LETTERS)
+                    .count()
+                    < MIN_LETTERS
+                    || repeated_tail(&self.source, prior.s, unit.s).is_some()
+                {
+                    return None;
+                }
+                Some(DeliveryCheck {
+                    index,
+                    repeat: Some([a, b]),
+                })
+            }
+        }
     }
 
-    pub(super) fn progress(&self) -> (bool, bool, Option<usize>) {
+    pub(super) fn progress(&self) -> (bool, bool, Option<DeliveryCheck>) {
         let mut pending = false;
-        let mut unchanged = None;
+        let mut check = None;
         for (i, _, work) in self.work() {
             match work {
-                Work::Done if unchanged.is_none() && self.unchanged_answer(&self.units[i]) => {
-                    unchanged = Some(i);
-                }
+                Work::Done if check.is_none() => check = self.delivery_check(i),
                 Work::Done | Work::Omit => (),
                 // A real vacancy still takes precedence. The review must
                 // never start another request or block an atomic writeback.
@@ -236,7 +314,7 @@ impl Document {
                 Work::Compare(_) | Work::Review(_) => pending = true,
             }
         }
-        (pending, false, unchanged)
+        (pending, false, check)
     }
 
     // Only the pairing view and the full plan need candidate coordinates.
