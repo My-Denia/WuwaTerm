@@ -19,6 +19,7 @@ export type InspectDisplay = {
     en: string;
     summary: string;
     pronoun?: string;
+    relations?: Array<{ relation_type: string; label_zh: string; label_en: string }>;
   }>;
   senses: Array<{
     surface: string;

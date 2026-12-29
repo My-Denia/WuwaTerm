@@ -199,6 +199,15 @@ export function ContextPopover({
   // Evidence can arrive while the reader is already typing a correction.
   // Only offer the official rendering, never a whole memory or the first search result.
   const official = state.kind === 'ready' ? state.data.official : null;
+  // Search relations can combine namesakes. Only the skill card itself
+  // links its bilingual name to the actors that use it.
+  const owners = state.kind === 'ready' && official?.category === 'skill'
+    ? new Set(state.data.dossiers
+      .filter(d => d.entity_type === 'combat_skill' && d.zh === official.zh && d.en === official.en)
+      .flatMap(d => d.relations ?? [])
+      .filter(r => r.relation_type === 'skill_of')
+      .map(r => [r.label_zh, r.label_en].filter(Boolean).join(' · ')).filter(Boolean))
+    : null;
   const original = official ? (direction === 'en' ? official.zh : official.en) : '';
   const rendering = official ? (direction === 'en' ? official.en : official.zh) : '';
   const sourceTerm = trigger.side === 'source' ? surface : original || surface;
@@ -389,8 +398,9 @@ export function ContextPopover({
                   <dl className="localized-term-rows context-lang-rows">
                     <div className="localized-term-row"><dt>中文</dt><dd>{state.data.official.zh}</dd></div>
                     <div className="localized-term-row"><dt>English</dt><dd>{state.data.official.en}</dd></div>
-                    <div className="localized-term-row"><dt>日本語</dt><dd className={state.data.official.ja ? '' : 'localized-term-missing'}>{state.data.official.ja ?? '—'}</dd></div>
-                    <div className="localized-term-row"><dt>한국어</dt><dd className={state.data.official.ko ? '' : 'localized-term-missing'}>{state.data.official.ko ?? '—'}</dd></div>
+                    {owners && owners.size > 0 && <div className="localized-term-row"><dt>{c.skillOwners}</dt><dd>{[...owners].join(' / ')}</dd></div>}
+                    {official?.ja && <div className="localized-term-row"><dt>日本語</dt><dd>{official.ja}</dd></div>}
+                    {official?.ko && <div className="localized-term-row"><dt>한국어</dt><dd>{official.ko}</dd></div>}
                   </dl>
                   <p className="context-meta-line">
                     {c.categoryLabel}: {categoryLabel(lang, state.data.official.category)}
@@ -398,7 +408,6 @@ export function ContextPopover({
                       ? ` · ${c.versionLabel}: ${state.data.official.dictionary?.source_game_version}`
                       : ''}
                   </p>
-                  {hasUserConfirmed && <p className="context-meta-line">{c.officialPrecedence}</p>}
                   <div className="term-actions">
                     <button
                       type="button"
@@ -502,8 +511,8 @@ export function ContextPopover({
               )}
 
               {state.data.relations.length > 0 && (
-                <section className="context-section" data-testid="context-relations-section">
-                  <h3>{fill(c.relationsHeading, { n: state.data.relations.length })}</h3>
+                <details className="context-section" data-testid="context-relations-section">
+                  <summary>{fill(c.relationsHeading, { n: state.data.relations.length })}</summary>
                   <ul className="context-compact-list">
                     {state.data.relations.map((r, idx) => (
                       <li key={`${r.related_entity_id}:${r.relation_type}:${idx}`}>
@@ -513,7 +522,7 @@ export function ContextPopover({
                       </li>
                     ))}
                   </ul>
-                </section>
+                </details>
               )}
 
               {state.data.examples.length > 0 && (

@@ -105,7 +105,8 @@ for (const [label, viewport] of [
       if (path === '/api/knowledge/inspect') {
         const body = route.request().postDataJSON();
         inspectRequests.push(body);
-        if (body.surface === '声骸' || body.surface === 'Echo') {
+        const skill = body.surface === 'Resonance Circuit';
+        if (skill || body.surface === '声骸' || body.surface === 'Echo') {
           return route.fulfill({
             json: {
               request_id: 'ins-echo',
@@ -115,14 +116,18 @@ for (const [label, viewport] of [
               knowledge_status: 'corpus_free',
               knowledge_revision: KB_REV,
               official: {
-                zh: '声骸',
-                en: 'Echo',
-                ja: '音骸',
-                ko: '에코',
-                category: 'echo',
+                ...(skill
+                  ? { zh: '共鸣环导', en: body.surface, ja: null, ko: null, category: 'skill' }
+                  : { zh: '声骸', en: 'Echo', ja: '音骸', ko: '에코', category: 'echo' }),
                 dictionary: { revision: REV, schema_version: '3.7.0', source_commit: 'abc', source_game_version: '3.7.0' },
               },
-              dossiers: [],
+              dossiers: skill ? [
+                ['同名技能', '另一对象', 'Other actor'], ['共鸣环导', '先锋者', 'Waybreaker'],
+              ].map(([zh, owner, en], i) => ({
+                card_id: 'skill:' + i, entity_id: 'skill:' + i, entity_type: 'combat_skill',
+                field_role: 'combat_skill', zh, zh_hant: '', en: body.surface, pronoun: '', summary: '',
+                relations: [{ relation_type: 'skill_of', target: 'role:' + i, label_zh: owner, label_en: en }],
+              })) : [],
               senses: [],
               phrases: [],
               relations: [],
@@ -191,6 +196,14 @@ for (const [label, viewport] of [
     expect(inspectRequests).toHaveLength(0);
     await page.getByTestId('inspect-selection').click();
     await expect.poll(() => inspectRequests[0]?.surface).toBe('Midnight Rangers');
+    await page.getByTestId('context-popover-close').click();
+
+    await page.locator('#review-source').fill('Resonance Circuit');
+    await page.getByTestId('inspect-selection').click();
+    const entry = page.getByTestId('context-official-section');
+    await expect(entry).toContainText('先锋者 · Waybreaker');
+    await expect(entry).not.toContainText('Other actor');
+    await expect(entry).not.toContainText('日本語');
     await page.getByTestId('context-popover-close').click();
 
     await page.locator('#review-source').fill('夜归');
