@@ -84,7 +84,7 @@ KB_BUILDER_VERSION = "6"
 # Bump when the builder produces different rows from the same official data.
 # It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
 # the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
-KB_CONTENT_VERSION = "5"
+KB_CONTENT_VERSION = "6"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is

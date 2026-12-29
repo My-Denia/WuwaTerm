@@ -13,6 +13,7 @@ from types import MappingProxyType
 # all compare against it.
 API_VERSION = "v1"
 LOCAL_CONTROL_VERSION = "local-v1"
+INSPECT_MAX_SUMMARY_SCALARS = 240
 
 
 @dataclass(frozen=True)

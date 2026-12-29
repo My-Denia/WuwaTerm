@@ -54,6 +54,7 @@ from .knowledge_archive import (
     has_role_profile,
     render_compact_card,
 )
+from .knowledge_archive import is_dirty_text as is_archive_placeholder
 from .knowledge_db import (
     KB_BUILDER_VERSION,
     KB_PARALLEL_CORPUS_ABSENT,
@@ -111,19 +112,6 @@ def _parse_te_href_attr(attrs_text: str) -> str | None:
     parser.close()
     return parser.href
 _WORD_TBA_RE = re.compile(r"\b(?:tba|tbd)\b", re.IGNORECASE)
-_DIRTY_SUBSTRINGS = (
-    "dnt/",
-    "存在异常，如有疑问请联系官方客服",
-    "存在异常,如有疑问请联系官方客服",
-    "请联系官方客服",
-    "敬请期待",
-    "测试文本",
-    "test1-",
-    "prefabtextitem_empty",
-)
-_DIRTY_EXACT_FOLDED = frozenset(
-    {"tba", "tbd", "todo", "none", "null", "placeholder", "test", "测试", "暂缺", "待定"}
-)
 _MAX_GLOSS_SCALARS = 240
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
 _ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'-]*$")
@@ -247,27 +235,18 @@ class ArchiveMiningBundle:
     status: str = "skipped_missing_textmaps"
 
 
-def is_dirty_text(raw: str | None) -> bool:
-    """Return True when ``raw`` is empty, placeholder, or developer-only noise."""
-    if not raw or not isinstance(raw, str):
-        return True
-    stripped = raw.strip()
-    if not stripped:
-        return True
-    if any(marker in stripped.casefold() for marker in _DIRTY_SUBSTRINGS):
-        return True
-    no_tags = _SPACE_RE.sub(" ", TAG_RE.sub("", stripped).replace("\\n", " ")).strip()
-    if not no_tags or no_tags.casefold() in _DIRTY_EXACT_FOLDED:
-        return True
-    return _WORD_TBA_RE.search(no_tags) is not None
-
-
 def clean_kb_text(raw: str | None) -> str:
-    """Strip rich-text tags (``<color=...>``, ``<te ...>``) and reject dirty text."""
-    if raw is None or is_dirty_text(raw):
+    """Reject the same placeholders as the archive after stripping rich text."""
+    if not raw or not isinstance(raw, str):
         return ""
-    cleaned = _SPACE_RE.sub(" ", TAG_RE.sub("", raw).replace("\\n", " ")).strip()
-    return "" if is_dirty_text(cleaned) else cleaned
+    text = _SPACE_RE.sub(" ", TAG_RE.sub("", raw).replace("\\n", " ")).strip()
+    if is_archive_placeholder(text) or "敬请期待" in text or "测试文本" in text or _WORD_TBA_RE.search(text):
+        return ""
+    return text
+
+
+def is_dirty_text(raw: str | None) -> bool:
+    return not clean_kb_text(raw)
 
 
 def extract_te_anchors(raw: str | None) -> list[tuple[str, str]]:
@@ -1303,7 +1282,7 @@ def _dossier_row(card: EntityCard, entity_id: str) -> tuple[str, str, str, str, 
         card.names.get("en", ""),
         pronoun,
         json.dumps(card.relations, ensure_ascii=False, separators=(",", ":")),
-        render_compact_card(card, max_lines=12, max_chars=600),
+        render_compact_card(card),
         json.dumps(card.to_dict(), ensure_ascii=False, separators=(",", ":")),
     )
 
