@@ -13,6 +13,8 @@ const sse = (event, data) => `event: ${event}\ndata: ${JSON.stringify(data)}\n\n
 const START = sse('start', { request_id: 'req-1', direction: 'en', units: 2, remaining: 2 });
 const SEGMENT = sse('segment', { ...UNIT, text: 'tide', kind: 'llm', dictionary_miss: false, secret_field: 'dropped' });
 const SEGMENT_TWO = sse('segment', { ...UNIT_TWO, text: 'lamp', kind: 'llm', dictionary_miss: false });
+const PARTIAL = sse('complete', { status: 'partial', reason: 'unit_limit', usage: { model_calls: 1 } });
+const LAST = sse('start', { request_id: 'req-1', direction: 'en', units: 1, remaining: 1 });
 const COMPLETE = sse('complete', { status: 'done', usage: { model_calls: 2 } });
 
 /** A Core whose document stream is fed by the test, one frame at a time. */
@@ -64,8 +66,8 @@ test('multiple units stream with explicit max_units, default omitted max_units t
   const legacy = core();
   const legacyRes = await proxyDocumentTranslationRequest({ environment, input: INPUT, fetchImpl: legacy.fetchImpl });
   assert.equal(legacy.sent[0].max_units, 1);
-  legacy.stream().push(START, sse('unit', UNIT), SEGMENT, COMPLETE);
-  await legacyRes.text();
+  legacy.stream().push(START, sse('unit', UNIT), SEGMENT, PARTIAL);
+  assert.match(await legacyRes.text(), /"status":"partial"/u);
 });
 
 test('a continuing document can recover a suffix and a replacement has its own attempt', async () => {
@@ -87,8 +89,37 @@ test('a continuing document can recover a suffix and a replacement has its own a
       }
       return upstream.fetchImpl(url, init);
     } });
-    upstream.stream().push(START, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
-    assert.match(await response.text(), /"text":"lamp"/u);
+    upstream.stream().push(LAST, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+    const wire = await response.text();
+    assert.match(wire, /"text":"lamp"/u);
+    assert.match(wire, /"status":"done"/u);
+    db.close();
+  }
+});
+
+test('only a covered source can finish a batch, and empty or misplaced segments cost no characters', async () => {
+  const prefix = [sse('unit', UNIT), SEGMENT];
+  const skip = { ...UNIT, core_start: 1 };
+  const blank = sse('segment', { ...UNIT, text: '\n\u3000', kind: 'llm', dictionary_miss: false });
+  for (const [name, frames, charged] of [
+    ['nothing', [sse('start', { request_id: 'r', direction: 'en', units: 0, remaining: 0 })], 0],
+    ['late start', [LAST, sse('unit', UNIT_TWO), SEGMENT_TWO], 0],
+    ['missing within bounds', [START, sse('unit', skip)], 0],
+    ['empty', [START, sse('unit', UNIT), blank], 0],
+    ['missing tail', [LAST, ...prefix], 1500],
+    ['wrong position', [START, ...prefix, ...prefix], 1500],
+  ]) {
+    const { db, environment, used } = pool();
+    const upstream = core();
+    const response = await proxyDocumentTranslationRequest({
+      environment, input: { ...INPUT, max_units: 100 }, run: 'missing-passage-test', fetchImpl: upstream.fetchImpl,
+    });
+    upstream.stream().push(...frames, COMPLETE);
+    const wire = await response.text();
+    assert.doesNotMatch(wire, /event: complete/u, name);
+    assert.match(wire, /"code":"document_incomplete"/u, name);
+    assert.equal(used(), charged, name);
+    assert.equal((wire.match(/event: segment/gu) ?? []).length, Number(charged > 0), name);
     db.close();
   }
 });
@@ -207,7 +238,7 @@ test('idle timeout disconnects a silent stream while active frames keep a long s
   await new Promise(resolve => setTimeout(resolve, 200));
   active.stream().push(': keepalive\n\n');
   await new Promise(resolve => setTimeout(resolve, 200));
-  active.stream().push(SEGMENT, COMPLETE);
+  active.stream().push(SEGMENT, PARTIAL);
   const activeText = await activeReading;
   assert.match(activeText, /event: complete/u);
   assert.equal(used(), 1500);
@@ -290,7 +321,7 @@ test('the frame size limit counts the UTF-8 bytes of one event, not the whole ch
   };
 
   // Several events, each within the limit, arrive in one chunk that is far over it.
-  const many = await ask([bytes([START, sse('unit', UNIT), ...Array(3).fill(sse('draft', { start: 0, text: 'a'.repeat(60_000) })), SEGMENT, COMPLETE].join(''))]);
+  const many = await ask([bytes([START, sse('unit', UNIT), ...Array(3).fill(sse('draft', { start: 0, text: 'a'.repeat(60_000) })), SEGMENT, PARTIAL].join(''))]);
   assert.doesNotMatch(many.text, oversized);
   assert.match(many.text, /event: complete/u);
   // Fewer UTF-16 units than the limit, more bytes.
@@ -299,7 +330,7 @@ test('the frame size limit counts the UTF-8 bytes of one event, not the whole ch
   for (const separator of ['\n\n', '\r\n\r\n']) {
     for (const extra of [0, 1]) {
       const head = bytes(`${START}${sse('unit', UNIT)}${sized(extra)}${separator.slice(0, separator.length / 2)}`);
-      const tail = bytes(`${separator.slice(separator.length / 2)}${SEGMENT}${COMPLETE}`);
+      const tail = bytes(`${separator.slice(separator.length / 2)}${SEGMENT}${PARTIAL}`);
       const { text } = await ask([head, tail]);
       assert.equal(oversized.test(text), extra === 1, `${JSON.stringify(separator)} +${extra}`);
       assert.equal(/event: complete/u.test(text), extra === 0);
@@ -375,7 +406,7 @@ test('received units match Core scalar bounds before spending a recovery request
     const input = { source: paid + '\n\n下一段', to: 'en' };
     const ask = done => proxyDocumentTranslationRequest({ environment, input: { ...input, done }, run, fetchImpl: upstream.fetchImpl });
     const first = await ask([]);
-    upstream.stream().push(START, sse('unit', unit), sse('segment', { ...unit, text: 'EN', kind: 'llm', dictionary_miss: false }), COMPLETE);
+    upstream.stream().push(START, sse('unit', unit), sse('segment', { ...unit, text: 'EN', kind: 'llm', dictionary_miss: false }), PARTIAL);
     assert.match(await first.text(), /event: segment/u);
     await db.prepare('UPDATE shared_pool SET translation_used = ?1 RETURNING id').bind(POOL_LIMITS.translationsPerDay).first();
     db.advance(61);

@@ -3,9 +3,12 @@
 // Unicode scalars, as Core does.
 import { PROMPT_REFERENCES_SHAPE, validPromptReferences } from './knowledge-query.js';
 import { readSseBlock } from './sse-frame.js';
+import { offsets } from './text-offsets.js';
 import { boundedText } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
 
+// Segmentation ignores whitespace, but U+FEFF is part of the source.
+export const DOCUMENT_CONTENT = /[\S\uFEFF]/u;
 export const CAPABILITY_DOCUMENT_TRANSLATION = 'document-translation-v1';
 /** The page's number for one translation (lib/translation-number.ts). For the proxy only: Core never sees it. */
 export const TRANSLATION_RUN_HEADER = 'x-wuwaterm-translation-run';
@@ -106,62 +109,71 @@ export function decodeDocumentFrame(block) {
 }
 
 /** @param {unknown} list @param {number} length */
-const ranges = (list, length) => Array.isArray(list) && list.every(item => plain(item)
-  && count(item.start) && count(item.end) && item.start < item.end && item.end <= length);
+const ranges = (list, length) => Array.isArray(list) && list.every((item, i) => plain(item)
+  && count(item.start) && count(item.end) && item.start < item.end && item.end <= length
+  && (!i || list[i - 1].end <= item.start));
 
 /**
  * The envelope and the ranges the pool is charged by. Everything else in the request is Core's to judge.
  * @param {unknown} value
  */
-export function validDocumentRequest(value) {
-  if (!plain(value) || Object.keys(value).some(key => !W.DocumentTranslationRequest.includes(key))) return false;
+export function documentSource(value) {
+  if (!plain(value) || Object.keys(value).some(key => !W.DocumentTranslationRequest.includes(key))) return null;
   // A lone surrogate is refused by Core, after the pool has been charged.
-  if (typeof value.source !== 'string' || !value.source || /\p{Surrogate}/u.test(value.source)) return false;
-  if (value.to !== undefined && value.to !== 'en' && value.to !== 'zh') return false;
-  if (value.max_units !== undefined && (!count(value.max_units) || value.max_units < 1)) return false;
-  const length = value.scope === undefined && value.done === undefined ? 0 : Array.from(value.source).length;
-  return ['scope', 'done'].every(key => value[key] === undefined || ranges(value[key], length))
-    && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]));
-}
-
-/** Sorted, non-overlapping copy; ranges that only touch stay apart. @param {readonly {start: number, end: number}[]} list */
-export function merged(list) {
-  /** @type {{start: number, end: number}[]} */
-  const out = [];
-  for (const { start, end } of [...list].sort((a, b) => a.start - b.start)) {
-    const last = out.at(-1);
-    if (last && start < last.end) last.end = Math.max(last.end, end);
-    else out.push({ start, end });
-  }
-  return out;
+  if (typeof value.source !== 'string' || !value.source || /\p{Surrogate}/u.test(value.source)) return null;
+  if (value.to !== undefined && value.to !== 'en' && value.to !== 'zh') return null;
+  if (value.max_units !== undefined && (!count(value.max_units) || value.max_units < 1)) return null;
+  const source = offsets(value.source);
+  return ['scope', 'done'].every(key => value[key] === undefined || ranges(value[key], source.length))
+    && ['choices', 'profiles', 'glossary', 'examples'].every(key => value[key] === undefined || Array.isArray(value[key]))
+    ? source : null;
 }
 
 /**
- * One owner per pending scalar. Touching scopes stay distinct, completed
- * ranges have no owner, and each streamed unit consumes its range once.
- * @param {number} length
+ * Subtract checked ranges once in source order. Each gap belongs to a single
+ * scope, even when scopes touch. Never use an upstream count to certify it.
+ * @param {ReturnType<typeof offsets>} source
  * @param {{scope: {start: number, end: number}[], done?: {start: number, end: number}[]}} input
  */
-export function pendingDocument(length, input) {
-  const owner = new Uint32Array(length);
-  let end = 0, id = 0;
-  for (const range of input.scope) {
-    if (range.start < end) return null; // Core requires ordered disjoint scopes.
-    owner.fill(++id, range.start, range.end);
-    end = range.end;
+export function pendingDocument(source, { scope, done = [] }) {
+  /** @type {{start: number, end: number}[]} */
+  const gaps = [];
+  let prior = 0;
+  for (const { start, end } of scope) {
+    let cursor = start;
+    while (prior < done.length && done[prior].start < end) {
+      const row = done[prior];
+      if (cursor < row.start) gaps.push({ start: cursor, end: row.start });
+      cursor = Math.max(cursor, row.end);
+      if (cursor > end) break;
+      prior++;
+    }
+    if (cursor < end) gaps.push({ start: cursor, end });
   }
-  const done = merged(input.done ?? []);
-  for (const range of done) owner.fill(0, range.start, range.end);
+
+  let next = 0;
+  // Core can leave separator-only ranges between checked spans.
+  /** @param {number} start @param {number} end */
+  const blank = (start, end) => start === end || !DOCUMENT_CONTENT.test(source.text.slice(source.unit(start), source.unit(end)));
+  /** @param {number} before */
+  const skipBlanks = before => {
+    while (next < gaps.length && gaps[next].end <= before && blank(gaps[next].start, gaps[next].end)) next++;
+  };
   return {
-    done,
-    count: owner.reduce((sum, value) => sum + Number(value !== 0), 0),
-    /** @param {{core_start: number, core_end: number}} unit */
-    claim({ core_start: a, core_end: b }) {
-      const scope = owner[a];
-      if (!scope || b <= a || b > length) return false;
-      for (let i = a + 1; i < b; i++) if (owner[i] !== scope) return false;
-      owner.fill(0, a, b);
+    done: done.map(({ start, end }) => ({ start, end })),
+    count: gaps.reduce((sum, { start, end }) => sum + end - start, 0),
+    /** @param {{start: number, end: number, core_start: number, core_end: number}} unit */
+    claim({ start, end, core_start: a, core_end: b }) {
+      skipBlanks(start);
+      const gap = gaps[next];
+      if (!gap || start < gap.start || end > gap.end || a >= b || !blank(gap.start, a) || !blank(b, end)) return false;
+      if (end === gap.end) next++;
+      else gap.start = end;
       return true;
+    },
+    covered() {
+      skipBlanks(source.length);
+      return next === gaps.length;
     },
   };
 }

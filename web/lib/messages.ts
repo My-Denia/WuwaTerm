@@ -548,6 +548,7 @@ const zh = {
     official_collisions_unavailable: '此服务不支持批量官方词重名检查。',
     knowledge_inspect_unavailable: '已改用词典和知识库查询。',
     document_translation_unavailable: '翻译需要更新 Core，术语查询可用。',
+    document_incomplete: '有段落没有收到完整译文。请重试，已写入的译文会保留。',
     document_too_long: '稿件超过 20 万字，请分成几份再翻译。',
   },
   streaming: {
@@ -1985,6 +1986,7 @@ const en: typeof zh = {
     official_collisions_unavailable: 'This service has no batch official-term check.',
     knowledge_inspect_unavailable: 'Used dictionary and knowledge lookup instead.',
     document_translation_unavailable: 'Translation needs a newer Core; term lookup still works.',
+    document_incomplete: 'Some text did not arrive. Retry to continue. Your saved translations will stay in place.',
     document_too_long: 'The manuscript is over 200,000 characters. Split it into parts before translating.',
   },
   streaming: {

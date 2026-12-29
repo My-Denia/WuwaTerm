@@ -343,6 +343,22 @@ test('single-unit review and pair translations keep a delivered segment even if 
   }
 });
 
+test('quick translation never fills a missing tail with the user’s original words', async t => {
+  const source = '  🌧 今汐来了。\n还有人没到。';
+  for (const short of [true, false]) {
+    const streamPost = async (_path, body) => {
+      const subset = short ? { ...body, source: source.split('\n')[0] } : body;
+      return new Response(frames(subset, short ? 'Jinhsi arrived.' : '  ').join(''), { headers: SSE_HEADERS });
+    };
+    const ctrl = createWorkbenchController({ initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION], streamPost });
+    t.after(() => ctrl.dispose());
+    ctrl.editText('source', source);
+    await ctrl.translateInReview();
+    assert.equal(ctrl.getSnapshot().draft.target, '');
+    assert.equal(ctrl.getSnapshot().error?.reason, 'document_incomplete');
+  }
+});
+
 test('an edit of the translation during a request is never overwritten; an edit of the source drops the request', async t => {
   let release;
   const gate = new Promise(resolve => { release = resolve; });

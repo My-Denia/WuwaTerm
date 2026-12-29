@@ -490,8 +490,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
       host.commit({ semantic: x => x, notice: 'sem:translateSourceChanged', remember: false });
       return;
     }
-    if (remaining && !handledCount && plan.staged) return fail(thrownCode(new StreamCutError()));
-    if (!remaining || handledCount === 0) {
+    if (remaining && !handledCount) return fail('document_incomplete');
+    if (!remaining) {
       finishDone();
       return;
     }
