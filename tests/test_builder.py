@@ -1416,7 +1416,7 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
     with connect(db_path) as conn:
         meta = dict(conn.execute("SELECT key, value FROM metadata").fetchall())
         pairs = {(row["zh"], row["en"]) for row in conn.execute("SELECT zh, en FROM terms")}
-    assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "3"
+    assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "4"
     assert {
         ("原点科考站", "Tower of Adversity"),
         ("逆境深塔", "Tower of Adversity"),

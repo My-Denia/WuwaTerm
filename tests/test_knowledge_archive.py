@@ -50,13 +50,13 @@ def _build_fixture_root(tmp_path: Path) -> Path:
             {
                 "Id": 5001,
                 "Name": "RoleInfo_5001_Name",
-                "NickName": "",
+                "NickName": "RoleInfo_1001_NickName",
                 "SkillId": 1001,
                 "RoleType": 2,
                 "QualityId": 4,
                 "ElementId": 4,
                 "WeaponType": 2,
-                "ParentId": 0,
+                "ParentId": 1001,
             },
         ],
     )
@@ -286,7 +286,12 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     assert skill.names["zh-Hans"] == "风刃" and skill.field_role == "combat_skill"
     # Non-playable stub roles (RoleType != 1) must not inherit playable skill_of links
     assert not any(r["type"] == "skill_of" and r["target"] == "role:5001" for r in skill.relations)
-    assert not any(r["type"] == "has_combat_skill" for r in by_id["role:5001"].relations)
+    puppet = by_id["role:5001"]
+    assert puppet.names["en"] == "Puppet"
+    assert not puppet.aliases and "nickname" not in puppet.textmap_keys
+    assert "skill_group_id" not in puppet.metadata and "weapon_type" not in puppet.metadata
+    assert [(r["type"], r["target"]) for r in puppet.relations] == [("variant_of", "role:1001")]
+    assert any(a["text"] == "Wind Wing" for a in role.aliases)
 
     # Native 1:1 zh-Hant divergence stats and aliases
     assert archive.zh_hant_stats.core_entities_total > 0
