@@ -497,7 +497,8 @@ def test_error_reason_clears_on_reload_and_cancel(
     assert runtime.request_update() is True
     assert entered.wait(10.0)
     updating = runtime.status(include_error_reason=True)
-    assert updating["state"] == "downloading"
+    assert updating["updating"] and updating["state"] == "ready_terms_only"
+    assert updating["progress"] is None
     assert updating["error"] is None
     assert updating["error_reason"] is None
     assert runtime.cancel_update() is True

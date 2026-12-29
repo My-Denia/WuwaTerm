@@ -2056,7 +2056,29 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
 
         # Current revision short-circuits; deleting source/ (offline/cleaned) stays current.
         assert runtime.request_update(force=False) is True and not runtime.is_updating()
-        shutil.rmtree(layout.source_dir(new_rev))
-        assert source_manifest_is_current(layout, new_rev) is True
+        # Two further builds on the same pin need no network. Even releases
+        # that left the HTTP cache on the previous revision can catch up.
+        fetched.clear()
+        stages: list[str] = []
+        rebuilt = update_revision(
+            layout, protected_revisions=[], on_progress=lambda stage, _: stages.append(stage)
+        )
+        assert stages == ["building_knowledge"]
+        assert seed_dirs[-1] == layout.source_dir(new_rev)
+        cached = layout.source_dir(rebuilt.revision)
+        assert ds_mod.inspect_data_source(cached, profile.name).commit == profile.pinned_commit
+        shutil.rmtree(cached)
+        assert source_manifest_is_current(layout, rebuilt.revision) is True
+        # Restoring an older cache from backup can make that folder newer
+        # than the active revision. Keep the one that actually served users.
+        later = time.time() + 60
+        os.utime(layout.revision_dir(new_rev), (later, later))
+        recovered = update_revision(layout, protected_revisions=[])
+        assert layout.terms_db_path(rebuilt.revision).is_file()
+        assert not fetched and seed_dirs[-1] == layout.source_dir(new_rev)
+        assert not layout.revision_dir(new_rev).exists()
+        assert ds_mod.inspect_data_source(
+            layout.source_dir(recovered.revision), profile.name
+        ).commit == profile.pinned_commit
     finally:
         runtime.close()
