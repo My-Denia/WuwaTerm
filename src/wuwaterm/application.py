@@ -182,6 +182,7 @@ from .prompt_references import (
     PROMPT_REFERENCES_MAX_ITEMS as PROMPT_REFERENCES_MAX_ITEMS,
     PROMPT_REFERENCES_MAX_RESPONSE_BYTES as PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
     PromptReferenceCollector as PromptReferenceCollector,
+    PromptReferencesSnapshot,
     collect_prompt_references as collect_prompt_references,
     current_prompt_reference_collector as current_prompt_reference_collector,
     project_prompt_references as project_prompt_references,
@@ -749,6 +750,7 @@ async def _lookup_translation_cache(
     request_kind: str,
     to_chinese: bool,
     retrieval_mode: KnowledgeRetrievalMode,
+    group_evidence: bool | None = None,
     **key_kwargs: Any,
 ) -> AsyncGenerator[tuple[str | None, PromptReferenceCollector | None, TranslationCacheEntry | None], None]:
     if not (enabled and translation_cache is not None and translation_cache.enabled):
@@ -762,7 +764,7 @@ async def _lookup_translation_cache(
         request_kind=request_kind,
         to_chinese=to_chinese,
         retrieval_mode=retrieval_mode,
-        include_prompt_references=collector is not None,
+        include_prompt_references=collector is not None if group_evidence is None else group_evidence,
         **key_kwargs,
     )
     # Followers replay only a committed result. Failed or cancelled fills leave
@@ -936,12 +938,12 @@ def document_events(
     async def translate_batch(
         call: BatchCall,
     ) -> AsyncGenerator[BatchDraft | BatchGroupResult | BatchEnd, None]:
+        # A slow reader must not pin the model, runtime lease or cache fill lock.
+        # Finish the bounded batch under one lease. Only the latest draft can
+        # precede a finalized group, and only in document order.
         changed = asyncio.Event()
-        ready_groups: deque[tuple[int, str]] = deque()
-        latest_draft: tuple[int, str] | None = None
-        max_pushed_group = -1
-        prepared_ref: PreparedBatchRequest | None = None
-        end_event: BatchEnd | None = None
+        ready: deque[BatchGroupResult] = deque()
+        draft: BatchDraft | None = None
         prepare_cancelled = threading.Event()
         group_mems = (
             tuple(select_examples(u.segment, request.examples) for u in call.units)
@@ -949,137 +951,163 @@ def document_events(
             else None
         )
 
-        def _push_group(g_idx: int, raw_slice: str) -> None:
-            nonlocal latest_draft, max_pushed_group
-            if g_idx > max_pushed_group:
-                max_pushed_group = g_idx
-            if latest_draft is not None and latest_draft[0] <= g_idx:
-                latest_draft = None
-            ready_groups.append((g_idx, raw_slice))
+        def publish(
+            runtime: DocumentRuntime, index: int, text: str,
+            snapshot: PromptReferencesSnapshot | None,
+        ) -> None:
+            parts = document_parts(request, call.units[index].segment) if request.structures else None
+            if parts:
+                parts = (replace(parts[0], text=text.strip("".join(_SEGMENT_WHITESPACE))),)
+            outcome = TranslationOutcome(
+                KIND_LLM, text, request.to_chinese,
+                dictionary_miss=_should_append_dict_miss(
+                    call.cores[index], runtime.translator, text, to_chinese=request.to_chinese
+                ),
+            )
+            references = project_prompt_references(snapshot) if snapshot is not None else None
+            ready.append(BatchGroupResult(index, UnitResult(outcome, prompt_references=references, parts=parts)))
             changed.set()
 
-        def _push_draft(g_idx: int, text: str) -> None:
-            nonlocal latest_draft
-            if g_idx <= max_pushed_group:
-                return
-            latest_draft = (g_idx, text)
-            changed.set()
+        async def stream(
+            runtime: DocumentRuntime, prepared: PreparedBatchRequest,
+            cache_key: str | None, scope: KnowledgeReadScope,
+        ) -> BatchEnd:
+            raw: asyncio.Queue[tuple[int, str] | None] = asyncio.Queue()
 
-        async def _produce() -> None:
-            nonlocal prepared_ref, end_event
+            def push_group(index: int, text: str) -> None:
+                nonlocal draft
+                if draft is not None and draft.group_index <= index:
+                    draft = None
+                raw.put_nowait((index, text))
+
+            def push_draft(index: int, text: str) -> None:
+                nonlocal draft
+                draft = BatchDraft(index, text)
+                changed.set()
+
+            network = asyncio.create_task(runtime.translator.run_batch_stream(
+                prepared, on_group=push_group,
+                on_draft=push_draft if call.include_drafts else None,
+                before_llm_call=before_llm_call, execution_budget=call.budget,
+                llm_config=runtime.llm_config,
+            ))
+            network.add_done_callback(lambda _: raw.put_nowait(None))
+            texts: list[str] = []
+            snapshots: list[PromptReferencesSnapshot] = []
+            try:
+                while (item := await raw.get()) is not None:
+                    index, raw_slice = item
+                    with collect_prompt_references() if request.include_prompt_references else nullcontext() as collector:
+                        if collector is not None:
+                            collector.begin_call(
+                                attempt_kind="initial",
+                                rendered=prepared.group_prompt_references[index],
+                            ).mark_response_received()
+                        try:
+                            text = await runtime.translator.finalize_batch_group(
+                                prepared, index, raw_slice, to_chinese=request.to_chinese,
+                                context=(
+                                    replace(call.context, memory_references=group_mems[index])
+                                    if group_mems is not None else call.context
+                                ),
+                                execution_budget=call.budget, before_llm_call=before_llm_call,
+                                llm_config=runtime.llm_config,
+                            )
+                        except LLMTranslationError as exc:
+                            return BatchEnd(index, "upstream_error", _llm_failure_outcome(exc, request.to_chinese))
+                        snapshot = collector.snapshot() if collector is not None else None
+                    if snapshot is not None:
+                        snapshots.append(snapshot)
+                    texts.append(text)
+                    if len(texts) < len(call.units):
+                        publish(runtime, index, text, snapshot)
+                count, reason, err = await network
+            finally:
+                if not network.done():
+                    network.cancel()
+                await await_shielded(network)
+
+            # Never cache a prefix, an ambiguous split, or a paragraph gap.
+            if (
+                reason == "done" and err is None and count == len(texts) == len(call.units)
+                and cache_key is not None and runtime.cache is not None and scope.cacheable
+                and _deadline_refusal(call.budget) is None
+                and not any(missing_paragraph_count(s, t) for s, t in zip(call.cores, texts, strict=True))
+            ):
+                runtime.cache.put(
+                    cache_key, text="", translated_segments=tuple(texts),
+                    group_references=tuple(snapshots), to_chinese=request.to_chinese,
+                )
+            # The document consumer may close immediately on the last group.
+            if len(texts) == len(call.units):
+                publish(runtime, len(texts) - 1, texts[-1], snapshots[-1] if snapshots else None)
+            failure = _llm_failure_outcome(err, request.to_chinese) if err is not None else None
+            return BatchEnd(count, reason, failure)
+
+        async def produce() -> BatchEnd:
             async with acquire() as runtime:
                 if not callable(getattr(runtime.translator, "run_batch_stream", None)):
-                    end_event = BatchEnd(0, "fallback_single")
-                    return
+                    return BatchEnd(0, "fallback_single")
                 error = await _retrieval_mode_failure(runtime.translator, request.retrieval_mode, offload)
                 if error is not None:
-                    end_event = BatchEnd(
+                    return BatchEnd(
                         0, "upstream_error",
                         TranslationOutcome(KIND_ERROR, error, request.to_chinese, error_code=ERROR_INVALID_REQUEST),
                     )
-                    return
                 if not _is_llm_configured(_effective_llm_config(runtime.translator, runtime.llm_config)):
-                    end_event = BatchEnd(0, "fallback_single")
-                    return
-                try:
-                    prepared_ref = await _offloaded(
-                        offload,
-                        runtime.translator.prepare_batch_request,
-                        call.cores,
-                        call.source_text,
-                        to_chinese=request.to_chinese,
-                        context=call.context,
-                        retrieval_mode=request.retrieval_mode,
-                        llm_config=runtime.llm_config,
-                        cancel_event=prepare_cancelled,
-                        execution_budget=call.budget,
-                        group_memory_references=group_mems,
-                    )
-                except LLMTranslationError as exc:
-                    end_event = BatchEnd(
-                        0, "upstream_error", _llm_failure_outcome(exc, request.to_chinese)
-                    )
-                    return
-                committed, reason, err = await runtime.translator.run_batch_stream(
-                    prepared_ref,
-                    on_group=_push_group,
-                    on_draft=_push_draft if call.include_drafts else None,
-                    before_llm_call=before_llm_call,
-                    execution_budget=call.budget,
-                    llm_config=runtime.llm_config,
-                )
-                err_outcome = _llm_failure_outcome(err, request.to_chinese) if err is not None else None
-                end_event = BatchEnd(committed, reason, err_outcome)
+                    return BatchEnd(0, "fallback_single")
+                scope = KnowledgeReadScope()
+                async with _lookup_translation_cache(
+                    runtime.cache, runtime.translator, offload=offload, enabled=True,
+                    request_kind="batch", to_chinese=request.to_chinese,
+                    retrieval_mode=request.retrieval_mode, source_text=call.source_text,
+                    visible_segments=call.cores, group_memory_references=group_mems,
+                    group_evidence=request.include_prompt_references, context=call.context,
+                    llm_config=runtime.llm_config, knowledge_scope=scope,
+                ) as (key, _, cached):
+                    try:
+                        if (reason := _deadline_refusal(call.budget)) is not None:
+                            raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason=reason)
+                        if cached is not None:
+                            for index, text in enumerate(cached.translated_segments):
+                                refs = cached.group_references[index] if cached.group_references else None
+                                publish(runtime, index, text, refs)
+                            return BatchEnd(len(call.units), "done")
 
-        producer = asyncio.create_task(_produce())
+                        with scope.track():
+                            prepared = await _offloaded(
+                                offload, runtime.translator.prepare_batch_request,
+                                call.cores, call.source_text, to_chinese=request.to_chinese,
+                                context=call.context, retrieval_mode=request.retrieval_mode,
+                                llm_config=runtime.llm_config, cancel_event=prepare_cancelled,
+                                execution_budget=call.budget, group_memory_references=group_mems,
+                            )
+                            return await stream(runtime, prepared, key, scope)
+                    except LLMTranslationError as exc:
+                        return BatchEnd(0, "upstream_error", _llm_failure_outcome(exc, request.to_chinese))
+
+        producer = asyncio.create_task(produce())
         producer.add_done_callback(lambda _: changed.set())
-
-        async def _stop_producer() -> None:
+        expected = 0
+        try:
+            while True:
+                if ready:
+                    expected += 1
+                    yield ready.popleft()
+                elif draft is not None and draft.group_index == expected:
+                    current, draft = draft, None
+                    yield current
+                elif producer.done():
+                    yield await producer
+                    return
+                else:
+                    await changed.wait()
+                    changed.clear()
+        finally:
             prepare_cancelled.set()
             if not producer.done():
                 producer.cancel()
             await await_shielded(producer)
-
-        try:
-            while ready_groups or latest_draft is not None or not producer.done():
-                if ready_groups:
-                    g_idx, raw_slice = ready_groups.popleft()
-                    if latest_draft is not None and latest_draft[0] <= g_idx:
-                        latest_draft = None
-                    assert prepared_ref is not None
-                    failed_result: UnitResult | None = None
-                    async with acquire() as runtime:
-                        with collect_prompt_references() if request.include_prompt_references else nullcontext() as group_collector:
-                            if group_collector is not None:
-                                initial_handle = group_collector.begin_call(
-                                    attempt_kind="initial",
-                                    rendered=prepared_ref.group_prompt_references[g_idx],
-                                )
-                                initial_handle.mark_response_received()
-                            try:
-                                finalized = await runtime.translator.finalize_batch_group(
-                                    prepared_ref, g_idx, raw_slice,
-                                    to_chinese=request.to_chinese,
-                                    context=(
-                                        replace(call.context, memory_references=group_mems[g_idx])
-                                        if group_mems is not None
-                                        else call.context
-                                    ),
-                                    execution_budget=call.budget, before_llm_call=before_llm_call,
-                                    llm_config=runtime.llm_config,
-                                )
-                            except LLMTranslationError as exc:
-                                outcome = _llm_failure_outcome(exc, request.to_chinese)
-                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                failed_result = UnitResult(outcome, prompt_references=references)
-                            else:
-                                g_parts = document_parts(request, call.units[g_idx].segment) if request.structures else None
-                                outcome = TranslationOutcome(
-                                    kind=KIND_LLM, text=finalized, to_chinese=request.to_chinese,
-                                    dictionary_miss=_should_append_dict_miss(
-                                        call.cores[g_idx], runtime.translator, finalized, to_chinese=request.to_chinese
-                                    ),
-                                )
-                                references = project_prompt_references(group_collector.snapshot()) if group_collector is not None else None
-                                if g_parts:
-                                    g_parts = (replace(g_parts[0], text=outcome.text.strip("".join(_SEGMENT_WHITESPACE))),)
-                    if failed_result is not None:
-                        await _stop_producer()
-                        yield BatchGroupResult(g_idx, failed_result)
-                        return
-                    yield BatchGroupResult(g_idx, UnitResult(outcome, prompt_references=references, parts=g_parts))
-                elif latest_draft is not None:
-                    d_g_idx, d_text = latest_draft
-                    latest_draft = None
-                    yield BatchDraft(d_g_idx, d_text)
-                elif not producer.done():
-                    await changed.wait()
-                    changed.clear()
-            await producer
-            if end_event is not None:
-                yield end_event
-        finally:
-            await _stop_producer()
 
     return translate_document(
         request,
