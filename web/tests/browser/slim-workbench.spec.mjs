@@ -331,6 +331,38 @@ test('jump through repeated passages, extend a selection and follow a distant pa
   expect(rec.reviews).toHaveLength(0);
 });
 
+test('continue a long manuscript at the changed pair without erasing a manual translation', async ({ page }, testInfo) => {
+  const rec = await open(page, SIZES[1]);
+  await openManuscript(page, { review: false });
+  const text = Array.from({ length: 112 }, (_, i) => '漂泊者和今汐穿过隧道，正准备返回今州。' + i).join('\n\n');
+  const kept = Array.from({ length: 112 }, (_, i) => 'They were heading back to Jinzhou. ' + i).join('\n\n');
+  await fillEditor(page, '#review-source', text);
+  await fillEditor(page, '#review-target', kept);
+  await openPairs(page);
+  await page.getByRole('button', { name: S.confirmOrder, exact: true }).click();
+  await page.locator('#review-source').evaluate(el => {
+    const view = el.__cm6View ?? el.cmView.view;
+    const from = view.state.doc.toString().lastIndexOf('今汐');
+    view.dispatch({ changes: { from, to: from + 2, insert: '长离' } });
+  });
+  const run = page.locator('.long-run');
+  await expect(run).toContainText('之前的译文已保留');
+  await expect(run.getByText(/删掉/u)).toHaveCount(0);
+  await openPairs(page);
+  const changed = lane(page, 'source').last();
+  await expect(changed).toContainText('112 · 原文已改');
+  await expect(changed).toHaveAttribute('aria-pressed', 'false');
+  await changed.click();
+  await expect(lane(page, 'target').last()).toHaveAttribute('aria-current', 'true');
+  await shot(page, testInfo, 'kept-after-revision');
+  await run.getByRole('button', { name: '确认这一对', exact: true }).click();
+  await expect(run).not.toContainText('之前的译文已保留');
+  await expect(lane(page, 'source').last()).toContainText('112 · 已对应');
+  await expectEditorValue(page, '#review-target', kept);
+  expect(rec.translations).toHaveLength(0);
+  expect(rec.reviews).toHaveLength(0);
+});
+
 test('a part that has to be split by hand is counted on the closed panel and is the first thing it shows', async ({ page }, testInfo) => {
   const rec = await open(page, SIZES[0]);
   await openManuscript(page, { review: false });

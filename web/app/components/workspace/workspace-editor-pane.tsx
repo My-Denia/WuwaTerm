@@ -176,16 +176,23 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
   const lanes = layout?.lanes;
   type Picked = { draft: typeof draft; source?: Range; target?: Range };
   const [pick, setPick] = useState<Picked>();
-  const [position, setPosition] = useState({ source: 0, target: 0 });
+  // Open on the first passage to check, without selecting or accepting
+  // either side. Explicit navigation always takes precedence.
+  const [page, setPosition] = useState<Record<Side, number>>();
+  const position = page ?? {
+    source: layout?.attention.find(([col]) => col === 0)?.[1] ?? 0,
+    target: layout?.attention.find(([col]) => col === 1)?.[1] ?? 0,
+  };
   function first(side: Side, size: number) {
     const last = Math.max(0, size - 1);
-    return Math.min(position[layout?.together ? 'source' : side], last - last % PASSAGES);
+    const row = Math.min(position[layout?.together ? 'source' : side], last);
+    return row - row % PASSAGES;
   }
   function visit(side: Side, i: number, focus = true, partner?: number | null) {
     const other = side === 'source' ? 'target' : 'source';
     const start = i - i % PASSAGES;
     const peerStart = layout?.together ? start : partner == null ? position[other] : partner - partner % PASSAGES;
-    if (start !== position[side] || peerStart !== position[other]) {
+    if (!page || start !== position[side] || peerStart !== position[other]) {
       setPosition({ ...position, [side]: start, [other]: peerStart });
     }
     if (!focus) return;
@@ -641,6 +648,11 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         : fill(sm.mismatchInEditor, { n: manualSplits })}{' '}
     <button type="button" className="text-button" onClick={showManualSplits}>{sm.mismatchOpen}</button>
   </p>;
+  const pairing = (!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing
+    key={snapshot.resetSignal} doc={doc} lang={lang} draft={draft}
+    pairingOpen={pairingOpen} setPairing={setPairing} disabled={busy}
+    sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
+    onTranslateSegment={onTranslateSegment} pool={pool} />;
   const translateRun = !quick && <TranslateRun doc={doc} lang={lang} translationClosed={resumeClosed} copied={copied}
     onCopy={onCopyTranslation} translate={longSource && !retryHere && translateButton} mismatch={<>{compare}{mismatchNotice}</>}>{reviewToggle}</TranslateRun>;
   const viewTools = <>
@@ -831,6 +843,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {!quick && longSource && <div className="long-run">
           {translationClosedNotice}
           {translateRun}
+          {pairing}
         </div>}
         <div className="editor-pane">
           <div className="label-row">
@@ -890,11 +903,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </>}
         {!quick && !longSource && !retryHere && !translatePrimary && translateButton}
       </div>
-      {(!quick || pairingOpen) && !!source.trim() && !markdownPreview && <Pairing key={snapshot.resetSignal} doc={doc} lang={lang} draft={draft}
-        pairingOpen={pairingOpen} setPairing={setPairing}
-        disabled={busy}
-        sourceEditor={sourceEditor} targetEditor={targetEditor} onJumpTo={onJumpTo}
-        onTranslateSegment={onTranslateSegment} pool={pool} />}
+      {(!longSource || quick) && pairing}
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}

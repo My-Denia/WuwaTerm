@@ -16,20 +16,17 @@ import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '.
 import { EMPTY_DRAFT, quickReplies } from '../../../lib/workbench-store';
 import { RunActions, RunProgress } from '../run-status';
 
-/** One line per kind of notice, naming the source lines it is about. */
-function noticeLines(source: string, notices: readonly Notice[], texts: Record<NoticeKind, string>, separator: string): string[] {
-  const text = source.split(/\r\n|\r|\n/);
-  const found = new Map<NoticeKind, Notice[]>();
-  for (const notice of [...notices].sort((a, b) => a.first - b.first)) {
-    const stretches = found.get(notice.kind) ?? [];
-    found.set(notice.kind, stretches);
-    const above = stretches.at(-1);
-    if (above && text.slice(above.last, notice.first - 1).every(line => !line.trim())) above.last = Math.max(above.last, notice.last);
-    else stretches.push({ ...notice });
+// The kernel already reports source line ranges. In particular an orphan
+// target has no source location to blame. Pairing lists it on the right.
+function noticeLines(notices: readonly Notice[], texts: Record<Exclude<NoticeKind, 'counted'>, string>, separator: string) {
+  const found = new Map<keyof typeof texts, Set<string>>();
+  for (const { kind, first, last } of notices) {
+    if (kind === 'counted') continue; // the pairing control shows the proposed count
+    const lines = found.get(kind) ?? new Set<string>();
+    found.set(kind, lines);
+    if (kind !== 'mismatch') lines.add(first === last ? String(first) : `${first}–${last}`);
   }
-  return [...found].map(([kind, stretches]) => fill(texts[kind], {
-    lines: stretches.map(({ first, last }) => (first === last ? `${first}` : `${first}–${last}`)).join(separator),
-  }));
+  return [...found].map(([kind, lines]) => fill(texts[kind], { lines: [...lines].join(separator) }));
 }
 
 /** Characters on one side. Up to here, reading what is left to translate was measured at 45 ms or less: nothing to put off. */
@@ -76,8 +73,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   );
   // What was not translated, or left to the user, by line.
   const notices = useMemo(() => runActive || !deferred.draft.target.trim() ? []
-    : noticesToSay(deferred.draft).filter(({ kind }) => kind !== 'short' && kind !== 'counted'),
-  [deferred.draft, runActive]);
+    : noticeLines(noticesToSay(deferred.draft), s.translateNotices, s.lineSeparator),
+  [deferred.draft, runActive, s]);
   const translating = run.kind === 'translate';
   // One way to go on at a time: the run still in memory, or else a new one from what the boxes hold.
   const resumeRun = doc.canResumeTranslateRun();
@@ -123,9 +120,6 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
     {translate && !offer && <div className="actions">{translate}</div>}
     {mismatch}
     {blankLong && !runActive && !resumeRun && <div className="long-translate"><p>{s.translateLongHint}</p></div>}
-    {notices.length > 0 && <div className="long-translate">
-      {noticeLines(deferred.draft.source, notices, s.translateNotices, s.lineSeparator).map(line => <p key={line}>{line}</p>)}
-    </div>}
     {offer && <div className="long-translate">
       <p>{resumeHint}</p>
       <div className="actions">{translate}{continueButton}{children}</div>
@@ -136,5 +130,6 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
       <RunActions doc={doc} lang={lang} run={run} pauseRef={pauseRef} continueButton={(continueButton || copyControls || children) && <>{continueButton || copyControls}{children}</>} />
     </div>}
     {!showRun && !resumeText && (copyControls || children) && <div className="actions run-copy">{copyControls}{children}</div>}
+    {notices.length > 0 && <div className="long-translate">{notices.map(line => <p key={line}>{line}</p>)}</div>}
   </>;
 });

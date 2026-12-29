@@ -231,7 +231,8 @@ footer div { display:flex; gap:20px; }
   .pair-header { gap:4px 10px; }
   .pair-header span { flex-basis:100%; }
 }
-.long-run .translate-run { flex:1 1 100%; }
+.long-run .translate-run,.long-run .pair-tools:has([aria-expanded=true]) { flex:1 1 100%; }
+.long-run .pair-tools { margin-block:0; }
 /* Side by side, it spans the row above both editors. */
 @media(min-width:1240px) { .document-workspace[data-mode="manuscript"] .editor-panes[data-layout="split"] > .long-run { grid-column:1 / -1; order:-1; } }
 /* On a phone a shorter source box keeps that button on screen right after a paste. */
