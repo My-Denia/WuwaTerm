@@ -711,7 +711,7 @@ class StreamingGroupSplitter:
         start = self._tgt_raw_indices[lo] if len(self._tgt_raw_indices) > lo else len(self._raw_lines)
         return g_idx, "\n".join((*self._raw_lines[start:], self._pending_tail))
 
-    def _push_line(self, line: str) -> str | None:
+    def _push_line(self, line: str, committed: list[tuple[int, str]]) -> str | None:
         raw_idx = len(self._raw_lines)
         self._raw_lines.append(line)
         if not has_text(line):
@@ -725,6 +725,15 @@ class StreamingGroupSplitter:
         neighbors = tuple(self._src_sigs[j] for j in (k - 1, k + 1) if 0 <= j < self.total_expected)
         if not _stream_struct_compatible(self._src_sigs[k], sig, neighbors):
             return f"struct_mismatch@{k}"
+        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
+            return f"token_shift@{k}"
+        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
+            return f"token_shift@{k - 1}"
+        # This line can confirm a boundary *before* its own group. Preserve
+        # that earlier result even if this group needs a fresh request.
+        committed.extend(self._collect_ready())
+        if self.aborted:
+            return self.abort_reason
         # Equal line counts can mask a swap across distant groups. Require
         # evidence in both directions. Losing a number alone is a review issue.
         if self._owners:
@@ -735,10 +744,6 @@ class StreamingGroupSplitter:
                 and any((owner := self._owners.get(key)) is not None and k not in owner for key in received - wanted)
             ):
                 return f"group_shift@{k}"
-        if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
-            return f"token_shift@{k}"
-        if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
-            return f"token_shift@{k - 1}"
         return None
 
     def _collect_ready(self) -> list[tuple[int, str]]:
@@ -760,12 +765,9 @@ class StreamingGroupSplitter:
         committed: list[tuple[int, str]] = []
         while "\n" in self._pending_tail:
             line, self._pending_tail = self._pending_tail.split("\n", 1)
-            err = self._push_line(line)
+            err = self._push_line(line, committed)
             if err is not None:
                 self.aborted, self.abort_reason = True, err
-                return committed
-            committed.extend(self._collect_ready())
-            if self.aborted:
                 return committed
         return committed
 
@@ -773,14 +775,13 @@ class StreamingGroupSplitter:
         """Finalize at normal stream end (non-truncated ``finish_reason``)."""
         if self.aborted:
             return []
-        if self._pending_tail:
-            tail, self._pending_tail = self._pending_tail, ""
-            err = self._push_line(tail)
-            if err is not None:
-                self.aborted, self.abort_reason = True, err
-                return []
+        # Flush the last line through the same boundary checks as a newline.
+        committed = self.feed("\n") if self._pending_tail else []
+        if self.aborted:
+            return committed
         if len(self._tgt_sigs) != self.total_expected:
             self.aborted = True
             self.abort_reason = f"eof_line_count:{len(self._tgt_sigs)}!={self.total_expected}"
-            return []
-        return self._commit_up_to(len(self.group_bounds), None)
+            return committed
+        committed.extend(self._commit_up_to(len(self.group_bounds), None))
+        return committed
