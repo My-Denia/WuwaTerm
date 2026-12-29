@@ -27,8 +27,8 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
         matches: [{ zh: '秧秧的信', en: 'A Letter from Yangyang', ja: null, ko: null, category: 'item', match_kind: 'prefix' }],
       } });
     });
-    const source = Array.from({ length: 13 }, (_, i) => `秧秧：第${i + 1}句。`).join('\n\n');
-    const target = [...Array.from({ length: 12 }, (_, i) => `Yanyang: Line ${i + 1}.`), 'No speaker here.'].join('\n\n');
+    const source = Array.from({ length: 14 }, (_, i) => `秧秧：第${i + 1}句。`).join('\n\n');
+    const target = [...Array.from({ length: 13 }, (_, i) => `Yanyang: Line ${i + 1}.`), 'No speaker here.'].join('\n\n');
     const file = serializeWorkfile({ source, target, direction: 'en', alignments: importedLinks(source, target), choices: [], history: [] });
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'linked.json', mimeType: 'application/json', buffer: Buffer.from(file) });
     await expectEditorValue(page, '#review-target', target);
@@ -54,7 +54,16 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
     await page.getByRole('button', { name: '保存并预览全文' }).press('Enter');
     const preview = page.getByTestId('term-preview');
     await expect(preview.getByRole('checkbox')).toHaveCount(12);
-    await expect(preview).toContainText('未定位到旧译 × 1 · 未单独记录忽略状态。');
+    await expect(preview).toContainText('未定位到旧译 × 1');
+    await expect(preview).toContainText('秧秧：第1句。');
+    await preview.getByRole('button', { name: '取消全选' }).click();
+    await expect(preview.getByRole('button', { name: '应用所选（0）' })).toBeDisabled();
+    await preview.getByRole('spinbutton', { name: '预览页码' }).fill('2');
+    await expect(preview.getByRole('checkbox')).toHaveCount(1);
+    await expect(preview).toContainText('秧秧：第13句。');
+    await preview.getByRole('checkbox').check();
+    await preview.getByRole('button', { name: '上一页' }).click();
+    await expect(preview.getByRole('button', { name: '应用所选（1）' })).toBeEnabled();
     await capture('preview', preview);
     await page.locator('#review-target').evaluate(el => {
       const view = el.__cm6View;
@@ -66,7 +75,7 @@ for (const [name, width, height] of [['desktop', 1440, 900], ['mobile', 390, 844
     await preview.getByRole('button', { name: '重新检查' }).click();
     await expect(preview.getByRole('checkbox')).toHaveCount(12);
     await preview.getByRole('checkbox').first().press('Space');
-    await preview.getByRole('button', { name: '应用所选（11）' }).press('Enter');
+    await preview.getByRole('button', { name: '应用所选（12）' }).press('Enter');
     const done = page.getByTestId('term-applied');
     await expect(done).toContainText('剩余');
     await expect(done).toContainText('重查全文');

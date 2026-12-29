@@ -541,7 +541,7 @@ export async function previewConsistencyFix(
       && live.segmentPromptReferences === state.segmentPromptReferences
       && host.currentTermbaseEntries() === entries && official === officialTerms;
   };
-  const apply = (selected: ReadonlySet<number>, official: OfficialTermIndex): ConsistencyPropagationResult | null => {
+  const apply = (selected: Pick<ReadonlySet<number>, 'has'>, official: OfficialTermIndex): ConsistencyPropagationResult | null => {
     if (!current(official) || collision || plan.truncated) return null;
     const patches = plan.patches.filter(p => selected.has(p.segmentIndex)).sort((a, b) => a.docSpan.start - b.docSpan.start);
     if (!patches.length || patches.some(p => /[\r\n]/.test(p.docSpan.text + p.replacement))) return null;

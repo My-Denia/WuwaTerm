@@ -18,3 +18,22 @@ export function Excerpt({ text, span, missing }: { text: string; span: Span | nu
     </details>}
   </>;
 }
+
+export function CorrectionRow({ text, hit, label, checked, replacement, onChange }: {
+  text: string; hit: Span; label: number | string;
+  checked: boolean; replacement: string; onChange: (checked: boolean) => void;
+}) {
+  const snippet = compactScalarContext(text, hit, 24);
+  if (!snippet) return null;
+  const changed = hit.text !== replacement;
+  const before = snippet.before.slice(snippet.before.lastIndexOf('\n') + 1);
+  const after = snippet.after.split('\n', 1)[0];
+  return <label className="inline-check context-apply-row">
+    <input type="checkbox" checked={changed && checked} disabled={!changed}
+      onChange={event => onChange(event.target.checked)} />
+    <small>{label}</small>
+    <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
+      {checked && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
+      {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
+  </label>;
+}
