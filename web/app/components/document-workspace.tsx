@@ -210,8 +210,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const keepImportButton = useRef<HTMLButtonElement>(null);
   const [verdictFilter, setVerdictFilter] = useState<(typeof FILTERS)[number]['id']>('actionable');
   const [canonicalFindingId, setCanonicalFindingId] = useState<string | null>(null);
-  // What the last copy attempt took: "copied" stops showing once the translation is no longer that text.
-  const [copy, setCopy] = useState<{ text: string; result: 'done' | 'failed' } | null>(null);
+  const [copy, setCopy] = useState<{ targetRevision: number; result: 'done' | 'failed' } | null>(null);
   const [syncScroll, setSyncScroll] = useState(true);
   const [markdownPreview, setMarkdownPreview] = useState(false);
   const [pairingFor, setPairingFor] = useState<number | null>(null);
@@ -226,8 +225,9 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   // What only the review panel computes: parts to split by hand and long-document places still to handle.
   const [panelAttention, setPanelAttention] = useState<{ manualSplits: number; openPlaces: number; manualDetail: ManualAttentionDetail }>({ manualSplits: 0, openPlaces: 0, manualDetail: null });
   const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => setPanelAttention({ manualSplits, openPlaces, manualDetail }), []);
-  // The two texts as they were when the user last asked to check them.
-  const [askedToCheck, setAskedToCheck] = useState<{ source: string; target: string } | null>(null);
+  const [askedToCheck, setAskedToCheck] = useState<object | null>(null);
+  const showMismatch = !quick && panelAttention.manualSplits > 0 && (doc.holdsFinishedTranslation()
+    || (askedToCheck !== null && hasDocument(draft) && askedToCheck === documentOf(draft).revision));
   if (inspectorOpen.epoch !== documentEpoch) {
     setInspectorOpen({
       epoch: documentEpoch,
@@ -876,7 +876,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     else if (outcome.status === 'needs_confirm_structured') setPendingImport({ kind: 'structured', structured: outcome.pendingStructured });
   }
   async function copyTranslation() {
-    try { await navigator.clipboard.writeText(target); setCopy({ text: target, result: 'done' }); } catch { setCopy({ text: target, result: 'failed' }); }
+    try { await navigator.clipboard.writeText(target); setCopy({ targetRevision, result: 'done' }); } catch { setCopy({ targetRevision, result: 'failed' }); }
   }
   function save() { const out = doc.save(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
   function resolveConflictsAndSave() { const out = doc.resolveConflictingChoicesAndSave(); if (out) downloadFile(out.filename, out.content, out.mimeType); }
@@ -1154,7 +1154,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           sourceLength={sourceLength} targetLength={targetLength} charCountText={charCountText}
           validInput={validInput} reviewsClosed={reviewsClosed} translationClosed={translationClosed}
           semanticRunActive={semanticRunActive} holdsWork={holdsWork} basisChanged={basisChanged}
-          waitedSeconds={waitedSeconds} copied={copy?.text === target ? copy.result : null} saveStateText={saveStateText}
+          waitedSeconds={waitedSeconds} copied={copy?.targetRevision === targetRevision ? copy.result : null} saveStateText={saveStateText}
           localDraft={localDraft.status === 'saved' && holdsWork && !manuscriptSavedLocally
             ? { ...localDraft, status: 'saving' } : localDraft}
           noticeText={noticeText} errorTextValue={errorTextValue} errorDetails={errorDetails}
@@ -1170,17 +1170,16 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => {
-            e.preventDefault(); setAskedToCheck({ source, target }); openPanel('review'); void doc.check(true, { reviewsClosed });
+            e.preventDefault(); setAskedToCheck(documentOf(draft).revision); openPanel('review'); void doc.check(true, { reviewsClosed });
             // The check button gives way to the panel's own button, which takes over the focus.
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
           }}
           reviewOpen={reviewOpen} reviewCount={reviewBadgeCount} onOpenPanel={openPanel}
-          // Just pasted or being typed, two texts that do not pair yet are no news: say why only once translated or asked.
-          manualSplits={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualSplits : 0}
-          manualDetail={doc.holdsFinishedTranslation() || (askedToCheck?.source === source && askedToCheck.target === target) ? panelAttention.manualDetail : null}
+          manualSplits={showMismatch ? panelAttention.manualSplits : 0}
+          manualDetail={showMismatch ? panelAttention.manualDetail : null}
           onToggleReview={() => {
             if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
-            setAskedToCheck({ source, target });
+            setAskedToCheck(documentOf(draft).revision);
             openPanel('review');
           }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}

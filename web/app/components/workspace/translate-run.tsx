@@ -13,7 +13,7 @@ import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { EMPTY_DRAFT } from '../../../lib/workbench-store';
+import { EMPTY_DRAFT, quickReplies } from '../../../lib/workbench-store';
 import { RunActions, RunProgress } from '../run-status';
 
 /** One line per kind of notice, naming the source lines it is about. */
@@ -41,7 +41,6 @@ const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   now: s.now,
   pairTranslating: s.pairTranslating,
   tmPreparing: s.tmPreparing,
-  lastTranslation: s.lastTranslation,
   // Whether the previous translation can still be restored depends on the latest undo step.
   undoTop: s.history.at(-1)?.serial,
 });
@@ -59,7 +58,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   /** The way into the review, beside copying the result. */
   children?: ReactNode;
 }) {
-  const { draft, run, now, pairTranslating, tmPreparing, lastTranslation } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
+  const { draft, run, now, pairTranslating, tmPreparing } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, run }), [draft, run]);
@@ -102,7 +101,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   }, [offer, deferred.draft, s]);
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || lastTranslation?.text === draft.target);
+  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || quickReplies.has(draft));
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>

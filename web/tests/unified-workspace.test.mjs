@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { quickReplies } from '../lib/workbench-store.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { addSegmentResult, emptySemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
@@ -74,7 +75,7 @@ test('quick translation with automatic direction sends no target language and ad
   let s = doc.getSnapshot();
   assert.equal(s.draft.target, '今汐');
   assert.equal(directionOf(s.draft), 'zh');
-  assert.deepEqual(s.lastTranslation, { source: 'Jinhsi', text: '今汐', kind: 'exact', direction: 'zh', dictionaryMiss: false, requestId: 'req-1' });
+  assert.deepEqual(quickReplies.get(s.draft), { kind: 'exact', direction: 'zh', dictionaryMiss: false, requestId: 'req-1' });
   assert.equal(s.workspaceMode, 'quick');
   // One undo removes the translation; the detected direction was never stored as a pick.
   doc.undo();
@@ -90,6 +91,33 @@ test('quick translation with automatic direction sends no target language and ad
   doc.dispose();
 });
 
+test('an identical import or hand edit owns no previous reply, but undo restores its attribution', async () => {
+  const route = documentRoute(() => 'Jinhsi.', { kind: 'llm', requestId: 'named' });
+  const doc = controller({ streamPost: route.streamPost });
+  doc.editText('source', '今汐。');
+  await doc.translateInReview();
+  const reply = () => quickReplies.get(doc.getSnapshot().draft)?.requestId;
+  assert.equal(reply(), 'named');
+  load(doc, { source: '今汐。', target: 'Jinhsi.', direction: 'en', alignments: null });
+  assert.equal(reply(), undefined);
+  assert.equal(doc.holdsFinishedTranslation(), false);
+  assert.equal(doc.retranslationNeedsConfirm(), true);
+  doc.undo();
+  assert.equal(reply(), 'named');
+  doc.editText('target', 'Jinhsi!', { coalesce: false });
+  doc.editText('target', 'Jinhsi.', { coalesce: false });
+  assert.equal(doc.holdsFinishedTranslation(), false);
+  assert.equal(doc.retranslationNeedsConfirm(), true);
+  doc.undo();
+  doc.undo();
+  assert.equal(reply(), 'named');
+  doc.redo();
+  doc.redo();
+  assert.equal(reply(), undefined);
+  assert.equal(route.calls.length, 1);
+  doc.dispose();
+});
+
 test('an explicit quick direction and manuscript mode send the target language', async () => {
   const route = documentRoute(() => 'Hello.', { extra: { dictionary_miss: true } });
   const doc = controller({ streamPost: route.streamPost });
@@ -101,7 +129,7 @@ test('an explicit quick direction and manuscript mode send the target language',
   doc.editText('source', '你好！');
   await doc.translateInReview();
   assert.deepEqual(route.calls.map(({ body }) => [body.source, body.to]), [['你好。', 'en'], ['你好！', 'en']]);
-  assert.equal(doc.getSnapshot().lastTranslation.dictionaryMiss, true);
+  assert.equal(quickReplies.get(doc.getSnapshot().draft).dictionaryMiss, true);
   doc.dispose();
 });
 
