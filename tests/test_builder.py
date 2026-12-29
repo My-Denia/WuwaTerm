@@ -1376,8 +1376,6 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         "DetectionText_61_Text": ("全息战略", "Tactical Hologram"),
         "DetectionText_15_Text": ("人类", "Human"),
         "DetectionText_8_Text": ("中型无音区（废弃）", "Medium Tacet Field"),
-        "BackgroundCard_80060016_Title": ("悬丝", "Zapstring"),
-        "MechaModel_90700009_ManouevreTraitName": ("回旋冲刺", "Spin Boost"),
         "FunctionCondition_10009_Title": ("唤取", "Convene"),
         "FunctionCondition_10023_Title": ("索拉指南", "Guidebook"),
         "FunctionCondition_10026_Title": ("探索模块", "Utilities"),
@@ -1420,8 +1418,6 @@ def test_official_mode_and_function_tables_keep_multi_sense_and_skip_ordinary_wo
         pairs = {(row["zh"], row["en"]) for row in conn.execute("SELECT zh, en FROM terms")}
     assert meta[TERMS_BUILDER_VERSION_KEY] == TERMS_BUILDER_VERSION == "4"
     assert {
-        ("悬丝", "Zapstring"),
-        ("回旋冲刺", "Spin Boost"),
         ("原点科考站", "Tower of Adversity"),
         ("逆境深塔", "Tower of Adversity"),
         ("全息战略", "Tactical Hologram"),

@@ -104,6 +104,8 @@ UPSTREAM_TEXT = {
     "FavorRoleInfo_1304_TalentName": ("寒尽觉春生", "Thawborn Renewal"),
     "MapMark_3760001_MarkTitle": ("梦构狐像", "Dream Fox Statue"),
     "Tutorial_34369_Title": ("衍世千瓣", "Thousandfold Petals"),
+    "BackgroundCard_80060016_Title": ("悬丝", "Zapstring"),
+    "MechaModel_90700009_ManouevreTraitName": ("回旋冲刺", "Spin Boost"),
     # Mirror key carrying the identical pair, and the bare achievement name
     # with different official English: neither may become a second row.
     "LoadingTipsText_901401_Title": (VERSION_ZH, VERSION_EN),
@@ -159,13 +161,15 @@ def _direct_rows(db_path: Path) -> dict[str, object]:
     return {row["text_key"]: row for row in rows}
 
 
-def test_world_region_faction_and_field_names_register_exact_rows(core_term_db: Path):
+def test_official_labels_register_exact_rows(core_term_db: Path):
     rows = _direct_rows(core_term_db)
     expected = {
         "Term850078_Title": ("无音区", "Tacet Field", "core_term"),
         "Term850079_Title": ("索拉里斯", "Solaris", "core_term"),
         "Term850093_Title": ("瑝珑", "Huanglong", "location"),
         "Influence_998_Title": ("残星会", "Fractsidus", "core_term"),
+        "BackgroundCard_80060016_Title": ("悬丝", "Zapstring", "core_term"),
+        "MechaModel_90700009_ManouevreTraitName": ("回旋冲刺", "Spin Boost", "skill"),
     }
     service = TermService(core_term_db)
     for key, (zh, en, category) in expected.items():
