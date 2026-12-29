@@ -2660,7 +2660,7 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     ])
     _write_json(bin_root / "role" / "roleinfo.json", [
         {"Id": 1505, "RoleType": 1, "Name": "Role_1505_Name", "NickName": "", "Introduction": "Role_1505_Intro", "ElementId": 5, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
-        {"Id": 5099, "RoleType": 2, "Name": "Role_1505_Name", "NickName": "", "Introduction": "", "ElementId": 5, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
+        {"Id": 5099, "RoleType": 2, "Name": "Role_1505_Name", "NickName": "Elem_1", "Introduction": "Role_1505_Intro", "ElementId": 5, "Tag": [], "PartyId": 0, "InitWeaponItemId": 0},
     ])
     _write_json(bin_root / "weapon" / "weaponconf.json", [
         {"ItemId": 21050036, "WeaponName": "W_21050036_Name", "ResonId": 21050036, "Desc": "W_21050036_Desc", "BgDescription": ""},
@@ -2738,6 +2738,9 @@ def test_curated_aliases_structural_derivations_and_context_disambiguation(
     )
     assert extract_stats["curated_aliases"] == 6
     assert extract_stats["skipped_curated_aliases"] == 2
+    assert not any(a.entity_id == "resonator:5099" for a in aliases)
+    assert [c.entity_id for c in contexts if c.text_key == "Role_1505_Intro"] == ["resonator:1505"]
+    assert not any(r.src_entity_id == "resonator:5099" for r in relations)
 
     kb_path = tmp_path / "pr3_kb.db"
     rev = "e" * 64

@@ -547,6 +547,11 @@ def _parse_plot_tidtips(row: Mapping[str, Any]) -> list[str]:
     return ordered
 
 
+def has_role_profile(row: Mapping[str, Any]) -> bool:
+    """Combat actors reuse other roles' profile fields. Older exports lack RoleType."""
+    return row.get("RoleType") in (None, 1)
+
+
 def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[str], dict[int, list[str]]]:
     needed: set[str] = set()
     _collect_table_keys(
@@ -756,9 +761,9 @@ def extract_knowledge_archive(
         if not isinstance(rid, int):
             continue
         name_key = str(row.get("Name", ""))
-        nick_key = str(row.get("NickName", ""))
+        profile = has_role_profile(row)
+        parent_id = row.get("ParentId", 0)
         name_triple, _ = _lookup_triple(texts, name_key)
-        nick_triple, _ = _lookup_triple(texts, nick_key)
         if not name_triple.get("zh-Hans") and not name_triple.get("en"):
             continue
         card = EntityCard(
@@ -768,20 +773,25 @@ def extract_knowledge_archive(
             source_table="BinData/role/roleinfo.json",
             source_id=rid,
             names=name_triple,
-            textmap_keys={"name": name_key, "nickname": nick_key},
-            metadata={
-                "role_type": row.get("RoleType"),
-                "quality_id": row.get("QualityId"),
-                "element_id": row.get("ElementId"),
-                "weapon_type": row.get("WeaponType"),
-                "skill_group_id": row.get("SkillId"),
-                "parent_id": row.get("ParentId", 0),
-                "is_trial": bool(row.get("IsTrial", False)),
-            },
+            textmap_keys={"name": name_key},
+            metadata={"role_type": row.get("RoleType")},
         )
-        for lang, val in nick_triple.items():
-            _add_unique_alias(card, lang, val, "role_nickname")
-        parent_id = row.get("ParentId", 0)
+        if profile:
+            nick_key = str(row.get("NickName", ""))
+            card.textmap_keys["nickname"] = nick_key
+            card.metadata.update(
+                quality_id=row.get("QualityId"),
+                element_id=row.get("ElementId"),
+                weapon_type=row.get("WeaponType"),
+                skill_group_id=row.get("SkillId"),
+                parent_id=parent_id,
+                is_trial=bool(row.get("IsTrial", False)),
+            )
+            nick_triple, _ = _lookup_triple(texts, nick_key)
+            for lang, val in nick_triple.items():
+                _add_unique_alias(card, lang, val, "role_nickname")
+        else:
+            card.metadata["parent_id"] = parent_id
         if isinstance(parent_id, int) and parent_id != 0:
             _add_unique_relation(card, "variant_of", f"role:{parent_id}")
         skill_group_id = row.get("SkillId")

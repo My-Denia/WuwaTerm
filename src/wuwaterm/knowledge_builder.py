@@ -51,6 +51,7 @@ from .knowledge_archive import (
     ArchiveExtractionResult,
     EntityCard,
     extract_knowledge_archive,
+    has_role_profile,
     render_compact_card,
 )
 from .knowledge_db import (
@@ -675,7 +676,6 @@ def extract_knowledge_records(
     contexts: list[ContextSpec] = []
     relations: list[RelationSpec] = []
     anchor_sources: list[tuple[str | None, str, str, str, str]] = []
-    playable_resonator_ids: set[str] = set()
     extracted_weapons: list[tuple[str, str]] = []
     extracted_sonatas: list[tuple[str, str]] = []
 
@@ -729,8 +729,6 @@ def extract_knowledge_records(
 
     def extract_table(
         spec: _TableSpec,
-        *,
-        trust_tier_for: Any = None,
     ) -> Iterator[tuple[str, str, dict[str, Any], tuple[str, str]]]:
         source_file = f"BinData/{spec.rel_path}"
         for row_index, (sid, row) in enumerate(
@@ -742,6 +740,8 @@ def extract_knowledge_records(
             name_key = (row.get(spec.name_field) if spec.name_field else None) or (
                 spec.name_fallback_fmt.format(sid=sid) if spec.name_fallback_fmt else None
             )
+            # Non-player rows still name an actor and may be the target of a skill FK.
+            label_only = spec is _ROLE_SPEC and not has_role_profile(row)
             ctx_specs = tuple(
                 (
                     ctx_kind,
@@ -749,9 +749,7 @@ def extract_knowledge_records(
                     or (ctx_fmt.format(sid=sid) if ctx_fmt else None),
                 )
                 for ctx_kind, ctx_field, ctx_fmt in spec.contexts
-            )
-            tier: TrustTier = (
-                trust_tier_for(row) if trust_tier_for is not None else "official_authoritative"
+                if not label_only
             )
             pair = add_bilingual_entity(
                 entity_id=entity_id,
@@ -761,9 +759,9 @@ def extract_knowledge_records(
                 name_key=name_key,
                 context_specs=ctx_specs,
                 fallback_zh=row.get(spec.fallback_zh_field) if spec.fallback_zh_field else None,
-                trust_tier=tier,
+                trust_tier="official_derived" if label_only else "official_authoritative",
             )
-            if pair is None:
+            if pair is None or label_only:
                 continue
             for fk in spec.fks:
                 raw_val = row.get(fk.field)
@@ -790,18 +788,11 @@ def extract_knowledge_records(
             pass
 
     # 7. roleinfo.json
-    def _role_tier(row: dict[str, Any]) -> TrustTier:
-        raw_role_type = row.get("RoleType")
-        return "official_authoritative" if raw_role_type is None or raw_role_type == 1 else "official_derived"
-
-    for entity_id, _sid, row, pair in extract_table(_ROLE_SPEC, trust_tier_for=_role_tier):
-        tier = _role_tier(row)
-        if tier == "official_authoritative":
-            playable_resonator_ids.add(entity_id)
+    for entity_id, _sid, row, pair in extract_table(_ROLE_SPEC):
         nick_zh, nick_en, _, _ = _clean_pair(row.get("NickName"), zh_raw_map, en_raw_map)
         for surface, canonical in ((nick_zh, pair[0]), (nick_en, pair[1])):
             if surface and surface != canonical:
-                aliases.append(AliasSpec(entity_id, surface, _detect_lang(surface), "nickname", tier))
+                aliases.append(AliasSpec(entity_id, surface, _detect_lang(surface), "nickname", "official_authoritative"))
 
     # 9. skill.json & skilldescription.json
     skill_level_group_to_entity: dict[str, str] = {}
@@ -980,7 +971,7 @@ def extract_knowledge_records(
         surf_norm = normalize_text(cleaned_surface) if cleaned_surface else ""
         if (
             target_spec is None
-            or (curated.entity_id.startswith("resonator:") and curated.entity_id not in playable_resonator_ids)
+            or (target_spec.entity_type == "resonator" and target_spec.trust_tier != "official_authoritative")
             or not surf_norm
             or surf_norm in {normalize_text(target_spec.zh), normalize_text(target_spec.en)}
         ):
