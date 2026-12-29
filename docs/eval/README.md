@@ -5,6 +5,11 @@ Dated evaluation and research records for Core. The harnesses listed under
 their documents keep the measured numbers and command lines, except the
 concluded probe studies, which are reduced to the summaries below.
 
+## Product delivery
+
+[Core 1.0.17 release checks](delivery-acceptance-20261229.md) cover upgrade
+and recovery, missing or repeated passages, site quota and Windows editing.
+
 ## Same-model paired evaluation records
 
 - [Extra knowledge on ten fresh texts (2026-12-28)](knowledge-on-fresh-texts-20261228.md) isolates the additional database and distinguishes reference errors from prose and operational outcomes.

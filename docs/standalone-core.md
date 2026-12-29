@@ -153,10 +153,15 @@ startup, including the editor loaded for long drafts. If one is missing or
 truncated, the bundled workbench starts and the selected copy stays on disk.
 Older builds lack that list. The size check cannot detect a same-size change.
 
-If a page will not load, run `web restore` and start Core again. To reinstall
-the same Web version, close the workbench, use `web status` to find the
-affected folder under `web-versions`, move just that folder aside and run
-`web update`. Keep your dictionary, drafts and other installations.
+If the page fails to load, close the workbench. Run `web status` to check
+which copy Core will use. Run `web restore` and restart Core to use the
+bundled copy. This keeps downloaded versions, dictionaries and drafts.
+
+`web update` only downloads a version newer than the bundled copy and any
+usable selection. If the bundled version already matches the damaged one,
+keep using the bundled copy. If `web check` offers a newer version whose
+folder is damaged, move just that version's folder out of `web-versions`
+while the workbench is closed. Run `web update`, then restart Core.
 
 `check` and `update` read only stable `web-v*` releases from
 [My-Denia/WuwaTerm](https://github.com/My-Denia/WuwaTerm), newest first, and
