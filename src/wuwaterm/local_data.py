@@ -430,6 +430,7 @@ class LocalDataLayout:
         self,
         *,
         keep: str | None = None,
+        previous: ActiveRevision | None = None,
         protected_revisions: Iterable[str] | None = None,
     ) -> list[str]:
         """Delete revisions nothing needs any more.
@@ -438,10 +439,10 @@ class LocalDataLayout:
         what must stay readable, so NOTHING is deleted. An explicit iterable
         (including ``[]``) opts into cleanup under the policy below.
 
-        Never deleted: the active revision, the newest still-readable
-        previous revision, and every name the caller protects (a desktop
-        client protects the revisions its previous and built-in Cores need to
-        stay readable). "Readable" means a real terms database that passes
+        Keep the active revision and every name the caller protects. For
+        rollback prefer the previous active revision, then the newest readable
+        one. Restoring a backup can reorder directory timestamps.
+        "Readable" means a real terms database that passes
         :func:`validate_terms_database`; a symlink, an empty SQLite file or a
         database with an unknown schema is not a rollback target. A revision
         another process still holds open raises ``PermissionError`` on
@@ -467,7 +468,13 @@ class LocalDataLayout:
         except OSError:
             return []
         candidates = [entry for entry in entries if entry.name not in protected]
-        candidates.sort(key=_last_modified, reverse=True)
+        candidates.sort(
+            key=lambda entry: (
+                previous is not None and entry.name == previous.revision,
+                _last_modified(entry),
+            ),
+            reverse=True,
+        )
         for entry in candidates:
             try:
                 validate_terms_database(entry / TERMS_DB_NAME)
@@ -823,6 +830,7 @@ def _publish(
     ``protected_revisions=None`` means the caller did not state what must stay
     readable, so nothing is deleted.
     """
+    previous = layout.read_active() if protected_revisions is not None else None
     in_use: Iterable[str] = ()
     if activate is None:
         layout.write_active(
@@ -837,7 +845,9 @@ def _publish(
         in_use = activate(pointer)
     if protected_revisions is not None:
         protected_revisions = (*protected_revisions, *in_use)
-    layout.cleanup(keep=pointer.revision, protected_revisions=protected_revisions)
+    layout.cleanup(
+        keep=pointer.revision, previous=previous, protected_revisions=protected_revisions
+    )
 
 
 def describe_source_failure(exc: BaseException) -> str | None:

@@ -2069,7 +2069,12 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
         assert ds_mod.inspect_data_source(cached, profile.name).commit == profile.pinned_commit
         shutil.rmtree(cached)
         assert source_manifest_is_current(layout, rebuilt.revision) is True
+        # Restoring an older cache from backup can make that folder newer
+        # than the active revision. Keep the one that actually served users.
+        later = time.time() + 60
+        os.utime(layout.revision_dir(new_rev), (later, later))
         recovered = update_revision(layout, protected_revisions=[])
+        assert layout.terms_db_path(rebuilt.revision).is_file()
         assert not fetched and seed_dirs[-1] == layout.source_dir(new_rev)
         assert not layout.revision_dir(new_rev).exists()
         assert ds_mod.inspect_data_source(
