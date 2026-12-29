@@ -173,9 +173,9 @@ section records the rules a schema cannot express.
   is matched by value alone.
 - **Build markers.** Resonance Chain and refinement markers are one fact
   each: `S0R1`, `C0R1` (C reads as S), `S6 R5`, `S6`, `R1`, `0+1`, `3+1`,
-  `6链` and `0链1精`. Two markers match only when they name the same chain
-  and the same refinement: `S0R1` matches `0链1精` and `0+1` but not `S1R0`,
-  `S0R5` or `S0`. A marker the other side spells out as plain numbers (`S3R1`
+  `6链`, `0链1精` and `0链1专` (also `鏈`, `專`). Two markers match only
+  when both the chain and the refinement agree. `S0R1` matches `0链1精`,
+  `0鏈1專` and `0+1`. `S1R0`, `S0R5` and `S0` differ. A marker the other side spells out as plain numbers (`S3R1`
   as `Sequence 3, Refinement 1`) is accounted for by those numbers. `N+M` is
   a marker only for chain 0 to 6 and refinement 1 to 5 standing alone, so
   `1+1=2`, `3+1+1`, `5+1倍`, `5+1x`, `5+1X` and `1+2×3` stay arithmetic.
@@ -196,7 +196,8 @@ section records the rules a schema cannot express.
   spelled English numbers (`twenty-one`, `two hundred and five`,
   `twice`, `triple`), English month names (`November` for `11月`), list labels
   at the start of a line (`1.`, `2)`, `(3)`, `4、`), compatibility numerals
-  (`①`, `²`, `½`, `Ⅳ`), the `:00` of a clock time, digits immediately
+  (`①`, `²`, `½`, `Ⅳ`), the `:00` following a clock hour (a label such as
+  `剩余：0` keeps its count), digits immediately
   preceded by an ASCII letter (`SOL3`, `T-G0NG`) unless the letter is a
   standalone `x`/`X` multiplier prefix (`Kernel x2`) or the digits carry an
   attached percent/unit (`HP50%`), and standalone uppercase ASCII Roman
