@@ -570,6 +570,9 @@ const zh = {
   },
   contextInspect: {
     toolbarButton: '查证选区',
+    supplied: '翻译这段时给模型的参考',
+    adoptionUnknown: '译文可能没用到，也可能在这里另有所指。',
+    chooseMatch: '已找到这段里的参考译名。请勾选要改的位置。',
     toolbarTitle: '查译名、看出处或修订选中的译文（Alt+I）',
     quickTermOpen: '查词',
     dialogAria: '上下文知识查证：{surface}',
@@ -2008,6 +2011,9 @@ const en: typeof zh = {
   },
   contextInspect: {
     toolbarButton: 'Inspect selection',
+    supplied: 'References sent for this passage',
+    adoptionUnknown: 'The model may not have used these. Check the meaning here.',
+    chooseMatch: 'This reference occurs in the translation. Choose which matches to edit.',
     toolbarTitle: 'Look up a name, check sources or edit this translation (Alt+I)',
     quickTermOpen: 'Look up',
     dialogAria: 'Contextual knowledge inspect: {surface}',

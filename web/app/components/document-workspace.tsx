@@ -9,7 +9,7 @@ import {
 } from '../../lib/consistency-lqa';
 import { documentOf, hasDocument } from '../../lib/draft-ownership';
 import { prepareEditorKernel, warmupTextKernel } from '../../lib/structure-worker-client';
-import { liveReferences } from '../../lib/tm-segment';
+import { liveReferences, selectionReferences } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
 import {
   FILTERS, filterFindings, findingVerdictCounts, reconcileActiveId,
@@ -889,6 +889,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const localizedTermsOn = !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS);
   const localizedTermsCandidatesOn = localizedTermsOn && !!capabilities?.includes(CAPABILITY_LOCALIZED_TERMS_CANDIDATES);
   const promptRefsOn = !!capabilities?.includes(CAPABILITY_PROMPT_REFERENCES);
+  const inspectedReferences = useMemo(() => {
+    const selection = activeInspectTrigger;
+    return promptRefsOn && selection?.draft === draft
+      ? selectionReferences(draft, selection.side, selection.span, selection.surface, direction,
+        documentPromptReference, segmentPromptReferences) : null;
+  }, [activeInspectTrigger, promptRefsOn, draft, direction, documentPromptReference, segmentPromptReferences]);
   const contextOn = !!capabilities?.includes(CAPABILITY_DOCUMENT_TRANSLATION);
 
   const { sourceHighlights, targetHighlights, omittedHighlights } = useMemo(
@@ -1260,6 +1266,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
         key={activeInspectTrigger.key}
         lang={lang}
         trigger={activeInspectTrigger}
+        supplied={inspectedReferences}
         stale={draft !== activeInspectTrigger.draft}
         direction={direction}
         autoDirection={draft.direction === null}

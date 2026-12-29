@@ -1,5 +1,6 @@
 // The cursor, review filter and reuse actions address the same native units.
 // No paragraph-count fallback or separate index of inferred translations.
+import { normMatch } from './content-intent.ts';
 import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type Reuse } from './ownership.ts';
 import { textParagraphs } from './segmentation.ts';
@@ -134,6 +135,46 @@ export function memorySlots(draft: Draft): MemorySlot[] {
 }
 
 type Focus = { index: number; row: NativeRow; prev: Coordinates | null; next: Coordinates | null };
+
+/** A selection can be inside a delivery even when the review splits it into
+ * several rows. Never borrow a neighbouring receipt or infer a pair from text. */
+export function selectionReferences(
+  draft: Draft, side: 'source' | 'target', selected: Span | null, surface: string, direction: 'en' | 'zh',
+  whole: PromptReferenceRecord | null, parts: Readonly<Record<string, PromptReferenceRecord>>,
+) {
+  const doc = documentOf(draft);
+  if (!doc.info.linked || (!selected && (side !== 'source' || draft.source.trim() !== surface))) return null;
+  const pos = selected?.start ?? 0;
+  const focus = doc.query<Focus | { loose: Coordinates } | null>({ op: 'focus', side, at: pos });
+  if (!focus || 'loose' in focus) return null;
+  const row = focus.row;
+  if (!row.trusted || !row.receipt || !row.target) return null;
+  const record = parts[row.receipt] ?? (whole?.receipt === row.receipt ? whole : null);
+  if (!record?.references?.items.length) return null;
+  const source = span(offsets(draft.source), row.source);
+  const target = span(offsets(draft.target), row.target);
+  if (source.text !== strip(record.sourceText) || target.text !== strip(record.targetText)) return null;
+  const range = side === 'source' ? source : target;
+  if (selected) {
+    if (pos < range.start || selected.end > range.end ||
+      span(offsets(draft[side]), [pos, selected.end]).text.trim() !== surface) return null;
+  } else if (source.text !== surface) return null;
+
+  const { calls, items } = record.references;
+  const key = normMatch(surface);
+  const related = items.filter(item => {
+    const term = side === 'target' ? item[direction] : item[direction === 'en' ? 'zh' : 'en'];
+    return (normMatch(term) === key || (side === 'source' && normMatch(item.source) === key))
+      && item.call_indexes.some(i => calls[i]?.outcome === 'response_received');
+  });
+  if (!related.length) return null;
+  // A term present in this translation is only a search cue. The reader
+  // chooses the occurrence, even when there's just one in the entire draft.
+  const words = new Set(related.map(item => item[direction]));
+  const query = side === 'source' && words.size === 1 && target.text.includes(related[0]![direction])
+    ? related[0]![direction] : '';
+  return { items: related, query, target };
+}
 
 export function resolveActiveSegment(draft: Draft, cursor: TmSegmentCursor | null): TmActiveSegment {
   const doc = draft.source ? documentOf(draft) : null;

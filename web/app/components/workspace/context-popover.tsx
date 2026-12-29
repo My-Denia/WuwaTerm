@@ -18,6 +18,8 @@ import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } fr
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { findScalarSpans } from '../../../lib/text-surface-helpers';
+import { referenceHeading } from '../prompt-references-panel';
+import type { selectionReferences } from '../../../lib/tm-segment';
 import { CorrectionRow } from './workspace-excerpt';
 import type { Draft, Span } from '../../../lib/workbench-model';
 import type { EditorAnchorRect } from '../editor-surface';
@@ -48,6 +50,7 @@ type FourStateBadge =
 type Props = {
   lang: UiLanguage;
   trigger: ContextInspectTrigger;
+  supplied: ReturnType<typeof selectionReferences>;
   stale: boolean;
   direction: 'en' | 'zh';
   autoDirection: boolean;
@@ -70,6 +73,7 @@ type Props = {
 export function ContextPopover({
   lang,
   trigger,
+  supplied,
   stale,
   direction,
   autoDirection,
@@ -317,10 +321,20 @@ export function ContextPopover({
         </div>
 
         {applyOpen !== null && (
-          <TargetCorrection hidden={!applyOpen} lang={lang} trigger={trigger} stale={stale} rendering={rendering}
+          <TargetCorrection hidden={!applyOpen} supplied={supplied} lang={lang} trigger={trigger} stale={stale} rendering={rendering}
             targetTerm={targetTerm} hits={targetOccurrences} onApplyTargetSpans={onApplyTargetSpans} onJumpTo={onJumpTo} />
         )}
         <div className="context-popover-body" hidden={!!applyOpen}>
+          {supplied && <section className="context-supplied" data-testid="context-supplied">
+            <strong>{c.supplied}</strong>
+            {supplied.items.map((item, i) => (
+              <p key={i}>
+                <span>{referenceHeading(m.promptRefs, item.kind)}</span>
+                <bdi>{item.zh}</bdi> · <bdi>{item.en}</bdi>
+              </p>
+            ))}
+            <small>{c.adoptionUnknown}</small>
+          </section>}
           {state.kind === 'loading' && (
             <p className="lookup-empty" role="status" data-testid="context-popover-loading">{c.loading}</p>
           )}
@@ -613,14 +627,15 @@ const SourcePassage = memo(function SourcePassage({ draft, start, end, label }: 
 });
 
 function TargetCorrection({
-  hidden, lang, trigger, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
-}: Pick<Props, 'lang' | 'trigger' | 'stale' | 'onApplyTargetSpans' | 'onJumpTo'> & {
+  hidden, lang, trigger, supplied, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
+}: Pick<Props, 'lang' | 'trigger' | 'supplied' | 'stale' | 'onApplyTargetSpans' | 'onJumpTo'> & {
   hidden: boolean; rendering: string; targetTerm: string; hits: readonly Span[];
 }) {
   const c = msg(lang).contextInspect;
   const target = trigger.draft.target;
   const origin = trigger.side === 'target' ? trigger.span : trigger.targetSpan;
-  const [query, setQuery] = useState(origin?.text.trim() ?? '');
+  const cue = !origin && supplied?.query ? supplied : null;
+  const [query, setQuery] = useState(origin?.text.trim() ?? cue?.query ?? '');
   const [replacement, setReplacement] = useState(rendering === query ? '' : rendering);
   const [picks, setPicks] = useState<Set<number> | null>(null);
   const [page, setPage] = useState<number | null>(null);
@@ -628,13 +643,14 @@ function TargetCorrection({
   const search = query.trim();
   const matches = useMemo(() => search === targetTerm ? hits : findScalarSpans(target, search),
     [search, targetTerm, hits, target]);
-  const anchor = search === origin?.text.trim() ? origin : null;
+  const prompted = !!cue && search === cue.query;
+  const anchor = prompted ? cue.target : search === origin?.text.trim() ? origin : null;
   const focus = useMemo(() => anchor
     ? matches.findIndex(hit => hit.start >= anchor.start && hit.end <= anchor.end)
     : matches.length === 1 ? 0 : -1, [anchor, matches]);
   const start = page ?? Math.floor(Math.max(focus, 0) / PAGE_SIZE) * PAGE_SIZE;
   const end = Math.min(start + PAGE_SIZE, matches.length);
-  const selected = picks ?? new Set(focus < 0 ? [] : [focus]);
+  const selected = picks ?? new Set(focus < 0 || prompted ? [] : [focus]);
   const checked = Array.from(selected, index => matches[index]!).filter(hit => hit.text !== replacement);
   const all = selected.size === matches.length;
   const active = useRef<HTMLDivElement>(null);
@@ -668,6 +684,7 @@ function TargetCorrection({
         <input type="text" value={replacement} onChange={e => setReplacement(e.target.value)} />
       </label>
     </div>
+    {prompted && !picks && <p className="context-meta-line">{c.chooseMatch}</p>}
     {!!rendering && rendering !== replacement && rendering !== query &&
       <button type="button" className="text-button context-offer" onClick={() => setReplacement(rendering)}>
         {fill(c.applyOfficial, { term: rendering })}
