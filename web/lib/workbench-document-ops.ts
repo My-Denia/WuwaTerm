@@ -47,6 +47,7 @@ import {
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
+  quickReplies,
   reviewSelection,
   workPresent,
   type ActiveTranslationStream,
@@ -134,6 +135,7 @@ export function editText(
   const applied = followDraft(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
   }));
+  if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
   const edits = applied?.[side];
   const splice = edits?.length === 1 ? edits[0] : undefined;
   // Disjoint corrections to both ends do not replace the manuscript.
@@ -216,6 +218,8 @@ export function setDirection(host: WorkbenchHost, direction: Draft['direction'])
   const next = { ...draft, direction };
   if (directionOf(next) === directionOf(draft)) {
     followDraft(draft, next);
+    const reply = quickReplies.get(draft);
+    if (reply !== undefined) quickReplies.set(next, reply);
     host.setState({ draft: next });
   } else editDraft(host, next, 'directionChanged');
 }
@@ -857,6 +861,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     references: resolvedReferences,
     requestId,
   } : null;
+  quickReplies.set(translatedDraft, { kind, direction: translatedTo, dictionaryMiss: reply.dictionary_miss === true, requestId });
   host.setState({
     history,
     draft: translatedDraft,
@@ -865,11 +870,6 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     translationStream: null,
     inFlight: false,
     notice: current.workspaceMode === 'quick' || documentOf(translatedDraft).info.unchanged ? null : 'translatedInReview',
-    lastTranslation: {
-      source, text: translated, kind, direction: translatedTo,
-      dictionaryMiss: reply.dictionary_miss === true,
-      requestId,
-    },
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
 }
@@ -927,7 +927,7 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   // Replacing means the user explicitly chose the whole manuscript.
   const replace = !!target.trim() && options.replace;
   const manuscript = state.workspaceMode === 'manuscript';
-  const priorQuick = !!target.trim() && state.lastTranslation?.text === target;
+  const priorQuick = !!target.trim() && quickReplies.has(draft);
   if (scalarLength(source) > 2000 || documentOf(draft).overview.omitted ||
       (manuscript && (host.currentTmEntries().length && documentOf(draft).info.count > 1 || (!replace && target.trim() && !priorQuick)))) {
     if (replace || priorQuick) await host.replaceTranslationByRun();

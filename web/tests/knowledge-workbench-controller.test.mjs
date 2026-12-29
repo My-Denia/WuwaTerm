@@ -1,6 +1,7 @@
 import { memorySlots } from '../lib/tm-segment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { quickReplies } from '../lib/workbench-store.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from '../lib/knowledge-query.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
@@ -157,7 +158,7 @@ test('include_prompt_references follows the capability and the toggle, for quick
   }
 });
 
-test('quick and single translation record PromptReferenceRecord, keep lastTranslation unchanged, and fallback exact/fuzzy/noop to empty calls', async () => {
+test('quick and single translation record PromptReferenceRecord, associate the result with the translated draft, and fallback exact/fuzzy/noop to empty calls', async () => {
   const doc = createWorkbenchController({
     clock: clock(),
     onPoolRefresh: () => {},
@@ -167,9 +168,7 @@ test('quick and single translation record PromptReferenceRecord, keep lastTransl
   doc.editText('source', '今汐');
   await doc.translateInReview();
   const snap = doc.getSnapshot();
-  assert.deepEqual(snap.lastTranslation, {
-    source: '今汐',
-    text: 'Jinhsi',
+  assert.deepEqual(quickReplies.get(snap.draft), {
     kind: 'exact',
     direction: 'en',
     dictionaryMiss: false,

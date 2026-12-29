@@ -14,7 +14,7 @@ import {
 import { changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
-import type { TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './editor-coords.ts';
 import { emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
@@ -116,7 +116,7 @@ import {
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   historyEntryMatchesLive,
-  chars,
+  quickReplies,
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
@@ -311,7 +311,6 @@ export class WorkbenchController {
       usePrecedents: PRECEDENTS_DEFAULT_ON,
       lastSemanticAction: null,
       workspaceMode: options.initialMode ?? 'quick',
-      lastTranslation: null,
       translationStream: null,
       segmentDraft: null,
       redoCount: 0,
@@ -1053,14 +1052,14 @@ export class WorkbenchController {
    * long translation that is not just the last result.
    */
   retranslationNeedsConfirm(view?: PairView | TranslationPart): boolean {
-    const { draft, lastTranslation } = this.state;
+    const { draft } = this.state;
     if (view) {
       const part = translationPart(view);
       if (!part?.targetSpan || !canTranslatePart(draft, part)) return false;
       return this.retranslationReplaces(part) > 0 || editedByHand(draft, part.sourceSpan, part.targetSpan);
     }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
-      || (lastTranslation?.text !== draft.target && (chars(draft.source).length > 2000 || editedByHand(draft))));
+      || (!quickReplies.has(draft) && (scalarLength(draft.source) > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {

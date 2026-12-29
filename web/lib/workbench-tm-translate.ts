@@ -40,6 +40,7 @@ import {
   isRunActive,
   nextDraftRevisions,
   promptReferencesOn,
+  quickReplies,
   resolvePromptReferences,
   slice,
   type TranslateRunPlan,
@@ -105,8 +106,8 @@ export function translateRunMatches(host: WorkbenchHost, d: Draft = host.getStat
  * done. Not while a run is unfinished, and not once either box has been edited.
  */
 export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
-  const { run, lastTranslation } = host.getState();
-  if (lastTranslation?.source === d.source && lastTranslation.text === d.target) return true;
+  if (quickReplies.get(d)) return true;
+  const { run } = host.getState();
   const plan = host.rt.translateRun;
   return run.kind === 'translate' && !!plan && !plan.edited && plan.source === d.source && plan.direction === directionOf(d)
     && plan.expectedTarget === d.target && run.items.every(item => item.status === 'done');
