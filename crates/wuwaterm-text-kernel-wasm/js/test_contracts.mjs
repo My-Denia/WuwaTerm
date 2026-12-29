@@ -510,6 +510,14 @@ const statelessPlan = kernel.lqaPlan({
 });
 assert.deepEqual(sessionPlan, statelessPlan);
 assert.equal(sessionPlan.data.patches[0].expected_target, "Heart: Here.");
+// Auto-scope must survive both JS entry points without turning the user's
+// explicit empty selection into a request for every matching segment.
+const allMentions = { source: "心", replacement: "Hsin", segment_indices: "matching", omit_expected_target: true };
+const matching = lqaSession.plan(allMentions);
+assert.deepEqual(matching, kernel.lqaPlan({ ...allMentions, snapshot: sessionSnapshot }));
+assert.deepEqual(matching.data.patches.map(p => p.segment_index), [0]);
+assert.deepEqual(matching.data.skipped, [{ segment_index: 1, reason: "already_matches" }]);
+assert.deepEqual(lqaSession.plan({ ...allMentions, segment_indices: [] }).data.patches, []);
 const omittedPlan = lqaSession.plan({
   source: "心",
   replacement: "Hsin",
