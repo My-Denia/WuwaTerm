@@ -28,7 +28,7 @@ import {
   CAPABILITY_PROMPT_REFERENCES,
 } from '../../lib/knowledge-query.js';
 import { CAPABILITY_KNOWLEDGE_INSPECT } from '../../lib/knowledge-inspect.js';
-import { detectSingleTermCandidate, extractWordAtCaret } from '../../lib/content-intent';
+import { extractWordAtCaret } from '../../lib/content-intent';
 import { filterExactLocalizedMatches } from '../../lib/localized-terms.js';
 import {
   CAPABILITY_LOCALIZED_TERMS,
@@ -781,19 +781,21 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       const liveDraft = doc.getSnapshot().draft;
       const sideText = side === 'source' ? liveDraft.source : liveDraft.target;
       const caret = side === 'source' ? lastSourceCaretRef.current : lastTargetCaretRef.current;
-      if (caret !== null) {
-        span = extractWordAtCaret(sideText, caret);
+      // Explicit lookup at the end of a short name includes its spaces.
+      // A selection always wins, including a single occurrence on the target.
+      const text = sideText.trim();
+      if (quick && side === 'source' && text && scalarLength(text) <= 32
+        && (caret === null || caret === scalarLength(sideText)) && !/[。，,！？!?；;：:\n\r]/u.test(text)) {
+        openContextInspect({ surface: text, side, span: null, anchorRect: null });
+        return;
       }
-      if (!span && quick && side === 'source') {
-        const candidate = detectSingleTermCandidate(liveDraft.source);
-        if (candidate.isTermCandidate) {
-          openContextInspect({ surface: candidate.surface, side: 'source', span: null, anchorRect: null });
-          return;
-        }
-      }
+      if (caret !== null) span = extractWordAtCaret(sideText, caret);
     }
     const surface = span?.text.trim() ?? '';
-    if (!surface) return;
+    if (!surface || scalarLength(surface) > 200) {
+      if (quick) document.querySelector<HTMLInputElement>('#term-query')?.focus();
+      return;
+    }
     openContextInspect({ surface, side, span, anchorRect: null });
   }, [doc, quick, openContextInspect]);
   const handleHighlightClick = useCallback((side: 'source' | 'target', info: EditorHighlightClickInfo) => {
@@ -1162,7 +1164,6 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           markdownPreview={markdownPreview} onToggleMarkdownPreview={toggleMarkdownPreview}
           onLookupSelection={lookupSelection}
           onInspectSelection={inspectSelection}
-          onInspectQuickTerm={surface => openContextInspect({ surface, side: 'source', span: null, anchorRect: null })}
           onHighlightClick={handleHighlightClick}
           onPromoteSelection={() => termbase.promoteSelectionToTermbase(() => sourceEditor.current?.selection() ?? null, () => targetEditor.current?.selection() ?? null)}
           onConcordanceSelection={openConcordanceFromSelection}
@@ -1183,8 +1184,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
             openPanel('review');
           }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}
-          onTranslateQuick={(e: FormEvent) => { e.preventDefault(); translateAll(); }}
-          onTranslateInReview={translateAll}
+          onTranslate={translateAll}
           onEditorScroll={handleEditorScroll}
           onCursorChange={(side, offset) => {
             if (side === 'source') lastSourceCaretRef.current = offset;

@@ -7,9 +7,7 @@ import type { TermbaseEntry } from './termbase.ts';
 import { scalarOffset, type ScalarOffset, type Span } from './workbench-model.ts';
 
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/u;
-const KANA_OR_HANGUL_RE = /[\u3040-\u30ff\uac00-\ud7af]/u;
 const SENTENCE_PUNCT_RE = /[。！？!?；;：:\n\r]/u;
-const LATIN_WORD_RE = /[A-Za-z0-9]/u;
 
 export function normMatch(value: string): string {
   return value.trim().toLowerCase();
@@ -23,69 +21,6 @@ export function isAdoptedPair(entries: readonly TermPair[], pair: TermPair): boo
   const target = normMatch(pair.target);
   return entries.some(entry => entry.direction === pair.direction
     && normMatch(entry.source) === source && normMatch(entry.target) === target);
-}
-
-export type SingleTermDetection = {
-  isTermCandidate: boolean;
-  surface: string;
-  script: 'cjk' | 'latin' | 'mixed';
-};
-
-/**
- * Pure local zero-LLM heuristic (using native Intl.Segmenter when available) to detect
- * whether an input string looks like a single term/entity rather than a full sentence.
- */
-export function detectSingleTermCandidate(raw: string): SingleTermDetection {
-  const surface = raw.trim();
-  if (!surface) return { isTermCandidate: false, surface: '', script: 'latin' };
-  const scalars = Array.from(surface);
-  if (scalars.length > 32 || SENTENCE_PUNCT_RE.test(surface)) {
-    return { isTermCandidate: false, surface, script: CJK_RE.test(surface) ? 'cjk' : 'latin' };
-  }
-  const hasCjk = CJK_RE.test(surface) || KANA_OR_HANGUL_RE.test(surface);
-  const hasLatin = LATIN_WORD_RE.test(surface);
-  const script: SingleTermDetection['script'] = hasCjk && hasLatin ? 'mixed' : hasCjk ? 'cjk' : 'latin';
-
-  // Reject multi-clause comma sentences.
-  if (/[，,]/u.test(surface)) {
-    return { isTermCandidate: false, surface, script };
-  }
-
-  const IntlWithSegmenter = typeof Intl !== 'undefined'
-    ? (Intl as unknown as {
-        Segmenter?: new (
-          locale: string,
-          options: { granularity: 'word' },
-        ) => { segment(input: string): Iterable<{ segment: string; isWordLike?: boolean }> };
-      })
-    : undefined;
-
-  if (IntlWithSegmenter?.Segmenter) {
-    try {
-      const locale = hasCjk ? 'zh' : 'en';
-      const segmenter = new IntlWithSegmenter.Segmenter(locale, { granularity: 'word' });
-      let wordCount = 0;
-      for (const part of segmenter.segment(surface)) {
-        if (part.isWordLike) wordCount += 1;
-      }
-      if (hasCjk) {
-        const compactLen = scalars.filter(ch => !/\s/u.test(ch)).length;
-        const ok = compactLen >= 1 && compactLen <= 12 && wordCount >= 1 && wordCount <= 4;
-        return { isTermCandidate: ok, surface, script };
-      }
-      const ok = wordCount >= 1 && wordCount <= 4;
-      return { isTermCandidate: ok, surface, script };
-    } catch {
-      // Fall through to lightweight regex fallback.
-    }
-  }
-
-  if (hasCjk) {
-    const compactLen = scalars.filter(ch => !/\s/u.test(ch)).length;
-    return { isTermCandidate: compactLen >= 1 && compactLen <= 12, surface, script };
-  }
-  const words = surface.split(/\s+/u).filter(Boolean);
-  return { isTermCandidate: words.length >= 1 && words.length <= 4, surface, script };
 }
 
 /**
