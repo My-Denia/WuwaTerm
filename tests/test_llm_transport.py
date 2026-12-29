@@ -432,15 +432,10 @@ def test_declared_truncation_outranks_the_blank_output_diagnostic():
         pytest.param({"finish_reason": "stop"}, id="stop"),
         pytest.param({"finish_reason": None}, id="null"),
         pytest.param({}, id="absent"),
-        pytest.param({"finish_reason": "tool_calls"}, id="tool_calls"),
-        pytest.param({"finish_reason": "content_filter"}, id="content_filter"),
-        pytest.param({"finish_reason": "max_new_tokens"}, id="unknown-value"),
-        pytest.param({"finish_reason": 7}, id="not-text"),
+        pytest.param({"finish_reason": "end_turn"}, id="gateway"),
     ],
 )
-def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice):
-    """Missing, null and unknown values must never reject a good answer."""
-
+def test_complete_plain_answer_allows_omitted_finish_reason(choice):
     def handler(request):
         return _completion("  Jinhsi equipped  ", **choice)
 
@@ -450,17 +445,18 @@ def test_finish_reason_without_a_cap_stop_signal_keeps_todays_behaviour(choice):
 @pytest.mark.parametrize(
     "finish_reason", ["insufficient_system_resource", "aborted", "error"]
 )
-def test_answer_its_provider_interrupted_is_retried_and_never_delivered(finish_reason):
+def test_only_retry_a_provider_interruption_before_generation(finish_reason):
     def handler(request):
         return answers.pop(0)
 
+    empty = _completion("", finish_reason=finish_reason)
     half = _completion("Jinhsi equ", finish_reason=finish_reason)
-    answers = [half, _completion("Jinhsi equipped")]
+    answers = [empty, _completion("Jinhsi equipped")]
     assert _post(handler, purpose="t", max_transient_retries=1) == "Jinhsi equipped"
 
     answers = [half]
     with pytest.raises(lt.LLMTranslationError) as excinfo:
-        _post(handler, purpose="t")
+        _post(handler, purpose="t", max_transient_retries=1)
     assert excinfo.value.reason == "request"
 
 
@@ -785,31 +781,44 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
         {"finish_reason": "error"},
     ],
 )
-def test_stream_that_breaks_off_is_retried_and_never_delivered(ending):
+def test_partial_stream_is_neither_delivered_nor_replayed(ending):
     cut = _sse(["第一句。", "第二"], **ending)
-    whole = _sse(["第一句。", "第二句。"])
-
-    def serve(bodies):
-        return lambda request: _streamed(_Body([bodies.pop(0)]))
-
     seen = []
-    content = _post(
-        serve([cut, whole]), purpose="t", on_content=seen.append, max_transient_retries=1
-    )
-    assert content == "第一句。第二句。"
-    assert seen == ["第一句。", "第一句。第二", "第一句。", "第一句。第二句。"]
-
+    responses = [_streamed(_Body([cut]))]
     with pytest.raises(lt.LLMTranslationError) as error:
-        _post(serve([cut]), purpose="t", on_content=seen.append)
+        _post(lambda req: responses.pop(), purpose="t", on_content=seen.append, max_transient_retries=2)
+    assert seen == ["第一句。", "第一句。第二"]
     assert error.value.reason == "request"
     expected = "connection_failed" if ending.get("done") is False else "upstream_error"
     assert lt.llm_failure_detail_for_wire(error.value.diagnostic) == expected
+
+
+@pytest.mark.parametrize("finish", ["content_filter", "tool_calls", "function_call", "max_new_tokens", 7])
+def test_non_answer_prefix_cannot_be_published(finish):
+    for response in (_completion("prefix", finish_reason=finish),
+                     _streamed(_Body([_sse(["prefix"], finish_reason=finish)]))):
+        responses = [response]
+        with pytest.raises(lt.LLMTranslationError) as error:
+            _post(lambda req: responses.pop(), purpose="translation", on_content=lambda _: None, max_transient_retries=2)
+        assert error.value.reason == "invalid_api_response"
+
+
+def test_stream_finish_cannot_be_inferred_from_done_or_overwritten():
+    for raw in (
+        _sse(["prefix"], finish_reason=None),
+        _sse(["prefix"], finish_reason="length", done=False) + _sse([]),
+        _sse(["prefix"]).replace(b'"content": "prefix"', b'"content": "prefix", "refusal": "no"'),
+    ):
+        responses = [_streamed(_Body([raw]))]
+        with pytest.raises(lt.LLMTranslationError) as error:
+            _post(lambda req: responses.pop(), purpose="translation", on_content=lambda _: None, max_transient_retries=2)
+        assert error.value.reason == "invalid_api_response"
+
+
+def test_stream_length_limit_preserves_truncation_diagnostic():
     with pytest.raises(lt.LLMTranslationError) as error:
-        _post(
-            serve([_sse(["第一"], finish_reason="length")]),
-            purpose="t",
-            on_content=seen.append,
-        )
+        _post(lambda req: _streamed(_Body([_sse(["第一"], finish_reason="length")])),
+              purpose="t", on_content=lambda _: None)
     assert error.value.diagnostic.detail == "truncated_output"
 
 

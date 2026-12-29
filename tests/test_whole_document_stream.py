@@ -18,8 +18,10 @@ from wuwaterm.application import (
     DocumentRequest,
     DocumentRuntime,
     Done,
+    Example,
     Draft,
     OperationExecutionBudget,
+    TranslationCache,
     Unit,
     WHOLE_DOC_BATCH_CHAR_LIMIT,
     build_term_service,
@@ -218,6 +220,26 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         assert [d.target for d in (*part1, *part2)] == tgt_groups and len(calls) == 2 and comp2.reason is None
         assert all(s.closed for s in streams)
 
+        # Even a plausible line count cannot certify the open tail of a filtered batch.
+        def h_filtered(req):
+            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4], finish="content_filter"))
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        calls = []
+        checked, incomplete = await drive(h_filtered, DocumentRequest(full_src, False))
+        assert incomplete.reason == "error" and len(calls) == 1
+        assert [d.target for d in checked] == tgt_groups[:4]
+        calls.clear()
+
+        def h_tail(req):
+            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[4]}}]})
+
+        tail, complete = await drive(h_tail, DocumentRequest(full_src, False, done=tuple(checked)))
+        assert calls == [src_groups[4]] and complete.reason is None
+        assert [d.target for d in (*checked, *tail)] == tgt_groups
+
         # 3. finish_reason=length after k=2 -> resumes from G2 without resending G0..G1.
         calls, streams = [], []
 
@@ -313,6 +335,89 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
     try:
         asyncio.run(scenario())
+    finally:
+        service.close()
+
+
+def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(sample_db, monkeypatch):
+    enable_llm_env(monkeypatch)
+    source, groups, targets = _build_5group_doc()
+    service = build_term_service(sample_db)
+
+    async def run():
+        calls = 0
+        preparations = 0
+        release = asyncio.Event()
+        started = asyncio.Event()
+        cache = TranslationCache()
+
+        def handler(request):
+            nonlocal calls
+            calls += 1
+            started.set()
+            return httpx.Response(
+                200, headers={"content-type": "text/event-stream"},
+                stream=_Stream(
+                    _chunks_for(targets, [0, 1, 2, 3, 4]),
+                    drop_after=20 if calls == 1 else None, gate=release if calls == 2 else None,
+                ),
+            )
+
+        tr = SentenceTranslator(sample_db, service=service, llm_transport=httpx.MockTransport(handler))
+        prepare = tr.prepare_batch_request
+
+        def counted(*args, **kwargs):
+            nonlocal preparations
+            preparations += 1
+            return prepare(*args, **kwargs)
+
+        monkeypatch.setattr(tr, "prepare_batch_request", counted)
+
+        @asynccontextmanager
+        async def acquire():
+            yield DocumentRuntime(service, tr, cache=cache)
+
+        async def translate(target="Sea"):
+            example = Example(0, len(groups[0]), "海面", target, "similar")
+            request = DocumentRequest(
+                source, False, examples=(example,), include_prompt_references=True, include_drafts=True,
+            )
+            async with aclosing(document_events(request, acquire)) as stream:
+                events = [item async for item in stream if isinstance(item, (CompletedSegment, Complete))]
+            return events[:-1], events[-1]
+
+        try:
+            prefix, failed = await translate()
+            assert prefix and failed.reason == "error"
+            assert cache.stats()["entries"] == 0
+
+            started.clear()
+            first = asyncio.create_task(translate())
+            await asyncio.wait_for(started.wait(), 2)
+            other = asyncio.create_task(translate())
+            await asyncio.sleep(0)
+            release.set()
+            landed, done = await first
+            assert len(landed) == 5 and done.model_calls == 1
+            assert any(i["kind"] == "memory_reference" for i in landed[0].result.prompt_references["items"])
+            assert not any(i["kind"] == "memory_reference" for i in landed[1].result.prompt_references["items"])
+            for replay, complete in (await other, await translate()):
+                assert replay == landed and complete == Complete(0)
+            assert calls == preparations == 2
+
+            # A change to the translator's own memory invalidates the whole prompt.
+            assert (await translate("Ocean"))[1] == Complete(1)
+            assert calls == preparations == 3
+            cache = TranslationCache(max_entries=0)
+            assert (await translate())[1] == Complete(1)
+            assert (await translate())[1] == Complete(1)
+            assert calls == preparations == 5
+        finally:
+            release.set()
+            await tr.aclose()
+
+    try:
+        asyncio.run(asyncio.wait_for(run(), 10))
     finally:
         service.close()
 
@@ -808,8 +913,6 @@ def test_timeout_during_group_repair_and_slow_client_slot_release(sample_db, mon
 
         # 8. memory_reference examples are isolated by original segment span and
         #    intersected with what the batch actually sent.
-        from wuwaterm.application import Example
-
         ex0 = Example(ref_segs[0].start, ref_segs[0].end, "甲段例句", "Group 0 example", "similar")
         ex1 = Example(ref_segs[1].start, ref_segs[1].end, "乙段例句", "Group 1 example", "similar")
         tr7 = SentenceTranslator(

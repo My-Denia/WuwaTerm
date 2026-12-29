@@ -569,10 +569,19 @@ existing `llm_unavailable` error.
 
 An answer the provider interrupted (`finish_reason`
 `insufficient_system_resource`, `aborted` or `error`) is unfinished as well, but
-the same request may succeed. It fails like a dropped connection, with
-`reason=request`. A translation or an AI review then uses its transient retries.
-A corrective call has none under a request deadline and ends like any other
-failed repair.
+it fails like a dropped connection with `reason=request`. A transient retry can
+run before the provider starts sending text. After any text, or a reported
+positive completion token count, a connection error does not automatically
+resubmit the generation. A user can resume from the last committed segment.
+An interrupted attempt may still incur provider charges.
+
+A streamed answer requires an explicit successful finish on the choice.
+`[DONE]` alone closes the stream without confirming the answer. A clean EOF
+after a successful finish is accepted. A complete plain JSON response from
+a compatible gateway may omit the finish field. Supported successful finishes
+are `stop`, `end_turn`, `stop_sequence` and `eos`. A refusal, tool request,
+filter stop or unrecognized finish cannot commit the unfinished text.
+A successful finish does not verify semantic completeness of the translation.
 
 A request can therefore produce several lines in total, and a collector must
 select on `request complete` rather than assume every line has that record's

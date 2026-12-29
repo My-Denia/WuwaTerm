@@ -39,7 +39,7 @@ _ENTRY_FIXED_OVERHEAD_BYTES = 256
 _CALL_OVERHEAD_BYTES = 64
 _ITEM_OVERHEAD_BYTES = 160
 
-CacheRequestKind = Literal["plain", "protected"]
+CacheRequestKind = Literal["plain", "protected", "batch"]
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,7 @@ class TranslationCacheEntry:
     prompt_references: PromptReferencesSnapshot | None
     expires_at: float
     size_bytes: int
+    group_references: tuple[PromptReferencesSnapshot, ...] = ()
 
 
 def _optional_str_bytes(value: str | None) -> int:
@@ -182,6 +183,7 @@ class TranslationCache:
         dictionary_miss: bool = False,
         protected_used: bool = False,
         prompt_references: PromptReferencesSnapshot | None = None,
+        group_references: tuple[PromptReferencesSnapshot, ...] = (),
     ) -> bool:
         if not self.enabled:
             return False
@@ -190,6 +192,10 @@ class TranslationCache:
             translated_segments=translated_segments,
             prompt_references=prompt_references,
         )
+        if group_references:
+            size_bytes += sys.getsizeof(group_references) + sum(
+                _prompt_references_bytes(refs) for refs in group_references
+            )
         if size_bytes > self._max_entry_bytes or size_bytes > self._max_bytes:
             return False
         with self._lock:
@@ -211,6 +217,7 @@ class TranslationCache:
                 dictionary_miss=dictionary_miss,
                 protected_used=protected_used,
                 prompt_references=prompt_references,
+                group_references=group_references,
                 expires_at=now + self._ttl_seconds,
                 size_bytes=size_bytes,
             )
@@ -295,6 +302,7 @@ def build_translation_cache_key(
     context: Any = None,
     llm_config: Any = None,
     knowledge_scope: KnowledgeReadScope | None = None,
+    group_memory_references: Any = None,
 ) -> str:
     """Build a 64-character SHA-256 cache key covering all output-affecting dimensions.
 
@@ -328,6 +336,12 @@ def build_translation_cache_key(
             "forced_to_chinese": forced_to_chinese,
             "fallback_to_plain": bool(fallback_to_plain),
             "fallback_text": fallback_text,
+        }
+    elif request_kind == "batch":
+        input_payload = {
+            "text": source_text,
+            "groups": visible_segments,
+            "memory": _serialize_context_value(group_memory_references),
         }
     else:
         input_payload = {
