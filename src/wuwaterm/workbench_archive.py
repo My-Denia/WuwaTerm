@@ -64,6 +64,7 @@ class WorkbenchStamp:
     version: str
     api_version: str
     local_control_version: str
+    asset_sizes: tuple[tuple[str, int], ...] = ()
 
     def as_document(self) -> dict[str, str]:
         return {
@@ -121,11 +122,25 @@ def parse_workbench_stamp(
             "the workbench local control version is not "
             f"{local_control_version}: {actual_local!r}"
         )
+    assets = raw.get("asset_sizes", {})
+    if not isinstance(assets, dict) or ("asset_sizes" in raw and not assets):
+        _fail("workbench.json has an invalid asset list")
+    for name, size in assets.items():
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"assets/[^/\\]+", name)
+            or not isinstance(size, int)
+            or isinstance(size, bool)
+            or size <= 0
+        ):
+            _fail("workbench.json has an invalid asset entry")
+        _check_segment(name.removeprefix("assets/"))
     return WorkbenchStamp(
         format=WORKBENCH_FORMAT,
         version=version,
         api_version=api_version,
         local_control_version=local_control_version,
+        asset_sizes=tuple(assets.items()),
     )
 
 
@@ -207,7 +222,7 @@ def inspect_workbench_archive(
     stamp: WorkbenchStamp | None = None
     try:
         with tarfile.open(fileobj=handle, mode="r|gz") as archive:
-            seen: set[str] = set()
+            seen: dict[str, int] = {}
             folded: set[str] = set()
             prefixes: set[str] = set()
             count = 0
@@ -247,7 +262,7 @@ def inspect_workbench_archive(
                             "member path has a regular file as a directory prefix: "
                             f"{normalized}"
                         )
-                seen.add(normalized)
+                seen[normalized] = member.size
                 folded.add(key)
                 for end in range(1, len(parts)):
                     prefixes.add("/".join(parts[:end]).casefold())
@@ -322,6 +337,14 @@ def inspect_workbench_archive(
             _fail(f"the workbench archive has no {required}")
     if stamp is None:
         _fail(f"the workbench archive has no {METADATA_NAME}")
+    for name, size in stamp.asset_sizes:
+        if seen.get(name) != size:
+            _fail(f"missing or incomplete workbench asset: {name!r}")
+    if stamp.asset_sizes:
+        listed = dict(stamp.asset_sizes)
+        for name in seen:
+            if name.startswith("assets/") and name not in listed:
+                _fail(f"unlisted workbench asset: {name!r}")
     return stamp
 
 

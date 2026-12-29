@@ -31,6 +31,7 @@ import json
 import os
 import re
 import shutil
+import stat
 import tempfile
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
@@ -217,8 +218,8 @@ def installed_problem(
 ) -> str | None:
     """Why ``root`` cannot be served, or ``None`` when it is a complete build.
 
-    Cheap enough for a start: one metadata read and one existence check for
-    the WASM kernel. The full archive checks belong to installation.
+    Only metadata is read at startup. Full archive verification belongs to
+    installation. Older Web builds do not list Vite outputs in their stamp.
     """
     path = Path(root)
     if not path.is_dir() or path.is_symlink():
@@ -227,11 +228,20 @@ def installed_problem(
     if not entry.is_file() or entry.is_symlink():
         return f"{ENTRY_NAME} is missing"
     try:
-        _read_stamp(path, expected_version=expected_version)
+        stamp = _read_stamp(path, expected_version=expected_version)
     except WorkbenchArchiveError as exc:
         return str(exc)
     if not (path / WASM_NAME).is_file():
         return "the WASM kernel is missing"
+    if stamp.asset_sizes and (path / "assets").is_symlink():
+        return "the assets directory is a symlink"
+    for name, size in stamp.asset_sizes:
+        try:
+            info = (path / name).lstat()
+        except OSError:
+            return f"{name} is unavailable"
+        if not stat.S_ISREG(info.st_mode) or info.st_size != size:
+            return f"{name} is incomplete"
     return None
 
 
