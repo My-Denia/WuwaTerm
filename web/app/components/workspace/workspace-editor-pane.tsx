@@ -802,7 +802,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
               {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
               {inspect}
-              {hasText && tools}
             </div>
           </>}
         </div>
@@ -853,6 +852,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {!quick && !longSource && translateRun}
       <div className="actions">
         {quick ? <>
+          {hasText && tools}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>
