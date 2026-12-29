@@ -25,12 +25,22 @@ function workbenchManifest(): Plugin {
   return {
     name: 'wuwaterm-workbench-manifest',
     apply: 'build',
-    generateBundle() {
-      this.emitFile({
-        type: 'asset',
-        fileName: 'workbench.json',
-        source: `${JSON.stringify(document, null, 2)}\n`,
-      });
+    generateBundle: {
+      order: 'post',
+      handler(_, bundle) {
+        // Include the editor and workers loaded on demand.
+        const asset_sizes: Record<string, number> = {};
+        for (const name of Object.keys(bundle).sort()) {
+          if (!name.startsWith('assets/')) continue;
+          const file = bundle[name];
+          asset_sizes[name] = Buffer.byteLength(file.type === 'chunk' ? file.code : file.source);
+        }
+        this.emitFile({
+          type: 'asset',
+          fileName: 'workbench.json',
+          source: `${JSON.stringify({ ...document, asset_sizes }, null, 2)}\n`,
+        });
+      },
     },
   };
 }
