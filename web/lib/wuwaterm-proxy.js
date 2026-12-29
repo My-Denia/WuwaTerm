@@ -7,7 +7,8 @@ import {
   LLM_FAILURE_DETAILS,
   pendingDocument,
   TRANSLATION_RUN_HEADER,
-  validDocumentRequest,
+  DOCUMENT_CONTENT,
+  documentSource,
 } from './document-wire.js';
 import { boundedText, nonEmptyString, retryAfterSeconds, SEGMENT_LIMIT } from './wire-text.js';
 import { pickWire, wireShape } from './wire-pick.js';
@@ -1166,12 +1167,11 @@ export async function proxyDocumentTranslationRequest({
   idleTimeoutMs = DOCUMENT_STREAM_IDLE_TIMEOUT_MS,
   signal,
 } = {}) {
-  if (!validDocumentRequest(input)) return errorResponse('site_invalid_request');
-  // Expand the default scope once per stream, never once per announced unit.
-  const sourceChars = Array.from(input.source);
-  const ranges = { scope: input.scope ?? [{ start: 0, end: sourceChars.length }], done: input.done };
-  const pending = pendingDocument(sourceChars.length, ranges);
-  if (!pending?.count) return errorResponse('site_invalid_request');
+  const source = documentSource(input);
+  if (!source) return errorResponse('site_invalid_request');
+  const ranges = { scope: input.scope ?? [{ start: 0, end: source.length }], done: input.done };
+  const pending = pendingDocument(source, ranges);
+  if (!pending.count) return errorResponse('site_invalid_request');
   const configured = configuredUpstream(environment);
   if (!configured || typeof fetchImpl !== 'function') return errorResponse('site_not_configured');
   const found = await lookupCapabilities({ environment, fetchImpl });
@@ -1191,9 +1191,11 @@ export async function proxyDocumentTranslationRequest({
     return { text, index };
   };
   const unitText = ({ start, end }, limit = 2_000) => {
-    while (start < end && /[^\S\uFEFF]/u.test(sourceChars[start])) start++;
-    while (start < end && /[^\S\uFEFF]/u.test(sourceChars[end - 1])) end--;
-    return end > start && end - start <= limit ? sourceChars.slice(start, end).join('') : '';
+    start = source.unit(start);
+    end = source.unit(end);
+    while (start < end && !DOCUMENT_CONTENT.test(source.text[start])) start++;
+    while (start < end && !DOCUMENT_CONTENT.test(source.text[end - 1])) end--;
+    return end > start && source.point(end) - source.point(start) <= limit ? source.text.slice(start, end) : '';
   };
   const received = [];
   // A selected passage has its own run. Other completed passages supply
@@ -1214,7 +1216,7 @@ export async function proxyDocumentTranslationRequest({
   const [scope] = ranges.scope;
   let single = null;
   if (run && ranges.scope.length === 1 && pending.count <= 2_000 && scope.end - scope.start === pending.count) {
-    const text = unitText(scope, sourceChars.length > 2_000 && input.max_units > 1 ? SEGMENT_LIMIT : 2_000);
+    const text = unitText(scope, source.length > 2_000 && input.max_units > 1 ? SEGMENT_LIMIT : 2_000);
     if (text) single = { text, direction: input.to || inferAutoTranslationDirection(input.source), index: counts.get(text) ?? 0 };
   }
   // Neither guess Core's segments nor turn a partially delivered run into a
@@ -1258,18 +1260,17 @@ export async function proxyDocumentTranslationRequest({
   let requestId = 'proxy';
   let direction = null;
   let modelCalls = 0;
-  // Ends the stream because the active unit may not be sent.
-  const refuse = exhausted => ({
+  const refuse = (code, message) => ({
     ok: true,
     frame: formatProjectedSseFrame('error', {
-      request_id: requestId,
-      code: exhausted ? 'translation_pool_exhausted' : 'internal',
-      message: exhausted ? 'Today’s shared translation quota is exhausted.' : 'Shared translation quota check is temporarily unavailable.',
-      retryable: !exhausted,
-      usage: { model_calls: modelCalls },
+      request_id: requestId, code, message, retryable: code !== 'translation_pool_exhausted', usage: { model_calls: modelCalls },
     }),
     terminal: true,
   });
+  const quotaError = exhausted => exhausted
+    ? refuse('translation_pool_exhausted', 'Today’s shared translation quota is exhausted.')
+    : refuse('internal', 'Shared translation quota check is temporarily unavailable.');
+  const incomplete = () => refuse('document_incomplete', 'The requested text was not fully delivered.');
 
   return relayEventStream({
     opened,
@@ -1286,24 +1287,20 @@ export async function proxyDocumentTranslationRequest({
       if (sensitiveToUpstream(raw, configured, opened.upstreamUrl)) return { ok: false };
       if (value.usage) modelCalls = value.usage.model_calls;
       if (eventName === 'start') {
-        if (started) return { ok: false };
+        if (started || (input.to && input.to !== value.direction)) return { ok: false };
         started = true;
         requestId = value.request_id;
         direction = value.direction;
         remaining = value.remaining;
       } else if (eventName === 'unit') {
-        if (
-          !started
-          || activeUnit
-          || !pending.claim(value)
-        ) return { ok: false };
+        if (!started || activeUnit || remaining === 0 || !pending.claim(value)) return incomplete();
         activeUnit = value;
         activeUnitLines = null;
         if (metered) {
-          const text = sourceChars.slice(value.core_start, value.core_end).join('');
+          const text = source.text.slice(source.unit(value.core_start), source.unit(value.core_end));
           billing = { run, direction, paidOnly, ...(run ? occurrence(text) : { text }) };
           if ((paidOnly || value.core_end - value.core_start > left)
-            && !await unitFits(environment, billing)) return refuse(true);
+            && !await unitFits(environment, billing)) return quotaError(true);
         }
       } else if (eventName === 'draft' || eventName === 'segment') {
         const valid = activeUnit && value.start === activeUnit.start && (eventName === 'draft' || (
@@ -1315,17 +1312,19 @@ export async function proxyDocumentTranslationRequest({
           value.text = clampDraftLines(value.text, activeUnitLines);
         }
         if (eventName === 'segment') {
+          if (!DOCUMENT_CONTENT.test(value.text)) return incomplete();
+          remaining -= 1;
           if (metered) {
-            remaining -= 1;
-            const charged = await chargeUnit(environment, billing, { batch, day: admission.day, allPaid, last: remaining === 0 });
-            if (!charged.ok) return refuse(charged.exhausted);
+            const last = remaining === 0 && pending.covered();
+            const charged = await chargeUnit(environment, billing, { batch, day: admission.day, allPaid, last });
+            if (!charged.ok) return quotaError(charged.exhausted);
             left = charged.left ?? left;
             allPaid = charged.resent;
           }
           activeUnit = null;
         }
       } else if (eventName === 'complete') {
-        if (!started || (activeUnit && value.status === 'done')) return { ok: false };
+        if (!started || (value.status === 'done' && (activeUnit || remaining || !pending.covered()))) return incomplete();
       } else if (eventName === 'error') {
         if (
           !exposeLlmDetail(environment)
@@ -2000,7 +1999,7 @@ export async function parseDocumentTranslationRequest(request) {
   // A header, so that the body stays what Core reads and an older server ignores it. An unusable one is no number: every send is charged.
   const run = request.headers.get(TRANSLATION_RUN_HEADER) ?? '';
   return parseTypedRequest(request, MAX_SITE_DOCUMENT_REQUEST_BYTES,
-    (value) => (validDocumentRequest(value) ? { input: value, run: /^[\w.-]{16,64}$/u.test(run) ? run : null } : null));
+    (value) => (documentSource(value) ? { input: value, run: /^[\w.-]{16,64}$/u.test(run) ? run : null } : null));
 }
 
 /**

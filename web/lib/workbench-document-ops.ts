@@ -1,6 +1,7 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
-import { scalarLength, type TypedChanges } from './editor-coords.ts';
+import { DOCUMENT_CONTENT } from './document-wire.js';
+import { offsets, scalarLength, type TypedChanges } from './editor-coords.ts';
 import {
   REPORT_V4,
   REPORT_V5,
@@ -38,7 +39,6 @@ import {
   MAX_CHOICES,
   MAX_UNDO,
   TYPING_COALESCE_MS,
-  chars,
   detailOf,
   emptyPromptReferencesData,
   errorFrom,
@@ -980,7 +980,6 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       host.setState({ translationStream: view });
     };
     show({});
-    const sourceChars = chars(source);
     // Core trims a draft; the checked text keeps the source's leading blank lines.
     const lead = source.slice(0, source.length - source.trimStart().length);
     const ticket = host.rt.translationNumber.take(draft, startEpoch, !!target.trim());
@@ -996,10 +995,14 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
       throw failed(reason, failureFields(result.response, result.body));
     }
     const { segment, start } = result;
-    if (!segment) throw new Error();
+    const atSource = offsets(source);
+    if (!segment || segment.end > atSource.length || !DOCUMENT_CONTENT.test(segment.text)) throw failed('document_incomplete', {});
+    const head = source.slice(0, atSource.unit(segment.core_start));
+    const tail = source.slice(atSource.unit(segment.core_end));
+    // A quick answer can put back surrounding whitespace, never untranslated prose.
+    if (DOCUMENT_CONTENT.test(head) || DOCUMENT_CONTENT.test(tail)) throw failed('document_incomplete', {});
     ticket.finish();
-    const head = sourceChars.slice(0, segment.core_start).join('');
-    const text = head + segment.text + sourceChars.slice(segment.core_end).join('');
+    const text = head + segment.text + tail;
     const at = scalarLength(head);
     const kind = segment.kind === 'noop' || segment.kind === 'exact' || segment.kind === 'fuzzy' || segment.kind === 'llm' ? segment.kind : null;
     const known = host.getState();

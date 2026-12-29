@@ -131,11 +131,17 @@ for (const [name, open] of Object.entries(stores)) {
 
     await t.test('a request is refused for no more work than its source takes to read', async () => {
       await fill(0);
+      const before = await counts();
       const started = process.cpuUsage();
-      const done = Array.from({ length: 8000 }, (_, start) => ({ start, end: 16_000 }));
-      assert.equal((await ask(text(['长', 16_001]), { run: 'test-translation-4', done })).status, 429);
+      const source = text(['长', 16_001]);
+      const run = 'test-translation-4';
+      const overlapping = Array.from({ length: 8000 }, (_, start) => ({ start, end: 16_000 }));
+      assert.equal((await ask(source, { run, done: overlapping })).status, 400, 'invalid before quota admission');
+      const done = overlapping.map(({ start }) => ({ start: 2 * start, end: 2 * start + 2, origin: 'machine', target: 'long' }));
+      assert.equal((await ask(source, { run, done })).status, 429, 'adjacent ranges remain distinct');
       const { user } = process.cpuUsage(started);
-      assert.ok(user < 1_000_000, `${user / 1000} ms for ranges that cover the source 6,000 times over`);
+      assert.ok(user < 1_000_000, `${user / 1000} ms for overlapping and adjacent ranges`);
+      assert.deepEqual(await counts(), before);
       await fill(5000);
     });
 
