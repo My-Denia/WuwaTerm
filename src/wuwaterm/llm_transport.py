@@ -562,7 +562,10 @@ def _extract_error_fields(response: httpx.Response) -> tuple[str, str, Any, str]
         raw_type = item.get("type")
         code = raw_type.strip().lower() if isinstance(raw_type, str) else ""
         loc = item.get("loc")
-        param = next((p for p in loc if isinstance(p, str) and p in _ADAPTABLE_PARAMETERS), None) if isinstance(loc, list) else None
+        # Keep the field that failed, including fields we cannot adapt.
+        if isinstance(loc, list) and loc[:1] == ["body"]:
+            loc = loc[1:]
+        param = loc[0] if isinstance(loc, list) and loc else None
         raw_msg = item.get("msg")
         msg = raw_msg.casefold() if type(raw_msg) is str else ""
         return code, "", param, msg
@@ -608,15 +611,14 @@ def _detect_rejected_optional_parameter(
         return None
 
     # 1. Structured ``error.param`` (including dotted ``thinking.type``) or 422 ``detail[].loc``.
-    if type(raw_param) is str:
-        base_param = raw_param.split(".", 1)[0]
-        if base_param in present:
-            if base_param == "max_tokens":
-                return base_param, "*", ("use_max_completion_tokens" if "max_completion_tokens" in msg_lower else "drop")
-            if code in _EXPLICIT_UNSUPPORTED_ERROR_CODES or (
-                msg_lower and _message_has_rejection_signal(msg_lower, base_param)
-            ):
-                return base_param, _param_val_key(base_param, sent_payload[base_param]), "drop"
+    base_param = raw_param.split(".", 1)[0] if type(raw_param) is str else raw_param
+    if type(base_param) is str and base_param in present:
+        if base_param == "max_tokens":
+            return base_param, "*", ("use_max_completion_tokens" if "max_completion_tokens" in msg_lower else "drop")
+        if code in _EXPLICIT_UNSUPPORTED_ERROR_CODES or (
+            msg_lower and _message_has_rejection_signal(msg_lower, base_param)
+        ):
+            return base_param, _param_val_key(base_param, sent_payload[base_param]), "drop"
 
     # 2. Message-based match when ``param`` is absent/null/empty.
     if raw_param is None and msg_lower:
@@ -630,8 +632,8 @@ def _detect_rejected_optional_parameter(
         if len(matched) == 1:
             return matched[0], _param_val_key(matched[0], sent_payload[matched[0]]), "drop"
 
-    # 3. Generic 400/422 fallback for ``thinking``: drop for this request only, never remember.
-    if allow_generic_thinking and "thinking" in present:
+    # 3. A cold-start fallback may omit thinking once unless the error names a different field.
+    if allow_generic_thinking and base_param in (None, "thinking") and "thinking" in present:
         val_key = _param_val_key("thinking", sent_payload["thinking"])
         if not endpoint_state or endpoint_state.get(("thinking", val_key)) != "keep":
             return "thinking", val_key, "drop_once"

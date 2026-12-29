@@ -5,6 +5,15 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.18 - 2026-12-29
+
+- If a provider rejects a message or another field with HTTP 400 or 422,
+  Core no longer resends the same text after removing an unrelated
+  `thinking` option. Compatible servers can still reject optional parameters
+  and receive a corrected request. No client or game data update is needed.
+- Standalone bundles retain Web 1.1.12. Python installations should use
+  the accompanying 0.4.25 native wheel.
+
 ## 1.0.17 - 2026-12-29
 
 - When starting a separately installed [local Web 1.1.12](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.12)
