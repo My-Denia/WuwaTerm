@@ -80,7 +80,9 @@ When a user explicitly requests a replacement, the client may instead
 send `Prefer: retranslate=<32 lowercase hexadecimal digits>`. Mint a new
 random identifier per action and keep it for retries. The site sends a
 digest of the replacement ticket. The identifier separates cache fills
-for that replacement only. It never enters a prompt, bypasses a quota
+for that replacement only. A retry with a matching machine prefix may
+recover the rest of that attempt under the same rules as `resume`.
+The identifier never enters a prompt, bypasses a quota
 check or changes a dictionary answer. Cache expiry, a different provider
 or context, and a lost process can still require a new model call. The
 model can return identical wording. Older servers may replay the original.
