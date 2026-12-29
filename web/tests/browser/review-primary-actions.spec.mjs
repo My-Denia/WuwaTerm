@@ -272,7 +272,9 @@ test('with no report yet, save/import/export really work and send no review requ
   await expectEditorValue(page, '#review-target', TARGET);
 
   // Saved again it is a v8 manuscript; the compatible copy is the file as it was.
-  const resaved = JSON.parse((await downloadFrom(page, ZH.save)).text);
+  const downloaded = await downloadFrom(page, ZH.save);
+  expect(downloaded.name).toBe('wuwaterm-manuscript.json');
+  const resaved = JSON.parse(downloaded.text);
   expect([resaved.format, resaved.source, resaved.target]).toEqual(['wuwaterm-manuscript-v8', SOURCE, TARGET]);
   expect((await downloadFrom(page, ZH.saveCompatible)).text).toBe(file);
 
@@ -305,7 +307,9 @@ test('at zero review quota the local file tools stay usable and send no review r
 
   await switchTo(page, 'English');
   const file = serializeWorkfile({ source: SOURCE, target: TARGET, direction: 'en', alignments: null, choices: [], history: [] });
-  await page.getByLabel(EN.importFile).setInputFiles({ name: 'draft.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+  const input = page.getByLabel(EN.importFile);
+  expect((await input.getAttribute('accept')).split(',')).toContain('.wuwaterm');
+  await input.setInputFiles({ name: 'draft.wuwaterm', mimeType: 'application/octet-stream', buffer: Buffer.from(file) });
   await page.getByRole('dialog', { name: 'Replace the current manuscript with this workfile?' }).getByRole('button', { name: 'Import and replace', exact: true }).click();
   await expectEditorValue(page, '#review-source', SOURCE);
   for (const name of [EN.clear, EN.save, EN.import, EN.exportTxt, EN.exportResult, EN.exportMarkdown]) {

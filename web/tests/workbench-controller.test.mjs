@@ -1326,7 +1326,7 @@ test('workfile import guard protects unsaved edits, coalesces typing undo, keeps
   assert.equal(doc.getSnapshot().draft.target, 'initial target + unsaved edit');
   assert.equal(doc.getSnapshot().notice, 'restoredCheckpoint');
 
-  // 4. Duplicate-choice save failure sets saveConflict and resolveConflictingChoicesAndSave() clears colliding choices undoably.
+  // 4. Duplicate-choice save failure sets saveConflict and the combined action clears choices only on success.
   const f1 = fixture('beta', '译文');
   const s1 = 'alpha\nbeta';
   const collidingA = makeChoice({
@@ -1361,7 +1361,16 @@ test('workfile import guard protects unsaved edits, coalesces typing undo, keeps
 
   const beforeGen = docConflict.getSnapshot().generation;
   docConflict['setState']({ phase: 'loading', translating: true, inFlight: true });
-  const resolvedSave = docConflict.resolveConflictingChoicesAndSave();
+  const beforeFailure = docConflict.getSnapshot();
+  assert.equal(docConflict.save({ resolveConflicts: true, download() { throw new Error('no file'); } }), null);
+  const failed = docConflict.getSnapshot();
+  for (const key of ['choices', 'semantic', 'history', 'generation', 'phase', 'translating', 'inFlight', 'downloadedCanonical']) {
+    assert.equal(failed[key], beforeFailure[key], key);
+  }
+  assert.equal(failed.notice, null);
+  assert.equal(failed.error?.code, 'saveFailed');
+  assert.equal(failed.error?.saveConflict, true);
+  const resolvedSave = docConflict.save({ resolveConflicts: true });
   assert.ok(resolvedSave);
   const afterSnap = docConflict.getSnapshot();
   assert.equal(afterSnap.choices.length, 0);
