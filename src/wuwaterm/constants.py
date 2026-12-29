@@ -186,6 +186,11 @@ CATEGORY_ORDER = {
 }
 
 CORE_TERM_KEYS = {
+    # Named puppet and manoeuvre. RoleInfo also carries a descriptive combat
+    # label for Zapstring (吟霖人偶). Keep that row searchable alongside the
+    # actual name in the sigil title and in Yinlin's localized skill text.
+    "BackgroundCard_80060016_Title": "core_term",  # 悬丝 -> Zapstring
+    "MechaModel_90700009_ManouevreTraitName": "skill",  # 回旋冲刺 -> Spin Boost
     "LoadingTipsText_1005_Title": "core_term",  # 共鸣者 -> Resonator
     "Term850082_Title": "core_term",  # 声骸 -> Echo
     "OccupationConfig_漂泊者_Name": "core_term",  # 漂泊者 -> Rover
@@ -280,7 +285,7 @@ LOCALIZED_TERMS_REVISION_VERSION = "wuwaterm-localized-terms-v1"
 # CHECK: DDL admitting ``zh-Hant`` is current, the older ja/ko-only CHECK
 # needs one rebuild. The flag does not enter either dictionary revision.
 TERMS_BUILDER_VERSION_KEY = "terms_builder_version"
-TERMS_BUILDER_VERSION = "3"
+TERMS_BUILDER_VERSION = "4"
 
 # Paired names from these tables are contextual in running text. Either
 # side can be a standalone exact term. Neither is a forced substitution.
