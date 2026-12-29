@@ -108,6 +108,23 @@ test('1. enabling with existing content saves immediately, and restoring drafts 
   expect(afterH.drafts.some(d => d.text.includes('稿件丙'))).toBe(true);
 });
 
+test('starting another quick message keeps a previously saved manuscript recoverable', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '今汐。');
+  await fillEditor(page, '#review-target', 'Jinhsi.');
+  await page.getByTestId('local-draft-toggle').check();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  const { drafts } = await readStorage(page);
+  expect(drafts).toHaveLength(1);
+  await page.getByRole('button', { name: msg('zh').workspace.modeQuick, exact: true }).click();
+  await page.getByRole('button', { name: msg('zh').translation.clearQuick }).click();
+  await expect(page.locator('#review-source')).toHaveValue('');
+  await expect(page.getByTestId('local-draft-recovery')).toBeVisible();
+  expect((await readStorage(page)).drafts).toEqual(drafts);
+  await page.getByTestId('local-draft-restore-btn').click();
+  await expectEditorValue(page, '#review-target', 'Jinhsi.');
+});
+
 test('undoing an edit before disk confirmation keeps the restored version on disk', async ({ page }) => {
   await openTab(page);
   await fillEditor(page, '#review-source', '稿件甲：今汐在今州城巡视。');

@@ -249,7 +249,7 @@ test('import wuwaterm-tm-v1, match badges + numeric warning, undoable apply, exp
   // Switch to manuscript mode and save manuscript -> TM entries NEVER enter API calls or `.wuwaterm` file.
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -296,7 +296,7 @@ test('meta error retries after cooldown, TTL refresh drops stale verified_fresh,
   await page.locator('#review-source').fill('今汐。');
   await page.locator('#review-target').fill('Jinhsi.');
   await pairFromMemory(page);
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -463,7 +463,7 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
   await expect(page.locator('#review-target')).toHaveValue('Uno\n\nDos\n\nTres');
 
   // Verify live TTL expiry while panel remains open (no collapse/reopen) + live re-check on confirm:
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -546,7 +546,7 @@ test('three-state freshness badges after term check and merge 8 MiB overflow pro
   // Run term check so currentTermsDbRevision becomes fixtureDictionary.revision.
   await page.locator('#review-target').fill('Jinhsi.');
   await pairFromMemory(page);
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -614,7 +614,7 @@ test('gap-occupied handwritten draft blocks skip-fill, aligned extra paragraphs 
   // then skip to segment 3 and apply `Tres (TM)` -> [Uno (TM), null, Tres (TM)].
   await hits(page).first().getByRole('button', { name: tmMsg.applyButton, exact: true }).click();
   await expect(page.locator('#review-target')).toHaveValue('Uno (TM)');
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openInspectorTab(page, 'review');
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);
@@ -748,7 +748,7 @@ for (const viewport of [
       await page.locator('#review-source').fill('今汐。');
       await page.locator('#review-target').fill('Jinhsi.');
       await pairFromMemory(page);
-      await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+      await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
       await openInspectorTab(page, 'review');
       await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
       await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);

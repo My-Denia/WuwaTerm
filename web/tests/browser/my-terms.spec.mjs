@@ -209,7 +209,7 @@ test('with entries loaded, translation and review requests and the saved manuscr
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi.');
   expect(traffic.translations.map(body => [body.source, body.glossary, body.examples])).toEqual([[source, undefined, undefined]]);
 
-  await page.getByRole('button', { name: m.workspace.openManuscript, exact: true }).click();
+  await page.getByRole('button', { name: m.workspace.modeManuscript, exact: true }).click();
   await openReview(page);
   await page.getByRole('button', { name: m.review.checkIdle, exact: true }).click();
   await expect(page.locator('.review-current')).toHaveText(m.review.summaryCurrent);

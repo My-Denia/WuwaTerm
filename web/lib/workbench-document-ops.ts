@@ -730,11 +730,11 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
 }
 
 export function clearDraft(host: WorkbenchHost): boolean {
-  const { draft, choices, reports, semantic, formatEnvelope, entityProfiles } = host.getState();
+  const { draft, choices, reports, semantic, formatEnvelope, entityProfiles, workspaceMode } = host.getState();
   if (!workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)) return false;
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('clear');
   host.replaceDocumentState({
-    draft: { ...EMPTY_DRAFT },
+    draft: { ...EMPTY_DRAFT, direction: workspaceMode === 'quick' ? draft.direction : null },
     choices: [],
     imported: [],
     reports: [],
