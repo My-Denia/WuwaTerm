@@ -91,6 +91,7 @@ test('only the lost occurrence can pass the replacement dialog when the daily po
   await expectEditorValue(page, '#review-target', target + '\n\nTranslated 2.');
   expect(runs[0]).toBeTruthy();
   expect(runs).toEqual([runs[0], runs[0]]);
+  expect(runs[0]).toMatch(/^\d+\.r-/u);
   await expect(retranslate(1)).toBeDisabled();
 });
 

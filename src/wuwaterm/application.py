@@ -884,7 +884,7 @@ def document_events(
                         ),
                         execution_budget=call.budget, llm_config=runtime.llm_config,
                         retrieval_mode=request.retrieval_mode, before_llm_call=before_llm_call,
-                        translation_cache=runtime.cache, offload=offload,
+                        translation_cache=runtime.cache, offload=offload, retranslation=request.retranslation,
                     )
                     # Hints are model context. Only the visible strings enter the
                     # manuscript and the replayed translation history.
@@ -927,7 +927,7 @@ def document_events(
                     execution_budget=call.budget, llm_config=runtime.llm_config,
                     before_llm_call=before_llm_call, translation_cache=runtime.cache,
                     offload=offload, allow_dictionary_fallback=request.fallback_to_dictionary,
-                    on_draft=call.on_draft,
+                    on_draft=call.on_draft, retranslation=request.retranslation,
                 )
                 references = project_prompt_references(collector.snapshot()) if collector else None
                 # A document can have structure elsewhere but none inside this unit.
@@ -1063,6 +1063,7 @@ def document_events(
                     retrieval_mode=request.retrieval_mode, source_text=call.source_text,
                     visible_segments=call.cores, group_memory_references=group_mems,
                     group_evidence=request.include_prompt_references, context=call.context,
+                    retranslation=request.retranslation,
                     llm_config=runtime.llm_config, knowledge_scope=scope,
                 ) as (key, _, cached):
                     try:
@@ -1235,6 +1236,7 @@ async def _translate_prepared(
     offload: Offload | None,
     allow_dictionary_fallback: bool,
     on_draft: Callable[[str], None] | None = None,
+    retranslation: str | None = None,
 ) -> TranslationOutcome:
     effective_llm_config = _effective_llm_config(translator, llm_config)
     model_configured = _is_llm_configured(effective_llm_config)
@@ -1251,7 +1253,7 @@ async def _translate_prepared(
         retrieval_mode=effective_mode,
         source_text=request.text,
         prepared_text=prepared,
-        context=request.context,
+        context=request.context, retranslation=retranslation,
         **cfg_kwargs,
     ) as (cache_key, collector, cached):
         if cached is not None:
@@ -1317,6 +1319,7 @@ async def translate_protected_request_async(
     retrieval_mode: KnowledgeRetrievalMode = "auto",
     translation_cache: TranslationCache | None = None,
     llm_config: LlmRuntimeConfig | None = None,
+    retranslation: str | None = None,
 ) -> ProtectedTranslationOutcome:
     """Translate visible segments with opaque structural boundaries preserved."""
     effective_llm_config = _effective_llm_config(translator, llm_config)
@@ -1384,7 +1387,7 @@ async def translate_protected_request_async(
         forced_to_chinese=request.forced_to_chinese,
         fallback_to_plain=request.fallback_to_plain,
         fallback_text=request.fallback_text,
-        context=request.context,
+        context=request.context, retranslation=retranslation,
         **cfg_kwargs,
     ) as (cache_key, collector, cached):
         if cached is not None:

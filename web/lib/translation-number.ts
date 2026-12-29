@@ -6,8 +6,8 @@ import type { Draft } from './workbench-model.ts';
 const KEY = 'wuwaterm-unfinished-translation';
 const PREFIX = KEY + ':';
 const today = () => `${Math.floor(Date.now() / 86_400_000)}.`;
-const fresh = () => today() + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
-const current = (s: string | null): s is string => !!s && s.startsWith(today()) && /^\d+\.[a-f0-9]{32}(?:\.[a-f0-9]{64})?$/u.test(s);
+const fresh = (replace: boolean) => today() + (replace ? 'r-' : '') + Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+const current = (s: string | null): s is string => !!s && s.startsWith(today()) && /^\d+\.(?:r-)?[a-f0-9]{32}(?:\.[a-f0-9]{64})?$/u.test(s);
 const numberOf = (s: string) => s.split('.', 2).join('.');
 
 // The receipt lives at the site. Each unfinished operation keeps only a random
@@ -40,8 +40,8 @@ export function translationNumber(keep: boolean) {
     });
     return numbers;
   };
-  function claim(key: string | null, prior?: string, paste?: string): Delivery {
-    const number = prior ? numberOf(prior) : fresh();
+  function claim(key: string | null, replacing: boolean, prior?: string, paste?: string): Delivery {
+    const number = prior ? numberOf(prior) : fresh(replacing);
     // Only a source typed on an empty page can later be pasted back without
     // a file. No reusable unsalted fingerprint of a short chat message.
     const value = paste ? number + '.' + sha256Hex(number + paste) : number;
@@ -98,7 +98,7 @@ export function translationNumber(keep: boolean) {
   }
   return {
     pendingPairs: () => new Set([...unfinished().keys()].filter(k => /^(en|zh)\.[a-f0-9]{64}$/u.test(k))),
-    pair: (key: string | null) => claim(key, key ? unfinished().get(key) : undefined),
+    pair: (key: string | null, replacing: boolean) => claim(key, replacing, key ? unfinished().get(key) : undefined),
     pending(draft: Draft, epoch: number, replacing = false) {
       if (!draft.source || !hasDocument(draft)) return false;
       const entries = unfinished();
@@ -107,7 +107,7 @@ export function translationNumber(keep: boolean) {
     },
     take(draft: Draft, epoch: number, replacing = false) {
       const { key, prior, paste } = whole(draft, epoch, replacing, unfinished());
-      return claim(key, prior, paste);
+      return claim(key, replacing, prior, paste);
     },
   };
 }
