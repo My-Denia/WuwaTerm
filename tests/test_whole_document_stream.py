@@ -218,6 +218,26 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
         assert [d.target for d in (*part1, *part2)] == tgt_groups and len(calls) == 2 and comp2.reason is None
         assert all(s.closed for s in streams)
 
+        # Even a plausible line count cannot certify the open tail of a filtered batch.
+        def h_filtered(req):
+            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4], finish="content_filter"))
+            return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
+
+        calls = []
+        checked, incomplete = await drive(h_filtered, DocumentRequest(full_src, False))
+        assert incomplete.reason == "error" and len(calls) == 1
+        assert [d.target for d in checked] == tgt_groups[:4]
+        calls.clear()
+
+        def h_tail(req):
+            calls.append(json.loads(req.content)["messages"][-1]["content"])
+            return httpx.Response(200, json={"choices": [{"message": {"content": tgt_groups[4]}}]})
+
+        tail, complete = await drive(h_tail, DocumentRequest(full_src, False, done=tuple(checked)))
+        assert calls == [src_groups[4]] and complete.reason is None
+        assert [d.target for d in (*checked, *tail)] == tgt_groups
+
         # 3. finish_reason=length after k=2 -> resumes from G2 without resending G0..G1.
         calls, streams = [], []
 
