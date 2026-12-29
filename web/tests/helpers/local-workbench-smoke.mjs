@@ -1,7 +1,7 @@
 // Exercise the emitted static site in Chromium without a backend, network access or model calls.
 import assert from 'node:assert/strict';
 import { chromium, expect } from '@playwright/test';
-import { confirmOrder } from './editor.mjs';
+import { confirmOrder, openMoreLookups } from './editor.mjs';
 
 const browser = await chromium.launch();
 try {
@@ -151,6 +151,7 @@ try {
   await source.fill('第一段。\n\n第二段。');
   await page.locator('#review-target').fill('First paragraph.\n\nSecond paragraph.');
   await source.press('Control+Home');
+  await openMoreLookups(page);
   const memory = page.getByRole('region', { name: /我的翻译记忆/ });
   await memory.getByRole('button', { name: '展开' }).click();
   // Two external texts need explicit alignment before they may enter memory.
