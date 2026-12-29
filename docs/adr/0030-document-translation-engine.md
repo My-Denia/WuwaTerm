@@ -30,8 +30,14 @@ under an expanded character budget. As the single upstream stream emits
 lines, Core validates alignment incrementally (`StreamingGroupSplitter`),
 holds unanchored groups until a locally-unique post-boundary anchor or
 normal EOF confirms zero line shift, and emits the existing `unit` / `draft`
-/ `segment` events per ~1,800-scalar group. Alignment failure aborts and
-closes the upstream stream immediately, preserves every committed group,
+/ `segment` events per ~1,800-scalar group. Equal line counts can conceal a
+swap between non-adjacent groups. If a line loses a marker unique to its
+group and gains one unique to another, reject that assignment. Markers
+include ordered list labels, placeholders and distinct numeric tokens.
+Shared markers and absent numbers alone cannot establish a swap. A
+normal finish cannot establish semantic completeness.
+
+Alignment failure closes the upstream stream immediately, preserves every committed group,
 falls back to a single-group call for the misaligned group, and resumes
 batching from the next group. Internal placeholder multiset mismatches are
 likewise rejected before commit as misalignment. Content defects (missing

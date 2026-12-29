@@ -100,6 +100,22 @@ def _chunks_for(tgt_groups: list[str], indices: list[int], *, finish: str | None
     return out
 
 
+def test_balanced_passage_swap_never_commits_the_wrong_owner():
+    # The two headings, list lengths and total line count all agree.
+    for left, right in (("1. ", "4. "), ("2,400 ", "7,500 "), ("{east} ", "{west} ")):
+        source = [f"## East\n{left}Leave.\nRest.", f"## West\n{right}Return.\nStay."]
+        split = StreamingGroupSplitter(source)
+        assert split.feed(f"## 东\n{right}返回。\n休息。\n## 西\n{left}离开。\n停留。") == []
+        assert split.finish() == [] and split.aborted and split.committed_count == 0
+
+    # Renumbered typography, shared markers, a missing fact and a new number
+    # that belongs to no passage are not proof of a cross-passage swap.
+    split = StreamingGroupSplitter(["1. East\nCost 2000\nCost 3000", "2. West\nCost 2000\nCost 4000"])
+    raw = "０１、 东\n花费 ４，０００\n未写明。\n２、 西\n花费 2000\n花费 7777"
+    got = split.feed(raw) + split.finish()
+    assert [i for i, _ in got] == [0, 1] and not split.aborted
+
+
 def test_splitter_defers_unanchored_blocks_shifts_and_isolates_content_defects():
     # Pure narrative without headings: must defer G0 until EOF, catching any shift before commit.
     g0 = "First narrative line.\n\nSecond narrative line."
