@@ -239,6 +239,28 @@ fn an_answer_does_not_certify_line_pairs_or_replace_the_document() {
 }
 
 #[test]
+fn a_cut_space_cannot_turn_into_indentation_on_the_next_line() {
+    for (first, second, expected) in [
+        ("甲。", "乙。", "甲。乙。\r\n  丙。 "),
+        ("One.", "Two.", "One. Two.\r\n  丙。 "),
+    ] {
+        let mut d = change(&open("A. B.\r\n  C. ", ""), json!({"op":"mark"}));
+        for (range, sent, text) in [
+            ([0, 3], "A. ", first),
+            ([3, 7], "B.\r\n", second),
+            ([7, 12], "  C. ", "丙。"),
+        ] {
+            d = change(
+                &d,
+                json!({"op":"land","range":range,"sent":sent,"text":text}),
+            );
+        }
+        assert_eq!(read(&d, json!({"op":"text","side":"target"})), expected);
+        assert_eq!(plan(&d)["pending"], json!([]));
+    }
+}
+
+#[test]
 fn a_later_memory_fill_inside_the_previous_separator_keeps_the_following_word_apart() {
     let d = change(
         &open("甲 乙丙", "three"),
