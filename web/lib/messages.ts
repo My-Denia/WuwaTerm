@@ -262,7 +262,7 @@ const zh = {
   entityProfiles: {
     title: '本稿人物档案',
     summary: '{count} / {maxCount} 位 · {scalars} / {maxScalars} 字符',
-    sessionNote: '随 .wuwaterm 稿件保存，只作翻译参考。',
+    sessionNote: '随 .wuwaterm 稿件（v7 及以上）保存，仅作翻译参考。',
     listEmpty: '还没有人物档案，最多 6 位。',
     addTitle: '添加人物',
     editTitle: '编辑人物：{name}',
@@ -1703,7 +1703,7 @@ const en: typeof zh = {
   entityProfiles: {
     title: 'Manuscript character profiles',
     summary: '{count} / {maxCount} · {scalars} / {maxScalars} chars',
-    sessionNote: 'Saved with your .wuwaterm manuscript for translation context only.',
+    sessionNote: 'Saved with your .wuwaterm manuscript (v7 or later) for translation context only.',
     listEmpty: 'No profiles yet (up to 6).',
     addTitle: 'Add character',
     editTitle: 'Edit character: {name}',
