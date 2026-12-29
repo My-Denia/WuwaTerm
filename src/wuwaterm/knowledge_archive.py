@@ -16,7 +16,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS, TEXTMAP_REDIRECT_DIRS
+from .constants import INSPECT_MAX_SUMMARY_SCALARS, KNOWLEDGE_ARCHIVE_TABLE_PATHS, TEXTMAP_REDIRECT_DIRS
 from .normalize import TAG_RE
 
 ENTITY_CARD_SCHEMA_VERSION = "wuwaterm.entity_card.v1"
@@ -48,6 +48,11 @@ _DIRTY_SUBSTRINGS = (
     "dnt/",
     "prefabtextitem_empty",
     "请联系官方客服",
+    "請聯絡官方客服",
+    "請聯系官方客服",
+    "請聯繫官方客服",
+    "please contact customer service",
+    "please contact our customer service",
     "test1-",
 )
 _MAX_SEMANTIC_CHARS = 1200
@@ -1473,48 +1478,23 @@ def extract_knowledge_archive(
     )
 
 
-def render_compact_card(
-    card: EntityCard,
-    *,
-    max_lines: int = 12,
-    max_chars: int = 600,
-) -> str:
-    """Render a compact 3-layer card bounded to ``max_lines`` and ``max_chars``."""
-    lines: list[str] = []
-    zh = card.names.get("zh-Hans", "")
-    hant = card.names.get("zh-Hant", "")
-    en = card.names.get("en", "")
-    hant_part = f" / {hant}" if hant and hant != zh else ""
-    lines.append(f"[{card.field_role}] {zh}{hant_part} -> {en}".strip())
+def render_compact_card(card: EntityCard) -> str:
+    """Use the inspection space for alternate names and bilingual excerpts.
 
-    if card.aliases:
-        alias_bits = [
-            f"{a['lang']}:{a['text']}"
-            for a in card.aliases[:3]
-            if a.get("text")
-        ]
-        if alias_bits:
-            lines.append("Aliases: " + "; ".join(alias_bits))
-
-    for sem in card.semantics[:2]:
-        role = sem.get("field_role", "")
-        s_zh = sem.get("zh-Hans", "").replace("\n", " ").strip()
-        s_en = sem.get("en", "").replace("\n", " ").strip()
-        if s_zh:
-            lines.append(f"{role}(zh): {s_zh[:140]}")
-        if s_en and len(lines) < max_lines - 2:
-            lines.append(f"{role}(en): {s_en[:140]}")
-
-    for rel in card.relations[:4]:
-        if len(lines) >= max_lines:
-            break
-        label = rel.get("label_zh") or rel.get("target", "")
-        if rel.get("label_en"):
-            label = f"{label} -> {rel['label_en']}"
-        lines.append(f"Rel[{rel['type']}]: {label}")
-
-    rendered = "\n".join(lines[:max_lines])
-    if len(rendered) > max_chars:
-        clipped_lines = rendered[: max(0, max_chars - 1)].rstrip() + "…"
-        return "\n".join(clipped_lines.splitlines()[:max_lines])
-    return rendered
+    Names, types and relations already have their own fields. Share the
+    remaining space between both languages rather than cutting off the second.
+    """
+    names = [card.names.get("zh-Hant", ""), *(a["text"] for a in card.aliases)]
+    other_names = " · ".join(dict.fromkeys(
+        name for name in names if name and name not in (card.names.get("zh-Hans"), card.names.get("en"))
+    ))
+    lines = [other_names] if other_names else []
+    for entry in card.semantics[:2]:
+        for lang in ("zh-Hans", "en"):
+            if text := entry.get(lang, "").replace("\n", " ").strip():
+                lines.append(text)
+    remaining = INSPECT_MAX_SUMMARY_SCALARS - len(lines) + 1
+    for i, line in enumerate(lines):
+        lines[i] = _truncate_text(line, remaining // (len(lines) - i))
+        remaining -= len(lines[i])
+    return "\n".join(lines)

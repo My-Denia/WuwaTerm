@@ -24,6 +24,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from typing import Literal
 
+from .constants import INSPECT_MAX_SUMMARY_SCALARS
 from .dialogue_corpus import dialogue_contexts
 from .knowledge_db import (
     EXPECTED_KB_PARALLEL_TABLES,
@@ -55,7 +56,6 @@ INSPECT_MAX_DOSSIER_RELATIONS = 6
 INSPECT_MAX_SENSES = 5
 INSPECT_MAX_PHRASES = 5
 INSPECT_MAX_RELATIONS = 8
-INSPECT_MAX_SUMMARY_SCALARS = 240
 INSPECT_MAX_EXAMPLE_ZH_SCALARS = 200
 INSPECT_MAX_EXAMPLE_EN_SCALARS = 360
 INSPECT_MAX_DIALOGUE_ZH_SCALARS = 140

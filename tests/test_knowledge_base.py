@@ -548,6 +548,9 @@ def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
     # (b) Unit checks on dirty filter & markup cleaner
     assert is_dirty_text("dnt/内部测试")
     assert is_dirty_text("存在异常，如有疑问请联系官方客服")
+    assert not clean_kb_text("存在異常，如有疑問請聯絡官方客服")
+    assert not clean_kb_text("Error detected. If you have any questions, please contact Customer Service.")
+    assert clean_kb_text("曾長期存在異常波動傾向") == "曾長期存在異常波動傾向"
     assert is_dirty_text("敬请期待")
     assert is_dirty_text("Coming soon TBA")
     assert is_dirty_text("测试文本_01")
