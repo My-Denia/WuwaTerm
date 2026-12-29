@@ -70,10 +70,8 @@ def test_default_max_transient_retries_zero_does_not_resend(monkeypatch):
     assert sleeps == []
 
 
-@pytest.mark.parametrize("status_code", [502, 503, 504])
-def test_retryable_5xx_succeeds_and_records_logs_and_trace(
-    monkeypatch, caplog, status_code: int
-):
+def test_overload_recovers_and_records_logs_and_trace(monkeypatch, caplog):
+    status_code = 503
     sleeps = _record_sleeps(monkeypatch)
     monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
 
@@ -83,7 +81,7 @@ def test_retryable_5xx_succeeds_and_records_logs_and_trace(
         nonlocal attempts
         attempts += 1
         if attempts <= 2:
-            return httpx.Response(status_code, json={"error": "bad gateway"})
+            return httpx.Response(status_code, json={"error": "overloaded"})
         return _ok("recovered")
 
     metrics = request_trace.RuntimeMetrics()
@@ -365,6 +363,9 @@ def test_rate_limit_429_vs_quota_429_classification():
         "status_404",
         "status_422",
         "status_500",
+        "status_502",
+        "status_504",
+        "lost_response",
         "context_length",
         "invalid_api_response",
         "invalid_response",
@@ -378,18 +379,10 @@ def test_non_retryable_errors_never_retry(monkeypatch, case: str):
     def handler(request: httpx.Request) -> httpx.Response:
         nonlocal attempts
         attempts += 1
-        if case == "status_400":
-            return httpx.Response(400, json={"error": "bad request"})
-        if case == "status_401":
-            return httpx.Response(401, json={"error": "unauthorized"})
-        if case == "status_403":
-            return httpx.Response(403, json={"error": "forbidden"})
-        if case == "status_404":
-            return httpx.Response(404, json={"error": "not found"})
-        if case == "status_422":
-            return httpx.Response(422, json={"error": "unprocessable"})
-        if case == "status_500":
-            return httpx.Response(500, json={"error": "internal server error"})
+        if case.startswith("status_"):
+            return httpx.Response(int(case[7:]), json={"error": "failed"})
+        if case == "lost_response":
+            raise httpx.RemoteProtocolError("lost response", request=request)
         if case == "context_length":
             return httpx.Response(
                 400, json={"error": {"code": "context_length_exceeded"}}
@@ -414,33 +407,6 @@ def test_non_retryable_errors_never_retry(monkeypatch, case: str):
 
     assert attempts == 1
     assert sleeps == []
-
-
-def test_remote_protocol_error_immediate_reconnect_once_then_backoff(monkeypatch):
-    sleeps = _record_sleeps(monkeypatch)
-    monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
-    attempts = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        if attempts <= 2:
-            raise httpx.RemoteProtocolError("server disconnected", request=request)
-        return _ok("reconnected")
-
-    async def go() -> str:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": "hi"}],
-                purpose="translation",
-                max_transient_retries=2,
-            )
-
-    assert asyncio.run(go()) == "reconnected"
-    assert attempts == 3
-    # First RemoteProtocolError -> 0ms (no asyncio.sleep call); second -> backoff sleep.
-    assert sleeps == [1.0]
 
 
 def test_connect_error_and_connect_timeout_retry_with_tightened_timeout(monkeypatch):
