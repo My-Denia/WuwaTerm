@@ -8,7 +8,7 @@ import logging
 from bisect import bisect_right
 from collections.abc import AsyncGenerator
 from contextlib import aclosing
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from functools import partial
 from typing import Annotated, Any
 
@@ -145,6 +145,8 @@ async def translate_document_stream(
 
     def prepare():
         job = body.to_job()
+        if body.done and request.headers.get("prefer") == "resume":
+            job = replace(job, resume=True)
         return job, plan_document(job)
 
     try:

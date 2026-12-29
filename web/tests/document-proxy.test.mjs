@@ -68,6 +68,26 @@ test('multiple units stream with explicit max_units, default omitted max_units t
   await legacyRes.text();
 });
 
+test('only a continuing document asks Core to recover a suffix, without forwarding the site receipt', async () => {
+  for (const max_units of [100, undefined]) {
+    const { db, environment } = pool();
+    const run = 'recovered-document';
+    const upstream = core();
+    const input = { ...INPUT, max_units, done: [{ start: 0, end: UNIT.end, target: 'tide', origin: 'machine' }],
+      scope: [{ start: UNIT.end, end: UNIT_TWO.end }] };
+    const response = await proxyDocumentTranslationRequest({ environment, input, run, fetchImpl: async (url, init) => {
+      if (init.method === 'POST') {
+        assert.equal(init.headers.prefer, max_units ? 'resume' : undefined);
+        assert.ok(!JSON.stringify(init.headers).includes(run));
+      }
+      return upstream.fetchImpl(url, init);
+    } });
+    upstream.stream().push(START, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+    assert.match(await response.text(), /"text":"lamp"/u);
+    db.close();
+  }
+});
+
 test('a stream that outlives its day charges the day on which each unit is finished', async () => {
   const { db, environment } = pool();
   const upstream = core();

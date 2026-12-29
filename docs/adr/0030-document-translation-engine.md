@@ -65,6 +65,17 @@ With `max_units=1` (and unchanged inputs and resources), resuming after any
 unit produces byte-identical subsequent model messages; multi-unit runs resume
 from the first uncommitted unit without re-sending committed groups.
 
+A client continuing an interrupted document may send `Prefer: resume`.
+This optional HTTP preference has no effect on admission, quota, the
+requested scope or the model budget. A client requesting a new translation
+omits it. Use the existing bounded cache only when the full document fits
+one batch, history contains its contiguous machine prefix and the cached
+prefix matches every received translation. Look up the original batch
+with its original context, prompts, examples and resources before treating
+the prefix as new history. On a miss, send only pending text under the
+usual continuation rules. Never put a partial response into the cache or
+forward the browser's receipt. Older servers ignore the preference.
+
 Clients must not cut translation units, loop over them or cache per-unit
 prompt projections. They retain editing and review boundaries, alignment,
 undo, local translation memory reuse, profile editing and delivery splits.

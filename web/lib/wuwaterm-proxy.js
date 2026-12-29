@@ -911,7 +911,7 @@ function formatProjectedSseFrame(eventName, payload) {
 
 // Opens one of Core's event streams. `response` is the refusal to hand on as it is; otherwise `upstream` is a 200 event stream
 // whose total deadline, idle deadline (reset via `touch` on each received chunk) and caller cancellation stay armed until `cleanup`.
-async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, idleTimeoutMs = timeoutMs, signal, environment = null }) {
+async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutMs, idleTimeoutMs = timeoutMs, signal, environment = null, resume = false }) {
   const upstreamUrl = new URL(path, configured.baseUrl);
   const auth = coreAuth(configured);
   const controller = new AbortController();
@@ -957,6 +957,7 @@ async function openCoreEventStream({ configured, path, body, fetchImpl, timeoutM
       headers: {
         accept: 'text/event-stream',
         'content-type': 'application/json',
+        ...(resume ? { prefer: 'resume' } : {}),
         ...auth.headers,
       },
       body: JSON.stringify(body),
@@ -1239,6 +1240,9 @@ export async function proxyDocumentTranslationRequest({
   const opened = await openCoreEventStream({
     configured,
     path: 'v1/documents/translations',
+    // Only the workbench's unfinished document can recover a lost suffix.
+    // Never forward the ticket or reinterpret a selected retranslation.
+    resume: !!(run && input.max_units > 1 && input.done?.length),
     body: input.max_units === undefined || (paidOnly && !admission.batchPaid) ? { ...input, max_units: 1 } : input,
     fetchImpl,
     timeoutMs,

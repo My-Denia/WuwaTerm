@@ -379,10 +379,13 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
             nonlocal calls
             calls += 1
             started.set()
+            text = json.loads(request.content)["messages"][-1]["content"]
+            indices = [i for i, group in enumerate(groups) if group in text]
+            assert indices == [0, 1, 2, 3, 4] or indices == [1, 2, 3, 4]
             return httpx.Response(
                 200, headers={"content-type": "text/event-stream"},
                 stream=_Stream(
-                    _chunks_for(targets, [0, 1, 2, 3, 4]),
+                    _chunks_for(targets, indices),
                     drop_after=20 if calls == 1 else None, gate=release if calls == 2 else None,
                 ),
             )
@@ -401,10 +404,10 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
         async def acquire():
             yield DocumentRuntime(service, tr, cache=cache)
 
-        async def translate(target="Sea"):
+        async def translate(target="Sea", **options):
             example = Example(0, len(groups[0]), "海面", target, "similar")
             request = DocumentRequest(
-                source, False, examples=(example,), include_prompt_references=True, include_drafts=True,
+                source, False, examples=(example,), include_prompt_references=True, include_drafts=True, **options,
             )
             async with aclosing(document_events(request, acquire)) as stream:
                 events = [item async for item in stream if isinstance(item, (CompletedSegment, Complete))]
@@ -427,15 +430,31 @@ def test_batch_recovery_reuses_only_complete_results_and_their_own_evidence(samp
             assert not any(i["kind"] == "memory_reference" for i in landed[1].result.prompt_references["items"])
             for replay, complete in (await other, await translate()):
                 assert replay == landed and complete == Complete(0)
+            for count in (1, 4):
+                prefix = tuple(s.done for s in landed[:count])
+                left, final = await translate(
+                    resume=True, done=prefix, scope=((prefix[-1].end, len(source)),),
+                )
+                assert [s.done for s in left] == [s.done for s in landed[count:]] and final == Complete(0)
+                assert [s.result for s in left] == [s.result for s in landed[count:]]
             assert calls == preparations == 2
 
             # A change to the translator's own memory invalidates the whole prompt.
             assert (await translate("Ocean"))[1] == Complete(1)
             assert calls == preparations == 3
+            first = landed[0].done
+            for resume, previous in (
+                (False, first),
+                (True, Done(0, first.end, "An edit.")),
+                (True, Done(0, first.end, "Confirmed.", origin="human")),
+            ):
+                left, final = await translate(resume=resume, done=(previous,))
+                assert len(left) == 4 and final == Complete(1)
+            assert calls == preparations == 6
             cache = TranslationCache(max_entries=0)
             assert (await translate())[1] == Complete(1)
             assert (await translate())[1] == Complete(1)
-            assert calls == preparations == 5
+            assert calls == preparations == 8
         finally:
             release.set()
             await tr.aclose()
