@@ -97,6 +97,13 @@ def test_resume_replays_every_message_after_any_unit(sample_db, monkeypatch):
                 remaining, resumed = await run(replace(job, done=tuple(done[:cut])))
                 assert resumed == messages[cut:]
                 assert remaining == done[cut:]
+                if cut < len(done):
+                    # Both editors send the uncovered tail, even in a hard-cut sentence.
+                    tail = ((done[cut].start, len(job.source)),)
+                    assert await run(replace(job, done=tuple(done[:cut]), scope=tail)) == (
+                        remaining,
+                        resumed,
+                    )
 
     asyncio.run(scenario())
 
@@ -117,6 +124,21 @@ def test_misaligned_history_rejected_before_first_lease():
                 await anext(document_events(replace(request, done=done), unexpected))
 
     asyncio.run(check())
+
+
+def test_resume_does_not_join_an_already_billed_tail_to_the_next_paragraph():
+    source = "甲" * 1900 + "\n\n" + "乙" * 200
+    job = DocumentRequest(source, False)
+    units, _ = plan_document(job)
+    assert [u.core_end - u.core_start for u in units] == [1800, 100, 200]
+    retry = replace(job, scope=((1800, len(source)),), done=(Done(0, 1800, "One."),))
+    assert plan_document(retry) == (units, {1800, 1902})
+
+    # A human translation may stop anywhere. Do not force a natural
+    # boundary into the selection or extend it on either side.
+    manual = replace(job, scope=((1750, 2050),), done=(Done(0, 1750, "One."),))
+    segments, pending = plan_document(manual)
+    assert [(s.start, s.end) for s in segments if s.start in pending] == [(1750, 2050)]
 
 
 def test_what_is_left_is_cut_as_the_whole_text_was():

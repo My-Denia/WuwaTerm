@@ -48,12 +48,13 @@ user's memory settings. Core reconstructs context in source order without
 rerunning retrieval or the model for completed units. Completion changes
 which units to skip, never where to cut, so the length of the whole text
 sets the unit limit, not the length of the scope: a text of at most 2,000
-scalars is one unit, and any longer text is cut at 1,800. A client that
-sends only what is left gets the units the first run had, and a site that
-counts characters per unit does not count them again. One case can still cut
-differently: next to a sentence longer than 1,800 scalars, which is cut
-mid-sentence (`hard_cut`), a scope that starts after completed units may join
-paragraphs in another way. Core keeps no document session between requests.
+scalars is one unit, and any longer text is cut at 1,800. A client sending
+only the remaining scope can supply the original completed ranges adjoining
+its start. Core segments them together and checks every boundary against
+the history before reusing the cuts. This keeps the last fragment of a
+long sentence separate from the next paragraph even after a hard cut or
+a split for protected structures. With a gap or a different cut, the
+explicit selection stands. Core keeps no document session between requests.
 With `max_units=1` (and unchanged inputs and resources), resuming after any
 unit produces byte-identical subsequent model messages; multi-unit runs resume
 from the first uncommitted unit without re-sending committed groups.
