@@ -6,10 +6,10 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `69b66182` | [v1.0.11](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.11) | 1.0.11 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.5，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.11 和原生内核 0.4.19。回退时一起换回 1.0.10 发布包里的两个 wheel。 |
-| Web | `69b66182` | [web-v1.1.5](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.5) | 公共站已部署 Sites 第 75 版，源码与 `69b66182:web` 一致。保留原有 D1 绑定。可回退到第 74 版（1.1.4），无需回退数据库。自托管最低支持 Core 0.43.0。长稿断点续译建议搭配 Core 1.0.11 或更高版本。当天用同一交付记录重取已结算的分段，计入重发次数，不再扣普通请求和字符额度。关闭服务或缓存被清理后，模型服务商可能再次计费。 |
-| Windows | `ba4249dd` | [v1.1.5](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.5) | 未签名便携包内置编辑器内核 0.4.19、Core 1.0.11 和本地 Web 1.1.5。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
-| Telegram | `6d58764d` | [v0.20.6](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.6) | 0.20.6 已发布，生产切换尚未核实。机器人通过 HTTP 连接 Core。长帖和带格式的帖需要 Core 0.39.0 或更高版本。回退到 0.20.5 时保留配置和状态，只运行一个轮询进程。 |
+| Core / API | `4478e470` | [v1.0.12](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.12) | 1.0.12 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.6，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.12 和原生内核 0.4.20。回退时一起换回 1.0.11 发布包里的两个 wheel。 |
+| Web | `4478e470` | [web-v1.1.6](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.6) | 公共站已部署 Sites 第 76 版，源码与 `4478e470:web` 一致。保留原有 D1 绑定。可回退到第 75 版（1.1.5），无需回退数据库。自托管最低支持 Core 0.43.0。长稿断点续译建议搭配 Core 1.0.12 或更高版本。公共站可识别当日相同的额度扣除记录。Core 重启或缓存失效后，模型服务商可能再次计费。 |
+| Windows | `25e772e3` | [v1.1.6](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.6) | 未签名便携包内置编辑器内核 0.4.20、Core 1.0.12 和本地 Web 1.1.6。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
+| Telegram | `6a1b227d` | [v0.20.7](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.7) | 0.20.7 已发布，生产切换尚未核实。长帖和带格式的帖需要 Core 0.39.0 或更高版本。建议配合 Core 1.0.12 续译中断的长帖。回退到 0.20.6 时保留配置和状态，只运行一个轮询进程。 |
 
 **稿件互通**　Web 和 Windows 1.1.0 可打开 v1–v8 稿件。两端往返校订时，请都使用 1.1.0 或更高版本。新版 v8 保存的配对、跳过和人工保护记录可能无法在旧版中完整恢复。回退应用前请保留原文件，需要给旧版使用时选择「另存兼容副本」。
 
