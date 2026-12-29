@@ -79,6 +79,30 @@ test('a stream that outlives its day charges the day on which each unit is finis
   assert.equal(db.row().translation_used, 0);
 });
 
+test('a late replay cannot refund a different day’s request', async () => {
+  const { db, environment } = pool();
+  const send = async () => {
+    const up = core();
+    const response = await proxyDocumentTranslationRequest({
+      environment, input: { ...INPUT, max_units: 10 }, run: 'same-run-over-two-days', fetchImpl: up.fetchImpl,
+    });
+    assert.equal(response.status, 200);
+    return async () => {
+      up.stream().push(START, sse('unit', UNIT), SEGMENT, sse('unit', UNIT_TWO), SEGMENT_TWO, COMPLETE);
+      assert.match(await response.text(), /"status":"done"/u);
+    };
+  };
+  // Let tomorrow's tab pay for both units before yesterday's stream finishes.
+  const delayed = await send();
+  db.advance(86400);
+  const today = await send();
+  await today();
+  await delayed();
+  assert.equal(db.row().character_used, 3000);
+  assert.equal(db.row().translation_used, 1);
+  assert.equal(db.row().resends_used, 0);
+});
+
 test('mid-unit complete(partial) keeps retry_after, mid-unit complete(done) is rejected, and neither is charged', async () => {
   const { db, environment, used } = pool();
   const up = core();
