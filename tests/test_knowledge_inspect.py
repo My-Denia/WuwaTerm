@@ -182,6 +182,55 @@ def _seed_full_knowledge(
         conn.commit()
 
 
+def test_shared_translation_does_not_attach_another_namesakes_profile(tmp_path: Path):
+    path, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(
+        path,
+        records=[
+            TermRecord(
+                "resonator", "Role.json", "1", "Role_1", "今汐", "Jinhsi", (("ko", "금희"),)
+            ),
+            TermRecord("speaker", "Cast.json", "5", "Cast_5", "今汐", "A namesake"),
+            TermRecord("item", "Item.json", "2", "Item_2", "同名物品", "Jinhsi"),
+            TermRecord("item", "Item.json", "3", "Item_3", "今州", "Jinzhou"),
+            TermRecord("item", "Item.json", "4", "Item_4", "「今州」", "Jinzhou"),
+        ],
+    )
+    _seed_full_knowledge(kb, terms_db_revision=revision, with_corpus=False)
+    service, runtime = build_term_service(path), build_knowledge_runtime(kb)
+    item = inspect_knowledge(service, runtime, "同名物品")
+    assert item.official is not None and item.official.en == "Jinhsi"
+    assert not item.dossiers and not item.relations
+    assert inspect_knowledge(service, runtime, "「今州」").relations
+    for query in ("今汐", "Jinhsi", "금희"):
+        assert [card.zh for card in inspect_knowledge(service, runtime, query).dossiers] == ["今汐"]
+
+
+def test_typeset_apostrophe_only_recovers_a_missing_inspection_candidate(tmp_path: Path):
+    path, revision = _seed_terms(tmp_path, with_localized=False)
+    kb = tmp_path / "knowledge.db"
+    _seed_full_knowledge(kb, terms_db_revision=revision, with_corpus=False)
+    with closing(sqlite3.connect(kb)) as conn:
+        conn.executemany(
+            "INSERT INTO kb_aliases(entity_id, alias_surface, alias_norm, lang, alias_kind, trust_tier) "
+            "VALUES (?, ?, ?, 'en', 'te_anchor', 'official_authoritative')",
+            [
+                ("role:1304", "Jinhsi's", "jinhsi's"),
+                ("role:1304", "Bailiff’s Notes", "bailiff’snotes"),
+                ("faction:jinzhou", "Bailiff's Notes", "bailiff'snotes"),
+            ],
+        )
+        conn.commit()
+    service, runtime = build_term_service(path), build_knowledge_runtime(kb)
+    result = inspect_knowledge(service, runtime, "Jinhsi’s", direction="zh")
+    assert result.surface == "Jinhsi’s"
+    assert result.official is None and result.provenance == "retrieval_candidate"
+    assert [card.zh for card in result.dossiers] == ["今汐"]
+    # The spelling with an exact KB match must never acquire a namesake's card.
+    assert not inspect_knowledge(service, runtime, "Bailiff's Notes").dossiers
+    assert not inspect_knowledge(service, runtime, "Jinhsis").dossiers
+
+
 def test_knowledge_inspect_full_corpus_and_provenance_states(tmp_path: Path):
     db_path, revision = _seed_terms(tmp_path, with_localized=True)
     kb_path = tmp_path / "knowledge.db"
