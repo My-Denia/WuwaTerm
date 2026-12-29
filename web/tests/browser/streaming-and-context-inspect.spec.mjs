@@ -159,7 +159,10 @@ for (const [label, viewport] of [
               summary: 'Border defense corps of Jinzhou.',
               relations: [],
             }],
-            senses: [],
+            senses: ['name', 'title'].map(field_role => ({
+              surface: '夜归', en_norm: 'midnight rangers', field_role, key_family: 'Faction',
+              occurrence_count: 1, is_multi_translation: false, is_multi_role: true,
+            })),
             phrases: [],
             relations: [],
             examples: [{
@@ -238,6 +241,10 @@ for (const [label, viewport] of [
 
     // Adopt retrieval candidate -> recorded strictly as user_confirmed (never official_confirmed)!
     await expect(page.getByTestId('context-dossiers-section')).toContainText('势力');
+    const usage = page.getByTestId('context-senses-section');
+    await expect(usage.locator('summary')).toHaveText('英文用法（忽略大小写） · midnight rangers');
+    await usage.locator('summary').click();
+    await expect(usage.getByRole('button')).toHaveCount(0);
     await page.getByTestId('context-adopt-candidate').click();
     await expect(page.getByTestId('context-adopt-candidate')).toBeDisabled();
     await expect(page.getByTestId('context-provenance-badge')).toHaveAttribute('data-provenance', 'user_confirmed');
