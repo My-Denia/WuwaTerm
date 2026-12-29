@@ -18,7 +18,7 @@
   ],
   "kernel_version": "0.4.0",
   "name": "wuwaterm-text-kernel-wasm",
-  "source_commit": "9b65620083f23d11eef2bf7787e46cb209322d78",
+  "source_commit": "7773b7eae95241a8bf146db360822023b194d09a",
   "target": "wasm32-unknown-unknown",
-  "version": "1.0.8"
+  "version": "1.0.9"
 }
