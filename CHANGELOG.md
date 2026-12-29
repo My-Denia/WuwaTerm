@@ -5,6 +5,20 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.16 - 2026-12-29
+
+- When translating a long English line in parts, a space between sentences
+  could turn into indentation on the next line or an extra space at the
+  end of the translation. The fix preserves deliberate indentation, line
+  breaks and trailing spaces.
+- The standalone bundles include [Web 1.1.10](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.10).
+  After changing a source passage, open the pairing list next to progress
+  to review the existing translation on the affected page. Confirm it or
+  translate just that passage.
+- Python users should install the accompanying 0.4.23 wheel. If your
+  dictionary was already updated with 1.0.15, no further data refresh is
+  needed for this release.
+
 ## 1.0.15 - 2026-12-29
 
 - Check a monster's own name and discovery notes alongside its Echo
