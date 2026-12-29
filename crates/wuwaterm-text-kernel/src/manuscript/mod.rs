@@ -349,6 +349,16 @@ fn rows(body: &Rope, [a, b]: Span, paragraphs: bool) -> Vec<Span> {
 }
 
 impl Document {
+    /// Restore editor strings from this snapshot. An unchanged rope still
+    /// shares its root, even across steps that changed the links or approvals.
+    pub fn changed_texts(&self, current: &Self) -> (Option<String>, Option<String>) {
+        let changed = |text: &Rope, old: &Rope| (!text.is_instance(old)).then(|| text.to_string());
+        (
+            changed(&self.source, &current.source),
+            changed(&self.target, &current.target),
+        )
+    }
+
     fn body(&self, side: Side) -> &Rope {
         if side == Source {
             &self.source
