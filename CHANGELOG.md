@@ -5,6 +5,19 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.12 - 2026-12-29
+
+- Stop writing a grouped response when a line loses a marker unique to
+  its passage and gains one unique to a different passage. This catches
+  some swaps that preserve line counts. Recovery can require more provider
+  requests for the uncommitted part. Earlier committed passages stay put.
+- Native kernel 0.4.20 lets editors locate a previous closing line repeated
+  in a longer machine translation. It also checks both ranks in builds
+  such as 0链1专 and S0R1 together and keeps zero counts after labels.
+- [Web 1.1.6](web/releases/1.1.6.md) supports checking and keeping or
+  retranslating the affected passage. Existing manuscripts, HTTP clients
+  and game data remain compatible.
+
 ## 1.0.11 - 2026-12-29
 
 - Interrupted and filtered translations no longer mark the open tail of
