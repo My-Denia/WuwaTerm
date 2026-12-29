@@ -802,7 +802,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           />
           {quick && <>
             {hint}
-            <div className="editor-toolbar quick-run" role="group" aria-label={w.editorToolbarAria}>
+            <div className="actions quick-run">
               <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
               {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
               {inspect}

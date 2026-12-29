@@ -37,6 +37,9 @@ for (const size of SIZES) {
 
     // Nothing pasted: quick translation has no tool row, an empty manuscript offers import alone.
     await expect(page.locator('.editor-toolbar')).toHaveCount(0);
+    await expect(page.getByTestId('tools-menu')).toHaveCount(0);
+    await expect(page.getByTestId('inspect-selection')).toHaveCount(0);
+    await expect(page.locator('.quick-run button')).toHaveText(['翻译全文']);
     await shot(page, testInfo, `1-empty-quick-${tag}`);
     await openManuscript(page, { review: false });
     await expect(panel(page)).toBeHidden();
