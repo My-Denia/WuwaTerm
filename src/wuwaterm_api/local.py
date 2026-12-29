@@ -836,17 +836,9 @@ class LocalRuntime:
                 daemon=True,
             )
             self._update_thread = thread
-            if adopt is not None:
-                # Neither a download nor a build is known to be needed yet:
-                # the live generation keeps its computed state until the
-                # adoption probe resolves.
-                self._set_status(state=None, error=None, progress=None)
-            else:
-                self._set_status(
-                    state="downloading",
-                    error=None,
-                    progress={"stage": "downloading"},
-                )
+            # Reusing a retained source or adopting another generation may
+            # need no network at all. Report downloads only on actual progress.
+            self._set_status(state=None, error=None, progress=None)
             thread.start()
             return True
 

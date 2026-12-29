@@ -274,7 +274,8 @@ export function LocalWorkspace() {
   const cancelPending = cancel === 'sending' || cancel === 'accepted';
   const stage = status?.state === 'building_terms' ? t('正在构建词典', 'Building dictionary')
     : status?.state === 'building_knowledge' ? t('正在构建知识库', 'Building knowledge base')
-    : t('正在下载固定版本数据', 'Downloading pinned data');
+    : status?.state === 'downloading' ? t('正在下载官方资料', 'Downloading game data')
+    : t('正在检查本地资料', 'Checking local data');
   const overrideNotice = workbench ? workbenchOverrideNotice(workbench, lang) : null;
   const primaryCommands = workbench ? workbenchPrimaryCommands(workbench.platform, lang) : [];
   const advancedCommands = workbench ? workbenchAdvancedCommands(workbench.platform, lang) : null;
