@@ -82,7 +82,6 @@ type Props = {
   promptRefsOn: boolean;
   contextOn: boolean;
   sourceLength: number;
-  targetLength: number;
   charCountText: string;
   validInput: boolean;
   reviewsClosed: boolean;
@@ -392,7 +391,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   promptRefsOn,
   contextOn,
   sourceLength,
-  targetLength,
   charCountText,
   validInput,
   reviewsClosed,
@@ -693,8 +691,10 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {quick ? m.contextInspect.quickTermOpen : m.contextInspect.toolbarButton}
     </button>
   );
+  const importSource = <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>;
   const tools = (
     <MoreActions label={w.toolsMore} testId="tools-menu">
+      {quick && !translatePrimary && importSource}
       {retryHere && translateButton}
       {!quick && (
         <button
@@ -736,7 +736,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
       <p className="track-note">{m.review.emptyGuide}</p>
     )}
-    <form onSubmit={quick ? event => {
+    <form onKeyDown={quick ? event => {
+      if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey
+        || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || (event.target as HTMLElement).id !== 'review-source') return;
+      event.preventDefault();
+      if (!event.repeat) event.currentTarget.querySelector<HTMLButtonElement>('button[type="submit"]')?.click();
+    } : undefined} onSubmit={quick ? event => {
       event.preventDefault();
       // Make room for the answer on submit, while the reader is still here.
       // A later reply must never move them back to the translation.
@@ -802,7 +807,8 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {quick && <>
             {hint}
             <div className="actions quick-run">
-              <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
+              <button type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" title={m.translation.submitShortcut}
+                disabled={!source.trim() || sourceLength > 2000 || busy || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
               {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
               {inspect}
             </div>
@@ -856,8 +862,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       <div className="actions">
         {quick ? <>
           {hasText && tools}
-          <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
-          {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
+          {!translatePrimary
+            ? <button className="secondary-button" type="button" disabled={busy} onClick={onClearDraft}>{m.translation.clearQuick}</button>
+            : importSource}
         </> : <>
           {checkSubmit && <button type="submit" disabled={phase === 'loading' || translating}>{w.reviewOpen}</button>}
           {!longSource && !retryHere && translatePrimary && translateButton}
@@ -865,7 +872,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         </>}
         {(holdsWork || historyLength > 0 || redoCount > 0) && <>
           <button className="secondary-button" type="button" onClick={() => doc.undo()} disabled={historyLength === 0}>{m.review.undo}</button>
-          <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>
+          {(!quick || redoCount > 0) && <button className="secondary-button" type="button" onClick={() => doc.redo()} disabled={redoCount === 0}>{w.redo}</button>}
         </>}
         {!longSource && !retryHere && !translatePrimary && translateButton}
       </div>

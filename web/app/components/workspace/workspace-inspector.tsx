@@ -212,8 +212,8 @@ export function WorkspaceQuickSide({ tools }: { tools: SharedToolsProps }) {
   const local = isLocalCore();
   const { lang } = useUiLanguage();
   const [more, setMore] = useState(false);
-  // Nothing typed, saved or opened yet: the other tools wait behind one line, still mounted.
-  const idle = !tools.source && !tools.termbaseEntries.length && !tools.tmEntries.length
+  // Typing a quick message does not open the personal libraries.
+  const idle = !tools.termbaseEntries.length && !tools.tmEntries.length
     && !tools.termbaseOpen && !tools.tmOpen && !tools.concordanceOpen && tools.knowledgePersisted.state.kind === 'idle';
   return <div className="workspace-side">
     <LookupPanel quick tools={tools} />
