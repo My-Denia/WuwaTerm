@@ -224,6 +224,39 @@ async function setupRoutes(page, {
   return rec;
 }
 
+test('inspect a delivered name and correct just the selected occurrence while lookup is offline', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const rec = await setupRoutes(page, {
+    capabilities: [...ALL_CAPS, 'knowledge-inspect-v1'],
+    onTranslate: (route, body) => fulfillDocument(route, body, 'Jinhsi met Jinhsi.',
+      { extra: { prompt_references: richPromptReferences() } }),
+  });
+  await page.route('**/api/knowledge/inspect', route => route.fulfill({ status: 503, json: {} }));
+  await page.goto(BASE + '/');
+  await expect(page.locator('.pool-strip')).toContainText('100', { timeout: 30_000 });
+  await page.locator('#review-source').fill('今汐遇见今汐。');
+  await page.getByRole('button', { name: M_ZH.translation.submitIdle, exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'Jinhsi met Jinhsi.');
+  for (const [id, start, end] of [['source', 4, 6], ['target', 11, 17]]) {
+    await setEditorSelection(page, '#review-' + id, start, end);
+    await page.getByTestId('inspect-selection').click();
+    await expect(page.getByTestId('context-supplied')).toContainText('Jinhsi');
+    await expect(page.getByTestId('context-supplied')).not.toContainText('Midnight Rangers');
+    await expect(page.getByTestId('context-popover-error')).toBeVisible();
+    await page.getByTestId('context-apply-toggle').click();
+    const pane = page.getByTestId('context-apply-preview');
+    await expect(pane.locator('input[type=text]').first()).toHaveValue('Jinhsi');
+    await expect(pane.locator('input:checked')).toHaveCount(id === 'source' ? 0 : 1);
+    if (id === 'source') await page.getByTestId('context-popover-close').click();
+  }
+  await page.getByTestId('context-apply-preview').locator('input[type=text]').last().fill('a double');
+  await page.getByTestId('context-apply-confirm').click();
+  await expectEditorValue(page, '#review-target', 'Jinhsi met a double.');
+  await expectEditorValue(page, '#review-source', '今汐遇见今汐。');
+  await assertNoHorizontalOverflow(page);
+  expect(rec.translations).toHaveLength(1);
+});
+
 test.describe('WC desktop (1440x900)', () => {
   test.use({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 
