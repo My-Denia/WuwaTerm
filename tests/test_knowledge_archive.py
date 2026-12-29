@@ -58,6 +58,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
                 "WeaponType": 2,
                 "ParentId": 1001,
             },
+            {"Id": 7101, "RoleType": 7, "SkillId": 7101, "Name": "Rig_Name"},
         ],
     )
     _write_json(
@@ -91,7 +92,9 @@ def _build_fixture_root(tmp_path: Path) -> Path:
                 "SkillName": "Skill_5001_SkillName",
                 "SkillResume": "Skill_5001_SkillResume",
                 "SkillDescribe": "",
-            }
+            },
+            {"Id": 5002, "SkillGroupId": 7101, "SkillName": "Skill_5001_SkillName",
+             "SkillResume": "FavorRoleInfo_1001_Info"},
         ],
     )
     _write_json(
@@ -175,6 +178,7 @@ def _build_fixture_root(tmp_path: Path) -> Path:
 
     rows = [
         ("RoleInfo_1001_Name", "清风", "清風", "Qingfeng"),
+        ("Rig_Name", "机甲", "機甲", "Mech"),
         ("RoleInfo_5001_Name", "木偶", "木偶", "Puppet"),
         ("RoleInfo_1001_NickName", "风之翼", "風之翼", "Wind Wing"),
         ("FavorRoleInfo_1001_Birthday", "3月5日", "3月5日", "March 5th"),
@@ -284,8 +288,13 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     skill = by_id["skill:5001"]
     assert talent.names["zh-Hans"] == "风刃" and talent.field_role == "resonance_ability"
     assert skill.names["zh-Hans"] == "风刃" and skill.field_role == "combat_skill"
-    # Non-playable stub roles (RoleType != 1) must not inherit playable skill_of links
-    assert not any(r["type"] == "skill_of" and r["target"] == "role:5001" for r in skill.relations)
+    # Same skill name, different owners. The puppet only borrows the playable group.
+    assert [r["target"] for r in skill.relations if r["type"] == "skill_of"] == ["role:1001"]
+    mech = by_id["skill:5002"]
+    assert mech.names == skill.names
+    assert mech.relations[0] == {"type": "skill_of", "target": "role:7101", "label_zh": "机甲", "label_en": "Mech"}
+    assert mech.relations[1]["type"] == "references_term"
+    assert not by_id["role:7101"].aliases
     puppet = by_id["role:5001"]
     assert puppet.names["en"] == "Puppet"
     assert not puppet.aliases and "nickname" not in puppet.textmap_keys
