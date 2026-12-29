@@ -63,9 +63,11 @@ export type Plan = {
   pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
+type DeliveryCheck = { id: string; index: number; source: Span; target: Span; focus?: Span };
 type Info = Readonly<{
   id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean;
-  unchanged?: { id: string; index: number; source: Span; target: Span };
+  unchanged?: DeliveryCheck;
+  repeated?: DeliveryCheck;
 }>;
 type Overview = Readonly<{
   notices: Notice[]; proposed: number; omitted: number; unresolved: number; insert: boolean; replace: boolean;
@@ -94,6 +96,7 @@ export class Document {
     this.request = request;
   }
   get inferred() { return this.info.inferred; }
+  get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
   // These views live only as long as the immutable revision they describe.
   // Showing progress must not retain every completed translation on undo.
   #overview?: Overview;

@@ -433,9 +433,9 @@ test('unchanged delivery is a local approval, survives reopening and never resum
   assert.equal(hint(doc).index, 0);
   assert.equal(doc.resumableTranslate(), null);
   const shown = doc.getSnapshot().draft;
-  doc.recordConfirmedTargetProtection({ unchangedIn: shown });
+  doc.recordConfirmedTargetProtection({ reviewDraft: shown });
   assert.equal(hint(doc).index, 1);
-  doc.recordConfirmedTargetProtection({ unchangedIn: shown });
+  doc.recordConfirmedTargetProtection({ reviewDraft: shown });
   doc.undo();
   assert.equal(hint(doc).index, 0);
   doc.redo();
@@ -445,7 +445,7 @@ test('unchanged delivery is a local approval, survives reopening and never resum
   assert.deepEqual(hint(other), hint(doc));
   assert.equal(hint(other).index, 1);
   assert.deepEqual(memorySlots(other.getSnapshot().draft).map(row => row.protected), [true, false]);
-  other.recordConfirmedTargetProtection({ unchangedIn: other.getSnapshot().draft });
+  other.recordConfirmedTargetProtection({ reviewDraft: other.getSnapshot().draft });
   assert.equal(hint(other), undefined);
   assert.equal(other.getSnapshot().draft.target, shown.target);
   assert.equal(route.calls.length, 2);

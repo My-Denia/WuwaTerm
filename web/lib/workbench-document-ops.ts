@@ -869,7 +869,7 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     translating: false,
     translationStream: null,
     inFlight: false,
-    notice: current.workspaceMode === 'quick' || documentOf(translatedDraft).info.unchanged ? null : 'translatedInReview',
+    notice: current.workspaceMode === 'quick' || documentOf(translatedDraft).deliveryCheck ? null : 'translatedInReview',
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
 }
