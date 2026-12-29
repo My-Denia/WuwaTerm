@@ -549,6 +549,13 @@ class LineSignature:
     def is_list(self) -> bool:
         return self.ul or self.ol is not None
 
+    @property
+    def markers(self) -> frozenset[str]:
+        if not self.ol:
+            return self.tokens
+        ordinal = unicodedata.normalize("NFKC", self.ol).lstrip("0") or "0"
+        return self.tokens | {"item:" + ordinal}
+
 
 def line_signature(line: str) -> LineSignature:
     """Extract structural and distinctive-token anchors for one non-empty line."""
@@ -649,18 +656,24 @@ class StreamingGroupSplitter:
     """
 
     def __init__(self, group_sources: Sequence[str]) -> None:
-        self.group_sources = tuple(group_sources)
-        self.group_bounds: list[tuple[int, int]] = []
+        self.group_bounds: list[range] = []
         self._group_ph_counts: list[Counter[str]] = []
         self._src_sigs: list[LineSignature] = []
-        offset = 0
-        for src in self.group_sources:
+        # A marker used in several passages identifies none of them.
+        self._owners: dict[str, range | None] = {}
+        for src in group_sources:
             lines = [line for line in src.split("\n") if has_text(line)]
-            self.group_bounds.append((offset, offset + len(lines)))
+            start = len(self._src_sigs)
+            group = range(start, start + len(lines))
+            self.group_bounds.append(group)
             self._group_ph_counts.append(internal_placeholder_counts(src))
-            self._src_sigs.extend(line_signature(line) for line in lines)
-            offset += len(lines)
-        self.total_expected = offset
+            for line in lines:
+                sig = line_signature(line)
+                self._src_sigs.append(sig)
+                for key in sig.markers:
+                    if self._owners.setdefault(key, group) is not group:
+                        self._owners[key] = None
+        self.total_expected = len(self._src_sigs)
         self._raw_lines: list[str] = []
         self._tgt_raw_indices: list[int] = []
         self._tgt_sigs: list[LineSignature] = []
@@ -670,16 +683,17 @@ class StreamingGroupSplitter:
         self.abort_reason: str | None = None
 
     def _slice_group(self, g_idx: int) -> str:
-        lo, hi = self.group_bounds[g_idx]
-        if lo >= hi:
+        group = self.group_bounds[g_idx]
+        if not group:
             return ""
-        return "\n".join(self._raw_lines[self._tgt_raw_indices[lo] : self._tgt_raw_indices[hi - 1] + 1])
+        start, stop = self._tgt_raw_indices[group.start], self._tgt_raw_indices[group.stop - 1] + 1
+        return "\n".join(self._raw_lines[start:stop])
 
     def _commit_up_to(self, max_group_exclusive: int, cutoff: int | None) -> list[tuple[int, str]]:
         ready: list[tuple[int, str]] = []
         while self.committed_count < max_group_exclusive:
             g_idx = self.committed_count
-            if cutoff is not None and self.group_bounds[g_idx][1] > cutoff:
+            if cutoff is not None and self.group_bounds[g_idx].stop > cutoff:
                 break
             sliced = self._slice_group(g_idx)
             if internal_placeholder_counts(sliced) != self._group_ph_counts[g_idx]:
@@ -693,7 +707,7 @@ class StreamingGroupSplitter:
     def current_group_draft(self) -> tuple[int, str]:
         """Current uncommitted group index and streamed text from its start."""
         g_idx = min(self.committed_count, len(self.group_bounds) - 1)
-        lo = self.group_bounds[g_idx][0]
+        lo = self.group_bounds[g_idx].start
         start = self._tgt_raw_indices[lo] if len(self._tgt_raw_indices) > lo else len(self._raw_lines)
         return g_idx, "\n".join((*self._raw_lines[start:], self._pending_tail))
 
@@ -711,6 +725,16 @@ class StreamingGroupSplitter:
         neighbors = tuple(self._src_sigs[j] for j in (k - 1, k + 1) if 0 <= j < self.total_expected)
         if not _stream_struct_compatible(self._src_sigs[k], sig, neighbors):
             return f"struct_mismatch@{k}"
+        # Equal line counts can mask a swap across distant groups. Require
+        # evidence in both directions. Losing a number alone is a review issue.
+        if self._owners:
+            wanted, received = self._src_sigs[k].markers, sig.markers
+            if (
+                wanted != received
+                and any(self._owners[key] is not None for key in wanted - received)
+                and any((owner := self._owners.get(key)) is not None and k not in owner for key in received - wanted)
+            ):
+                return f"group_shift@{k}"
         if _stream_token_shifted(self._src_sigs, self._tgt_sigs, k):
             return f"token_shift@{k}"
         if k > 0 and _stream_token_shifted(self._src_sigs, self._tgt_sigs, k - 1):
@@ -722,7 +746,7 @@ class StreamingGroupSplitter:
         if self.committed_count >= n_groups - 1:
             return []
         k_chk = n - 2
-        if k_chk < self.group_bounds[self.committed_count][1] or not _strong_anchor_confirms(
+        if k_chk < self.group_bounds[self.committed_count].stop or not _strong_anchor_confirms(
             self._src_sigs, self._tgt_sigs, k_chk
         ):
             return []
