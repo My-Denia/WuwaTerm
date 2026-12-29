@@ -508,18 +508,14 @@ export interface LqaScanOptions {
   includeAnchorRenderings?: boolean;
   includePositions?: boolean;
 }
-export interface LqaPlanRequest {
-  snapshot: LqaSnapshot;
-  source: string;
-  replacement: string;
-  segment_indices: number[];
-  omit_expected_target?: boolean;
-}
 export interface LqaPlanSelection {
   source: string;
   replacement: string;
-  segment_indices: number[];
+  segment_indices: number[] | "matching";
   omit_expected_target?: boolean;
+}
+export interface LqaPlanRequest extends LqaPlanSelection {
+  snapshot: LqaSnapshot;
 }
 export type LqaSkipReason = "truncated" | "ignored" | "protected" | "official_collision"
   | "empty_replacement" | "stale_selection" | "not_applicable" | "not_found"

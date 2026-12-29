@@ -3,6 +3,7 @@
 // incremental TM translation, and workfile I/O via orthogonal submodules.
 import type {
   ConsistencyPropagationRequest,
+  ConsistencyScanResult,
   OfficialTermIndex,
 } from './consistency-lqa.ts';
 import {
@@ -975,8 +976,8 @@ export class WorkbenchController {
   chooseLong(index: number, finding: TermFindingRef, candidate: TermCandidateRef | null): boolean { return longChooseLong(this.host, index, finding, candidate); }
   segmentTargetCore(index: number): string | null { return longSegmentTargetCore(this.host, index); }
   reviseSegmentText(index: number, expectedBase: string, nextText: string): { applied: boolean; error?: string } { return longReviseSegmentText(this.host, index, expectedBase, nextText); }
-  previewConsistencyFix(request: ConsistencyPropagationRequest, officialTerms: OfficialTermIndex) {
-    return longPreviewConsistencyFix(this.host, request, officialTerms);
+  previewConsistencyFix(request: ConsistencyPropagationRequest, officialTerms: OfficialTermIndex, scan?: ConsistencyScanResult) {
+    return longPreviewConsistencyFix(this.host, request, officialTerms, scan);
   }
   autoPropagateConfirmedSegment(input: {
     segmentIndex: number;

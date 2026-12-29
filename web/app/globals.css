@@ -874,10 +874,11 @@ footer div { display:flex; gap:20px; }
 .term-preview h3 { scroll-margin-top: 5rem; }
 .term-preview h3:focus { outline: none; }
 .term-preview { padding-bottom: 1rem; }
-.term-patches { max-height: min(42vh, 25rem); overflow-y: auto; }
-.term-patches label { display: flex; align-items: center; gap: .6rem; font-size: 14px; margin: 0; padding: .6rem .25rem; border-bottom: 1px solid var(--line); cursor: pointer; }
-.term-patches input { min-height: 0; padding: 0; margin: 0; accent-color: var(--accent); flex: none; width: 1rem; height: 1rem; }
-.term-patches small { display: block; font-weight: 400; font-size: 13px; color: var(--muted); }
+.term-patches { max-height:min(40dvh, 25rem); }
+.term-preview .context-edit-pager label { display:flex; gap:5px; align-items:center; width:auto; margin:0; font-variant-numeric:tabular-nums; }
+.term-preview .context-edit-pager input { width:6ch; min-height:36px; text-align:center; padding:0; font-size:16px; }
+.term-preview .context-edit-range { flex-wrap:wrap; }
+.term-patches .context-apply-row input { width:1rem; height:1rem; min-height:0; margin:0; }
 .term-patches del { opacity: .72; }
 
 /* Streaming progressive preview, edit-protected ready banner, and incomplete preview banner. */

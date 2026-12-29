@@ -18,7 +18,7 @@ import type { PromoteResult, TermbaseDirection, TermbaseEntry, TermbaseKind } fr
 import type { TmEntry } from '../../../lib/translation-memory';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { findScalarSpans } from '../../../lib/text-surface-helpers';
-import { compactScalarContext } from '../../../lib/review-navigation.js';
+import { CorrectionRow } from './workspace-excerpt';
 import type { Draft, Span } from '../../../lib/workbench-model';
 import type { EditorAnchorRect } from '../editor-surface';
 
@@ -681,26 +681,15 @@ function TargetCorrection({
       <div key={start} className="context-apply-list">
         {matches.slice(start, end).map((hit, offset) => {
           const index = start + offset;
-          const snippet = compactScalarContext(target, hit, 19);
-          if (!snippet) return null;
-          const changed = hit.text !== replacement;
-          const before = snippet.before.slice(snippet.before.lastIndexOf('\n') + 1);
-          const after = snippet.after.split('\n', 1)[0];
           return <div className="context-apply-item" key={hit.start}
             ref={index === focus ? active : null} aria-current={index === focus || undefined}>
-            <label className="inline-check context-apply-row">
-              <input type="checkbox" checked={changed && selected.has(index)} disabled={!changed}
-                onChange={e => {
-                  const next = new Set(selected);
-                  if (e.target.checked) next.add(index);
-                  else next.delete(index);
-                  setPicks(next);
-                }} />
-              <small>{index + 1}</small>
-              <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
-                {selected.has(index) && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
-                {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
-            </label>
+            <CorrectionRow text={target} hit={hit} label={index + 1}
+              checked={selected.has(index)} replacement={replacement} onChange={include => {
+                const next = new Set(selected);
+                if (include) next.add(index);
+                else next.delete(index);
+                setPicks(next);
+              }} />
             <SourcePassage draft={trigger.draft} start={hit.start} end={hit.end} label={msg(lang).review.sourceLabel} />
           </div>;
         })}

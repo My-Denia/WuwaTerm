@@ -1,5 +1,5 @@
 // Single-slot lifetimes for the Core text kernel's stateful handles
-// (`LqaSession` and `FormatsDocument`, Web wrapper 0.4.0 / Core 0.27.0).
+// (`LqaSession` and `FormatsDocument`).
 //
 // Both kernel handle tables are fixed size (16 slots), so a cache holds at most
 // one handle of each kind: acquiring a new identity frees the previous handle
@@ -31,10 +31,13 @@ import {
 } from './wasm/index.mjs';
 
 type KernelHandle = { free(): void };
-type CachedHandle<T extends KernelHandle> = { kernel: WuwaTermTextKernel; key: string; handle: T };
+type CachedHandle<T extends KernelHandle, Key = string> = { kernel: WuwaTermTextKernel; key: Key; handle: T };
+// The direct caller has the immutable object. A worker has the unique
+// request number that carried that object into this particular worker.
+type ReviewKey = LqaSnapshot | number;
 
 export type KernelSessions = {
-  lqa: CachedHandle<LqaSessionHandle> | null;
+  lqa: CachedHandle<LqaSessionHandle, ReviewKey> | null;
   formats: CachedHandle<FormatsDocumentHandle> | null;
 };
 
@@ -82,65 +85,6 @@ export function formatsEnvelopeKey(envelope: {
   });
 }
 
-function canonicalLqaSnapshotJson(snapshot: LqaSnapshot): string {
-  const normalized: Record<string, unknown> = { direction: snapshot.direction };
-  if (snapshot.official_pairs !== undefined) {
-    normalized.official_pairs = snapshot.official_pairs;
-  }
-  normalized.segments = snapshot.segments.map(seg => {
-    const entry: Record<string, unknown> = {};
-    if (seg.ignored !== undefined) entry.ignored = seg.ignored;
-    if (seg.protected !== undefined) entry.protected = seg.protected;
-    entry.source = seg.source;
-    entry.target = seg.target;
-    return entry;
-  });
-  if (snapshot.terms !== undefined) {
-    normalized.terms = snapshot.terms.map(term => ({
-      direction: term.direction,
-      kind: term.kind,
-      source: term.source,
-      target: term.target,
-    }));
-  }
-  if (snapshot.truncated !== undefined) {
-    normalized.truncated = snapshot.truncated;
-  }
-  return JSON.stringify(normalized);
-}
-
-const lqaSnapshotKeys = new WeakMap<LqaSnapshot, Promise<string>>();
-
-/**
- * Content key of an LQA snapshot. Keys are emitted in canonical alphabetical
- * order before hashing, so the same snapshot built twice hashes the same; the
- * digest is what crosses the Worker boundary instead of the full snapshot.
- * Snapshots are immutable, so one object keeps its computed key across the
- * scan→plan and fallback calls instead of canonicalizing and hashing again.
- */
-export function lqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
-  const cached = lqaSnapshotKeys.get(snapshot);
-  if (cached) return cached;
-  const key = computeLqaSnapshotKey(snapshot);
-  lqaSnapshotKeys.set(snapshot, key);
-  key.catch(() => {
-    if (lqaSnapshotKeys.get(snapshot) === key) lqaSnapshotKeys.delete(snapshot);
-  });
-  return key;
-}
-
-async function computeLqaSnapshotKey(snapshot: LqaSnapshot): Promise<string> {
-  const text = canonicalLqaSnapshotJson(snapshot);
-  const subtle = globalThis.crypto?.subtle;
-  if (!subtle) {
-    // No digest available: the exact canonical text is still a safe identity
-    // as long as it stays inside one realm (the direct fallback path).
-    return text;
-  }
-  const digest = await subtle.digest('SHA-256', new TextEncoder().encode(text));
-  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
-}
-
 function freeQuietly(handle: KernelHandle | null | undefined): void {
   if (!handle) return;
   try {
@@ -150,27 +94,16 @@ function freeQuietly(handle: KernelHandle | null | undefined): void {
   }
 }
 
-export function acquireLqaSession(
-  sessions: KernelSessions,
-  kernel: WuwaTermTextKernel,
-  key: string,
-  snapshot: LqaSnapshot,
-): LqaSessionHandle {
-  const cached = sessions.lqa;
-  if (cached && cached.kernel === kernel && cached.key === key) return cached.handle;
-  sessions.lqa = null;
-  freeQuietly(cached?.handle);
-  const handle = kernel.openLqaSession(snapshot);
-  sessions.lqa = { kernel, key, handle };
-  return handle;
-}
-
 function withLqaSession<T>(
-  sessions: KernelSessions, kernel: WuwaTermTextKernel, key: string, snapshot: LqaSnapshot,
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, snapshot: LqaSnapshot, key: ReviewKey,
   ask: (handle: LqaSessionHandle) => ReviewResult<T>,
 ): ReviewResult<T> {
   try {
-    return ask(acquireLqaSession(sessions, kernel, key, snapshot));
+    if (sessions.lqa?.kernel !== kernel || sessions.lqa.key !== key) {
+      releaseLqaSession(sessions);
+      sessions.lqa = { kernel, key, handle: kernel.openLqaSession(snapshot) };
+    }
+    return ask(sessions.lqa.handle);
   } catch (error) {
     const recovered = recoverError(error);
     if (recovered) return recovered;
@@ -286,36 +219,24 @@ export function releaseKernelSessions(sessions: KernelSessions): void {
   releaseFormatsSession(sessions);
 }
 
-export async function scanLqaSession(
-  sessions: KernelSessions,
-  kernel: WuwaTermTextKernel,
-  snapshot: LqaSnapshot,
-): Promise<{ result: ReviewResult<LqaReport>; sessionKey: string }> {
-  const key = await lqaSnapshotKey(snapshot);
-  return { result: withLqaSession(sessions, kernel, key, snapshot, handle => handle.scan({ includePositions: true })), sessionKey: key };
+export function scanLqaSession(
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, snapshot: LqaSnapshot, key: ReviewKey = snapshot,
+): ReviewResult<LqaReport> {
+  return withLqaSession(sessions, kernel, snapshot, key, handle => handle.scan({ includePositions: true }));
 }
 
-/** Plans on the cached session when `sessionKey` still names it; `null` means fall back. */
+/** A missing worker handle never grants access to the document that replaced it. */
 export function planLqaSession(
-  sessions: KernelSessions,
-  kernel: WuwaTermTextKernel,
-  selection: LqaPlanSelection,
-  sessionKey: string | null,
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, selection: LqaPlanSelection, key: ReviewKey,
 ): ReviewResult<LqaPlanWithoutExpectedTarget> | null {
-  if (!sessionKey) return null;
   const cached = sessions.lqa;
-  if (!cached || cached.kernel !== kernel || cached.key !== sessionKey) return null;
-  const request: LqaPlanSelection & { omit_expected_target: true } = { ...selection, omit_expected_target: true };
-  return cached.handle.plan(request);
+  if (!cached || cached.kernel !== kernel || cached.key !== key) return null;
+  return cached.handle.plan({ ...selection, omit_expected_target: true });
 }
 
-export async function planLqaWithSnapshot(
-  sessions: KernelSessions,
-  kernel: WuwaTermTextKernel,
-  snapshot: LqaSnapshot,
-  selection: LqaPlanSelection,
-  knownKey?: string,
-): Promise<ReviewResult<LqaPlanWithoutExpectedTarget>> {
-  const key = knownKey ?? await lqaSnapshotKey(snapshot);
-  return withLqaSession(sessions, kernel, key, snapshot, handle => handle.plan({ ...selection, omit_expected_target: true }));
+export function planLqaWithSnapshot(
+  sessions: KernelSessions, kernel: WuwaTermTextKernel, snapshot: LqaSnapshot,
+  selection: LqaPlanSelection, key: ReviewKey = snapshot,
+): ReviewResult<LqaPlanWithoutExpectedTarget> {
+  return withLqaSession(sessions, kernel, snapshot, key, handle => handle.plan({ ...selection, omit_expected_target: true }));
 }
