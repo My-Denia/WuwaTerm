@@ -133,8 +133,15 @@ def _build_fixture_root(tmp_path: Path) -> Path:
         [{"Id": 200, "Name": "PhantomHandBook_200_Name", "TypeDescrtption": "PhantomHandBook_200_Type", "Intensity": "PhantomHandBook_200_Intensity", "Place": "PhantomHandBook_200_Place", "Descrtption1": "PhantomHandBook_200_Desc1", "Descrtption2": ""}],
     )
     _write_json(
+        bd / "monster_Info" / "monsterinfo.json",
+        [{"Id": 201, "Name": "MonsterInfo_201_Name", "DiscoveredDes": "MonsterInfo_201_Desc"}],
+    )
+    _write_json(
         bd / "handbook" / "monsterhandbook.json",
-        [{"Id": 201, "MonsterId": 200, "Classification": 1, "Name": "MonsterInfo_201_Name", "Descrtption": "MonsterInfo_201_Desc"}],
+        [{
+            "Id": 201, "MonsterId": 200, "Classification": 1,
+            "Name": "GeographyHandBook_1_Name", "Descrtption": "GeographyHandBook_1_Desc",
+        }],
     )
     _write_json(
         bd / "infodisplay" / "infodisplay.json",
@@ -313,8 +320,11 @@ def test_archive_extraction_and_mining_roundtrip(tmp_path: Path) -> None:
     assert info_card.field_role == "handbook_noun"
     assert any(s["field_role"] == "chip_voice_desc" for s in info_card.semantics)
 
-    # Monster -> Echo FK link
-    assert any(r["type"] == "has_echo" and r["target"] == "echo:200" for r in by_id["monster:201"].relations)
+    # A reused handbook title or description cannot replace the monster's own text.
+    monster = by_id["monster:201"]
+    assert monster.names["en"] == "Wind Sprite"
+    assert monster.textmap_keys["desc"] == "MonsterInfo_201_Desc"
+    assert any(r["type"] == "has_echo" and r["target"] == "echo:200" for r in monster.relations)
 
     compact = render_compact_card(role)
     assert "清風" in compact and "Wind Wing" in compact

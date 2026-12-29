@@ -596,8 +596,8 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
         needed,
     )
     _collect_table_keys(
-        tables.get("monsterhandbook", ()),
-        ("Name", "Descrtption"),
+        tables.get("monsterinfo", ()),
+        ("Name", "DiscoveredDes"),
         needed,
     )
     _collect_table_keys(
@@ -1218,12 +1218,16 @@ def extract_knowledge_archive(
         _add_semantic(card, "echo_desc_2", desc2_key, desc2_triple, max_chars=max_semantic_chars)
         cards.append(card)
 
-    for row in tables["monsterhandbook"]:
+    # Handbook text can belong to another monster. Read the same name and
+    # description as the dictionary and KB, keeping the handbook's explicit links.
+    handbook = {row["Id"]: row for row in tables["monsterhandbook"] if "Id" in row}
+    for row in tables["monsterinfo"]:
         mid = row.get("Id")
         if mid is None:
             continue
+        book = handbook.get(mid, {})
         name_key = str(row.get("Name", ""))
-        desc_key = str(row.get("Descrtption", ""))
+        desc_key = str(row.get("DiscoveredDes", ""))
         name_triple, _ = _lookup_triple(texts, name_key)
         desc_triple, _ = _lookup_triple(texts, desc_key)
         if not name_triple:
@@ -1232,14 +1236,14 @@ def extract_knowledge_archive(
             card_id=f"monster:{mid}",
             entity_type="monster",
             field_role="monster",
-            source_table="BinData/handbook/monsterhandbook.json",
+            source_table=KNOWLEDGE_ARCHIVE_TABLE_PATHS["monsterinfo"],
             source_id=mid,
             names=name_triple,
             textmap_keys={"name": name_key, "desc": desc_key},
-            metadata={"monster_id": row.get("MonsterId"), "classification": row.get("Classification")},
+            metadata={"monster_id": book.get("MonsterId"), "classification": book.get("Classification")},
         )
         _add_semantic(card, "monster_desc", desc_key, desc_triple, max_chars=max_semantic_chars)
-        monster_fk = row.get("MonsterId")
+        monster_fk = book.get("MonsterId")
         if isinstance(monster_fk, int) and monster_fk in phantom_ids:
             _add_unique_relation(card, "has_echo", f"echo:{monster_fk}")
         cards.append(card)
