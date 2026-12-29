@@ -796,7 +796,12 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       if (quick) document.querySelector<HTMLInputElement>('#term-query')?.focus();
       return;
     }
-    openContextInspect({ surface, side, span, anchorRect: null });
+    // Both selections are explicit. Use the target only for this preview,
+    // never to infer an alignment or change the manuscript on lookup.
+    const picked = side === 'source' && spans.source && spans.target;
+    const targetSpan = picked && picked.end - picked.start <= 200 && !/[\r\n]/.test(picked.text)
+      ? picked : undefined;
+    openContextInspect({ surface, side, span, anchorRect: null, targetSpan });
   }, [doc, quick, openContextInspect]);
   const handleHighlightClick = useCallback((side: 'source' | 'target', info: EditorHighlightClickInfo) => {
     const surface = (info.highlight.expectedText ?? info.highlight.title ?? '').trim();

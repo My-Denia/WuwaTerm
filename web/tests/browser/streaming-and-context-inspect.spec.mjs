@@ -206,6 +206,28 @@ for (const [label, viewport] of [
     await expect(entry).not.toContainText('日本語');
     await page.getByTestId('context-popover-close').click();
 
+    // The same source spelling refers to two skills. Choose the second
+    // occurrence and an alternate rendering without changing the first.
+    await page.locator('#review-target').fill('前文的环导，后文的环导。');
+    await setEditorSelection(page, '#review-target', 9, 11);
+    await setEditorSelection(page, '#review-source', 0, 'Resonance Circuit'.length);
+    await page.getByTestId('inspect-selection').click();
+    await expect(entry).toContainText('共鸣环导');
+    const requestsBeforeEdit = inspectRequests.length;
+    await page.getByTestId('context-apply-toggle').click();
+    const fields = page.getByTestId('context-apply-preview').getByRole('textbox');
+    await expect(fields.first()).toHaveValue('环导');
+    await expect(fields.last()).toHaveValue('');
+    await expect(page.getByTestId('context-apply-confirm')).toBeDisabled();
+    await page.getByRole('button', { name: /战斗技能.*同名技能/ }).click();
+    await expect(fields.last()).toHaveValue('同名技能');
+    await expect(page.getByTestId('context-apply-preview').locator('input:checked')).toHaveCount(1);
+    await page.getByTestId('context-apply-confirm').click();
+    await expect(page.locator('#review-target')).toHaveValue('前文的环导，后文的同名技能。');
+    expect(inspectRequests).toHaveLength(requestsBeforeEdit);
+    await page.getByTestId('context-popover-close').click();
+
+    await page.locator('#review-target').fill('');
     await page.locator('#review-source').fill('夜归');
     await page.getByTestId('inspect-selection').click();
 

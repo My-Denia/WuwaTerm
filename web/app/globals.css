@@ -966,7 +966,8 @@ footer div { display:flex; gap:20px; }
 .context-edit-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
 .context-edit-fields label { min-width:0; margin:0; font-size:13px; display:grid; gap:4px; }
 .context-edit-fields input[type="text"] { min-width:0; width:100%; min-height:38px; padding:6px 9px; font-size:16px; }
-.context-offer { align-self:start; overflow-wrap:anywhere; }
+.context-offers:empty { display:none; }
+.context-offers button { max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 .context-edit-range, .context-edit-pager { display:flex; align-items:center; justify-content:space-between; gap:8px; }
 .context-edit-range { font-size:13px; color:var(--muted); }
 .context-apply-list { min-height:72px; overflow-y:auto; overscroll-behavior:contain; border-block:1px solid var(--line); }
