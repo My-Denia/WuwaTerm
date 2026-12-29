@@ -63,29 +63,33 @@ async function heldStream(page, n) {
 
 const twoFrames = page => page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
 
-for (const width of [390, 1440]) test(`compare an unchanged delivery and retry just that passage at ${width}px`, async ({ page }) => {
+for (const width of [390, 1440]) for (const repeated of [false, true])
+test(`compare ${repeated ? 'a repeated line' : 'an unchanged reply'} and retry just that passage at ${width}px`, async ({ page }) => {
   const s = semanticMsg('zh');
-  const middle = Array.from({ length: 42 }, (_, i) => `第${i + 1}步，沿着标记穿过山谷，和同伴一起找到传送点再回来。`).join('\n');
-  const [before, , after] = SOURCE.split('\n\n');
+  const tail = '🌙 The last guard closed the gates after we had all come home.';
+  const first = repeated ? 'First.\n' + tail : 'First.';
+  const [before, second, after] = SOURCE.split('\n\n');
+  const middle = repeated ? second : Array.from({ length: 42 }, (_, i) => `第${i + 1}步，沿着标记穿过山谷，和同伴一起找到传送点再回来。`).join('\n');
   const source = ['🌿' + before, middle, after].join('\n\n');
-  await page.setViewportSize({ width, height: 850 });
+  await page.setViewportSize({ width, height: 844 });
   await openWithHeldStreams(page, source);
   const click = name => page.getByRole('button', { name, exact: true }).click();
   await click(s.translateLong);
-  const alert = page.getByTestId('unchanged-passage');
-  await (await heldStream(page, 1)).finish('First.');
-  await (await heldStream(page, 2)).finish(middle);
+  const alert = page.getByTestId('delivery-check');
+  await (await heldStream(page, 1)).finish(first);
+  await (await heldStream(page, 2)).finish(repeated ? '🌿 Another night.\n' + tail + '\nThe gates reopened.' : middle);
   const last = await heldStream(page, 3);
   await expect(alert).toHaveCount(0);
   await last.finish('Last.');
-  await expect(alert).toContainText(s.unchanged.replace('{n}', '2'));
+  await expect(alert).toContainText((repeated ? s.repeated : s.unchanged).replace('{n}', '2'));
   await expect(page.getByText(s.notices.translateRunDone, { exact: true })).toHaveCount(0);
   await expect(page.getByTestId('translate-run')).toHaveCount(0);
   await click(s.compareUnchanged);
   for (const side of ['source', 'target']) {
-    await expect.poll(async () => (await readEditorSelection(page, '#review-' + side)).text).toBe(middle);
+    const selection = repeated && side === 'target' ? tail : middle;
+    await expect.poll(async () => (await readEditorSelection(page, '#review-' + side)).text).toBe(selection);
   }
-  await click(s.keepUnchanged);
+  await click(repeated ? s.keepRepeated : s.keepUnchanged);
   await expect(alert).toHaveCount(0);
   await click(M.review.undo);
   await expect(alert).toBeVisible();
@@ -95,7 +99,7 @@ for (const width of [390, 1440]) test(`compare an unchanged delivery and retry j
   const start = Array.from('🌿' + before + '\n\n').length;
   expect(await page.evaluate(() => window.__streams[3].sent.scope)).toEqual([{ start, end: start + middle.length }]);
   await retry.finish('Middle.');
-  await expectEditorValue(page, '#review-target', 'First.\n\nMiddle.\n\nLast.');
+  await expectEditorValue(page, '#review-target', first + '\n\nMiddle.\n\nLast.');
   await expect(alert).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });

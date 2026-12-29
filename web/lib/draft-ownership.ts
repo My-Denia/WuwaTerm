@@ -45,8 +45,8 @@ export function startDocument(draft: DraftLike): void {
 export const planOf = (draft: Draft) => plan(documentOf(draft));
 /** A delivered passage may still merit a check. Never retry or withhold a write on that basis. */
 export function isTranslated(draft: Draft): boolean {
-  const { pending, unchanged } = documentOf(draft).info;
-  return !pending && !unchanged;
+  const doc = documentOf(draft);
+  return !doc.info.pending && !doc.deliveryCheck;
 }
 
 /** The editor's own change ranges (ascending, UTF-16 offsets of `base`). */
