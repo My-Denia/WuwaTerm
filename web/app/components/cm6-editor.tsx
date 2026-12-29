@@ -1043,7 +1043,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const pos = block.from + Math.floor(block.length * Math.min(1, Math.max(0, y - block.top) / Math.max(1, block.height)));
       const at = domUtf16ToScalar(raw, pos);
       if (at === null) return;
-      const pair = doc.query<[[number, number], [number, number]] | null>({ op: 'reading', side, at });
+      const pair = doc.reading(side, at);
       if (!pair) return;
       const bounds = readingBounds(view, raw, pair[0]);
       if (!bounds) return;

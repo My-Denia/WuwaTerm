@@ -1,6 +1,8 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { documentOf } from '../../../lib/draft-ownership';
+import { offsets, spanAt } from '../../../lib/editor-coords';
 import {
   extractContextExcerpt,
   isAdoptedPair,
@@ -102,20 +104,24 @@ export function ContextPopover({
   const [retrySeq, setRetrySeq] = useState(0);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [localNotice, setLocalNotice] = useState<string | null>(null);
-  const [applyOpen, setApplyOpen] = useState(false);
+  // Mount corrections on first use. Looking back at the evidence keeps both scroll positions, picks and wording.
+  const [applyOpen, setApplyOpen] = useState<boolean | null>(null);
+  const dismiss = useEffectEvent(onClose);
   // Move keyboard focus into the popover on open; dismiss on Escape or outside click.
   useEffect(() => {
+    const opener = document.activeElement;
     closeBtnRef.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
-        onClose();
+        if (opener instanceof HTMLElement && popoverRef.current?.contains(document.activeElement)) opener.focus({ preventScroll: true });
+        dismiss();
       }
     };
     const onPointerDown = (event: MouseEvent) => {
       if (!(event.target instanceof Node)) return;
       if (popoverRef.current?.contains(event.target)) return;
-      onClose();
+      dismiss();
     };
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('mousedown', onPointerDown);
@@ -123,7 +129,7 @@ export function ContextPopover({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', onPointerDown);
     };
-  }, [onClose]);
+  }, []);
 
   // Ignore late results when the selection changes or the popover closes.
   useEffect(() => {
@@ -189,9 +195,11 @@ export function ContextPopover({
   // Evidence can arrive while the reader is already typing a correction.
   // Only offer the official rendering, never a whole memory or the first search result.
   const official = state.kind === 'ready' ? state.data.official : null;
+  const original = official ? (direction === 'en' ? official.zh : official.en) : '';
   const rendering = official ? (direction === 'en' ? official.en : official.zh) : '';
+  const sourceTerm = trigger.side === 'source' ? surface : original || surface;
   const targetTerm = trigger.side === 'target' ? surface : rendering || surface;
-  const sourceOccurrences = useMemo(() => findScalarSpans(source, surface), [source, surface]);
+  const sourceOccurrences = useMemo(() => findScalarSpans(source, sourceTerm), [source, sourceTerm]);
   const targetOccurrences = useMemo(() => findScalarSpans(target, targetTerm), [target, targetTerm]);
 
   useLayoutEffect(() => {
@@ -293,7 +301,7 @@ export function ContextPopover({
             </div>
           </div>
           {!!target.trim() && <button type="button" className="secondary-button context-edit"
-            data-testid="context-apply-toggle" aria-expanded={applyOpen} onClick={() => setApplyOpen(!applyOpen)}>
+            data-testid="context-apply-toggle" aria-expanded={!!applyOpen} onClick={() => setApplyOpen(!applyOpen)}>
             {applyOpen ? c.applyInDocHide : c.applyInDocToggle}
           </button>}
           <button
@@ -308,10 +316,11 @@ export function ContextPopover({
           </button>
         </div>
 
-        {applyOpen ? (
-          <TargetCorrection lang={lang} trigger={trigger} stale={stale} rendering={rendering}
+        {applyOpen !== null && (
+          <TargetCorrection hidden={!applyOpen} lang={lang} trigger={trigger} stale={stale} rendering={rendering}
             targetTerm={targetTerm} hits={targetOccurrences} onApplyTargetSpans={onApplyTargetSpans} onJumpTo={onJumpTo} />
-        ) : <div className="context-popover-body">
+        )}
+        <div className="context-popover-body" hidden={!!applyOpen}>
           {state.kind === 'loading' && (
             <p className="lookup-empty" role="status" data-testid="context-popover-loading">{c.loading}</p>
           )}
@@ -382,7 +391,7 @@ export function ContextPopover({
                       className={`chip-button${copiedKey === 'official-render' ? ' chip-copied' : ''}`}
                       onClick={() => void copyValue(
                         'official-render',
-                        direction === 'en' ? state.data.official!.en : state.data.official!.zh,
+                        rendering,
                       )}
                     >
                       {copiedKey === 'official-render' ? c.copied : c.copyOfficial}
@@ -535,7 +544,7 @@ export function ContextPopover({
                 ) : (
                   <>
                     <p className="context-meta-line">
-                      {fill(c.occurrencesSummary, { source: sourceOccurrences.length, target: targetOccurrences.length })}
+                      {fill(c.occurrencesSummary, { from: sourceTerm, source: sourceOccurrences.length, to: targetTerm, target: targetOccurrences.length })}
                     </p>
                     <div className="context-occurrence-chips">
                       {sourceOccurrences.slice(0, 6).map((span, idx) => (
@@ -579,7 +588,7 @@ export function ContextPopover({
               )}
             </>
           )}
-        </div>}
+        </div>
       </div>
     </div>
   );
@@ -587,10 +596,26 @@ export function ContextPopover({
 
 const PAGE_SIZE = 6;
 
+// The editor can scroll to the neighbour of a loose passage. A correction
+// needs its actual owner. A link applies to the whole unit, never to a word.
+const SourcePassage = memo(function SourcePassage({ draft, start, end, label }: {
+  draft: Draft; start: number; end: number; label: string;
+}) {
+  const [open, setOpen] = useState(false);
+  const pair = useMemo(() => documentOf(draft).reading('target', start), [draft, start]);
+  if (!pair || start < pair[0][0] || end > pair[0][1]) return null;
+  const source = pair[1];
+  const long = source[1] - source[0] > 84;
+  const text = !long || open ? spanAt(offsets(draft.source), source).text : null;
+  return long
+    ? <details className="context-original" onToggle={e => setOpen(e.currentTarget.open)}><summary>{label}</summary>{text}</details>
+    : <p className="context-original">{label} · {text}</p>;
+});
+
 function TargetCorrection({
-  lang, trigger, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
+  hidden, lang, trigger, stale, rendering, targetTerm, hits, onApplyTargetSpans, onJumpTo,
 }: Pick<Props, 'lang' | 'trigger' | 'stale' | 'onApplyTargetSpans' | 'onJumpTo'> & {
-  rendering: string; targetTerm: string; hits: readonly Span[];
+  hidden: boolean; rendering: string; targetTerm: string; hits: readonly Span[];
 }) {
   const c = msg(lang).contextInspect;
   const target = trigger.draft.target;
@@ -612,7 +637,7 @@ function TargetCorrection({
   const selected = picks ?? new Set(focus < 0 ? [] : [focus]);
   const checked = Array.from(selected, index => matches[index]!).filter(hit => hit.text !== replacement);
   const all = selected.size === matches.length;
-  const active = useRef<HTMLLabelElement>(null);
+  const active = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (page === null) active.current?.scrollIntoView({ block: 'nearest' });
   }, [focus, page]);
@@ -625,12 +650,12 @@ function TargetCorrection({
   }
 
   if (stale || result !== null) return (
-    <div className="context-popover-body" role="status" data-testid="context-apply-done">
+    <div className="context-popover-body" hidden={hidden} role="status" data-testid="context-apply-done">
       {result ? fill(c.applyDone, { n: result }) : c.applyStale}
     </div>
   );
 
-  return <div className="context-popover-body context-apply-preview" data-testid="context-apply-preview">
+  return <div className="context-popover-body context-apply-preview" hidden={hidden} data-testid="context-apply-preview">
     <div className="context-edit-fields">
       <label>{c.applySearchLabel}
         <input type="text" value={query} onChange={e => {
@@ -661,20 +686,23 @@ function TargetCorrection({
           const changed = hit.text !== replacement;
           const before = snippet.before.slice(snippet.before.lastIndexOf('\n') + 1);
           const after = snippet.after.split('\n', 1)[0];
-          return <label className="inline-check context-apply-row" key={hit.start}
+          return <div className="context-apply-item" key={hit.start}
             ref={index === focus ? active : null} aria-current={index === focus || undefined}>
-            <input type="checkbox" checked={changed && selected.has(index)} disabled={!changed}
-              onChange={e => {
-                const next = new Set(selected);
-                if (e.target.checked) next.add(index);
-                else next.delete(index);
-                setPicks(next);
-              }} />
-            <small>{index + 1}</small>
-            <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
-              {selected.has(index) && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
-              {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
-          </label>;
+            <label className="inline-check context-apply-row">
+              <input type="checkbox" checked={changed && selected.has(index)} disabled={!changed}
+                onChange={e => {
+                  const next = new Set(selected);
+                  if (e.target.checked) next.add(index);
+                  else next.delete(index);
+                  setPicks(next);
+                }} />
+              <small>{index + 1}</small>
+              <span>{snippet.clippedBefore && before === snippet.before && '…'}{before}
+                {selected.has(index) && replacement && changed ? <><del>{hit.text}</del> <ins>{replacement}</ins></> : <mark>{hit.text}</mark>}
+                {after}{snippet.clippedAfter && after === snippet.after && '…'}</span>
+            </label>
+            <SourcePassage draft={trigger.draft} start={hit.start} end={hit.end} label={msg(lang).review.sourceLabel} />
+          </div>;
         })}
       </div>
       <div className="context-edit-pager">
