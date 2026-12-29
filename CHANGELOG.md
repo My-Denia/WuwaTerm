@@ -5,6 +5,21 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.13 - 2026-12-29
+
+- Stop automatically resending a completion after a 502, a 504, a lost
+  response or an interrupted model stream. A provider may have done
+  billable work even before returning visible text. Connection setup
+  failures, 503 and temporary 429 responses still allow bounded retries.
+  Resume from the saved manuscript to keep completed passages. New
+  requests may still incur provider charges.
+- The bundled and default standalone workbenches use [Web 1.1.7](web/releases/1.1.7.md).
+  Inspect the references sent for a passage while editing it. The public
+  workbench checks source coverage and order before settling a delivery.
+  A complete response can still contain a translation error.
+- The native kernel remains at 0.4.20. Install the native wheel from
+  this release alongside the Python package to match the source revision.
+
 ## 1.0.12 - 2026-12-29
 
 - Stop writing a grouped response when a line loses a marker unique to

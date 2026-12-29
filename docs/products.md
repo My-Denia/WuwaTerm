@@ -7,7 +7,7 @@
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
 | Core / API | `4478e470` | [v1.0.12](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.12) | 1.0.12 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.6，沿用 4.0.0 数据。使用 wheel 时，请同时安装同次发布的 Core 1.0.12 和原生内核 0.4.20。回退时一起换回 1.0.11 发布包里的两个 wheel。 |
-| Web | `4478e470` | [web-v1.1.6](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.6) | 公共站已部署 Sites 第 76 版，源码与 `4478e470:web` 一致。保留原有 D1 绑定。可回退到第 75 版（1.1.5），无需回退数据库。自托管最低支持 Core 0.43.0。长稿断点续译建议搭配 Core 1.0.12 或更高版本。公共站可识别当日相同的额度扣除记录。Core 重启或缓存失效后，模型服务商可能再次计费。 |
+| Web | `046c8504` | [web-v1.1.7](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.7) | 公共站已部署 Sites 第 77 版，源码与 `046c8504:web` 一致。保留原有 D1 绑定。可回退到第 76 版（1.1.6），无需回退数据库。自托管最低支持 Core 0.43.0。长稿断点续译建议搭配 Core 1.0.12 或更高版本。公共站先核对回包顺序与正文范围，再结算已交付的段落。可识别当日相同的额度扣除记录。Core 重启或缓存失效后，模型服务商可能再次计费。 |
 | Windows | `25e772e3` | [v1.1.6](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.6) | 未签名便携包内置编辑器内核 0.4.20、Core 1.0.12 和本地 Web 1.1.6。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
 | Telegram | `6a1b227d` | [v0.20.7](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.7) | 0.20.7 已发布，生产切换尚未核实。长帖和带格式的帖需要 Core 0.39.0 或更高版本。建议配合 Core 1.0.12 续译中断的长帖。回退到 0.20.6 时保留配置和状态，只运行一个轮询进程。 |
 
