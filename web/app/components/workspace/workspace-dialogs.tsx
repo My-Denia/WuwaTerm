@@ -64,8 +64,7 @@ type Props = {
   leaveDialog: RefObject<HTMLDialogElement | null>;
   stayLeaveButton: RefObject<HTMLButtonElement | null>;
   onDismissLeave: () => void;
-  onSave: () => void;
-  onResolveConflictsAndSave: () => void;
+  onSave: (resolveConflicts: boolean) => void;
   onExportProseTxt: () => void;
   onLeaveAnyway: () => void;
   pendingImport: PendingReplacement | null;
@@ -97,7 +96,6 @@ export function WorkspaceDialogs({
   stayLeaveButton,
   onDismissLeave,
   onSave,
-  onResolveConflictsAndSave,
   onExportProseTxt,
   onLeaveAnyway,
   pendingImport,
@@ -158,10 +156,10 @@ export function WorkspaceDialogs({
         )}
       </div>
       {error && <p role="alert">{errorTextValue}</p>}
-      {error?.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={onResolveConflictsAndSave}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}
+      {error?.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={() => onSave(true)}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}
       <div className="actions">
         <button ref={stayLeaveButton} type="button" className="primary-button" onClick={onDismissLeave}>{m.review.leaveStay}</button>
-        {holdsWork && <button type="button" className="secondary-button" onClick={onSave}>{m.review.leaveSaveStay}</button>}
+        {holdsWork && <button type="button" className="secondary-button" onClick={() => onSave(false)}>{m.review.leaveSaveStay}</button>}
         <button type="button" className="secondary-button" onClick={onLeaveAnyway}>{m.review.leaveAnyway}</button>
       </div>
     </dialog>

@@ -136,9 +136,8 @@ type Props = {
   onCopyTranslation: () => void;
   onImportFile: (file?: File) => void;
   onClearDraft: () => void;
-  onSave: () => void;
+  onSave: (resolveConflicts: boolean) => void;
   onSaveCompatible: (target?: CompatibleCopyTarget) => void;
-  onResolveConflictsAndSave: () => void;
   onExportProseTxt: () => void;
   onExportTxt: () => void;
   onExportStructured: (bilingual?: boolean) => void;
@@ -452,7 +451,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onClearDraft,
   onSave,
   onSaveCompatible,
-  onResolveConflictsAndSave,
   onExportProseTxt,
   onExportTxt,
   onExportStructured,
@@ -907,7 +905,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
-    <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
+    <input ref={fileBox} className="visually-hidden" type="file" tabIndex={-1} accept=".json,.wuwaterm,.txt,.md,.srt,.csv,.tsv,application/json,text/plain,text/markdown,text/csv,text/tab-separated-values,application/x-subrip" aria-label={m.review.importFileAria} onChange={e => {
       const file = e.target.files?.[0];
       e.target.value = '';
       onImportFile(file);
@@ -1019,7 +1017,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         <div className="draft-primary-actions">
           {holdsWork && <>
             <button type="button" className="secondary-button" onClick={onClearDraft}>{m.review.clearDraft}</button>
-            <button type="button" className="secondary-button" onClick={onSave}>{m.review.save}</button>
+            <button type="button" className="secondary-button" onClick={() => onSave(false)}>{m.review.save}</button>
           </>}
           <button type="button" className="secondary-button" onClick={() => fileBox.current?.click()}>{m.review.import}</button>
           {documentCheckpoint && <button type="button" className="secondary-button" onClick={() => doc.restoreDocumentCheckpoint()}>{m.review.restoreCheckpoint}</button>}
@@ -1120,7 +1118,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       </div>
     )}
     {noticeText && <p className="notice-state" role="status">{noticeText}</p>}
-    {error && <div className="error-panel" role="alert"><p>{errorTextValue}</p>{errorDetails.map(line => <p key={line} className="error-detail">{line}</p>)}{error.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={onResolveConflictsAndSave}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}</div>}
+    {error && <div className="error-panel" role="alert"><p>{errorTextValue}</p>{errorDetails.map(line => <p key={line} className="error-detail">{line}</p>)}{error.saveConflict && <div className="actions save-conflict-actions"><button type="button" className="secondary-button" onClick={() => onSave(true)}>{m.review.resolveConflictsAndSave}</button><button type="button" className="secondary-button" onClick={onExportProseTxt}>{m.review.exportProseTxt}</button></div>}</div>}
     {!quick && phase === 'loading' && <p role="status">{m.review.loadingStatus}</p>}
     {!quick && basisChanged && <p className="review-stale">{m.review.staleBasis}</p>}
   </div>;

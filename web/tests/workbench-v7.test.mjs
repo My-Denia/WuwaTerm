@@ -538,7 +538,7 @@ test('conflict-resolution save preserves entityProfiles in the saved v7 workfile
   assert.equal(doc.getSnapshot().error?.saveConflict, true);
 
   // Resolving conflicting choices and saving retains entityProfiles in v7.
-  const resolved = doc.resolveConflictingChoicesAndSave();
+  const resolved = doc.save({ resolveConflicts: true });
   assert.ok(resolved);
   const parsed = JSON.parse(resolved.content);
   assert.equal(parsed.format, WORKFILE_FORMAT_V8);
@@ -589,11 +589,12 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
   doc.dispose();
 });
 
-test('entityProfiles and v6 compatible-copy catalog entries reflect .wuwaterm v7 persistence across both locales', () => {
+test('entityProfiles and v6 compatible-copy catalog entries reflect manuscript v7 persistence across both locales', () => {
   for (const lang of ['zh', 'en']) {
     const catalog = msg(lang);
     const ep = catalog.entityProfiles;
-    assert.ok(ep.sessionNote.includes('.wuwaterm') && /\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions .wuwaterm v7`);
+    assert.ok(/\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions v7`);
+    assert.ok(catalog.limits.s3p1.includes('wuwaterm-manuscript.json'), `${lang}: resume help names the download`);
     assert.ok(catalog.review.saveCompatibleV6.length > 0, `${lang}: saveCompatibleV6 label present`);
     assert.ok(catalog.review.saveCompatibleV6Hint.includes('v6'), `${lang}: saveCompatibleV6Hint names v6`);
     assert.ok(catalog.notices.savedCompatibleCopyV6.includes('v6'), `${lang}: savedCompatibleCopyV6 notice names v6`);
