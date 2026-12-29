@@ -5,14 +5,13 @@ import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
 import { documentOf, hasDocument } from '../../../lib/draft-ownership';
 import { spanAt } from '../../../lib/editor-coords';
-import { detectSingleTermCandidate } from '../../../lib/content-intent';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
 import type { ManualAttentionDetail } from '../semantic-workbench';
 import type { ProofsheetDelimiter } from '../../../lib/structured-formats';
 import type { UiLanguage } from '../../../lib/ui-language';
-import { isLocalCore, usesSharedQuota } from '../../../lib/ui-runtime';
+import { usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
 import { protectedParagraphs } from '../../../lib/workbench-protection';
@@ -108,7 +107,6 @@ type Props = {
   onToggleMarkdownPreview: () => void;
   onLookupSelection: (side: 'source' | 'target') => void;
   onInspectSelection: (side: 'source' | 'target') => void;
-  onInspectQuickTerm: (surface: string) => void;
   onHighlightClick: (side: 'source' | 'target', info: EditorHighlightClickInfo) => void;
   onPromoteSelection: () => void;
   onConcordanceSelection: () => void;
@@ -420,7 +418,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onToggleMarkdownPreview,
   onLookupSelection,
   onInspectSelection,
-  onInspectQuickTerm,
   onHighlightClick,
   onPromoteSelection,
   onConcordanceSelection,
@@ -475,7 +472,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   } = snapshot;
   const [streamReadyOpenKey, setStreamReadyOpenKey] = useState<string | null>(null);
   const [streamCopyState, setStreamCopyState] = useState<string | null>(null);
-  const singleTerm = quick ? detectSingleTermCandidate(draft.source) : null;
   const streamReadyKey = translationStream?.status === 'ready_unapplied'
     ? `${translationStream.requestId ?? ''}:${translationStream.previewText.length}`
     : null;
@@ -574,7 +570,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : cachedLegendVisible);
 
   const lastSide = useRef<'source' | 'target'>('source');
-  const localQuick = quick && isLocalCore();
   const promptRefsToggle = (
     <label className="inline-check prompt-refs-toggle">
       <input
@@ -684,10 +679,59 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {m.concordance.toolbarButton}
     </button>
   </>;
-  const quickActions = quick && <>
-    <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
-    {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
-  </>;
+  const hint = (
+    <div className="field-hint">
+      <span>{m.review.hintSafety}{reviewOpen && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
+      <span aria-live="polite">{charCountText}</span>
+    </div>
+  );
+  const inspect = hasText && (
+    <button
+      type="button"
+      className="secondary-button toolbar-toggle"
+      data-testid="inspect-selection"
+      title={m.contextInspect.toolbarTitle}
+      onClick={() => onInspectSelection(lastSide.current)}
+    >
+      {quick ? m.contextInspect.quickTermOpen : m.contextInspect.toolbarButton}
+    </button>
+  );
+  const tools = (
+    <MoreActions label={w.toolsMore} testId="tools-menu">
+      {retryHere && translateButton}
+      {!quick && (
+        <button
+          type="button"
+          className="secondary-button toolbar-toggle layout-toggle"
+          aria-pressed={editorLayout === 'split'}
+          data-editor-layout={editorLayout}
+          onClick={onToggleEditorLayout}
+        >
+          {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
+        </button>
+      )}
+      {viewTools}
+      {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
+        onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
+      {selectionTools}
+      {!quick && <>
+        <button type="button" className="secondary-button toolbar-toggle" data-open-panel="terms" onClick={() => onOpenPanel('terms')}>{w.inspectorTerms}</button>
+        <button type="button" className="secondary-button toolbar-toggle" data-open-panel="memory" onClick={() => onOpenPanel('memory')}>{w.inspectorMemory}</button>
+        {(semanticOn || contextOn) && <label className="inline-check"><input type="checkbox" checked={snapshot.usePrecedents} onChange={e => doc.setUsePrecedents(e.target.checked)} />{semanticMsg(lang).precedents}</label>}
+      </>}
+      {userMemoryContextOn && (hasPersonalEntries || snapshot.sendUserMemoryReferences) && (
+        <label className="inline-check prompt-refs-toggle">
+          <input
+            type="checkbox"
+            checked={snapshot.sendUserMemoryReferences}
+            onChange={e => doc.setSendUserMemoryReferences(e.target.checked)}
+          />
+          <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
+        </label>
+      )}
+      {!quick && promptRefsOn && promptRefsToggle}
+    </MoreActions>
+  );
   return <div className="manuscript-editor-pane" onFocusCapture={event => {
     if (event.target.closest('#review-target, [data-editor-id="review-target"]')) lastSide.current = 'target';
     if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
@@ -696,53 +740,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       <p className="track-note">{m.review.emptyGuide}</p>
     )}
     <form onSubmit={quick ? onTranslateQuick : onSubmit}>
-      {(!quick || hasText) && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
-        {hasText && (
-          <button
-            type="button"
-            className="secondary-button toolbar-toggle"
-            data-testid="inspect-selection"
-            title={m.contextInspect.toolbarTitle}
-            onClick={() => onInspectSelection(lastSide.current)}
-          >
-            {m.contextInspect.toolbarButton}
-          </button>
-        )}
-        <MoreActions label={w.toolsMore} testId="tools-menu">
-          {retryHere && translateButton}
-          {!quick && (
-            <button
-              type="button"
-              className="secondary-button toolbar-toggle layout-toggle"
-              aria-pressed={editorLayout === 'split'}
-              data-editor-layout={editorLayout}
-              onClick={onToggleEditorLayout}
-            >
-              {editorLayout === 'split' ? w.layoutSplit : w.layoutStacked}
-            </button>
-          )}
-          {viewTools}
-          {!quick && <button type="button" className="secondary-button toolbar-toggle" data-testid="lookup-selection"
-            onClick={() => onLookupSelection(lastSide.current)}>{m.consistency.lookup}</button>}
-          {selectionTools}
-          {!quick && <>
-            <button type="button" className="secondary-button toolbar-toggle" data-open-panel="terms" onClick={() => onOpenPanel('terms')}>{w.inspectorTerms}</button>
-            <button type="button" className="secondary-button toolbar-toggle" data-open-panel="memory" onClick={() => onOpenPanel('memory')}>{w.inspectorMemory}</button>
-            {(semanticOn || contextOn) && <label className="inline-check"><input type="checkbox" checked={snapshot.usePrecedents} onChange={e => doc.setUsePrecedents(e.target.checked)} />{semanticMsg(lang).precedents}</label>}
-          </>}
-          {userMemoryContextOn && (hasPersonalEntries || snapshot.sendUserMemoryReferences) && (
-            <label className="inline-check prompt-refs-toggle">
-              <input
-                type="checkbox"
-                checked={snapshot.sendUserMemoryReferences}
-                onChange={e => doc.setSendUserMemoryReferences(e.target.checked)}
-              />
-              <span>{m.promptRefs.sendUserMemory} · {m.promptRefs.sendUserMemoryHint}</span>
-            </label>
-          )}
-          {!quick && promptRefsOn && promptRefsToggle}
-        </MoreActions>
-      </div>}
+      {!quick && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>{inspect}{tools}</div>}
       {showHighlightLegend && (
         <div className="highlight-legend" role="note" aria-label={w.highlightLegendAria}>
           <span className="legend-dot legend-term">{w.highlightLegendTerm}</span>
@@ -763,7 +761,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       )}
       <div className="editor-panes" data-layout={quick ? 'split' : editorLayout} data-long={!quick && longSource ? true : undefined}>
         <div className="editor-pane">
-          <div className={localQuick ? 'label-row local-quick-actions' : 'label-row'}>
+          <div className="label-row">
             <label id="review-source-label" htmlFor="review-source">{m.review.sourceLabel}</label>
             <select aria-label={quick ? m.translation.directionAria : m.review.directionAria} value={quick ? draft.direction ?? 'auto' : directionOf(draft)} onChange={e => {
               const value = e.target.value as 'auto' | 'en' | 'zh';
@@ -775,7 +773,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               <option value="zh">{quick ? m.translation.directionToZh : m.review.directionZh}</option>
             </select>
             {!quick && structuredPillText && <span className="toolbar-format-pill" data-testid="structured-format-pill">{structuredPillText}</span>}
-            {localQuick && quickActions}
           </div>
           <EditorSurfaceAdapter
             ref={sourceEditor}
@@ -799,6 +796,15 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             onUndo={() => doc.undo()}
             onRedo={() => doc.redo()}
           />
+          {quick && <>
+            {hint}
+            <div className="editor-toolbar quick-run" role="group" aria-label={w.editorToolbarAria}>
+              <button type="submit" disabled={!source.trim() || sourceLength > 2000 || phase === 'loading' || translating || translationClosed}>{translating ? m.translation.submitLoading : m.translation.submitIdle}</button>
+              {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
+              {inspect}
+              {hasText && tools}
+            </div>
+          </>}
         </div>
         {!quick && longSource && <div className="long-run">
           {translationClosedNotice}
@@ -835,23 +841,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           />
         </div>
       </div>
-      <div className="field-hint">
-        <span>{m.review.hintSafety}{reviewOpen && <span className="shortcut-hint"> · {w.shortcutBar}</span>}</span>
-        <span aria-live="polite">{charCountText}</span>
-      </div>
-      {singleTerm?.isTermCandidate && (
-        <div className="quick-term-inspect-bar" data-testid="quick-term-inspect-bar">
-          <span>{fill(m.contextInspect.quickTermHint, { surface: singleTerm.surface })}</span>
-          <button
-            type="button"
-            className="chip-button"
-            data-testid="quick-term-inspect-open"
-            onClick={() => onInspectQuickTerm(singleTerm.surface)}
-          >
-            {m.contextInspect.quickTermOpen}
-          </button>
-        </div>
-      )}
+      {!quick && hint}
       {quick && compare}
       {quick && translationClosedNotice}
       {reviewOpen && pool.kind !== 'off' && (usesSharedQuota() || reviewsClosed) && <div className="review-quota">
@@ -863,7 +853,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       {!quick && !longSource && translateRun}
       <div className="actions">
         {quick ? <>
-          {!localQuick && quickActions}
           <button className="secondary-button" type="button" onClick={() => fileBox.current?.click()}>{m.translation.importFile}</button>
           {sourceLength + targetLength > 0 && <button className="secondary-button" type="button" onClick={() => doc.setWorkspaceMode('manuscript')}>{w.openManuscript}</button>}
         </> : <>

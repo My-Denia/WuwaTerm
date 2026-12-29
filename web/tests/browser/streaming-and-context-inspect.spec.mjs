@@ -180,10 +180,9 @@ for (const [label, viewport] of [
       await switchTo(page, '中文');
     }
 
-    // Quick mode zero-LLM single term detection chip -> open ContextPopover for retrieval candidate -> adopt as user_confirmed!
     await page.locator('#review-source').fill('夜归');
-    await expect(page.getByTestId('quick-term-inspect-bar')).toBeVisible();
-    await page.getByTestId('quick-term-inspect-open').click();
+    expect(inspectRequests).toHaveLength(0);
+    await page.getByTestId('inspect-selection').click();
 
     const popover = page.getByTestId('context-popover');
     await expect(popover).toBeVisible();
