@@ -397,7 +397,7 @@ test('an edit of the translation during a request is never overwritten; an edit 
   assert.equal(dropped.getSnapshot().error, null);
 });
 
-test('dossier adoption covers a folded sense only for the same pair and direction', () => {
+test('term adoption ignores case only for the same pair and direction', () => {
   const entries = [{ source: '夜归', target: 'Midnight Rangers', direction: 'en' }];
   const sense = { source: '夜归', target: 'midnight rangers', direction: 'en' };
   assert.equal(isAdoptedPair(entries, sense), true);

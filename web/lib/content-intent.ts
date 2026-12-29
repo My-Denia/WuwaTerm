@@ -15,7 +15,7 @@ export function normMatch(value: string): string {
 
 type TermPair = Pick<TermbaseEntry, 'source' | 'target' | 'direction'>;
 
-// Sense rows carry folded English names while dossiers retain display casing.
+// Personal terms and bilingual cards can differ in display casing.
 export function isAdoptedPair(entries: readonly TermPair[], pair: TermPair): boolean {
   const source = normMatch(pair.source);
   const target = normMatch(pair.target);

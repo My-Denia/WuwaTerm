@@ -6,7 +6,7 @@
 
 | 产品 | 发布提交 | 下载与校验 | 当前使用情况 |
 | --- | --- | --- | --- |
-| Core / API | `9da6d54d` | [v1.0.13](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.13) | 1.0.13 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.7，沿用 4.0.0 数据。遇到网关 502、504 或丢失响应时不再自动重发模型请求。使用 wheel 时，请同时安装同次发布的 Core 1.0.13 和原生内核 0.4.20。回退时一起换回 1.0.12 发布包里的两个 wheel。 |
+| Core / API | `cab158d1` | [v1.0.14](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.14) | 1.0.14 已发布，生产 API 上次确认部署的是 1.0.0。内置本地 Web 1.1.8，沿用 4.0.0 原始数据。网关返回带错误标记的回复时，保留待译位置。使用 wheel 时，请同时安装同次发布的 Core 1.0.14 和原生内核 0.4.21。回退时一起换回 1.0.13 发布包里的两个 wheel。 |
 | Web | `7b78e87e` | [web-v1.1.8](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.8) | 公共站已部署 Sites 第 78 版，源码与 `7b78e87e:web` 一致。保留原有 D1 绑定。可回退到第 77 版（1.1.7），无需回退数据库。自托管最低支持 Core 0.43.0。长稿断点续译建议搭配 Core 1.0.14 或更高版本。公共站先核对回包顺序与正文范围，再结算已交付的段落。可识别当日相同的额度扣除记录。如果无法确定模型是否已执行上次请求，或者 Core 重启、缓存失效，续译仍可能产生服务商费用。 |
 | Windows | `da55a8ac` | [v1.1.7](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.7) | 未签名便携包内置编辑器内核 0.4.20、Core 1.0.13 和本地 Web 1.1.7。选中译文可以对照翻译时的参考，单独修改这一处。本地网页不使用公共站共享额度。远程连接与查词需要 Core 0.32.0 或更高版本，翻译需要 0.39.0 或更高版本。 |
 | Telegram | `6a1b227d` | [v0.20.7](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.7) | 0.20.7 已发布，生产切换尚未核实。长帖和带格式的帖需要 Core 0.39.0 或更高版本。建议配合 Core 1.0.13 续译中断的长帖。回退到 0.20.6 时保留配置和状态，只运行一个轮询进程。 |
@@ -17,9 +17,11 @@
 
 - 从上表下载 **Windows** 的 ZIP 和 `SHA256SUMS`，核对后解压到新目录，运行 `WuwaTerm.exe`。首次在「查词」页点击「下载并准备词库」。在「设置 → 本地词库与 Core」查看桌面编辑器的内核、正在运行的 Core，以及重启后所选 Core 随附的网页版本。整包升级保留独立 Core 的选择。如需回退，选择「恢复内置」后重启。要更新桌面编辑器和它的内核，请保存稿件、退出并下载新版 Windows 整包。
 - **独立 Core**：下载对应系统的 `wuwaterm-core` 归档，按[本地工作台指南](standalone-core.md#start-the-local-workbench)启动并准备词库。查词和术语检查无需模型。整句翻译和 AI 检查需配置模型。
-- **自托管 API 和 Web** 在 Core 1.0.13 标签的检出目录运行 `./deploy/setup.sh --with-web --web-origin https://wuwaterm.example`，替换为自己的 HTTPS 地址并配置认证反向代理。首次安装默认使用 Web 1.1.7，独立 Core 也内置这个版本。重装时会优先沿用匹配的本地包。要指定版本，请设置 `WUWATERM_WEB_VERSION=web-v1.1.7`。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
+- **自托管 API 和 Web** 在 Core 1.0.14 标签的检出目录运行 `./deploy/setup.sh --with-web --web-origin https://wuwaterm.example`，替换为自己的 HTTPS 地址并配置认证反向代理。首次安装默认使用 Web 1.1.8，独立 Core 也内置这个版本。重装时会优先沿用匹配的本地包。要指定版本，请设置 `WUWATERM_WEB_VERSION=web-v1.1.8`。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram** 准备自己的 bot token，在 Core 1.0.13 标签下运行 `./deploy/setup.sh --with-telegram`，默认使用 0.20.7。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库**：从 3.8 升到 4.0 或从 0.41.0 及更早版本升级 Core 到 0.42.0 或更高版本，本地网页状态栏出现提示时点击「更新数据」，Windows 0.28.0／0.29.0 首次启动或单独更新 Core 0.42.0 或更高版本后按顶部提示点击「更新本地词库」；若没有提示且运行的是更旧的独立 Core，先在「设置 → 本地词库与 Core」点「恢复内置」并重启（0.27.0 单独安装 Core 0.42.0 或更高版本并重启后到「设置 → 本地词库与 Core」点击「更新本地词库」），自托管按[升级步骤](self-hosting.md#upgrade)先备份再完整重建双库（旧 4.0 双库仍可启动，但 `deploy/vps-update.sh --runtime-only` 会拒绝旧 `knowledge.db`）；已是 0.42.0／0.43.0 建好的 4.0 双库升级到 1.0.0 无需重建。更换客户端前请先保存稿件，导出的 Markdown 报告不能用于续作。
+- **已有词库** 无需删除。用 Core 1.0.14 打开旧库后，即使用的是 4.0.0 数据，也请在本地网页点「更新数据」，或在 Windows 点「更新本地词库」，以应用角色资料和技能归属修正。先核对实际运行的 Core 版本。Windows 1.1.7 用户需安装新版独立 Core 才能获得这些修正。
+- **自托管升级** 请按[升级步骤](self-hosting.md#upgrade)先备份再完整重建词库和知识库。只更新运行程序无法修正旧库中的资料。
+- **换设备或回退前** 保存可继续编辑的稿件。导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
 
