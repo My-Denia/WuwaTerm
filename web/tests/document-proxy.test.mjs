@@ -172,7 +172,7 @@ test('mid-unit complete(partial) keeps retry_after, mid-unit complete(done) is r
   const badDone = core();
   const badDoneRes = await proxyDocumentTranslationRequest({ environment, input: { ...INPUT, max_units: 10 }, fetchImpl: badDone.fetchImpl });
   badDone.stream().push(START, sse('unit', UNIT), COMPLETE);
-  assert.match(await badDoneRes.text(), /violated schema/u);
+  assert.match(await badDoneRes.text(), /"code":"document_incomplete"/u);
   assert.equal(used(), 0);
 });
 
