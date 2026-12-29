@@ -130,8 +130,6 @@ form button:not(.secondary-button):not(.clear-input):not(.text-button):hover:not
 .finding-basis p { margin:4px 0 0; overflow-wrap:anywhere; }
 .candidate-sources ul { margin:8px 0 0; padding-left:18px; }
 .candidate-sources li,.candidate-sources span { display:block; overflow-wrap:anywhere; word-break:break-word; }
-.translation-result { margin-top:20px; padding-top:20px; border-top:1px solid var(--line); }
-.result-meta { display:flex; gap:10px; color:var(--accent); font-size:11px; }
 footer { display:flex; justify-content:space-between; gap:16px; border-top:1px solid var(--line); padding:24px 0; color:var(--subtle); font-size:11px; line-height:1.8; }
 footer p { margin:0; }
 footer div { display:flex; gap:20px; }
@@ -767,8 +765,6 @@ footer div { display:flex; gap:20px; }
 .termbase-promote-error { border-color:var(--warn-line); background:var(--warn-bg); color:var(--warn-text); }
 .document-workspace form .actions { align-items:center; }
 .review-quota p { margin:12px 0 0; color:var(--muted); font-size:12px; line-height:1.7; }
-.translation-result { margin-top:14px; padding-top:12px; }
-.translation-result .field-hint { margin-top:6px; }
 .manuscript-save-state { margin:16px 0 8px; font-size:12px; }
 
 /* Knowledge lookup (WC) and collapsible prompt references panel. */
@@ -905,6 +901,7 @@ footer div { display:flex; gap:20px; }
 .draft-stack > .segment-draft { pointer-events:none; border-color:var(--line-strong); border-radius:10px; }
 
 .quick-run { margin:6px 0 0; }
+.quick-run .translation-result { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; min-height:44px; min-width:7em; color:var(--accent); font-size:13px; }
 .quick-run button[type="submit"] { min-height:44px; padding:8px 14px; }
 @media(max-width:760px) {
   .quick-run .secondary-button { min-height:44px; padding-inline:10px; }
