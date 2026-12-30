@@ -608,3 +608,10 @@ Sites 第 66 版使用提交 `9ec861d3`，目录树与 [Web 1.0.4](https://githu
 ## 2026-12-27 · Web 1.0.7 公开站
 
 Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.0.7) 的 8df9efd 网页目录一致。部署产物来自主线 Web CI 52122185438。数据库绑定与迁移文件未变，可回退到第 68 版。
+
+## 2026-12-30 · Core 1.0.18 与 Telegram 0.20.7 生产上线
+
+- **Core 1.0.18**：北京时间 2026-12-30 15:57 生产 API 由 `1.0.0`（`d3eeb2a5`）切至 [Core 1.0.18](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.18)（`4681ca50`，运行时镜像摘要 `sha256:ecdf5755…`），停服到 `/readyz` 返回 200 耗时 5.29 秒；回退点为 Core 1.0.0 与升级前双库（镜像与双库须一起回退）。
+- **4.0.0 双库重建**：使用官方 `v1.0.18` 构建器镜像（`sha256:53ec587c…`）基于固定 4.0.0 数据（`fb2fb23e`，资源版本 4.0.8，不含语料库）重建并通过 `verify-db --require-current-builder`、`verify-kb --require-source-commit`、`verify_exact_hits.py`（500 条）、`verify_seed_terms.py` 与完整性检查：`terms.db` 8,269,824 字节、13,990 条（原 13,988 条，schema 3、`terms_builder_version` 4，SHA-256 `349de0b3…`）；`knowledge.db` 40,882,176 字节（`kb_builder_version` 6、`kb_phrases` 4,715、`kb_entities` 5,050、`parallel_corpus = absent`，SHA-256 `5192dcb6…`）。
+- **Core 上线验收**：`/readyz` 返回 200（`dictionary` / `devices` / `knowledge` 全 `ok`），`/openapi.json` 版本 `1.0.18`，`/metrics` 输出 `wuwaterm_up 1`，容器 healthy 且重启 0 次，切换后错误/警告/异常日志均为 0，`.env` 权限 600 且哈希未变，双库哈希核对一致；`/v1/knowledge/inspect` 验证声骸 → Echo、今汐 → Jinhsi、露希尔 → Lucielle 均为 `official_confirmed`，「悬丝」由旧版模糊匹配升级为官方词条 `Zapstring`；真实单句翻译（`/v1/translations`）返回 HTTP 200（`kind=llm`），「今汐和露希尔一起检查了新的声骸。」译为 `Jinhsi and Lucielle inspected the new Echo together.`；流式文档翻译（`/v1/documents/translations`，`include_drafts=true`）返回 HTTP 200 及完整 `start`/`unit`/`draft`/`segment`/`complete` 事件；公开站 `/api/meta` 返回 HTTP 200 且 `term_count` 更新为 `13990`。
+- **Telegram 0.20.7**：北京时间 2026-12-30 16:01 生产机器人由 `0.20.2`（`dbb55677`）切至 [Telegram 0.20.7](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.7)（`6a1b227d`，镜像摘要与发布包 `image.oci.tar` OCI index `sha256:ac5af46d…` 一致），停服到健康检查 `ready` 耗时 9.13 秒；回退点为 0.20.2（沿用相同配置和状态目录，单轮询进程）。`identity` 返回 `0.20.7` / `6a1b227d…`，`health` 返回 `ready`（`service_version = 1.0.18`、`poll_checked = true`、`term_count = 13990`），切换前后待投递队列为 0、回复索引 5 条不变、重启 0 次、切换后零错误日志。频道投递实测效果：不知道（切换后尚无自然频道帖到达）。
