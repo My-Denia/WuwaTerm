@@ -40,19 +40,19 @@
     {
       "id": "windows",
       "release": {
-        "version": "1.1.8",
-        "tag": "v1.1.8",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.8",
-        "source_commit": "f7b457b4372a943da9fa04b60fb43e940c1594ec",
+        "version": "1.1.10",
+        "tag": "v1.1.10",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.10",
+        "source_commit": "7903ddb5b4f53ec3c57e56ee6cbdc5d5e28ce5a1",
         "assets": [
           "manifest.json",
           "SHA256SUMS",
-          "WuwaTerm-1.1.8-windows-x64.zip"
+          "WuwaTerm-1.1.10-windows-x64.zip"
         ],
         "asset_sha256": {
-          "manifest.json": "6377583b892aaeb67a9afd1b5c84265394a887438623743d1ab9c41d1121648b",
-          "SHA256SUMS": "b3ae6f0a03fbf1112799640b1e969c5e9a7bd6e8b7084d86c90e0bad2b8810c3",
-          "WuwaTerm-1.1.8-windows-x64.zip": "876a8fc88d824b6adb88f05bbb4f20276a07e217d9f7ebca76822b5b898e260f"
+          "manifest.json": "10f53b18d3640983db9b633b5b9aa8882d8dc9ee4db3ed1c7018a1013881606c",
+          "SHA256SUMS": "7fb5bdcc7b38cdb1c23fd59a7b7e4c7bf4858e0edaf55aa7375e9ac3fc932bad",
+          "WuwaTerm-1.1.10-windows-x64.zip": "b0db6a872720b1f687cd7ed597c78de2aa7804e9d4289e2994ff579487bbdb38"
         }
       }
     },
