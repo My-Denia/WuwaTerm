@@ -68,29 +68,27 @@ import {
 } from './workbench-segment-filter.ts';
 import { directionOf } from './direction.js';
 
-type CanonicalStateRefs = Pick<
+type ImportOwnerRefs = Pick<
   WorkbenchSnapshot,
-  | 'draft'
-  | 'choices'
-  | 'reports'
-  | 'semantic'
-  | 'basis'
-  | 'formatEnvelope'
-  | 'entityProfiles'
-  | 'importedCanonical'
-  | 'downloadedCanonical'
+  'draft' | 'choices' | 'formatEnvelope' | 'entityProfiles' | 'importedCanonical' | 'downloadedCanonical'
 >;
 
-function sameCanonicalState(a: CanonicalStateRefs, b: CanonicalStateRefs): boolean {
+type CanonicalStateRefs = ImportOwnerRefs & Pick<WorkbenchSnapshot, 'reports' | 'semantic' | 'basis'>;
+
+function sameImportOwnerState(a: ImportOwnerRefs, b: ImportOwnerRefs): boolean {
   return a.draft === b.draft
     && a.choices === b.choices
-    && a.reports === b.reports
-    && a.semantic === b.semantic
-    && a.basis === b.basis
     && a.formatEnvelope === b.formatEnvelope
     && a.entityProfiles === b.entityProfiles
     && a.importedCanonical === b.importedCanonical
     && a.downloadedCanonical === b.downloadedCanonical;
+}
+
+function sameCanonicalState(a: CanonicalStateRefs, b: CanonicalStateRefs): boolean {
+  return sameImportOwnerState(a, b)
+    && a.reports === b.reports
+    && a.semantic === b.semantic
+    && a.basis === b.basis;
 }
 
 function importConfirmState(host: WorkbenchHost, cachedCanonicalHash?: string | null) {
@@ -187,7 +185,7 @@ export async function importFile(
     if (
       host.rt.docGeneration === mine
       && (wasTranslating || !translating(host))
-      && sameCanonicalState(host.getState(), startState)
+      && sameImportOwnerState(host.getState(), startState)
     ) {
       return false;
     }
@@ -195,14 +193,14 @@ export async function importFile(
     return true;
   };
   const confirmIfNeeded = async (): Promise<'overtaken' | boolean> => {
-    const beforeConfirm = host.getState();
-    const needs = await shouldConfirmImportAsync(host, liveCachedHash());
-    if (overtaken()) return 'overtaken';
-    if (!sameCanonicalState(host.getState(), beforeConfirm)) {
-      host.setState({ notice: 'importChangedDuringRead' });
-      return 'overtaken';
+    for (;;) {
+      const beforeConfirm = host.getState();
+      const needs = await shouldConfirmImportAsync(host, liveCachedHash());
+      if (overtaken()) return 'overtaken';
+      // Re-evaluate if background review results (reports/semantic/basis) landed
+      // while hashing, without aborting the user's import.
+      if (sameCanonicalState(host.getState(), beforeConfirm)) return needs;
     }
-    return needs;
   };
   try {
     const bytes = await file.arrayBuffer();
@@ -357,7 +355,7 @@ export async function importFile(
     replaceWithWorkfile(host, pendingWorkfile);
     return { status: 'imported' };
   } catch (cause) {
-    if (!host.rt.disposed && host.rt.importAttempt === attempt && host.rt.docGeneration === mine && sameCanonicalState(host.getState(), startState)) {
+    if (!host.rt.disposed && host.rt.importAttempt === attempt && host.rt.docGeneration === mine && sameImportOwnerState(host.getState(), startState)) {
       host.setState({ error: errorFrom(cause, 'importInvalid') });
     }
     return { status: 'error' };

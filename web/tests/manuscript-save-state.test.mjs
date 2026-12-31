@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalDigestAsync, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
 import { sha256Hex, sha256HexAsync } from '../lib/sha256.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import { candidate, fixture } from './fixtures/manuscript.mjs';
+import { candidate, fixture, freshApiReport } from './fixtures/manuscript.mjs';
 
 const blank = { source: '', target: '', direction: 'en', alignments: null, choices: [], history: [] };
 
@@ -329,5 +329,113 @@ test('importFile aborts instead of overwriting when entityProfiles change during
   } finally {
     subtle.digest = origDigest;
     doc.dispose();
+  }
+});
+
+test('background review completing during pending file read or async confirmation digest does not trigger importChangedDuringRead and preserves reports on undo', async () => {
+  const fileOf = (name, text, gate) => {
+    const bytes = new TextEncoder().encode(text);
+    return {
+      name,
+      size: bytes.byteLength,
+      arrayBuffer: async () => {
+        if (gate) await gate;
+        return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      },
+    };
+  };
+
+  const reviewed = fixture('今汐。', 'Jinhsi.', 'en');
+  const apiReport = freshApiReport(reviewed.report);
+  let releaseCheck;
+  const post = async () => {
+    await new Promise(resolve => { releaseCheck = resolve; });
+    return { response: new Response(null, { status: 200 }), value: apiReport };
+  };
+
+  // Case 1: in-flight review completes while file.arrayBuffer() is pending.
+  const doc1 = createWorkbenchController({ initialMode: 'manuscript', post });
+  doc1.editText('source', reviewed.source);
+  doc1.editText('target', reviewed.target);
+  const checkPromise = doc1.check();
+  let releaseRead;
+  const readGate = new Promise(resolve => { releaseRead = resolve; });
+  const incomingJson = serializeWorkfile({
+    source: '长离。', target: 'Changli.', direction: 'en', alignments: null, choices: [], history: [],
+  });
+  const importPromise = doc1.importFile(fileOf('file-b.json', incomingJson, readGate));
+
+  // Wait until check() is waiting on post, then let review finish before file read completes.
+  for (let i = 0; i < 20 && !releaseCheck; i += 1) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(releaseCheck);
+  releaseCheck();
+  await checkPromise;
+  assert.equal(doc1.getSnapshot().reports.length, 1);
+
+  releaseRead();
+  const outcome1 = await importPromise;
+  assert.equal(outcome1.status, 'needs_confirm_workfile');
+  assert.notEqual(doc1.getSnapshot().notice, 'importChangedDuringRead');
+  doc1.replaceWithWorkfile(outcome1.pendingWorkfile);
+  assert.equal(doc1.getSnapshot().draft.source, '长离。');
+  doc1.undo();
+  assert.equal(doc1.getSnapshot().draft.source, '今汐。');
+  assert.equal(doc1.getSnapshot().reports.length, 1);
+  doc1.dispose();
+
+  // Case 2: in-flight review completes during async canonicalDigestAsync() on an otherwise clean imported baseline.
+  let releaseCheck2;
+  const post2 = async () => {
+    await new Promise(resolve => { releaseCheck2 = resolve; });
+    return { response: new Response(null, { status: 200 }), value: apiReport };
+  };
+  const doc2 = createWorkbenchController({ initialMode: 'manuscript', post: post2 });
+  const cleanBaseline = serializeWorkfile({
+    source: reviewed.source, target: reviewed.target, direction: 'en', alignments: null, choices: [], history: [],
+  });
+  assert.equal((await doc2.importFile(fileOf('baseline.json', cleanBaseline))).status, 'imported');
+  assert.equal(doc2.getSnapshot().reports.length, 0);
+
+  const subtle = globalThis.crypto.subtle;
+  const origDigest = subtle.digest.bind(subtle);
+  let releaseDigest;
+  let digestEntered;
+  let gateActive = true;
+  const digestEnteredPromise = new Promise(resolve => { digestEntered = resolve; });
+  const digestGate = new Promise(resolve => { releaseDigest = resolve; });
+  subtle.digest = async (...args) => {
+    if (gateActive) {
+      gateActive = false;
+      digestEntered();
+      await digestGate;
+    }
+    return origDigest(...args);
+  };
+
+  try {
+    const checkPromise2 = doc2.check();
+    for (let i = 0; i < 20 && !releaseCheck2; i += 1) await new Promise(resolve => setTimeout(resolve, 5));
+    assert.ok(releaseCheck2);
+
+    const importPromise2 = doc2.importFile(fileOf('next.txt', '全新原文。'));
+    await digestEnteredPromise;
+
+    // Review finishes while canonicalDigestAsync() is paused.
+    releaseCheck2();
+    await checkPromise2;
+    assert.equal(doc2.getSnapshot().reports.length, 1);
+
+    releaseDigest();
+    const outcome2 = await importPromise2;
+    assert.equal(outcome2.status, 'needs_confirm_text');
+    assert.notEqual(doc2.getSnapshot().notice, 'importChangedDuringRead');
+    doc2.replaceWithText(outcome2.pendingText);
+    assert.equal(doc2.getSnapshot().draft.source, '全新原文。');
+    doc2.undo();
+    assert.equal(doc2.getSnapshot().draft.source, reviewed.source);
+    assert.equal(doc2.getSnapshot().reports.length, 1);
+  } finally {
+    subtle.digest = origDigest;
+    doc2.dispose();
   }
 });
