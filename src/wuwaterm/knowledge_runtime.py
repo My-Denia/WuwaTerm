@@ -1081,6 +1081,24 @@ class KnowledgeRuntime:
         finally:
             session.__exit__(None, None, None)
 
+    def query_atomic_facts(
+        self, service: TermService, revision: str,
+        paragraphs: Sequence[tuple[str, Sequence[str]]],
+    ) -> tuple[StructuredEntityFact, ...]:
+        """Prompt admission runs after lexical retrieval. Never mix revisions."""
+        try:
+            with self._query_session(service) as (reader, current):
+                if revision == current:
+                    if not getattr(reader, "has_atomic_facts", False):
+                        return ()
+                    return reader.query_atomic_facts(paragraphs)
+        except (KnowledgeUnavailableError, KnowledgeBaseError, sqlite3.Error, ValueError):
+            self._logger.warning("atomic fact lookup failed; keeping lexical knowledge only")
+        scope = _read_scope.get()
+        if scope is not None:
+            scope.cacheable = False
+        return ()
+
     def query_candidates_with_revision(
         self,
         service: TermService,
@@ -1170,7 +1188,9 @@ class KnowledgeRuntime:
         # the whole request first and applies the one count/scalar budget after
         # that, so a phrase it would reject cannot take the place of one it
         # would keep.
-        if not candidates and not structured_facts:
+        if not candidates and not structured_facts and not (
+            (locked_surfaces or reference_surfaces) and getattr(reader, "has_atomic_facts", False)
+        ):
             return DomainKnowledgeCandidatesResult()
         return DomainKnowledgeCandidatesResult(
             candidates=tuple(candidates),

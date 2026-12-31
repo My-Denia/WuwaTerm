@@ -34,6 +34,7 @@ from .domain_knowledge import (
     EvidenceTier,
     KnowledgeDecisionReason,
     RetrievalChannel,
+    StructuredEntityFact,
     TRUST_TIERS,
     TrustTier,
     evaluate_knowledge_admission,
@@ -86,7 +87,7 @@ KB_BUILDER_VERSION = "6"
 # Bump when the builder produces different rows from the same official data.
 # It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
 # the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
-KB_CONTENT_VERSION = "11"
+KB_CONTENT_VERSION = "12"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
@@ -230,12 +231,15 @@ EXPECTED_KB_CORPUS_TABLES = (
 )
 # The full v5 shape (core plus the opt-in corpus) and the current full shape.
 EXPECTED_KB_LEGACY_TABLES = EXPECTED_KB_CORE_TABLES | EXPECTED_KB_CORPUS_TABLES
-EXPECTED_KB_ALL_TABLES = EXPECTED_KB_LEGACY_TABLES | EXPECTED_KB_STRUCTURED_TABLES
+EXPECTED_KB_ATOMIC_TABLES = frozenset({"kb_atomic_facts", "kb_atomic_anchors"})
+EXPECTED_KB_ALL_TABLES = EXPECTED_KB_LEGACY_TABLES | EXPECTED_KB_STRUCTURED_TABLES | EXPECTED_KB_ATOMIC_TABLES
 # Every legal artifact shape: the corpus is opt-in and an older artifact may
 # predate the structured tables.
 EXPECTED_KB_TABLE_SHAPES = frozenset(
     {
         EXPECTED_KB_ALL_TABLES,
+        EXPECTED_KB_ALL_TABLES - EXPECTED_KB_CORPUS_TABLES,
+        EXPECTED_KB_LEGACY_TABLES | EXPECTED_KB_STRUCTURED_TABLES,
         EXPECTED_KB_CORE_TABLES | EXPECTED_KB_STRUCTURED_TABLES,
         EXPECTED_KB_LEGACY_TABLES,
         EXPECTED_KB_CORE_TABLES,
@@ -382,6 +386,23 @@ CREATE VIRTUAL TABLE IF NOT EXISTS parallel_fts USING fts5(
 # builder carries them; a v5 artifact does not, and the reader treats them as
 # optional so it keeps serving the older evidence.
 KB_STRUCTURED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS kb_atomic_facts (
+  fact_id TEXT PRIMARY KEY,
+  category TEXT NOT NULL CHECK(category IN ('favor_address', 'combat_branch', 'combat_mechanic')),
+  fact_text TEXT NOT NULL CHECK(length(fact_text) BETWEEN 1 AND 75),
+  anchor_keys TEXT NOT NULL,
+  context_keywords TEXT NOT NULL,
+  priority INTEGER NOT NULL,
+  source_key TEXT NOT NULL,
+  subject_zh TEXT NOT NULL,
+  subject_en TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS kb_atomic_anchors (
+  anchor_key TEXT NOT NULL,
+  fact_id TEXT NOT NULL REFERENCES kb_atomic_facts(fact_id),
+  PRIMARY KEY(anchor_key, fact_id)
+) WITHOUT ROWID;
+
 CREATE TABLE IF NOT EXISTS kb_dossiers (
   card_id TEXT PRIMARY KEY,
   entity_id TEXT NOT NULL,
@@ -1233,6 +1254,7 @@ class KnowledgeBaseReader:
                     f"{KB_PARALLEL_CORPUS_METADATA_KEY}={corpus_marker!r} disagrees "
                     "with the knowledge database table set"
                 )
+        self.has_atomic_facts = EXPECTED_KB_ATOMIC_TABLES <= existing_tables
         present_structured = EXPECTED_KB_STRUCTURED_TABLES & existing_tables
         if present_structured and present_structured != EXPECTED_KB_STRUCTURED_TABLES:
             raise KnowledgeBaseError(
@@ -1406,6 +1428,55 @@ class KnowledgeBaseReader:
         )
         self._exploration_tools_cache = tools
         return tools
+
+    def query_atomic_facts(
+        self, paragraphs: Sequence[tuple[str, Sequence[str]]],
+    ) -> tuple[StructuredEntityFact, ...]:
+        """Rank within confirmed paragraphs, counting bilingual aliases only once."""
+        if not self.has_atomic_facts:
+            return ()
+        ranked: dict[str, tuple[int, int, str, StructuredEntityFact]] = {}
+        for text, surfaces in paragraphs:
+            hits = {s.casefold(): s for s in surfaces}
+            for chunk in _iter_chunks(sorted(hits), _SQL_IN_CHUNK):
+                marks = ",".join("?" for _ in chunk)
+                rows = self._conn.execute(
+                    "SELECT * FROM kb_atomic_facts WHERE fact_id IN "
+                    f"(SELECT fact_id FROM kb_atomic_anchors WHERE anchor_key IN ({marks}))",
+                    chunk,
+                )
+                for row in rows:
+                    groups = json.loads(row["anchor_keys"])
+                    matched = [next((hits[k] for k in names if k in hits), None) for names in groups]
+                    # A speaker alone cannot authorize an absent subject's title.
+                    if not matched[0]:
+                        continue
+                    keywords = sum(
+                        bool(re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", text, re.I))
+                        if k.isascii() else k in text
+                        for k in json.loads(row["context_keywords"])
+                    )
+                    overlap = sum(bool(s) for s in matched) + keywords
+                    if overlap < 2:
+                        continue
+                    fid = row["fact_id"]
+                    fact = StructuredEntityFact(
+                        entity_id=f"atomic:{fid}", surface=matched[0], hint=row["fact_text"],
+                        zh=row["subject_zh"], en=row["subject_en"],
+                        entity_type=row["category"], anchored=True,
+                    )
+                    rank = (-row["priority"], -overlap, fid, fact)
+                    if fid not in ranked or rank[:3] < ranked[fid][:3]:
+                        ranked[fid] = rank
+        selected: list[StructuredEntityFact] = []
+        remaining = 160
+        for _, _, _, fact in sorted(ranked.values(), key=lambda item: item[:3]):
+            if len(fact.hint) <= remaining and fact.hint not in {f.hint for f in selected}:
+                selected.append(fact)
+                remaining -= len(fact.hint) + 1
+                if len(selected) == 2:
+                    break
+        return tuple(selected)
 
     def query_surface_prior(
         self, surface: str, *, script: str | None = None

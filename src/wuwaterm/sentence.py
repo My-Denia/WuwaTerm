@@ -782,6 +782,7 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None,
         kb_candidates: Sequence[DomainKnowledgeCandidate],
+        knowledge_revision: str | None = None,
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
@@ -805,6 +806,11 @@ class SentenceTranslator:
             context_domain_knowledge_candidates=context_kb,
             context=context,
             official_names=self._official_names(snapshot.entries),
+            atomic_lookup=(
+                (lambda paragraphs: self._knowledge_runtime.query_atomic_facts(
+                    self.service, knowledge_revision, paragraphs
+                )) if knowledge_revision else None
+            ),
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
@@ -852,6 +858,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
+            knowledge_revision=kb_result.knowledge_revision,
             single_newline_paragraphs=single_nl,
         )
         return _PreparedUnit(text, locked, kb_result, knowledge)
@@ -1839,6 +1846,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
+            knowledge_revision=kb_result.knowledge_revision,
             segment_offsets=_protected_segment_offsets(protected),
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
@@ -2241,6 +2249,7 @@ class SentenceTranslator:
         knowledge = self._assemble_domain_knowledge(
             source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
+            knowledge_revision=kb_revision,
             structured_facts=merged_facts, single_newline_paragraphs=False,
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
