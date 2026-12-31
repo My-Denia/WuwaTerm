@@ -631,3 +631,7 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - **生产 API** 已切至 1.0.20（`sha256:6b78b23f…`）。同版构建器（`sha256:2f00039d…`）按新指纹 `f6da30a1…` 重建 4.0.0 双库（`terms.db` `349de0b3…`、`knowledge.db` `7f558709…`），通过 `verify_db`、`verify_seed_terms`、`verify_exact_hits`（500 条）和 `verify_knowledge_db`。回退点为 1.0.19 镜像和升级前双库。
 - **Telegram** [v0.20.9](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.9)（`5d183343`）已接管生产轮询，`channel_queue.json` 已无损迁移至 SQLite，回环 HTTP 可达 Core 1.0.20。未发送测试消息。
 - **上线验收** `/readyz` 返回 HTTP 200（`dictionary`、`devices`、`knowledge` 均为 `ok`），`/openapi.json` 版本为 1.0.20。两项服务均无重启和错误日志。
+
+## 2026-12-31 Telegram 0.20.10
+
+生产机器人从 [0.20.9](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.9) 升至 [0.20.10](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.10) 时，频道队列从 WAL 自动无损迁移至单文件 SQLite（`DELETE` + `EXTRA`）。完整性检查返回 `ok`，未残留 `-wal` 或 `-shm` 文件。`operations health` 返回 `ready`，验收时容器重启次数和错误日志条数均为 0。
