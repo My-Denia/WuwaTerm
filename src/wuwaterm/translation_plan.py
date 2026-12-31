@@ -1700,11 +1700,15 @@ def assemble_domain_knowledge(
     locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+    evidence = (
+        PromptEvidence(source_text, single_newline_paragraphs, merged_kb)
+        if merged_kb or atomic_facts else None
+    )
     # Hard locks are already confirmed, even when the model input only has
     # placeholders. Personal glossary references never enter this filter.
     if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
         _document_scope(source_text, context), refs, merged_kb, official_names
-    ):
+    ) and not (evidence and evidence.corroborated):
         refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
         # Keep independently reliable complete names eligible for ordinary
         # prompt admission. An isolated alias cannot authorize its parent.
@@ -1724,10 +1728,8 @@ def assemble_domain_knowledge(
     )
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
     confirmed_spans: set[tuple[int, int]] = set()
-    evidence = None
     selections = None
-    if merged_kb or atomic_facts:
-        evidence = PromptEvidence(source_text, single_newline_paragraphs)
+    if evidence is not None:
         selections = _prompt_reference_selections(
             locked_source, locks, refs, to_chinese=to_chinese
         )
@@ -1783,6 +1785,20 @@ def assemble_domain_knowledge(
             confirmed_spans,
         )
         structured_facts = (*structured_facts, *selected_facts)
+        if to_chinese:
+            for fact in selected_facts:
+                if fact.entity_type != "favor_address" or not fact.zh or not fact.en:
+                    continue
+                matches = [r for r in refs if r.source.casefold() == fact.en.casefold()]
+                if len(matches) != 1 or matches[0].category != "speaker" or matches[0].zh == fact.zh:
+                    continue
+                speaker = replace(matches[0], reason="ambiguous_alternative")
+                refs = tuple(speaker if r is matches[0] else r for r in refs)
+                refs += (replace(speaker, zh=fact.zh),)
+            if selections and selections.coerced_refs != refs:
+                selections = _prompt_reference_selections(
+                    locked_source, locks, refs, to_chinese=True
+                )
     kb_render = render_compact_domain_knowledge(
         selected_kb,
         to_chinese=to_chinese,

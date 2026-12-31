@@ -35,6 +35,7 @@ from .domain_knowledge import (
     is_canonical_official_surface,
     is_homograph_risk_surface,
 )
+from .english_plural import plural_forms
 from .knowledge_db import (
     DEFAULT_MAX_CONTEXT_EN_SCALARS as DEFAULT_MAX_CONTEXT_EN_SCALARS,
     DEFAULT_MAX_CONTEXT_ZH_SCALARS as DEFAULT_MAX_CONTEXT_ZH_SCALARS,
@@ -366,30 +367,30 @@ def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
 
 # One guide can name more phrases than the 512 patterns ``re`` keeps.
 @lru_cache(maxsize=2048)
-def _latin_phrase_pattern(phrase: str) -> re.Pattern[str] | None:
+def _latin_phrase_pattern(phrase: str, to_chinese: bool) -> re.Pattern[str] | None:
     words = _EN_PHRASE_TOKEN_RE.findall(phrase)
     if not words:
         return None
+    parts = [re.escape(word) for word in words]
+    if to_chinese and len(words) > 1:
+        for plural in plural_forms(words[-1]):
+            parts[-1] += "(?:" + re.escape(plural[len(words[-1]):]) + ")?"
     return re.compile(
         r"(?<![A-Za-z0-9])"
-        + r"[^A-Za-z0-9\r\n]+".join(re.escape(word) for word in words)
+        + r"[^A-Za-z0-9\r\n]+".join(parts)
         + r"(?![A-Za-z0-9])",
         re.IGNORECASE,
     )
 
 
-def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
-    pattern = _latin_phrase_pattern(phrase)
-    return () if pattern is None else tuple(m.span() for m in pattern.finditer(text))
-
-
 def _phrase_source_spans(
-    text: str, surface: str, *, folded_text: str | None = None
+    text: str, surface: str, *, folded_text: str | None, to_chinese: bool
 ) -> tuple[tuple[int, int], ...]:
     if any(is_cjk_character(char) for char in surface):
         folded = fold_hant(text) if folded_text is None else folded_text
         return _literal_spans(folded, fold_hant(surface))
-    return _latin_phrase_spans(text, surface)
+    pattern = _latin_phrase_pattern(surface, to_chinese)
+    return () if pattern is None else tuple(m.span() for m in pattern.finditer(text))
 
 
 def _is_single_lowercase_latin_word(surface: str) -> bool:
@@ -419,7 +420,7 @@ def _official_phrase_candidates(
     if to_chinese is None:
         return ()
     folded_text = None if to_chinese else fold_hant(text)
-    phrases = reader.query_phrases(text, folded_text=folded_text)
+    phrases = reader.query_phrases(text, folded_text=folded_text, to_chinese=to_chinese)
     if not phrases:
         return ()
 
@@ -472,7 +473,7 @@ def _official_phrase_candidates(
         if source in seen_sources:
             continue
         seen_sources.add(source)
-        spans = _phrase_source_spans(text, source, folded_text=folded_text)
+        spans = _phrase_source_spans(text, source, folded_text=folded_text, to_chinese=to_chinese)
         uncovered = tuple(
             span for span in spans if not is_span_covered(span, covered_spans)
         )
@@ -528,7 +529,7 @@ def _official_phrase_candidates(
                         matched_source_spans=tuple(group_spans),
                         evidence_tier="exact_surface",
                         surface_coverage=1.0,
-                        matched_char_len=len(source),
+                        matched_char_len=len(source_as_written),
                         matched_probe_count=1,
                         requires_domain_context=True,
                     ),
