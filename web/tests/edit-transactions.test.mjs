@@ -444,13 +444,14 @@ test('a repeated insertion moves the existing review suggestion with its aligned
   const semantic = emptySemantic();
   semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
+  const priorId = units(draft)[0].id;
   doc.editText('target', 'aaa', {
     typed: { base: draft.target, ranges: [{ from: 0, to: 0, insert: 'a' }] },
   });
   const state = doc.getSnapshot();
   const span = state.semantic.placed[0].live.target_span;
   assert.deepEqual(span, { start: 1, end: 2, text: 'a' });
-  assert.equal(units(state.draft)[0].id, units(draft)[0].id);
+  assert.equal(units(state.draft)[0].id, priorId);
   doc.dispose();
 });
 
@@ -503,12 +504,16 @@ test('52 typed characters use one native step and pending imports release their 
   const current = () => documentOf(doc.getSnapshot().draft);
   const handle = current().session;
   const start = handle.saveStateJson(true);
+  let first;
   for (let i = 0; i < MAX_UNDO + 2; i++) {
+    if (i === 1) first = current();
     const base = current().source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
+  assert.equal(first.step, current().step);
+  assert.throws(() => first.session, /Stale manuscript/);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);
   doc.undo();
   assert.equal(current().session, handle);
@@ -555,5 +560,40 @@ test('typing at the end of a packed unit invalidates its window without reading 
     if (action.op === 'review_slice') assert.ok(action.to <= 32);
     if (action.op === 'review_keys') assert.ok(action.ranges?.length <= 32);
   }
+  doc.dispose();
+});
+
+test('cold choice windows project from the original coordinates and reject stale lazy reads', () => {
+  const draft = { ...LONG_DRAFT };
+  const long = checkedLong({ ...draft });
+  const choice = { source_span: { start: 10, end: 11, text: '乙' }, choice: 'not_a_term', candidate: null, offered: [], confirmed: true };
+  long.records[1].choices = [choice];
+  const doc = createWorkbenchController();
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
+  const first = documentOf(draft);
+  const base = draft.source;
+  const ranges = [{ from: 1, to: 1, insert: '字' }, { from: 1305, to: 1305, insert: '文' }];
+  const text = ranges.reduceRight((s, r) => s.slice(0, r.from) + r.insert + s.slice(r.to), base);
+  doc.editText('source', text, { typed: { base, ranges } });
+  assert.throws(() => first.session, /Stale manuscript/);
+  const updated = doc.getSnapshot().semantic.long;
+  assert.deepEqual(updated.history, []);
+  assert.deepEqual(updated.records[1].choices.map(c => c.source_span), [{ start: 11, end: 12, text: '乙' }]);
+  doc.dispose();
+});
+
+test('re-pairing an imported semantic result checks its original uncached window', () => {
+  const draft = { source: '甲。\n乙。', target: 'A.\nB.', direction: 'en', alignments: null };
+  const semantic = emptySemantic();
+  semantic.results.push({
+    id: 'first', direction: 'en', sentSource: draft.source, sentTarget: draft.target,
+    region: { source: { start: 0, end: 5 }, target: { start: 0, end: 5 } },
+  });
+  semantic.placed.push({ resultId: 'first', stale: false });
+  const doc = createWorkbenchController();
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
+  assert.equal(doc.recordAlignment({ start: 0, end: 2, text: '甲。' }, { start: 3, end: 5, text: 'B.' }), true);
+  assert.equal(doc.getSnapshot().semantic.results[0].invalid, true);
+  assert.equal(doc.getSnapshot().semantic.placed[0].stale, true);
   doc.dispose();
 });

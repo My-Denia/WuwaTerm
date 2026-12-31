@@ -12,10 +12,10 @@ test('unlinking just the neighbouring pair keeps the stale machine range pending
   ];
   const doc = edit(Document.seed(source, target, units), 'source', 0, 1, '改');
   const alignments = units.map(({ start, end, left, right }) => ({ source: { start, end }, target: { start: left, end: right } }));
+  const pending = plan(doc).pending;
   const after = realign(doc, [alignments[1]], 'release');
   assert.deepEqual(plan(after).unresolved, [[8, 10]]);
   assert.equal(after.target, target);
-  const pending = plan(doc).pending;
   assert.ok(pending.length);
   assert.deepEqual(plan(after).pending, pending);
 });

@@ -1416,3 +1416,58 @@ test('matching a protected line or a memory entry does not reauthor another occu
   assert.deepEqual(body.done.map(row => row.origin), ['human', 'machine', 'machine']);
   assert.equal(reads, 0);
 });
+
+test('cancelled TM replacement releases its preview without touching the live session', async t => {
+  const { Document } = await import('../lib/ownership.ts');
+  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const { s1, s2, s3, entries } = buildEntries();
+  let proceed;
+  const pending = new Promise(resolve => { proceed = resolve; });
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript', initialCapabilities: [],
+    getTmEntries: () => entries, resolveTmAutoReuseBasis: async () => BASIS,
+    fetchCapabilities: () => pending,
+  });
+  doc.editText('source', [s1, s2, s3].join('\n\n'));
+  doc.editText('target', 'Keep this');
+  const live = documentOf(doc.getSnapshot().draft).session;
+  const open = Document.open;
+  let preview;
+  t.mock.method(Document, 'open', (...args) => {
+    const doc = open(...args);
+    preview = doc.session;
+    return doc;
+  });
+  const replacing = doc.replaceTranslationByRun();
+  await new Promise(setImmediate);
+  assert.ok(preview && preview !== live);
+  doc.undo();
+  proceed([]);
+  await replacing;
+  assert.throws(() => preview.unitStats(), /freed/);
+  assert.equal(documentOf(doc.getSnapshot().draft).session, live);
+  assert.equal(live.request({ op: 'text', side: 'target' }), 'Keep this');
+  doc.dispose();
+  assert.throws(() => live.unitStats(), /freed/);
+});
+
+test('a replacement with no writable scope frees the preview before returning', async t => {
+  const { Document } = await import('../lib/ownership.ts');
+  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  doc.editText('source', '原文');
+  doc.editText('target', 'Keep this');
+  const live = documentOf(doc.getSnapshot().draft).session;
+  const open = Document.open;
+  let preview;
+  t.mock.method(Document, 'open', (...args) => {
+    const copy = open(...args);
+    preview = copy.session;
+    t.mock.method(preview, 'plan', () => ({ pending: [], omitted: [[0, 2]], unresolved: [] }));
+    return copy;
+  });
+  await doc.replaceTranslationByRun();
+  assert.throws(() => preview.unitStats(), /freed/);
+  assert.equal(live.request({ op: 'text', side: 'target' }), 'Keep this');
+  doc.dispose();
+});

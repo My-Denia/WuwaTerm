@@ -296,6 +296,17 @@ type Origins = { keys: (string | null)[]; index: Map<string, number> };
 type ReviewInputs = { whole: Alignment[] | null; long: boolean; items: SegmentInput[]; version: string };
 const infoCache = new WeakMap<object, WeakRef<ReviewInputs>>();
 const sentWindows = new WeakMap<object, Origins>();
+// Keep just the old bases of user decisions. A lazy page loaded after the
+// next edit describes different coordinates, even for a coalesced step.
+const choiceBases = new WeakMap<object, Map<number, number>>();
+export function captureChoiceBases(draft: Draft, long: LongState) {
+  if (!long.records.length) return;
+  const bases = new Map<number, number>();
+  for (const r of long.records) {
+    if (r.choices.length) bases.set(r.index, segmentInputs(draft).items[r.index]!.range.source_start);
+  }
+  if (bases.size) choiceBases.set(documentOf(draft).revision, bases);
+}
 
 // Capture the dispatch partition before the first await. Structure checks
 // use a different partition of the same session.
@@ -353,7 +364,7 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
       const item: SegmentInput = {
         pair, range, sourceHash, targetHash,
         get sourceKey() {
-          sourceKeys ??= session.reviewKeysForRanges(page.pairs.map(({ source: s }) => [[s.core_start, s.core_end], [0, 0]]));
+          sourceKeys ??= doc.session.reviewKeysForRanges(page.pairs.map(({ source: s }) => [[s.core_start, s.core_end], [0, 0]]));
           return sourceKeys[j] ?? null;
         },
         get sourceCore() { return source ??= slice(sourceIndex ??= offsets(draft.source), range.source_start, range.source_end); },
@@ -762,10 +773,10 @@ export function applyReviewEdit(
     return used.has(i) ? [] : r.choices.map(choice => ({ r, choice }));
   });
   if (loose.length) {
-    const previous = segmentInputs(before).items;
+    const previous = choiceBases.get(documentOf(before).revision);
     const moved = doc.query<[number, number, boolean][]>({
       op: 'review_positions', edits, ranges: loose.map(({ r, choice: { source_span: s } }) => {
-        const base = previous[r.index]?.range.source_start ?? 0;
+        const base = previous?.get(r.index) ?? segmentInputs(before).items[r.index]!.range.source_start;
         return [base + s.start, base + s.end];
       }),
     });
@@ -1712,13 +1723,20 @@ export function prioritizeTargetedSegments(draft: Draft, state: TargetedReviewSt
   const { items } = segmentInputs(draft);
   const flagged: TargetedSegmentFlag[] = [];
   const results: TargetedReviewState['results'] = {};
+  // The previous partition is no longer readable after an edit. Resolve
+  // its already dispatched keys against the current, checkable windows.
+  const previous = state.draft && directionOf(state.draft) === directionOf(draft) ? state.draft : null;
+  const same = previous && sameOwnershipForPairing(draft, previous);
+  const prior = previous && !same ? reviewOrigins(previous).index : null;
+  const keys = prior ? reviewOrigins(draft).keys : [];
   let checked = 0;
   let unchecked = 0;
   items.forEach((item, index) => {
     const status = checkable(item);
     if (!status) return;
-    const sent = state.draft && resolveReviewWindow(draft, index, state.draft, status);
-    const hit = sent === null ? undefined : state.results[`s${sent}`];
+    const key = keys[index];
+    const sent = same ? index : key ? prior?.get(key) : undefined;
+    const hit = sent === undefined ? undefined : state.results[`s${sent}`];
     if (hit === undefined) { unchecked += 1; return; }
     results[`s${index}`] = hit;
     checked += 1;

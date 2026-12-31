@@ -10,7 +10,7 @@ import { bisectRight } from './ownership.ts';
 import { changesOf, documentOf, followDraft, hasDocument } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
-import { emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
+import { captureChoiceBases, emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
 import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
@@ -155,12 +155,14 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
  * @param {any} after
  * @param {import('./workbench-model.ts').DraftEditSplices} [splices]
  * @param {import('./ownership.ts').PairAction} [pairing]
+ * @param {Map<number, any>} [checked]
  */
-export function mapSemanticEdit(state, before, after, splices, pairing) {
+export function mapSemanticEdit(state, before, after, splices, pairing, checked) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
   if (splices && full(before) && full(after) && !hasDocument(after)) {
+    if (state.long) captureChoiceBases(before, state.long);
     followDraft(before, after, () => ({
       source: changesOf(splices.source, after.source), target: changesOf(splices.target, after.target),
     }));
@@ -179,7 +181,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
       // AI check on the very same two ranges. Term requests do use links.
       const retained = pairing === 'confirm'
         ? new Set([...currentResults(after, state.results).values()].map(r => r.id))
-        : new Set([...currentResults(before, state.results)]
+        : new Set([...(checked ?? currentResults(before, state.results))]
           .filter(([index]) => resolveReviewWindow(before, index, after) !== null).map(([, r]) => r.id));
       if (retained.size !== state.results.length) return {
         ...state, long,

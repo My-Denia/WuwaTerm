@@ -88,7 +88,8 @@ export function useTmWorkspace(options: {
   );
 
   const tmSegmentInput = useMemo(() => ({ draft, tmCursor }), [draft, tmCursor]);
-  const deferredTmSegmentInput = useDeferredValue(tmSegmentInput);
+  const lagging = useDeferredValue(tmSegmentInput);
+  const deferredTmSegmentInput = lagging.draft === draft ? lagging : tmSegmentInput;
   const activeTmSegment = useMemo(
     () => resolveActiveSegment(deferredTmSegmentInput.draft, deferredTmSegmentInput.tmCursor),
     [deferredTmSegmentInput],

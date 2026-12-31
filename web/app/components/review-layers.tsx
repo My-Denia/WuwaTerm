@@ -356,7 +356,8 @@ export const StructureLayer = memo(function StructureLayer({ doc, snapshot, lang
   const [collapsed, setCollapsed] = useState(false);
   const enabled = Boolean(capabilities?.includes(CAPABILITY_STRUCTURE_CHECK));
   const layerInput = useMemo(() => ({ draft, structure }), [draft, structure]);
-  const deferred = useDeferredValue(layerInput);
+  const lagging = useDeferredValue(layerInput);
+  const deferred = lagging.draft === draft ? lagging : layerInput;
   const compute = active && enabled;
   const plan = useMemo(
     () => (compute && !collapsed ? structurePlan(deferred.draft) : EMPTY_STRUCTURE_PLAN),
@@ -459,7 +460,8 @@ export const TargetedReviewLayer = memo(function TargetedReviewLayer({ doc, snap
   const layerInput = useMemo(() => ({
     draft, targetedReview, semantic, basis, reviewFeatures,
   }), [draft, targetedReview, semantic, basis, reviewFeatures]);
-  const deferred = useDeferredValue(layerInput);
+  const lagging = useDeferredValue(layerInput);
+  const deferred = lagging.draft === draft ? lagging : layerInput;
   const compute = active && enabled;
   const summary = useMemo(
     () => (compute && deferred.targetedReview.draft ? prioritizeTargetedSegments(deferred.draft, deferred.targetedReview) : EMPTY_TARGETED_SUMMARY),
