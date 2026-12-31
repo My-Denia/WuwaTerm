@@ -1906,7 +1906,7 @@
       "alias_surface": "守岸",
       "lang": "zh",
       "alias_kind": "community_abbrev",
-      "requires_domain_context": false,
+      "requires_domain_context": true,
       "provenance": "community_curated:wutheringwaves-v3.7",
       "note": "守岸人中文简称"
     },

@@ -141,6 +141,7 @@ class EntitySpec:
     en: str
     trust_tier: TrustTier = "official_authoritative"
     context_gloss: str = ""
+    index_english: bool = True
 
 
 @dataclass(frozen=True)
@@ -1070,10 +1071,13 @@ def extract_knowledge_records(
     # Packaged player vocabulary has no official entity to alias. Keep it
     # separate from the official name and nickname derivations above.
     if properties:
-        for key, zh, en in json.loads(read_community_expressions()):
+        for key, zh, en, *options in json.loads(read_community_expressions()):
+            direction = options[0] if options else "both"
+            if len(options) > 1 or direction not in ("both", "zh_to_en"):
+                raise KnowledgeBuildError(f"invalid community expression direction for {key}")
             add_entity(EntitySpec(
                 f"community:{key}", "community_expression", "community_expressions.json",
-                key, zh, en, "community_curated",
+                key, zh, en, "community_curated", index_english=direction == "both",
             ))
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
     return (
@@ -1759,7 +1763,9 @@ def create_knowledge_database(
                     spec.zh,
                     spec.en,
                     normalize_text(spec.zh),
-                    normalize_text(spec.en),
+                    # Exact-only community terms can keep English as a target
+                    # without making it a source lookup key.
+                    normalize_text(spec.en) if spec.index_english else "",
                     spec.trust_tier,
                     spec.context_gloss,
                 )

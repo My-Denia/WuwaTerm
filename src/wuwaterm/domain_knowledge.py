@@ -2287,6 +2287,29 @@ def evaluate_knowledge_admission(
                 rejected_homograph = True
         validated = locally_validated
 
+    # Resolve competing phrases only after local validation. Prefer longer
+    # names, breaking ties in score order, without reordering the budget queue.
+    phrase_indices = [
+        i for i, (c, _, spans, _) in enumerate(validated)
+        if c.policy.surface_kind == "phrase" and spans
+    ]
+    claimed: list[tuple[int, int]] = []
+    suppressed: set[int] = set()
+    for i in sorted(phrase_indices, key=lambda i: -len(validated[i][0].source_surface)):
+        phrase, exact, spans, pair = validated[i]
+        kept = tuple(
+            (start, end) for start, end in spans
+            if not any(start < b and a < end for a, b in claimed)
+        )
+        if not kept:
+            suppressed.add(i)
+            continue
+        if kept != spans:
+            validated[i] = (replace(phrase, matched_source_spans=kept), exact, kept, pair)
+        claimed.extend(kept)
+    if suppressed:
+        validated = [row for i, row in enumerate(validated) if i not in suppressed]
+
     for candidate, is_exact_tier, candidate_spans, pair_key in validated:
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break
@@ -2485,6 +2508,17 @@ def _span_has_full_boundaries(text: str, span: tuple[int, int]) -> bool:
     return _span_has_word_boundaries(text, start, end)
 
 
+def _outermost_spans(spans: Iterable[tuple[int, int]]) -> set[tuple[int, int]]:
+    """Keep ties and partial overlaps, visiting the longest span at each start first."""
+    outer: set[tuple[int, int]] = set()
+    right = -1
+    for start, end in sorted(spans, key=lambda span: (span[0], -span[1])):
+        if end > right:
+            outer.add((start, end))
+            right = end
+    return outer
+
+
 def exact_supplements(
     text: str,
     matches: Iterable[tuple[str, str, str, str, TrustTier]],
@@ -2521,14 +2555,7 @@ def exact_supplements(
                 ))
 
     # A nested short name cannot replace a longer name rejected on budget.
-    # For equal starts consider the longest first, preserving ties across entities.
-    spans_seen = {span for c in raw for span in c.matched_source_spans}
-    outer: set[tuple[int, int]] = set()
-    right = -1
-    for start, end in sorted(spans_seen, key=lambda span: (span[0], -span[1])):
-        if end > right:
-            outer.add((start, end))
-            right = end
+    outer = _outermost_spans({span for c in raw for span in c.matched_source_spans})
     return [
         replace(c, matched_source_spans=kept) for c in raw
         if (kept := tuple(span for span in c.matched_source_spans if span in outer))
@@ -2572,7 +2599,7 @@ class PromptEvidence:
 
     def _corroborated_paragraphs(self, candidates: Iterable[object]) -> set[int]:
         """Count independent English titles, never repeated or nested mentions."""
-        hits: dict[int, dict[str, tuple[int, int]]] = {}
+        occurrences: list[tuple[int, str, int, int]] = []
         for c in candidates:
             if (
                 not isinstance(c, DomainKnowledgeCandidate)
@@ -2589,11 +2616,18 @@ class PromptEvidence:
                     continue
                 for i, (start, end) in enumerate(self.paragraphs):
                     if start <= a and b <= end:
-                        # Only the earliest end and latest start can prove separation.
-                        titles = hits.setdefault(i, {})
-                        first_end, last_start = titles.get(key, (b, a))
-                        titles[key] = min(first_end, b), max(last_start, a)
+                        occurrences.append((i, key, a, b))
                         break
+
+        # Filter before reducing each title to its extremes. Otherwise two
+        # copies of one title can corroborate each other through a substring.
+        outer = _outermost_spans((a, b) for _, _, a, b in occurrences)
+        hits: dict[int, dict[str, tuple[int, int]]] = {}
+        for i, key, a, b in occurrences:
+            if (a, b) in outer:
+                titles = hits.setdefault(i, {})
+                first_end, last_start = titles.get(key, (b, a))
+                titles[key] = min(first_end, b), max(last_start, a)
         return {
             i for i, titles in hits.items()
             if any(
