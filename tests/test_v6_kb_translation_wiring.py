@@ -12,6 +12,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -368,7 +369,7 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         system = built.messages[0]["content"]
         # The locked/referenced character keeps its pronoun/gender dossier slot
         # without non-pronoun fields (ability/outfit/ref).
-        assert "Qingfeng — 性别: 女" in system
+        assert system.count("Qingfeng — 性别: 女") == 1
         assert "共鸣能力:" not in system
         assert "衣装:" not in system
         # Background never repeats the official source=target line.
@@ -408,10 +409,9 @@ def test_locked_entity_still_gets_background_dossier_facts(v6_artifact) -> None:
         assert render_en.background_facts
         for fact in render_en.background_facts:
             assert not any("\u3400" <= char <= "\u9fff" for char in fact.hint)
-        assert any(
-            "pronoun: she/her" in fact.hint
-            for fact in render_en.background_facts
-        )
+        assert [
+            fact.hint for fact in render_en.background_facts if fact.entity_id == "resonator:1001"
+        ] == ["pronoun: she/her"]
         assert not any(
             fact.surface == "风刃" and fact.hint.startswith("skill:")
             for fact in render_en.background_facts
@@ -507,6 +507,15 @@ def test_runtime_runs_no_second_prompt_admission(
     translator = _translator(terms_db, kb_path)
     calls = 0
     real_prepare = tp.prepare_prompt_domain_knowledge_candidates
+    real_select = tp._prompt_reference_selections
+    selections = 0
+
+    def counted_select(*args, **kwargs):
+        nonlocal selections
+        selections += 1
+        return real_select(*args, **kwargs)
+
+    monkeypatch.setattr(tp, "_prompt_reference_selections", counted_select)
 
     def counted_prepare(*args, **kwargs):
         nonlocal calls
@@ -524,7 +533,10 @@ def test_runtime_runs_no_second_prompt_admission(
             "清风在星辉下挥出风刃。", to_chinese=False
         )
         assert plan is not None
-        assert calls == 1
+        build_translation_prompt(plan)
+        assert calls == selections == 1
+        build_translation_prompt(replace(plan, locked_text=plan.locked_text + "!"))
+        assert selections == 2
     finally:
         translator.close_knowledge_reader()
 

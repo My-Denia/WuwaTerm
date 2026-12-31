@@ -49,7 +49,6 @@ from .knowledge_db import (
     KnowledgeQueryHit as KnowledgeQueryHit,
     KnowledgeRelationDirection as KnowledgeRelationDirection,
     KnowledgeRelationEvidence as KnowledgeRelationEvidence,
-    KnowledgeDossier as KnowledgeDossier,
     KnowledgeSourceProvenance as KnowledgeSourceProvenance,
     kb_builder_identity_mismatches,
 )
@@ -324,11 +323,6 @@ def _file_sha256_and_stat(
 # Bounded structured-knowledge enrichment. The v6 archive/mined tables are an
 # optional layer on top of the lexical candidates; these caps keep one
 # translation segment's enrichment to a fixed number of indexed reads.
-# Only the candidate's own card is consumed. Its L3 relation targets arrive as
-# short labels on that card, so expanding further would read rows no hint uses.
-_MAX_DOSSIER_HOPS = 0
-_MAX_DOSSIERS_PER_ENTITY = 8
-_MAX_DOSSIER_FACTS = 3
 _MAX_ANCHOR_SURFACES = 8
 # Empirical Dice floor for ``kb_phrases`` rows entering translation
 # prompts (only 0.0 and 0.60 were compared on the offline corpus).
@@ -339,8 +333,7 @@ _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
 # offline audits on the development and OOS corpora showed 0/111 non-pronoun
 # dossier fields (ability, outfit, country, faction, skill, ref) appeared in
 # source text, while leaking cross-domain noise onto non-game prose.
-_PRONOUN_RELATION = "pronoun_from_sex"
-_PRONOUN_LABELS: tuple[str, str] = ("性别", "pronoun")
+_PRONOUN_GENDER = {"she/her": "女", "he/him": "男"}
 
 
 def _kb_script_for_surface(surface: str) -> str | None:
@@ -358,56 +351,6 @@ def _kb_script_for_surface(surface: str) -> str | None:
     if any(char.isascii() and char.isalpha() for char in surface):
         return "en"
     return None
-
-
-def _dossier_facts(
-    dossiers: Sequence[KnowledgeDossier],
-    *,
-    to_chinese: bool,
-    surface: str,
-    anchored: bool,
-) -> tuple[StructuredEntityFact, ...]:
-    """Emit grammatical gender/pronoun facts only, already in the target language."""
-    root_zh = next((dossier.zh for dossier in dossiers if dossier.zh), "")
-    root_en = next((dossier.en for dossier in dossiers if dossier.en), "")
-    root_type = dossiers[0].entity_type if dossiers else "term"
-    entity_id = next(
-        (dossier.entity_id for dossier in dossiers if dossier.entity_id),
-        f"surface:{surface}",
-    )
-    label = _PRONOUN_LABELS[0] if to_chinese else _PRONOUN_LABELS[1]
-    facts: list[StructuredEntityFact] = []
-    seen: set[str] = set()
-    for dossier in dossiers:
-        for relation in dossier.relations:
-            if relation.relation_type != _PRONOUN_RELATION:
-                continue
-            value = (
-                relation.label_zh
-                if to_chinese
-                else relation.target.split(":", 1)[-1]
-            )
-            if not value:
-                continue
-            hint = f"{label}: {value}"
-            if hint in seen:
-                continue
-            seen.add(hint)
-            facts.append(
-                StructuredEntityFact(
-                    entity_id=entity_id,
-                    surface=surface,
-                    hint=hint,
-                    zh=root_zh,
-                    en=root_en,
-                    entity_type=root_type,
-                    field_role=dossier.field_role,
-                    anchored=anchored,
-                )
-            )
-            if len(facts) >= _MAX_DOSSIER_FACTS:
-                return tuple(facts)
-    return tuple(facts)
 
 
 def _literal_spans(text: str, surface: str) -> tuple[tuple[int, int], ...]:
@@ -652,24 +595,23 @@ def _enrich_with_structured_evidence(
                 soft.setdefault(c.entity_id, c.source_surface)
         anchors = _anchor_entity_pairs(reader, anchored)
         entity_ids = set(soft).union(entity_id for _, entity_id in anchors)
-        by_entity: dict[str, list[KnowledgeDossier]] = {}
-        if entity_ids:
-            for dossier in reader.query_dossiers_for_entities(
-                entity_ids, max_hops=_MAX_DOSSIER_HOPS,
-                max_dossiers=len(entity_ids) * _MAX_DOSSIERS_PER_ENTITY,
-            ):
-                cards = by_entity.setdefault(dossier.entity_id, [])
-                if len(cards) < _MAX_DOSSIERS_PER_ENTITY:
-                    cards.append(dossier)
+        by_entity: dict[str, dict[str, sqlite3.Row]] = {}
+        for row in reader.query_entity_pronouns(entity_ids):
+            pronoun = row["pronoun"]
+            if pronoun in _PRONOUN_GENDER:
+                by_entity.setdefault(row["entity_id"], {}).setdefault(pronoun, row)
         for is_anchor, pairs in (
             (False, ((surface, eid) for eid, surface in soft.items())),
             (True, anchors),
         ):
             for surface, entity_id in pairs:
-                facts.extend(_dossier_facts(
-                    by_entity.get(entity_id, ()), to_chinese=to_chinese,
-                    surface=surface, anchored=is_anchor,
-                ))
+                for pronoun, row in by_entity.get(entity_id, {}).items():
+                    facts.append(StructuredEntityFact(
+                        entity_id=entity_id, surface=surface, anchored=is_anchor,
+                        hint=f"性别: {_PRONOUN_GENDER[pronoun]}" if to_chinese else f"pronoun: {pronoun}",
+                        zh=row["name_zh"], en=row["name_en"],
+                        entity_type=row["entity_type"], field_role=row["field_role"],
+                    ))
     return (
         (
             *_official_phrase_candidates(

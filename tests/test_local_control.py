@@ -2050,8 +2050,8 @@ def test_local_upgrade_from_old_manifest_fetches_only_missing_tables_and_complet
             layout.knowledge_db_path(new_rev),
             expected_terms_db_revision=compute_terms_db_revision(layout.terms_db_path(new_rev)),
         ) as reader:
-            dossiers = reader.query_dossiers_for_entities(["resonator:1001"])
-            assert any(d.card_id == "role:1001" and d.pronoun == "she/her" for d in dossiers)
+            rows = reader.query_entity_pronouns(["resonator:1001"])
+            assert [(r["entity_id"], r["pronoun"]) for r in rows] == [("resonator:1001", "she/her")]
             assert reader.is_negative_shield("声优甲") == "hard"
 
         # Current revision short-circuits; deleting source/ (offline/cleaned) stays current.
