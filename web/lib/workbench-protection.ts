@@ -67,7 +67,6 @@ export async function restoreFormatEnvelope(stored: unknown): Promise<FormatEnve
   if (stored === null || stored === undefined) return { status: 'absent' };
   if (!validFormatEnvelope(stored)) return { status: 'rejected', reason: 'parse' };
   const envelope = stored as FormatEnvelopeV6;
-  if (textSha256(envelope.raw) !== envelope.raw_sha256) return { status: 'rejected', reason: 'raw_sha256' };
   let structured: StructuredFormatEnvelope;
   try {
     if (envelope.kind === 'srt') structured = (await parseSrt(envelope.raw)).envelope;
@@ -80,6 +79,8 @@ export async function restoreFormatEnvelope(stored: unknown): Promise<FormatEnve
         : (await parseTsv(envelope.raw, 'table.tsv', options)).envelope;
     }
   } catch (cause) {
+    // No parser digest on failure. Check before retaining an unavailable skeleton.
+    if (textSha256(envelope.raw) !== envelope.raw_sha256) return { status: 'rejected', reason: 'raw_sha256' };
     if (
       (cause instanceof StructuredFormatError && cause.code === 'structured_kernel_unavailable')
       || cause instanceof TextKernelUnavailableError
@@ -88,6 +89,7 @@ export async function restoreFormatEnvelope(stored: unknown): Promise<FormatEnve
     }
     return { status: 'rejected', reason: 'parse' };
   }
+  if (structured.rawSha256 !== envelope.raw_sha256) return { status: 'rejected', reason: 'raw_sha256' };
   if (structured.slotCount !== envelope.slot_count) return { status: 'rejected', reason: 'slot_count' };
   // A column outside the table is clamped or rejected by the parser; the envelope must name the columns it really used.
   if (envelope.columns !== null) {

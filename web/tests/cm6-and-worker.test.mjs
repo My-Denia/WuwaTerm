@@ -23,6 +23,7 @@ import {
 import { highlightSegments, scalarToUtf16 } from '../lib/review-report.js';
 import {
   createCanonicalComputer,
+  needsCanonicalCheck,
   shouldOffloadCanonicalToWorker,
   WORKER_OFFLOAD_CHAR_THRESHOLD,
 } from '../lib/canonical-worker-client.ts';
@@ -390,6 +391,24 @@ test('Android next-frame compositionend commit (ni -> 你), cancelled compositio
 
   tracker.dispose();
   doc.dispose();
+});
+
+test('idle checks skip proven text changes but verify possible matches and review conflicts', () => {
+  const input = {
+    draft: { ...EMPTY_DRAFT, source: '今汐。', target: 'Jinhsi.' },
+    choices: [], reports: [], semantic: emptySemantic(), basis: null,
+  };
+  const saved = { input, value: 'import' };
+  const edit = { ...input, draft: { ...input.draft, target: 'Jinhsi!' } };
+  assert.equal(needsCanonicalCheck(edit, null, null, null), false);
+  assert.equal(needsCanonicalCheck(edit, saved, 'import', null), false);
+  assert.equal(needsCanonicalCheck(edit, saved, null, 'import'), false);
+  // A second baseline could match this edit. Identical text can also
+  // have a new ownership snapshot, including after undo.
+  assert.equal(needsCanonicalCheck(edit, saved, 'import', 'download'), true);
+  assert.equal(needsCanonicalCheck({ ...input, draft: { ...input.draft } }, saved, 'import', null), true);
+  assert.equal(needsCanonicalCheck({ ...edit, choices: [{}] }, saved, 'import', null), true);
+  assert.equal(needsCanonicalCheck({ ...edit, draft: { ...edit.draft, target: '\ud800' } }, null, null, null), true);
 });
 
 test('createCanonicalComputer keeps small drafts off Worker (before and after Worker spawn) and falls back on async Worker error', async () => {

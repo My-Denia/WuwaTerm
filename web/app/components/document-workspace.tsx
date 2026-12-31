@@ -67,7 +67,7 @@ import type { QuickTermLookupPersisted, QuickTermLookupRequestManager } from './
 import { RuntimeStatus } from './runtime-status';
 import { useUiLanguage } from './ui-language-context';
 import { useCanonicalAndLeaveGuard } from './workspace/use-canonical-guard';
-import { useLocalDraft } from './workspace/use-local-draft';
+import { useLocalDraft, useLocalDraftView } from './workspace/use-local-draft';
 import { useRevisionDialog } from './workspace/use-revision-dialog';
 import { useTermbaseWorkspace } from './workspace/use-termbase-workspace';
 import { useTmWorkspace } from './workspace/use-tm-workspace';
@@ -578,16 +578,18 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     pendingReview: (lookupPersisted.pendingReview?.length ?? 0) > 0,
   }), [termbase.termbaseDirty, tm.tmDirty, lookupPersisted.pendingReview]);
 
+  const draftView = useLocalDraftView();
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
   const { saveInput, canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
+    localDraftEnabled: draftView[0].enabled,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
     doc, quick, documentEpoch, holdsWork, saveInput, canonical, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localRecord) => setPendingImport({ kind: 'workfile', workfile, localRecord }),
-  });
+  }, draftView);
   const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
 
   const m = msg(lang);
