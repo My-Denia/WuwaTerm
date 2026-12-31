@@ -1128,10 +1128,11 @@ _STREAM_TOTAL_TIMEOUT_FACTOR = 2
 
 
 async def _read_streamed_answer(
-    response: httpx.Response, on_content: Callable[[str], None]
+    response: httpx.Response, on_delta: Callable[[str], None]
 ) -> dict[str, Any]:
     """Fold the events up to ``[DONE]`` into the JSON body of a plain answer."""
-    message = {"content": ""}
+    chunks: list[str] = []
+    message: dict[str, str] = {}
     answer: dict[str, Any] = {"message": message, "finish_reason": None}
     body: dict[str, Any] = {"choices": [answer], "usage": None}
     buffer = b""
@@ -1146,6 +1147,7 @@ async def _read_streamed_answer(
             if data == b"[DONE]":
                 if answer["finish_reason"] is None:
                     raise ValueError("stream closed without a choice finish reason")
+                message["content"] = "".join(chunks)
                 return body
             event = json.loads(data)
             choice = _first_choice(event)
@@ -1159,10 +1161,13 @@ async def _read_streamed_answer(
                 answer["finish_reason"] = choice.get("finish_reason")
                 piece = delta.get("content")
                 if piece:
-                    message["content"] += piece
-                    on_content(message["content"])
+                    if not isinstance(piece, str):
+                        raise ValueError("expected a text delta")
+                    chunks.append(piece)
+                    on_delta(piece)
     if answer["finish_reason"] is None:
         raise httpx.RemoteProtocolError("stream ended before the answer did")
+    message["content"] = "".join(chunks)
     return body
 
 
@@ -1170,7 +1175,7 @@ async def _post_streamed(
     client: httpx.AsyncClient,
     url: str,
     *,
-    on_content: Callable[[str], None],
+    on_delta: Callable[[str], None],
     total_seconds: float | None,
     **options: Any,
 ) -> httpx.Response:
@@ -1178,7 +1183,7 @@ async def _post_streamed(
 
     Status mapping, accounting and content checks then stay one path. A stream
     that breaks off after text has arrived leaves the work unfinished.
-    ``on_content`` gets the whole answer so far after every new piece. It runs
+    ``on_delta`` gets each new piece. It runs
     inside the read, so it must neither wait nor raise.
 
     Usage needs no ``stream_options``: DeepSeek puts it on the last chunk
@@ -1195,7 +1200,7 @@ async def _post_streamed(
                 # An error, or a provider that ignored ``stream``.
                 await response.aread()
                 return response
-            body = await _read_streamed_answer(response, on_content)
+            body = await _read_streamed_answer(response, on_delta)
     except TimeoutError as exc:
         raise httpx.ReadTimeout("streamed answer exceeded its total time") from exc
     except AttributeError as exc:
@@ -1218,7 +1223,7 @@ async def _post_chat_completion_once(
     attempt_kind: str | None,
     direction: str,
     active_budget: ExecutionBudgetGuard | None,
-    on_content: Callable[[str], None] | None,
+    on_delta: Callable[[str], None] | None,
 ) -> str:
     completion_tokens = reasoning_tokens = output_chars = None
     first_content_ms: int | None = None
@@ -1254,20 +1259,20 @@ async def _post_chat_completion_once(
                 "json": payload,
                 **post_options,
             }
-            if on_content is None:
+            if on_delta is None:
                 return await client.post(url, **options)
 
             def timed(content: str) -> None:
                 nonlocal first_content_ms
                 if first_content_ms is None:
                     first_content_ms = int((time.monotonic() - started) * 1000)
-                on_content(content)
+                on_delta(content)
 
             total_seconds = _remaining_budget_seconds(active_budget)
             if total_seconds is None and recorded_timeout is not None:
                 total_seconds = recorded_timeout * _STREAM_TOTAL_TIMEOUT_FACTOR
             return await _post_streamed(
-                client, url, on_content=timed, total_seconds=total_seconds, **options
+                client, url, on_delta=timed, total_seconds=total_seconds, **options
             )
 
         add_cancel_callback = (
@@ -1509,6 +1514,7 @@ async def post_chat_completion(
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
     on_content: Callable[[str], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> str:
     """POST one chat completion and return the message content.
 
@@ -1517,7 +1523,8 @@ async def post_chat_completion(
     ``max_transient_retries`` bounds automatic retries on temporary refusals
     (503 and non-quota 429) and connection setup failures.
     ``on_content`` asks the provider to stream and receives the unchecked
-    answer so far. Once text has arrived we never reconnect and replay
+    answer so far. ``on_delta`` receives only each new piece instead.
+    Once text has arrived we never reconnect and replay
     that generation automatically.
     """
     if llm_config is not None:
@@ -1540,7 +1547,9 @@ async def post_chat_completion(
         payload["max_tokens"] = max_tokens
     if response_format is not None:
         payload["response_format"] = response_format
-    if on_content is not None:
+    if on_content is not None and on_delta is not None:
+        raise ValueError("choose either on_content or on_delta")
+    if on_content is not None or on_delta is not None:
         payload["stream"] = True
     for key, value in (extra_body or {}).items():
         if key in payload:
@@ -1620,12 +1629,22 @@ async def post_chat_completion(
             applied_adaptations=applied_adaptations,
         )
 
-    wrapped_on_content: Callable[[str], None] | None = None
     if on_content is not None:
-        def _on_content_and_record(text: str) -> None:
+        # Only callers requesting cumulative snapshots pay for each prefix.
+        prefix: list[str] = []
+
+        def cumulative(piece: str) -> None:
+            prefix.append(piece)
+            on_content("".join(prefix))
+
+        on_delta = cumulative
+
+    wrapped_on_delta: Callable[[str], None] | None = None
+    if on_delta is not None:
+        def _on_delta_and_record(piece: str) -> None:
             _record_payload_accepted()
-            on_content(text)
-        wrapped_on_content = _on_content_and_record
+            on_delta(piece)
+        wrapped_on_delta = _on_delta_and_record
 
     while True:
         try:
@@ -1643,7 +1662,7 @@ async def post_chat_completion(
                 attempt_kind=attempt_kind,
                 direction=direction,
                 active_budget=active_budget,
-                on_content=wrapped_on_content,
+                on_delta=wrapped_on_delta,
             )
         except LLMTranslationError as exc:
             cause = exc.__cause__

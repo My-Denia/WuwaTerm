@@ -514,14 +514,21 @@ def test_drafts_end_at_whole_sentences_and_follow_a_retry(monkeypatch):
     published: list[str] = []
     feed = translation_draft.DraftFeed(published.append)
     feed("一。")
-    feed("一。二。")  # too soon
+    feed("二。")  # too soon
     clock[0] += translation_draft.DRAFT_INTERVAL_SECONDS
-    feed("一。二。三。")
+    feed("三。")
     # A retry starts the answer over: its first sentence does not wait either.
+    feed.reset()
     feed("甲")
     assert published == ["一。", "一。二。三。"]
-    feed("甲。")
-    feed("甲。乙。")  # too soon
+    feed("。")
+    feed("乙。")  # too soon
     assert published[2:] == ["甲。"]
+    feed.reset()
     feed("新的首句，比旧稿更长。")
     assert published[3:] == ["新的首句，比旧稿更长。"]
+    feed.reset()
+    feed("End.")
+    feed("”")
+    feed(") next")
+    assert published[4:] == ["End.”)"]

@@ -45,18 +45,35 @@ class DraftFeed:
 
     def __init__(self, publish: Callable[[str], None]) -> None:
         self._publish = publish
-        self._answer = self._published = ""
-        self._next_at = float("-inf")
+        self._chunks: list[str] = []
+        self._published = ""
+        self.reset()
 
-    def __call__(self, answer: str) -> None:
+    def reset(self) -> None:
+        """Start a fresh attempt without republishing an identical draft."""
+        self._chunks.clear()
+        self._next_at = float("-inf")
+        self._pending = False
+
+    def __call__(self, piece: str) -> None:
+        if not piece:
+            return
+        # A Latin stop can be confirmed by whitespace in the next delta.
+        # Closing quotes can also extend a previously finished sentence.
+        if not self._pending:
+            # Include a possible stop before split closing quotes and spaces.
+            probe = piece
+            if self._chunks and self._chunks[-1][-1] in """.!?"'”’)]""":
+                probe = "." + piece
+            self._pending = piece[0] in "”’」』）】" or _SENTENCE_END_RE.search(probe) is not None
+        self._chunks.append(piece)
+        if not self._pending:
+            return
         now = time.monotonic()
-        # A changed prefix starts a new draft immediately.
-        if not answer.startswith(self._answer):
-            self._next_at = now
-        self._answer = answer
         if now < self._next_at:
             return
-        draft = finished_sentences(answer)
+        self._pending = False
+        draft = finished_sentences("".join(self._chunks))
         if draft and draft != self._published:
             self._published = draft
             self._next_at = now + DRAFT_INTERVAL_SECONDS
