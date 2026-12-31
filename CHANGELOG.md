@@ -5,6 +5,23 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.21 - 2026-12-31
+
+- **Upgrade the runtime only from 1.0.20.** The schema and builder
+  fingerprint are unchanged. Keep both `terms.db` and `knowledge.db`.
+- High-confidence multiword official terms in the same paragraph of an
+  English announcement can corroborate each other. Matching now covers
+  plural phrases and retains an unambiguous `speaker` alongside a
+  `favor_address` candidate (#1054).
+- Pronoun lookups read only the projected columns in `kb_dossiers`.
+  Prompt assembly reuses the selected references (#1052).
+- The Rust kernel uses the existing `sha2` crate for `formats::sha256` (#1051).
+- Bundled Web 1.1.15 keeps revision and game version together from a single
+  translation memory record, prefers asynchronous `crypto.subtle.digest`
+  for checksums and inserts streamed segments incrementally when the
+  translation starts blank (#1053).
+- Installer defaults and contract pins now use Web 1.1.15 and Telegram 0.20.10.
+
 ## 1.0.20 - 2026-12-31
 
 - **Rebuild `knowledge.db` for strict deployments.** The builder fingerprint
