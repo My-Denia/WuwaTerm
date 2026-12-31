@@ -12,6 +12,7 @@ import { makeSemanticDecision } from '../lib/semantic-decisions.js';
 import { historySnapshot } from '../lib/semantic-state.js';
 import { segmentInputs } from '../lib/long-review.ts';
 import { pairSegments } from '../lib/segmentation.ts';
+import { editorKernel } from '../lib/structure-worker-client.ts';
 import { excerptOf, validPrecedent } from '../lib/semantic-review.js';
 
 const sp = (text, needle, from = 0) => {
@@ -67,6 +68,33 @@ test('selectPrecedents keeps earlier valid items, prefers surfaces in the curren
   assert.equal(out[2].snippet, 'The guard nodded.');
   assert.equal(selectPrecedents({ items, source: SRC, pairs: PAIRS, segmentIndex: 2, limit: 1 }).length, 1);
   assert.deepEqual(selectPrecedents({ items, source: SRC, pairs: PAIRS, segmentIndex: 0 }), []);
+});
+
+test('selectPrecedents scans a long manuscript once for all eligible decisions', t => {
+  const prefix = '背景。\n'.repeat(10000);
+  const names = ['Gate20', ...Array.from({ length: 100 }, (_, i) => `Gate${String(i).padStart(2, '0')}`)];
+  const lines = names.map(name => `😀${name} ３．５。`);
+  const source = [prefix, ...lines, 'Gate05 and Gate20.'].join('\n\n');
+  const pairs = [{ index: 0, source: { core_start: 0, core_end: prefix.length } }];
+  const items = [];
+  let start = prefix.length + 2;
+  for (const [i, line] of lines.entries()) {
+    const end = start + Array.from(line).length;
+    pairs.push({ index: i + 1, source: { core_start: start, core_end: end } });
+    items.push({ span: { start: start + 1, end: start + 7, text: names[i] }, choice: 'not_a_term', rendering: null });
+    start = end + 2;
+  }
+  const segmentIndex = pairs.length;
+  pairs.push({ index: segmentIndex, source: { core_start: start, core_end: Array.from(source).length } });
+  const scan = t.mock.method(editorKernel(), 'textSpans');
+  assert.deepEqual(selectPrecedents({ items, source, pairs, segmentIndex, limit: 3 }), [
+    ['Gate20', 22], ['Gate05', 7], ['Gate99', 101],
+  ].map(([surface, segment_index]) => ({
+    surface, choice: 'not_a_term', rendering: null, snippet: `😀${surface} ３．５。`,
+    anchor: { segment_index, source_start: 1, source_end: 7 }, scope: 'occurrence',
+  })));
+  assert.equal(scan.mock.callCount(), 1);
+  assert.equal(scan.mock.calls[0].arguments[0], source);
 });
 
 test('selectPrecedents centers long sentences on the span and skips oversized spans', () => {

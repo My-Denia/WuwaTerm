@@ -1,6 +1,9 @@
 # ADR 0023: Local sentence translation memory (`wuwaterm-tm-v1`) and incremental re-translation
 
-- Status: **Partially implemented (Windows SQLite TM, Public Web in-memory `wuwaterm-tm-v1` import/export, three-state freshness, trusted-reuse boundary, incremental skip, Core `GET /v1/dictionary`, Core `/v1/translations` opt-in `memory_references` behind `user-memory-context-v1`, and self-hosted Web SQLite TM (`state-web/data/tm.sqlite3`) implemented; self-hosted Web SQLite TM awaits next self-hosted release)**
+- Status: **Implemented**. Windows and self-hosted Web persist confirmed entries
+  in SQLite. Public Web keeps the memory in the page. All three exchange
+  `wuwaterm-tm-v1` JSON. See [Web delivery](#web-delivery) and the
+  [Core context contract](#implementation-status-2026-12-14).
 - Date: 2026-11-26 (synced with shipped `wuwaterm-tm-v1` schema and three-state freshness on 2026-11-27)
 - Related: `MY-491`, `MY-490`,
   [ADR 0004](0004-sqlite-terminology-data.md),
@@ -73,13 +76,10 @@ provenance-checked, and never a shared service.
    confirmed under. Lookup classifies every match into one of three states:
    `verified_fresh`, `known_stale`, or `provenance_unknown`.
 5. **Storage is local and separate.** Windows desktop keeps a local SQLite file
-   (`%APPDATA%/WuwaTerm/tm.sqlite3`); the public Web keeps zero automatic
-   storage (`localStorage`, `sessionStorage`, and `IndexedDB` stay empty) and
-   only offers explicit `wuwaterm-tm-v1` JSON import/export held in React page
-   memory. Self-hosted Web persistence is served by its same-origin backend
-   SQLite store (`state-web/data/tm.sqlite3`, separate from Core `terms.db`),
-   merged on `WuwaTerm-Web` `main` (PR #81, `129f6a3`, awaiting the next
-   self-hosted release).
+   (`%APPDATA%/WuwaTerm/tm.sqlite3`). Public Web offers explicit JSON
+   import/export and never saves the memory in browser storage. Self-hosted
+   Web uses its same-origin backend's SQLite store, separate from Core
+   `terms.db`.
 6. **Incremental re-translation is the point.** Editing a document sends the
    edited segments and their boundary neighbours to the model; the untouched
    interior that qualifies as `context_exact` + `verified_fresh` can be served
@@ -159,9 +159,10 @@ Entry keys (canonical order; uniqueness identity is `(direction, sha256(source_t
   `(direction, source_hash, COALESCE(prev_source_hash, ''), COALESCE(next_source_hash, ''), target_text)`,
   plus `tm_entries_norm` (`(direction, source_norm)`) and `tm_entries_masked`
   (`(direction, source_masked)`).
-- Self-hosted Web (merged on `WuwaTerm-Web` `main` in PR #81 / `129f6a3`; awaiting
-  next self-hosted release): served by the self-hosted Web same-origin backend
-  from `tm.sqlite3` in the same directory as the quota database configured by
+- Self-hosted Web (originally merged in
+  [WuwaTerm-Web #81](https://github.com/My-Denia/WuwaTerm-Web/pull/81),
+  `129f6a3`): the same-origin backend serves `tm.sqlite3` from the same
+  directory as the quota database configured by
   `WUWATERM_LOCAL_DB_PATH` (`deploy/setup.sh` defaults to `pool.sqlite3`,
   under `state-web/data/`) and `.env` / `data/` deploy rules. Windows creates
   its SQLite store via `sqlite3.connect` (WAL journal mode and
@@ -180,17 +181,17 @@ Entry keys (canonical order; uniqueness identity is `(direction, sha256(source_t
 
 ### Public Web
 
-- Implemented in React page state only: zero automatic browser storage
-  (`localStorage`, `sessionStorage`, `IndexedDB`, and cookies stay untouched),
-  matching ADR 0021 and [Privacy and LLM](../privacy-and-llm.md).
+- Translation memory lives in page state only. Opting into browser draft
+  recovery saves the manuscript without the standalone memory. See
+  [Privacy and LLM](../privacy-and-llm.md).
 - Explicit import and export of `wuwaterm-tm-v1` JSON are the only persistence
   paths; the contract caps capacity at `10,000` entries and `8 MiB` UTF-8 across
   import, merge, confirmation, and export, alongside three-state freshness
   alignment (`verified_fresh`, `known_stale`, `provenance_unknown`), strict
   two-sided `context_exact`, and incremental skip.
-- Unreused imported entries stay in React page memory only — nothing is written
-  to the server, uploaded to any API, or embedded into `.wuwaterm` manuscripts,
-  and closing or refreshing the tab clears them. Once a user reuses an entry in
+- Importing a file sends no entries to the server. Closing or refreshing the
+  tab clears the memory. Enabling **Send personal references** allows selected
+  examples to accompany translation requests. Once a user reuses an entry in
   the current manuscript, the target text placed into the manuscript
   participates in Layer 1 structure checks and adjacent-segment translation
   context under the normal manuscript flow.
@@ -360,8 +361,8 @@ Frozen before any measurement, on fixed documents rather than ad-hoc samples:
 4. **Structure checks still run.** Every reused pair passes through
    `check_segment_structure`, and a finding demotes it.
 5. **Privacy.** No entry text in logs, receipts, or error messages. Public Web
-   writes zero browser storage and clears page memory when the tab closes or
-   refreshes; self-hosted Web likewise writes nothing to browser storage, while
+   clears page memory when the tab closes or refreshes. Neither Web mode
+   persists the translation memory in browser storage. In self-hosted Web,
    confirmed entries persist only in the instance's own `tm.sqlite3` in the
    same directory as the `WUWATERM_LOCAL_DB_PATH` database (installer default
    `pool.sqlite3`), protected with `0600` permissions.
@@ -400,3 +401,17 @@ few-shot style/phrasing context without weakening any ADR 0023 boundary:
   with `kind: "memory_reference"` when `include_prompt_references` is true, and
   `translation_cache` keys include normalized `memory_references` so distinct
   users' memory examples never share a cached translation and never touch disk.
+
+## Web delivery
+
+[Web 1.1.16](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.16)
+ships the self-hosted SQLite store. The browser and Node store use the
+[shared Rust kernel via WASM](../../crates/README.md#personal-translation-memory)
+for the portable format and entry validation
+([#1064](https://github.com/My-Denia/WuwaTerm/pull/1064)). The kernel also
+handles lookup, freshness and selection of read-only examples. Similarity
+can select an example but cannot authorize reuse. The trusted reuse boundary
+above still applies.
+
+See [self-hosted storage and recovery](../../web/docs/self-hosting.md) and
+[release and public deployment status](../products.md).

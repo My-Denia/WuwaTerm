@@ -131,24 +131,6 @@ async function waitUntil(predicate, limit = 80) {
   assert.fail('condition did not settle in time');
 }
 
-test('workbench-controller, its submodules, and workbench-model have zero React imports', () => {
-  const files = [
-    'lib/workbench-controller.ts',
-    'lib/workbench-store.ts',
-    'lib/workbench-document-ops.ts',
-    'lib/workbench-long-ops.ts',
-    'lib/workbench-batch-runner.ts',
-    'lib/workbench-tm-translate.ts',
-    'lib/workbench-workfile-io.ts',
-    'lib/workbench-model.ts',
-  ];
-  for (const name of files) {
-    const src = readFileSync(fileURLToPath(new URL(`../${name}`, import.meta.url)), 'utf8');
-    assert.equal(/\bfrom\s+['"]react['"]/u.test(src), false, `${name} must not import react`);
-    assert.equal(/\brequire\(\s*['"]react['"]\s*\)/u.test(src), false, `${name} must not require react`);
-  }
-});
-
 test('getSnapshot reference is stable and subscribe notifies only on state changes', () => {
   const clock = makeClock();
   const doc = createWorkbenchController({ clock, onPoolRefresh: () => {} });

@@ -1,6 +1,7 @@
 // Manual paragraph repair for pairs that need a manual split. Pure and
 // browser-safe; all coordinates are Unicode scalar indices (Array.from).
-import { WHITESPACE, paragraphRanges, sentenceRangesV2 } from './segmentation.ts';
+import { offsets } from './editor-coords.ts';
+import { WHITESPACE, core, textSpans } from './segmentation.ts';
 import type { Pair, Region, ScalarOffset, Splice } from './workbench-model.ts';
 import { scalarOffset } from './workbench-model.ts';
 
@@ -27,27 +28,30 @@ export type PairShape = {
 const WS = new Set(WHITESPACE.map(c => String.fromCodePoint(c)));
 const CJK = /\p{Script=Han}|\p{Script=Hiragana}|\p{Script=Katakana}|\p{Script=Hangul}|[　-〿＀-￯]/u;
 
-function trimmed(chars: readonly string[], start: number, end: number): [ScalarOffset, ScalarOffset] {
-  let a = start; let b = end;
-  while (a < b && WS.has(chars[a])) a++;
-  while (b > a && WS.has(chars[b - 1])) b--;
-  return [scalarOffset(a), scalarOffset(b)];
-}
-
 /**
  * Paragraphs inside a region of the text, with their core and sentences, using
  * segmentation's blank-line and sentence rules.
  */
 export function splitLayout(text: string, region: Region): SplitParagraph[] {
-  const chars = Array.from(text);
+  const at = offsets(text);
   const base = Math.max(0, region.start);
-  const slice = chars.slice(base, Math.min(chars.length, region.end));
-  return paragraphRanges(slice).map(([a, b]): SplitParagraph => {
-    const [cs, ce] = trimmed(slice, a, b);
-    const sentences: SplitSentence[] = sentenceRangesV2(slice.slice(cs, ce)).map(([x, y]) => ({
-      start: scalarOffset(base + cs + x),
-      end: scalarOffset(base + cs + y),
-    }));
+  const slice = text.slice(at.unit(base), at.unit(Math.min(at.length, region.end)));
+  if (!slice) return [];
+  const chars = Array.from(slice);
+  const { paragraphs, sentences_v2: ranges } = textSpans(slice);
+  let next = 0;
+  return paragraphs.map(([a, b]): SplitParagraph => {
+    const [cs, ce] = core(chars, a, b);
+    const sentences: SplitSentence[] = [];
+    // Blank lines end a sentence. Clip its whitespace and punctuation run
+    // to the paragraph core, just as when scanning that core in isolation.
+    while (next < ranges.length && ranges[next][0] < ce) {
+      const [x, y] = ranges[next++];
+      sentences.push({
+        start: scalarOffset(base + Math.max(cs, x)),
+        end: scalarOffset(base + Math.min(ce, y)),
+      });
+    }
     return {
       start: scalarOffset(base + a),
       end: scalarOffset(base + b),

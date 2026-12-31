@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import { insertParagraphBreak, mergeParagraphs, pairShape, splitLayout } from '../lib/manual-split.ts';
 import { pairSegments } from '../lib/segmentation.ts';
+import { editorKernel } from '../lib/structure-worker-client.ts';
 
 const LIMIT = 100;
 const statuses = pairs => pairs.map(p => p.status);
@@ -29,6 +30,18 @@ test('splitLayout reports paragraphs, cores and sentences in whole-text scalar c
   // A sub-region keeps whole-text coordinates.
   const second = splitLayout(text, { start: layout[1].start, end: layout[1].end });
   assert.equal(second[0].coreStart, layout[1].coreStart);
+});
+
+test('splitLayout clips one region scan to paragraph cores in scalar coordinates', t => {
+  const text = '😀外  1. 𝟛.７！\r\n再见\r\n\r\n　。甲²．５。\n\n！？\n\n尾  外';
+  const chars = Array.from(text);
+  const scan = t.mock.method(editorKernel(), 'textSpans');
+  const layout = splitLayout(text, { start: 2, end: chars.length - 1 });
+  assert.deepEqual(layout.map(p => p.sentences.map(({ start, end }) => chars.slice(start, end).join(''))), [
+    ['1.', ' 𝟛.７！', '再见'], ['甲²．５。'], [], ['尾'],
+  ]);
+  assert.equal(scan.mock.callCount(), 1);
+  assert.equal(scan.mock.calls[0].arguments[0], chars.slice(2, -1).join(''));
 });
 
 test('inserting a break turns needs_manual_split into ready pairs', () => {

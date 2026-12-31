@@ -598,9 +598,10 @@ test('createCanonicalComputer computeResult returns digest without retaining can
   coalescingComputer.dispose();
 });
 
-test('split workbench controller submodules and worker libs have zero React imports', () => {
+test('workbench controller, model, editor and worker modules have zero React imports', () => {
   const files = [
     '../lib/workbench-controller.ts',
+    '../lib/workbench-model.ts',
     '../lib/workbench-store.ts',
     '../lib/workbench-document-ops.ts',
     '../lib/workbench-long-ops.ts',
