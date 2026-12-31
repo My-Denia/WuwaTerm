@@ -11,7 +11,7 @@ design and audit records are in Chinese.
 - [Public Beta Site](sites.md): links to the Web workbench source, product
   guide, privacy boundary, cross-repository contracts and deployment receipts.
 - [Windows client](https://github.com/My-Denia/WuwaTerm-Windows): the independent desktop app, release, build and support guide.
-- [Telegram Behavior](telegram-behavior.md): commands, direction flags, group
+- [Telegram Behavior](https://github.com/My-Denia/WuwaTerm-Telegram): commands, direction flags, group
   authorization, public mode, linked-channel auto-translation and
   Telegram-specific limits.
 - [Privacy and LLM](privacy-and-llm.md): what leaves the host and when, model
@@ -39,7 +39,7 @@ design and audit records are in Chinese.
   command, and what makes a pull request easy to accept.
 - [Architecture](architecture.md): modules, request flows, trust boundaries and
   the single-instance topology.
-- [Shared Rust Text Kernel](rust-text-kernel.md): optional multi-target Rust
+- [Shared Rust Text Kernel](rust-text-kernel.md): multi-target Rust
   workspace (`crates/`) for Core (PyO3) and Web (WASM), plus the non-breaking
   `wuwaterm.native_kernel` Python adapter.
 - [Architecture Decision Records](adr/README.md): why the system is shaped the
@@ -49,8 +49,7 @@ design and audit records are in Chinese.
 - [Offline evaluation records](eval/README.md): the offline [RAG player-query
   baseline (v1)](eval/rag-player-queries-v1.md) — a frozen 120-query
   blind-annotated simulated player expression dataset with a `lexical_only`
-  vs `lexical_graph` baseline, in Chinese — and the research records behind the
-  retired H3, usability, p2, q7/q8 and structure-measurement harnesses.
+  vs `lexical_graph` baseline, in Chinese — and later translation studies.
 - [Release Checklist](release-checklist.md): what a release carries and how a
   draft is built, read back and published.
 - [Web workspace](web-workspace.md): where the Web source lives, its import
@@ -68,7 +67,5 @@ design and audit records are in Chinese.
   specific host, with the transactional updater, state migration and smoke
   checks. Self-hosters should start from [Self-Hosting](self-hosting.md)
   instead.
-- [Shared public beta design](superpowers/specs/2026-09-02-wuwaterm-shared-beta.md):
-  the design behind the anonymous, shared-pool public beta.
 - [Repository assets](assets/README.md): where the README images come from and
   how to render them again.

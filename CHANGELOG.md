@@ -3428,7 +3428,7 @@ backups. Web 0.25.0 can stay. Do not go back to Web 0.24.0 while Core is still
 - Add the Wave 3 full-manuscript translation-quality A/B evaluation harness
   (`scripts/eval_p2_translation_quality.py`, #392; accounting fixes in #395)
   and record the live-model validation on 6 manuscripts (448 paragraphs) in
-  [docs/eval/p2-translation-quality-validation.md](docs/eval/p2-translation-quality-validation.md)
+  [docs/eval/p2-translation-quality-validation.md](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/p2-translation-quality-validation.md)
   (#396; cross-family blind evaluation over 260 paired segments: hit group
   `n=149` decisive win rate `65.7%`, `p = 0.0139`; negative control group
   `n=111` `46.8%`, `p = 0.77`; 0 false locks and 0 false injections across 10
@@ -5705,7 +5705,7 @@ from the owner's own runbook, and one command that runs every offline gate.
   `WUWATERM_API_WEB_MAX_SESSIONS`. The surface ships no page scripts and the
   browser holds only an opaque HttpOnly session cookie. Decision and cost:
   [ADR 0014](docs/adr/0014-private-web-presentation-layer.md); operation:
-  [docs/web-presentation-layer.md](docs/web-presentation-layer.md). The layer
+  [docs/web-presentation-layer.md](https://github.com/My-Denia/WuwaTerm/blob/v0.16.0/docs/web-presentation-layer.md). The layer
   landed in an earlier pull request without an entry that introduced it; this
   is that entry, written where the surface belongs rather than backdated.
 - Malformed serve-only numeric settings no longer block operator credential

@@ -206,7 +206,7 @@ scored, and is counted separately, when:
 
 ### Protocol
 
-- Judges and adjudicators follow [usability-judging](../eval/usability-judging.md)
+- Judges and adjudicators follow [usability-judging](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/usability-judging.md)
   unchanged. Their packets are built mechanically from the run outputs:
   each scored paragraph gets its own output paragraph, or the whole segment
   output when the segment did not keep its paragraph count; unscored
@@ -397,7 +397,7 @@ directions. Genre breakdowns are descriptive.
 - `scripts/eval_usability.py` (`score`, `scan`), `tests/test_eval_usability.py`
   *(retired offline harness; see [docs/eval/README.md](../eval/README.md) and
   git tag `v0.19.0`)*
-- [usability-judging](../eval/usability-judging.md): judge and adjudicator
+- [usability-judging](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/usability-judging.md): judge and adjudicator
   instructions
 - The evaluation ledger and ledger log (private) record the SHA-256 of this
   file, the scorer, the judging instructions, the set manifests, the
