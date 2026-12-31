@@ -2,17 +2,20 @@ use super::*;
 use std::borrow::Cow;
 
 #[derive(Clone, Debug, Default, Serialize, PartialEq, Eq)]
-pub(super) struct EditDelta {
-    pub(super) changed_units: Vec<usize>,
-    pub(super) unit_count: usize,
-    pub(super) structural_change: bool,
+pub struct EditDelta {
+    pub changed_units: Vec<usize>,
+    pub unit_count: usize,
+    pub structural_change: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub(super) removed_range: Option<[usize; 2]>,
-    pub(super) inserted_count: usize,
+    pub removed_range: Option<[usize; 2]>,
+    pub inserted_count: usize,
 }
 
 #[derive(Default)]
 pub(super) struct EditChanges {
+    // A session projects just the touching units. Abort this speculative
+    // splice before any operation that needs the rest of the document.
+    local_linked: Option<bool>,
     indices: Vec<usize>,
     ids: HashSet<Arc<str>>,
     structural: bool,
@@ -46,7 +49,11 @@ struct SingleBefore {
     had_line_break_removed: bool,
 }
 
-fn structural_delta(before: &[Unit], after: &[Unit], edited: &HashSet<Arc<str>>) -> EditDelta {
+pub(super) fn structural_delta(
+    before: &[Unit],
+    after: &[Unit],
+    edited: &HashSet<Arc<str>>,
+) -> EditDelta {
     let old_len = before.len();
     let new_len = after.len();
     let same_unit = |a: &Unit, b: &Unit| {
@@ -96,21 +103,21 @@ fn structural_delta(before: &[Unit], after: &[Unit], edited: &HashSet<Arc<str>>)
     }
 }
 
-#[derive(Deserialize)]
-pub(super) struct Edit {
-    side: Side,
-    start: usize,
-    end: usize,
-    text: String,
+#[derive(Clone, Debug, Deserialize)]
+pub struct Edit {
+    pub side: Side,
+    pub start: usize,
+    pub end: usize,
+    pub text: String,
     /// One local clipboard operation. Plain text or a different clipboard
     /// cannot restore an identity, even if every character is identical.
-    transfer: Option<String>,
+    pub transfer: Option<String>,
     /// A clipboard or file import of the entire side has no common
     /// ancestry with the selected text, even if its ends look identical.
     #[serde(default)]
-    pasted: bool,
+    pub pasted: bool,
     #[serde(default)]
-    inferred: bool,
+    pub inferred: bool,
 }
 
 /// Map surviving content through a replacement. The two outer endpoints
@@ -186,6 +193,23 @@ impl Document {
                     .collect(),
             );
         }
+    }
+
+    pub(super) fn local_edit(&mut self, edit: &Edit, linked: bool) -> Option<Vec<usize>> {
+        let r = [edit.start, edit.end];
+        if edit.start < edit.end
+            && self.body(edit.side).slice(edit.start..edit.end) == edit.text.as_str()
+        {
+            self.cut = None;
+            self.move_request(edit.side, r, edit.end - edit.start);
+            return Some(vec![]);
+        }
+        let mut changes = EditChanges {
+            local_linked: Some(linked),
+            ..Default::default()
+        };
+        self.splice(edit.side, r, &edit.text, Some(&mut changes), None);
+        (!changes.structural).then_some(changes.indices)
     }
 
     pub(super) fn edits(&mut self, edits: Vec<Edit>, before_units: &[Unit]) -> Result<EditDelta> {
@@ -309,6 +333,7 @@ impl Document {
             indices: mut changed_units,
             mut ids,
             structural,
+            ..
         } = changes;
         if !structural {
             changed_units.sort_unstable();
@@ -373,7 +398,10 @@ impl Document {
         let writing = insert.chars().any(|c| !space(c));
         let prev_progress = self.progress_cache.get().copied();
         let prev_inferred = self.inferred;
-        let was_linked = if let Some(cached) = prev_progress {
+        let local_linked = changes.as_ref().and_then(|c| c.local_linked);
+        let was_linked = if let Some(linked) = local_linked {
+            linked
+        } else if let Some(cached) = prev_progress {
             cached.linked_count > 0
         } else if let Some(idx) = self.target_index.get() {
             !idx.order.is_empty()
@@ -779,6 +807,10 @@ impl Document {
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
         let had_taken = !taken.is_empty();
+        if local_linked.is_some() && (fill || had_taken || removed_any || target_link_changed) {
+            changes.unwrap().structural = true;
+            return;
+        }
         if had_taken {
             let old = old.unwrap();
             let mut copied = HashSet::new();

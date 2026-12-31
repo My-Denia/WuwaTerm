@@ -601,7 +601,68 @@ export class FormatsDocumentHandle {
 
 /** An opaque reference. Keep the reference itself for undo, never serialize it. */
 export interface ManuscriptSnapshot { readonly kernel: WuwaTermTextKernel; readonly handle: number }
+export type ManuscriptSide = "source" | "target";
+export type ManuscriptSpan = [number, number];
+interface SelectionRange { start: number; end: number; text?: string }
+export interface ManuscriptEdit extends SelectionRange {
+  side: ManuscriptSide;
+  text: string;
+  transfer?: string;
+  pasted?: boolean;
+  inferred?: boolean;
+}
+export interface ManuscriptStep {
+  step_id: number;
+  delta: {
+    changed_units: number[];
+    unit_count: number;
+    structural_change: boolean;
+    removed_range?: ManuscriptSpan;
+    inserted_count: number;
+  };
+  splices: ManuscriptEdit[];
+}
+export interface ManuscriptStats {
+  total: number; linked: number; unlinked: number; trusted: number; stale: number;
+  protected: number; confirmed: number; machine: number; hand: number; memory: number;
+  imported: number; pending: number; ready: number; omitted: number; doubt: number;
+  orphans: number; inferred: boolean; segmented: boolean; source_chars: number;
+  target_chars: number; source_non_ws_chars: number; target_non_ws_chars: number;
+}
+export class ManuscriptSessionHandle {
+  request(action: { op: string; [field: string]: unknown }): unknown;
+  editText(side: ManuscriptSide, start: number, end: number, text: string, coalesce?: boolean): ManuscriptStep;
+  editBatch(edits: ManuscriptEdit[], coalesce?: boolean): ManuscriptStep;
+  focus(side: ManuscriptSide | null, at: number): null | { loose: ManuscriptSpan } | {
+    index: number; anchor: number | null; prev: ManuscriptSpan | null; next: ManuscriptSpan | null;
+    row: { id: string; source: ManuscriptSpan; target: ManuscriptSpan | null; trusted: boolean;
+      protected: boolean; origin: string; confirmed: string | null; automatic: boolean;
+      receipt: string | null; previous: string | null; fillable: boolean };
+  };
+  reading(side: ManuscriptSide, at: number): [ManuscriptSpan, ManuscriptSpan] | null;
+  unitStats(): ManuscriptStats;
+  reviewSlice(from: number, to: number, limit?: number, merge?: boolean): PairSegmentsWithGapsResult & {
+    from: number; to: number; total: number; windows: [number, number, number, number][][] | null;
+    reasons: (string | null)[]; proportionalCuts: boolean[];
+  };
+  reviewHashes(from: number, to: number): [string, string][];
+  reviewKeys(): (string | null)[];
+  undo(): ManuscriptStep;
+  redo(): ManuscriptStep;
+  undoTo(stepId: number): ManuscriptStep;
+  saveStateJson(draft?: boolean): string;
+  plan(split?: boolean): object;
+  mark(ranges?: ManuscriptSpan[] | null, over?: ManuscriptSpan | null): null;
+  land(reply: { range: ManuscriptSpan; sent: string; text: string; human?: boolean; refs?: object[] }): { step: ManuscriptStep; landing: object } | null;
+  splitUnit(source: SelectionRange, target: SelectionRange): ManuscriptStep;
+  mergeUnits(source: SelectionRange, target: SelectionRange): ManuscriptStep;
+  transfer(side: ManuscriptSide, range: ManuscriptSpan, at: number, text: string, transfer: string): ManuscriptStep;
+  protection(range?: ManuscriptSpan | null, count?: boolean, listed?: boolean): number | object[];
+  free(): void;
+}
 export class WuwaTermTextKernel {
+  openManuscriptSession(input: { key: string; source: string; target: string; state?: object;
+    units?: object[]; alignments?: object[] | null; confirmed?: ManuscriptSpan[] }): ManuscriptSessionHandle;
   constructor(instance: WebAssembly.Instance);
   manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
     [ManuscriptSnapshot | null, [Info | null, Value]];

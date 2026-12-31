@@ -38,6 +38,27 @@ const wasmPath = process.argv[2] ? path.resolve(process.argv[2]) : defaultWasmPa
 const wasmBytes = fs.readFileSync(wasmPath);
 const kernel = await loadKernel(wasmBytes);
 
+const openDocument = { key: "1".repeat(32), source: "甲🌙", target: "Moon",
+  units: [{ start: 0, end: 2, left: 0, right: 4, drafted: true }] };
+for (let i = 0; i < 20; ++i) {
+  const session = kernel.openManuscriptSession(openDocument);
+  const state = session.saveStateJson();
+  assert.equal(JSON.parse(state).version, 3);
+  assert.equal(session.focus("target", 2).index, 0);
+  assert.deepEqual(session.reading("source", 1), [[0, 2], [0, 4]]);
+  const [key] = session.reviewKeys();
+  assert.deepEqual(session.editText("target", 0, 0, "🌙").delta.changed_units, [0]);
+  assert.equal(session.unitStats().target_non_ws_chars, 5);
+  assert.equal(session.reviewSlice(0, 1).pairs[0].target.end, 5);
+  assert.notEqual(session.reviewKeys()[0], key);
+  assert.deepEqual(session.undoTo(0).splices, [{ side: "target", start: 0, end: 1, text: "" }]);
+  assert.equal(session.saveStateJson(), state);
+  assert.equal(session.redo().step_id, 1);
+  session.free();
+  session.free();
+  assert.throws(() => session.undo(), WuwaTermKernelError);
+}
+
 // 1. Version metadata
 const ver = kernel.version();
 assert.equal(ver.segment_limit, 1800);

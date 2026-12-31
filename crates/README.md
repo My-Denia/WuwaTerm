@@ -14,7 +14,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 - Frozen Unicode predicates (`is_spec_whitespace`, `is_py_isspace`, frozen Unicode 15.0.0 `is_py_isdigit` with runtime delta override support)
 - Exact Unicode scalar <-> UTF-16 <-> UTF-8 coordinate conversion and O(N) batch maps
-- [Bilingual manuscript units](../docs/rust-text-kernel.md#bilingual-manuscripts) with immutable snapshots for both workbenches
+- [Bilingual manuscript units](../docs/rust-text-kernel.md#bilingual-manuscripts) with immutable snapshots and an incremental editing session for both bindings
 - Full `segmentation-v1` and gap-tolerant `segmentation-v1-gaps` (`segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_text`, `pair_segments`, `pair_segments_with_gaps`)
 - `aho-corasick` ContiguousNFA multi-pattern scanner (`MatchKind::Standard`) with streaming UTF-8 scalar tracking (zero allocation on miss), deduplicated CSR payload mapping, and shared O(h log h) / stack-bitmap longest non-overlapping interval selection
 - `fst::Set<Vec<u8>>`-backed CJK lexicon gating (`LexiconGate`, `GatedTermMatcher` with `select_spans_batch`, and batch `ReviewScanner`) operating directly on UTF-8 windows without full-text `Vec<char>` copies

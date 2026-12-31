@@ -806,8 +806,10 @@ fn gap_extent(chars: &[char], start: usize, end: usize) -> Option<SpanBounds> {
 }
 
 fn gap_items(
-    src_chars: &[char],
-    tgt_chars: &[char],
+    src_len: usize,
+    tgt_len: usize,
+    source: impl Fn(usize, usize) -> Option<SpanBounds>,
+    target: impl Fn(usize, usize) -> Option<SpanBounds>,
     src_spans: &[SpanBounds],
     tgt_spans: &[Option<SpanBounds>],
 ) -> Vec<GapItem> {
@@ -815,12 +817,8 @@ fn gap_items(
     let mut items: Vec<GapItem> = Vec::new();
     let source_gap = |k: usize| -> Option<SpanBounds> {
         let from = if k > 0 { src_spans[k - 1].1 } else { 0 };
-        let to = if k < n {
-            src_spans[k].0
-        } else {
-            src_chars.len()
-        };
-        gap_extent(src_chars, from, to)
+        let to = if k < n { src_spans[k].0 } else { src_len };
+        source(from, to)
     };
     let anchors: Vec<usize> = tgt_spans
         .iter()
@@ -837,9 +835,9 @@ fn gap_items(
         let t_to = if b < n {
             tgt_spans[b].expect("anchor has target").0
         } else {
-            tgt_chars.len()
+            tgt_len
         };
-        let t_gap = gap_extent(tgt_chars, t_from, t_to);
+        let t_gap = target(t_from, t_to);
         let slot_start = prev.map_or(0, |p| p + 1);
         let null_targets = b - slot_start;
         let source_gaps: Vec<usize> = (slot_start..=b)
@@ -875,14 +873,10 @@ fn gap_items(
                 Some(p) => src_spans[p].1,
                 None => 0,
             };
-            let s_to = if b < n {
-                src_spans[b].0
-            } else {
-                src_chars.len()
-            };
+            let s_to = if b < n { src_spans[b].0 } else { src_len };
             items.push(GapItem {
                 kind: GapItemKind::Gap,
-                s: gap_extent(src_chars, s_from, s_to),
+                s: source(s_from, s_to),
                 t: t_gap,
             });
         }
@@ -1041,6 +1035,71 @@ fn review_region(
     pairs
 }
 
+pub(crate) type ReviewBounds = (usize, usize, usize, usize);
+
+pub(crate) fn review_bounds(
+    src_len: usize,
+    tgt_len: usize,
+    source: impl Fn(usize, usize) -> Option<SpanBounds>,
+    target: impl Fn(usize, usize) -> Option<SpanBounds>,
+    src_spans: &[SpanBounds],
+    tgt_spans: &[Option<SpanBounds>],
+) -> (Vec<(bool, ReviewBounds)>, &'static str) {
+    let items = gap_items(src_len, tgt_len, &source, &target, src_spans, tgt_spans);
+    let m = items.len();
+    let build_bounds = |extract: fn(&GapItem) -> Option<SpanBounds>, length: usize| -> Vec<usize> {
+        let mut out = vec![0usize; m + 1];
+        out[m] = length;
+        for i in (1..m).rev() {
+            out[i] = match extract(&items[i]) {
+                Some((start, _)) => start,
+                None => out[i + 1],
+            };
+        }
+        out
+    };
+    let s_b = build_bounds(|it| it.s, src_len);
+    let t_b = build_bounds(|it| it.t, tgt_len);
+
+    let kept: Vec<(GapItemKind, (usize, usize, usize, usize))> = (0..m)
+        .map(|i| (items[i].kind, (s_b[i], s_b[i + 1], t_b[i], t_b[i + 1])))
+        .filter(|&(_, r)| source(r.0, r.1).is_some() || target(r.2, r.3).is_some())
+        .collect();
+
+    let mut regions = Vec::new();
+    for (k, &(kind, r)) in kept.iter().enumerate() {
+        let last = k + 1 >= kept.len();
+        let region = (
+            if k == 0 { 0 } else { r.0 },
+            if last { src_len } else { kept[k + 1].1.0 },
+            if k == 0 { 0 } else { r.2 },
+            if last { tgt_len } else { kept[k + 1].1.2 },
+        );
+        regions.push((kind == GapItemKind::Aligned, region));
+    }
+    let version = if items.iter().any(|item| item.kind == GapItemKind::Gap) {
+        GAP_SEGMENTATION_VERSION
+    } else {
+        SEGMENTATION_VERSION
+    };
+    (regions, version)
+}
+
+pub(crate) fn review_fragments(
+    s: &[char],
+    t: &[char],
+    limit: usize,
+    trusted: bool,
+) -> Vec<SegmentPair> {
+    let r = (0, s.len(), 0, t.len());
+    let raw = if trusted {
+        review_region(s, t, r, limit)
+    } else {
+        classify_region_pair(s, t, r, limit, true)
+    };
+    finish_pairs(s, t, raw, limit, false, &[])
+}
+
 /// Shared partition for legacy explicit alignments and live documents.
 /// Known and crossed ranges are in source order. A crossed region remains
 /// one unsendable block for review even when the user paired it exactly.
@@ -1056,45 +1115,17 @@ pub(crate) fn pair_regions(
     if !has_non_ws(src_chars, 0, src_chars.len()) && !has_non_ws(tgt_chars, 0, tgt_chars.len()) {
         return (Vec::new(), SEGMENTATION_VERSION);
     }
-    let items = gap_items(src_chars, tgt_chars, src_spans, tgt_spans);
-    let m = items.len();
-    let build_bounds = |extract: fn(&GapItem) -> Option<SpanBounds>, length: usize| -> Vec<usize> {
-        let mut out = vec![0usize; m + 1];
-        out[m] = length;
-        for i in (1..m).rev() {
-            out[i] = match extract(&items[i]) {
-                Some((start, _)) => start,
-                None => out[i + 1],
-            };
-        }
-        out
-    };
-    let s_b = build_bounds(|it| it.s, src_chars.len());
-    let t_b = build_bounds(|it| it.t, tgt_chars.len());
-
-    let kept: Vec<(GapItemKind, (usize, usize, usize, usize))> = (0..m)
-        .map(|i| (items[i].kind, (s_b[i], s_b[i + 1], t_b[i], t_b[i + 1])))
-        .filter(|&(_, r)| core_len(src_chars, r.0, r.1) > 0 || core_len(tgt_chars, r.2, r.3) > 0)
-        .collect();
-
-    let mut pairs: Vec<RawPair> = Vec::new();
-    for (k, &(kind, r)) in kept.iter().enumerate() {
-        let last = k + 1 >= kept.len();
-        let region = (
-            if k == 0 { 0 } else { r.0 },
-            if last {
-                src_chars.len()
-            } else {
-                kept[k + 1].1.0
-            },
-            if k == 0 { 0 } else { r.2 },
-            if last {
-                tgt_chars.len()
-            } else {
-                kept[k + 1].1.2
-            },
-        );
-        if kind == GapItemKind::Aligned {
+    let (regions, version) = review_bounds(
+        src_chars.len(),
+        tgt_chars.len(),
+        |a, b| gap_extent(src_chars, a, b),
+        |a, b| gap_extent(tgt_chars, a, b),
+        src_spans,
+        tgt_spans,
+    );
+    let mut pairs = Vec::new();
+    for (aligned, region) in regions {
+        if aligned {
             let index = src_spans.partition_point(|span| span.1 <= region.0);
             match decisions.get(index) {
                 Some((_, true)) => {}
@@ -1129,11 +1160,6 @@ pub(crate) fn pair_regions(
         });
     }
 
-    let version = if items.iter().any(|item| item.kind == GapItemKind::Gap) {
-        GAP_SEGMENTATION_VERSION
-    } else {
-        SEGMENTATION_VERSION
-    };
     (
         finish_pairs(
             src_chars,
