@@ -11,8 +11,10 @@ pub(super) struct EditDelta {
     pub(super) inserted_count: usize,
 }
 
-pub(super) struct SpliceOutcome {
-    changed: Vec<usize>,
+#[derive(Default)]
+pub(super) struct EditChanges {
+    indices: Vec<usize>,
+    ids: HashSet<Arc<str>>,
     structural: bool,
 }
 
@@ -44,7 +46,7 @@ struct SingleBefore {
     had_line_break_removed: bool,
 }
 
-fn structural_delta(before: &[Unit], after: &[Unit]) -> EditDelta {
+fn structural_delta(before: &[Unit], after: &[Unit], edited: &HashSet<Arc<str>>) -> EditDelta {
     let old_len = before.len();
     let new_len = after.len();
     let same_unit = |a: &Unit, b: &Unit| {
@@ -59,10 +61,7 @@ fn structural_delta(before: &[Unit], after: &[Unit]) -> EditDelta {
     let mut suffix = 0;
     while suffix < (old_len - prefix)
         && suffix < (new_len - prefix)
-        && same_unit(
-            &before[old_len - 1 - suffix],
-            &after[new_len - 1 - suffix],
-        )
+        && same_unit(&before[old_len - 1 - suffix], &after[new_len - 1 - suffix])
     {
         suffix += 1;
     }
@@ -78,8 +77,7 @@ fn structural_delta(before: &[Unit], after: &[Unit]) -> EditDelta {
     let mut id_suffix = 0;
     while id_suffix < (old_len - id_prefix)
         && id_suffix < (new_len - id_prefix)
-        && before[old_len - 1 - id_suffix].record.id
-            == after[new_len - 1 - id_suffix].record.id
+        && before[old_len - 1 - id_suffix].record.id == after[new_len - 1 - id_suffix].record.id
     {
         id_suffix += 1;
     }
@@ -88,7 +86,9 @@ fn structural_delta(before: &[Unit], after: &[Unit]) -> EditDelta {
     let removed_range = (id_prefix < id_old_end).then_some([id_prefix, id_old_end]);
     let inserted_count = id_new_end - id_prefix;
     EditDelta {
-        changed_units: (prefix..new_end).collect(),
+        changed_units: (0..new_len)
+            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after[i].record.id))
+            .collect(),
         unit_count: new_len,
         structural_change: true,
         removed_range,
@@ -188,14 +188,9 @@ impl Document {
         }
     }
 
-    pub(super) fn edits(
-        &mut self,
-        edits: Vec<Edit>,
-        before_units: &[Unit],
-    ) -> Result<EditDelta> {
+    pub(super) fn edits(&mut self, edits: Vec<Edit>, before_units: &[Unit]) -> Result<EditDelta> {
         let mut target_removed = false;
-        let mut changed_units: Vec<usize> = Vec::new();
-        let mut structural = false;
+        let mut changes = EditChanges::default();
         for Edit {
             side,
             start,
@@ -231,7 +226,7 @@ impl Document {
                     self.invalidate_caches();
                     self.fill();
                 }
-                structural = true;
+                changes.structural = true;
                 continue;
             }
             // An in-place exchange can cross several links. Keep their
@@ -267,10 +262,10 @@ impl Document {
                         let hi_i = self.units.partition_point(|u| u.s[1] <= start);
                         (lo_i < hi_i).then(|| self.units[lo_i].s[0])
                     } else {
-                        let t_idx = self.target_index();
-                        let lo_i = t_idx.entries.partition_point(|&(t, _)| t[0] < min_a);
-                        let hi_i = t_idx.entries.partition_point(|&(t, _)| t[1] <= start);
-                        (lo_i < hi_i).then(|| t_idx.entries[lo_i].0[0])
+                        let order = &self.target_index().order;
+                        let lo_i = order.partition_point(|&i| self.units[i].t.unwrap()[0] < min_a);
+                        let hi_i = order.partition_point(|&i| self.units[i].t.unwrap()[1] <= start);
+                        (lo_i < hi_i).then(|| self.units[order[lo_i]].t.unwrap()[0])
                     };
                     if let Some(earliest) = earliest {
                         r[0] = earliest;
@@ -279,12 +274,13 @@ impl Document {
                     }
                 }
             }
-            let outcome =
-                self.splice(side, r, &text, false, transfer.filter(|s| !s.is_empty()));
-            structural |= outcome.structural;
-            if !structural {
-                changed_units.extend(outcome.changed);
-            }
+            self.splice(
+                side,
+                r,
+                &text,
+                Some(&mut changes),
+                transfer.filter(|s| !s.is_empty()),
+            );
         }
         // A partial replacement can leave a source with no reliable partner.
         // Once the author clears the translation, there is no loose text to
@@ -305,10 +301,15 @@ impl Document {
             }
             if cleared {
                 self.invalidate_caches();
-                structural = true;
+                changes.structural = true;
             }
         }
         let unit_count = self.units.len();
+        let EditChanges {
+            indices: mut changed_units,
+            mut ids,
+            structural,
+        } = changes;
         if !structural {
             changed_units.sort_unstable();
             changed_units.dedup();
@@ -320,7 +321,14 @@ impl Document {
                 inserted_count: 0,
             });
         }
-        Ok(structural_delta(before_units, &self.units))
+        // Before the first structural splice, all indices still refer to
+        // the initial snapshot. Equal-length edits can share its records.
+        ids.extend(
+            changed_units
+                .into_iter()
+                .map(|i| before_units[i].record.id.clone()),
+        );
+        Ok(structural_delta(before_units, &self.units, &ids))
     }
 
     /// Only one intact block can be moved. All
@@ -355,9 +363,10 @@ impl Document {
         side: Side,
         r: Span,
         insert: &str,
-        program: bool,
+        mut changes: Option<&mut EditChanges>,
         transfer: Option<String>,
-    ) -> SpliceOutcome {
+    ) {
+        let program = changes.is_none();
         let [lo, hi] = r;
         let n = insert.chars().count();
         let prior = self.body(side).clone();
@@ -367,7 +376,7 @@ impl Document {
         let was_linked = if let Some(cached) = prev_progress {
             cached.linked_count > 0
         } else if let Some(idx) = self.target_index.get() {
-            !idx.entries.is_empty()
+            !idx.order.is_empty()
         } else {
             self.units.iter().any(|u| u.t.is_some())
         };
@@ -407,9 +416,8 @@ impl Document {
         let prior_cut = self.cut.take().filter(|c| c.side == side);
         let mut touched = vec![];
         let (mut left, mut right) = (None, None);
-        // Binary search bounded nearby range on both sides: source uses the
-        // source-ordered units directly, while target uses the lazily built
-        // and incrementally maintained target-offset index.
+        // Linked target spans are disjoint. Only a structural edit can
+        // change their relative order or the indices of their owners.
         let t_idx = (side == Target).then(|| Arc::clone(self.target_index()));
         let (near_start, near_end) = if side == Source {
             let start = self.units.partition_point(|u| u.s[1] < lo);
@@ -429,9 +437,14 @@ impl Document {
             (start, end)
         } else {
             let idx = t_idx.as_ref().expect("target index built");
-            let start = idx.entries.partition_point(|&(t, _)| t[1] < lo);
-            let end = idx.entries.partition_point(|&(t, _)| t[0] <= hi);
-            for &([a, b], i) in &idx.entries[start..end] {
+            let start = idx
+                .order
+                .partition_point(|&i| self.units[i].t.unwrap()[1] < lo);
+            let end = idx
+                .order
+                .partition_point(|&i| self.units[i].t.unwrap()[0] <= hi);
+            for &i in &idx.order[start..end] {
+                let [a, b] = self.units[i].t.unwrap();
                 if a < hi && lo < b {
                     touched.push(i);
                 }
@@ -502,8 +515,7 @@ impl Document {
         let many = touched.len() > 1 && !program && !moving && (writing || !whole_units);
 
         let single_before = if prev_progress.is_some() {
-            let candidate = if touched.len() == 1
-                && (owner.is_none() || owner == Some(touched[0]))
+            let candidate = if touched.len() == 1 && (owner.is_none() || owner == Some(touched[0]))
             {
                 Some(touched[0])
             } else if touched.is_empty() {
@@ -521,14 +533,29 @@ impl Document {
                     linked: u.t.is_some(),
                     trusted: u.trust(),
                     work: linked_work(u),
-                    had_line_break_removed: lo < hi
-                        && prior.slice(lo..hi).chars().any(line_break),
+                    had_line_break_removed: lo < hi && prior.slice(lo..hi).chars().any(line_break),
                 })
             })
         } else {
             None
         };
 
+        // Capture identities before removals, splits or moves can renumber
+        // the units. Ordinary typing needs only the original indices.
+        if let Some(batch) = changes.as_deref_mut() {
+            if touched.is_empty() {
+                touched.extend(owner);
+            }
+            if batch.structural {
+                batch
+                    .ids
+                    .extend(touched.into_iter().map(|i| self.units[i].record.id.clone()));
+            } else if batch.indices.is_empty() {
+                batch.indices = touched;
+            } else {
+                batch.indices.extend(touched);
+            }
+        }
         let body = if side == Source {
             &mut self.source
         } else {
@@ -624,6 +651,10 @@ impl Document {
                     .filter(|&c| !line_break(c))
                     .eq(now.chars().filter(|&c| !line_break(c)))
             {
+                // Line breaks preserve the link but can change MoreLines.
+                if unit.record.origin == Machine {
+                    Arc::make_mut(&mut unit.record).answer = OnceLock::new();
+                }
                 return true;
             }
             if matches!(unit.record.origin, Omitted | Ready) {
@@ -704,17 +735,14 @@ impl Document {
         let mut target_link_changed = false;
         if side == Target {
             let idx = t_idx.as_ref().expect("target index built");
-            for &(_, u_idx) in &idx.entries[near_start..near_end] {
-                let had_t = items[u_idx].t.is_some();
-                let _ = update(u_idx, &mut items[u_idx]);
-                if items[u_idx].t.is_some() != had_t {
-                    target_link_changed = true;
-                }
+            for &i in &idx.order[near_start..near_end] {
+                update(i, &mut items[i]);
+                target_link_changed |= items[i].t.is_none();
             }
             if n != hi - lo {
-                for &(old_span, u_idx) in &idx.entries[near_end..] {
-                    items[u_idx].t =
-                        Some([old_span[0] - hi + lo + n, old_span[1] - hi + lo + n]);
+                for &i in &idx.order[near_end..] {
+                    let [a, b] = items[i].t.unwrap();
+                    items[i].t = Some([a - hi + lo + n, b - hi + lo + n]);
                 }
             }
         } else {
@@ -856,55 +884,32 @@ impl Document {
 
         if structural {
             self.invalidate_caches();
-            return SpliceOutcome {
-                changed: Vec::new(),
-                structural: true,
-            };
-        }
-
-        let mut targets_monotonic = true;
-        if side == Target {
-            let mut idx_arc = t_idx.expect("target index built");
-            targets_monotonic = idx_arc.monotonic;
-            let mid_changed = idx_arc.entries[near_start..near_end]
-                .iter()
-                .any(|&(old_span, u_idx)| self.units[u_idx].t != Some(old_span));
-            if mid_changed || (n != hi - lo && near_end < idx_arc.entries.len()) {
-                // Drop this document's own Arc reference before Arc::make_mut so
-                // an unshared index can be updated in place without cloning.
-                self.target_index = OnceLock::new();
-                let idx_mut = Arc::make_mut(&mut idx_arc);
-                if n != hi - lo {
-                    for (span, _) in &mut idx_mut.entries[near_end..] {
-                        *span = [span[0] - hi + lo + n, span[1] - hi + lo + n];
-                    }
-                }
-                if mid_changed {
-                    let mut updated_mid = Vec::with_capacity(near_end - near_start);
-                    for &(_, u_idx) in &idx_mut.entries[near_start..near_end] {
-                        if let Some(new_span) = self.units[u_idx].t {
-                            updated_mid.push((new_span, u_idx));
-                        }
-                    }
-                    updated_mid.sort_unstable_by_key(|&(s, _)| s[0]);
-                    idx_mut.entries.splice(near_start..near_end, updated_mid);
-                }
-                let _ = self.target_index.set(idx_arc);
+            if let Some(batch) = changes {
+                batch.structural = true;
             }
-        } else if let Some(existing) = self.target_index.get() {
-            targets_monotonic = existing.monotonic;
+            return;
         }
 
         let mut updated_progress = None;
         if let (Some(mut cache), Some(before)) = (prev_progress, single_before) {
             let after = &self.units[before.index];
+            // A deletion can expose a newline just outside the remaining
+            // source core. work() then sees a different gap between links.
             let no_gap_touch = cache.linked_count == self.units.len()
-                || ((side == Source || targets_monotonic)
-                    && lo >= before.span[0]
+                || (lo >= before.span[0]
                     && hi <= before.span[1]
                     && !insert.contains(['\r', '\n'])
-                    && !before.had_line_break_removed);
-            if no_gap_touch && after.t.is_some() == before.linked {
+                    && !before.had_line_break_removed
+                    && t_idx.as_ref().is_none_or(|idx| idx.monotonic)
+                    && after
+                        .range(side)
+                        .and_then(|span| core(self.body(side), span))
+                        == Some([before.span[0], before.span[1] - (hi - lo) + n]));
+            // A machine edit can create a new, earlier hint on this unit
+            // or its successor, even when the cached hint is elsewhere.
+            let recheck_delivery =
+                before.origin == Machine && before.work == Some(LinkedWork::Done);
+            if no_gap_touch && !recheck_delivery && after.t.is_some() == before.linked {
                 let after_trusted = after.trust();
                 if before.trusted && !after_trusted {
                     cache.trusted_count -= 1;
@@ -961,17 +966,6 @@ impl Document {
         self.progress_cache = OnceLock::new();
         if let Some(cache) = updated_progress {
             let _ = self.progress_cache.set(cache);
-        }
-
-        let mut changed = touched;
-        if let Some(o) = owner
-            && !changed.contains(&o)
-        {
-            changed.push(o);
-        }
-        SpliceOutcome {
-            changed,
-            structural: false,
         }
     }
 }

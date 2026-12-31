@@ -240,11 +240,11 @@ impl Session {
     }
 }
 
-/// Sorted index of linked units by target span `[start, end)` -> `(t_span, unit_index)`.
-/// All target spans across units are strictly disjoint and non-empty (`a < b`).
-#[derive(Clone, Debug)]
+/// Linked units in target order. Spans live in each snapshot's units, so
+/// edits that only shift offsets can share this order with undo history.
+#[derive(Debug)]
 struct TargetIndex {
-    entries: Vec<(Span, usize)>,
+    order: Vec<usize>,
     /// True when linked units appear in strictly ascending source order.
     monotonic: bool,
 }
@@ -397,7 +397,7 @@ impl Document {
 
     fn target_index(&self) -> &Arc<TargetIndex> {
         self.target_index.get_or_init(|| {
-            let mut entries = Vec::new();
+            let mut order = Vec::new();
             let mut monotonic = true;
             let mut last_end = 0usize;
             for (i, u) in self.units.iter().enumerate() {
@@ -406,13 +406,13 @@ impl Document {
                         monotonic = false;
                     }
                     last_end = last_end.max(t[1]);
-                    entries.push((t, i));
+                    order.push(i);
                 }
             }
             if !monotonic {
-                entries.sort_unstable_by_key(|&(t, _)| t[0]);
+                order.sort_unstable_by_key(|&i| self.units[i].t.unwrap()[0]);
             }
-            Arc::new(TargetIndex { entries, monotonic })
+            Arc::new(TargetIndex { order, monotonic })
         })
     }
 

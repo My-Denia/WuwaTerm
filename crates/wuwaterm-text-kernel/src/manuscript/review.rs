@@ -267,11 +267,7 @@ fn project_review_slice(
     rows: &[Row],
     pairs: &[crate::segmentation::SegmentPair],
     explicit: bool,
-) -> Result<(
-    Option<Vec<Vec<Link>>>,
-    Vec<Option<&'static str>>,
-    Vec<bool>,
-)> {
+) -> Result<(Option<Vec<Vec<Link>>>, Vec<Option<&'static str>>, Vec<bool>)> {
     let mut reasons = Vec::with_capacity(pairs.len());
     let mut cuts = Vec::with_capacity(pairs.len());
     let mut i = pairs.first().map_or(0, |p| {
@@ -1054,15 +1050,15 @@ impl Document {
             }
             // Targets need not follow source order; search via the target-offset index.
             Target => {
-                let entries = &self.target_index().entries;
-                let i = entries.partition_point(|&(t, _)| t[0] <= at);
-                entries[..i]
+                let order = &self.target_index().order;
+                let i = order.partition_point(|&idx| units[idx].t.unwrap()[0] <= at);
+                order[..i]
                     .iter()
                     .rev()
-                    .map(|&(_, idx)| &units[idx])
+                    .map(|&idx| &units[idx])
                     .find(trusted)
                     .into_iter()
-                    .chain(entries[i..].iter().map(|&(_, idx)| &units[idx]).find(trusted))
+                    .chain(order[i..].iter().map(|&idx| &units[idx]).find(trusted))
                     .min_by_key(distance)
             }
         }?;
@@ -1088,14 +1084,15 @@ impl Document {
             Some(Target) => {
                 let mut free = whole(&self.target);
                 let mut found = None;
-                let entries = &self.target_index().entries;
-                let pos = entries.partition_point(|&(t, _)| t[1] < at);
+                let order = &self.target_index().order;
+                let pos = order.partition_point(|&idx| units[idx].t.unwrap()[1] < at);
                 if pos > 0 {
-                    free[0] = free[0].max(entries[pos - 1].0[1]);
+                    free[0] = free[0].max(units[order[pos - 1]].t?[1]);
                 }
                 // Only coordinates are inspected. A moved translation can
                 // precede its source neighbour. At shared edges prefer the right.
-                for &(mut t, i) in &entries[pos..] {
+                for &i in &order[pos..] {
+                    let mut t = units[i].t?;
                     if t[0] > at {
                         free[1] = free[1].min(t[0]);
                         break;

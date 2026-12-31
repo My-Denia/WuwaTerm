@@ -1701,6 +1701,94 @@ fn assert_info_matches_fresh_reopen(d: &Document, info: &Value) {
 }
 
 #[test]
+fn deleting_the_last_letter_before_a_gap_can_expose_a_blocking_newline() {
+    let output = execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":"A\nBXC","target":"ac",
+            "units":[{"start":0,"end":3,"left":0,"right":1},
+                     {"start":4,"end":5,"left":1,"right":2}]})
+        .to_string(),
+    )
+    .unwrap();
+    let d = checked(output);
+    assert_eq!(plan(&d)["pending"].as_array().unwrap().len(), 1);
+    let (d, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":2,"end":3,"text":""}]}),
+    );
+    assert_eq!(info["resumable"], false);
+    assert!(
+        plan(&d)["notices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["kind"] == "blocked")
+    );
+    assert_info_matches_fresh_reopen(&d, &info);
+}
+
+#[test]
+fn batch_delta_keeps_same_length_pending_edits_across_a_split() {
+    let d = open("ab\ncd", "");
+    let (d, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[
+            {"side":"source","start":0,"end":1,"text":"x"},
+            {"side":"source","start":4,"end":4,"text":"\n"}
+        ]}),
+    );
+    assert_eq!(read(&d, json!({"op":"text","side":"source"})), "xb\nc\nd");
+    assert_eq!(info["delta"]["changed_units"], json!([0, 1, 2]));
+    assert_eq!(info["delta"]["removed_range"], json!([1, 2]));
+    assert_eq!(info["delta"]["inserted_count"], 2);
+
+    // The old last unit moves to index 4, a separate pending unit stays
+    // untouched, and an edit after the split uses the new coordinates.
+    let d = open("ab\ncd\nef\ngh", "");
+    let (_, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[
+            {"side":"source","start":9,"end":10,"text":"z"},
+            {"side":"source","start":4,"end":4,"text":"\n"},
+            {"side":"source","start":0,"end":1,"text":"x"}
+        ]}),
+    );
+    assert_eq!(info["delta"]["changed_units"], json!([0, 1, 2, 4]));
+}
+
+#[test]
+fn removing_a_source_line_break_can_make_the_next_delivery_the_first_hint() {
+    // The repeated target initially mirrors a repeated source line. A later
+    // unchanged answer owns the hint until the source lines are joined.
+    let line = "The last ferry crosses the bay shortly before sunrise.";
+    let source = format!("A\nB\nB\n{line}");
+    let next = format!("{line}\nNext.");
+    let target = format!("{line}\n{next}\n{line}");
+    let n = line.chars().count();
+    let next_end = n + 1 + next.chars().count();
+    let output = execute(
+        None,
+        &json!({"op":"open","key":FIRST,"source":source,"target":target,
+            "units":[{"start":0,"end":3,"left":0,"right":n,"drafted":true},
+                     {"start":4,"end":5,"left":n+1,"right":next_end,"drafted":true},
+                     {"start":6,"end":6+n,"left":next_end+1,"right":next_end+1+n,"drafted":true}]})
+        .to_string(),
+    )
+    .unwrap();
+    let initial = &serde_json::from_str::<Value>(&output.1).unwrap()[0];
+    assert_eq!(initial["unchanged"]["index"], 2);
+    let d = checked(output);
+    let (d, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":2,"text":""}]}),
+    );
+    assert!(info["unchanged"].is_null());
+    assert_eq!(info["repeated"]["index"], 1);
+    assert_eq!(info["repeated"]["focus"], json!([n + 1, 2 * n + 1]));
+    assert_info_matches_fresh_reopen(&d, &info);
+}
+
+#[test]
 fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
     let n = 600usize;
     let source = (0..n)
@@ -1773,7 +1861,10 @@ fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
             "inserted_count": 0
         })
     );
-    assert_eq!(read(&d, json!({"op":"focus","side":"target","at":3005}))["index"], 300);
+    assert_eq!(
+        read(&d, json!({"op":"focus","side":"target","at":3005}))["index"],
+        300
+    );
     assert_eq!(
         read(&d, json!({"op":"focus","side":"target","at":5991}))["row"]["target"],
         json!([5991, 6000])

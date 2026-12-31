@@ -703,7 +703,7 @@ impl Document {
             },
             false,
         );
-        self.splice(Target, over, written, true, None);
+        self.splice(Target, over, written, None, None);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
