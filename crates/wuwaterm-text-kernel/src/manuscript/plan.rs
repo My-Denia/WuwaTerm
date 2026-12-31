@@ -128,6 +128,7 @@ pub(super) enum AnswerShape {
     Other,
 }
 
+#[derive(Clone, Copy, Debug)]
 pub(super) struct DeliveryCheck {
     pub index: usize,
     pub repeat: Option<Span>,
@@ -702,7 +703,7 @@ impl Document {
             },
             false,
         );
-        self.splice(Target, over, written, true, None);
+        self.splice(Target, over, written, None, None);
         if !ink(&self.target, inside) {
             return Err(INVALID.into());
         }
@@ -712,6 +713,7 @@ impl Document {
             Arc::make_mut(&mut Arc::make_mut(&mut self.units)[n].record).id = id;
         }
         self.fill();
+        self.invalidate_caches();
         self.tickets = Arc::new(
             tickets
                 .iter()
@@ -971,6 +973,7 @@ impl Document {
         Arc::make_mut(&mut self.detached).retain_mut(|e| shift(&mut e.range));
         Arc::make_mut(&mut self.units).extend(added);
         self.fill();
+        self.invalidate_caches();
         Ok(changes
             .0
             .into_iter()

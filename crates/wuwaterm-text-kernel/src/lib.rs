@@ -161,6 +161,9 @@ mod tests {
     #[test]
     fn unicode_digits_and_list_markers_match_spec() {
         assert_eq!(sentence_ranges("3.7。下一句。"), vec![(0, 2), (2, 4), (4, 8)]);
+        assert_eq!(sentence_ranges(""), Vec::<(usize, usize)>::new());
+        assert_eq!(sentence_ranges("...   \n"), Vec::<(usize, usize)>::new());
+        assert_eq!(sentence_ranges("Hi!! Next?"), vec![(0, 4), (4, 10)]);
         assert_eq!(
             sentence_ranges_v2("3.7 和 3²．5。下一句。"),
             vec![(0, 11), (11, 15)]
@@ -168,6 +171,10 @@ mod tests {
         assert_eq!(sentence_ranges_v2("1. First item."), vec![(0, 2), (2, 14)]);
         assert_eq!(review_sentence_ranges_v2("1. First item."), vec![(0, 14)]);
         assert_eq!(review_sentence_ranges_v2("IV. Next item."), vec![(0, 14)]);
+        assert_eq!(
+            review_sentence_ranges_v2("1. First.\nII. Second. 3.7 end."),
+            vec![(0, 10), (10, 21), (21, 30)]
+        );
     }
 
     #[test]

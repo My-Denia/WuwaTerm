@@ -113,6 +113,7 @@ impl Document {
         self.inferred = state.flags == 4;
         self.units = state.units;
         self.orphans = state.orphans;
+        self.invalidate_caches();
         Ok(())
     }
 }
@@ -333,6 +334,7 @@ impl Document {
         self.units = Arc::new(disjoint);
         self.orphans = Arc::new(orphans);
         self.inferred = old.flags != 0;
+        self.invalidate_caches();
         self.fill();
         Ok(())
     }

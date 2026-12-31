@@ -219,6 +219,89 @@ pub(super) struct Review {
     cuts: Vec<bool>,
 }
 
+#[derive(Serialize)]
+pub(super) struct ReviewSlice {
+    from: usize,
+    to: usize,
+    total: usize,
+    windows: Option<Vec<Vec<Link>>>,
+    pairs: Vec<crate::segmentation::SegmentPair>,
+    version: &'static str,
+    reasons: Vec<Option<&'static str>>,
+    #[serde(rename = "proportionalCuts")]
+    cuts: Vec<bool>,
+}
+
+#[derive(Serialize)]
+pub(super) struct UnitStats {
+    total: usize,
+    linked: usize,
+    unlinked: usize,
+    trusted: usize,
+    stale: usize,
+    protected: usize,
+    confirmed: usize,
+    machine: usize,
+    hand: usize,
+    memory: usize,
+    imported: usize,
+    pending: usize,
+    ready: usize,
+    omitted: usize,
+    doubt: usize,
+    orphans: usize,
+    inferred: bool,
+    segmented: bool,
+    source_chars: usize,
+    target_chars: usize,
+}
+
+struct ReviewPartition {
+    rows: Vec<Row>,
+    pairs: Vec<crate::segmentation::SegmentPair>,
+    version: &'static str,
+    unpaired: bool,
+}
+
+fn project_review_slice(
+    rows: &[Row],
+    pairs: &[crate::segmentation::SegmentPair],
+    explicit: bool,
+) -> Result<(Option<Vec<Vec<Link>>>, Vec<Option<&'static str>>, Vec<bool>)> {
+    let mut reasons = Vec::with_capacity(pairs.len());
+    let mut cuts = Vec::with_capacity(pairs.len());
+    let mut i = pairs.first().map_or(0, |p| {
+        rows.partition_point(|r| r.source[1] <= p.source.core_start)
+    });
+    for pair in pairs {
+        while i < rows.len() && rows[i].source[1] <= pair.source.core_start {
+            i += 1;
+        }
+        let row = rows.get(i).filter(|r| r.source[0] < pair.source.core_end);
+        reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
+        cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
+    }
+    let windows = explicit.then(|| {
+        pairs
+            .iter()
+            .map(|p| {
+                links(
+                    rows,
+                    [p.source.core_start, p.source.core_end],
+                    [p.target.core_start, p.target.core_end],
+                )
+            })
+            .collect::<Vec<_>>()
+    });
+    if windows.as_ref().is_some_and(|list| {
+        list.iter()
+            .any(|part| part.len() > crate::formats::MAX_AUTO_ALIGNMENTS)
+    }) {
+        return Err(INVALID.into());
+    }
+    Ok((windows, reasons, cuts))
+}
+
 /// Selection lanes are in reading order on each side. The other index is
 /// an explicit link or a labelled preview, never an implicit write permit.
 #[derive(Serialize)]
@@ -434,6 +517,7 @@ impl Document {
         Arc::make_mut(&mut self.orphans).retain(|&r| !hit(r));
         self.cut = None;
         self.tickets = Arc::default();
+        self.invalidate_caches();
     }
 
     /// One id can be assigned to a selection of any length on either side.
@@ -555,6 +639,7 @@ impl Document {
         Arc::make_mut(&mut self.units).extend(add);
         self.fill();
         self.inferred = false;
+        self.invalidate_caches();
         Ok(())
     }
 
@@ -657,7 +742,7 @@ impl Document {
         out
     }
 
-    pub(super) fn review(&self, limit: usize, merge: bool) -> Result<Review> {
+    fn review_partition(&self, limit: usize, merge: bool) -> Result<ReviewPartition> {
         use crate::segmentation::{SEGMENTATION_VERSION, pair_chars, pair_regions};
         if limit == 0 {
             return Err(INVALID.into());
@@ -679,48 +764,122 @@ impl Document {
             let decisions: Vec<_> = rows.iter().map(|r| (r.trusted, r.crossed)).collect();
             pair_regions(&s, &t, &src, &tgt, limit, merge, &decisions)
         };
-        let mut reasons = Vec::with_capacity(pairs.len());
-        let mut cuts = Vec::with_capacity(pairs.len());
-        let mut i = 0;
-        for pair in &pairs {
-            while i < rows.len() && rows[i].source[1] <= pair.source.core_start {
-                i += 1
-            }
-            let row = rows.get(i).filter(|r| r.source[0] < pair.source.core_end);
-            reasons.push(row.filter(|r| r.crossed).map(|_| "order_crossed"));
-            cuts.push(pair.hard_cut && row.is_some_and(|r| r.trusted));
-        }
+        Ok(ReviewPartition {
+            rows,
+            pairs,
+            version,
+            unpaired,
+        })
+    }
+
+    pub(super) fn review(&self, limit: usize, merge: bool) -> Result<Review> {
+        let part = self.review_partition(limit, merge)?;
         // The unmerged view is for local structure checks only. It never
         // sends a term request. Neither binding has to rebuild these windows
         // from all the links or send either text back to the kernel.
-        let explicit = merge && !(unpaired && self.inferred);
-        let windows = explicit.then(|| {
-            pairs
-                .iter()
-                .map(|p| {
-                    links(
-                        &rows,
-                        [p.source.core_start, p.source.core_end],
-                        [p.target.core_start, p.target.core_end],
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-        if windows.as_ref().is_some_and(|list| {
-            list.iter()
-                .any(|part| part.len() > crate::formats::MAX_AUTO_ALIGNMENTS)
-        }) {
-            return Err(INVALID.into());
-        }
+        let explicit = merge && !(part.unpaired && self.inferred);
+        let (windows, reasons, cuts) = project_review_slice(&part.rows, &part.pairs, explicit)?;
         Ok(Review {
             whole: (explicit && !self.segmented())
-                .then(|| links(&rows, whole(&self.source), whole(&self.target))),
+                .then(|| links(&part.rows, whole(&self.source), whole(&self.target))),
             windows,
-            pairs,
-            version,
+            pairs: part.pairs,
+            version: part.version,
             reasons,
             cuts,
         })
+    }
+
+    pub(super) fn review_slice(
+        &self,
+        limit: usize,
+        merge: bool,
+        from: usize,
+        to: Option<usize>,
+    ) -> Result<ReviewSlice> {
+        let part = self.review_partition(limit, merge)?;
+        let total = part.pairs.len();
+        let start = from.min(total);
+        let end = to.map_or(total, |v| v.min(total)).max(start);
+        let explicit = merge && !(part.unpaired && self.inferred);
+        let pairs = part.pairs[start..end].to_vec();
+        let (windows, reasons, cuts) = project_review_slice(&part.rows, &pairs, explicit)?;
+        Ok(ReviewSlice {
+            from: start,
+            to: end,
+            total,
+            windows,
+            pairs,
+            version: part.version,
+            reasons,
+            cuts,
+        })
+    }
+
+    pub(super) fn unit_stats(&self) -> UnitStats {
+        let mut linked = 0usize;
+        let mut trusted = 0usize;
+        let mut stale = 0usize;
+        let mut protected = 0usize;
+        let mut confirmed = 0usize;
+        let mut machine = 0usize;
+        let mut hand = 0usize;
+        let mut memory = 0usize;
+        let mut imported = 0usize;
+        let mut pending = 0usize;
+        let mut ready = 0usize;
+        let mut omitted = 0usize;
+        let mut doubt = 0usize;
+        for u in self.units.iter() {
+            if u.t.is_some() {
+                linked += 1;
+            }
+            if u.trust() {
+                trusted += 1;
+            }
+            if u.stale() {
+                stale += 1;
+            }
+            if u.protected() {
+                protected += 1;
+            }
+            if u.record.confirmed.is_some() {
+                confirmed += 1;
+            }
+            match u.record.origin {
+                Pending => pending += 1,
+                Ready => ready += 1,
+                Machine => machine += 1,
+                Hand => hand += 1,
+                Memory => memory += 1,
+                Imported => imported += 1,
+                Omitted => omitted += 1,
+                Doubt => doubt += 1,
+            }
+        }
+        let total = self.units.len();
+        UnitStats {
+            total,
+            linked,
+            unlinked: total - linked,
+            trusted,
+            stale,
+            protected,
+            confirmed,
+            machine,
+            hand,
+            memory,
+            imported,
+            pending,
+            ready,
+            omitted,
+            doubt,
+            orphans: self.orphans.len(),
+            inferred: self.inferred,
+            segmented: self.segmented(),
+            source_chars: self.source.len_chars(),
+            target_chars: self.target.len_chars(),
+        }
     }
 
     /// Project only proven pairs. The format parser, which knows the original
@@ -889,8 +1048,19 @@ impl Document {
                     .chain(units[i..].iter().find(trusted))
                     .min_by_key(distance)
             }
-            // Targets need not follow source order. Inspect raw bounds only.
-            Target => units.iter().filter(trusted).min_by_key(distance),
+            // Targets need not follow source order; search via the target-offset index.
+            Target => {
+                let order = &self.target_index().order;
+                let i = order.partition_point(|&idx| units[idx].t.unwrap()[0] <= at);
+                order[..i]
+                    .iter()
+                    .rev()
+                    .map(|&idx| &units[idx])
+                    .find(trusted)
+                    .into_iter()
+                    .chain(order[i..].iter().map(|&idx| &units[idx]).find(trusted))
+                    .min_by_key(distance)
+            }
         }?;
         let s = core(&self.source, unit.s)?;
         let t = core(&self.target, unit.t?)?;
@@ -914,10 +1084,19 @@ impl Document {
             Some(Target) => {
                 let mut free = whole(&self.target);
                 let mut found = None;
+                let order = &self.target_index().order;
+                let pos = order.partition_point(|&idx| units[idx].t.unwrap()[1] < at);
+                if pos > 0 {
+                    free[0] = free[0].max(units[order[pos - 1]].t?[1]);
+                }
                 // Only coordinates are inspected. A moved translation can
                 // precede its source neighbour. At shared edges prefer the right.
-                for (i, u) in units.iter().enumerate() {
-                    let Some(mut t) = u.t else { continue };
+                for &i in &order[pos..] {
+                    let mut t = units[i].t?;
+                    if t[0] > at {
+                        free[1] = free[1].min(t[0]);
+                        break;
+                    }
                     if t[0] <= at && at <= t[1] {
                         t = core(&self.target, t)?;
                     }
