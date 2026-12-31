@@ -16,7 +16,7 @@ import { fileURLToPath } from 'node:url';
 
 import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
-import { recordView } from '../lib/long-review.ts';
+import { recordView, segmentInputs } from '../lib/long-review.ts';
 import {
   canonicalDigest, makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
@@ -840,9 +840,10 @@ test('long-manuscript term occurrence actions, segment finish toggle, reviseSegm
   doc.undo();
 
   // 3. Replace single occurrence in target text; stale span fails without pushing undo.
+  const base = segmentInputs(opened.draft).items[1].range.target_start;
   const docTargetSpan = {
-    start: seg1Record.target_start + finding0.target[0],
-    end: seg1Record.target_start + finding0.target[1],
+    start: base + finding0.target[0],
+    end: base + finding0.target[1],
     text: 'Sample Name',
   };
   const historyBeforeStale = doc.getSnapshot().history.length;

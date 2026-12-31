@@ -894,12 +894,12 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   if (!source.text.trim() || source.end - source.start > SEGMENT_LIMIT) return;
   const epoch = host.rt.documentEpoch;
   const range = { start: source.start, end: source.end };
-  if (!canTranslatePart(d, part)) {
-    host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
-    return;
-  }
   if (directionOf(state.draft) !== directionOf(d) || !sameOwnershipForPairing(state.draft, d)) {
     host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
+    return;
+  }
+  if (!canTranslatePart(d, part)) {
+    host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
     return;
   }
   const abort = new AbortController();

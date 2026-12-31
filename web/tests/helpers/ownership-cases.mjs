@@ -19,8 +19,8 @@ export function played(item) {
   let sent = '';
   for (const step of item.edits) {
     const { op } = step;
-    if (op === 'undo') { redo.push(doc); doc = undo.pop(); continue; }
-    if (op === 'redo') { undo.push(doc); doc = redo.pop(); continue; }
+    if (op === 'undo') { redo.push(doc); doc = undo.pop(); doc.restore(); continue; }
+    if (op === 'redo') { undo.push(doc); doc = redo.pop(); doc.restore(); continue; }
     undo.push(doc);
     redo.length = 0;
     if (op === 'mark') {

@@ -20,18 +20,30 @@ export type DraftChanges = { source?: readonly TextChange[]; target?: readonly T
 // A non-enumerable cursor stays local to this realm. Draft spreads must
 // neither inherit it nor include the native editor in a worker message.
 const cursor = Symbol('manuscript');
-type LocalDraft = DraftLike & { [cursor]?: Document | string | null };
+type Saved = { json: string; protection?: object[] };
+type LocalDraft = DraftLike & { [cursor]?: Document | Saved | null };
 export function documentOf(draft: LocalDraft): Document {
   const saved = draft[cursor];
   if (saved instanceof Document && saved.owner.handle) return saved;
-  const doc = typeof saved === 'string'
-    ? Document.open(draft.source, draft.target, { state: JSON.parse(saved) })
+  const file = saved instanceof Document ? null : saved;
+  const opened = file ? Document.open(draft.source, draft.target, { state: JSON.parse(file.json) })
     : Document.reopen(draft.source, draft.target, draft.alignments);
-  setDocument(draft, doc);
-  return doc;
+  try {
+    const doc = file?.protection?.length
+      ? opened.change({ op: 'restore_protection', entries: file.protection, version: 3 }) : opened;
+    setDocument(draft, doc);
+    return doc;
+  } catch (error) {
+    opened.free();
+    throw error;
+  }
 }
 
-export const hasDocument = (draft: LocalDraft): boolean => !!draft[cursor];
+export const hasDocument = (draft: LocalDraft): boolean => draft[cursor] instanceof Document && !!draft[cursor].owner.handle;
+
+export function sameSession(a: LocalDraft, b: LocalDraft) {
+  return a[cursor] instanceof Document && b[cursor] instanceof Document && a[cursor].owner === b[cursor].owner;
+}
 
 export function setDocument(draft: LocalDraft, doc: Document): void {
   Object.defineProperty(draft, cursor, { configurable: true, value: doc });
@@ -52,14 +64,17 @@ export function releaseDocument(draft: LocalDraft): void {
 export function closeFile(draft: LocalDraft, history: readonly { draft: LocalDraft }[]): void {
   const current = draft[cursor];
   if (!(current instanceof Document) || !current.owner.handle) return;
-  const saved = new Map<number, string>();
+  const saved = new Map<number, Saved>();
   try {
     for (const entry of [{ draft }, ...history.slice().reverse()]) {
       const doc = entry.draft[cursor];
       if (!(doc instanceof Document) || doc.owner !== current.owner) continue;
       if (!saved.has(doc.step)) {
         doc.restore();
-        saved.set(doc.step, doc.session.saveStateJson(true));
+        saved.set(doc.step, {
+          json: doc.session.saveStateJson(true),
+          protection: doc.restoredProtection ? doc.session.protection(null, false, true) as object[] : undefined,
+        });
       }
       Object.defineProperty(entry.draft, cursor, { configurable: true, value: saved.get(doc.step) });
     }

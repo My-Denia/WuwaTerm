@@ -32,6 +32,7 @@ import { sha256Hex, sha256HexAsync } from './sha256.js';
  * @typedef {import('./workbench-model.ts').Verdict} Verdict
  * @typedef {import('./long-review.ts').HistoryEntry} HistoryEntry
  * @typedef {import('./long-review.ts').RuntimeRecord} RuntimeRecord
+ * @typedef {RuntimeRecord & import('./workbench-model.ts').SegmentRange} SavedRecord
  * @typedef {{
  *   source: string,
  *   target: string,
@@ -56,7 +57,7 @@ import { sha256Hex, sha256HexAsync } from './sha256.js';
  *   semantic_decisions?: Decision[],
  *   semantic_texts?: Array<{ revision: string, text: string }>,
  *   semantic_history?: SemanticHistoryEntry[],
- *   segments?: RuntimeRecord[],
+ *   segments?: SavedRecord[],
  *   segment_choice_history?: HistoryEntry[],
  *   progress?: { current: SegmentIndex | null, completed: SegmentIndex[] },
  *   review_features?: string[],

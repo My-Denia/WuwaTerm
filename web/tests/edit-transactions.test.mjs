@@ -72,6 +72,7 @@ test('editor transactions keep only proven relationships and undo restores the o
   for (const { id, draft, transaction: tx, expect } of fixture.cases) {
     const { doc } = loaded(draft);
     const original = documentOf(draft);
+    const priorUnits = units(draft);
     let after;
     if (tx.kind === 'fill') {
       const { start, end } = tx.pair_source;
@@ -95,7 +96,7 @@ test('editor transactions keep only proven relationships and undo restores the o
     assert.equal(live.length, expect.trusted, id);
     for (const i of expect.kept) {
       const row = draft.alignments[i];
-      const prior = units(draft).find(r => r.source[0] === row.source.start);
+      const prior = priorUnits.find(r => r.source[0] === row.source.start);
       const kept = live.find(r => r.id === prior.id);
       assert.ok(kept, id);
       assert.equal(Array.from(after.source).slice(...kept.source).join(''), row.source.text, id);

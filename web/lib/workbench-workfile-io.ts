@@ -1,7 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
+import { closeFile, documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
 import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -357,7 +357,8 @@ export async function importFile(
     const confirm = await confirmIfNeeded();
     if (confirm === 'overtaken') return { status: 'ignored' };
     if (confirm) {
-      pendingWorkfile.stateJson = documentOf(nextDraft).session.saveStateJson(true);
+      closeFile(nextDraft, []);
+      preview = undefined;
       return { status: 'needs_confirm_workfile', pendingWorkfile };
     }
     replaceWithWorkfile(host, pendingWorkfile);

@@ -209,7 +209,6 @@ export type TargetRevisionResult =
 export type ExportArtifact = { filename: string; content: string; mimeType: string };
 export type ImportFileLike = { name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> };
 export type PendingWorkfile = {
-  stateJson?: string;
   draft: Draft;
   choices: Choice[];
   reports: Snapshot[];

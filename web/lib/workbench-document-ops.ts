@@ -20,7 +20,7 @@ import {
   setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
+import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
@@ -466,7 +466,6 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
   // Restore the native journal before subscribers see the reinstated text.
-  documentOf(step.draft).restore();
   if (step.replacedDocument) {
     host.replaceDocumentState(patch, step.semantic);
     return;
@@ -476,6 +475,10 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   const state = host.getState();
+  if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
+    reviewOrigins(state.draft);
+  }
+  documentOf(step.draft).restore();
   const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
@@ -716,9 +719,6 @@ export async function setStructuredCsvColumns(
 }
 
 export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfile): void {
-  if (pending.stateJson) setDocument(pending.draft, Document.open(pending.draft.source, pending.draft.target, {
-    state: JSON.parse(pending.stateJson),
-  }));
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
   host.replaceDocumentState({
     draft: pending.draft,

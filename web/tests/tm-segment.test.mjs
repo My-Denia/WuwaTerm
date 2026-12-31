@@ -189,6 +189,7 @@ test('the memory panel uses only the delivery for this occurrence, even beside a
   const first = { receipt: at(both, 0).receipt };
   const parts = { [second.receipt]: second };
   for (const current of [both, draft, both]) {
+    documentOf(current).restore();
     const expected = current === both ? [first, second] : [first];
     assert.deepEqual([...liveReferences(current, first, parts)], expected);
     memorySlots(current);

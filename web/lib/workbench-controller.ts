@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, releaseDocument, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
@@ -572,7 +572,7 @@ export class WorkbenchController {
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
     if (nextPatch.draft) {
-      if (nextPatch.draft !== this.state.draft) {
+      if (nextPatch.draft !== this.state.draft && !sameSession(this.state.draft, nextPatch.draft)) {
         closeFile(this.state.draft, [...this.state.history, ...this.rt.future]);
       }
       startDocument(nextPatch.draft);
