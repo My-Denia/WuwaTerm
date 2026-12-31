@@ -21,7 +21,7 @@ from wuwaterm.term_preparation import TermOccurrence, TermReference
 from wuwaterm.translation_plan import (
     RequestPolicy,
     TranslationPlan,
-    _find_surface_span,
+    find_surface_span,
     build_translation_prompt,
     build_translation_request_spec,
     render_compact_domain_knowledge,
@@ -632,7 +632,7 @@ def test_compact_knowledge_block_preserves_ambiguity() -> None:
 
 
 def test_ascii_plural_surface_span_uses_whole_word_boundary() -> None:
-    assert _find_surface_span(
+    assert find_surface_span(
         "Resonators stand.", ("Resonator", "Resonators")
     ) == (0, 10)
 

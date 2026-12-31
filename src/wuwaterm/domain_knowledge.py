@@ -446,6 +446,8 @@ class StructuredEntityFact:
     entity_type: str = "term"
     field_role: str = "other"
     anchored: bool = False
+    render_kind: Literal["entity_hint", "standalone_fact"] = "entity_hint"
+    subject_offsets: tuple[int, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.entity_id or not self.surface or not self.hint:
@@ -1035,10 +1037,8 @@ def _prompt_candidate_has_domain_context(
     text: str,
     candidate: DomainKnowledgeCandidate,
     *,
-    paragraphs: Sequence[tuple[int, int]],
-    marked_paragraphs: Sequence[bool],
+    evidence: PromptEvidence,
     names_game: bool,
-    norm_index: NormalizedTextIndex,
     confirmed_cover_spans: list[tuple[int, int]],
     known_evidence_spans: Sequence[tuple[int, int]],
     reliable_evidence: Sequence[tuple[str, str, tuple[tuple[int, int], ...]]],
@@ -1061,11 +1061,9 @@ def _prompt_candidate_has_domain_context(
     for all candidates.
     """
     own_norm = normalize_text(candidate.source_surface)
-    full_spans = _full_surface_variant_spans(
-        text,
-        norm_index,
-        surface_forms(candidate.source_surface, candidate.entity_type),
-    )
+    paragraphs = evidence.paragraphs
+    marked_paragraphs = evidence.marked
+    full_spans = evidence.spans(surface_forms(candidate.source_surface, candidate.entity_type))
     reliable_spans = [
         span
         for _entity_id, _other_norm, spans in reliable_evidence
@@ -1910,6 +1908,7 @@ def evaluate_knowledge_admission(
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
     phrase_reference_spans: Collection[tuple[int, int]] = (),
     single_newline_paragraphs: bool = False,
+    evidence: PromptEvidence | None = None,
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
@@ -1943,7 +1942,9 @@ def evaluate_knowledge_admission(
     if not category_candidates:
         return KnowledgeAdmissionResult()
 
-    norm_index = build_normalized_index(text)
+    if prompt_injection and evidence is None:
+        evidence = PromptEvidence(text, single_newline_paragraphs)
+    norm_index = evidence.index if evidence else build_normalized_index(text)
     blocked_surfaces = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
     blocked_norm = {
         norm for surface in blocked_surfaces if (norm := normalize_text(surface))
@@ -2175,15 +2176,11 @@ def evaluate_knowledge_admission(
             validated = filtered
 
     if prompt_injection and validated:
-        paragraph_spans_local = paragraph_spans(
-            text, single_newline_paragraphs=single_newline_paragraphs
-        )
+        assert evidence is not None
         locked_cover_parts: list[tuple[int, int]] = []
         known_span_parts: list[tuple[int, int]] = []
         for surface in locked_surfaces:
-            spans_for_surface = _full_surface_variant_spans(
-                text, norm_index, (surface, *plural_forms(surface))
-            )
+            spans_for_surface = evidence.spans((surface, *plural_forms(surface)))
             locked_cover_parts.extend(spans_for_surface)
             if is_prompt_authorizing_surface(surface):
                 known_span_parts.extend(spans_for_surface)
@@ -2218,11 +2215,7 @@ def evaluate_knowledge_admission(
                 continue
             boundary_spans = tuple(
                 span
-                for span in _full_surface_variant_spans(
-                    text,
-                    norm_index,
-                    surface_forms(reliable.source_surface, reliable.entity_type),
-                )
+                for span in evidence.spans(surface_forms(reliable.source_surface, reliable.entity_type))
                 if any(
                     span[0] < end and start < span[1]
                     for start, end in reliable_spans
@@ -2249,10 +2242,6 @@ def evaluate_knowledge_admission(
             or reliable_evidence
             or has_wuwa_domain_marker(text, prompt_only=True)
         )
-        marked_paragraphs = [
-            has_wuwa_domain_marker(text[start:end], prompt_only=True)
-            for start, end in paragraph_spans_local
-        ]
         names_game = _WUWA_GAME_TITLE_RE.search(text) is not None
         for candidate, is_exact_tier, candidate_spans, pair_key in validated:
             is_lowercase_official = (
@@ -2275,10 +2264,8 @@ def evaluate_knowledge_admission(
                 or _prompt_candidate_has_domain_context(
                     text,
                     candidate,
-                    paragraphs=paragraph_spans_local,
-                    marked_paragraphs=marked_paragraphs,
+                    evidence=evidence,
                     names_game=names_game,
-                    norm_index=norm_index,
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=(
                         phrase_evidence if candidate.policy.surface_kind == "phrase"
@@ -2328,14 +2315,15 @@ def evaluate_knowledge_admission(
     # Freeze the normal selection first, including any clipped sense cues.
     # Only translation can omit glosses of unambiguous complete names. Spend
     # that space on other such names, never on weaker overflow evidence.
-    if prose_translation and not prompt_injection and 0 < len(selected) < min(
+    if prose_translation and 0 < len(selected) < min(
         max_candidates, len(validated)
     ):
         counts = Counter(normalize_text(c.source_surface) for c in category_candidates)
 
         def unambiguous(c: DomainKnowledgeCandidate) -> bool:
             return (
-                is_reliable_complete_official_candidate(c)
+                c.policy.surface_kind != "phrase"
+                and is_reliable_complete_official_candidate(c)
                 and counts[normalize_text(c.source_surface)] == 1
             )
 
@@ -2454,17 +2442,6 @@ def _full_surface_name_spans(
     return tuple(dict.fromkeys(spans))
 
 
-def _full_surface_variant_spans(
-    text: str, index: NormalizedTextIndex, forms: Sequence[str]
-) -> tuple[tuple[int, int], ...]:
-    """Boundary-valid full occurrences of the caller-computed surface ``forms``."""
-    spans: set[tuple[int, int]] = set()
-    for form in forms:
-        if form.strip():
-            spans.update(_full_surface_name_spans(text, index, form))
-    return tuple(sorted(spans))
-
-
 def _span_has_word_boundaries(text: str, start: int, end: int) -> bool:
     """Validate edge word boundaries for a located span in original text."""
     if not (0 <= start < end <= len(text)):
@@ -2552,45 +2529,102 @@ def exact_supplements(
     ]
 
 
-def atomic_fact_paragraphs(
-    text: str,
-    candidates: Sequence[DomainKnowledgeCandidate],
-    locked_surfaces: Sequence[str],
-    reference_spans: Iterable[tuple[int, int]],
-    confirmed_spans: Collection[tuple[int, int]],
-    *,
-    single_newline_paragraphs: bool,
-) -> list[tuple[str, Sequence[str]]]:
-    """Keep admitted anchors and their independent evidence in the same paragraph."""
-    occurrences: dict[tuple[int, int], bool] = {}
-    for span in reference_spans:
-        if _span_has_full_boundaries(text, span):
-            surface = text[slice(*span)]
-            occurrences[span] = span in confirmed_spans and is_prompt_authorizing_surface(surface)
-    if locked_surfaces or candidates:
-        index = build_normalized_index(text)
+@dataclass(frozen=True)
+class AtomicFact:
+    fact_id: str
+    priority: int
+    hint: str
+    category: str
+    zh: str
+    en: str
+    anchors: tuple[tuple[str, ...], ...]
+    keywords: tuple[str, ...]
+
+
+class PromptEvidence:
+    """Request-local evidence shared by lexical and atomic admission."""
+
+    def __init__(self, text: str, single_newline_paragraphs: bool):
+        self.text = text
+        self.index = build_normalized_index(text)
+        self.paragraphs = paragraph_spans(text, single_newline_paragraphs=single_newline_paragraphs)
+        self.marked = tuple(
+            has_wuwa_domain_marker(text[a:b], prompt_only=True) for a, b in self.paragraphs
+        )
+        self._spans: dict[str, tuple[tuple[int, int], ...]] = {}
+
+    def spans(self, forms: Sequence[str]) -> tuple[tuple[int, int], ...]:
+        result: set[tuple[int, int]] = set()
+        for form in forms:
+            if form not in self._spans:
+                self._spans[form] = _full_surface_name_spans(self.text, self.index, form)
+            result.update(self._spans[form])
+        return tuple(sorted(result))
+
+    def select_facts(
+        self, facts: Sequence[AtomicFact], candidates: Sequence[DomainKnowledgeCandidate],
+        locked_surfaces: Sequence[str], reference_spans: Iterable[tuple[int, int]],
+        confirmed_spans: Collection[tuple[int, int]],
+    ) -> tuple[StructuredEntityFact, ...]:
+        """Only final, admitted names can authorize a fact in their own paragraph."""
+        text = self.text
+        occurrences = {
+            span: span in confirmed_spans and is_prompt_authorizing_surface(text[slice(*span)])
+            for span in reference_spans if _span_has_full_boundaries(text, span)
+        }
         for surface in locked_surfaces:
-            for span in _full_surface_name_spans(text, index, surface):
+            for span in self.spans((surface,)):
                 occurrences[span] = is_prompt_authorizing_surface(surface)
         for candidate in candidates:
             if candidate.evidence_tier not in ("exact_alias", "exact_surface"):
                 continue
-            for span in _full_surface_name_spans(text, index, candidate.source_surface):
-                if _candidate_spans_lowercase_for_capitalized_official(text, candidate, (span,)):
+            for span in self.spans((candidate.source_surface,)):
+                if not _candidate_spans_lowercase_for_capitalized_official(text, candidate, (span,)):
+                    occurrences[span] = occurrences.get(span, False) or _can_authorize_prompt_context(candidate)
+
+        ranked: dict[str, tuple[int, int, str, StructuredEntityFact]] = {}
+        subject_offsets: dict[str, list[int]] = {}
+        for (start, end), marked in zip(self.paragraphs, self.marked, strict=True):
+            hits: dict[str, list[int]] = {}
+            surfaces: dict[str, str] = {}
+            for (a, b), allowed in occurrences.items():
+                if start <= a and b <= end:
+                    marked |= allowed
+                    key = text[a:b].casefold()
+                    hits.setdefault(key, []).append(a)
+                    surfaces[key] = text[a:b]
+            if not marked or not hits:
+                continue
+            paragraph = text[start:end]
+            for row in facts:
+                matched = [next((k for k in names if k in hits), None) for names in row.anchors]
+                subject = matched[0]
+                if not subject:
                     continue
-                occurrences[span] = occurrences.get(span, False) or _can_authorize_prompt_context(candidate)
-    paragraphs: list[tuple[str, Sequence[str]]] = []
-    for start, end in paragraph_spans(text, single_newline_paragraphs=single_newline_paragraphs):
-        hits = {text[a:b] for a, b in occurrences if start <= a and b <= end}
-        if not hits:
-            continue
-        paragraph = text[start:end]
-        segment_has_prompt_context = any(
-            allowed and start <= a and b <= end for (a, b), allowed in occurrences.items()
-        ) or has_wuwa_domain_marker(paragraph, prompt_only=True)
-        if segment_has_prompt_context:
-            paragraphs.append((paragraph, sorted(hits)))
-    return paragraphs
+                overlap = sum(bool(s) for s in matched) + sum(
+                    bool(re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", paragraph, re.I))
+                    if k.isascii() else k in paragraph for k in row.keywords
+                )
+                if overlap < 2:
+                    continue
+                subject_offsets.setdefault(row.fact_id, []).extend(hits[subject])
+                rank = (-row.priority, -overlap, row.fact_id)
+                if row.fact_id not in ranked or rank < ranked[row.fact_id][:3]:
+                    ranked[row.fact_id] = (*rank, StructuredEntityFact(
+                        entity_id=f"atomic:{row.fact_id}", hint=row.hint,
+                        surface=surfaces[subject],
+                        zh=row.zh, en=row.en, entity_type=row.category, anchored=True,
+                        render_kind="standalone_fact",
+                    ))
+        selected: list[StructuredEntityFact] = []
+        remaining = 160
+        for _, _, fid, fact in sorted(ranked.values(), key=lambda item: item[:3]):
+            if len(fact.hint) <= remaining and fact.hint not in {f.hint for f in selected}:
+                selected.append(replace(fact, subject_offsets=tuple(subject_offsets[fid])))
+                remaining -= len(fact.hint) + 1
+                if len(selected) == 2:
+                    break
+        return tuple(selected)
 
 
 def prepare_prompt_domain_knowledge_candidates(
@@ -2602,6 +2636,7 @@ def prepare_prompt_domain_knowledge_candidates(
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
     phrase_reference_spans: Collection[tuple[int, int]] = (),
     single_newline_paragraphs: bool = False,
+    evidence: PromptEvidence | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
 ) -> tuple[DomainKnowledgeCandidate, ...]:
@@ -2625,6 +2660,7 @@ def prepare_prompt_domain_knowledge_candidates(
         confirmed_reference_spans=confirmed_reference_spans,
         phrase_reference_spans=phrase_reference_spans,
         single_newline_paragraphs=single_newline_paragraphs,
+        evidence=evidence,
         max_candidates=max_candidates,
         max_scalars=max_scalars,
         prose_translation=True,

@@ -223,6 +223,36 @@ def _safe_attempt_kind(value: object) -> str | None:
     return None
 
 
+def _prompt_accounting(data: Any) -> tuple[int | None, int | None, int | None]:
+    """Provider-reported input, cache read and cache write counts, without estimates."""
+    body = data if isinstance(data, dict) else {}
+    usage = body.get("usage") or body.get("usageMetadata")
+    if not isinstance(usage, dict):
+        return None, None, None
+
+    def count(*keys: str) -> int | None:
+        for key in keys:
+            value = _safe_diagnostic_count(usage.get(key))
+            if value is not None:
+                return value
+        return None
+
+    cached = None
+    for key in ("prompt_tokens_details", "input_tokens_details"):
+        details = usage.get(key)
+        if isinstance(details, dict):
+            cached = _safe_diagnostic_count(details.get("cached_tokens"))
+            if cached is not None:
+                break
+    if cached is None:
+        cached = count("cache_read_input_tokens", "prompt_cache_hit_tokens", "cachedContentTokenCount")
+    return (
+        count("prompt_tokens", "input_tokens", "promptTokenCount"),
+        cached,
+        count("cache_creation_input_tokens"),
+    )
+
+
 def _output_accounting(data: Any) -> tuple[int | None, int | None, int | None]:
     """``(completion_tokens, reasoning_tokens, output_chars)`` of one response.
 
@@ -1151,7 +1181,7 @@ async def _read_streamed_answer(
                 return body
             event = json.loads(data)
             choice = _first_choice(event)
-            body["usage"] = event.get("usage") or body["usage"]
+            body["usage"] = event.get("usage") or event.get("usageMetadata") or body["usage"]
             if choice is not None:
                 delta = choice.get("delta") or {}
                 if answer["finish_reason"] is not None:
@@ -1225,6 +1255,7 @@ async def _post_chat_completion_once(
     active_budget: ExecutionBudgetGuard | None,
     on_delta: Callable[[str], None] | None,
 ) -> str:
+    prompt_tokens = cached_prompt_tokens = cache_creation_tokens = None
     completion_tokens = reasoning_tokens = output_chars = None
     first_content_ms: int | None = None
     recorded_timeout = (
@@ -1364,6 +1395,7 @@ async def _post_chat_completion_once(
             ) from exc
         outcome = "invalid_api_response"
         data = response.json()
+        prompt_tokens, cached_prompt_tokens, cache_creation_tokens = _prompt_accounting(data)
         completion_tokens, reasoning_tokens, output_chars = _output_accounting(data)
         content = extract_llm_content(data)
         if active_budget is not None and active_budget.is_cancelled:
@@ -1477,6 +1509,7 @@ async def _post_chat_completion_once(
             "llm call purpose=%s outcome=%s status=%s elapsed_ms=%s "
             "requested_effort=%s effective_effort=%s provider_profile=%s "
             "timeout_s=%s cancelled=%s cancel_reason=%s attempt_kind=%s "
+            "prompt_tokens=%s cached_prompt_tokens=%s cache_creation_tokens=%s "
             "%sdirection=%s completion_tokens=%s reasoning_tokens=%s "
             "output_chars=%s",
             purpose,
@@ -1490,6 +1523,9 @@ async def _post_chat_completion_once(
             "true" if cancelled else "false",
             cancel_reason or "-",
             attempt_kind or "-",
+            "-" if prompt_tokens is None else prompt_tokens,
+            "-" if cached_prompt_tokens is None else cached_prompt_tokens,
+            "-" if cache_creation_tokens is None else cache_creation_tokens,
             "" if first_content_ms is None else f"first_content_ms={first_content_ms} ",
             direction,
             "-" if completion_tokens is None else completion_tokens,

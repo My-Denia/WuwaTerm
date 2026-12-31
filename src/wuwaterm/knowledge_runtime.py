@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 from .cjk_span import fold_hant
 from .domain_knowledge import (
+    AtomicFact,
     DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
     StructuredEntityFact,
@@ -53,6 +54,7 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
+from .normalize import normalize_text
 from .term_preparation import without_cut_names
 
 
@@ -140,6 +142,7 @@ class DomainKnowledgeCandidatesResult:
     # candidates. They never enter ``candidates`` and default to empty, so a
     # v5 artifact or an old caller is unchanged.
     structured_facts: tuple[StructuredEntityFact, ...] = ()
+    atomic_facts: tuple[AtomicFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -644,46 +647,39 @@ def _enrich_with_structured_evidence(
     by the module limits. Nothing here changes admission or locks.
     """
     facts: list[StructuredEntityFact] = []
-    # Only real entity-level exact hits may spend the structured quota. A
-    # partial or graph hit is not an official name, and a synthesized phrase
-    # id is not an entity at all.
-    exact = tuple(
-        candidate
-        for candidate in candidates
-        if candidate.evidence_tier in ("exact_surface", "exact_alias")
-        and not candidate.entity_id.startswith("official_phrase:")
-    )
     if to_chinese is not None:
-        for candidate in exact:
-            dossiers = reader.query_dossiers_for_entities(
-                (candidate.entity_id,),
-                max_hops=_MAX_DOSSIER_HOPS,
-                max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
-            )
-            facts.extend(
-                _dossier_facts(
-                    dossiers,
-                    to_chinese=to_chinese,
-                    surface=candidate.source_surface,
-                    anchored=False,
-                )
-            )
-        for surface, entity_id in _anchor_entity_pairs(
-            reader, (*locked_surfaces, *reference_surfaces)
+        anchored = (*locked_surfaces, *reference_surfaces)
+        blocked = {normalize_text(surface) for surface in anchored}
+        # Soft hints attach by entity. Background hints also need the
+        # specific attested surface for reference attribution.
+        soft: dict[str, str] = {}
+        for c in candidates:
+            if (
+                c.evidence_tier in ("exact_surface", "exact_alias")
+                and c.policy.surface_kind != "phrase"
+                and not any(normalize_text(s) in blocked for s in (c.source_surface, c.zh, c.en))
+            ):
+                soft.setdefault(c.entity_id, c.source_surface)
+        anchors = _anchor_entity_pairs(reader, anchored)
+        entity_ids = set(soft).union(entity_id for _, entity_id in anchors)
+        by_entity: dict[str, list[KnowledgeDossier]] = {}
+        if entity_ids:
+            for dossier in reader.query_dossiers_for_entities(
+                entity_ids, max_hops=_MAX_DOSSIER_HOPS,
+                max_dossiers=len(entity_ids) * _MAX_DOSSIERS_PER_ENTITY,
+            ):
+                cards = by_entity.setdefault(dossier.entity_id, [])
+                if len(cards) < _MAX_DOSSIERS_PER_ENTITY:
+                    cards.append(dossier)
+        for is_anchor, pairs in (
+            (False, ((surface, eid) for eid, surface in soft.items())),
+            (True, anchors),
         ):
-            dossiers = reader.query_dossiers_for_entities(
-                (entity_id,),
-                max_hops=_MAX_DOSSIER_HOPS,
-                max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
-            )
-            facts.extend(
-                _dossier_facts(
-                    dossiers,
-                    to_chinese=to_chinese,
-                    surface=surface,
-                    anchored=True,
-                )
-            )
+            for surface, entity_id in pairs:
+                facts.extend(_dossier_facts(
+                    by_entity.get(entity_id, ()), to_chinese=to_chinese,
+                    surface=surface, anchored=is_anchor,
+                ))
     return (
         (
             *_official_phrase_candidates(
@@ -1081,22 +1077,27 @@ class KnowledgeRuntime:
         finally:
             session.__exit__(None, None, None)
 
-    def query_atomic_facts(
-        self, service: TermService, revision: str,
-        paragraphs: Sequence[tuple[str, Sequence[str]]],
-    ) -> tuple[StructuredEntityFact, ...]:
-        """Prompt admission runs after lexical retrieval. Never mix revisions."""
+    def _prefetch_facts(
+        self, reader: KnowledgeBaseReader, surfaces: Collection[str],
+    ) -> tuple[AtomicFact, ...]:
+        if not surfaces or not getattr(reader, "has_atomic_facts", False):
+            return ()
         try:
-            with self._query_session(service) as (reader, current):
-                if revision == current:
-                    if not getattr(reader, "has_atomic_facts", False):
-                        return ()
-                    return reader.query_atomic_facts(paragraphs)
-        except (KnowledgeUnavailableError, KnowledgeBaseError, sqlite3.Error, ValueError):
+            return reader.query_atomic_facts(surfaces)
+        except (KnowledgeBaseError, sqlite3.Error, ValueError):
             self._logger.warning("atomic fact lookup failed; keeping lexical knowledge only")
-        scope = _read_scope.get()
-        if scope is not None:
-            scope.cacheable = False
+            scope = _read_scope.get()
+            if scope is not None:
+                scope.cacheable = False
+            return ()
+
+    def batch_facts(
+        self, service: TermService, revision: str | None, surfaces: Collection[str],
+    ) -> tuple[AtomicFact, ...]:
+        """Only use the still-pinned batch reader, never reopen after a failure."""
+        pinned = getattr(self._thread_session, "active", None)
+        if pinned and pinned[0] is service and pinned[1][1] == revision:
+            return self._prefetch_facts(pinned[1][0], surfaces)
         return ()
 
     def query_candidates_with_revision(
@@ -1107,6 +1108,7 @@ class KnowledgeRuntime:
         locked_surfaces: Collection[str] = (),
         reference_surfaces: Collection[str] = (),
         source_to_chinese: bool | None = None,
+        batch_surfaces: set[str] | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
@@ -1148,11 +1150,6 @@ class KnowledgeRuntime:
                             "dictionary-only mode until a retry succeeds"
                         )
                     return DomainKnowledgeCandidatesResult()
-                # The reader's own admission gate is the only admission
-                # decision on this path: ``assemble_domain_knowledge`` applies
-                # the prompt-specific exact-tier narrowing once, against this
-                # same candidate set. Re-running the full gate here made a
-                # second, drifting copy of that decision.
                 candidates = raw
                 structured_facts: tuple[StructuredEntityFact, ...] = ()
                 # ``KnowledgeBaseReader`` always exposes the capability; a
@@ -1178,6 +1175,12 @@ class KnowledgeRuntime:
                         # candidates.
                         if scope is not None:
                             scope.cacheable = False
+                surfaces = {*locked_surfaces, *reference_surfaces, *(c.source_surface for c in candidates)}
+                atomic_facts: tuple[AtomicFact, ...] = ()
+                if batch_surfaces is None:
+                    atomic_facts = self._prefetch_facts(reader, surfaces)
+                else:
+                    batch_surfaces.update(surfaces)
         except KnowledgeUnavailableError:
             if scope is not None and scope.cache_revision is not None:
                 scope.cacheable = False
@@ -1196,6 +1199,7 @@ class KnowledgeRuntime:
             candidates=tuple(candidates),
             knowledge_revision=revision,
             structured_facts=structured_facts,
+            atomic_facts=atomic_facts,
         )
 
     def query_domain_knowledge(
