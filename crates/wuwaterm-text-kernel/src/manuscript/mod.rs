@@ -240,6 +240,24 @@ impl Session {
     }
 }
 
+/// Sorted index of linked units by target span `[start, end)` -> `(t_span, unit_index)`.
+/// All target spans across units are strictly disjoint and non-empty (`a < b`).
+#[derive(Clone, Debug)]
+struct TargetIndex {
+    entries: Vec<(Span, usize)>,
+    /// True when linked units appear in strictly ascending source order.
+    monotonic: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct ProgressCache {
+    pending: bool,
+    resumable: bool,
+    check: Option<plan::DeliveryCheck>,
+    linked_count: usize,
+    trusted_count: usize,
+}
+
 #[derive(Clone)]
 pub struct Document {
     id: Arc<str>,
@@ -254,6 +272,8 @@ pub struct Document {
     cut: Option<Arc<Cut>>,
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
+    target_index: OnceLock<Arc<TargetIndex>>,
+    progress_cache: OnceLock<ProgressCache>,
 }
 
 fn overlap([a, b]: Span, [c, d]: Span) -> bool {
@@ -366,6 +386,59 @@ impl Document {
             &self.target
         }
     }
+    fn invalidate_caches(&mut self) {
+        self.target_index = OnceLock::new();
+        self.progress_cache = OnceLock::new();
+    }
+
+    fn invalidate_progress(&mut self) {
+        self.progress_cache = OnceLock::new();
+    }
+
+    fn target_index(&self) -> &Arc<TargetIndex> {
+        self.target_index.get_or_init(|| {
+            let mut entries = Vec::new();
+            let mut monotonic = true;
+            let mut last_end = 0usize;
+            for (i, u) in self.units.iter().enumerate() {
+                if let Some(t) = u.t {
+                    if t[0] < last_end {
+                        monotonic = false;
+                    }
+                    last_end = last_end.max(t[1]);
+                    entries.push((t, i));
+                }
+            }
+            if !monotonic {
+                entries.sort_unstable_by_key(|&(t, _)| t[0]);
+            }
+            Arc::new(TargetIndex { entries, monotonic })
+        })
+    }
+
+    fn progress_summary(&self) -> ProgressCache {
+        *self.progress_cache.get_or_init(|| {
+            let (pending, resumable, check) = self.progress();
+            let mut linked_count = 0usize;
+            let mut trusted_count = 0usize;
+            for u in self.units.iter() {
+                if u.t.is_some() {
+                    linked_count += 1;
+                    if u.trust() {
+                        trusted_count += 1;
+                    }
+                }
+            }
+            ProgressCache {
+                pending,
+                resumable,
+                check,
+                linked_count,
+                trusted_count,
+            }
+        })
+    }
+
     fn empty(key: String, source: String, target: String) -> Result<Self> {
         if !state::key_ok(&key) {
             return Err(INVALID.into());
@@ -384,6 +457,8 @@ impl Document {
             cut: None,
             tickets: Arc::default(),
             inferred: false,
+            target_index: OnceLock::new(),
+            progress_cache: OnceLock::new(),
         })
     }
 
@@ -434,6 +509,7 @@ impl Document {
             data.origin = Hand
         }
         Arc::make_mut(&mut self.units).push(unit);
+        self.invalidate_caches();
     }
 
     /// A full, deliberately requested target replacement is still the same
@@ -446,6 +522,7 @@ impl Document {
         self.cut = None;
         self.orphans = Arc::default();
         self.inferred = seeds.is_empty() && ink(&self.target, whole(&self.target));
+        self.invalidate_caches();
         // Starting a replacement run keeps every source boundary, including
         // omissions and manually selected fragments inside a paragraph.
         if seeds.is_empty() {
@@ -496,10 +573,12 @@ impl Document {
         if !extra.is_empty() {
             items.extend(extra);
             items.sort_by_key(|u| u.s);
+            self.invalidate_caches();
         }
     }
     fn reopen(&mut self, alignments: Option<Vec<Pair>>, confirmed: Vec<Span>) -> Result<()> {
         self.inferred = alignments.is_none() && ink(&self.target, whole(&self.target));
+        self.invalidate_caches();
         let mut end = 0;
         let mut targets = vec![];
         for p in alignments.unwrap_or_default() {

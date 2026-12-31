@@ -1656,3 +1656,513 @@ fn an_extra_copy_of_the_previous_tail_is_a_location_not_a_new_request() {
     );
     assert!(build(next, &format!("{line}\n\n"), false).1.is_null());
 }
+
+fn change_with_info(d: &Document, a: Value) -> (Document, Value) {
+    let output = execute(Some(d), &a.to_string()).unwrap();
+    let info = serde_json::from_str::<Value>(&output.1).unwrap()[0].take();
+    (checked(output), info)
+}
+
+fn assert_info_matches_fresh_reopen(d: &Document, info: &Value) {
+    let source = read(d, json!({"op":"text","side":"source"}))
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let target = read(d, json!({"op":"text","side":"target"}))
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let state = saved(d);
+    let (_, reply) = execute(
+        None,
+        &json!({
+            "op":"open",
+            "key":SECOND,
+            "source":source,
+            "target":target,
+            "state":state
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let fresh = &serde_json::from_str::<Value>(&reply).unwrap()[0];
+    for field in [
+        "count",
+        "inferred",
+        "segmented",
+        "linked",
+        "pending",
+        "resumable",
+        "unchanged",
+        "repeated",
+    ] {
+        assert_eq!(info[field], fresh[field], "mismatch on info field {field}");
+    }
+}
+
+#[test]
+fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
+    let n = 600usize;
+    let source = (0..n)
+        .map(|i| format!("第{i:03}段。"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let target = (0..n)
+        .map(|i| format!("Line {i:03}."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let seeds: Vec<Value> = (0..n)
+        .map(|i| {
+            json!({
+                "start": i * 7,
+                "end": i * 7 + 6,
+                "left": i * 10,
+                "right": i * 10 + 9,
+                "drafted": true
+            })
+        })
+        .collect();
+    let mut d = checked(
+        execute(
+            None,
+            &json!({"op":"open","key":FIRST,"source":source,"target":target,"units":seeds})
+                .to_string(),
+        )
+        .unwrap(),
+    );
+
+    let initial_stats = read(&d, json!({"op":"unit_stats"}));
+    assert_eq!(
+        initial_stats,
+        json!({
+            "total": n,
+            "linked": n,
+            "unlinked": 0,
+            "trusted": n,
+            "stale": 0,
+            "protected": 0,
+            "confirmed": 0,
+            "machine": n,
+            "hand": 0,
+            "memory": 0,
+            "imported": 0,
+            "pending": 0,
+            "ready": 0,
+            "omitted": 0,
+            "doubt": 0,
+            "orphans": 0,
+            "inferred": false,
+            "segmented": true,
+            "source_chars": n * 7 - 1,
+            "target_chars": n * 10 - 1,
+        })
+    );
+
+    // Target insertion at the end of unit 300.
+    let (next, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":3009,"end":3009,"text":"!"}]}),
+    );
+    d = next;
+    assert_eq!(
+        info["delta"],
+        json!({
+            "changed_units": [300],
+            "unit_count": n,
+            "structural_change": false,
+            "inserted_count": 0
+        })
+    );
+    assert_eq!(read(&d, json!({"op":"focus","side":"target","at":3005}))["index"], 300);
+    assert_eq!(
+        read(&d, json!({"op":"focus","side":"target","at":5991}))["row"]["target"],
+        json!([5991, 6000])
+    );
+    assert_eq!(
+        read(&d, json!({"op":"reading","side":"target","at":5995})),
+        json!([[5991, 6000], [599 * 7, 599 * 7 + 6]])
+    );
+    assert_info_matches_fresh_reopen(&d, &info);
+
+    // Sequential keystrokes inside unit 300 (exercises incremental target_index & progress_cache).
+    for (step, ch) in ['a', 'b', 'c', 'd'].into_iter().enumerate() {
+        let pos = 3010 + step;
+        let (next, step_info) = change_with_info(
+            &d,
+            json!({"op":"edit","edits":[{"side":"target","start":pos,"end":pos,"text":ch.to_string()}]}),
+        );
+        d = next;
+        assert_eq!(step_info["delta"]["changed_units"], json!([300]));
+        assert_eq!(step_info["delta"]["structural_change"], false);
+        assert_eq!(step_info["delta"]["unit_count"], n);
+        assert_info_matches_fresh_reopen(&d, &step_info);
+    }
+
+    // Same-width replacement inside unit 0.
+    let (next, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":4,"text":"Item"}]}),
+    );
+    d = next;
+    assert_eq!(info["delta"]["changed_units"], json!([0]));
+    assert_eq!(info["delta"]["structural_change"], false);
+    assert_info_matches_fresh_reopen(&d, &info);
+
+    // Deletion inside unit 599 (shifted by +5 from edits to unit 300).
+    let (next, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":6003,"end":6004,"text":""}]}),
+    );
+    d = next;
+    assert_eq!(info["delta"]["changed_units"], json!([599]));
+    assert_eq!(info["delta"]["structural_change"], false);
+    assert_info_matches_fresh_reopen(&d, &info);
+
+    // Source-side edit on Machine unit 150 marks it stale and resumable.
+    let (next, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":150 * 7,"end":150 * 7 + 1,"text":"卷"}]}),
+    );
+    d = next;
+    assert_eq!(info["delta"]["changed_units"], json!([150]));
+    assert_eq!(info["delta"]["structural_change"], false);
+    assert_eq!(info["pending"], true);
+    assert_eq!(info["resumable"], true);
+    assert_info_matches_fresh_reopen(&d, &info);
+
+    let final_stats = read(&d, json!({"op":"unit_stats"}));
+    assert_eq!(final_stats["total"], n);
+    assert_eq!(final_stats["linked"], n);
+    assert_eq!(final_stats["stale"], 1);
+    assert_eq!(final_stats["trusted"], n - 1);
+    assert_eq!(final_stats["hand"], 3);
+    assert_eq!(final_stats["machine"], n - 3);
+}
+
+#[test]
+fn reordered_target_edits_and_lookups_preserve_exact_parity() {
+    let n = 20usize;
+    let source = (0..n)
+        .map(|i| format!("甲{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let target = (0..n)
+        .map(|i| format!("T{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = open(&source, &target);
+    let mut pairs = Vec::new();
+    // Reverse target order for units 0..10; keep 10..15 monotonic; leave 15..20 unlinked.
+    for i in 0..10 {
+        let t_slot = 9 - i;
+        pairs.push(json!({
+            "source": {"start": i * 4, "end": i * 4 + 3},
+            "target": {"start": t_slot * 4, "end": t_slot * 4 + 3}
+        }));
+    }
+    for i in 10..15 {
+        pairs.push(json!({
+            "source": {"start": i * 4, "end": i * 4 + 3},
+            "target": {"start": i * 4, "end": i * 4 + 3}
+        }));
+    }
+    let d = change(&d, json!({"op":"align","action":"align","pairs":pairs}));
+
+    // Unit 2 maps to target slot 7 ([28, 31] = "T07").
+    let (d, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"target","start":28,"end":31,"text":"T07_edited"}]}),
+    );
+    assert_eq!(info["delta"]["changed_units"], json!([2]));
+    assert_eq!(info["delta"]["structural_change"], false);
+    assert_eq!(info["delta"]["unit_count"], n);
+    assert_info_matches_fresh_reopen(&d, &info);
+
+    let f2 = read(&d, json!({"op":"focus","side":"target","at":30}));
+    assert_eq!(f2["index"], 2);
+    assert_eq!(f2["row"]["target"], json!([28, 38]));
+
+    // Unit 0 was at target slot 9 ([36, 39]), shifted by +7 to [43, 46].
+    let f0 = read(&d, json!({"op":"focus","side":"target","at":44}));
+    assert_eq!(f0["index"], 0);
+    assert_eq!(f0["row"]["target"], json!([43, 46]));
+    assert_eq!(
+        read(&d, json!({"op":"reading","side":"target","at":44})),
+        json!([[43, 46], [0, 3]])
+    );
+}
+
+#[test]
+fn edit_delta_reports_structural_split_merge_and_unlink() {
+    // 1. Splitting an unlinked Pending unit via blank line.
+    let d = open("甲乙\n\n丙丁", "");
+    let (split_doc, info) = change_with_info(
+        &d,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":1,"text":"\n\n"}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], true);
+    assert_eq!(info["delta"]["unit_count"], 3);
+    assert_eq!(info["delta"]["removed_range"], json!([0, 1]));
+    assert_eq!(info["delta"]["inserted_count"], 2);
+    assert_eq!(info["delta"]["changed_units"], json!([0, 1]));
+    assert_info_matches_fresh_reopen(&split_doc, &info);
+
+    // 2. Detaching a new paragraph at the edge of a paired unit, then deleting it.
+    let paired = change(&open("甲\n\n乙", "A\n\nB"), json!({"op":"confirm_order"}));
+    let (detached, info) = change_with_info(
+        &paired,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":1,"text":"\n\n新"}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], true);
+    assert_eq!(info["delta"]["unit_count"], 3);
+    assert_eq!(info["delta"]["inserted_count"], 1);
+    assert!(info["delta"]["removed_range"].is_null());
+    assert_info_matches_fresh_reopen(&detached, &info);
+
+    let (removed, info) = change_with_info(
+        &detached,
+        json!({"op":"edit","edits":[{"side":"source","start":1,"end":4,"text":""}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], true);
+    assert_eq!(info["delta"]["unit_count"], 2);
+    assert_eq!(info["delta"]["removed_range"], json!([1, 2]));
+    assert_eq!(info["delta"]["inserted_count"], 0);
+    assert_info_matches_fresh_reopen(&removed, &info);
+
+    // 3. Merging two target units across a newline resets both to Doubt.
+    let three = change(
+        &open("甲\n乙\n丙", "One\nTwo\nThree"),
+        json!({"op":"confirm_order"}),
+    );
+    let (merged, info) = change_with_info(
+        &three,
+        json!({"op":"edit","edits":[{"side":"target","start":2,"end":5,"text":" "}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], true);
+    assert_eq!(info["delta"]["unit_count"], 3);
+    assert_eq!(info["delta"]["changed_units"], json!([0, 1]));
+    assert_info_matches_fresh_reopen(&merged, &info);
+
+    // 4. Clearing one target unit completely unlinks it.
+    let (cleared, info) = change_with_info(
+        &three,
+        json!({"op":"edit","edits":[{"side":"target","start":4,"end":7,"text":""}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], true);
+    assert_eq!(info["delta"]["unit_count"], 3);
+    assert_eq!(info["delta"]["changed_units"], json!([1]));
+    assert_info_matches_fresh_reopen(&cleared, &info);
+
+    // 5. No-op in-place exchange reports empty delta and structural_change = false.
+    let (same, info) = change_with_info(
+        &three,
+        json!({"op":"edit","edits":[{"side":"target","start":0,"end":3,"text":"One"}]}),
+    );
+    assert_eq!(info["delta"]["structural_change"], false);
+    assert_eq!(info["delta"]["unit_count"], 3);
+    assert_eq!(info["delta"]["changed_units"], json!([]));
+    assert_info_matches_fresh_reopen(&same, &info);
+}
+
+#[test]
+fn review_slice_matches_full_review_and_clamps_edge_cases() {
+    let n = 140usize;
+    let source = (0..n)
+        .map(|i| format!("甲{i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let target = (0..n)
+        .map(|i| format!("One {i:03}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let d = change(&open(&source, &target), json!({"op":"confirm_order"}));
+
+    // Check parity for both merged (3 windows) and unmerged (140 windows).
+    for merge in [true, false] {
+        let full = read(&d, json!({"op":"review","limit":1800,"merge":merge}));
+        let full_pairs = full["pairs"].as_array().unwrap();
+        let full_reasons = full["reasons"].as_array().unwrap();
+        let full_cuts = full["proportionalCuts"].as_array().unwrap();
+        let full_windows = full["windows"].as_array();
+        let total = full_pairs.len();
+        assert_eq!(total, if merge { 3 } else { n });
+
+        let ranges = if merge {
+            vec![(0, 1), (1, 3), (0, 3)]
+        } else {
+            vec![(0, 10), (60, 80), (130, 140), (0, 140)]
+        };
+        for (from, to) in ranges {
+            let slice = read(
+                &d,
+                json!({"op":"review_slice","limit":1800,"merge":merge,"from":from,"to":to}),
+            );
+            assert_eq!(slice["from"], from);
+            assert_eq!(slice["to"], to);
+            assert_eq!(slice["total"], total);
+            assert_eq!(slice["version"], full["version"]);
+            assert_eq!(slice["pairs"].as_array().unwrap(), &full_pairs[from..to]);
+            assert_eq!(
+                slice["reasons"].as_array().unwrap(),
+                &full_reasons[from..to]
+            );
+            assert_eq!(
+                slice["proportionalCuts"].as_array().unwrap(),
+                &full_cuts[from..to]
+            );
+            match full_windows {
+                Some(fw) => assert_eq!(slice["windows"].as_array().unwrap(), &fw[from..to]),
+                None => assert!(slice["windows"].is_null()),
+            }
+        }
+    }
+
+    // Pagination style offset + limit (defaults to SEGMENT_LIMIT).
+    let full_unmerged = read(&d, json!({"op":"review","limit":1800,"merge":false}));
+    let paged = read(
+        &d,
+        json!({"op":"review_slice","offset":20,"limit":15,"merge":false}),
+    );
+    assert_eq!(paged["from"], 20);
+    assert_eq!(paged["to"], 35);
+    assert_eq!(paged["total"], n);
+    assert_eq!(
+        paged["pairs"].as_array().unwrap(),
+        &full_unmerged["pairs"].as_array().unwrap()[20..35]
+    );
+
+    // Edge cases: empty range, inverted range, out-of-bounds clamping, zero pagination limit.
+    let empty = read(
+        &d,
+        json!({"op":"review_slice","limit":1800,"merge":true,"from":1,"to":1}),
+    );
+    assert_eq!(empty["from"], 1);
+    assert_eq!(empty["to"], 1);
+    assert_eq!(empty["total"], 3);
+    assert_eq!(empty["pairs"], json!([]));
+    assert_eq!(empty["windows"], json!([]));
+    assert_eq!(empty["reasons"], json!([]));
+    assert_eq!(empty["proportionalCuts"], json!([]));
+
+    let inverted = read(
+        &d,
+        json!({"op":"review_slice","limit":1800,"merge":false,"from":10,"to":3}),
+    );
+    assert_eq!(inverted["from"], 10);
+    assert_eq!(inverted["to"], 10);
+    assert_eq!(inverted["pairs"], json!([]));
+
+    let oob = read(
+        &d,
+        json!({"op":"review_slice","limit":1800,"merge":false,"from":500,"to":600}),
+    );
+    assert_eq!(oob["from"], n);
+    assert_eq!(oob["to"], n);
+    assert_eq!(oob["pairs"], json!([]));
+
+    let clamped = read(
+        &d,
+        json!({"op":"review_slice","limit":1800,"merge":false,"from":135,"to":500}),
+    );
+    assert_eq!(clamped["from"], 135);
+    assert_eq!(clamped["to"], n);
+    assert_eq!(clamped["pairs"].as_array().unwrap().len(), 5);
+
+    let zero_page = read(
+        &d,
+        json!({"op":"review_slice","offset":2,"limit":0,"merge":false}),
+    );
+    assert_eq!(zero_page["from"], 2);
+    assert_eq!(zero_page["to"], 2);
+    assert_eq!(zero_page["pairs"], json!([]));
+
+    // Invalid segmentation limit == 0 still errors.
+    assert!(
+        execute(
+            Some(&d),
+            &json!({"op":"review_slice","limit":0,"merge":true,"from":0,"to":1}).to_string()
+        )
+        .is_err()
+    );
+    assert!(
+        execute(
+            Some(&d),
+            &json!({"op":"review_slice","segment_limit":0,"offset":0,"limit":1}).to_string()
+        )
+        .is_err()
+    );
+
+    // Crossed-order document preserves exact reasons and windows on individual slices.
+    let crossed = change(
+        &open("甲\n乙\n丙", "A\nB\nC"),
+        json!({"op":"align","action":"align","pairs":[
+            {"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
+            {"source":{"start":2,"end":3},"target":{"start":0,"end":1}},
+            {"source":{"start":4,"end":5},"target":{"start":4,"end":5}}
+        ]}),
+    );
+    let s0 = read(
+        &crossed,
+        json!({"op":"review_slice","segment_limit":25,"offset":0,"limit":1,"merge":true}),
+    );
+    let s1 = read(
+        &crossed,
+        json!({"op":"review_slice","segment_limit":25,"offset":1,"limit":1,"merge":true}),
+    );
+    assert_eq!(s0["total"], 2);
+    assert_eq!(s0["reasons"], json!(["order_crossed"]));
+    assert_eq!(s0["windows"], json!([[]]));
+    assert_eq!(s1["reasons"], json!([null]));
+    assert_eq!(s1["windows"], json!([[[0, 1, 0, 1]]]));
+}
+
+#[test]
+fn unit_stats_tracks_origins_and_counts_accurately() {
+    let d = open("甲\n乙\n丙\n丁\n戊", "");
+    // Reuse unit 0 (Memory), omit unit 1 (Omitted), mark unit 2 Ready, leave unit 3 Pending,
+    // and align+release unit 4 (Doubt).
+    let d = change(&d, json!({"op":"reuse","matches":[[[0,1],null,"One"]]}));
+    let d = change(
+        &d,
+        json!({"op":"align","action":"omit","pairs":[{"source":{"start":2,"end":3}}]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"align","action":"pending","pairs":[{"source":{"start":4,"end":5}}]}),
+    );
+    let d = change(
+        &d,
+        json!({"op":"align","action":"release","pairs":[{"source":{"start":8,"end":9}}]}),
+    );
+    let row0_id = read(&d, json!({"op":"memory"}))[0]["id"].clone();
+    let d = change(
+        &d,
+        json!({"op":"approve","ids":[row0_id],"direction":"zh-en"}),
+    );
+    let stats = read(&d, json!({"op":"unit_stats"}));
+    assert_eq!(
+        stats,
+        json!({
+            "total": 5,
+            "linked": 1,
+            "unlinked": 4,
+            "trusted": 1,
+            "stale": 0,
+            "protected": 1,
+            "confirmed": 1,
+            "machine": 0,
+            "hand": 0,
+            "memory": 1,
+            "imported": 0,
+            "pending": 1,
+            "ready": 1,
+            "omitted": 1,
+            "doubt": 1,
+            "orphans": 0,
+            "inferred": false,
+            "segmented": false,
+            "source_chars": 9,
+            "target_chars": 3,
+        })
+    );
+}

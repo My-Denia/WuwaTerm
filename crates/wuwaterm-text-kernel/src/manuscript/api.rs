@@ -3,6 +3,10 @@
 //! Only opening a document sends both texts, and only saving writes state.
 use super::*;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Action {
@@ -89,6 +93,23 @@ enum Action {
         limit: usize,
         merge: bool,
     },
+    ReviewSlice {
+        #[serde(default)]
+        segment_limit: Option<usize>,
+        #[serde(default)]
+        limit: Option<usize>,
+        #[serde(default = "default_true")]
+        merge: bool,
+        #[serde(default)]
+        from: Option<usize>,
+        #[serde(default)]
+        to: Option<usize>,
+        #[serde(default)]
+        offset: Option<usize>,
+        #[serde(default)]
+        count: Option<usize>,
+    },
+    UnitStats,
     Edited {
         source: Option<Span>,
         target: Option<Span>,
@@ -123,23 +144,36 @@ impl Document {
     pub(super) fn segmented(&self) -> bool {
         use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
         // A short list of tiny cues can also exceed Core's row capacity.
-        self.source.len_chars().max(self.target.len_chars()) > MAX_ALIGNMENT_SPAN_SCALARS
-            || (self.units.len() > MAX_AUTO_ALIGNMENTS
-                && self
-                    .units
-                    .iter()
-                    .filter(|u| u.trust())
-                    .nth(MAX_AUTO_ALIGNMENTS)
-                    .is_some())
+        if self.source.len_chars().max(self.target.len_chars()) > MAX_ALIGNMENT_SPAN_SCALARS {
+            return true;
+        }
+        if self.units.len() <= MAX_AUTO_ALIGNMENTS {
+            return false;
+        }
+        if let Some(cached) = self.progress_cache.get() {
+            return cached.trusted_count > MAX_AUTO_ALIGNMENTS;
+        }
+        self.units
+            .iter()
+            .filter(|u| u.trust())
+            .nth(MAX_AUTO_ALIGNMENTS)
+            .is_some()
     }
 }
-fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
+fn next_with_delta(
+    doc: Document,
+    result: String,
+    delta: Option<edit::EditDelta>,
+) -> Result<(Option<Document>, String)> {
+    let summary = doc.progress_summary();
     let segmented = doc.segmented();
-    let (pending, resumable, check) = doc.progress();
     let mut info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
-        "linked":doc.units.iter().any(|u|u.t.is_some()),
-        "pending":pending,"resumable":resumable});
-    if let Some(plan::DeliveryCheck { index, repeat }) = check {
+        "linked":summary.linked_count > 0,
+        "pending":summary.pending,"resumable":summary.resumable});
+    if let Some(delta) = delta {
+        info["delta"] = json!(delta);
+    }
+    if let Some(plan::DeliveryCheck { index, repeat }) = summary.check {
         let unit = &doc.units[index];
         let mut item = json!({
             "index": index,
@@ -155,6 +189,9 @@ fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
         }
     }
     Ok((Some(doc), format!("[{info},{result}]")))
+}
+fn next(doc: Document, result: String) -> Result<(Option<Document>, String)> {
+    next_with_delta(doc, result, None)
 }
 fn read<T: Serialize>(value: T) -> Result<(Option<Document>, String)> {
     Ok((None, encode(((), value))?))
@@ -248,6 +285,36 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::ReviewKeys { ranges } => return read(doc.review_keys(ranges)),
         Action::TermGroups(terms) => return read(terms.project(doc)?),
         Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
+        Action::ReviewSlice {
+            segment_limit,
+            limit,
+            merge,
+            from,
+            to,
+            offset,
+            count,
+        } => {
+            let default_limit = crate::segmentation::SEGMENT_LIMIT;
+            let (char_limit, start, end) = if let Some(seg_lim) = segment_limit {
+                let start = from.or(offset).unwrap_or(0);
+                let end = to.or_else(|| count.or(limit).map(|n| start.saturating_add(n)));
+                (seg_lim, start, end)
+            } else if from.is_some() || to.is_some() {
+                let start = from.unwrap_or(0);
+                let end = to.or_else(|| count.map(|n| start.saturating_add(n)));
+                (limit.unwrap_or(default_limit), start, end)
+            } else if let Some(off) = offset {
+                if let Some(cnt) = count {
+                    (limit.unwrap_or(default_limit), off, Some(off.saturating_add(cnt)))
+                } else {
+                    (default_limit, off, limit.map(|n| off.saturating_add(n)))
+                }
+            } else {
+                (limit.unwrap_or(default_limit), 0, count)
+            };
+            return read(doc.review_slice(char_limit, merge, start, end)?);
+        }
+        Action::UnitStats => return read(doc.unit_stats()),
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
             range,
@@ -258,7 +325,10 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         }
         Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
-        Action::Edit { edits } => new.edits(edits)?,
+        Action::Edit { edits } => {
+            let delta = new.edits(edits, &doc.units)?;
+            return next_with_delta(new, "null".into(), Some(delta));
+        }
         Action::Align { pairs, action } => new.align(pairs, &action)?,
         Action::ConfirmOrder => {
             // Use the proposals of the exact snapshot the editor showed.
