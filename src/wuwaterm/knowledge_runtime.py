@@ -1113,6 +1113,7 @@ class KnowledgeRuntime:
                         # Relationship expansion belongs to explicit knowledge queries.
                         use_graph=False,
                         prose_translation=True,
+                        prompt_injection=True,
                         source_to_chinese=source_to_chinese,
                     )
                 except (KnowledgeBaseError, sqlite3.Error):

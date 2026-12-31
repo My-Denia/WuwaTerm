@@ -3,6 +3,15 @@
   "source_commit": "fb2fb23e26d5b6ccbae1c5a871e5262ce4704344",
   "entries": [
     {
+      "entity_id": "property:11",
+      "alias_surface": "ER",
+      "lang": "en",
+      "alias_kind": "community_abbrev_ctx",
+      "requires_domain_context": true,
+      "provenance": "community_curated:wutheringwaves-v4.0",
+      "note": "Energy Regen"
+    },
+    {
       "entity_id": "area:1301",
       "alias_surface": "深塔",
       "lang": "zh",
