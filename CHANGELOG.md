@@ -5,6 +5,28 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.19 - 2026-12-31
+
+- **Rebuild both the terminology and knowledge databases** to pick up the
+  4.0.0 data changes (`KB_CONTENT_VERSION` 12). Six more BinData tables
+  supply character, skill and quest details. The offline builder now records
+  who calls whom by which name, mutually exclusive Resonance Modes, individual
+  combat mechanics and NPCs mentioned in `favorword`.
+- `/v1/knowledge/inspect` now looks up English phrases with a `NOCASE` index.
+  FTS5 failures surface to the caller instead of being cached as empty results.
+  Plot quest titles (`plot_quest`) stay available for inspection only.
+- Dialogue import checks test markers at state token boundaries. Filtering
+  Traditional Chinese particles and unrelated `te_anchor` aliases reduces
+  false matches. Excluding combat clones restores character pronoun hints.
+- Translation reserves first-stage slots for exact matches. Combat context
+  gates 60 bilingual attribute pairs and community expressions. Phrase and
+  case-insensitive hints require local game evidence.
+- Streaming now passes SSE deltas directly to draft and group processing,
+  avoiding repeated copies of the accumulated text. Static instructions
+  precede request data so providers can reuse the prompt prefix.
+- Updated architecture and workspace guides and archived retired studies.
+  Installer defaults and contract pins now use Web 1.1.13 and Telegram 0.20.8.
+
 ## 1.0.18 - 2026-12-29
 
 - If a provider rejects a message or another field with HTTP 400 or 422,
