@@ -5,6 +5,23 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.20 - 2026-12-31
+
+- **Rebuild `knowledge.db` for strict deployments.** The builder fingerprint
+  changed. `ENTITY_TYPE_POLICIES` now defines entity rules in one place,
+  community terms live in JSON, and table shape checks are shared (#1041).
+- Translation admits knowledge once per request and keeps `translation_plan`
+  pure. Each batch looks up and assembles context once. Usage logs now
+  capture prompt cache token counts across providers (#1043).
+- Seven call sites now share helpers for surrogate checks, CJK matching
+  and span coverage (#1045).
+- With local drafts off, the bundled Web 1.1.14 workbench skips redundant
+  WASM calls and full serialization during the 700 ms save-state check
+  when plain bilingual edits clearly differ from the saved text. It keeps
+  64-character SHA-256 digests for comparison instead of retaining full
+  baseline copies (#1046, #1047).
+- Installer defaults and contract pins now use Web 1.1.14 and Telegram 0.20.9.
+
 ## 1.0.19 - 2026-12-31
 
 - **Rebuild both the terminology and knowledge databases** to pick up the
