@@ -514,20 +514,39 @@ def _synthetic_kb(tmp_path: Path):
 
 def test_builder_entity_types_have_explicit_policies():
     """Cover declarations even when the synthetic data lacks the source table."""
-    from wuwaterm import knowledge_builder
+    from wuwaterm import knowledge_archive, knowledge_builder
 
-    tree = ast.parse(Path(knowledge_builder.__file__).read_text(encoding="utf-8"))
-    declared = set()
-    for call in ast.walk(tree):
-        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
-            continue
-        if call.func.id not in {"_TableSpec", "EntitySpec", "add_bilingual_entity"}:
-            continue
-        kinds = [kw.value for kw in call.keywords if kw.arg == "entity_type"]
-        if len(call.args) >= 2:
-            kinds.append(call.args[1])
-        declared.update(node.value for node in kinds if isinstance(node, ast.Constant))
-    assert declared
+    declared: set[str] = set()
+
+    def collect(value: ast.expr) -> None:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            declared.add(value.value)
+        elif isinstance(value, ast.IfExp):
+            collect(value.body)
+            collect(value.orelse)
+
+    constructors = {"_TableSpec", "EntitySpec", "add_bilingual_entity", "EntityCard"}
+    for module in (knowledge_builder, knowledge_archive):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            match node:
+                case ast.Call(func=ast.Name(id=name)) if name in constructors:
+                    if len(node.args) >= 2:
+                        collect(node.args[1])
+                    for kw in node.keywords:
+                        if kw.arg == "entity_type":
+                            collect(kw.value)
+                case ast.Assign(targets=[ast.Name(id="entity_type")]):
+                    collect(node.value)
+                case ast.For(target=ast.Tuple(elts=targets), iter=ast.Tuple() | ast.List()):
+                    for index, target in enumerate(targets):
+                        if isinstance(target, ast.Name) and target.id == "entity_type":
+                            for row in node.iter.elts:
+                                if isinstance(row, (ast.Tuple, ast.List)):
+                                    collect(row.elts[index])
+
+    # Exercise all three archive declaration forms, including both conditional branches.
+    assert {"animal", "lore_term", "lore_doc", "lore_story", "lore_item"} <= declared
     assert not declared - ENTITY_TYPE_POLICIES.keys()
 
 

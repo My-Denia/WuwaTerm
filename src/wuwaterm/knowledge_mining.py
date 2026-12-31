@@ -21,6 +21,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from .domain_knowledge import entity_policy
 from .knowledge_archive import (
     DEFAULT_LANGUAGES,
     EntityCard,
@@ -401,7 +402,7 @@ def _build_prior_targets(cards: Sequence[EntityCard]) -> tuple[list[_PriorTarget
     seen_hans: set[tuple[str, str, str]] = set()
     seen_hant: set[tuple[str, str, str]] = set()
     for card in cards:
-        if card.entity_type in {"cv", "plot_quest"}:
+        if entity_policy(card.entity_type).index_mode in ("shield", "archive"):
             continue
         en = card.names.get("en", "").strip()
         if not en or is_dirty_text(en):
