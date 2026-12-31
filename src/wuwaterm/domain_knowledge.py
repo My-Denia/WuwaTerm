@@ -1059,7 +1059,15 @@ def _prompt_candidate_has_domain_context(
     own_norm = normalize_text(candidate.source_surface)
     paragraphs = evidence.paragraphs
     marked_paragraphs = evidence.marked
-    full_spans = evidence.spans(surface_forms(candidate.source_surface, candidate.entity_type))
+    forms = surface_forms(candidate.source_surface, candidate.entity_type)
+    # A plural first mention must not hide singular occurrences from locality or masking.
+    if (
+        candidate.entity_type == "official_phrase"
+        and candidate.en not in forms
+        and not has_cjk(candidate.source_surface)
+    ):
+        forms += surface_forms(candidate.en, candidate.entity_type)
+    full_spans = evidence.spans(forms)
     reliable_spans = [
         span
         for _entity_id, _other_norm, spans in reliable_evidence

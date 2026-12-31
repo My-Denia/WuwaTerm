@@ -4894,6 +4894,7 @@ def test_english_phrase_corroboration(tmp_path: Path):
     with closing(sqlite3.connect(path)) as conn:
         conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
             ("特殊回路", "Special Circuit", 0.8),
+            ("无音回路", "Tacet Circuit", 0.9),
             ("矩阵拟态", "Matrix Mimic", 0.9),
             ("普通标题", "Annual Report", 0.79),
             ("传感器", "Detector", 0.95),
@@ -4911,6 +4912,10 @@ def test_english_phrase_corroboration(tmp_path: Path):
             ).selected_candidates}
 
         assert admitted("Special Circuits and Matrix Mimic") == {"Special Circuits", "Matrix Mimic"}
+        assert admitted(
+            "Special Circuits and Matrix Mimic.\n\nFix the special circuit on your board"
+        ) == {"Matrix Mimic"}
+        assert not admitted("Use Tacet Circuits and tacet circuit")
         assert not admitted("Special Circuit and Special Circuits")
         assert not admitted("Special Circuits and Annual Report")
         assert not admitted("Special Circuits and matrix mimic")
