@@ -87,6 +87,7 @@ type Props = {
   /** Called with the exact entries snapshot after a clean file import or export (in-memory leave guard). */
   onSavedBaseline?: (entries: readonly TermbaseEntry[]) => void;
   dictionaryRevision: string | null;
+  getDisplayBasis: () => { currentTermsDbRevision: string | null };
   /** Known official dictionary terms already observed in the current session (zero extra network requests). */
   knownOfficialTerms?: OfficialTermIndex | readonly KnownOfficialTerm[];
 };
@@ -101,7 +102,7 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * explicit opt-in and only to a backend that supports personal references.
  * Matches follow the current source text and direction. Import and export are explicit file actions.
  */
-export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms, dictionaryRevision }: Props) {
+export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms, dictionaryRevision, getDisplayBasis }: Props) {
   const { lang } = useUiLanguage();
   const runtime = useRuntimeStore();
   const t = msg(lang).termbase;
@@ -226,18 +227,27 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
   const results = state.checks.revision === dictionaryRevision ? state.checks.results : undefined;
   const draftKey = checkKey(draft.source, formDirection);
   const check = results?.get(draftKey);
+  const [loadingBasisFor, setLoadingBasisFor] = useState<string | null>(null);
+  const checking = loadingBasisFor === draftKey || typeof check === 'symbol';
   function collisionFor(entry: { source: string; direction: TermbaseDirection }) {
     const result = results?.get(checkKey(entry.source, entry.direction));
     return typeof result === 'object' ? result : findOfficialTermCollision(entry, knownOfficialTerms);
   }
   const draftOfficialCollision = draft.source.trim() ? collisionFor({ source: draft.source, direction: formDirection }) : null;
-  const canCheck = !dictionaryRevision || (!draftOfficialCollision && check !== 'clear');
+  const canCheck = !dictionaryRevision || check === 'failed' || (!draftOfficialCollision && check !== 'clear');
 
   async function checkDraft() {
+    let revision = getDisplayBasis().currentTermsDbRevision;
+    if (!revision) {
+      setLoadingBasisFor(draftKey);
+      await runtime.loadDictionaryBasis();
+      revision = getDisplayBasis().currentTermsDbRevision;
+      setLoadingBasisFor(null);
+    }
     const request = Symbol();
-    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, dictionaryRevision, draftKey, request) }));
+    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, revision, draftKey, request) }));
     const result = await checkOfficialTerm(draft.source, formDirection);
-    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, dictionaryRevision, draftKey, request, result) }));
+    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, revision, draftKey, request, result) }));
     runtime.schedulePoolRefresh();
   }
 
@@ -579,12 +589,12 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
         <input ref={sourceInput} id="my-terms-source" value={draft.source} autoComplete="off" onChange={e => setDraft({ ...draft, source: e.target.value })} />
         {draft.source.trim() && <div aria-live="polite">
           {renderOfficialCollision({ source: draft.source, direction: formDirection }, draftOfficialCollision)}
-          {!draftOfficialCollision && <p className="field-hint">
-            {typeof check === 'symbol' ? t.checkingOfficial : check === 'failed' ? t.checkFailed
+          {(!draftOfficialCollision || checking || check === 'failed') && <p className="field-hint">
+            {checking ? t.checkingOfficial : check === 'failed' ? t.checkFailed
               : check === 'clear' ? t.noCollision : t.unchecked}
           </p>}
           {canCheck && <div className="finding-actions">
-            <button type="button" className="text-button" disabled={typeof check === 'symbol'} onClick={() => void checkDraft()}>
+            <button type="button" className="text-button" disabled={checking || loadingBasisFor !== null} onClick={() => void checkDraft()}>
               {t.checkOfficial}
             </button>
             <span className="field-hint">{t.checkPrivacy}</span>

@@ -151,6 +151,7 @@ function TermsPanel({ tools, onPreview }: { tools: SharedToolsProps; onPreview?:
     onSavedBaseline={tools.onTermbaseSavedBaseline}
     knownOfficialTerms={tools.knownOfficialTerms}
     dictionaryRevision={tools.currentTermsDbRevision}
+    getDisplayBasis={tools.getDisplayTmBasis}
   />;
 }
 

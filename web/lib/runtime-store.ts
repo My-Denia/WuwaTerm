@@ -294,6 +294,11 @@ export class RuntimeStore {
     return promise;
   }
 
+  async loadDictionaryBasis(): Promise<void> {
+    await this.loadDictionary();
+    if (this.state.dictionary.kind === 'unsupported') await this.loadMeta();
+  }
+
   /**
    * Authoritative server dictionary identity (`GET /api/dictionary`, capability `dictionary-identity-v1`):
    * - checks `capabilities()` first; distinguishes a transient `/api/capabilities` error (`error`, retryable)

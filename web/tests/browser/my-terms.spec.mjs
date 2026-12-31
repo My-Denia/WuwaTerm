@@ -32,11 +32,11 @@ const STARTER = [
   entry('tb-003', 'burst window', '爆发窗口', { direction: 'zh', kind: 'do_not_translate' }),
 ];
 
-async function open(page) {
+async function open(page, capabilities = []) {
   const traffic = { requests: [], translations: [], reviews: [] };
   await page.route('**/api/**', async route => {
     const path = new URL(route.request().url()).pathname;
-    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1', 'document-translation-v1'], request_id: 'synthetic' } });
+    if (path === '/api/capabilities') return route.fulfill({ json: { capabilities: ['translation-context-v1', 'document-translation-v1', ...capabilities], request_id: 'synthetic' } });
     if (path === '/api/pool') return route.fulfill({ json: POOL });
     if (path === '/api/documents/translations') {
       const body = route.request().postDataJSON();
@@ -272,3 +272,47 @@ for (const viewport of [{ width: 1440, height: 900, label: '1440px' }, { width: 
     });
   }
 }
+
+test('My terms checks only the selected source and retains prior conflicts without opening memory', async ({ page }) => {
+  const traffic = await open(page, ['dictionary-identity-v1', 'official-term-collisions-v1']);
+  const requests = [];
+  await page.route('**/api/dictionary', route => {
+    requests.push('dictionary');
+    return route.fulfill({ json: {
+      revision: 'd'.repeat(64), schema_version: '2', source_commit: '9ddee819',
+      game_version: '3.7.0', term_count: 12097, request_id: 'dict-live',
+    } });
+  });
+  await page.route('**/api/terms/official-collisions', route => {
+    const body = route.request().postDataJSON();
+    requests.push(body);
+    const source = body.sources[0];
+    return route.fulfill({ json: {
+      direction: body.direction, request_id: 'check',
+      matches: source === CANARY_SOURCE ? [{ source, direction: 'zh', zh: source, en: 'Official' }] : [],
+    } });
+  });
+  await expand(page);
+  await importFile(page, termbaseFile(STARTER));
+  const rows = panel(page).locator('.my-terms-list li');
+  const edit = index => rows.nth(index).getByRole('button', { name: new RegExp(`^${t.edit}`) }).click();
+  const form = panel(page).locator('.my-terms-form');
+  const check = form.getByRole('button', { name: t.checkOfficial });
+  await edit(0);
+  await expect(form).toContainText(t.unchecked);
+  expect(traffic.requests.filter(r => r.url.includes('/api/'))).toEqual([]);
+  await check.click();
+  await expect(form).toContainText('Official');
+  await edit(1);
+  await check.click();
+  await expect(form).toContainText(t.noCollision);
+  await expect(rows.first()).toContainText('Official');
+  await edit(0);
+  await expect(form).toContainText('Official');
+  await expect(check).toHaveCount(0);
+  expect(requests).toEqual([
+    'dictionary',
+    { direction: 'zh_to_en', sources: [CANARY_SOURCE] },
+    { direction: 'zh_to_en', sources: ['主C'] },
+  ]);
+});

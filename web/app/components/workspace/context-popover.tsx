@@ -270,7 +270,7 @@ export function ContextPopover({
     return <details className="context-meta-line">
       <summary>{c.sourceDetails}</summary>
       <code>{value}</code>{' '}
-      <button type="button" className="chip-button" onClick={() => void copyValue(key, value)}>
+      <button type="button" className={`chip-button${copiedKey === key ? ' chip-copied' : ''}`} onClick={() => void copyValue(key, value)}>
         {copiedKey === key ? c.copied : c.copySource}
       </button>
     </details>;

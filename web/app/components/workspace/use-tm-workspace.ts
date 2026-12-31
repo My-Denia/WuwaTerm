@@ -158,12 +158,7 @@ export function useTmWorkspace(options: {
 
   useEffect(() => {
     if (!tmOpen) return;
-    void (async () => {
-      await runtime.loadDictionary();
-      if (runtime.getSnapshot().dictionary.kind === 'unsupported') {
-        await runtime.loadMeta();
-      }
-    })();
+    void runtime.loadDictionaryBasis();
   }, [runtime, tmOpen]);
 
   useEffect(() => {
