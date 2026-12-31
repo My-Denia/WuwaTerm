@@ -635,3 +635,9 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 ## 2026-12-31 Telegram 0.20.10
 
 生产机器人从 [0.20.9](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.9) 升至 [0.20.10](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.10) 时，频道队列从 WAL 自动无损迁移至单文件 SQLite（`DELETE` + `EXTRA`）。完整性检查返回 `ok`，未残留 `-wal` 或 `-shm` 文件。`operations health` 返回 `ready`，验收时容器重启次数和错误日志条数均为 0。
+
+## 2026-12-31 Core 1.0.21 与 Windows 1.1.12
+
+- [Core 1.0.21](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.21) 发布并[提升镜像](https://github.com/My-Denia/WuwaTerm/actions/runs/52977958268)后，生产 API 只更换了运行时镜像，沿用 1.0.20 构建的 4.0.0 双库（`terms.db` `349de0b3…`、`knowledge.db` `7f558709…`）。回退只需切回 1.0.20 镜像。
+- `/readyz` 返回 HTTP 200，词典、设备和知识库检查均为 `ok`，`/openapi.json` 显示 1.0.21。API 容器健康，无重启和错误日志。Telegram 0.20.10 通过 HTTP 确认 Core 1.0.21 就绪，单文件队列完整性检查通过。
+- [Windows 1.1.12 发布任务](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/52980363758)复用[主分支 CI](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/52979903167) 验证的 ZIP。发布后复核了文件大小（78,376,566 字节）和 SHA-256，包内 Core 清单指向 `686cd115`。
