@@ -34,8 +34,8 @@ and decode the returned JSON, or call `kernel.tmDispatch(request)` in JavaScript
 | Request `op` | Other request fields | Success data |
 | --- | --- | --- |
 | `parse` | `raw` as the original UTF-8 text, including any BOM | Validated file in input order |
-| `format` | `file` | Two-space JSON sorted by candidate identity, including the final LF |
-| `keys` | `source` | Raw SHA-256, nullable context hash, case-folded whitespace key and ASCII digit mask |
+| `format` | `file` | Two-space JSON in input order, including the final LF |
+| `keys` | `source` | Raw SHA-256, nullable context hash, case-sensitive whitespace key and ASCII digit mask |
 | `identity` | `entry` | NUL-separated candidate key |
 | `merge_pair` | `existing`, `incoming` entries with the same identity | One merged entry |
 | `merge` | `file`, `incoming` entry array | Merged file in local order |
@@ -50,21 +50,25 @@ using individual row operations must check the resulting file before commit.
 A candidate requires `direction`, `source_text` and `target_text`, with optional
 `prev_source`, `next_source`, `origin` (default `human_confirmed`), `note`,
 `terms_db_revision` and `game_version`. Omitted evidence survives a repeat
-confirmation. Explicit null clears that field. A new game version alone
-cannot certify a previous revision.
+confirmation. Explicit null clears that field. Repeating the same game version
+preserves the recorded revision. A changed game version alone clears it.
 
-Batch queries share an index. Each requires `direction` and `source`, with optional
+Queries require `direction` and `source`, with optional
 `limit`, `current_terms_db_revision`, `current_game_version`, `prev_source`,
-`next_source`, `prev_unhashable` and `next_unhashable`. Only raw source and
-two-sided context equality can produce `context_exact`. Only verified fresh
-context matches qualify for reuse. The separate reference selector ranks
+`next_source`, `prev_unhashable` and `next_unhashable`. Normalized lookup collapses
+whitespace and preserves case. Only raw source and two-sided context equality
+can produce `context_exact`. Only verified fresh context matches qualify for
+reuse. Export keeps entry order to preserve ranking ties.
+
+The reference selector indexes up to 32 queries at once and applies Unicode
+case folding to 2/3-gram similarity and pair deduplication. It ranks
 normalized, masked, then similar hits by score, verified freshness, usage,
 update time and input order. Its defaults are `config.min_score = 0.35` and
 `config.max_total_scalars = 1200`, with at most three pairs and 400 scalars per side.
 
 The released clients still use their own TM rules until each adapter adopts
-this capability. Recompute derived lookup keys on migration and keep SQLite
-encoding local to the adapter. The in-memory numeric mask contains NUL.
+this capability. Keep SQLite encoding local to the adapter. The in-memory
+numeric mask contains NUL.
 
 ## Build & Verification
 

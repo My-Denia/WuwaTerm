@@ -45,7 +45,7 @@ fn merge(local: &mut Entry, other: Entry) {
     }
 }
 
-/// Preserve local order for lookup ties. Canonical export sorts separately.
+/// Preserve local order for lookup ties and append new candidates in import order.
 pub fn merge_entry_batches(mut file: TmFile, incoming: Vec<Entry>) -> TmResult<TmFile> {
     file.validate()?;
     let mut positions: HashMap<_, _> = file
@@ -152,8 +152,11 @@ fn update(entry: &mut Entry, old: &Entry, c: &Candidate) {
     if entry.note.is_empty() {
         entry.note.clone_from(&old.note);
     }
-    // A game-only witness does not establish which revision it belongs to.
-    if c.terms_db_revision.is_none() && entry.game_version.is_none() {
+    // Repeating the recorded game preserves its witness. A different
+    // non-null game cannot inherit the previous revision.
+    if c.terms_db_revision.is_none()
+        && (entry.game_version.is_none() || entry.game_version == old.game_version)
+    {
         entry.terms_db_revision.clone_from(&old.terms_db_revision);
     }
     if c.game_version.is_none() && entry.terms_db_revision == old.terms_db_revision {

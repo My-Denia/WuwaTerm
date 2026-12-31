@@ -209,8 +209,8 @@ pub fn parse_tm_file(bytes: &[u8]) -> TmResult<TmFile> {
     Ok(file)
 }
 
-pub fn format_tm_file(mut file: TmFile) -> TmResult<String> {
+/// Keep caller order intact: it breaks lookup ties across round trips.
+pub fn format_tm_file(file: TmFile) -> TmResult<String> {
     file.validate()?;
-    file.entries.sort_by_cached_key(tm_entry_identity);
     file.encode()
 }

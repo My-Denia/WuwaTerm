@@ -30,24 +30,44 @@ fn file(entries: Value) -> Value {
 
 #[test]
 fn portable_bytes_and_dispatch_round_trip() {
-    let mut parsed = data(json!({"op":"parse","raw":GOLDEN}));
+    let parsed = data(json!({"op":"parse","raw":GOLDEN}));
     assert_eq!(
         parsed["entries"][0]["prev_source_hash"],
         source_hash("前置段落")
     );
-    parsed["entries"].as_array_mut().unwrap().reverse();
     assert_eq!(data(json!({"op":"format","file":parsed})), GOLDEN);
     assert_eq!(context_hash(Some("   ")), None);
     assert_ne!(source_hash(" A"), source_hash("a"));
     assert_eq!(numeric_mask("09鸣2３"), "\0鸣\0３");
     assert_eq!(
         normalize_source("  Straße\tẞ\r\nΟΣ ς İ ı ﬃ Ꭰꭰ "),
-        "strasse ss οσ σ i\u{307} ı ffi ᎠᎠ"
+        "Straße ẞ ΟΣ ς İ ı ﬃ Ꭰꭰ"
     );
     assert_eq!(
         data(json!({"op":"identity","entry":entry("A","B")})),
         format!("en\0{}\0\0\0B", source_hash("A"))
     );
+}
+
+#[test]
+fn round_trip_keeps_the_preferred_translation_on_an_exact_context_tie() {
+    let mut z = entry("甲", "Z");
+    z["prev_source_hash"] = json!(source_hash("before"));
+    let mut a = z.clone();
+    a["target_text"] = json!("A");
+    let original = file(json!([z, a]));
+    let raw = data(json!({"op":"format","file":original}));
+    let restored = data(json!({"op":"parse","raw":raw}));
+    assert_eq!(restored, original);
+    let hits = data(
+        json!({"op":"lookup","entries":restored["entries"],"queries":[{
+            "direction":"en","source":"甲","prev_source":"before","current_terms_db_revision":"r1","limit":1
+        }]}),
+    );
+    assert_eq!(hits[0][0]["match_kind"], "context_exact");
+    assert_eq!(hits[0][0]["freshness"], "verified_fresh");
+    assert_eq!(hits[0][0]["entry_index"], 0);
+    assert_eq!(restored["entries"][0]["target_text"], "Z");
 }
 
 #[test]
@@ -215,6 +235,11 @@ fn confirmation_is_explicit_and_preserves_omitted_fields() {
     assert_eq!(second["entries"][0]["origin"], "human_confirmed");
     assert_eq!(second["entries"][0]["game_version"], "3");
     assert_eq!(second["entries"][0]["use_count"], 2);
+    c["game_version"] = json!("3");
+    assert_eq!(
+        confirm(&second, &c)["entries"][0]["terms_db_revision"],
+        "r1"
+    );
     c["game_version"] = json!("4");
     assert_eq!(
         confirm(&second, &c)["entries"][0]["terms_db_revision"],
@@ -245,7 +270,7 @@ fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
     let mut numeric = entry("Hit 3", "丙");
     numeric["terms_db_revision"] = Value::Null;
     numeric["use_count"] = json!(300);
-    let mut normalized = entry(" HIT\t2 ", "丁");
+    let mut normalized = entry(" Hit\t2 ", "丁");
     normalized["terms_db_revision"] = json!("r2");
     let mut q = json!({"direction":"en","source":"Hit 2","prev_source":"before","current_terms_db_revision":"r1"});
     let mut queries = vec![q.clone()];
@@ -279,6 +304,53 @@ fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
     assert_eq!(first[3]["stale_reasons"], json!(["terms_revision_changed"]));
     assert_eq!(hits[1][0]["match_kind"], "exact");
     assert_eq!(hits[2][0]["match_kind"], "exact");
+}
+
+#[test]
+fn only_few_shot_similarity_folds_case() {
+    let entries = json!([entry("HIT 2", "甲"), entry("Straße ẞ ΟΣ ς İ ı ﬃ Ꭰꭰ", "乙")]);
+    let queries = json!([
+        {"direction":"en","source":"Hit 2"},
+        {"direction":"en","source":"strasse ss οσ σ i\u{307} ı ffi ᎠᎠ"}
+    ]);
+    assert_eq!(
+        data(json!({"op":"lookup","entries":entries,"queries":queries})),
+        json!([[], []])
+    );
+    let refs = data(
+        json!({"op":"few_shot","entries":entries,"queries":queries,"config":{"min_score":1.0}}),
+    );
+    for (i, target) in ["甲", "乙"].iter().enumerate() {
+        assert_eq!(refs[i][0]["match_kind"], "similar");
+        assert_eq!(refs[i][0]["target"], *target);
+    }
+}
+
+#[test]
+fn few_shot_batches_preserve_positions_and_do_not_leak_hits_between_chunks() {
+    // Exercise two full 32-query chunks and one partial chunk.
+    let mut queries: Vec<_> = (0..65)
+        .map(|i| {
+            let source: String = (0..2000)
+                .map(|j| char::from_u32(0x20000 + i * 2000 + j).unwrap())
+                .collect();
+            json!({"direction":"en","source":source})
+        })
+        .collect();
+    for i in [0, 31, 33, 64] {
+        queries[i]["source"] = json!("STRASSE");
+    }
+    let empty = data(json!({"op":"few_shot","entries":[],"queries":queries}));
+    assert_eq!(empty, Value::Array(vec![json!([]); queries.len()]));
+    let hits = data(json!({"op":"few_shot","entries":[entry("Straße","甲")],"queries":queries}));
+    assert_eq!(hits.as_array().unwrap().len(), queries.len());
+    for (i, q) in queries.iter().enumerate() {
+        if q["source"] == "STRASSE" {
+            assert_eq!(hits[i][0]["target"], "甲");
+        } else {
+            assert_eq!(hits[i], json!([]));
+        }
+    }
 }
 
 #[test]

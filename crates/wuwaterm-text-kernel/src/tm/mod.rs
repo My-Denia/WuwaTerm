@@ -30,31 +30,12 @@ pub fn context_hash(source: Option<&str>) -> Option<String> {
     source.filter(|s| !s.trim().is_empty()).map(source_hash)
 }
 
-// Unicode default full folding (CaseFolding.txt C + F). Stable Rust's
-// unconditional upper → lower mappings expand ligatures and final sigma.
-// Dotless i, capital sharp S and Cherokee differ from that composition.
-fn casefold(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for c in text.chars() {
-        match c {
-            'ı' => out.push(c),
-            'ẞ' => out.push_str("ss"),
-            '\u{13a0}'..='\u{13ff}' | '\u{ab70}'..='\u{abbf}' => out.extend(c.to_uppercase()),
-            c if c.is_ascii() => out.push(c.to_ascii_lowercase()),
-            _ => out.extend(c.to_uppercase().flat_map(char::to_lowercase)),
-        }
-    }
-    out
-}
-
+/// ADR 0023 lookup keys collapse whitespace and preserve case.
 pub fn normalize_source(text: &str) -> String {
-    casefold(
-        &text
-            .split(is_py_isspace)
-            .filter(|s| !s.is_empty())
-            .collect::<Vec<_>>()
-            .join(" "),
-    )
+    text.split(is_py_isspace)
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 /// The NUL sentinel is an internal lookup key, never portable entry text.
