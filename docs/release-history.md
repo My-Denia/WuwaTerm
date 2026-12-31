@@ -660,3 +660,13 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - [Windows 1.1.13](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.13) 于 `2026-12-31T17:00:18Z` 发布，标签和 `manifest.json` 均指向 `501ff639`。[CI](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53003631257)、[依赖审计](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53003631263)和[发布](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53004104668)均通过。已核对未签名 ZIP（78,639,476 字节）、`SHA256SUMS` 和 `manifest.json` 的大小及 SHA-256。
 - 便携包内置 Core 1.0.22、本地 Web 1.1.16 和原生编辑器内核 0.4.26。短句和长稿共用翻译页，移除了独立的 `TranslateView`（[#248](https://github.com/My-Denia/WuwaTerm-Windows/pull/248)）。侧栏可切换「审校」「参考」「记忆」（[#247](https://github.com/My-Denia/WuwaTerm-Windows/pull/247)），个人翻译记忆与 Web 共用 Rust 匹配和选例规则（[#249](https://github.com/My-Denia/WuwaTerm-Windows/pull/249)）。
 - 在 3,200 段双语测试稿中连续输入 30 个字符，段落列表整表重置从 30 次降至 0 次（[Qt 离屏测试](https://github.com/My-Denia/WuwaTerm-Windows/pull/246)）。
+
+## 2026-12-31 Web 1.1.17
+
+- [Web 1.1.17](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.17) 于 `2026-12-31T20:38:55Z` 发布，标签指向 `69f73106`。已从 GitHub 发布记录同步 9 个资产的 SHA-256。工作台按窗口更新审校结果，连续输入可合并撤销。旧稿可打开，保存时统一写入 v8。
+
+## 2027-01-01 Core 1.0.23 发布准备
+
+- 独立包内置 Web 1.1.17。原生内核 0.4.27 的稿件会话按编辑范围更新偏移和统计，按需刷新审校表。读取概览和交付检查结果无需生成整稿快照（[#1069](https://github.com/My-Denia/WuwaTerm/pull/1069)、[#1073](https://github.com/My-Denia/WuwaTerm/pull/1073)）。
+- [#1071](https://github.com/My-Denia/WuwaTerm/pull/1071) 跳过提示词检索中无用的 FTS5 批查询，移除跨单元缓存。用 4.0.0 双库对比 71 条输入，平均检索耗时由 7.576 毫秒降至 2.095 毫秒（下降 72.3%）。70 条提示词逐字节相同，1 条多出一个官方短语。从 1.0.22 升级无需重建双库。
+- [产品入口](products.md)中的发布提交按当前标签登记。历史重写后，Core 1.0.22、Windows 1.1.13 和 Telegram 0.20.10 的标签分别指向 `31e5cad0`、`7103f44c` 和 `92342aa4`。原发布资产未变，以上历史记录保留发布时的提交号。

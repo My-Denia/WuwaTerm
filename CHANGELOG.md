@@ -7,6 +7,22 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.23 - 2027-01-01
+
+- Upgrading from 1.0.22 reuses both verified 4.0.0 databases. With
+  `prompt_injection=True`, retrieval skips probe extraction and batched
+  FTS5 queries. This removes the last use of the cross-unit FTS cache.
+  Mean retrieval time fell from 7.576 ms to 2.095 ms across 71 inputs
+  (72.3%). Standalone searches still use FTS5 (#1071).
+- Native wheel 0.4.27 adds `ManuscriptSession`. Edits update a
+  `ChunkedOffsetIndex` and incremental `UnitStats`, refresh the `ReviewTable`
+  lazily and use inverse operations for undo (#1069). Callers can read
+  `info`, `overview` and `delivery_check` without a manuscript snapshot,
+  apply window changes from `step.review` and fetch review keys for
+  arbitrary ranges with `review_keys_for_ranges` (#1073).
+- Standalone Core bundles Web 1.1.17 (`69f73106`). The installer pins
+  the same release. Web uses the WASM session for incremental review
+  and groups consecutive edits for undo (#1072, #1074).
 - Web opens v1–v7 manuscripts for migration and saves only v8. Keep the
   original file for older clients. The two older-format export actions
   have been removed because they discarded translation progress and hand-edit markers.
