@@ -2635,6 +2635,7 @@ def test_multi_word_and_graph_anchored_partial_recall_survive(tmp_path: Path):
         partial_hits = {c.entity_id: c for c in reader.query("Order of the Deep")}
         assert partial_hits["term:order_deep_acolyte"].evidence_tier == "partial_surface"
         assert partial_hits["term:order_deep_acolyte"].matched_probe_count >= 2
+        assert partial_hits["term:order_deep_acolyte"].raw_bm25 is not None
 
         anchored = {
             c.entity_id: c
@@ -4756,6 +4757,28 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
             surface = hits[0].source_surface
             direct = replace(hits[0], requires_domain_context=False, matched_source_spans=((0, len(surface)),))
             assert not prepare_prompt_domain_knowledge_candidates(surface, [direct]), surface
+
+
+def test_prompt_reader_skips_fts_for_exact_names_and_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    path, rev = _create_kb(
+        tmp_path, "exact.db",
+        [
+            _ent("term:1", "term", "今州", "Jinzhou"),
+            _ent("weapon:2", "weapon", "北境之锋", "Northern Edge"),
+        ],
+        aliases=[AliasSpec("weapon:2", "Icebound", "en", "nickname")],
+    )
+
+    def unexpected_fts(*args, **kwargs):
+        pytest.fail("Prompt retrieval must skip FTS probe extraction and search")
+
+    monkeypatch.setattr("wuwaterm.knowledge_db.extract_fts_probes", unexpected_fts)
+    monkeypatch.setattr(KnowledgeBaseReader, "_query_fts_batched", unexpected_fts)
+    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        hits = reader.query("Icebound in Jinzhou", prompt_injection=True)
+        assert {(c.source_surface, c.evidence_tier) for c in hits} == {
+            ("Jinzhou", "exact_surface"), ("Icebound", "exact_alias"),
+        }
 
 
 def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
