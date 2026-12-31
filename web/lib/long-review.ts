@@ -1725,9 +1725,9 @@ export function prioritizeTargetedSegments(draft: Draft, state: TargetedReviewSt
   const results: TargetedReviewState['results'] = {};
   // The previous partition is no longer readable after an edit. Resolve
   // its already dispatched keys against the current, checkable windows.
-  const previous = state.draft;
+  const previous = state.draft && directionOf(state.draft) === directionOf(draft) ? state.draft : null;
   const same = previous && sameOwnershipForPairing(draft, previous);
-  const prior = previous && !same && directionOf(previous) === directionOf(draft) ? reviewOrigins(previous).index : null;
+  const prior = previous && !same ? reviewOrigins(previous).index : null;
   const keys = prior ? reviewOrigins(draft).keys : [];
   let checked = 0;
   let unchecked = 0;

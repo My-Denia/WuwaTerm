@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, restoreDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, restoreDocument, protectHistory, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -166,6 +166,7 @@ export function editText(
     && top !== undefined
     && top.serial === typing.serial
     && !top.replacedDocument;
+  if (canCoalesce) protectHistory(from, state.history, MAX_UNDO, true);
   transaction.apply(canCoalesce);
   let history = state.history;
   let serial = typing?.serial ?? 0;

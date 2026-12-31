@@ -490,7 +490,7 @@ export class WorkbenchController {
     }
     if (next.draft !== prev.draft) {
       if (!sameSession(prev.draft, next.draft)) closeFile(prev.draft, [...next.history, ...this.rt.future]);
-      protectHistory(next.draft, next.history, MAX_UNDO, !!this.rt.translateRun || !!this.rt.activeTypingTx);
+      protectHistory(next.draft, next.history, MAX_UNDO, false);
     }
     this.state = next;
     for (const listener of this.listeners) listener();

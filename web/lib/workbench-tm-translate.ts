@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, checkpointGroup, documentOf, isTranslated, planOf, releaseDocument, sameSession,
+  canTranslatePart, checkpointGroup, documentOf, isTranslated, planOf, protectHistory, releaseDocument, sameSession,
   sameOwnershipForPairing, setDocument, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -32,6 +32,7 @@ import type {
   TmRunReceipt,
 } from './workbench-model.ts';
 import {
+  MAX_UNDO,
   chars,
   emptyPromptReferencesData,
   isRunActive,
@@ -64,6 +65,12 @@ export function buildTranslatePlan(
   const total = current.pending
     .reduce((sum, range) => sum + segmentText(slice(source, range.start, range.end)).length, 0);
   return total ? { plan: { ...run, kind: 'resume' }, total } : null;
+}
+
+function installPlan(host: WorkbenchHost, plan: TranslateRunPlan) {
+  const old = host.rt.translateRun?.staged;
+  if (old) releaseDocument(old.draft);
+  host.rt.translateRun = plan;
 }
 
 function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPlan; total: number }): void {
@@ -313,6 +320,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
     const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
     if (editedSince) checkpointGroup(latest);
+    else if (!staged) protectHistory(latest, curState.history, MAX_UNDO, true);
     const before = documentOf(workingDraft);
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
@@ -540,7 +548,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
     if (!built) return;
     built.plan.staged = { draft: blank, base: draft };
     built.plan.expectedTarget = draft.target;
-    host.rt.translateRun = built.plan;
+    installPlan(host, built.plan);
     beginTranslateBatch(host, built);
   } finally {
     if (host.rt.translateRun?.staged?.draft !== blank) releaseDocument(blank);
@@ -561,7 +569,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
   checkpointGroup(d);
-  host.rt.translateRun = built.plan;
+  installPlan(host, built.plan);
   const serial = host.commit({
     ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
     remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
@@ -749,9 +757,6 @@ async function startIncrementalTmTranslateRun(
     // can still be cancelled or overtaken by another edit.
     if (!live()) return true;
     if (!replaceAll) checkpointGroup(startDraft);
-    // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
-    // still says what was looked up.
-
     const filled = reusedUnits.length
       ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))
       : null;
@@ -853,11 +858,11 @@ async function startIncrementalTmTranslateRun(
         } : {}),
       };
       built.plan.expectedTarget = startDraft.target;
-      host.rt.translateRun = built.plan;
+      installPlan(host, built.plan);
       beginTranslateBatch(host, built);
       return true;
     }
-    host.rt.translateRun = built.plan;
+    installPlan(host, built.plan);
     let serial: number | null;
     if (built.plan.kind === 'blank') {
       serial = host.commit({
