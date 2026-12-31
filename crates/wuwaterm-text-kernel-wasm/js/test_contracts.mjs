@@ -79,6 +79,13 @@ copied.editText("target", 32, 32, "!");
 assert.deepEqual(copied.deliveryCheck(), {});
 copied.undo();
 assert.equal(copied.deliveryCheck().unchanged.index, 0);
+// A loose selection can move even when a replacement invalidates its evidence.
+const edits = [[0, 0, 2], [4, 5, 1]];
+assert.deepEqual(copied.request({ op: "review_positions", edits, ranges: [[0, 4], [4, 8]] }),
+  [[2, 6, false], [6, 10, true]]);
+assert.deepEqual(copied.request({ op: "review_map", edits, old: [[0, 4], [4, 8]],
+  new: [[2, 6], [6, 10]], current: 1, completed: [0, 1] }),
+  { owner: [0, null], current: 1, completed: [0] });
 copied.free();
 
 // 1. Version metadata

@@ -215,7 +215,6 @@ impl ManuscriptSession {
                 segment_limit,
                 limit,
                 merge,
-                ..
             } => encode(
                 self.review_range(
                     segment_limit
@@ -289,7 +288,6 @@ impl ManuscriptSession {
             }
             Action::TermGroups(terms) => encode(terms.project(&self.doc, items)?),
             Action::Slots => encode(self.doc.slots(items)),
-            Action::Legacy => encode(self.doc.legacy_rows(items)),
             Action::Receipt { start } => encode(self.doc.receipt(items, start)),
             Action::Receipts => encode(
                 items

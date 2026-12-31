@@ -222,11 +222,11 @@ impl ManuscriptSession {
     }
 
     pub fn open_json(input: &str) -> Result<Self> {
-        let (doc, _) = execute(None, input)?;
-        Ok(Self::from_document(doc.ok_or(INVALID)?))
+        let action = serde_json::from_str(input).map_err(|_| INVALID)?;
+        Ok(Self::from_document(Document::open(action)?))
     }
 
-    pub fn from_document(mut doc: Document) -> Self {
+    fn from_document(mut doc: Document) -> Self {
         let mut source = vec![];
         let mut target = vec![];
         let mut units = Slab::default();
@@ -300,7 +300,7 @@ impl ManuscriptSession {
         doc
     }
 
-    pub fn snapshot(&self) -> Document {
+    fn snapshot(&self) -> Document {
         self.projection(Source, 0, self.stats.total)
     }
     pub fn unit_stats(&self) -> UnitStats {

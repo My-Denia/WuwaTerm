@@ -3,14 +3,13 @@
 use std::collections::HashSet;
 use std::sync::Arc;
 
-use pyo3::exceptions::{PyIndexError, PyValueError};
+use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
-use pyo3::types::{PyBool, PyByteArray, PyBytes, PyDict, PyInt, PyMapping, PySequence, PyString, PyTuple};
+use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString, PyTuple};
 use wuwaterm_text_kernel::aho_corasick::{
     AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
 };
-use wuwaterm_text_kernel::consistency_lqa::LqaSession;
 use wuwaterm_text_kernel::formats::{
     MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES,
     MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, PROOFSHEET_SLOT_COLUMNS,
@@ -27,7 +26,6 @@ use wuwaterm_text_kernel::gating::{
     REVIEW_KIND_EXACT, REVIEW_KIND_NFKC, REVIEW_KIND_PLURAL, ReviewMatcher, ReviewPattern,
     SelectedSpan,
 };
-use wuwaterm_text_kernel::manuscript::{Cell, Document, ReviewLink};
 use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, GAP_SEGMENTATION_VERSION, HARD_CUT_WINDOW, SEGMENT_LIMIT,
     SEGMENTATION_VERSION, STATUS_NEEDS_MANUAL_SPLIT, STATUS_READY, STATUS_UNPAIRED_TARGET,
@@ -52,6 +50,8 @@ use wuwaterm_text_kernel::text_spans::{
     set_py_digit_overrides as core_set_py_digit_overrides, utf8_to_scalar as core_u82s,
     utf16_to_scalar as core_u162s,
 };
+
+mod manuscript_session;
 
 type SegmentTuple = (usize, usize, usize, usize, bool);
 type RegionTuple = (usize, usize, usize, usize);
@@ -940,121 +940,6 @@ fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
     py.allow_threads(|| wuwaterm_text_kernel::consistency_lqa::lqa_plan_v1_json(request_json))
 }
 
-/// A snapshot owns its shared ropes. Python undo references keep exactly
-/// the snapshots still in use, without a process-wide document registry.
-#[pyclass(frozen)]
-struct Manuscript(Document);
-mod manuscript_session;
-
-/// Keep the analysis and its sparse document coordinates together. Only
-/// materialize positions for the issues and patches the client displays.
-#[pyclass(frozen, sequence)]
-struct Consistency(Vec<ReviewLink>, LqaSession);
-
-#[pymethods]
-impl Consistency {
-    fn __len__(&self) -> usize {
-        self.0.len()
-    }
-
-    fn __getitem__(&self, index: usize) -> PyResult<ReviewLink> {
-        self.0
-            .get(index)
-            .copied()
-            .ok_or_else(|| PyIndexError::new_err("no such link"))
-    }
-
-    fn position(&self, unit: usize) -> Option<usize> {
-        self.0.binary_search_by_key(&unit, |link| link.0).ok()
-    }
-
-    fn scan(&self, py: Python<'_>) -> String {
-        py.allow_threads(|| self.1.scan_json(r#"{"include_positions":true}"#))
-    }
-
-    fn plan(&self, py: Python<'_>, selection: &str) -> String {
-        py.allow_threads(|| self.1.plan_json(selection))
-    }
-}
-
-/// QListView/QTableView can ask for any visible row in any order. Keep the
-/// two immutable vectors native and materialize only the rows Qt requests.
-#[pyclass(frozen, sequence)]
-struct PairingLane(Vec<Cell>);
-
-#[pymethods]
-impl PairingLane {
-    fn __len__(&self) -> usize {
-        self.0.len()
-    }
-
-    fn __getitem__<'py>(&self, py: Python<'py>, index: usize) -> PyResult<Bound<'py, PyDict>> {
-        let cell = self
-            .0
-            .get(index)
-            .ok_or_else(|| PyIndexError::new_err("no such row"))?;
-        let row = PyDict::new(py);
-        row.set_item("span", cell.span)?;
-        row.set_item("kind", cell.kind)?;
-        row.set_item("other", cell.other)?;
-        if let Some(n) = cell.divisions {
-            row.set_item("divisions", n)?;
-        }
-        Ok(row)
-    }
-
-    fn first_row(&self, top: Option<usize>) -> Option<usize> {
-        if let Some(at) = top {
-            let i = self.0.partition_point(|c| c.span[1] <= at);
-            return (i < self.0.len()).then_some(i);
-        }
-        self.0
-            .iter()
-            .position(|c| !matches!(c.kind, "linked" | "omitted"))
-    }
-}
-
-type PairingView = ((PairingLane, PairingLane), usize, bool, Vec<(usize, usize)>);
-
-#[pymethods]
-impl Manuscript {
-    fn changed_texts(&self, current: &Manuscript) -> (Option<String>, Option<String>) {
-        self.0.changed_texts(&current.0)
-    }
-
-    fn pairing(&self) -> PairingView {
-        let view = self.0.pairing();
-        let [left, right] = view.lanes;
-        (
-            (PairingLane(left), PairingLane(right)),
-            view.proposals,
-            view.together,
-            view.attention,
-        )
-    }
-
-    fn receipts(&self) -> Vec<&str> {
-        self.0.receipts()
-    }
-
-    fn consistency(&self, py: Python<'_>, rules: &str) -> PyResult<Consistency> {
-        py.allow_threads(|| self.0.consistency(rules))
-            .map(|(links, session)| Consistency(links, session))
-            .map_err(PyValueError::new_err)
-    }
-
-    fn review_links(&self) -> Vec<ReviewLink> {
-        self.0.review_links()
-    }
-}
-
-#[pyfunction]
-fn manuscript(input: &str, current: Option<&Manuscript>) -> PyResult<(Option<Manuscript>, String)> {
-    wuwaterm_text_kernel::manuscript::execute(current.map(|snapshot| &snapshot.0), input)
-        .map(|(doc, result)| (doc.map(Manuscript), result))
-        .map_err(PyValueError::new_err)
-}
-
 #[pymodule]
 fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("KERNEL_VERSION", KERNEL_VERSION)?;
@@ -1136,7 +1021,6 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(formats_export_proofsheet_v1, m)?)?;
     m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
-    m.add_function(wrap_pyfunction!(manuscript, m)?)?;
     m.add_class::<manuscript_session::ManuscriptSession>()?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;

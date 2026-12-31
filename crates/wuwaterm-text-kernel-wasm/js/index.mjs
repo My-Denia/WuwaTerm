@@ -276,18 +276,6 @@ export class WuwaTermTextKernel {
     return new ManuscriptSessionHandle(this, handle);
   }
 
-  /** One immutable bilingual snapshot per history step. The JS owner
-   * keeps it live while the editor, a request or undo still references it. */
-  manuscript(snapshot, action) {
-    if (snapshot && snapshot.kernel !== this) throw new WuwaTermKernelError("Invalid manuscript owner");
-    const [handle, result] = this._callHandle("wasm_manuscript", snapshot?.handle ?? 0, action);
-    if (!handle) return [null, result];
-    this._snapshots ??= new FinalizationRegistry(id => this._exports.wasm_manuscript_release(id));
-    const owned = Object.freeze({ kernel: this, handle });
-    this._snapshots.register(owned, handle);
-    return [owned, result];
-  }
-
   _readResultString() {
     const ptr = this._exports.wasm_result_ptr();
     const len = this._exports.wasm_result_len();

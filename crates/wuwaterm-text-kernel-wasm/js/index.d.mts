@@ -599,8 +599,6 @@ export class FormatsDocumentHandle {
   free(): void;
 }
 
-/** An opaque reference. Keep the reference itself for undo, never serialize it. */
-export interface ManuscriptSnapshot { readonly kernel: WuwaTermTextKernel; readonly handle: number }
 export type ManuscriptSide = "source" | "target";
 export type ManuscriptSpan = [number, number];
 interface SelectionRange { start: number; end: number; text?: string }
@@ -685,8 +683,6 @@ export class WuwaTermTextKernel {
   openManuscriptSession(input: { key: string; source: string; target: string; state?: object;
     units?: object[]; alignments?: object[] | null; confirmed?: ManuscriptSpan[] }): ManuscriptSessionHandle;
   constructor(instance: WebAssembly.Instance);
-  manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
-    [ManuscriptSnapshot | null, [Info | null, Value]];
   version(): KernelVersionInfo;
   tmDispatch(request: { op: string; [field: string]: unknown }):
     | { ok: true; data: unknown }

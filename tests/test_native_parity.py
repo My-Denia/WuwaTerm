@@ -110,56 +110,6 @@ REVIEW_ENTRIES = (
 )
 
 
-def test_native_pairing_reads_only_displayed_cells_on_the_inspected_snapshot():
-    mod = _require_native_module()
-    doc, _ = mod.manuscript(json.dumps(dict(op="open", key="a" * 32, source="甲🌙\n甲", target="A\nA")), None)
-    (left, right), proposals, together, todo = doc.pairing()
-    assert together and proposals == 2 and todo == [(0, 0), (0, 1)]
-    assert len(left) == len(right) == 2 and left.first_row(None) == 0
-    assert left.first_row(2) == right.first_row(2) == 1
-    assert left[1] == {"span": [3, 4], "kind": "proposal", "other": 1}
-    with pytest.raises(IndexError):
-        right[2]
-    assert doc.review_links() == []
-    confirmed, _ = mod.manuscript('{"op":"confirm_order"}', doc)
-    assert confirmed.review_links() == [(0, [0, 2], [0, 1], True), (1, [3, 4], [2, 3], True)]
-    rules = dict(direction="en", terms=[], official_pairs=[])
-    assert not doc.consistency(json.dumps(rules))
-    review = confirmed.consistency(json.dumps(rules))
-    assert review.position(1) == 1 and review.position(2) is None
-    assert len(review) == 2 and review[1] == (1, [3, 4], [2, 3], True)
-    with pytest.raises(IndexError):
-        review[2]
-    snapshot = dict(rules, segments=[dict(source=s, target="A", protected=True) for s in ("甲🌙", "甲")])
-    scan = mod.lqa_scan_v1_json(json.dumps(dict(snapshot, include_positions=True)))
-    assert json.loads(review.scan()) == json.loads(scan)
-    selection = dict(source="甲", replacement="B", segment_indices="matching")
-    plan = mod.lqa_plan_v1_json(json.dumps(dict(selection, snapshot=snapshot)))
-    assert json.loads(review.plan(json.dumps(selection))) == json.loads(plan)
-    with pytest.raises(ValueError, match="invalid_request"):
-        confirmed.consistency(json.dumps(snapshot))
-    assert confirmed.pairing()[0][0].first_row(None) is None
-    assert left[1]["kind"] == "proposal"
-    assert doc.receipts() == confirmed.receipts() == []
-    draft, _ = mod.manuscript(json.dumps(dict(op="open", key="b" * 32, source="甲", target="")), None)
-    landed, _ = mod.manuscript('{"op":"reuse","matches":[[[0,1],null,"A"]]}', draft)
-    _, response = mod.manuscript('{"op":"receipt","start":0}', landed)
-    assert landed.receipts() == [json.loads(response)[1]["receipt"]]
-
-
-def test_native_undo_reads_only_modified_texts_and_distinguishes_empty():
-    apply = _require_native_module().manuscript
-    doc, _ = apply(json.dumps(dict(op="open", key="c" * 32, source="甲🌙", target="A")), None)
-    paired, _ = apply('{"op":"confirm_order"}', doc)
-    assert paired.changed_texts(doc) == (None, None)
-    cleared, _ = apply('{"op":"edit","edits":[{"side":"target","start":0,"end":1,"text":""}]}', paired)
-    assert paired.changed_texts(cleared) == (None, "A")
-    assert cleared.changed_texts(paired) == (None, "")
-    edited, _ = apply('{"op":"edit","edits":[{"side":"source","start":0,"end":1,"text":"乙"}]}', cleared)
-    assert edited.changed_texts(cleared) == ("乙🌙", None)
-    assert doc.changed_texts(edited) == ("甲🌙", "A")
-
-
 def _require_native_module():
     native_kernel.reset_native_kernel_cache()
     mod = native_kernel.load_native_module()

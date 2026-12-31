@@ -14,18 +14,14 @@ WuwaTerm ships a multi-target Rust Cargo workspace under [`crates/`](../crates/R
 
 ## Bilingual manuscripts
 
-Both editor bindings expose `manuscript-units-v1`. Python gets it from the
-0.4.13 wheel. Web uses the matching WebAssembly wrapper and binary. Core's
-HTTP service still needs only the document planner. It does not retain
-editor sessions.
-
-The kernel also exposes a mutable `ManuscriptSession`. The existing Windows
-and Web releases still hold immutable snapshots. Keep the snapshot bindings
-until both workbenches migrate and the Web binary and wrapper ship together.
+Both editor bindings provide `manuscript-units-v1` through
+`ManuscriptSession`. Core's HTTP service does not retain editor sessions.
+Use a matching WebAssembly binary and wrapper. Clients that still depend on
+the old snapshot API need their pinned release until they migrate.
 
 Open one session per editor with a fresh 32-hex-digit namespace. Python
 accepts `ManuscriptSession(key, source, target)`, `from_v8_state` or
-`open_json` with the snapshot open request. JavaScript accepts
+`open_json` with an `op: "open"` request. JavaScript accepts
 `kernel.openManuscriptSession({ key, source, target, state })` and requires
 `free()` in a `finally` block when the editor closes. The WASM module
 allows 16 live manuscript sessions.
@@ -43,7 +39,7 @@ Use `info()` for document identity, progress and any delivery hint.
 `delivery_check()` in Python and `deliveryCheck()` in JS return just the
 hint fields (`unchanged`, `repeated` with a focus span, or an empty object).
 `overview()` reports notices, unresolved work and available actions. These
-queries share the snapshot rules and cache their results until a change.
+queries cache their results until a change.
 
 `review_slice` and `reviewSlice` return the requested window range. Python
 uses the same pair tuples as `pair_segments`. The per-side SHA-256 hashes
@@ -64,7 +60,10 @@ retain their projections. Read current positions from the session when needed.
 `step.delta.changed_units` continues to index source occurrences.
 
 `save_state_json(draft)` and `saveStateJson(draft)`
-return the serialized translation state for the v8 container. Plans, file
+return version 3 translation state for the v8 container. Clients write v8
+and can reopen v1–v7 files through the existing migration paths. When a
+historical alignment no longer fits, JSON open preserves both texts and
+marks the units uncertain. Plans, file
 state, structural transactions and streaming deliveries can inspect the
 whole manuscript. Ordinary typing updates the touching records and the
 offset index on the edited side.
@@ -77,27 +76,24 @@ belongs to the editing session, so undo followed by a new edit and two
 clients reopening the same file cannot allocate the same new unit ID.
 
 - Pairing navigation and synchronized scrolling use the same inspected
-  links on both clients. The PyO3 snapshot exposes each lane as a native
-  sequence so reading a few rows needs no serialized layout. Consistency
-  checks request only the original indices and ranges of trusted pairs
-  and their protection flags. A gap never renumbers a later occurrence.
-- The editor submits exact changes in Unicode scalar offsets. It retains
-  the returned snapshot alongside its history step. Ropey shares untouched
-  text between snapshots. Clipboard moves can preserve identities once,
-  within the same document. A plain paste cannot.
+  links on both clients. `pairing` returns the two lanes, proposals and
+  attention rows. `review_links` returns each trusted pair's original index,
+  scalar ranges and protection flag. A gap never renumbers a later occurrence.
+- Clipboard moves can preserve identities once within the same document.
+  A plain paste cannot.
 - Imported free text may have a proposed order. Only a recorded decision,
   a trusted bilingual cell or a successful write links the two sides.
   Uncertain passages remain visible and cannot supply memory or completion.
   A deliberate omission belongs to the source and survives clearing the
   translation. Ordinary editing keeps unmodified neighbours intact.
-- Snapshot metadata distinguishes unfinished work (`pending`, including
+- Session metadata distinguishes unfinished work (`pending`, including
   passages that need a decision) from a safe opportunity to continue
   (`resumable`, at least one insertion or replacement). `overview` reads
   notices, counts of unverified regions, proposals and omissions, and the
   kinds of writes available. Neither read returns translated text, baselines
   or evidence. The same decisions drive the detailed dispatch plan.
-- `confirm_order` confirms only the proposals in the displayed snapshot.
-  Call it after the user accepts that order, with the same snapshot that
+- `confirm_order` confirms only the proposals in the displayed revision.
+  Call it after the user accepts that order, on the same revision that
   supplied the preview. It rejects a document with no proposals. Manual
   selections still use explicit source and target ranges.
 - A memory lookup at the caret reads the selected unit and its two
@@ -109,7 +105,7 @@ clients reopening the same file cannot allocate the same new unit ID.
   in reading order. Replacing a translation changes its receipt even if
   its text stays identical. Editing a target can leave the original reference
   available for comparison. It does not certify the revised wording.
-- Once no safe automatic writes remain, snapshot info can include
+- Once no safe automatic writes remain, session info can include
   `unchanged`, the first unconfirmed machine unit whose entire sequence
   of Unicode letters matches the source (at least 32 letters). The unit
   ID and both scalar ranges let a reader inspect it, approve keeping it,
@@ -117,10 +113,9 @@ clients reopening the same file cannot allocate the same new unit ID.
   may differ. This is a [CAT review prompt](https://docs.weblate.org/en/latest/user/checks.html#unchanged-translation).
   It never invalidates an alignment, schedules another request or writes
   to translation memory. A fresh open recomputes it from the existing state.
-- `reuse` validates all memory choices against one original snapshot and
-  returns the new snapshot and `[start, end, inserted]` changes in ascending
-  original target coordinates. Several units can share one insertion. Use
-  these same changes for review marks and undo, even for crossed links.
+- `reuse` validates all memory choices against one revision and returns a
+  step with target splices in descending original coordinate order. Apply
+  them in the supplied order. Several units can share one insertion.
   Only the inserted text crosses the binding. Live request tickets end
   with the transaction. The persisted manuscript format is unchanged.
 - A review window may group several units or split an oversized one. It
@@ -169,8 +164,9 @@ clients reopening the same file cannot allocate the same new unit ID.
   Clients pinned to this bridge no longer call a separate `write`.
   Pending requests and automatic write rights never come from a file.
 
-The [integration tests](../crates/wuwaterm-text-kernel/tests/manuscript.rs)
-exercise the same operations as the two bindings. The text kernel keeps
+The [ownership tests](../crates/wuwaterm-text-kernel/src/manuscript/tests/ownership.rs)
+cover migration and editing rules. The [session tests](../crates/wuwaterm-text-kernel/src/manuscript/tests/session.rs)
+compare incremental results with a full recomputation. The text kernel keeps
 no I/O or model logic. The UI owns selection, undo order, disk access,
 and deciding when to ask for confirmation.
 
