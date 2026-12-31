@@ -32,6 +32,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from .native_kernel import harvest_established_renderings
+from .normalize import has_surrogate_or_nul
 
 MAX_DOCUMENT_ANCHOR_BASE_SCALARS = 280
 MAX_DOCUMENT_ANCHOR_SCALARS = 720
@@ -68,16 +69,10 @@ _HEADING_RE = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
 _LIST_MARKER_RE = re.compile(r"^[ \t]*(?:[-*+>]|[0-9]+[.)])[ \t]+")
 
 
-def _has_isolated_surrogate(text: str) -> bool:
-    return any("\ud800" <= char <= "\udfff" for char in text)
-
-
 def _clean(text: object) -> str:
     if not isinstance(text, str):
         return ""
-    return "".join(
-        char for char in text if not _has_isolated_surrogate(char) and char != "\x00"
-    )
+    return "".join(char for char in text if not has_surrogate_or_nul(char))
 
 
 def _clip(text: str, limit: int) -> str:
@@ -117,12 +112,7 @@ class EstablishedRendering:
                 "established rendering sides must be at most "
                 f"{MAX_DOCUMENT_ANCHOR_RENDERING_SIDE_SCALARS} scalars"
             )
-        if (
-            _has_isolated_surrogate(self.source)
-            or "\x00" in self.source
-            or _has_isolated_surrogate(self.target)
-            or "\x00" in self.target
-        ):
+        if has_surrogate_or_nul(self.source) or has_surrogate_or_nul(self.target):
             raise ValueError(
                 "established rendering contains an isolated surrogate or NUL"
             )
@@ -181,7 +171,7 @@ class EntityProfile:
             )
         for field_name in ("name", "rendering", "pronoun", "address"):
             value = getattr(self, field_name)
-            if _has_isolated_surrogate(value) or "\x00" in value:
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"entity profile {field_name} contains an isolated surrogate or NUL"
                 )
@@ -373,10 +363,7 @@ class DocumentAnchor:
             )
         if any(not level.strip() for level in self.section_path):
             raise ValueError("document anchor section_path levels must not be blank")
-        if any(
-            _has_isolated_surrogate(level) or "\x00" in level
-            for level in self.section_path
-        ):
+        if any(has_surrogate_or_nul(level) for level in self.section_path):
             raise ValueError(
                 "document anchor section_path contains an isolated surrogate or NUL"
             )

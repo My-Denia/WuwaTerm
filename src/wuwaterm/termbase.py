@@ -22,7 +22,7 @@ Three properties are decisions, not accidents:
   constants here before it can reach a prompt line, and error-free selection
   never echoes entry content.
 
-Pure: standard library only, no storage, no matcher, no transport.
+Pure: standard library and ``normalize`` only, no storage, no matcher, no transport.
 """
 
 from __future__ import annotations
@@ -31,6 +31,8 @@ import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Literal
+
+from .normalize import has_surrogate_or_nul
 
 MAX_TERMBASE_ID_SCALARS = 64
 MAX_TERMBASE_SOURCE_SCALARS = 120
@@ -77,22 +79,6 @@ class UserGlossaryReference:
             "kind": self.kind,
             "note": self.note,
         }
-
-
-def _scalar_count(text: str) -> int:
-    return len(text)
-
-
-def _has_isolated_surrogate(text: str) -> bool:
-    return any("\ud800" <= char <= "\udfff" for char in text)
-
-
-def _has_control_nul(text: str) -> bool:
-    return "\x00" in text
-
-
-def _contains_non_whitespace(text: str) -> bool:
-    return any(not char.isspace() for char in text)
 
 
 def _collision_key(surface: str) -> str:
@@ -177,10 +163,8 @@ def reference_within_bounds(reference: UserGlossaryReference) -> bool:
     ):
         if not isinstance(value, str):
             return False
-        if not minimum <= _scalar_count(value) <= maximum:
+        if not minimum <= len(value) <= maximum:
             return False
-        if _has_isolated_surrogate(value) or _has_control_nul(value):
+        if has_surrogate_or_nul(value):
             return False
-    return _contains_non_whitespace(reference.source) and _contains_non_whitespace(
-        reference.target
-    )
+    return bool(reference.source.strip() and reference.target.strip())

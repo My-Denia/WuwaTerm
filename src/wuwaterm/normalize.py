@@ -17,6 +17,19 @@ LATIN_RE = re.compile(r"[A-Za-z]")
 _NON_ASCII_ALNUM_RE = re.compile(r"[^0-9A-Za-z]+")
 
 
+def has_isolated_surrogate(text: str) -> bool:
+    return any("\ud800" <= char <= "\udfff" for char in text)
+
+
+def has_surrogate_or_nul(text: str) -> bool:
+    return "\x00" in text or has_isolated_surrogate(text)
+
+
+def is_cjk_character(char: str) -> bool:
+    """Matching range for one character, narrower than direction detection."""
+    return "\u3400" <= char <= "\u9fff"
+
+
 def strip_markup(value: str) -> str:
     value = TAG_RE.sub("", value)
     value = value.replace("\\n", "\n")

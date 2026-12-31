@@ -22,6 +22,8 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from wuwaterm.application import (
+    has_isolated_surrogate,
+    has_surrogate_or_nul,
     ENTITY_PROFILE_PRONOUNS,
     KNOWLEDGE_RETRIEVAL_MODES,
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
@@ -156,8 +158,8 @@ class ProtectedTextRequestBody(BaseModel):
         """One more visible segment than structures, and no isolated surrogates."""
         if len(self.visible_segments) != len(self.structures) + 1:
             raise ValueError("one more visible segment than structures is required")
-        if any(_has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
-            _has_isolated_surrogate(item.visible_context) for item in self.structures
+        if any(has_isolated_surrogate(seg) for seg in self.visible_segments) or any(
+            has_isolated_surrogate(item.visible_context) for item in self.structures
         ):
             raise ValueError("protected payload contains an isolated surrogate")
         return self
@@ -218,7 +220,7 @@ class TranslationRequestBody(BaseModel):
 
     @model_validator(mode="after")
     def validate_request_combinations(self) -> "TranslationRequestBody":
-        if self.text is not None and _has_isolated_surrogate(self.text):
+        if self.text is not None and has_isolated_surrogate(self.text):
             raise ValueError("text contains an isolated surrogate")
         if self.protected is None:
             if self.text is None:
@@ -753,14 +755,6 @@ _HEX64_PATTERN = r"^[0-9a-f]{64}$"
 _ISSUE_HEX_PATTERN = r"^[0-9a-f]{32}$"
 
 
-def _has_isolated_surrogate(text: str) -> bool:
-    return any("\ud800" <= char <= "\udfff" for char in text)
-
-
-def _has_control_nul(text: str) -> bool:
-    return "\x00" in text
-
-
 class CapabilitiesResponseBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
     api_version: str
@@ -864,7 +858,7 @@ class UserGlossaryReferenceBody(BaseModel):
     def validate_fields(self) -> "UserGlossaryReferenceBody":
         for field_name in ("id", "source", "target", "note"):
             value = getattr(self, field_name)
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"user glossary {field_name} contains an isolated surrogate or NUL"
                 )
@@ -900,7 +894,7 @@ class DocumentAnchorRenderingBody(BaseModel):
     def validate_fields(self) -> "DocumentAnchorRenderingBody":
         for field_name in ("source", "target"):
             value = getattr(self, field_name)
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"established_renderings {field_name} contains an isolated surrogate or NUL"
                 )
@@ -944,7 +938,7 @@ class DocumentAnchorEntityProfileBody(BaseModel):
     def validate_fields(self) -> "DocumentAnchorEntityProfileBody":
         for field_name in ("name", "rendering", "address"):
             value = getattr(self, field_name)
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"entity_profiles {field_name} contains an isolated surrogate or NUL"
                 )
@@ -1045,7 +1039,7 @@ class DocumentAnchorBody(BaseModel):
             *self.section_path,
             *self.active_entities,
         ):
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError("document_anchor contains an isolated surrogate or NUL")
         if any(
             len(entity) > MAX_DOCUMENT_ANCHOR_ENTITY_SCALARS
@@ -1123,7 +1117,7 @@ class MemoryReferenceBody(BaseModel):
     def validate_fields(self) -> "MemoryReferenceBody":
         for field_name in ("source", "target"):
             value = getattr(self, field_name)
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"memory reference {field_name} contains an isolated surrogate or NUL"
                 )
@@ -1191,7 +1185,7 @@ class TranslationContextBody(BaseModel):
             texts += [self.before.source, self.before.target]
         for item in self.precedents:
             texts += [item.surface, item.snippet, item.rendering or ""]
-        if any(_has_isolated_surrogate(text) for text in texts):
+        if any(has_isolated_surrogate(text) for text in texts):
             raise ValueError("text contains an isolated surrogate")
         return self
 
@@ -1320,11 +1314,11 @@ class KnowledgeQueryRequestBody(BaseModel):
     def validate_query_payload(self) -> "KnowledgeQueryRequestBody":
         if not self.query.strip():
             raise ValueError("query must not be blank")
-        if _has_isolated_surrogate(self.query):
+        if has_isolated_surrogate(self.query):
             raise ValueError("query contains an isolated surrogate")
         if self.categories is not None:
             for item in self.categories:
-                if not item.strip() or _has_isolated_surrogate(item):
+                if not item.strip() or has_isolated_surrogate(item):
                     raise ValueError("categories contains an invalid entry")
         return self
 
@@ -1628,12 +1622,9 @@ class KnowledgeInspectRequestBody(BaseModel):
     def validate_inspect_payload(self) -> "KnowledgeInspectRequestBody":
         if not self.surface.strip():
             raise ValueError("surface must not be blank")
-        if _has_isolated_surrogate(self.surface) or _has_control_nul(self.surface):
+        if has_surrogate_or_nul(self.surface):
             raise ValueError("surface contains an isolated surrogate or NUL")
-        if self.context_excerpt is not None and (
-            _has_isolated_surrogate(self.context_excerpt)
-            or _has_control_nul(self.context_excerpt)
-        ):
+        if self.context_excerpt is not None and has_surrogate_or_nul(self.context_excerpt):
             raise ValueError("context_excerpt contains an isolated surrogate or NUL")
         return self
 
@@ -1878,7 +1869,7 @@ class SemanticReviewRequestBody(BaseModel):
             texts += [self.context.before.source, self.context.before.target]
         for item in self.precedents:
             texts += [item.surface, item.snippet, item.rendering or ""]
-        if any(_has_isolated_surrogate(text) for text in texts):
+        if any(has_isolated_surrogate(text) for text in texts):
             raise ValueError("text contains an isolated surrogate")
         return self
 
@@ -2003,7 +1994,7 @@ class StructureCheckRequestBody(BaseModel):
         if len(set(labels)) != len(labels):
             raise ValueError("segment_id is repeated")
         if any(
-            _has_isolated_surrogate(item.source) or _has_isolated_surrogate(item.target)
+            has_isolated_surrogate(item.source) or has_isolated_surrogate(item.target)
             for item in self.segments
         ):
             raise ValueError("text contains an isolated surrogate")
@@ -2107,7 +2098,7 @@ class TargetedReviewRequestBody(BaseModel):
         if len(set(labels)) != len(labels):
             raise ValueError("segment_id is repeated")
         if any(
-            _has_isolated_surrogate(item.source) or _has_isolated_surrogate(item.target)
+            has_isolated_surrogate(item.source) or has_isolated_surrogate(item.target)
             for item in self.segments
         ):
             raise ValueError("text contains an isolated surrogate")
@@ -2197,7 +2188,7 @@ class TargetedRepairPreviewRequestBody(BaseModel):
     @model_validator(mode="after")
     def reject_isolated_surrogates(self) -> "TargetedRepairPreviewRequestBody":
         texts = [self.source, self.target, self.edit.target_span.text, self.edit.replacement]
-        if any(_has_isolated_surrogate(text) for text in texts):
+        if any(has_isolated_surrogate(text) for text in texts):
             raise ValueError("text contains an isolated surrogate")
         return self
 

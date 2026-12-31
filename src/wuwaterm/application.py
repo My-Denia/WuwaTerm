@@ -55,6 +55,8 @@ from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
 from .normalize import (
     count_cjk,
     count_latin,
+    has_isolated_surrogate as has_isolated_surrogate,
+    has_surrogate_or_nul as has_surrogate_or_nul,
     normalize_ascii,
     normalize_prose_text,
 )

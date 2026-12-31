@@ -27,8 +27,8 @@ from .cjk_span import (
 )
 from .knowledge_probes import iter_latin_token_spans
 from .english_plural import plural_forms, surface_forms
-from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, normalize_text
-from .text_spans import paragraph_spans
+from .normalize import LINE_BREAK_RE, SPACE_RE, has_cjk, is_cjk_character, normalize_text
+from .text_spans import is_span_covered, paragraph_spans
 
 
 TrustTier = Literal[
@@ -465,7 +465,7 @@ class KnowledgeAdmissionResult:
 
 def is_single_cjk_char(surface: str) -> bool:
     """Return True when ``surface`` is exactly one CJK unified ideograph."""
-    return len(surface) == 1 and "\u3400" <= surface <= "\u9fff"
+    return len(surface) == 1 and is_cjk_character(surface)
 
 
 def is_single_latin_word(surface: str) -> bool:
@@ -580,7 +580,7 @@ def is_rejected_lowercase_single_latin_candidate(
         check_spans = [
             span
             for span in find_normalized_spans(norm_idx, surf)
-            if not _is_span_covered(span, occ_list)
+            if not is_span_covered(span, occ_list)
         ]
 
     # Require at least one uncovered matched span (or uncovered direct surface
@@ -672,17 +672,12 @@ def _occupied_spans(
     return merged
 
 
-def _is_span_covered(span: tuple[int, int], occupied: list[tuple[int, int]]) -> bool:
-    start, end = span
-    return any(occ_start <= start and end <= occ_end for occ_start, occ_end in occupied)
-
-
 def _is_entire_index_covered(
     index: NormalizedTextIndex, occupied: list[tuple[int, int]]
 ) -> bool:
     if not index.orig_spans or not occupied:
         return False
-    return all(_is_span_covered(span, occupied) for span in index.orig_spans)
+    return all(is_span_covered(span, occupied) for span in index.orig_spans)
 
 
 def _candidate_partial_match_spans(
@@ -733,7 +728,7 @@ def _has_uncovered_non_ordinary_single_cjk(
 ) -> bool:
     occurrences = find_normalized_spans(index, char)
     for start, end in occurrences:
-        if _is_span_covered((start, end), occupied):
+        if is_span_covered((start, end), occupied):
             continue
         if (
             end - start == 1
@@ -757,7 +752,7 @@ def _has_uncovered_name_mention_single_cjk(
         else [
             span
             for span in find_normalized_spans(index, char)
-            if not _is_span_covered(span, occupied)
+            if not is_span_covered(span, occupied)
         ]
     )
     for start, end in check_spans:
@@ -1072,7 +1067,7 @@ def _prompt_candidate_has_domain_context(
     valid_spans = tuple(
         span
         for span in full_spans
-        if not _is_span_covered(span, confirmed_cover_spans)
+        if not is_span_covered(span, confirmed_cover_spans)
         and not _covered_by_longer_span(span, reliable_spans)
     )
     if not valid_spans:
@@ -1352,7 +1347,7 @@ def _capitalized_wordform_index(
     tokens = iter_latin_token_spans(normalized)
     index: dict[str, tuple[bool, bool]] = {}
     for pos, (token, start, end) in enumerate(tokens):
-        if not token[0].isupper() or _is_span_covered((start, end), occupied):
+        if not token[0].isupper() or is_span_covered((start, end), occupied):
             continue
         embedded = False
         if pos > 0:
@@ -1843,7 +1838,7 @@ def _resolve_candidate_uncovered_spans(
         ]
         if not valid_spans:
             return "skip", []
-        uncovered = [s for s in valid_spans if not _is_span_covered(s, occupied)]
+        uncovered = [s for s in valid_spans if not is_span_covered(s, occupied)]
         if not uncovered:
             return "covered_exact", []
         if is_single_cjk_char(candidate.source_surface):
@@ -1867,14 +1862,14 @@ def _resolve_candidate_uncovered_spans(
                 return "homograph", []
     else:
         surface_occs = find_normalized_spans(norm_index, candidate.source_surface)
-        uncovered = [s for s in surface_occs if not _is_span_covered(s, occupied)]
+        uncovered = [s for s in surface_occs if not is_span_covered(s, occupied)]
         if surface_occs and not uncovered:
             return "covered_exact", []
         if not surface_occs and occupied:
             if _is_entire_index_covered(norm_index, occupied):
                 return "covered_exact", []
             partial_spans = _candidate_partial_match_spans(norm_index, candidate)
-            if partial_spans and all(_is_span_covered(s, occupied) for s in partial_spans):
+            if partial_spans and all(is_span_covered(s, occupied) for s in partial_spans):
                 return "skip", []
         if is_single_cjk_char(candidate.source_surface):
             if not _has_uncovered_non_ordinary_single_cjk(
@@ -1975,7 +1970,7 @@ def evaluate_knowledge_admission(
         return tuple(
             span
             for span in find_normalized_spans(norm_index, candidate.source_surface)
-            if not _is_span_covered(span, occupied)
+            if not is_span_covered(span, occupied)
         )
 
     selected: list[DomainKnowledgeCandidate] = []
@@ -2292,7 +2287,7 @@ def evaluate_knowledge_admission(
             and candidate_spans
             and dominated_exact_spans
             and all(
-                _is_span_covered(span, dominated_exact_spans)
+                is_span_covered(span, dominated_exact_spans)
                 for span in candidate_spans
             )
         ):
@@ -2501,7 +2496,7 @@ def exact_supplements(
             risky = chinese and is_homograph_risk_surface(surface)
             spans = tuple(
                 (start, end) for start, end in _full_surface_name_spans(text, index, surface)
-                if not _is_span_covered((start, end), occupied)
+                if not is_span_covered((start, end), occupied)
                 and not (risky and (
                     (start and is_single_cjk_char(text[start - 1]))
                     or (end < len(text) and is_single_cjk_char(text[end]))
