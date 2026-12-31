@@ -568,10 +568,6 @@ impl Document {
 
     // A reply may land on exactly one dispatched range or part of it.
     // A broader pending gap is not authority to fill neighbouring cells.
-    pub(super) fn mark(&mut self, ranges: Option<Vec<Span>>, over: Option<Span>) -> Result<()> {
-        self.tickets = Arc::new(self.dispatch(Units::Flat(&self.units), ranges, over)?);
-        Ok(())
-    }
     pub(super) fn dispatch(
         &self,
         items: Units,

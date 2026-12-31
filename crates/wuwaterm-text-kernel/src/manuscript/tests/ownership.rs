@@ -1,15 +1,15 @@
-//! Exercise the same delta API both client bindings expose.
+//! Ownership, review and migration rules on full document revisions.
+use super::{Document, ManuscriptSession, Trace, read, trace};
 use serde_json::{Value, json};
-use wuwaterm_text_kernel::manuscript::{Document, execute};
 
 const FIRST: &str = "11111111111111111111111111111111";
 const SECOND: &str = "22222222222222222222222222222222";
 
 // Every transition in these editor traces must tell the same story as
 // dispatch, even if the client never asks for completed text or evidence.
-fn checked((next, reply): (Option<Document>, String)) -> Document {
-    let d = next.unwrap();
-    let info = &serde_json::from_str::<Value>(&reply).unwrap()[0];
+fn checked(result: Trace) -> Document {
+    let d = result.next.unwrap();
+    let info = result.info;
     let full = plan(&d);
     let pending = full["pending"].as_array().unwrap();
     let counts = read(&d, json!({"op":"overview"}));
@@ -33,7 +33,7 @@ fn checked((next, reply): (Option<Document>, String)) -> Document {
 }
 fn open(s: &str, t: &str) -> Document {
     checked(
-        execute(
+        trace(
             None,
             &json!({"op":"open","key":FIRST,"source":s,"target":t}).to_string(),
         )
@@ -41,21 +41,16 @@ fn open(s: &str, t: &str) -> Document {
     )
 }
 fn change(d: &Document, a: Value) -> Document {
-    checked(execute(Some(d), &a.to_string()).unwrap())
-}
-fn read(d: &Document, a: Value) -> Value {
-    let (next, result) = execute(Some(d), &a.to_string()).unwrap();
-    assert!(next.is_none());
-    serde_json::from_str::<Value>(&result).unwrap()[1].take()
+    checked(trace(Some(d), &a.to_string()).unwrap())
 }
 fn reuse(d: &Document, matches: Value, expected: Value) -> Document {
-    let (next, result) = execute(
+    let result = trace(
         Some(d),
         &json!({"op":"reuse","matches":matches}).to_string(),
     )
     .unwrap();
-    assert_eq!(serde_json::from_str::<Value>(&result).unwrap()[1], expected);
-    checked((next, result))
+    assert_eq!(result.value, expected);
+    checked(result)
 }
 
 fn saved(d: &Document) -> Value {
@@ -86,7 +81,7 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
     );
     let confirmed = change(&d, json!({"op":"confirm_order"}));
     assert_eq!(saved(&confirmed), saved(&next));
-    assert!(execute(Some(&confirmed), r#"{"op":"confirm_order"}"#).is_err());
+    assert!(trace(Some(&confirmed), r#"{"op":"confirm_order"}"#).is_err());
     assert_eq!(read(&next, json!({"op":"protection","range":[0,7]})), 2);
     assert!(read(&next, json!({"op":"memory"}))[1]["confirmed"].is_null());
     let file = saved(&next);
@@ -97,14 +92,14 @@ fn repeated_occurrences_are_not_translation_memory_or_completion_until_accepted(
         units[0]["record"]["id"]
     );
     let reopen = |s: &str| {
-        execute(
+        trace(
             None,
             &json!({"op":"open","key":SECOND,"source":s,"target":"One\nTwo","state":file})
                 .to_string(),
         )
     };
     assert!(reopen("甲\n乙").is_err());
-    let restored = reopen("甲\n甲").unwrap().0.unwrap();
+    let restored = reopen("甲\n甲").unwrap().next.unwrap();
     assert_eq!(saved(&restored), file);
     let revised = change(
         &restored,
@@ -193,13 +188,13 @@ fn a_decision_about_an_arbitrary_span_survives_reopen_and_invalidates_the_old_de
             Value::Null
         );
     }
-    let back = execute(
+    let back = trace(
         None,
         &json!({"op":"open","key":SECOND,"source":"👋\nAB\n甲","target":"C\nD\nE","state":file})
             .to_string(),
     )
     .unwrap()
-    .0
+    .next
     .unwrap();
     assert_eq!(plan(&back), plan(&linked));
 }
@@ -329,7 +324,7 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
     );
     assert_eq!(saved(&d)["units"][3]["record"]["origin"], "memory");
     assert!(
-        execute(
+        trace(
             Some(&d),
             &json!({"op":"reuse","matches":prefill}).to_string()
         )
@@ -348,7 +343,7 @@ fn memory_writes_follow_units_across_reorder_and_preserve_omissions() {
         {"source":{"start":2,"end":3},"target":{"start":0,"end":3}}]}),
     );
     let wrong = json!({"op":"reuse","matches":[[[0,1],[0,3],"X"]]});
-    assert!(execute(Some(&d), &wrong.to_string()).is_err());
+    assert!(trace(Some(&d), &wrong.to_string()).is_err());
     let d = reuse(
         &d,
         json!([[[0, 1], [4, 7], "X"], [[2, 3], [0, 3], "Second"]]),
@@ -503,9 +498,9 @@ fn tiny_rows_split_at_the_request_limit_not_at_three_or_four_sentences() {
             &vec!["甲"; count].join("\n"),
             &vec!["One"; count].join("\n"),
         );
-        let (doc, value) = execute(Some(&d), &json!({"op":"confirm_order"}).to_string()).unwrap();
-        let info: Value = serde_json::from_str(&value).unwrap();
-        assert_eq!(info[0]["segmented"], count > 64);
+        let result = trace(Some(&d), &json!({"op":"confirm_order"}).to_string()).unwrap();
+        assert_eq!(result.info["segmented"], count > 64);
+        let doc = result.next;
         let result = read(
             &doc.unwrap(),
             json!({"op":"review","limit":1800,"merge":true}),
@@ -569,12 +564,12 @@ fn review_windows_do_not_create_evidence_or_change_unit_boundaries() {
     let review = |d: &Document, merge| read(d, json!({"op":"review","limit":25,"merge":merge}));
     assert!(review(&d, true)["windows"].is_null());
     assert!(review(&d, true)["whole"].is_null());
-    let explicit = execute(
+    let explicit = trace(
         None,
         &json!({"op":"open","key":FIRST,"source":"甲","target":"A","alignments":[]}).to_string(),
     )
     .unwrap()
-    .0
+    .next
     .unwrap();
     assert_eq!(review(&explicit, true)["windows"], json!([[]]));
     assert_eq!(review(&explicit, true)["whole"], json!([]));
@@ -616,7 +611,7 @@ fn a_stale_or_mixed_selection_cannot_consume_an_unrelated_destination() {
     );
     for (source, over) in [([0, 4], [0, 5]), ([0, 2], [1, 5]), ([3, 4], [0, 5])] {
         let write = json!({"op":"mark","ranges":[source],"over":over});
-        assert!(execute(Some(&d), &write.to_string()).is_err());
+        assert!(trace(Some(&d), &write.to_string()).is_err());
     }
     let d = change(
         &d,
@@ -657,7 +652,7 @@ fn retranslation_belongs_to_the_exact_pair_even_when_both_sides_repeat() {
         Value::Null
     );
     assert_eq!(saved(&d), saved(&marked));
-    let restored = execute(
+    let restored = trace(
         None,
         &json!({
             "op":"open","key":SECOND,"source":"甲乙\n甲乙","target":"AB\nAB","state":saved(&marked)
@@ -665,7 +660,7 @@ fn retranslation_belongs_to_the_exact_pair_even_when_both_sides_repeat() {
         .to_string(),
     )
     .unwrap()
-    .0
+    .next
     .unwrap();
     assert_eq!(read(&restored, reply.clone()), Value::Null);
     let exchange = change(
@@ -769,9 +764,9 @@ fn a_stale_selection_and_a_stale_legacy_row_cannot_certify_new_words() {
         json!({"source":{"start":0,"end":1,"text":"X"},"target":{"start":0,"end":1,"text":"Y"}});
     let d = open("A", "Y");
     let align = json!({"op":"align","pairs":[pair],"action":"align"});
-    assert!(execute(Some(&d), &align.to_string()).is_err());
+    assert!(trace(Some(&d), &align.to_string()).is_err());
     let input = json!({"op":"open","key":FIRST,"source":"A","target":"Y","alignments":[pair]});
-    let imported = execute(None, &input.to_string()).unwrap().0.unwrap();
+    let imported = trace(None, &input.to_string()).unwrap().next.unwrap();
     assert_eq!(plan(&imported)["unresolved"], json!([[0, 1]]));
     assert_eq!(plan(&imported)["proposed"], json!([]));
 }
@@ -832,7 +827,7 @@ fn long_revisions_keep_one_original_and_restore_only_the_edited_occurrence() {
     file["units"][0]["t"] = json!([1801, 3601]);
     file["units"][1]["t"] = json!([0, 1800]);
     let original = checked(
-        execute(
+        trace(
             None,
             &json!({"op":"open","key":SECOND,"source":source,"target":target,"state":file})
                 .to_string(),
@@ -895,13 +890,13 @@ fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph
         read(&confirmed, json!({"op":"protection","range":[0,1]})),
         1
     );
-    let d = execute(
+    let d = trace(
         None,
         &json!({"op":"open","key":SECOND,"source":s,"target":t,"state":saved(&confirmed)})
             .to_string(),
     )
     .unwrap()
-    .0
+    .next
     .unwrap();
     let d = change(
         &d,
@@ -923,7 +918,7 @@ fn confirmation_belongs_to_its_unit_through_move_and_reopen_not_to_its_paragraph
     assert!(rows[1]["confirmed"].is_null());
     assert_eq!(rows[1]["protected"], true);
     assert!(
-        execute(
+        trace(
             Some(&d),
             &json!({"op":"approve","ids":[first,"gone"],"direction":"en-zh"}).to_string()
         )
@@ -996,7 +991,7 @@ fn a_legacy_target_hash_protects_unpaired_text_without_supplying_a_partner() {
 
 #[test]
 fn export_uses_confirmed_occurrences_and_never_a_paragraph_zip() {
-    use wuwaterm_text_kernel::formats::formats_export_v1_json;
+    use crate::formats::formats_export_v1_json;
     let raw = "source,target\n甲,\n甲,\n";
     let source = "甲\n\n甲";
     let target = "💠\n\nB";
@@ -1012,7 +1007,6 @@ fn export_uses_confirmed_occurrences_and_never_a_paragraph_zip() {
     links[0]["target"] = links[1]["target"].take();
     links[1]["target"] = a;
     let paired = change(&d, json!({"op":"align","pairs":links,"action":"align"}));
-    assert_eq!(read(&paired, json!({"op":"legacy"})), Value::Null);
     assert_eq!(
         export(slot_map(&paired))["data"]["content"],
         "source,target\n甲,B\n甲,💠\n"
@@ -1220,14 +1214,14 @@ fn a_multi_paragraph_reply_is_one_unit_until_the_translator_splits_it() {
         assert!(child["confirmed"].is_null());
         assert!(child["receipt"].is_null());
     }
-    let restored = execute(
+    let restored = trace(
         None,
         &json!({"op":"open","key":SECOND,"source":"A\n\nA\n\nB",
         "target":"X\n\nY\n\nZ","state":saved(&split)})
         .to_string(),
     )
     .unwrap()
-    .0
+    .next
     .unwrap();
     // File handoff keeps identity and provenance, not permission to
     // overwrite the untouched reply from another editor session.
@@ -1246,7 +1240,7 @@ fn order_applies_only_to_complete_equal_selections_and_leaves_missing_text_pendi
         }]})
     };
     for invalid in [action(0, 18), action(5, 18), action(4, 16)] {
-        assert!(execute(Some(&d), &invalid.to_string()).is_err());
+        assert!(trace(Some(&d), &invalid.to_string()).is_err());
     }
     let d = change(&d, action(4, 18));
     assert_eq!(plan(&d)["pending"][0]["end"], 3);
@@ -1363,10 +1357,9 @@ fn appending_a_letter_expires_the_old_prefix_without_invalidating_the_next_reply
 
 #[test]
 fn a_copy_does_not_inherit_the_original_review_even_if_every_word_matches() {
-    let map = |action: Value| {
-        let (next, result) = execute(None, &action.to_string()).unwrap();
-        assert!(next.is_none());
-        serde_json::from_str::<Value>(&result).unwrap()[1].take()
+    let mut session = ManuscriptSession::open(FIRST, "", "").unwrap();
+    let mut map = |action: Value| {
+        serde_json::from_str::<Value>(&session.request_json(&action.to_string()).unwrap()).unwrap()
     };
     let before = json!([[0, 4], [6, 10]]);
     let after = json!([[0, 4], [6, 10], [12, 16]]);
@@ -1464,10 +1457,9 @@ fn term_groups_follow_occurrences_and_complete_evidence() {
 
 #[test]
 fn a_batch_preserves_review_between_replacements() {
-    let project = |input: Value| {
-        let (next, result) = execute(None, &input.to_string()).unwrap();
-        assert!(next.is_none());
-        serde_json::from_str::<Value>(&result).unwrap()[1].take()
+    let mut session = ManuscriptSession::open(FIRST, "", "").unwrap();
+    let mut project = |action: Value| {
+        serde_json::from_str::<Value>(&session.request_json(&action.to_string()).unwrap()).unwrap()
     };
     // Insert two before B, delete C and rewrite a letter inside D.
     let edits = json!([[4, 4, 2], [8, 12, 0], [13, 14, 2]]);
@@ -1506,11 +1498,9 @@ fn a_batch_preserves_review_between_replacements() {
         json!([[7, 8, 0], [1, 2, 1]]),
     ] {
         assert!(
-            execute(
-                None,
-                &json!({"op":"review_positions","edits":bad,"ranges":[]}).to_string()
-            )
-            .is_err()
+            session
+                .request_json(&json!({"op":"review_positions","edits":bad,"ranges":[]}).to_string())
+                .is_err()
         );
     }
 }
@@ -1518,8 +1508,8 @@ fn a_batch_preserves_review_between_replacements() {
 #[test]
 fn unchanged_text_is_reviewed_by_occurrence_without_an_automatic_retry() {
     fn step(d: Option<&Document>, input: Value) -> (Document, Value) {
-        let output = execute(d, &input.to_string()).unwrap();
-        let hint = serde_json::from_str::<Value>(&output.1).unwrap()[0]["unchanged"].take();
+        let output = trace(d, &input.to_string()).unwrap();
+        let hint = output.info["unchanged"].clone();
         (checked(output), hint)
     }
     let line = "先打开地图找到传送点，再和队友一起穿过山谷。";
@@ -1592,8 +1582,8 @@ fn unchanged_text_is_reviewed_by_occurrence_without_an_automatic_retry() {
 #[test]
 fn an_extra_copy_of_the_previous_tail_is_a_location_not_a_new_request() {
     fn step(d: Option<&Document>, action: Value) -> (Document, Value) {
-        let output = execute(d, &action.to_string()).unwrap();
-        let info = serde_json::from_str::<Value>(&output.1).unwrap()[0].take();
+        let output = trace(d, &action.to_string()).unwrap();
+        let info = output.info.clone();
         assert!(info["unchanged"].is_null());
         (checked(output), info["repeated"].clone())
     }
@@ -1658,8 +1648,8 @@ fn an_extra_copy_of_the_previous_tail_is_a_location_not_a_new_request() {
 }
 
 fn change_with_info(d: &Document, a: Value) -> (Document, Value) {
-    let output = execute(Some(d), &a.to_string()).unwrap();
-    let info = serde_json::from_str::<Value>(&output.1).unwrap()[0].take();
+    let output = trace(Some(d), &a.to_string()).unwrap();
+    let info = output.info.clone();
     (checked(output), info)
 }
 
@@ -1673,7 +1663,7 @@ fn assert_info_matches_fresh_reopen(d: &Document, info: &Value) {
         .unwrap()
         .to_owned();
     let state = saved(d);
-    let (_, reply) = execute(
+    let reply = trace(
         None,
         &json!({
             "op":"open",
@@ -1685,7 +1675,7 @@ fn assert_info_matches_fresh_reopen(d: &Document, info: &Value) {
         .to_string(),
     )
     .unwrap();
-    let fresh = &serde_json::from_str::<Value>(&reply).unwrap()[0];
+    let fresh = &reply.info;
     for field in [
         "count",
         "inferred",
@@ -1702,7 +1692,7 @@ fn assert_info_matches_fresh_reopen(d: &Document, info: &Value) {
 
 #[test]
 fn deleting_the_last_letter_before_a_gap_can_expose_a_blocking_newline() {
-    let output = execute(
+    let output = trace(
         None,
         &json!({"op":"open","key":FIRST,"source":"A\nBXC","target":"ac",
             "units":[{"start":0,"end":3,"left":0,"right":1},
@@ -1766,7 +1756,7 @@ fn removing_a_source_line_break_can_make_the_next_delivery_the_first_hint() {
     let target = format!("{line}\n{next}\n{line}");
     let n = line.chars().count();
     let next_end = n + 1 + next.chars().count();
-    let output = execute(
+    let output = trace(
         None,
         &json!({"op":"open","key":FIRST,"source":source,"target":target,
             "units":[{"start":0,"end":3,"left":0,"right":n,"drafted":true},
@@ -1775,7 +1765,7 @@ fn removing_a_source_line_break_can_make_the_next_delivery_the_first_hint() {
         .to_string(),
     )
     .unwrap();
-    let initial = &serde_json::from_str::<Value>(&output.1).unwrap()[0];
+    let initial = &output.info;
     assert_eq!(initial["unchanged"]["index"], 2);
     let d = checked(output);
     let (d, info) = change_with_info(
@@ -1811,7 +1801,7 @@ fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
         })
         .collect();
     let mut d = checked(
-        execute(
+        trace(
             None,
             &json!({"op":"open","key":FIRST,"source":source,"target":target,"units":seeds})
                 .to_string(),
@@ -1843,6 +1833,8 @@ fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
             "segmented": true,
             "source_chars": n * 7 - 1,
             "target_chars": n * 10 - 1,
+            "source_non_ws_chars": n * 6,
+            "target_non_ws_chars": n * 8,
         })
     );
 
@@ -1875,7 +1867,7 @@ fn large_document_target_edits_incremental_delta_and_fresh_reopen_parity() {
     );
     assert_info_matches_fresh_reopen(&d, &info);
 
-    // Sequential keystrokes inside unit 300 (exercises incremental target_index & progress_cache).
+    // Sequential keystrokes inside unit 300.
     for (step, ch) in ['a', 'b', 'c', 'd'].into_iter().enumerate() {
         let pos = 3010 + step;
         let (next, step_info) = change_with_info(
@@ -2108,11 +2100,11 @@ fn review_slice_matches_full_review_and_clamps_edge_cases() {
         }
     }
 
-    // Pagination style offset + limit (defaults to SEGMENT_LIMIT).
+    // Explicit window range (defaults to SEGMENT_LIMIT).
     let full_unmerged = read(&d, json!({"op":"review","limit":1800,"merge":false}));
     let paged = read(
         &d,
-        json!({"op":"review_slice","offset":20,"limit":15,"merge":false}),
+        json!({"op":"review_slice","from":20,"to":35,"merge":false}),
     );
     assert_eq!(paged["from"], 20);
     assert_eq!(paged["to"], 35);
@@ -2122,7 +2114,7 @@ fn review_slice_matches_full_review_and_clamps_edge_cases() {
         &full_unmerged["pairs"].as_array().unwrap()[20..35]
     );
 
-    // Edge cases: empty range, inverted range, out-of-bounds clamping, zero pagination limit.
+    // Edge cases: empty range, inverted range, out-of-bounds clamping, empty page.
     let empty = read(
         &d,
         json!({"op":"review_slice","limit":1800,"merge":true,"from":1,"to":1}),
@@ -2161,7 +2153,7 @@ fn review_slice_matches_full_review_and_clamps_edge_cases() {
 
     let zero_page = read(
         &d,
-        json!({"op":"review_slice","offset":2,"limit":0,"merge":false}),
+        json!({"op":"review_slice","from":2,"to":2,"merge":false}),
     );
     assert_eq!(zero_page["from"], 2);
     assert_eq!(zero_page["to"], 2);
@@ -2169,16 +2161,16 @@ fn review_slice_matches_full_review_and_clamps_edge_cases() {
 
     // Invalid segmentation limit == 0 still errors.
     assert!(
-        execute(
+        trace(
             Some(&d),
             &json!({"op":"review_slice","limit":0,"merge":true,"from":0,"to":1}).to_string()
         )
         .is_err()
     );
     assert!(
-        execute(
+        trace(
             Some(&d),
-            &json!({"op":"review_slice","segment_limit":0,"offset":0,"limit":1}).to_string()
+            &json!({"op":"review_slice","segment_limit":0,"from":0,"to":1}).to_string()
         )
         .is_err()
     );
@@ -2194,11 +2186,11 @@ fn review_slice_matches_full_review_and_clamps_edge_cases() {
     );
     let s0 = read(
         &crossed,
-        json!({"op":"review_slice","segment_limit":25,"offset":0,"limit":1,"merge":true}),
+        json!({"op":"review_slice","segment_limit":25,"from":0,"to":1,"merge":true}),
     );
     let s1 = read(
         &crossed,
-        json!({"op":"review_slice","segment_limit":25,"offset":1,"limit":1,"merge":true}),
+        json!({"op":"review_slice","segment_limit":25,"from":1,"to":2,"merge":true}),
     );
     assert_eq!(s0["total"], 2);
     assert_eq!(s0["reasons"], json!(["order_crossed"]));
@@ -2254,6 +2246,8 @@ fn unit_stats_tracks_origins_and_counts_accurately() {
             "segmented": false,
             "source_chars": 9,
             "target_chars": 3,
+            "source_non_ws_chars": 5,
+            "target_non_ws_chars": 3,
         })
     );
 }

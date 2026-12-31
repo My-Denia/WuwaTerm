@@ -53,52 +53,6 @@ thread_local! {
 const MAX_AUTOMATON_SLOTS: usize = 64;
 const MAX_DOCUMENT_SLOTS: usize = 16;
 
-// Unlike the fixed working-set sessions, snapshots live as long as
-// editor/undo references. Never recycle a live or previously freed id.
-thread_local! {
-    static SNAPSHOTS: RefCell<(u32,HashMap<u32,wuwaterm_text_kernel::manuscript::Document>)> =
-        RefCell::new((0,HashMap::new()));
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn wasm_manuscript(handle: u32, ptr: *const u8, len: usize) -> u32 {
-    let input = match unsafe { read_utf8_slice(ptr, len) } {
-        Ok(s) => s,
-        Err(err) => return set_error(err),
-    };
-    SNAPSHOTS.with(|table| {
-        let mut entries = table.borrow_mut();
-        let current = entries.1.get(&handle);
-        if handle != 0 && current.is_none() {
-            return set_error("unknown manuscript snapshot");
-        }
-        match wuwaterm_text_kernel::manuscript::execute(current, input) {
-            Err(error) => set_error(error),
-            Ok((next, output)) => {
-                let id = if let Some(doc) = next {
-                    let Some(id) = entries.0.checked_add(1) else {
-                        return set_error("snapshot limit reached");
-                    };
-                    entries.0 = id;
-                    entries.1.insert(id, doc);
-                    id
-                } else {
-                    0
-                };
-                set_result_bytes(format!("[{id},{output}]").into_bytes());
-                0
-            }
-        }
-    })
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn wasm_manuscript_release(handle: u32) {
-    SNAPSHOTS.with(|table| {
-        table.borrow_mut().1.remove(&handle);
-    });
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_manuscript_session_open(ptr: *const u8, len: usize) -> u32 {
     let result = unsafe { read_utf8_slice(ptr, len) }

@@ -12,14 +12,12 @@ and returns strings. The JS wrapper takes and returns objects.
 A cached session (WASM, `wasm_lqa_open` / `wasm_lqa_scan_handle` /
 `wasm_lqa_plan_handle` / `wasm_lqa_free`, JS `openLqaSession`) reuses one
 parsed snapshot and one analysis instead of re-sending and re-analysing it.
-PyO3 `Manuscript.consistency(rules_json)` opens the same analysis directly on
-trusted links. Rules contain `direction`, `terms` and `official_pairs`. The
-8 MiB budget counts the rules and raw UTF-8 pair text. As on the client,
-NULs are omitted from analysis. Check against the original before applying.
-`scan()` includes positions and `plan(selection_json)` uses the same dense
-positions. Read `review[position]` for its manuscript link or
-`review.position(unit_index)` for the inverse (None for untrusted units).
-The native handle follows the lifetime of the review object.
+
+For manuscript review in Python, request `review_links` from the active
+`ManuscriptSession`. Each trusted link gives its original unit index,
+source and target scalar spans, and protection flag. Build `segments` in
+that order for `lqa_scan_v1_json` and `lqa_plan_v1_json`. Map a returned
+segment position through the same link list before applying a correction.
 The stateless operations above remain the contract of record.
 
 Responses are `{"ok":true,"data":...}` or `{"ok":false,"error":{"code":"..."}}`.

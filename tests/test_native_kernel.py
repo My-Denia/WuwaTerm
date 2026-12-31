@@ -357,3 +357,44 @@ def test_manuscript_session_delivery_hints_follow_edits() -> None:
     assert session.overview()["notices"] == [{"kind": "changed", "first": 1, "last": 1}]
     session.undo()
     assert session.delivery_check()["unchanged"] == session.info()["unchanged"]
+
+
+def test_manuscript_pairing_and_receipts_follow_session_history() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    session = kernel.ManuscriptSession("a" * 32, "甲🌙\n甲", "A\nA")
+
+    def query(op: str):
+        return json.loads(session.request_json(json.dumps({"op": op})))
+
+    preview = query("pairing")
+    assert preview["together"] and preview["proposals"] == 2
+    assert preview["attention"] == [[0, 0], [0, 1]]
+    left, right = preview["lanes"]
+    assert len(left) == len(right) == 2
+    assert left[1] == {"span": [3, 4], "kind": "proposal", "other": 1}
+    assert query("review_links") == []
+    assert query("confirm_order")["splices"] == []
+    assert query("review_links") == [[0, [0, 2], [0, 1], True], [1, [3, 4], [2, 3], True]]
+    assert query("pairing")["attention"] == []
+    assert query("receipts") == []
+    assert session.undo()["splices"] == []
+    assert query("pairing") == preview
+    assert query("review_links") == []
+
+    draft = kernel.ManuscriptSession("b" * 32, "甲", "")
+    draft.request_json('{"op":"reuse","matches":[[[0,1],null,"A"]]}')
+    receipt = json.loads(draft.request_json('{"op":"receipt","start":0}'))
+    assert json.loads(draft.request_json('{"op":"receipts"}')) == [receipt["receipt"]]
+    draft.undo()
+    assert json.loads(draft.request_json('{"op":"receipts"}')) == []
+
+
+def test_manuscript_undo_splices_distinguish_empty_text_from_unchanged() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    session = kernel.ManuscriptSession("c" * 32, "甲🌙", "A")
+    session.request_json('{"op":"confirm_order"}')
+    session.edit_text("target", 0, 1, "")
+    session.edit_text("source", 0, 1, "乙")
+    assert session.undo()["splices"] == [("source", 0, 1, "甲")]
+    assert session.undo()["splices"] == [("target", 0, 0, "A")]
+    assert session.redo()["splices"] == [("target", 0, 1, "")]

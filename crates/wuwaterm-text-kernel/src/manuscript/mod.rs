@@ -21,8 +21,10 @@ mod review;
 mod session;
 mod state;
 mod terms;
+#[cfg(test)]
+mod tests;
 
-pub use api::{DeliveryHints, DeliveryItem, ManuscriptInfo, execute};
+pub use api::{DeliveryHints, DeliveryItem, ManuscriptInfo};
 pub use edit::{Edit, EditDelta};
 pub use plan::{Notice, Overview};
 use protection::Detached;
@@ -286,21 +288,10 @@ impl Session {
 #[derive(Debug)]
 struct TargetIndex {
     order: Vec<usize>,
-    /// True when linked units appear in strictly ascending source order.
-    monotonic: bool,
-}
-
-#[derive(Clone, Copy, Debug)]
-struct ProgressCache {
-    pending: bool,
-    resumable: bool,
-    check: Option<plan::DeliveryCheck>,
-    linked_count: usize,
-    trusted_count: usize,
 }
 
 #[derive(Clone)]
-pub struct Document {
+struct Document {
     id: Arc<str>,
     session: Arc<Session>,
     source: Rope,
@@ -314,7 +305,6 @@ pub struct Document {
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
     target_index: OnceLock<Arc<TargetIndex>>,
-    progress_cache: OnceLock<ProgressCache>,
 }
 
 fn overlap([a, b]: Span, [c, d]: Span) -> bool {
@@ -410,16 +400,6 @@ fn rows(body: &Rope, [a, b]: Span, paragraphs: bool) -> Vec<Span> {
 }
 
 impl Document {
-    /// Restore editor strings from this snapshot. An unchanged rope still
-    /// shares its root, even across steps that changed the links or approvals.
-    pub fn changed_texts(&self, current: &Self) -> (Option<String>, Option<String>) {
-        let changed = |text: &Rope, old: &Rope| (!text.is_instance(old)).then(|| text.to_string());
-        (
-            changed(&self.source, &current.source),
-            changed(&self.target, &current.target),
-        )
-    }
-
     fn body(&self, side: Side) -> &Rope {
         if side == Source {
             &self.source
@@ -429,11 +409,6 @@ impl Document {
     }
     fn invalidate_caches(&mut self) {
         self.target_index = OnceLock::new();
-        self.progress_cache = OnceLock::new();
-    }
-
-    fn invalidate_progress(&mut self) {
-        self.progress_cache = OnceLock::new();
     }
 
     fn target_index(&self) -> &Arc<TargetIndex> {
@@ -453,30 +428,7 @@ impl Document {
             if !monotonic {
                 order.sort_unstable_by_key(|&i| self.units[i].t.unwrap()[0]);
             }
-            Arc::new(TargetIndex { order, monotonic })
-        })
-    }
-
-    fn progress_summary(&self) -> ProgressCache {
-        *self.progress_cache.get_or_init(|| {
-            let (pending, resumable, check) = self.progress(Units::Flat(&self.units));
-            let mut linked_count = 0usize;
-            let mut trusted_count = 0usize;
-            for u in self.units.iter() {
-                if u.t.is_some() {
-                    linked_count += 1;
-                    if u.trust() {
-                        trusted_count += 1;
-                    }
-                }
-            }
-            ProgressCache {
-                pending,
-                resumable,
-                check,
-                linked_count,
-                trusted_count,
-            }
+            Arc::new(TargetIndex { order })
         })
     }
 
@@ -499,7 +451,6 @@ impl Document {
             tickets: Arc::default(),
             inferred: false,
             target_index: OnceLock::new(),
-            progress_cache: OnceLock::new(),
         })
     }
 

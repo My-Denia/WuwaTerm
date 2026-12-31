@@ -1,38 +1,31 @@
-//! Drive independent ID generators through the snapshot and session APIs.
+//! Compare the indexed session with a separate flat document and ID generator.
+use super::{Document, Edit, ManuscriptSession, Side, read, trace};
 use serde_json::{Value, json};
-use wuwaterm_text_kernel::manuscript::{Document, Edit, ManuscriptSession, Side, execute};
 
 const KEY: &str = "11111111111111111111111111111111";
-
-fn read(doc: &Document, cmd: Value) -> Value {
-    let (next, out) = execute(Some(doc), &cmd.to_string()).unwrap();
-    assert!(next.is_none());
-    serde_json::from_str::<Value>(&out).unwrap()[1].take()
-}
 
 fn opened(input: Value) -> (Document, ManuscriptSession) {
     let input = input.to_string();
     (
-        execute(None, &input).unwrap().0.unwrap(),
+        trace(None, &input).unwrap().next.unwrap(),
         ManuscriptSession::open_json(&input).unwrap(),
     )
 }
 
 fn run(doc: &mut Document, s: &mut ManuscriptSession, cmd: Value) {
     let input = cmd.to_string();
-    let (next, out) = execute(Some(doc), &input).unwrap();
-    let old: Value = serde_json::from_str(&out).unwrap();
+    let reference = trace(Some(doc), &input).unwrap();
     let result: Value = serde_json::from_str(&s.request_json(&input).unwrap()).unwrap();
     if cmd["op"] == "edit" {
-        assert_eq!(result["delta"], old[0]["delta"], "{input}");
+        assert_eq!(result["delta"], reference.info["delta"], "{input}");
     }
-    if next.is_some() {
-        compare_info(s, old[0].clone());
+    if reference.next.is_some() {
+        compare_info(s, reference.info);
     }
     if cmd["op"] == "land" {
-        assert_eq!(result["landing"], old[1]);
+        assert_eq!(result["landing"], reference.value);
     }
-    if let Some(next) = next {
+    if let Some(next) = reference.next {
         *doc = next;
     }
     check(doc, s);
@@ -56,11 +49,9 @@ fn compare_info(s: &mut ManuscriptSession, mut expected: Value) {
 fn check(doc: &Document, s: &mut ManuscriptSession) {
     for draft in [false, true] {
         let saved = s.save_state_json(draft).unwrap();
-        let (_, original) =
-            execute(Some(doc), &json!({"op":"save","draft":draft}).to_string()).unwrap();
-        assert_eq!(format!("[null,{saved}]"), original);
+        assert_eq!(saved, doc.save(draft).unwrap());
     }
-    let mut stats = read(doc, json!({"op":"unit_stats"}));
+    let stats = read(doc, json!({"op":"unit_stats"}));
     for side in [Side::Source, Side::Target] {
         let name = if side == Side::Source {
             "source"
@@ -68,14 +59,7 @@ fn check(doc: &Document, s: &mut ManuscriptSession) {
             "target"
         };
         let body = read(doc, json!({"op":"text","side":side}));
-        let chars = body.as_str().unwrap().chars();
-        stats[format!("{name}_non_ws_chars")] = json!(
-            chars
-                .clone()
-                .filter(|&c| !wuwaterm_text_kernel::text_spans::is_py_isspace(c))
-                .count()
-        );
-        let len = chars.count();
+        let len = body.as_str().unwrap().chars().count();
         for at in [0, len / 2, len, len + 1] {
             assert_eq!(
                 json!(s.focus(Some(side), at)),
@@ -356,7 +340,7 @@ fn batch_reflows_merged_windows_with_all_new_piece_lengths() {
         {"side":"target","start":28,"end":28,"text":"🌙"}
     ]});
     let input = command.to_string();
-    let updated = execute(Some(&doc), &input).unwrap().0.unwrap();
+    let updated = trace(Some(&doc), &input).unwrap().next.unwrap();
     s.request_json(&input).unwrap();
     let check_windows = |s: &mut ManuscriptSession, reference: &Document| {
         assert_eq!(
@@ -417,8 +401,7 @@ fn delivery_hints_match_snapshot_precedence_and_follow_the_previous_answer() {
         {"start":2,"end":3,"left":33,"right":67,"drafted":true}]}),
     ] {
         let (mut doc, mut s) = opened(input.clone());
-        let (_, output) = execute(None, &input.to_string()).unwrap();
-        let info = serde_json::from_str::<Value>(&output).unwrap()[0].clone();
+        let info = trace(None, &input.to_string()).unwrap().info;
         compare_info(&mut s, info.clone());
         check(&doc, &mut s);
         if info["repeated"].is_object() {
@@ -529,7 +512,7 @@ fn insertion_on_a_shared_edge_extends_the_left_window() {
     let r = step.review.unwrap();
     assert_eq!(r.changed_windows, [0]);
     assert!(!r.window_structural_change);
-    let (doc, _) = execute(
+    let updated = trace(
         Some(&doc),
         r#"{"op":"edit","edits":[{"side":"target","start":1,"end":1,"text":"x"}]}"#,
     )
@@ -537,7 +520,7 @@ fn insertion_on_a_shared_edge_extends_the_left_window() {
     assert_eq!(
         json!(s.review_range(8, false, 0, 2).unwrap()),
         read(
-            &doc.unwrap(),
+            &updated.next.unwrap(),
             json!({"op":"review_slice","limit":8,"merge":false,"from":0,"to":2})
         )
     );

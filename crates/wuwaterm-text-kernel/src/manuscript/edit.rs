@@ -21,34 +21,6 @@ pub(super) struct EditChanges {
     structural: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum LinkedWork {
-    Done,
-    Replace,
-    Rewrite,
-}
-
-fn linked_work(u: &Unit) -> Option<LinkedWork> {
-    u.t?;
-    Some(if !u.stale() {
-        LinkedWork::Done
-    } else if u.record.origin == Machine && !u.protected() {
-        LinkedWork::Replace
-    } else {
-        LinkedWork::Rewrite
-    })
-}
-
-struct SingleBefore {
-    index: usize,
-    span: Span,
-    origin: Origin,
-    linked: bool,
-    trusted: bool,
-    work: Option<LinkedWork>,
-    had_line_break_removed: bool,
-}
-
 pub(super) fn structural_delta(
     before: Units,
     after: Units,
@@ -404,13 +376,10 @@ impl Document {
         let n = insert.chars().count();
         let prior = self.body(side).clone();
         let writing = insert.chars().any(|c| !space(c));
-        let prev_progress = self.progress_cache.get().copied();
         let prev_inferred = self.inferred;
         let local_linked = changes.as_ref().and_then(|c| c.local_linked);
         let was_linked = if let Some(linked) = local_linked {
             linked
-        } else if let Some(cached) = prev_progress {
-            cached.linked_count > 0
         } else if let Some(idx) = self.target_index.get() {
             !idx.order.is_empty()
         } else {
@@ -549,32 +518,6 @@ impl Document {
             .iter()
             .all(|&i| includes(r, core(&prior, self.units[i].range(side).unwrap()).unwrap()));
         let many = touched.len() > 1 && !program && !moving && (writing || !whole_units);
-
-        let single_before = if prev_progress.is_some() {
-            let candidate = if touched.len() == 1 && (owner.is_none() || owner == Some(touched[0]))
-            {
-                Some(touched[0])
-            } else if touched.is_empty() {
-                owner
-            } else {
-                None
-            };
-            candidate.and_then(|idx| {
-                let u = &self.units[idx];
-                let span = core(&prior, u.range(side)?)?;
-                Some(SingleBefore {
-                    index: idx,
-                    span,
-                    origin: u.record.origin,
-                    linked: u.t.is_some(),
-                    trusted: u.trust(),
-                    work: linked_work(u),
-                    had_line_break_removed: lo < hi && prior.slice(lo..hi).chars().any(line_break),
-                })
-            })
-        } else {
-            None
-        };
 
         // Capture identities before removals, splits or moves can renumber
         // the units. Ordinary typing needs only the original indices.
@@ -927,85 +870,6 @@ impl Document {
             if let Some(batch) = changes {
                 batch.structural = true;
             }
-            return;
-        }
-
-        let mut updated_progress = None;
-        if let (Some(mut cache), Some(before)) = (prev_progress, single_before) {
-            let after = &self.units[before.index];
-            // A deletion can expose a newline just outside the remaining
-            // source core. work() then sees a different gap between links.
-            let no_gap_touch = cache.linked_count == self.units.len()
-                || (lo >= before.span[0]
-                    && hi <= before.span[1]
-                    && !insert.contains(['\r', '\n'])
-                    && !before.had_line_break_removed
-                    && t_idx.as_ref().is_none_or(|idx| idx.monotonic)
-                    && after
-                        .range(side)
-                        .and_then(|span| core(self.body(side), span))
-                        == Some([before.span[0], before.span[1] - (hi - lo) + n]));
-            // A machine edit can create a new, earlier hint on this unit
-            // or its successor, even when the cached hint is elsewhere.
-            let recheck_delivery =
-                before.origin == Machine && before.work == Some(LinkedWork::Done);
-            if no_gap_touch && !recheck_delivery && after.t.is_some() == before.linked {
-                let after_trusted = after.trust();
-                if before.trusted && !after_trusted {
-                    cache.trusted_count -= 1;
-                } else if !before.trusted && after_trusted {
-                    cache.trusted_count += 1;
-                }
-                if !before.linked {
-                    if after.record.origin == before.origin {
-                        updated_progress = Some(cache);
-                    }
-                } else if let (Some(old_w), Some(new_w)) = (before.work, linked_work(after)) {
-                    if new_w == LinkedWork::Replace {
-                        cache.pending = true;
-                        cache.resumable = true;
-                        cache.check = None;
-                        updated_progress = Some(cache);
-                    } else {
-                        let check_ok = if let Some(mut dc) = cache.check {
-                            if dc.index == before.index || dc.index == before.index + 1 {
-                                false
-                            } else if side == Target
-                                && let Some(rep) = dc.repeat
-                            {
-                                if let Some(shifted) = mapped(rep, r, n) {
-                                    dc.repeat = Some(shifted);
-                                    cache.check = Some(dc);
-                                    true
-                                } else {
-                                    false
-                                }
-                            } else {
-                                true
-                            }
-                        } else {
-                            cache.resumable || after.record.origin != Machine
-                        };
-                        if check_ok {
-                            match (old_w, new_w) {
-                                (LinkedWork::Done, LinkedWork::Done)
-                                | (LinkedWork::Rewrite, LinkedWork::Rewrite) => {
-                                    updated_progress = Some(cache);
-                                }
-                                (LinkedWork::Done, LinkedWork::Rewrite) => {
-                                    cache.pending = true;
-                                    updated_progress = Some(cache);
-                                }
-                                _ => {}
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        self.progress_cache = OnceLock::new();
-        if let Some(cache) = updated_progress {
-            let _ = self.progress_cache.set(cache);
         }
     }
 }

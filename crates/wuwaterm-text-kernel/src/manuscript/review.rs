@@ -422,9 +422,6 @@ impl Document {
         [source, target]
     }
 
-    pub fn pairing(&self) -> Pairing {
-        self.pairing_for(Units::Flat(&self.units))
-    }
     pub(super) fn pairing_for(&self, items: Units) -> Pairing {
         let lanes = self.layout_for(items);
         let [left, right] = &lanes;
@@ -454,9 +451,6 @@ impl Document {
     /// A consistency scan has no use for receipts, text history or a fill
     /// plan. Preserve the index in the unfiltered document, even for crossed
     /// links, and never turn a proposed or stale pair into evidence.
-    pub fn review_links(&self) -> Vec<ReviewLink> {
-        self.links_for(Units::Flat(&self.units))
-    }
     pub(super) fn links_for(&self, items: Units) -> Vec<ReviewLink> {
         items
             .iter()
@@ -471,23 +465,6 @@ impl Document {
                 ))
             })
             .collect()
-    }
-
-    /// Positions in a consistency report refer to this filtered sequence,
-    /// never to the original order of unpaired or stale rows.
-    pub fn consistency(
-        &self,
-        rules: &str,
-    ) -> std::result::Result<(Vec<ReviewLink>, crate::consistency_lqa::LqaSession), &'static str>
-    {
-        let links = self.review_links();
-        let review = crate::consistency_lqa::LqaSession::from_units(
-            rules,
-            links.iter().map(|&(_, s, t, protected)| {
-                (text(&self.source, s), text(&self.target, t), protected)
-            }),
-        )?;
-        Ok((links, review))
     }
 
     /// Remove all links touched by one decision. Source and target order
@@ -753,10 +730,6 @@ impl Document {
     /// A review partition is a view, never a source of correspondence.
     /// Only ordered spans can be expressed in a sequential Core request.
     /// Keep crossed, manually paired occurrences intact for other actions.
-    pub(super) fn review_rows(&self) -> Vec<Row> {
-        self.rows_for(Units::Flat(&self.units))
-    }
-
     pub(super) fn rows_for(&self, items: Units) -> Vec<Row> {
         self.rows_in(items, 0..items.len())
     }
@@ -852,6 +825,7 @@ impl Document {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn review_slice(
         &self,
         limit: usize,
@@ -878,12 +852,15 @@ impl Document {
         })
     }
 
+    #[cfg(test)]
     pub(super) fn unit_stats(&self) -> UnitStats {
         let mut stats = UnitStats::default();
         for unit in self.units.iter() {
             stats.adjust(unit, true);
         }
         stats.refresh(self);
+        stats.source_non_ws_chars = self.source.chars().filter(|&c| !space(c)).count();
+        stats.target_non_ws_chars = self.target.chars().filter(|&c| !space(c)).count();
         stats
     }
 
@@ -902,47 +879,6 @@ impl Document {
                 })
                 .collect(),
         }
-    }
-
-    /// Old workfiles can only store a small, ordered set of text spans.
-    /// Never encode a stale, omitted or uncertain row as a translation.
-    pub(super) fn legacy_rows(&self, items: Units) -> Option<Vec<Pair>> {
-        use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
-        if items.len() > MAX_AUTO_ALIGNMENTS || !items.iter().any(|u| u.trust()) {
-            return None;
-        }
-        let range = |body: &Rope, span| {
-            let [start, end] = core(body, span)?;
-            (end - start <= MAX_ALIGNMENT_SPAN_SCALARS).then(|| Range {
-                start,
-                end,
-                text: Some(text(body, [start, end])),
-            })
-        };
-        let mut at = 0;
-        items
-            .iter()
-            .map(|u| {
-                let source = range(&self.source, u.s)?;
-                let target = if u.trust() {
-                    let t = range(&self.target, u.t?)?;
-                    if t.start < at {
-                        return None;
-                    }
-                    at = t.end;
-                    Some(t)
-                } else {
-                    None
-                };
-                Some(Pair { source, target })
-            })
-            .collect()
-    }
-
-    /// Filter the session's evidence by delivery identity in reading order.
-    /// No paragraph text, coordinates or translation plan are needed.
-    pub fn receipts(&self) -> Vec<&str> {
-        self.units.iter().filter_map(Unit::receipt).collect()
     }
 
     /// The editor can show a particular call's metadata without projecting
@@ -1000,8 +936,9 @@ impl Document {
     /// Requests can outlive a revision or the undo step that started them.
     /// Resolve the original source occurrence, both cores and the actual
     /// request links together. No text or ids cross the binding for this.
+    #[cfg(test)]
     pub(super) fn review_keys(&self, ranges: Vec<[Span; 2]>) -> Vec<Option<String>> {
-        let rows = self.review_rows();
+        let rows = self.rows_for(Units::Flat(&self.units));
         ranges
             .into_iter()
             .map(|[s, t]| {
@@ -1054,6 +991,7 @@ impl Document {
     /// The two extents needed to scroll the other editor. In a gap, the
     /// viewport can stay at the nearest real edge. Nothing is paired by
     /// that choice. No text, request planning or review partition is needed.
+    #[cfg(test)]
     pub(super) fn reading(&self, side: Side, at: usize) -> Option<[Span; 2]> {
         let units = &self.units;
         let distance = |u: &&Unit| {
@@ -1093,6 +1031,7 @@ impl Document {
 
     /// A source position follows reading order. A target position needs
     /// its own exact owner. A loose passage has no source or neighbours.
+    #[cfg(test)]
     pub(super) fn focus(&self, side: Option<Side>, at: usize) -> Option<Value> {
         let units = &self.units;
         let index = match side {
