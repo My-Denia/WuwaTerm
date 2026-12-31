@@ -19,6 +19,36 @@ Both editor bindings expose `manuscript-units-v1`. Python gets it from the
 HTTP service still needs only the document planner. It does not retain
 editor sessions.
 
+The kernel also exposes a mutable `ManuscriptSession`. The existing Windows
+and Web releases still hold immutable snapshots. Keep the snapshot bindings
+until both workbenches migrate and the Web binary and wrapper ship together.
+
+Open one session per editor with a fresh 32-hex-digit namespace. Python
+accepts `ManuscriptSession(key, source, target)`, `from_v8_state` or
+`open_json` with the snapshot open request. JavaScript accepts
+`kernel.openManuscriptSession({ key, source, target, state })` and requires
+`free()` in a `finally` block when the editor closes. The WASM module
+allows 16 live manuscript sessions.
+
+Submit half-open scalar edits in application order. Use `edit_text` or
+`edit_batch` in Python and `editText` or `editBatch` in JS. Store the
+returned `step_id` with UI metadata. Step 0 is the initial revision. Pass
+`coalesce` only for consecutive typing within the editor's 1,200 ms interval.
+An IME commit is one net replacement. Undo and redo return editor splices
+in application order and a unit delta. Python returns each splice as
+`(side, start, end, text)`. The journal retains 50 transactions. A new edit
+after undo discards the redo branch.
+
+`review_slice` and `reviewSlice` return the requested window range. Python
+uses the same pair tuples as `pair_segments`. The per-side SHA-256 hashes
+are available from `review_hashes` or `reviewHashes`. Use `review_keys` or
+`reviewKeys` for occurrence-sensitive dispatch. A missing key cannot certify
+a result after an edit. `save_state_json(draft)` and `saveStateJson(draft)`
+return the serialized translation state for the v8 container. Plans, file
+state, structural transactions and streaming deliveries can inspect the
+whole manuscript. Ordinary typing updates the touching records and the
+offset index on the edited side.
+
 A manuscript has a durable ID and ordered source units. Each unit has its
 own ID, source range, optional target range, provenance and any recorded
 confirmation. A unit can cover several paragraphs or part of one. Text

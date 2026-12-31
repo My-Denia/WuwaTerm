@@ -19,6 +19,7 @@ use wuwaterm_text_kernel::formats::{
     formats_parse_v1_json, formats_srt_qa_v1_json, formats_validate_slots_v1_json,
     rfc4180_format_rows_v1_json, rfc4180_parse_rows_v1_json,
 };
+use wuwaterm_text_kernel::manuscript::ManuscriptSession;
 use wuwaterm_text_kernel::segmentation::{
     AlignmentItem, AlignmentSpan, SEGMENT_LIMIT, SegmentPair, pair_segments,
     pair_segments_with_gaps, segment_text,
@@ -36,6 +37,7 @@ use wuwaterm_text_kernel::{KERNEL_CAPABILITIES, KERNEL_VERSION, STRUCTURED_FORMA
 thread_local! {
     static RESULT_BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     static AUTOMATONS: HandleTable<AhoCorasick> = HandleTable::new(MAX_AUTOMATON_SLOTS);
+    static MANUSCRIPT_SESSIONS: HandleTable<ManuscriptSession> = HandleTable::new(MAX_DOCUMENT_SLOTS);
     static LQA_SESSIONS: HandleTable<LqaSession> = HandleTable::new(MAX_DOCUMENT_SLOTS);
     static FORMAT_DOCUMENTS: HandleTable<FormatsDocument> =
         HandleTable::new(MAX_DOCUMENT_SLOTS);
@@ -95,6 +97,58 @@ pub extern "C" fn wasm_manuscript_release(handle: u32) {
     SNAPSHOTS.with(|table| {
         table.borrow_mut().1.remove(&handle);
     });
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_manuscript_session_open(ptr: *const u8, len: usize) -> u32 {
+    let result = unsafe { read_utf8_slice(ptr, len) }
+        .and_then(ManuscriptSession::open_json)
+        .and_then(|session| {
+            MANUSCRIPT_SESSIONS
+                .with(|t| t.insert(session))
+                .map_err(|e| e.message("manuscript session"))
+        });
+    match result {
+        Ok(handle) => {
+            set_result_bytes(vec![]);
+            handle
+        }
+        Err(message) => {
+            set_error(message);
+            0
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_manuscript_session_call(
+    handle: u32,
+    ptr: *const u8,
+    len: usize,
+) -> u32 {
+    let input = match unsafe { read_utf8_slice(ptr, len) } {
+        Ok(input) => input,
+        Err(e) => return set_error(e),
+    };
+    match MANUSCRIPT_SESSIONS.with(|t| t.with_mut(handle, |s| s.request_json(input))) {
+        Ok(Ok(output)) => {
+            set_result_bytes(output.into_bytes());
+            0
+        }
+        Ok(Err(e)) => set_error(e),
+        Err(e) => set_error(e.message("manuscript session")),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_manuscript_session_free(handle: u32) -> u32 {
+    match MANUSCRIPT_SESSIONS.with(|t| t.remove(handle)) {
+        Ok(()) => {
+            set_result_bytes(vec![]);
+            0
+        }
+        Err(e) => set_error(e.message("manuscript session")),
+    }
 }
 
 enum HandleError {

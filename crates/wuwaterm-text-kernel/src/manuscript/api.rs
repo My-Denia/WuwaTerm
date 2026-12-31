@@ -9,7 +9,7 @@ fn default_true() -> bool {
 
 #[derive(Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
-enum Action {
+pub(super) enum Action {
     Open {
         key: String,
         source: String,
@@ -305,7 +305,11 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
                 (limit.unwrap_or(default_limit), start, end)
             } else if let Some(off) = offset {
                 if let Some(cnt) = count {
-                    (limit.unwrap_or(default_limit), off, Some(off.saturating_add(cnt)))
+                    (
+                        limit.unwrap_or(default_limit),
+                        off,
+                        Some(off.saturating_add(cnt)),
+                    )
                 } else {
                     (default_limit, off, limit.map(|n| off.saturating_add(n)))
                 }
@@ -314,7 +318,14 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             };
             return read(doc.review_slice(char_limit, merge, start, end)?);
         }
-        Action::UnitStats => return read(doc.unit_stats()),
+        Action::UnitStats => {
+            // Keep the snapshot wire contract frozen during client migration.
+            let mut stats = json!(doc.unit_stats());
+            let fields = stats.as_object_mut().unwrap();
+            fields.remove("source_non_ws_chars");
+            fields.remove("target_non_ws_chars");
+            return read(stats);
+        }
         Action::Edited { source, target } => return read(doc.edited(source, target)),
         Action::Protection {
             range,

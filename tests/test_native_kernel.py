@@ -299,3 +299,23 @@ def test_native_review_scanner_wires_review_v2_without_dual_automaton(
     assert scanner_calls == [True] and boundary_calls[0] == 0
     assert {f.source_span.text for f in report.findings} == {"椿", "今汐", "声骸"}
     assert len(report.findings) == 16
+
+
+def test_manuscript_session_typed_operations_and_state_roundtrip() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    session = kernel.ManuscriptSession("1" * 32, "甲🌙", "")
+    before = session.save_state_json(True)
+    step = session.edit_text("source", 1, 1, "乙")
+    assert step["delta"]["changed_units"] == [0]
+    assert session.focus("source", 2)["row"]["source"] == [0, 3]
+    assert session.reading("source", 0) is None
+    assert session.unit_stats()["source_non_ws_chars"] == 3
+    assert session.review_slice(0, 1)["pairs"][0][1] == "untranslated"
+    assert len(session.review_hashes(0, 1)[0][0]) == 64
+    assert len(session.review_keys()) == 1
+    assert session.undo_to(0)["splices"] == [("source", 1, 2, "")]
+    assert session.save_state_json(True) == before
+    assert session.redo()["step_id"] == step["step_id"]
+    saved = session.save_state_json(False)
+    restored = kernel.ManuscriptSession.from_v8_state("2" * 32, "甲乙🌙", "", saved)
+    assert restored.save_state_json(False) == saved

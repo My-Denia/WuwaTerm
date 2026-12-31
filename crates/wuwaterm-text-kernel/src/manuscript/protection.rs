@@ -6,7 +6,7 @@ use crate::text_spans::{paragraph_ranges_chars, segment_core_chars};
 use sha2::{Digest, Sha256};
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub(super) enum Direction {
+pub enum Direction {
     #[serde(rename = "zh-en")]
     ToEnglish,
     #[serde(rename = "en-zh")]
@@ -39,7 +39,7 @@ pub(super) struct Detached {
     entry: Option<Entry>,
 }
 
-fn hash(body: &Rope, [a, b]: Span) -> String {
+pub(super) fn hash(body: &Rope, [a, b]: Span) -> String {
     let mut digest = Sha256::new();
     for chunk in body.slice(a..b).chunks() {
         digest.update(chunk.as_bytes());

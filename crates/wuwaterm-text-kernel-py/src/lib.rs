@@ -944,6 +944,7 @@ fn lqa_plan_v1_json(py: Python<'_>, request_json: &str) -> String {
 /// the snapshots still in use, without a process-wide document registry.
 #[pyclass(frozen)]
 struct Manuscript(Document);
+mod manuscript_session;
 
 /// Keep the analysis and its sparse document coordinates together. Only
 /// materialize positions for the issues and patches the client displays.
@@ -1136,6 +1137,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
     m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_function(wrap_pyfunction!(manuscript, m)?)?;
+    m.add_class::<manuscript_session::ManuscriptSession>()?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;
     m.add_class::<GatedTermMatcher>()?;

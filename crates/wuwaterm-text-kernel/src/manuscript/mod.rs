@@ -14,22 +14,28 @@ use std::sync::{
 
 mod api;
 mod edit;
+mod offset_index;
 mod plan;
 mod protection;
 mod review;
+mod session;
 mod state;
 mod terms;
 
 pub use api::execute;
-use protection::{Detached, Direction};
+pub use edit::{Edit, EditDelta};
+use protection::Detached;
+pub use protection::Direction;
 pub use review::{Cell, Pairing, ReviewLink};
-type Span = [usize; 2];
+pub use review::{MemoryRow, ReviewSlice, UnitStats};
+pub use session::{Focus, ManuscriptSession, Splice, Step};
+pub type Span = [usize; 2];
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
 
-#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-enum Side {
+pub enum Side {
     Source,
     Target,
 }
@@ -37,7 +43,7 @@ use Side::*;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq, Debug)]
 #[serde(rename_all = "lowercase")]
-enum Origin {
+pub enum Origin {
     Pending,
     Ready,
     Machine,

@@ -65,12 +65,12 @@ impl Plan {
 
 #[derive(Serialize)]
 pub(super) struct Landing {
-    source: Span,
-    at: usize,
-    over: Option<Span>,
-    written: String,
-    prefix: String,
-    suffix: String,
+    pub(super) source: Span,
+    pub(super) at: usize,
+    pub(super) over: Option<Span>,
+    pub(super) written: String,
+    pub(super) prefix: String,
+    pub(super) suffix: String,
 }
 
 fn line(body: &Rope, n: usize) -> usize {

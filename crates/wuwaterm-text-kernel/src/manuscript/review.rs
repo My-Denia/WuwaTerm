@@ -166,16 +166,16 @@ impl ReviewMap {
     }
 }
 
-struct Row {
-    source: Span,
-    target: Option<Span>,
-    trusted: bool,
-    crossed: bool,
+pub(super) struct Row {
+    pub(super) source: Span,
+    pub(super) target: Option<Span>,
+    pub(super) trusted: bool,
+    pub(super) crossed: bool,
 }
 
 // Confirmed links in request-relative scalar offsets. A crossed region
 // participates in partitioning but can never certify its interior.
-type Link = [usize; 4];
+pub type Link = [usize; 4];
 
 fn links(rows: &[Row], [a, b]: Span, [x, y]: Span) -> Vec<Link> {
     let start = rows.partition_point(|r| r.source[1] <= a);
@@ -192,18 +192,18 @@ fn links(rows: &[Row], [a, b]: Span, [x, y]: Span) -> Vec<Link> {
 }
 
 #[derive(Serialize)]
-pub(super) struct MemoryRow<'a> {
-    id: &'a str,
-    source: Span,
-    target: Option<Span>,
-    origin: Origin,
-    trusted: bool,
-    protected: bool,
-    confirmed: Option<Direction>,
-    automatic: bool,
-    receipt: Option<&'a str>,
-    previous: Option<&'a str>,
-    fillable: bool,
+pub struct MemoryRow {
+    pub id: Arc<str>,
+    pub source: Span,
+    pub target: Option<Span>,
+    pub origin: Origin,
+    pub trusted: bool,
+    pub protected: bool,
+    pub confirmed: Option<Direction>,
+    pub automatic: bool,
+    pub receipt: Option<Arc<str>>,
+    pub previous: Option<Arc<str>>,
+    pub fillable: bool,
 }
 
 #[derive(Serialize)]
@@ -220,40 +220,42 @@ pub(super) struct Review {
 }
 
 #[derive(Serialize)]
-pub(super) struct ReviewSlice {
-    from: usize,
-    to: usize,
-    total: usize,
-    windows: Option<Vec<Vec<Link>>>,
-    pairs: Vec<crate::segmentation::SegmentPair>,
-    version: &'static str,
-    reasons: Vec<Option<&'static str>>,
+pub struct ReviewSlice {
+    pub from: usize,
+    pub to: usize,
+    pub total: usize,
+    pub windows: Option<Vec<Vec<Link>>>,
+    pub pairs: Vec<crate::segmentation::SegmentPair>,
+    pub version: &'static str,
+    pub reasons: Vec<Option<&'static str>>,
     #[serde(rename = "proportionalCuts")]
-    cuts: Vec<bool>,
+    pub cuts: Vec<bool>,
 }
 
-#[derive(Serialize)]
-pub(super) struct UnitStats {
-    total: usize,
-    linked: usize,
-    unlinked: usize,
-    trusted: usize,
-    stale: usize,
-    protected: usize,
-    confirmed: usize,
-    machine: usize,
-    hand: usize,
-    memory: usize,
-    imported: usize,
-    pending: usize,
-    ready: usize,
-    omitted: usize,
-    doubt: usize,
-    orphans: usize,
-    inferred: bool,
-    segmented: bool,
-    source_chars: usize,
-    target_chars: usize,
+#[derive(Clone, Copy, Debug, Default, Serialize, PartialEq, Eq)]
+pub struct UnitStats {
+    pub total: usize,
+    pub linked: usize,
+    pub unlinked: usize,
+    pub trusted: usize,
+    pub stale: usize,
+    pub protected: usize,
+    pub confirmed: usize,
+    pub machine: usize,
+    pub hand: usize,
+    pub memory: usize,
+    pub imported: usize,
+    pub pending: usize,
+    pub ready: usize,
+    pub omitted: usize,
+    pub doubt: usize,
+    pub orphans: usize,
+    pub inferred: bool,
+    pub segmented: bool,
+    pub source_chars: usize,
+    pub target_chars: usize,
+    pub source_non_ws_chars: usize,
+    pub target_non_ws_chars: usize,
 }
 
 struct ReviewPartition {
@@ -263,7 +265,7 @@ struct ReviewPartition {
     unpaired: bool,
 }
 
-fn project_review_slice(
+pub(super) fn project_review_slice(
     rows: &[Row],
     pairs: &[crate::segmentation::SegmentPair],
     explicit: bool,
@@ -706,7 +708,7 @@ impl Document {
     /// A review partition is a view, never a source of correspondence.
     /// Only ordered spans can be expressed in a sequential Core request.
     /// Keep crossed, manually paired occurrences intact for other actions.
-    fn review_rows(&self) -> Vec<Row> {
+    pub(super) fn review_rows(&self) -> Vec<Row> {
         if self.units.iter().all(|u| u.record.origin == Pending) {
             return Vec::new();
         }
@@ -817,69 +819,12 @@ impl Document {
     }
 
     pub(super) fn unit_stats(&self) -> UnitStats {
-        let mut linked = 0usize;
-        let mut trusted = 0usize;
-        let mut stale = 0usize;
-        let mut protected = 0usize;
-        let mut confirmed = 0usize;
-        let mut machine = 0usize;
-        let mut hand = 0usize;
-        let mut memory = 0usize;
-        let mut imported = 0usize;
-        let mut pending = 0usize;
-        let mut ready = 0usize;
-        let mut omitted = 0usize;
-        let mut doubt = 0usize;
-        for u in self.units.iter() {
-            if u.t.is_some() {
-                linked += 1;
-            }
-            if u.trust() {
-                trusted += 1;
-            }
-            if u.stale() {
-                stale += 1;
-            }
-            if u.protected() {
-                protected += 1;
-            }
-            if u.record.confirmed.is_some() {
-                confirmed += 1;
-            }
-            match u.record.origin {
-                Pending => pending += 1,
-                Ready => ready += 1,
-                Machine => machine += 1,
-                Hand => hand += 1,
-                Memory => memory += 1,
-                Imported => imported += 1,
-                Omitted => omitted += 1,
-                Doubt => doubt += 1,
-            }
+        let mut stats = UnitStats::default();
+        for unit in self.units.iter() {
+            stats.adjust(unit, true);
         }
-        let total = self.units.len();
-        UnitStats {
-            total,
-            linked,
-            unlinked: total - linked,
-            trusted,
-            stale,
-            protected,
-            confirmed,
-            machine,
-            hand,
-            memory,
-            imported,
-            pending,
-            ready,
-            omitted,
-            doubt,
-            orphans: self.orphans.len(),
-            inferred: self.inferred,
-            segmented: self.segmented(),
-            source_chars: self.source.len_chars(),
-            target_chars: self.target.len_chars(),
-        }
+        stats.refresh(self);
+        stats
     }
 
     /// Project only proven pairs. The format parser, which knows the original
@@ -957,13 +902,21 @@ impl Document {
     /// The same occurrence drives navigation, manual adoption, propagation
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
-    fn memory_row<'a>(&'a self, u: &'a Unit, pending: &mut Option<plan::Plan>) -> MemoryRow<'a> {
+    fn memory_row(&self, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
+        self.row_with_slot(u, |source| {
+            pending
+                .get_or_insert_with(|| self.plan(plan::View::Slots))
+                .allows(source)
+        })
+    }
+
+    pub(super) fn row_with_slot(&self, u: &Unit, allows: impl FnOnce(Span) -> bool) -> MemoryRow {
         let source = core(&self.source, u.s).unwrap();
         let target = u.t.and_then(|t| core(&self.target, t));
         let trusted = u.trust();
         let receipt = u.receipt();
         MemoryRow {
-            id: &u.record.id,
+            id: u.record.id.clone(),
             source,
             target,
             origin: u.record.origin,
@@ -971,16 +924,13 @@ impl Document {
             protected: u.protected(),
             confirmed: u.record.confirmed,
             automatic: !u.human() && receipt.is_some(),
-            receipt,
-            previous: u.record.correction_from.as_deref().filter(|_| trusted),
-            fillable: target.is_none()
-                && pending
-                    .get_or_insert_with(|| self.plan(plan::View::Slots))
-                    .allows(source),
+            receipt: u.record.receipt.clone().filter(|_| trusted),
+            previous: u.record.correction_from.clone().filter(|_| trusted),
+            fillable: target.is_none() && allows(source),
         }
     }
 
-    pub(super) fn memory(&self) -> Vec<MemoryRow<'_>> {
+    pub(super) fn memory(&self) -> Vec<MemoryRow> {
         let mut pending = None;
         self.units
             .iter()
@@ -1135,5 +1085,49 @@ impl Document {
             json!({"index":index,"anchor":anchor,"row":row,"prev":index.checked_sub(1).and_then(source),
                     "next":source(index+1)}),
         )
+    }
+}
+
+impl UnitStats {
+    pub(super) fn adjust(&mut self, u: &Unit, add: bool) {
+        let bump = |count: &mut usize| if add { *count += 1 } else { *count -= 1 };
+        bump(&mut self.total);
+        bump(if u.t.is_some() {
+            &mut self.linked
+        } else {
+            &mut self.unlinked
+        });
+        if u.trust() {
+            bump(&mut self.trusted);
+        }
+        if u.stale() {
+            bump(&mut self.stale);
+        }
+        if u.protected() {
+            bump(&mut self.protected);
+        }
+        if u.record.confirmed.is_some() {
+            bump(&mut self.confirmed);
+        }
+        bump(match u.record.origin {
+            Pending => &mut self.pending,
+            Ready => &mut self.ready,
+            Machine => &mut self.machine,
+            Hand => &mut self.hand,
+            Memory => &mut self.memory,
+            Imported => &mut self.imported,
+            Omitted => &mut self.omitted,
+            Doubt => &mut self.doubt,
+        });
+    }
+
+    pub(super) fn refresh(&mut self, doc: &Document) {
+        use crate::formats::{MAX_ALIGNMENT_SPAN_SCALARS, MAX_AUTO_ALIGNMENTS};
+        self.source_chars = doc.source.len_chars();
+        self.target_chars = doc.target.len_chars();
+        self.inferred = doc.inferred;
+        self.orphans = doc.orphans.len();
+        self.segmented = self.source_chars.max(self.target_chars) > MAX_ALIGNMENT_SPAN_SCALARS
+            || self.trusted > MAX_AUTO_ALIGNMENTS;
     }
 }
