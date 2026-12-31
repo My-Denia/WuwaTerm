@@ -28,6 +28,7 @@ from scripts import deployment_admission  # noqa: E402
 from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
+    EXPECTED_KB_ATOMIC_TABLES,
     EXPECTED_KB_CORE_TABLES,
     EXPECTED_KB_LEGACY_TABLES,
     EXPECTED_KB_STRUCTURED_TABLES,
@@ -910,7 +911,9 @@ def _kb_table_shape_ok(tables: set[str], *, allow_v4: bool = False) -> bool:
     present_structured = EXPECTED_KB_STRUCTURED_TABLES & tables
     if present_structured not in (frozenset(), EXPECTED_KB_STRUCTURED_TABLES):
         return False
-    base = tables - EXPECTED_KB_STRUCTURED_TABLES
+    if tables & EXPECTED_KB_ATOMIC_TABLES not in (set(), EXPECTED_KB_ATOMIC_TABLES):
+        return False
+    base = tables - EXPECTED_KB_STRUCTURED_TABLES - EXPECTED_KB_ATOMIC_TABLES
     allowed = {EXPECTED_KB_LEGACY_TABLES, EXPECTED_KB_CORE_TABLES}
     if allow_v4:
         allowed.add(EXPECTED_KB_LEGACY_TABLES - {"dialogue_occurrence"})
@@ -1004,6 +1007,11 @@ def read_knowledge_identity(
     if not _kb_table_shape_ok(tables) and actual_builder_version in ("", KB_BUILDER_VERSION):
         raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
     expected_fingerprint = compute_kb_feature_fingerprint()
+    if actual_fingerprint == expected_fingerprint and not EXPECTED_KB_ATOMIC_TABLES <= tables:
+        raise ManifestError(
+            "knowledge database is missing its atomic fact tables",
+            code="knowledge_database_schema_mismatch",
+        )
     if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:
         raise ManifestError(
             "knowledge.db builder identity drift: "

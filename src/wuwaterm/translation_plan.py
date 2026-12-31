@@ -51,6 +51,7 @@ from .domain_knowledge import (
     StructuredEntityFact,
     archive_anchor_surfaces,
     candidate_needs_domain_context,
+    atomic_fact_paragraphs,
     is_lowercase_english_for_capitalized_official,
     is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
@@ -1237,12 +1238,15 @@ def render_compact_domain_knowledge(
     for candidate in renderable:
         grouped.setdefault(candidate.source_surface, []).append(candidate)
     anchored_groups: dict[str, list[StructuredEntityFact]] = {}
-    for fact in structured_facts:
-        if fact.anchored:
-            anchored_groups.setdefault(fact.entity_id, []).append(fact)
 
     rendered_lines: list[str] = []
     background_facts: list[StructuredEntityFact] = []
+    for fact in structured_facts:
+        if fact.anchored and fact.entity_id.startswith("atomic:"):
+            rendered_lines.append(fact.hint)
+            background_facts.append(fact)
+        elif fact.anchored:
+            anchored_groups.setdefault(fact.entity_id, []).append(fact)
     for entity_id in sorted(anchored_groups):
         group_facts = anchored_groups[entity_id]
         hint = _join_hints(fact.hint for fact in group_facts)
@@ -1671,6 +1675,9 @@ def assemble_domain_knowledge(
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
+    atomic_lookup: Callable[
+        [Sequence[tuple[str, Sequence[str]]]], tuple[StructuredEntityFact, ...]
+    ] | None = None,
 ) -> CompactDomainKnowledgeRender:
     """Admit one request's knowledge candidates and render them, once.
 
@@ -1705,7 +1712,8 @@ def assemble_domain_knowledge(
         if len(lock) >= 3 and lock[lock_source_index]
     )
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
-    if merged_kb:
+    confirmed_spans: set[tuple[int, int]] = set()
+    if merged_kb or atomic_lookup:
         selections = _prompt_reference_selections(
             locked_source, locks, refs, to_chinese=to_chinese
         )
@@ -1713,13 +1721,13 @@ def assemble_domain_knowledge(
             ref for ref in (*selections.rendered_global_refs, *selections.rendered_scoped_refs)
             if _reference_can_establish_domain_context(ref)
         )
-        confirmed_spans: set[tuple[int, int]] = set()
         phrase_spans: set[tuple[int, int]] = set()
         for ref, span in _admitted_occurrences(authorizing, segment_offsets, len(source_text)):
             if ref.category.strip() == "core_term":
                 phrase_spans.add(span)
             else:
                 confirmed_spans.add(span)
+    if merged_kb:
         selected_kb = prepare_prompt_domain_knowledge_candidates(
             source_text,
             merged_kb,
@@ -1748,6 +1756,15 @@ def assemble_domain_knowledge(
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
         )
+    if atomic_lookup:
+        paragraphs = atomic_fact_paragraphs(
+            source_text, selected_kb, locked_surfaces,
+            (span for ref, span in _admitted_occurrences(refs, segment_offsets, len(source_text))
+             if ref.origin in ("dictionary", "")),
+            confirmed_spans, single_newline_paragraphs=single_newline_paragraphs,
+        )
+        if paragraphs:
+            structured_facts = (*structured_facts, *atomic_lookup(paragraphs))
     kb_render = render_compact_domain_knowledge(
         selected_kb,
         to_chinese=to_chinese,

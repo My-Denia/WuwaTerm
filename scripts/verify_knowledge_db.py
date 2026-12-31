@@ -27,6 +27,7 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
+    EXPECTED_KB_ATOMIC_TABLES,
     EXPECTED_KB_STRUCTURED_TABLES,
     EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
@@ -73,6 +74,8 @@ def _table_set_errors(conn: sqlite3.Connection) -> list[str]:
             "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
         )
     }
+    if EXPECTED_KB_ATOMIC_TABLES <= tables and not EXPECTED_KB_STRUCTURED_TABLES & tables:
+        return ["structured tables are missing"]
     if tables not in EXPECTED_KB_TABLE_SHAPES:
         expected = " | ".join(
             str(sorted(shape))
@@ -147,6 +150,10 @@ def _structured_table_errors(
         str(row["name"])
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
+    if metadata.get("kb_feature_fingerprint") == compute_kb_feature_fingerprint() and not (
+        EXPECTED_KB_ATOMIC_TABLES <= tables
+    ):
+        return ["current knowledge database is missing atomic fact tables"]
     present = EXPECTED_KB_STRUCTURED_TABLES & tables
     if not present:
         if metadata.get("kb_builder_version") == KB_BUILDER_VERSION:
@@ -308,7 +315,7 @@ def _expected_index_entries(
     exact_only: set[str] = set()
     for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
-        if str(row["entity_type"]) == "exploration_tool":
+        if str(row["entity_type"]) in ("exploration_tool", "mentioned_npc"):
             # Tools reuse only the canonical exact index: no short-ngram or
             # FTS rows, no stem triples, and their surfaces never block a stem.
             continue

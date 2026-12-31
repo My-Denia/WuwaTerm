@@ -176,8 +176,11 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
         "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize",
         "parallel_fts_config",
     }
-    base_tables = tables - structured_tables
-    expected_base = EXPECTED_KB_ALL_TABLES - structured_tables
+    atomic_tables = {"kb_atomic_facts", "kb_atomic_anchors"}
+    if tables & atomic_tables not in (set(), atomic_tables):
+        raise SystemExit(8)
+    base_tables = tables - structured_tables - atomic_tables
+    expected_base = EXPECTED_KB_ALL_TABLES - structured_tables - atomic_tables
     core_tables = expected_base - corpus_tables
     if base_tables not in (expected_base, core_tables):
         raise SystemExit(8)

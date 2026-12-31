@@ -1393,10 +1393,137 @@ def derive_cjk_leading_stem_ngrams(
     return rows
 
 
+@dataclass(frozen=True)
+class AtomicFact:
+    category: str
+    text: str
+    anchors: tuple[tuple[str, str], ...]
+    keywords: tuple[str, ...]
+    priority: int
+    source: str
+
+
+def _compile_atomic_facts(
+    root: Path, maps: RawTextMaps,
+) -> tuple[list[EntitySpec], list[AtomicFact]]:
+    """Join official rows by id. Never infer a relationship from a noun in prose."""
+    def pair(key: object) -> tuple[str, str]:
+        zh, en, _, _ = _clean_pair(key, maps.zh.texts, maps.en.texts)
+        return zh, en
+
+    def label(names: tuple[str, str]) -> str:
+        return f"{names[0]}({names[1]})"
+
+    roles = {}
+    facts: list[AtomicFact] = []
+    branches = dict(_iter_valid_rows(root / "skill/skillbranch.json", "Id"))
+    for rid, role in _iter_valid_rows(root / "role/roleinfo.json", "Id"):
+        name = pair(role.get("Name"))
+        if (
+            not all(name) or role.get("IsTrial") or role.get("RoleType", 1) != 1
+            or not rid.isdecimal() or int(rid) >= 9000
+        ):
+            continue
+        roles[rid] = name
+        ids = [str(i) for i in role.get("SkillBranchIds") or ()]
+        if len(ids) != 2 or len(set(ids)) != 2 or not all(i in branches for i in ids):
+            continue
+        modes = [pair(branches[i].get("Name")) for i in ids]
+        modes = [(z.removeprefix("共鸣模态·"), e.removeprefix("Resonance Mode - ")) for z, e in modes]
+        if all(all(m) for m in modes) and all(a != b for a, b in zip(*modes)):
+            facts.append(AtomicFact(
+                "combat_branch", f"{label(name)}双模态互斥：" + " / ".join(map(label, modes)),
+                (name,), ("共鸣模态", "Resonance Mode", *(s for m in modes for s in m)),
+                10, "skillbranch:" + ",".join(ids),
+            ))
+
+    inputs = dict(_iter_valid_rows(root / "skillTree/skillinput.json", "Id"))
+    for tid, trick in _iter_valid_rows(root / "skillTree/roleskillfighttrick.json", "Id"):
+        role_name = roles.get(str(trick.get("RoleId")))
+        if not role_name:
+            continue
+        terms: dict[tuple[str, str], str] = {}
+        for sid in trick.get("SkillDesc") or ():
+            key = inputs.get(str(sid), {}).get("Description")
+            zh, en, raw_zh, raw_en = _clean_pair(key, maps.zh.texts, maps.en.texts)
+            # Only align a single distinct marked term on both sides. Some
+            # energy tutorials mark only Chinese, but repeat a recovery clause.
+            left = set(re.findall(r"【([一-鿿]{2,10})】", zh))
+            right = set(re.findall(r"\[([A-Z][A-Za-z' -]{1,32})\]", en))
+            if not right and left:
+                highlights = r"<color=Highlight>([^<>]+)</color>"
+                marked = re.findall(highlights, raw_zh)
+                translated = re.findall(highlights, raw_en)
+                if len(marked) == len(translated) == 1 and marked[0].strip("【】") in left:
+                    right = {translated[0].strip("[]")}
+            if not right and "回复【" in zh:
+                right = set(re.findall(r"\brecovers? ([A-Z][a-z]+(?: [A-Z][a-z]+)*)[.,]", en))
+            if len(left) == len(right) == 1 and all(
+                re.fullmatch(r"[A-Z][A-Za-z' -]{1,32}", word) for word in right
+            ):
+                term = left.pop(), right.pop()
+                if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
+                    terms[term] = str(sid)
+        if terms:
+            facts.append(AtomicFact(
+                "combat_mechanic", f"{label(role_name)}战斗机制：" + " / ".join(map(label, terms)),
+                (role_name,), tuple(s for term in terms for s in term), 9,
+                f"roleskillfighttrick:{tid}/skillinput:" + ",".join(terms.values()),
+            ))
+
+    mentions: dict[tuple[str, str], EntitySpec] = {}
+    for wid, word in _iter_valid_rows(root / "favor/favorword.json", "Id"):
+        speaker = roles.get(str(word.get("RoleId")))
+        zh, en = pair(word.get("Title"))
+        z = re.fullmatch(r"关于([一-鿿]{2,8})(?:·其[一二三四五六七八九十]+)?", zh)
+        e = re.fullmatch(r"About ([A-Z][a-z]+)(?: (?:- )?(?:I+|IV|V|[0-9]+))?", en)
+        if not speaker or not z or not e or z[1] in {"自己", "父亲", "母亲", "师父", "漂泊者"}:
+            continue
+        target = z[1], e[1]
+        if target == speaker:
+            continue
+        mentions.setdefault(target, EntitySpec(
+            f"mentioned_npc:{wid}", "mentioned_npc", "BinData/favor/favorword.json", wid, *target
+        ))
+        cz, ce = pair(word.get("Content"))
+        source = f"favorword:{wid}"
+        for title, english in (("教授", "Professor"), ("校长", "President"),
+                               ("女士", "Miss"), ("小姐", "Miss"), ("小姐", "Lady"), ("先生", "Mr.")):
+            address = f"{english} {target[1]}"
+            if target[0] + title not in cz or not re.search(rf"\b{re.escape(address)}\b", ce):
+                continue
+            if title in ("教授", "校长"):
+                hint = f"{label(target)}职称:{title}({english})"
+                anchors: tuple[tuple[str, str], ...] = (target,)
+            else:
+                hint = f"{label(speaker)}称{label(target)}为「{target[0]}{title}」({address})"
+                anchors = (target, speaker)
+            facts.append(AtomicFact(
+                # A generic honorific cannot identify which speaker used it.
+                "favor_address", hint, anchors, (title, english) if len(anchors) == 1 else (),
+                9 if len(anchors) == 1 else 8, source,
+            ))
+        if re.search("叫[她他]警探", cz) and re.search(r'call (?:her|him) ["“]?Detective\b', ce):
+            facts.append(AtomicFact(
+                "favor_address", f"{label(speaker)}称{label(target)}为「警探」(Detective)",
+                (target, speaker), ("警探", "Detective"), 10, source,
+            ))
+        if cz.startswith("祂") and re.match(
+            rf"{target[1]}\b.*?\bitself\b", ce.split(".")[0], re.I
+        ):
+            facts.append(AtomicFact(
+                "favor_address", f"{label(target)}在{speaker[0]}语音中代词为「祂」(it)",
+                (target, speaker), ("祂",), 11, source,
+            ))
+    return list(mentions.values()), [fact for fact in facts if len(fact.text) <= 75]
+
+
 def create_knowledge_database(
     db_path: str | Path,
     *,
     entities: Iterable[EntitySpec],
+    mentions: Sequence[EntitySpec] = (),
+    atomic_facts: Sequence[AtomicFact] = (),
     aliases: Iterable[AliasSpec],
     contexts: Iterable[ContextSpec],
     relations: Iterable[RelationSpec],
@@ -1601,6 +1728,14 @@ def create_knowledge_database(
         **{spec.entity_id: spec for spec in admitted_tools},
     }
 
+    for tool in admitted_tools:
+        occupied_surfaces.update(map(normalize_text, (tool.zh, tool.en)))
+    counts = Counter(normalize_text(s) for npc in mentions for s in (npc.zh, npc.en))
+    for npc in mentions:
+        if all(counts[key] == 1 and key not in occupied_surfaces
+               for key in map(normalize_text, (npc.zh, npc.en))):
+            entity_by_id[npc.entity_id] = npc
+
     path = Path(db_path)
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(
@@ -1616,6 +1751,21 @@ def create_knowledge_database(
                 conn, include_parallel_corpus=include_parallel_corpus
             )
             conn.execute("PRAGMA foreign_keys = ON;")
+
+            for fact in atomic_facts:
+                keys = [[s.casefold() for s in pair] for pair in fact.anchors]
+                keywords = sorted({s.casefold() for s in fact.keywords})
+                fid = hashlib.sha256(fact.text.encode()).hexdigest()
+                conn.execute(
+                    "INSERT INTO kb_atomic_facts VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) "
+                    "ON CONFLICT(fact_id) DO NOTHING",
+                    (fid, fact.category, fact.text, json.dumps(keys), json.dumps(keywords),
+                     fact.priority, fact.source, *fact.anchors[0]),
+                )
+                conn.executemany(
+                    "INSERT OR IGNORE INTO kb_atomic_anchors VALUES (?, ?)",
+                    [(key, fid) for group in keys for key in group],
+                )
 
             metadata = {
                 "kb_schema_version": KB_SCHEMA_VERSION,
@@ -1787,7 +1937,7 @@ def create_knowledge_database(
                 # Tools and combat vocabulary reuse only the canonical exact index (kb_entities
                 # zh_norm/en_norm): no short-ngram or FTS rows, so they get
                 # no partial recall and cannot crowd bounded probe budgets.
-                if spec.entity_type == "exploration_tool" or spec.entity_type in COMBAT_CONTEXT_TYPES:
+                if spec.entity_type in ("exploration_tool", "mentioned_npc") or spec.entity_type in COMBAT_CONTEXT_TYPES:
                     continue
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
@@ -2092,6 +2242,7 @@ def build_knowledge_database(
         sources = textmaps.sources + ((FLOW_STATE_SOURCE,) if flow_path else ())
     # Release the two large in-memory TextMaps before the archive and mining
     # passes, which stream the same files from disk themselves.
+    mentions, atomic_facts = _compile_atomic_facts(root / "BinData", textmaps)
     del textmaps
     archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
     stats = create_knowledge_database(
@@ -2108,6 +2259,8 @@ def build_knowledge_database(
         parallel_texts=parallel_texts,
         parallel_sources=sources,
         flow_path=flow_path,
+        mentions=mentions,
+        atomic_facts=atomic_facts,
         archive=archive_mining.archive,
         mining=archive_mining.mining,
         check_cancelled=check_cancelled,
