@@ -570,23 +570,6 @@ class KnowledgeDossierRelation:
     label_en: str = ""
 
 
-@dataclass(frozen=True)
-class KnowledgeDossier:
-    """Compact three-layer official archive card (L1 names, L2 semantics, L3 edges)."""
-
-    card_id: str
-    entity_id: str
-    entity_type: str
-    field_role: str
-    zh: str
-    zh_hant: str
-    en: str
-    pronoun: str
-    summary: str
-    relations: tuple[KnowledgeDossierRelation, ...] = ()
-    semantics: tuple[tuple[str, str, str], ...] = ()
-
-
 def normalize_kb_script(script: str | None) -> str | None:
     """Return the stored script value for ``script`` or ``None`` for "any".
 
@@ -1630,96 +1613,21 @@ class KnowledgeBaseReader:
         )
         return tuple(hits)
 
-    def _load_dossier_rows(self, keys: Collection[str]) -> list[sqlite3.Row]:
+    def query_entity_pronouns(self, entity_ids: Collection[str]) -> tuple[sqlite3.Row, ...]:
+        """Read only the projected character hints, in stable entity/card order."""
+        if not self._has_structured_tables:
+            return ()
         rows: list[sqlite3.Row] = []
-        ordered = sorted({key for key in keys if key})
+        ordered = sorted({key for key in entity_ids if key})
         for chunk in _iter_chunks(ordered, _SQL_IN_CHUNK):
             placeholders = ",".join("?" for _ in chunk)
-            rows.extend(
-                self._conn.execute(
-                    "SELECT card_id, entity_id, entity_type, field_role, name_zh, "
-                    "name_hant, name_en, pronoun, relations_json, summary, card_json "
-                    f"FROM kb_dossiers WHERE card_id IN ({placeholders}) "
-                    f"OR entity_id IN ({placeholders}) ORDER BY card_id",
-                    [*chunk, *chunk],
-                ).fetchall()
-            )
-        return rows
-
-    @staticmethod
-    def _dossier_from_row(row: sqlite3.Row) -> KnowledgeDossier:
-        relations = parse_dossier_relations(row["relations_json"])
-        semantics: list[tuple[str, str, str]] = []
-        try:
-            card = json.loads(str(row["card_json"]))
-        except json.JSONDecodeError:
-            card = {}
-        if isinstance(card, dict) and isinstance(card.get("semantics"), list):
-            for sem in card["semantics"]:
-                if isinstance(sem, dict):
-                    semantics.append(
-                        (
-                            str(sem.get("field_role", "")),
-                            str(sem.get("zh-Hans", "")),
-                            str(sem.get("en", "")),
-                        )
-                    )
-        return KnowledgeDossier(
-            card_id=str(row["card_id"]),
-            entity_id=str(row["entity_id"]),
-            entity_type=str(row["entity_type"]),
-            field_role=str(row["field_role"]),
-            zh=str(row["name_zh"]),
-            zh_hant=str(row["name_hant"]),
-            en=str(row["name_en"]),
-            pronoun=str(row["pronoun"]),
-            summary=str(row["summary"]),
-            relations=relations,
-            semantics=tuple(semantics),
-        )
-
-    def query_dossiers_for_entities(
-        self,
-        entity_ids: Collection[str],
-        *,
-        max_hops: int = 2,
-        max_dossiers: int = 64,
-    ) -> tuple[KnowledgeDossier, ...]:
-        """Return archive dossiers for ``entity_ids`` and their bounded relation hops.
-
-        The first hop matches a dossier by ``entity_id`` or ``card_id``; each
-        further hop follows the card's L3 relation targets, so an anchored
-        entity expands to its ability/skill/term neighbours. ``max_hops=2``
-        (the default) is the supported two-hop expansion, and
-        ``max_dossiers`` bounds the whole result.
-        """
-        if not self._has_structured_tables or max_hops < 0 or max_dossiers <= 0:
-            return ()
-        frontier = sorted({eid for eid in entity_ids if eid})
-        if not frontier:
-            return ()
-        seen_cards: set[str] = set()
-        ordered: list[KnowledgeDossier] = []
-        for hop in range(max_hops + 1):
-            rows = self._load_dossier_rows(frontier)
-            next_frontier: set[str] = set()
-            for row in rows:
-                card_id = str(row["card_id"])
-                if card_id in seen_cards:
-                    continue
-                seen_cards.add(card_id)
-                dossier = self._dossier_from_row(row)
-                ordered.append(dossier)
-                if hop < max_hops:
-                    next_frontier.update(
-                        rel.target for rel in dossier.relations if rel.target
-                    )
-                if len(ordered) >= max_dossiers:
-                    return tuple(ordered)
-            frontier = sorted(next_frontier - seen_cards)
-            if not frontier:
-                break
-        return tuple(ordered)
+            rows.extend(self._conn.execute(
+                "SELECT entity_id, entity_type, field_role, name_zh, name_en, pronoun "
+                f"FROM kb_dossiers WHERE entity_id IN ({placeholders}) "
+                "AND pronoun != '' ORDER BY entity_id, card_id",
+                chunk,
+            ))
+        return tuple(rows)
 
     def resolve_entity_ids_for_surfaces(
         self,

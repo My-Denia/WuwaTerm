@@ -4557,14 +4557,9 @@ def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
         # Official compound phrase verified by the corpus.
         phrases = reader.query_phrases("风卫队巡查官守护此处。")
         assert any(phrase.phrase_zh == "风卫队巡查官" for phrase in phrases)
-        # Two-hop dossier expansion from an anchored entity.
-        dossiers = reader.query_dossiers_for_entities(["resonator:1001"], max_hops=2)
-        assert any(dossier.card_id == "role:1001" for dossier in dossiers)
-        assert len(dossiers) >= 3
-        capped = reader.query_dossiers_for_entities(
-            ["resonator:1001"], max_hops=2, max_dossiers=2
-        )
-        assert len(capped) == 2
+        rows = reader.query_entity_pronouns(["role:1001", "resonator:1001", "resonator:1001"])
+        assert [(r["entity_id"], r["pronoun"]) for r in rows] == [("resonator:1001", "she/her")]
+        assert reader.query_entity_pronouns(["role:1001"]) == ()
         # Native zh-Hant alias hit on the existing resonator entity (清風 folds to
         # the ordinary word 清风, so like 清风 it requires domain context).
         assert reader.query("清風") == ()
@@ -4595,7 +4590,7 @@ def test_legacy_v5_artifact_without_structured_tables_still_serves(tmp_path: Pat
         assert reader.query_surface_prior("清風") == ()
         assert reader.is_negative_shield("聲優甲") == "none"
         assert reader.query_phrases("风卫队巡查官") == ()
-        assert reader.query_dossiers_for_entities(["resonator:1001"]) == ()
+        assert reader.query_entity_pronouns(["resonator:1001"]) == ()
 
     # The metadata still claims the current builder, so verification must
     # report the missing tables instead of silently accepting the artifact.
@@ -4677,7 +4672,7 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
         assert reader.query_surface_prior("任何") == ()
         assert reader.is_negative_shield("任何") == "none"
         assert reader.query_phrases("任何文本") == ()
-        assert reader.query_dossiers_for_entities(["resonator:1603"]) == ()
+        assert reader.query_entity_pronouns(["resonator:1603"]) == ()
 
 
 def test_combat_properties_and_player_expressions_need_independent_game_evidence(tmp_path: Path):

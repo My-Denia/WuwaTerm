@@ -1047,6 +1047,7 @@ class CompactDomainKnowledgeRender:
     # ``source=target`` line.
     background_facts: tuple[StructuredEntityFact, ...] = ()
     admitted_references: tuple[TermReference, ...] | None = None
+    selections: _PromptReferenceSelections | None = field(default=None, repr=False, compare=False)
 
     def retrieved_from(
         self, candidates: Sequence[DomainKnowledgeCandidate],
@@ -1225,6 +1226,7 @@ def render_compact_domain_knowledge(
     templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
     source_text: str = "",
     structured_facts: Sequence[StructuredEntityFact] = (),
+    _verified_surfaces: frozenset[str] = frozenset(),
 ) -> CompactDomainKnowledgeRender:
     """Render the immutable final compact KB block for one request.
 
@@ -1258,7 +1260,7 @@ def render_compact_domain_knowledge(
         surface = group_facts[0].surface
         if not hint:
             continue
-        if source_text and find_surface_span(
+        if source_text and surface not in _verified_surfaces and find_surface_span(
             source_text, surface_forms(surface, group_facts[0].entity_type)
         ) is None:
             continue
@@ -1407,6 +1409,9 @@ def non_official_entity_profiles(
 
 @dataclass(frozen=True, slots=True)
 class _PromptReferenceSelections:
+    locked_text: str
+    locks: tuple[tuple[str, str, str], ...]
+    to_chinese: bool
     coerced_refs: tuple[TermReference, ...]
     global_refs: tuple[TermReference, ...]
     scoped_refs: tuple[TermReference, ...]
@@ -1502,6 +1507,9 @@ def _prompt_reference_selections(
         for occ in reference.occurrences
     )
     return _PromptReferenceSelections(
+        locked_text=locked_text,
+        locks=tuple(locks),
+        to_chinese=to_chinese,
         coerced_refs=coerced_refs,
         global_refs=global_refs,
         scoped_refs=scoped_refs,
@@ -1717,6 +1725,7 @@ def assemble_domain_knowledge(
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
     confirmed_spans: set[tuple[int, int]] = set()
     evidence = None
+    selections = None
     if merged_kb or atomic_facts:
         evidence = PromptEvidence(source_text, single_newline_paragraphs)
         selections = _prompt_reference_selections(
@@ -1749,16 +1758,20 @@ def assemble_domain_knowledge(
     # Background facts require a confirmed surface, not a list of every
     # occurrence. A bare substring never supplies confirmation.
     anchored = {fact.surface for fact in structured_facts if fact.anchored}
+    verified: set[str] = set()
     if anchored:
         confirmed = {
             surface
             for ref, (start, end) in _admitted_occurrences(refs, segment_offsets, len(source_text))
             for surface in (ref.source, ref.en, ref.zh, source_text[start:end])
         }
-        confirmed.update(
-            surface for surface in anchored.intersection(locked_surfaces)
-            if find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
-        )
+        for surface in anchored.intersection(locked_surfaces):
+            span = find_surface_span(source_text, (surface, *plural_forms(surface)))
+            if span is not None:
+                confirmed.add(surface)
+                # A plural match still needs the entity-specific inflection check.
+                if span[1] - span[0] == len(surface):
+                    verified.add(surface)
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
         )
@@ -1776,8 +1789,9 @@ def assemble_domain_knowledge(
         templates=templates,
         source_text=source_text,
         structured_facts=structured_facts,
+        _verified_surfaces=frozenset(verified),
     )
-    return replace(kb_render, admitted_references=refs)
+    return replace(kb_render, admitted_references=refs, selections=selections)
 
 
 def _context_prompt_parts(
@@ -2272,11 +2286,20 @@ def build_translation_prompt(
             ),
             templates=plan.prompt_templates,
         )
-    selections = _prompt_reference_selections(
-        plan.locked_text, plan.locks,
-        kb_render.admitted_references if kb_render.admitted_references is not None else plan.references,
-        to_chinese=plan.to_chinese,
-    )
+    refs = kb_render.admitted_references
+    if refs is None:
+        refs = plan.references
+    selections = kb_render.selections
+    if (
+        selections is None
+        or selections.locked_text != plan.locked_text
+        or selections.locks != plan.locks
+        or selections.to_chinese != plan.to_chinese
+        or selections.coerced_refs != refs
+    ):
+        selections = _prompt_reference_selections(
+            plan.locked_text, plan.locks, refs, to_chinese=plan.to_chinese,
+        )
     coerced_refs = selections.coerced_refs
     # Identity pairs are never rendered, so they must not pull the scope block
     # in either; ``format_scoped_reference_lines`` validates ranges itself.
