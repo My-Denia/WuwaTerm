@@ -268,7 +268,9 @@ export type WorkbenchSnapshot = {
   contextTrimmed: boolean;
   error: ErrorState;
   pairTranslating: number | null;
+  /** 64-character SHA-256 digest of the imported canonical workfile (or `null` / `""`), never full workfile JSON. */
   importedCanonical: string | null;
+  /** 64-character SHA-256 digest of the last saved/downloaded canonical workfile (or `null` / `""`), never full workfile JSON. */
   downloadedCanonical: string | null;
   run: RunState;
   now: number;
