@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
+from contextlib import closing
 from dataclasses import replace
 import json
 from pathlib import Path
+import sqlite3
 
 import pytest
 
+from tests.conftest import make_terms_db, provenance
+from wuwaterm.application import inspect_knowledge
 from wuwaterm.constants import KNOWLEDGE_ARCHIVE_TABLE_PATHS
 from wuwaterm.knowledge_archive import (
     extract_knowledge_archive,
@@ -15,10 +19,13 @@ from wuwaterm.knowledge_archive import (
     iter_multitext,
     render_compact_card,
 )
+from wuwaterm.knowledge_builder import EntitySpec, create_knowledge_database
 from wuwaterm.knowledge_mining import (
     classify_key_family,
     mine_aligned_corpus,
 )
+from wuwaterm.knowledge_runtime import KnowledgeRuntime
+from wuwaterm.lookup import TermService
 
 
 def _write_json(path: Path, payload: object) -> None:
@@ -544,7 +551,7 @@ def test_role_evidence_and_official_plot_synopses(tmp_path: Path) -> None:
         "roleskillfighttrick": [{"RoleId": 17, "SkillDesc": [42]}],
         "skillinput": [{"Id": 42, "Description": "trick"}],
         "skillbranch": [{"Id": 43, "Name": "branch", "Desc": "mode"}],
-        "favorword": [{"RoleId": 17, "Content": k} for k in ("line", "grunt", "pause", "effort")],
+        "favorword": [{"RoleId": 17, "Content": k} for k in ("line", "grunt", "hant", "pause", "effort")],
         "questtreenode": [{"Id": 11, "QuestArray": [801], "Name": "quest", "Summary": "summary"}],
         "questreviewnode": [
             {"Id": 11, "Title": "review", "Brief": "brief", "Desc": "desc", "SuccessorNodeId": 12},
@@ -556,6 +563,7 @@ def test_role_evidence_and_official_plot_synopses(tmp_path: Path) -> None:
     texts = {
         "role": "清风", "trick": "长按攻击", "branch": "震谐", "mode": "切换共鸣模态",
         "line": "前往<te href=123>今州</te>。", "grunt": "<te href=456>（语气词）</te>",
+        "hant": "<te href=457>（語氣詞）</te>",
         "pause": "<te href=789>……</te>", "effort": "<te href=999>(Effort sound)</te>",
         "quest": "序章", "summary": "完整故事" * 320, "review": "回顾", "brief": "概要",
         "desc": "故事正文", "next": "后续", "Quest_801_Tip_1": "任务步骤",
@@ -578,3 +586,36 @@ def test_role_evidence_and_official_plot_synopses(tmp_path: Path) -> None:
     assert [s["zh-Hans"] for s in review.semantics] == ["概要", "故事正文"]
     assert review.relations == [{"type": "successor", "target": "quest_review:12"}]
     assert not cards["quest_review:12"].relations
+
+
+def test_plot_titles_are_inspectable_without_becoming_translation_terms(tmp_path: Path) -> None:
+    root = _build_fixture_root(tmp_path)
+    _write_json(root / KNOWLEDGE_ARCHIVE_TABLE_PATHS["questtreenode"], [
+        {"Id": 7, "QuestArray": [1, 2], "Name": "tree", "Summary": "summary"},
+    ])
+    _write_json(root / KNOWLEDGE_ARCHIVE_TABLE_PATHS["questreviewnode"], [
+        {"Id": 8, "Title": "review"},
+    ])
+    for lang, names in (
+        ("zh-Hans", ("花束", "宝石")), ("zh-Hant", ("花束", "寶石")), ("en", ("Bouquet", "Gem")),
+    ):
+        _write_json(root / "Textmaps" / lang / "multi_text/MultiText.json", [
+            {"Id": key, "Content": value, "RedirectDbIndex": 0}
+            for key, value in (("tree", names[0]), ("review", names[1]), ("summary", "Story"))
+        ])
+    archive = extract_knowledge_archive(root)
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    create_knowledge_database(
+        kb, terms_db_revision=make_terms_db(db), source_provenance=provenance(),
+        entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),),
+        aliases=(), contexts=(), relations=(), archive=archive,
+        mining=mine_aligned_corpus(root, archive.cards),
+    )
+    with closing(sqlite3.connect(kb)) as conn:
+        for table in ("kb_entities", "kb_short_ngrams", "kb_fts_trigram", "kb_surface_prior"):
+            assert not conn.execute(
+                f"SELECT 1 FROM {table} WHERE entity_id IN ('quest_tree:7', 'quest_review:8')"
+            ).fetchone()
+    with closing(TermService(db)) as service, closing(KnowledgeRuntime(kb)) as runtime:
+        for title, expected in (("花束", "quest_tree:7"), ("寶石", "quest_review:8"), ("gem", "quest_review:8")):
+            assert [d.card_id for d in inspect_knowledge(service, runtime, title).dossiers] == [expected]

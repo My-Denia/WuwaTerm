@@ -396,6 +396,9 @@ CREATE TABLE IF NOT EXISTS kb_dossiers (
 
 CREATE INDEX IF NOT EXISTS idx_kb_dossiers_entity ON kb_dossiers(entity_id);
 CREATE INDEX IF NOT EXISTS idx_kb_dossiers_type_role ON kb_dossiers(entity_type, field_role);
+CREATE INDEX IF NOT EXISTS idx_kb_plot_zh ON kb_dossiers(name_zh, card_id) WHERE entity_type = 'plot_quest';
+CREATE INDEX IF NOT EXISTS idx_kb_plot_hant ON kb_dossiers(name_hant, card_id) WHERE entity_type = 'plot_quest';
+CREATE INDEX IF NOT EXISTS idx_kb_plot_en ON kb_dossiers(name_en COLLATE NOCASE, card_id) WHERE entity_type = 'plot_quest';
 
 CREATE TABLE IF NOT EXISTS kb_surface_prior (
   surface TEXT NOT NULL COLLATE NOCASE,
@@ -1852,7 +1855,12 @@ class KnowledgeBaseReader:
                         prev = best_by_entity.get(entity_id)
                         if prev is None or score < prev[0] or (score == prev[0] and rid < prev[1]):
                             best_by_entity[entity_id] = (score, rid)
-                except sqlite3.OperationalError:
+                except sqlite3.OperationalError as exc:
+                    # Even a quoted probe can be truncated at an embedded NUL.
+                    # Other failures must reach the runtime's cache guard.
+                    message = str(exc)
+                    if message != "unterminated string" and not message.startswith("fts5: syntax error"):
+                        raise
                     cache[ckey] = ()
                     continue
                 if not best_by_entity:

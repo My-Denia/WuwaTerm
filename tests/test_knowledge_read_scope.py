@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import os
-from contextlib import contextmanager
+import sqlite3
+from contextlib import closing, contextmanager
 from pathlib import Path
 
 import pytest
@@ -125,6 +126,41 @@ def test_a_replaced_knowledge_db_is_read_from_the_next_batch_on(tmp_path: Path) 
             os.replace(update, kb)
             assert read() == ["Glacio"]
         assert read() == ["Frost"]
+    finally:
+        runtime.close()
+        service.close()
+
+
+@pytest.mark.parametrize("missing_table", [False, True], ids=["miss", "missing-table"])
+def test_only_successful_fts_misses_are_cacheable(tmp_path: Path, missing_table: bool) -> None:
+    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
+    revision = make_terms_db(db)
+    make_knowledge_db(
+        kb, terms_db_revision=revision,
+        entities=(EntitySpec("element:glacio", "element", "fixture", "2", "冷凝", "Glacio"),),
+    )
+    service = TermService(db)
+    runtime = KnowledgeRuntime(kb)
+    try:
+        with runtime.read_session(service), runtime._query_session(service) as (reader, rev):
+            # Break the index after validation so the MATCH itself fails.
+            if missing_table:
+                with closing(sqlite3.connect(kb)) as conn:
+                    conn.execute("DROP TABLE kb_fts_trigram")
+            scope = KnowledgeReadScope(cache_revision=rev)
+            with scope.track():
+                result = runtime.query_candidates_with_revision(
+                    service, '"Unknown phrase"', source_to_chinese=True
+                )
+            assert result.candidates == ()
+            cache = reader._fts_session_cache()
+            if missing_table:
+                assert not scope.cacheable
+                assert cache == {}
+                assert runtime._reader is None
+            else:
+                assert scope.cacheable
+                assert cache and all(rows == () for rows in cache.values())
     finally:
         runtime.close()
         service.close()
