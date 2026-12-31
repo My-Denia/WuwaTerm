@@ -95,23 +95,23 @@ export function useCanonicalAndLeaveGuard(options: {
   useEffect(() => {
     const previous = markers.current;
     markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    if (current && !needsValue) {
-      if (!localDraftEnabled && result && result.value !== null) {
-        setResult(prev => dropCanonicalValue(prev));
-      }
-      return;
-    }
-    const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
+    const shouldDropValue = !localDraftEnabled && result !== null && result.value !== null;
+    if (current && !needsValue && !shouldDropValue) return;
+    const immediate = !input || needsValue || shouldDropValue || previous.importedCanonical !== importedCanonical
       || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (!input) return setResult(null);
+      if (current && !needsValue) {
+        setResult(prev => dropCanonicalValue(prev));
+        return;
+      }
       // Leave the conservative page-only/diverged view in place. Draft
       // persistence always needs the actual bytes at this idle boundary.
       const previousDigest = result ? { input: result.input, value: result.digest } : null;
       if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
         if (!baseline && result) setResult(null);
-        else if (result && result.value !== null) setResult(prev => dropCanonicalValue(prev));
+        else if (shouldDropValue) setResult(prev => dropCanonicalValue(prev));
         return;
       }
       const nextPromise = localDraftEnabled
