@@ -1,8 +1,9 @@
 // A v8 container may carry any historical translation_state. Only the
 // shared reader migrates one. Each file written now uses occurrence ids.
+import { STATE_VERSION } from './editor-kernel.js';
 import { Document, type Ref } from './ownership.ts';
 
-export const STATE_VERSION = 3;
+export { STATE_VERSION };
 type Span = [number, number];
 export type TranslationState = {
   version: typeof STATE_VERSION;

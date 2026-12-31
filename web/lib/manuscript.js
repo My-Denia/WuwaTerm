@@ -5,8 +5,7 @@
 // v5 (contracts/manuscript-v5/SPEC.md) adds `review_features`, the `ambiguous_mention` reason and gap-tolerant segment records.
 // v6 adds the format envelope and paragraph protection, v7 adds character profiles.
 // Only v8 is written. Its translation state comes from the shared text kernel.
-import { Document } from './ownership.ts';
-import { decodeState, encodeState, STATE_VERSION } from './ownership-state.ts';
+import { editorKernel, openManuscript, STATE_VERSION } from './editor-kernel.js';
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
@@ -1052,9 +1051,16 @@ function writeWorkfile(input, limited, fromEditor) {
 /** @param {ParsedWorkfile} file */
 function migratedState(file) {
   const { source, target, alignments, translation_state: state, paragraph_protection: entries } = file;
-  let doc = decodeState(state, source, target);
-  const version = doc ? /** @type {{version: number}} */ (state).version : null;
-  if (!doc) {
+  const kernel = editorKernel();
+  let snapshot;
+  let version = null;
+  if (object(state)) {
+    try {
+      [snapshot] = openManuscript(source, target, { state });
+      version = state.version;
+    } catch { /* Recover from the validated texts and explicit links below. */ }
+  }
+  if (!snapshot) {
     // Only completed reviews of the actual text can confirm an explicit pair.
     /** @type {[number, number][]} */
     const approved = [];
@@ -1068,10 +1074,10 @@ function migratedState(file) {
         }
       }
     }
-    doc = Document.reopen(source, target, alignments, approved);
+    [snapshot] = openManuscript(source, target, { alignments, confirmed: approved });
   }
-  if (entries?.length) doc = doc.change({ op: 'restore_protection', entries, version });
-  return encodeState(doc, false);
+  if (entries?.length) [snapshot] = kernel.manuscript(snapshot, { op: 'restore_protection', entries, version });
+  return kernel.manuscript(snapshot, { op: 'save', draft: false })[1][1];
 }
 
 /** @param {readonly string[]} a @param {readonly string[]} b @returns {boolean} */

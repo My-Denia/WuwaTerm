@@ -1,6 +1,6 @@
 // Both editors own their native text and selection. Only a transaction's
 // scalar delta crosses the WASM boundary. History retains snapshot references.
-import { editorKernel } from './structure-worker-client.ts';
+import { editorKernel, openManuscript } from './editor-kernel.js';
 import type { ManuscriptSnapshot } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
@@ -74,10 +74,6 @@ type Overview = Readonly<{
 }>;
 type Texts = { source: string; target: string };
 
-function key() {
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-}
-
 export class Document {
   readonly source: string;
   readonly target: string;
@@ -109,9 +105,8 @@ export class Document {
   get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
   get planned() { return this.#plan ??= this.query<Plan>({ op: 'plan' }); }
   static open(source: string, target: string, fields: object) {
-    const [snapshot, [info]] = editorKernel().manuscript<Info, null>(null,
-      { op: 'open', key: key(), source, target, ...fields });
-    return new Document({ source, target }, snapshot!, info!);
+    const [snapshot, info] = openManuscript<Info>(source, target, fields);
+    return new Document({ source, target }, snapshot, info);
   }
   static reopen(
     source: string, target: string, alignments: readonly AlignmentRow[] | null = null,
