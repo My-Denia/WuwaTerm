@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import sqlite3
@@ -21,6 +22,7 @@ from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
+    ENTITY_TYPE_POLICIES,
     DomainKnowledgeCandidate,
     evaluate_knowledge_admission,
     is_single_cjk_char,
@@ -508,6 +510,44 @@ def _synthetic_kb(tmp_path: Path):
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
     )
     return data_dir, terms_db, kb_path, revision
+
+
+def test_builder_entity_types_have_explicit_policies():
+    """Cover declarations even when the synthetic data lacks the source table."""
+    from wuwaterm import knowledge_archive, knowledge_builder
+
+    declared: set[str] = set()
+
+    def collect(value: ast.expr) -> None:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            declared.add(value.value)
+        elif isinstance(value, ast.IfExp):
+            collect(value.body)
+            collect(value.orelse)
+
+    constructors = {"_TableSpec", "EntitySpec", "add_bilingual_entity", "EntityCard"}
+    for module in (knowledge_builder, knowledge_archive):
+        tree = ast.parse(Path(module.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            match node:
+                case ast.Call(func=ast.Name(id=name)) if name in constructors:
+                    if len(node.args) >= 2:
+                        collect(node.args[1])
+                    for kw in node.keywords:
+                        if kw.arg == "entity_type":
+                            collect(kw.value)
+                case ast.Assign(targets=[ast.Name(id="entity_type")]):
+                    collect(node.value)
+                case ast.For(target=ast.Tuple(elts=targets), iter=ast.Tuple() | ast.List()):
+                    for index, target in enumerate(targets):
+                        if isinstance(target, ast.Name) and target.id == "entity_type":
+                            for row in node.iter.elts:
+                                if isinstance(row, (ast.Tuple, ast.List)):
+                                    collect(row.elts[index])
+
+    # Exercise all three archive declaration forms, including both conditional branches.
+    assert {"animal", "lore_term", "lore_doc", "lore_story", "lore_item"} <= declared
+    assert not declared - ENTITY_TYPE_POLICIES.keys()
 
 
 def test_terms_db_revision_matches_lookup_identity(tmp_path: Path):

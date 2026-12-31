@@ -144,7 +144,6 @@ _WUWA_GAME_TITLE_RE = re.compile(
 # Compact Wuthering Waves domain markers (deliberately excluding out-of-KB
 # gacha/client/cross-game system words such as 抽卡/保底/星声/体力/帧率/手柄/
 # 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
-COMBAT_CONTEXT_TYPES = frozenset({"property", "community_expression"})
 _WUWA_COMBAT_MARKERS = (
     "震谐", "集谐", "谐度破坏", "七丘", "梦州", "拉海洛",
     "鸣潮", "声骸", "共鸣者", "共鸣技能", "共鸣解放", "共鸣回路", "共鸣链",
@@ -230,10 +229,72 @@ _PROMPT_NON_AUTHORIZING_LATIN_SURFACES: frozenset[str] = (
     (_WUWA_DOMAIN_LATIN_UNAMBIGUOUS - _PROMPT_WUWA_DOMAIN_LATIN_MARKERS)
     | _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY
 )
-_PROMPT_NON_AUTHORIZING_ENTITY_TYPES: frozenset[str] = frozenset(
-    {"item", "role_tag", "term", "speaker", "exploration_tool", "official_phrase", "mentioned_npc"}
-    | COMBAT_CONTEXT_TYPES
-)
+
+
+@dataclass(frozen=True, slots=True)
+class EntityTypePolicy:
+    index_mode: Literal["full", "exact", "archive", "shield"] = "full"
+    index_cjk_stem: bool = False
+    blocks_stem: bool = True
+    context_gate: Literal["none", "domain", "combat"] = "none"
+    can_authorize_domain: bool = True
+    prose_translation_eligible: bool = True
+    late_supplement: bool = False
+    profile_eligible: bool = True
+    surface_kind: Literal["name", "phrase", "description"] = "name"
+    weapon_bonus: float = 0
+    resonator_bonus: float = 0
+    echo_boss_bonus: float = 0
+    place_bonus: float = 0
+    match_weapon_subtype: bool = False
+    match_sonata_pieces: bool = False
+    has_element_relation: bool = False
+
+
+_STANDARD = EntityTypePolicy()
+_STEM = EntityTypePolicy(index_cjk_stem=True)
+_RESONATOR = replace(_STEM, resonator_bonus=0.0045, has_element_relation=True)
+_COMBAT = EntityTypePolicy(index_mode="exact", context_gate="combat", can_authorize_domain=False)
+ENTITY_TYPE_POLICIES = {
+    **dict.fromkeys((
+        "element", "influence", "resonant_chain", "skill",
+        "resonance_ability", "combat_skill", "lore_story", "lore_item", "outfit",
+        "lore_tip", "geography", "echo", "animal", "lore_term", "lore_doc", "player_title",
+    ), _STANDARD),
+    **dict.fromkeys(("area", "country"), replace(_STEM, place_bonus=0.0040)),
+    "monster": replace(_STEM, echo_boss_bonus=0.0045, has_element_relation=True),
+    "resonator": _RESONATOR,
+    "weapon": replace(_STEM, match_weapon_subtype=True),
+    "weapon_passive": EntityTypePolicy(weapon_bonus=0.0025),
+    "sonata_fetter": replace(_STEM, match_sonata_pieces=True),
+    **dict.fromkeys(("item", "role_tag", "speaker"), EntityTypePolicy(can_authorize_domain=False)),
+    "term": replace(_STEM, can_authorize_domain=False),
+    "property": _COMBAT,
+    "community_expression": _COMBAT,
+    "exploration_tool": EntityTypePolicy(
+        index_mode="exact", blocks_stem=False, context_gate="domain",
+        can_authorize_domain=False, late_supplement=True,
+    ),
+    "mentioned_npc": EntityTypePolicy(
+        index_mode="exact", blocks_stem=False, context_gate="domain", can_authorize_domain=False,
+    ),
+    "official_phrase": EntityTypePolicy(surface_kind="phrase", context_gate="domain", can_authorize_domain=False),
+    "echo_skill": EntityTypePolicy(surface_kind="description", echo_boss_bonus=0.0035, prose_translation_eligible=False),
+    "cv": EntityTypePolicy(index_mode="shield", prose_translation_eligible=False, can_authorize_domain=False),
+    "combat_actor": replace(
+        _RESONATOR, prose_translation_eligible=False, profile_eligible=False, can_authorize_domain=False,
+    ),
+    "plot_quest": EntityTypePolicy(index_mode="archive", prose_translation_eligible=False),
+}
+
+
+def entity_policy(entity_type: str, trust_tier: str = "") -> EntityTypePolicy:
+    # Preserve the v6 on-disk and public query category for non-playable labels.
+    if entity_type == "resonator" and trust_tier == "official_derived":
+        return ENTITY_TYPE_POLICIES["combat_actor"]
+    # Readers and callers can supply custom categories. Production builds check registration.
+    return ENTITY_TYPE_POLICIES.get(entity_type, _STANDARD)
+
 
 _WEAPON_SUBTYPE_TOKEN_MAP: dict[str, str] = {
     "长刃": "broadblade",
@@ -336,6 +397,10 @@ class DomainKnowledgeCandidate:
     graph_anchor_count: int = 0
     requires_domain_context: bool = False
 
+    @property
+    def policy(self) -> EntityTypePolicy:
+        return entity_policy(self.entity_type, self.trust_tier)
+
     def __post_init__(self) -> None:
         if self.lock_eligible is not False:
             raise ValueError("DomainKnowledgeCandidate.lock_eligible must always be False")
@@ -427,7 +492,7 @@ def _strip_leading_article(name: str) -> str:
 
 def is_fragment_alias_candidate(candidate: DomainKnowledgeCandidate) -> bool:
     """True when an auto-derived alias candidate's surface is a strict fragment of its full official name."""
-    if candidate.entity_type in ("echo_skill", "official_phrase"):
+    if candidate.policy.surface_kind != "name":
         return False
     if candidate.trust_tier == "community_curated":
         return False
@@ -463,7 +528,7 @@ def _candidate_spans_lowercase_for_capitalized_official(
 ) -> bool:
     """True when every uncovered source span of an entity soft candidate is lowercase English
     while the official English name contains an uppercase letter."""
-    if candidate.entity_type == "official_phrase" or not candidate.en:
+    if candidate.policy.surface_kind == "phrase" or not candidate.en:
         return False
     if not any(ch.isupper() for ch in candidate.en):
         return False
@@ -949,7 +1014,7 @@ def _is_term_styled_compound_official_phrase(
     English rendering must be capitalized (so mixed-case ordinary phrases
     like ``certain Resonators`` never relax across paragraphs).
     """
-    if candidate.entity_type != "official_phrase":
+    if candidate.policy.surface_kind != "phrase":
         return False
     surface = candidate.source_surface.strip()
     if not surface or is_homograph_risk_surface(surface):
@@ -1047,10 +1112,10 @@ def _prompt_candidate_has_domain_context(
                 marked
                 and (
                     has_wuwa_domain_marker(
-                        masked, prompt_only=True, combat_only=candidate.entity_type in COMBAT_CONTEXT_TYPES
+                        masked, prompt_only=True, combat_only=candidate.policy.context_gate == "combat"
                     )
                     or (
-                        candidate.entity_type not in COMBAT_CONTEXT_TYPES
+                        candidate.policy.context_gate != "combat"
                         and is_canonical_official_surface(candidate)
                         and has_wuwa_domain_marker(
                             candidate.source_surface, prompt_only=True
@@ -1406,9 +1471,8 @@ def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
     # itself or for other candidates.
     return (
         candidate.requires_domain_context
-        or candidate.entity_type in COMBAT_CONTEXT_TYPES
+        or candidate.policy.context_gate != "none"
         or is_homograph_risk_surface(candidate.source_surface)
-        or candidate.entity_type in ("exploration_tool", "official_phrase", "mentioned_npc")
     )
 
 
@@ -1463,7 +1527,7 @@ def _is_gloss_grounded_alias(candidate: DomainKnowledgeCandidate) -> bool:
     """
     if candidate.evidence_tier != "exact_alias":
         return False
-    if candidate.entity_type in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES:
+    if not candidate.policy.can_authorize_domain:
         return False
     if not candidate.en.strip() or not candidate.context_gloss.strip():
         return False
@@ -1497,7 +1561,7 @@ def _can_authorize_prompt_context(
     """
     return (
         candidate.evidence_tier in ("exact_surface", "exact_alias")
-        and candidate.entity_type not in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES
+        and candidate.policy.can_authorize_domain
         and not candidate_needs_domain_context(candidate)
         and is_canonical_official_surface(candidate)
         and is_prompt_authorizing_surface(candidate.source_surface)
@@ -1510,7 +1574,7 @@ def archive_anchor_surfaces(
     """Only independently authorizing official entities can anchor a dossier."""
     return tuple(
         c.source_surface for c in candidates
-        if c.entity_type != "official_phrase" and _can_authorize_prompt_context(c)
+        if _can_authorize_prompt_context(c)
     )
 
 
@@ -1864,7 +1928,7 @@ def evaluate_knowledge_admission(
     raw_candidates = (
         # PhantomSkill has no name pair. Its two display fields are clipped
         # descriptions for lookup, never bilingual names for translation.
-        [c for c in candidates if not prose_translation or c.entity_type != "echo_skill"]
+        [c for c in candidates if not prose_translation or c.policy.prose_translation_eligible]
         if text
         and max_candidates > 0
         and max_scalars > 0
@@ -1927,7 +1991,7 @@ def evaluate_knowledge_admission(
     # budget and can never displace or re-order original candidates.
     ordered_candidates = sorted(
         category_candidates,
-        key=lambda item: (item.entity_type == "exploration_tool", _candidate_sort_key(item)),
+        key=lambda item: (item.policy.late_supplement, _candidate_sort_key(item)),
     )
     # Resolve lock/conflict-filtered uncovered spans and evidence admission
     # once per candidate; aliases may only be trimmed by complete surfaces
@@ -2217,7 +2281,7 @@ def evaluate_knowledge_admission(
                     norm_index=norm_index,
                     confirmed_cover_spans=confirmed_cover_spans,
                     known_evidence_spans=(
-                        phrase_evidence if candidate.entity_type == "official_phrase"
+                        phrase_evidence if candidate.policy.surface_kind == "phrase"
                         else known_evidence_spans
                     ),
                     reliable_evidence=reliable_evidence,
@@ -2438,114 +2502,54 @@ def _span_has_full_boundaries(text: str, span: tuple[int, int]) -> bool:
     return _span_has_word_boundaries(text, start, end)
 
 
-def match_exploration_tool_candidates(
+def exact_supplements(
     text: str,
-    tools: Iterable[tuple[str, str, str, TrustTier]],
-    *,
-    locked_surfaces: Collection[str] = (),
-    reference_surfaces: Collection[str] = (),
-    source_to_chinese: bool | None = None,
-) -> tuple[DomainKnowledgeCandidate, ...]:
-    """Produce raw exploration-tool candidates from whole-name matches.
+    matches: Iterable[tuple[str, str, str, str, TrustTier]],
+    blocked: Collection[str],
+    source_to_chinese: bool | None,
+) -> list[DomainKnowledgeCandidate]:
+    """Keep independent whole names before admission can spend any budget.
 
-    This is matching only: no domain-context, budget, or admission decisions
-    happen here. ``evaluate_knowledge_admission`` remains the single gate
-    for original and tool candidates alike (tools sorted last there). Spans
-    nested inside a longer tool name are dropped here, before any budget is
-    spent, so a long name that later fails the budget never falls back to
-    its nested short name, while an independent short mention survives.
-    Locked/reference-covered spans are dropped here as span coverage, not
-    as a second admission gate.
+    Both languages must survive until admission. A lowercase English hit can
+    fail while the Chinese name of the same entity is still usable.
     """
-    if not text:
-        return ()
     index = build_normalized_index(text)
-    blocked = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
     occupied = _occupied_spans(text, index, blocked)
-
     raw: list[DomainKnowledgeCandidate] = []
-    for entity_id, zh, en, trust_tier in tools:
-        for surface, is_zh_surface in ((zh, True), (en, False)):
-            if source_to_chinese is not None and is_zh_surface == source_to_chinese:
+    for entity_id, kind, zh, en, tier in matches:
+        for surface, chinese in ((zh, True), (en, False)):
+            if chinese == source_to_chinese:
                 continue
-            spans = _full_surface_name_spans(text, index, surface)
+            # An unbounded short homograph (感知 as a verb) is not a name.
+            risky = chinese and is_homograph_risk_surface(surface)
             spans = tuple(
-                span for span in spans if not (occupied and _is_span_covered(span, occupied))
+                (start, end) for start, end in _full_surface_name_spans(text, index, surface)
+                if not _is_span_covered((start, end), occupied)
+                and not (risky and (
+                    (start and is_single_cjk_char(text[start - 1]))
+                    or (end < len(text) and is_single_cjk_char(text[end]))
+                ))
             )
-            if is_zh_surface and is_homograph_risk_surface(surface):
-                # An ordinary short Chinese word (感知 as a verb) embedded in a
-                # continuous Han run has no boundary evidence of naming the
-                # tool; abstain there. Quotes, punctuation, Latin neighbors,
-                # or text edges are independent boundary evidence and keep it.
-                # This intentionally misses some true mentions without bounds.
-                spans = tuple(
-                    span
-                    for span in spans
-                    if (
-                        span[0] == 0
-                        or not is_single_cjk_char(text[span[0] - 1])
-                    )
-                    and (
-                        span[1] >= len(text)
-                        or not is_single_cjk_char(text[span[1]])
-                    )
-                )
-            if not spans:
-                continue
-            raw.append(
-                DomainKnowledgeCandidate(
-                    entity_id=entity_id,
-                    source_surface=surface,
-                    zh=zh,
-                    en=en,
-                    entity_type="exploration_tool",
-                    trust_tier=trust_tier,
-                    retrieval_channel="lexical_alias",
-                    score=0.0,
-                    context_gloss="",
-                    matched_source_spans=spans,
-                    evidence_tier="exact_surface",
-                    surface_coverage=1.0,
-                    matched_char_len=len(normalize_text(surface)),
-                    matched_probe_count=1,
-                    graph_anchor_count=0,
-                    requires_domain_context=True,
-                )
-            )
-    if not raw:
-        return ()
+            if spans:
+                raw.append(DomainKnowledgeCandidate(
+                    entity_id, surface, zh, en, kind, tier, "lexical_alias", 0.0,
+                    matched_source_spans=spans, matched_char_len=len(normalize_text(surface)),
+                    matched_probe_count=1, requires_domain_context=True,
+                ))
 
-    # Linear nested-span sweep: spans sorted by start (longer first at the
-    # same start); a span is nested only when an already-kept longer span
-    # fully contains it. Kept containers stay active while they can contain.
-    span_rows: list[tuple[int, int, int]] = []
-    for cand_idx, cand in enumerate(raw):
-        for span in cand.matched_source_spans:
-            span_rows.append((span[0], span[1], cand_idx))
-    span_rows.sort(key=lambda row: (row[0], -(row[1] - row[0])))
-    kept: set[tuple[int, tuple[int, int]]] = set()
-    active: list[tuple[int, int]] = []
-    for start, end, cand_idx in span_rows:
-        active = [(a_start, a_end) for a_start, a_end in active if a_end >= start]
-        if any(
-            a_start <= start and end <= a_end and (a_end - a_start) > (end - start)
-            for a_start, a_end in active
-        ):
-            continue
-        kept.add((cand_idx, (start, end)))
-        active.append((start, end))
-
-    survivors: list[DomainKnowledgeCandidate] = []
-    for cand_idx, cand in enumerate(raw):
-        kept_spans = tuple(
-            span for span in cand.matched_source_spans if (cand_idx, span) in kept
-        )
-        if kept_spans:
-            survivors.append(replace(cand, matched_source_spans=kept_spans))
-    # No per-entity dedup here: a longest-span pick now would discard the
-    # Chinese surface before shared admission can reject a lowercase
-    # English one. Admission dedups by entity only after a candidate passes.
-    return tuple(survivors)
+    # A nested short name cannot replace a longer name rejected on budget.
+    # For equal starts consider the longest first, preserving ties across entities.
+    spans_seen = {span for c in raw for span in c.matched_source_spans}
+    outer: set[tuple[int, int]] = set()
+    right = -1
+    for start, end in sorted(spans_seen, key=lambda span: (span[0], -span[1])):
+        if end > right:
+            outer.add((start, end))
+            right = end
+    return [
+        replace(c, matched_source_spans=kept) for c in raw
+        if (kept := tuple(span for span in c.matched_source_spans if span in outer))
+    ]
 
 
 def atomic_fact_paragraphs(

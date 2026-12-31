@@ -27,9 +27,9 @@ from typing import Literal, TypeVar, cast, overload
 from .cjk_span import fold_hant
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
-    COMBAT_CONTEXT_TYPES,
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
+    ENTITY_TYPE_POLICIES,
     DomainKnowledgeCandidate,
     EvidenceTier,
     KnowledgeDecisionReason,
@@ -37,7 +37,9 @@ from .domain_knowledge import (
     StructuredEntityFact,
     TRUST_TIERS,
     TrustTier,
+    entity_policy,
     evaluate_knowledge_admission,
+    exact_supplements,
     extract_weapon_subtype_cues,
     has_combat_context,
     has_query_domain_context,
@@ -46,7 +48,6 @@ from .domain_knowledge import (
     is_short_typed_query,
     is_single_cjk_char,
     is_weak_prose_latin_partial,
-    match_exploration_tool_candidates,
 )
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
@@ -140,6 +141,10 @@ def read_packaged_curated_aliases_bytes() -> bytes | None:
     return resource.read_bytes()
 
 
+def read_community_expressions() -> bytes:
+    return importlib.resources.files(__package__ or "wuwaterm").joinpath("community_expressions.json").read_bytes()
+
+
 def compute_kb_feature_fingerprint() -> str:
     """Compute canonical SHA-256 fingerprint of the active KB builder contract."""
     raw_bytes = read_packaged_curated_aliases_bytes()
@@ -149,6 +154,7 @@ def compute_kb_feature_fingerprint() -> str:
             "builder_version": KB_BUILDER_VERSION,
             "content_version": KB_CONTENT_VERSION,
             "curated_aliases_sha256": aliases_digest,
+            "community_expressions_sha256": hashlib.sha256(read_community_expressions()).hexdigest(),
             "schema_version": KB_SCHEMA_VERSION,
         },
         ensure_ascii=False,
@@ -245,6 +251,36 @@ EXPECTED_KB_TABLE_SHAPES = frozenset(
         EXPECTED_KB_CORE_TABLES,
     }
 )
+
+
+def validate_kb_table_set(
+    tables: set[str] | frozenset[str], metadata: Mapping[str, str], *, allow_v4: bool = False,
+) -> str | None:
+    """Return a schema error, recognizing v4 only for deployment drift diagnostics."""
+    version = metadata.get("kb_builder_version", "")
+    structured = EXPECTED_KB_STRUCTURED_TABLES & tables
+    if not structured and (version == KB_BUILDER_VERSION or EXPECTED_KB_ATOMIC_TABLES <= tables):
+        return "structured tables are missing"
+    if tables not in EXPECTED_KB_TABLE_SHAPES:
+        legacy = allow_v4 and version not in ("", KB_BUILDER_VERSION)
+        if not (
+            legacy and "dialogue_occurrence" not in tables
+            and tables | {"dialogue_occurrence"} in EXPECTED_KB_TABLE_SHAPES
+        ):
+            return f"table set mismatch: got {sorted(tables)}"
+    marker = metadata.get(KB_PARALLEL_CORPUS_METADATA_KEY)
+    if marker is not None:
+        if marker not in (KB_PARALLEL_CORPUS_INCLUDED, KB_PARALLEL_CORPUS_ABSENT):
+            return f"unsupported parallel_corpus: {marker!r}"
+        if (marker == KB_PARALLEL_CORPUS_INCLUDED) != ("parallel_text" in tables):
+            return f"parallel_corpus={marker!r} disagrees with the table set"
+    if (fingerprint := metadata.get("kb_feature_fingerprint")) and (
+        not EXPECTED_KB_ATOMIC_TABLES <= tables and fingerprint == compute_kb_feature_fingerprint()
+    ):
+        return "current knowledge database is missing atomic fact tables"
+    return None
+
+
 _TRUST_TIER_ORDER_SQL = (
     "CASE trust_tier "
     "WHEN 'official_authoritative' THEN 0 "
@@ -792,6 +828,8 @@ _CHANNEL_WEIGHTS: dict[RetrievalChannel, float] = {
     "graph_neighbor": 0.85,
 }
 _SQL_IN_CHUNK = 200
+_SUPPLEMENT_TYPES = tuple(k for k, v in ENTITY_TYPE_POLICIES.items() if v.late_supplement)
+
 _EVIDENCE_UNION_CHUNK = 50
 _EN_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['’-][A-Za-z0-9]+)*")
 
@@ -1022,11 +1060,6 @@ class _KeyAccum:
     has_short_ngram: bool = False
 
 
-def _is_combat_label(row: sqlite3.Row) -> bool:
-    """Combat labels remain searchable but cannot supply translation profiles."""
-    return row["entity_type"] == "resonator" and row["trust_tier"] == "official_derived"
-
-
 class _ThreadReadHandle:
     """One thread's read-only SQLite handle, released with the thread."""
 
@@ -1067,7 +1100,6 @@ class KnowledgeBaseReader:
         self._active_sessions = 0
         self._closed = False
         self._entity_graph: EntityGraph | None = None
-        self._exploration_tools_cache: tuple[tuple[str, str, str, TrustTier], ...] | None = None
         self._sonata_piece_by_entity: dict[str, int] | None = None
         self._entity_elements: dict[str, frozenset[str]] | None = None
         self._has_structured_tables = False
@@ -1352,8 +1384,9 @@ class KnowledgeBaseReader:
         bonus = _ENTITY_TRUST_BONUS.get(entity_trust_tier, 0.0) + _MATCH_TRUST_BONUS.get(
             match_trust_tier, 0.0
         )
+        policy = entity_policy(entity_type, entity_trust_tier)
         if cues.weapon:
-            if entity_type == "weapon":
+            if policy.match_weapon_subtype:
                 if cues.weapon_subtypes:
                     weapon_subtype = infer_weapon_subtype(entity_id, zh, en)
                     if weapon_subtype in cues.weapon_subtypes:
@@ -1362,18 +1395,15 @@ class KnowledgeBaseReader:
                         bonus += 0.0045
                 else:
                     bonus += 0.0045
-            elif entity_type == "weapon_passive":
-                bonus += 0.0025
-        if cues.resonator and entity_type == "resonator":
-            bonus += 0.0045
+            else:
+                bonus += policy.weapon_bonus
+        if cues.resonator:
+            bonus += policy.resonator_bonus
         if cues.echo_boss:
-            if entity_type == "monster":
-                bonus += 0.0045
-            elif entity_type == "echo_skill":
-                bonus += 0.0035
-        if cues.area_country and entity_type in ("area", "country"):
-            bonus += 0.0040
-        if entity_type == "sonata_fetter":
+            bonus += policy.echo_boss_bonus
+        if cues.area_country:
+            bonus += policy.place_bonus
+        if policy.match_sonata_pieces:
             if cues.sonata_general:
                 bonus += 0.0030
             piece_kind = self._get_sonata_piece_map().get(entity_id)
@@ -1385,11 +1415,11 @@ class KnowledgeBaseReader:
                 # Default to signature 5pc set effect unless 2pc was explicitly requested.
                 bonus += 0.0020
         if cues.elements:
-            if entity_type in ("resonator", "monster"):
+            if policy.has_element_relation:
                 entity_elems = self._get_entity_element_map().get(entity_id)
                 if entity_elems and (entity_elems & cues.elements):
                     bonus += 0.0045
-            elif entity_type == "sonata_fetter" and context_gloss:
+            elif policy.match_sonata_pieces and context_gloss:
                 gloss_cf = context_gloss.casefold()
                 if any(
                     zh_cue in context_gloss or en_cue in gloss_cf
@@ -1407,27 +1437,6 @@ class KnowledgeBaseReader:
     def entity_count(self) -> int:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
-
-    def _load_exploration_tools(self) -> tuple[tuple[str, str, str, TrustTier], ...]:
-        """Load tool canonical bilingual names for the post-admission supplement."""
-        cached = self._exploration_tools_cache
-        if cached is not None:
-            return cached
-        rows = self._conn.execute(
-            "SELECT entity_id, zh, en, trust_tier FROM kb_entities "
-            "WHERE entity_type = 'exploration_tool' ORDER BY entity_id"
-        ).fetchall()
-        tools = tuple(
-            (
-                str(row["entity_id"]),
-                str(row["zh"]),
-                str(row["en"]),
-                _as_trust_tier(str(row["trust_tier"])),
-            )
-            for row in rows
-        )
-        self._exploration_tools_cache = tools
-        return tools
 
     def query_atomic_facts(
         self, paragraphs: Sequence[tuple[str, Sequence[str]]],
@@ -1790,14 +1799,14 @@ class KnowledgeBaseReader:
             ).fetchall()
             matched: list[tuple[str, str]] = []
             for row in entity_rows:
-                if _is_combat_label(row):
+                if not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
                     continue
                 entity_id = str(row["entity_id"])
                 for norm in (str(row["zh_norm"]), str(row["en_norm"])):
                     if norm in chunk_set:
                         matched.append((norm, entity_id))
             for row in alias_rows:
-                if _is_combat_label(row):
+                if not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
                     continue
                 norm = str(row["alias_norm"])
                 if norm in chunk_set:
@@ -1814,15 +1823,14 @@ class KnowledgeBaseReader:
         )
 
     def _query_exact_aliases(
-        self, text: str
-    ) -> list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]]:
+        self, text: str,
+    ) -> tuple[list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]], dict[str, sqlite3.Row]]:
+        supplements: dict[str, sqlite3.Row] = {}
         probe_spans = extract_alias_probes(text)
         probes = list(probe_spans)
-        if not probes:
-            return []
         hits: list[tuple[str, str, TrustTier, tuple[tuple[int, int], ...], str | None]] = []
         seen: set[tuple[str, str]] = set()
-        for chunk in _iter_chunks(probes, _SQL_IN_CHUNK):
+        for i, chunk in enumerate(_iter_chunks(probes, _SQL_IN_CHUNK)):
             placeholders = ",".join("?" for _ in chunk)
             alias_rows = self._conn.execute(
                 f"SELECT entity_id, alias_surface, alias_norm, alias_kind, trust_tier "
@@ -1840,15 +1848,26 @@ class KnowledgeBaseReader:
                         str(row["alias_kind"]),
                     ))
 
+            # Bounded probes miss punctuation, long names and late mentions.
+            # Once per query include those exact names via the entity_type index.
+            extra = ""
+            params = [*chunk, *chunk]
+            if i == 0:
+                kinds = ",".join("?" for _ in _SUPPLEMENT_TYPES)
+                extra = f"OR (entity_type IN ({kinds}) AND (instr(?, zh_norm) OR instr(?, en_norm))) "
+                normalized = normalize_text(text)
+                params.extend((*_SUPPLEMENT_TYPES, normalized, normalized))
             entity_rows = self._conn.execute(
-                f"SELECT entity_id, zh, en, zh_norm, en_norm, trust_tier "
-                f"FROM kb_entities WHERE (zh_norm IN ({placeholders}) OR en_norm IN ({placeholders})) "
-                f"AND entity_type != 'exploration_tool' "
-                f"ORDER BY {_TRUST_TIER_ORDER_SQL}, entity_id",
-                [*chunk, *chunk],
+                f"SELECT entity_id, entity_type, zh, en, zh_norm, en_norm, trust_tier "
+                f"FROM kb_entities WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
+                f"{extra}ORDER BY {_TRUST_TIER_ORDER_SQL}, entity_id",
+                params,
             ).fetchall()
             chunk_set = set(chunk)
             for row in entity_rows:
+                if entity_policy(row["entity_type"]).late_supplement:
+                    supplements[row["entity_id"]] = row
+                    continue
                 zh_norm = str(row["zh_norm"])
                 surface, matched_norm = (
                     (str(row["zh"]), zh_norm)
@@ -1862,7 +1881,7 @@ class KnowledgeBaseReader:
                         key[0], surface, _as_trust_tier(str(row["trust_tier"])),
                         tuple(sorted(probe_spans.get(matched_norm, ()))), None,
                     ))
-        return hits
+        return hits, supplements
 
     def _query_short_ngrams(
         self, text: str
@@ -2402,7 +2421,7 @@ class KnowledgeBaseReader:
 
         # Phase 1 + 2: one pass of bounded per-probe SQLite FTS5 discovery plus
         # the evidence of every entity those probes kept.
-        alias_hits = self._query_exact_aliases(text)
+        alias_hits, supplements = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
         fts_probes = extract_fts_probes(text)
         fts_probe_spans_map = dict(fts_probes)
@@ -2514,7 +2533,7 @@ class KnowledgeBaseReader:
             entity_id, surface = key
             if (row := entities.get(entity_id)) is None:
                 continue
-            if prose_translation and _is_combat_label(row):
+            if prose_translation and not entity_policy(row["entity_type"], row["trust_tier"]).profile_eligible:
                 continue
             entity_tier_raw = str(row["trust_tier"])
             tier_raw = acc.trust_tier if acc.trust_tier is not None else entity_tier_raw
@@ -2553,7 +2572,7 @@ class KnowledgeBaseReader:
 
             # Prompt assembly only consumes exact evidence. Discard partials
             # before the reader spends its candidate and scalar budgets.
-            gated = entity_type in COMBAT_CONTEXT_TYPES
+            gated = entity_policy(entity_type).context_gate == "combat"
             if (prompt_injection or gated) and ev_tier not in ("exact_surface", "exact_alias"):
                 continue
             requires_ctx = gated or is_homograph_risk_surface(surface) or any(
@@ -2580,10 +2599,10 @@ class KnowledgeBaseReader:
                 )
             )
 
-        if any(c.entity_type in COMBAT_CONTEXT_TYPES for c in candidates):
+        if any(c.policy.context_gate == "combat" for c in candidates):
             if not has_combat_context(text, candidates, (*locked_surfaces, *reference_surfaces)):
                 candidates = [
-                    c for c in candidates if c.entity_type not in COMBAT_CONTEXT_TYPES
+                    c for c in candidates if c.policy.context_gate != "combat"
                 ]
         ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(candidates)
         graph_outcome = _empty_graph_outcome(ranked_candidates)
@@ -2650,20 +2669,16 @@ class KnowledgeBaseReader:
                 else:
                     ranked_candidates = tuple(enriched)
 
-        # Raw tool candidates join only here, after RRF/graph ranking is
-        # fixed. The shared admission below evaluates originals first and
-        # tools last (one budget, one domain-context computation over the
-        # pre-category candidates), so tools never feed ranking or context.
-        tool_candidates = match_exploration_tool_candidates(
-            text,
-            self._load_exploration_tools(),
-            locked_surfaces=locked_surfaces,
-            reference_surfaces=reference_surfaces,
-            source_to_chinese=source_to_chinese,
-        )
-        if tool_candidates:
-            entities.update(self._load_entities({c.entity_id for c in tool_candidates}))
-            ranked_candidates = (*ranked_candidates, *tool_candidates)
+        # Supplements never affect reciprocal ranks or graph anchors.
+        if supplements:
+            late = exact_supplements(
+                text,
+                ((r["entity_id"], r["entity_type"], r["zh"], r["en"], _as_trust_tier(r["trust_tier"]))
+                 for r in supplements.values()),
+                (*locked_surfaces, *reference_surfaces), source_to_chinese,
+            )
+            entities.update(self._load_entities({c.entity_id for c in late}))
+            ranked_candidates = (*ranked_candidates, *late)
         admission = evaluate_knowledge_admission(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,

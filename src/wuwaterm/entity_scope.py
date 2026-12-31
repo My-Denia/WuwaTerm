@@ -24,7 +24,7 @@ from .cjk_span import is_ordinary_cjk_word
 from .domain_knowledge import (
     HOMOGRAPH_ENGLISH_WORDS,
     WUWA_GAME_TITLE_PATTERNS,
-    has_query_domain_context,
+    has_wuwa_domain_marker,
     is_homograph_risk_surface,
     is_shared_combat_phrase,
 )
@@ -254,33 +254,6 @@ def declared_works(text: str) -> frozenset[str]:
 # --- document-level evidence ----------------------------------------------
 
 
-# Protect exclusive phrases containing otherwise generic combat terms.
-_RESONANCE_PHRASE_RE = re.compile(
-    r"(?<![A-Za-z0-9])resonance\s+(?:skill|liberation|chain)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-
-# Latin terms the full query marker set accepts but the prompt-only set
-# deliberately excludes: shared with other action games or generic English.
-# ``domain_knowledge`` has no public prompt-only entry point and this change
-# may not edit it, so the prompt view is derived by masking exactly these from
-# the text and asking the public query check again -- one marker list, no
-# private import.
-_CROSS_GAME_LATIN_RE = re.compile(
-    r"(?<![A-Za-z0-9])(?:electro|aero|havoc|gauntlets?|overworld|sonata|concerto|"
-    r"rectifiers?|fusion|resonance|forte|liberation|energy\s+regen|sub-dps|"
-    r"main\s+dps|quickswap|tds)(?![A-Za-z0-9])",
-    re.IGNORECASE,
-)
-
-
-def _has_prompt_wuwa_marker(text: str) -> bool:
-    """Wuwa domain marker under the prompt-only (not general query) set."""
-    if _RESONANCE_PHRASE_RE.search(text):
-        return True
-    return has_query_domain_context(_CROSS_GAME_LATIN_RE.sub(" ", text))
-
-
 def _surface_occurs(text: str, surface: str) -> bool:
     """Whole-surface occurrence: word boundaries for Latin, plain for CJK."""
     surface = surface.strip()
@@ -311,7 +284,7 @@ def document_wuwa_anchors(
     the last two; nothing here is specific to one character or patch.
     """
     anchors: list[str] = []
-    if _has_prompt_wuwa_marker(source_text):
+    if has_wuwa_domain_marker(source_text, prompt_only=True):
         anchors.append("wuwa-domain-marker")
     for surface in official_surfaces:
         if (

@@ -41,7 +41,8 @@ from .corpus_builder import (
 from .data_source import SourceProvenance, inspect_data_source
 from .dialogue_corpus import write_dialogue_corpus
 from .domain_knowledge import (
-    COMBAT_CONTEXT_TYPES,
+    ENTITY_TYPE_POLICIES,
+    entity_policy,
     HOMOGRAPH_ENGLISH_WORDS,
     TrustTier,
     is_homograph_risk_surface,
@@ -70,6 +71,7 @@ from .knowledge_db import (
     compute_terms_db_revision,
     initialize_knowledge_db,
     read_packaged_curated_aliases_bytes,
+    read_community_expressions,
 )
 from .knowledge_mining import MiningResult, mine_aligned_corpus
 from .normalize import CJK_RE, LATIN_RE, TAG_RE, normalize_text
@@ -118,18 +120,6 @@ _MAX_GLOSS_SCALARS = 240
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
 _ASCII_ALNUM_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9'-]*$")
 _DERIVED_WEAPON_FORBIDDEN_CHARS: frozenset[str] = frozenset("的之")
-_STEM_ALLOWED_ENTITY_TYPES: frozenset[str] = frozenset(
-    {
-        "term",
-        "area",
-        "monster",
-        "resonator",
-        "weapon",
-        "sonata_fetter",
-        "country",
-    }
-)
-
 # The archive/mining pass aligns these three MultiText files 1:1. A source that
 # carries fewer languages (a legacy layout, or a small synthetic fixture) keeps
 # building: the structured tables are then written empty instead of failing.
@@ -1002,7 +992,7 @@ def extract_knowledge_records(
         surf_norm = normalize_text(cleaned_surface) if cleaned_surface else ""
         if (
             target_spec is None
-            or (target_spec.entity_type == "resonator" and target_spec.trust_tier != "official_authoritative")
+            or not entity_policy(target_spec.entity_type, target_spec.trust_tier).profile_eligible
             or not surf_norm
             or surf_norm in {normalize_text(target_spec.zh), normalize_text(target_spec.en)}
         ):
@@ -1107,17 +1097,9 @@ def extract_knowledge_records(
     # Packaged player vocabulary has no official entity to alias. Keep it
     # separate from the official name and nickname derivations above.
     if properties:
-        for key, zh, en in (
-            ("build", "0+1", "S0R1"),
-            ("score", "凹分", "retry for a higher score"),
-            ("swap", "速切", "quickswap"),
-            ("rotation", "排轴", "rotation"),
-            ("main", "主C", "main DPS"),
-            ("sub", "副C", "sub-DPS"),
-            ("signature", "专武", "signature weapon"),
-        ):
+        for key, zh, en in json.loads(read_community_expressions()):
             add_entity(EntitySpec(
-                f"community:{key}", "community_expression", "knowledge_builder.py",
+                f"community:{key}", "community_expression", "community_expressions.json",
                 key, zh, en, "community_curated",
             ))
     entity_list = sorted(entities.values(), key=lambda e: e.entity_id)
@@ -1381,7 +1363,7 @@ def derive_cjk_leading_stem_ngrams(
     blocked = frozenset(existing_surfaces)
     rows: list[tuple[str, int, str, str, str]] = []
     for entity_id, entity_type, zh in entities:
-        if entity_type not in _STEM_ALLOWED_ENTITY_TYPES:
+        if not entity_policy(entity_type).index_cjk_stem:
             continue
         zh_norm = normalize_text(zh)
         if len(zh_norm) < 3 or _CJK_ONLY_RE.fullmatch(zh_norm) is None:
@@ -1586,12 +1568,12 @@ def create_knowledge_database(
     original_entity_by_id = {
         entity_id: spec
         for entity_id, spec in entity_by_id.items()
-        if spec.entity_type != "exploration_tool"
+        if not entity_policy(spec.entity_type).late_supplement
     }
     if not original_entity_by_id:
         raise KnowledgeBuildError("no knowledge entities were extracted")
     tool_specs = [
-        spec for spec in entity_by_id.values() if spec.entity_type == "exploration_tool"
+        spec for spec in entity_by_id.values() if entity_policy(spec.entity_type).late_supplement
     ]
 
     # Merge the structured archive cards into the existing entity set. Existing
@@ -1607,7 +1589,7 @@ def create_knowledge_database(
             (
                 card
                 for card in (archive.cards if archive is not None else ())
-                if card.entity_type != "cv"
+                if entity_policy(card.entity_type).index_mode != "shield"
             ),
             key=lambda card: card.card_id,
         )
@@ -1621,7 +1603,7 @@ def create_knowledge_database(
     archive_dossier_entity_by_card: dict[str, str] = {}
     for card in archive_cards:
         # Plot titles are inspectable story metadata, not translation terms.
-        if card.entity_type == "plot_quest":
+        if entity_policy(card.entity_type).index_mode == "archive":
             continue
         target = _resolve_archive_card_entity_id(card, entity_by_id)
         if target in entity_by_id:
@@ -1691,6 +1673,8 @@ def create_knowledge_database(
             )
     existing_surfaces: set[str] = set(resolved_terms_surfaces)
     for spec in original_entity_by_id.values():
+        if not entity_policy(spec.entity_type).blocks_stem:
+            continue
         if norm := normalize_text(spec.zh):
             existing_surfaces.add(norm)
         if norm := normalize_text(spec.en):
@@ -1937,7 +1921,7 @@ def create_knowledge_database(
                 # Tools and combat vocabulary reuse only the canonical exact index (kb_entities
                 # zh_norm/en_norm): no short-ngram or FTS rows, so they get
                 # no partial recall and cannot crowd bounded probe budgets.
-                if spec.entity_type in ("exploration_tool", "mentioned_npc") or spec.entity_type in COMBAT_CONTEXT_TYPES:
+                if entity_policy(spec.entity_type).index_mode != "full":
                     continue
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
@@ -1946,7 +1930,7 @@ def create_knowledge_database(
                 # kb_short_ngrams / kb_fts_trigram because those index tables do not
                 # carry alias_kind or trust_tier metadata; exact alias lookup in
                 # kb_aliases preserves both constraints.
-                if entity_by_id[entity_id].entity_type in COMBAT_CONTEXT_TYPES:
+                if entity_policy(entity_by_id[entity_id].entity_type).index_mode != "full":
                     continue
                 if trust_tier == "community_curated" or alias_kind.endswith("_ctx"):
                     continue
@@ -2245,6 +2229,11 @@ def build_knowledge_database(
     mentions, atomic_facts = _compile_atomic_facts(root / "BinData", textmaps)
     del textmaps
     archive_mining = extract_archive_and_mining(root, check_cancelled=check_cancelled)
+    produced = {spec.entity_type for spec in entities} | {spec.entity_type for spec in mentions}
+    if archive_mining.archive:
+        produced.update(card.entity_type for card in archive_mining.archive.cards)
+    if unknown := produced - ENTITY_TYPE_POLICIES.keys():
+        raise KnowledgeBuildError(f"missing entity type policies: {sorted(unknown)}")
     stats = create_knowledge_database(
         db_path,
         entities=entities,
