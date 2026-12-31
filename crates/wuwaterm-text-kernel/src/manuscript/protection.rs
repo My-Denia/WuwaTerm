@@ -84,9 +84,8 @@ impl Document {
         Ok(())
     }
 
-    fn targets(&self) -> Vec<(Span, usize)> {
-        let mut items: Vec<_> = self
-            .units
+    fn targets(&self, units: Units) -> Vec<(Span, usize)> {
+        let mut items: Vec<_> = units
             .iter()
             .enumerate()
             .filter_map(|(i, u)| u.t.map(|t| (t, i)))
@@ -102,7 +101,7 @@ impl Document {
         if entries.is_empty() {
             return;
         }
-        let targets = self.targets();
+        let targets = self.targets(Units::Flat(&self.units));
         if version == Some(3) {
             // Current units already carry every confirmation, including siblings
             // on one line. Only loose text can need the old top-level field.
@@ -189,10 +188,16 @@ impl Document {
     /// A conservative v6 projection. Mixed paragraphs never pretend that a
     /// single confirmation covers all their text. The v3 units keep every
     /// decision, independently of this old field's 512-entry ceiling.
-    pub(super) fn projection(&self, range: Option<Span>, count: bool, listed: bool) -> Projection {
+    pub(super) fn projection(
+        &self,
+        items: Units,
+        range: Option<Span>,
+        count: bool,
+        listed: bool,
+    ) -> Projection {
         if let Some(r) = range {
             return Projection::Count(
-                self.units
+                items
                     .iter()
                     .filter(|u| u.protected() && u.t.is_some_and(|t| overlap(t, r)))
                     .count(),
@@ -207,7 +212,7 @@ impl Document {
                 Projection::Entries(vec![])
             };
         }
-        let targets = self.targets();
+        let targets = self.targets(items);
         let mut remaining = targets.as_slice();
         let mut entries = vec![];
         let mut manual = vec![];
@@ -220,7 +225,7 @@ impl Document {
             let mut at = p[0];
             let mut confirmed = None;
             for &(t, index) in remaining.iter().take_while(|(t, _)| t[0] < p[1]) {
-                let u = &self.units[index];
+                let u = items.at(index);
                 held |= u.protected() || ink(&self.target, [at, t[0]]);
                 at = t[1];
                 if t == p

@@ -50,8 +50,8 @@ struct SingleBefore {
 }
 
 pub(super) fn structural_delta(
-    before: &[Unit],
-    after: &[Unit],
+    before: Units,
+    after: Units,
     edited: &HashSet<Arc<str>>,
 ) -> EditDelta {
     let old_len = before.len();
@@ -62,13 +62,16 @@ pub(super) fn structural_delta(
             && a.t.map(|t| t[1] - t[0]) == b.t.map(|t| t[1] - t[0])
     };
     let mut prefix = 0;
-    while prefix < old_len && prefix < new_len && same_unit(&before[prefix], &after[prefix]) {
+    while prefix < old_len && prefix < new_len && same_unit(&before.at(prefix), &after.at(prefix)) {
         prefix += 1;
     }
     let mut suffix = 0;
     while suffix < (old_len - prefix)
         && suffix < (new_len - prefix)
-        && same_unit(&before[old_len - 1 - suffix], &after[new_len - 1 - suffix])
+        && same_unit(
+            &before.at(old_len - 1 - suffix),
+            &after.at(new_len - 1 - suffix),
+        )
     {
         suffix += 1;
     }
@@ -77,14 +80,15 @@ pub(super) fn structural_delta(
     let mut id_prefix = 0;
     while id_prefix < old_len
         && id_prefix < new_len
-        && before[id_prefix].record.id == after[id_prefix].record.id
+        && before.at(id_prefix).record.id == after.at(id_prefix).record.id
     {
         id_prefix += 1;
     }
     let mut id_suffix = 0;
     while id_suffix < (old_len - id_prefix)
         && id_suffix < (new_len - id_prefix)
-        && before[old_len - 1 - id_suffix].record.id == after[new_len - 1 - id_suffix].record.id
+        && before.at(old_len - 1 - id_suffix).record.id
+            == after.at(new_len - 1 - id_suffix).record.id
     {
         id_suffix += 1;
     }
@@ -94,7 +98,7 @@ pub(super) fn structural_delta(
     let inserted_count = id_new_end - id_prefix;
     EditDelta {
         changed_units: (0..new_len)
-            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after[i].record.id))
+            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after.at(i).record.id))
             .collect(),
         unit_count: new_len,
         structural_change: true,
@@ -353,7 +357,11 @@ impl Document {
                 .into_iter()
                 .map(|i| before_units[i].record.id.clone()),
         );
-        Ok(structural_delta(before_units, &self.units, &ids))
+        Ok(structural_delta(
+            Units::Flat(before_units),
+            Units::Flat(&self.units),
+            &ids,
+        ))
     }
 
     /// Only one intact block can be moved. All

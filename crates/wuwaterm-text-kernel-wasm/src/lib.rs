@@ -1656,6 +1656,25 @@ mod tests {
     }
 
     #[test]
+    fn manuscript_queries_require_a_live_session_handle() {
+        let open =
+            r#"{"op":"open","key":"11111111111111111111111111111111","source":"甲","target":""}"#;
+        let handle = with_input(open, |ptr, len| unsafe {
+            wasm_manuscript_session_open(ptr, len)
+        });
+        assert_ne!(handle, 0);
+        let call = |request| {
+            with_input(request, |ptr, len| unsafe {
+                wasm_manuscript_session_call(handle, ptr, len)
+            })
+        };
+        assert_eq!(call(r#"{"op":"review_keys","ranges":[]}"#), 0);
+        assert_eq!(read_result_string(), "[]");
+        assert_eq!(wasm_manuscript_session_free(handle), 0);
+        assert_eq!(call(r#"{"op":"info"}"#), 1);
+    }
+
+    #[test]
     fn lqa_session_handle_lifecycle_and_equivalence() {
         let snapshot = r#"{"direction":"en","segments":[{"source":"心：来了。","target":"Heart: Here."},{"source":"心：走了。","target":"Hsin: Gone."}]}"#;
         let handle = with_input(snapshot, |ptr, len| unsafe { wasm_lqa_open(ptr, len) });

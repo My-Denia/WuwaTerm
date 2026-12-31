@@ -225,11 +225,15 @@ export class ManuscriptSessionHandle {
   editBatch(edits, coalesce = false) { return this.request({ op: "edit", edits, coalesce }); }
   focus(side, at) { return this.request({ op: "focus", side, at }); }
   reading(side, at) { return this.request({ op: "reading", side, at }); }
+  info() { return this.request({ op: "info" }); }
+  overview() { return this.request({ op: "overview" }); }
+  deliveryCheck() { return this.request({ op: "delivery_check" }); }
   unitStats() { return this.request({ op: "unit_stats" }); }
   reviewSlice(from, to, limit = SEGMENT_LIMIT, merge = true) {
     return this.request({ op: "review_slice", from, to, limit, merge });
   }
   reviewHashes(from, to) { return this.request({ op: "review_hashes", from, to }); }
+  reviewKeysForRanges(ranges) { return this.request({ op: "review_keys", ranges }); }
   reviewKeys() { return this.request({ op: "review_keys" }); }
   undo() { return this.request({ op: "undo" }); }
   redo() { return this.request({ op: "redo" }); }
