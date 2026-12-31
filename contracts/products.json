@@ -4,21 +4,21 @@
     {
       "id": "core",
       "release": {
-        "version": "1.0.21",
-        "tag": "v1.0.21",
-        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.21",
-        "source_commit": "686cd115b98a2224d92efa13825f8c3ebe3cad0b",
+        "version": "1.0.22",
+        "tag": "v1.0.22",
+        "url": "https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.22",
+        "source_commit": "fefc235825b083200500de0dc1284350fc363f54",
         "asset_sha256": {
-          "release-manifest.json": "b0549bc70ba6256fc75b98d6c71cb059dc7a11c1edbd3537837d3fd1d5e51841",
-          "SHA256SUMS": "9fe5ff93ec9da12b8e7ffc5fe735ef9198a918916989e92cb9234c4a010ddcc9",
-          "wuwaterm-1.0.21-py3-none-any.whl": "8034ecf32ac0d86c2ee48b5e2e2bf5d8623cb6139860058c401bc8d2812cfe3c",
-          "wuwaterm-1.0.21.tar.gz": "e77f72ac7ca3e39020c25fbbcae8401b4443dd90ccea03cdd5f8bf39d9111218",
-          "wuwaterm-core-1.0.21-linux-x64.tar.gz": "78e30f0993dd2713747deb7176b5b5179e3c1e0f464af90cece9bfde0d9730c9",
-          "wuwaterm-core-1.0.21-windows-x64.zip": "2831cdd7209adbf0b3d6806c15d2d71ec34a4b6f29ca9f8a7b7e414c1e5eb917",
-          "wuwaterm-selfhost-1.0.21.tar.gz": "fff69c084c176781a23255f3c1c3b70d47da4302c9bf38522fba5daa4a18d72f",
-          "wuwaterm-text-kernel-wasm-1.0.21.tar.gz": "9b8bd511dedccac0f8e2131521da6db90a514b9445b01a99d78f46a1cf4372a2",
-          "wuwaterm_text_kernel-0.4.25-cp311-abi3-manylinux_2_34_x86_64.whl": "b8df9ba777201eaba228f9ce570cf001a23d385bc8944420dc97a7f385162289",
-          "wuwaterm_text_kernel-0.4.25-cp311-abi3-win_amd64.whl": "0ad77c73fc056f1b22734707f8bcd86a3ddfc9afd478be75eeddcbcaf1603791"
+          "release-manifest.json": "cc3958ecd2a8339e87e83f0cb28440c589cd47c6e8a36d8ad860b0e43d911410",
+          "SHA256SUMS": "93740fe9d370487ae3fc779e4571e131bd2996e4a5fa7d8c5bf5cdb1d5cc7618",
+          "wuwaterm-1.0.22-py3-none-any.whl": "e397a2bc9c059755f82659bdd749441b6537e4179e914e59e29e2ab8b9ff5752",
+          "wuwaterm-1.0.22.tar.gz": "dd31e6a49619854e40e5a656b17f5aff7efc89285b2d2b07f1c24fbb5f7dd9c2",
+          "wuwaterm-core-1.0.22-linux-x64.tar.gz": "5c6874518f7ec6b7f683327547bf02ce417c3989d7aa38af6ca0d1ad0a692d0d",
+          "wuwaterm-core-1.0.22-windows-x64.zip": "d21caaa18e961325da7c63eccbc10ff758cc2384440524d0f883719dc30d39be",
+          "wuwaterm-selfhost-1.0.22.tar.gz": "220740597245e7be7fa80848fb7fca93260a7fdb012f2b174cd7342cfbdc7b83",
+          "wuwaterm-text-kernel-wasm-1.0.22.tar.gz": "fe689ff4bf90d9df7467fe073cdf8271bde8b146fcf422ccc0eec42a141cd8e5",
+          "wuwaterm_text_kernel-0.4.26-cp311-abi3-manylinux_2_34_x86_64.whl": "9ed0f218f1e9c70eedb1afdc39b0b9fe2836f9c78102a1d781381e9ea1b27594",
+          "wuwaterm_text_kernel-0.4.26-cp311-abi3-win_amd64.whl": "6e03df19f419b74e66ef69c2ba49310f2d47f31cca4c20acd927bbd1dfac2369"
         }
       }
     },
@@ -40,19 +40,19 @@
     {
       "id": "windows",
       "release": {
-        "version": "1.1.12",
-        "tag": "v1.1.12",
-        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.12",
-        "source_commit": "da58c5aa34a73bba29e3aabc6d1d3d182f4b60c7",
+        "version": "1.1.13",
+        "tag": "v1.1.13",
+        "url": "https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.13",
+        "source_commit": "501ff639cb78b6cbc98268c4cb881580f8ee1068",
         "assets": [
           "manifest.json",
           "SHA256SUMS",
-          "WuwaTerm-1.1.12-windows-x64.zip"
+          "WuwaTerm-1.1.13-windows-x64.zip"
         ],
         "asset_sha256": {
-          "manifest.json": "bcbc7ab8e59010505ad8fac0324783b5dd9d4bc1aa70827ce6b28580b5810f72",
-          "SHA256SUMS": "2197c7726b52b026176851e0080dd23b368a47a5123caf15af1ba4e2c55cba9e",
-          "WuwaTerm-1.1.12-windows-x64.zip": "f37f262b9706f84095c441cad25fa77515b49713b2c4f6d6fcb4ad578073a35a"
+          "manifest.json": "45ce2825d5904a795a1c61c3f04fc8c2fddbeac77337d8d5a0e0f9b8232b742d",
+          "SHA256SUMS": "e6df67bf15bbd991d6c199afc56fe39ccb2be655fa863372b991e1e7bec6ec85",
+          "WuwaTerm-1.1.13-windows-x64.zip": "2fa27752f92b5ce672fd7bcad97d67499c0e5c97e70583d81251e7b13607986c"
         }
       }
     },
