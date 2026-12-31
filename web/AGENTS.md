@@ -1,15 +1,8 @@
 # WuwaTerm Web project rules
 
-This is the public Web workbench repository. Python core, HTTP API, dictionary
-builder, and common deployment/recovery tools belong to My-Denia/WuwaTerm; the
-Telegram bot belongs to My-Denia/WuwaTerm-Telegram; and the Windows desktop
-client belongs to My-Denia/WuwaTerm-Windows.
-Keep the existing Linear WuwaTerm Project as the shared task authority.
-
-Use conventional work-based branches and prefer signed commits. Changes go through
-pull requests, current-head CI and review, then squash merge. Do not push normal
-changes directly to main, force-push, or add AI co-author trailers. Resolve only
-confirmed in-scope findings; record pre-existing or unrelated findings separately.
+This workspace ships the Web workbench from `web/` in My-Denia/WuwaTerm.
+Follow the [repository rules](../AGENTS.md) and use the shared WuwaTerm Linear
+project. Run Web commands from `web/`. CI paths below are repository-relative.
 
 Full validation runs on CI.
 
@@ -29,36 +22,14 @@ full validation push the branch and open a pull request (a draft is enough): `We
 on pushes to `main`, and a push to another branch alone starts nothing. Wait for
 the checks to finish before reporting the work done.
 
-The `Web CI` workflow gates `web` across the routed jobs (`changes`,
-`build-public`, `checks`, `selfhost`, sharded `browser`, `contract`),
-with Node 24 and npm 11.21.3. Routing, by changed path with fail-wide
-defaults, is in `.github/scripts/classify-ci-changes.mjs`: docs-only
-pull requests run none of the build jobs; app (`app/**`), `lib/**`,
-`public/**` and test changes run the single public build plus `checks`
-and `browser`, and also `selfhost` because both builds compile that
-surface (pure `contracts/**`, `tests/contracts/**`, `tests/built/**`
-and `tests/browser/**` changes skip `selfhost`); `lib/**` including
-`lib/runtime/**`, `tests/helpers/**` and `tests/fixtures/**` also run
-`contract` because the cross-repository contract job imports and executes
-them, as do contract data, API/BFF
-and dependency changes. Pushes to `main`
-and manual runs always take the full set. `build-public` runs
-`npm run build` once, verifies the client bundle, checks public/self-host
-output isolation (`scripts/check-ci-artifact-isolation.mjs`) and uploads
-`dist/`; `checks` and every `browser` shard download that artifact
-instead of rebuilding. `selfhost` runs in a clean job with no public
-artifact: `build:selfhost`, the isolation check,
-`node tests/helpers/private-standalone-smoke.mjs /private`, then the
-root `typecheck` regression gate. `browser` runs `WUWATERM_BROWSER_BUILT=1`
-`npx playwright test --shard=i/3` against the downloaded artifact.
-Registry advisory checks (`npm audit --json`) run in the scheduled, manual, and
-Dependabot `audit` CI job; the `Dependency audit` workflow gates the production
-tree on pull requests that change a dependency file.
-The `contract` job also installs the pinned backend and runs real API-to-BFF and
-label checks. The BFF forwards only the response fields it reads: drop unknown
-fields without failing, keep required fields and types strict, and record both
-repository SHAs. Manuscript, import and share files are untrusted input and stay
-exact.
+[Web CI](../.github/workflows/web.yml) selects jobs with the
+[path classifier](../.github/scripts/web-classify-ci-changes.mjs).
+The public build feeds checks and browser shards. The self-host build runs
+separately to verify output isolation. The contract job tests against the
+[pinned Core revision](contracts/backend-ref.txt) and records the Web, Core
+and Windows revisions. The BFF must drop unknown response fields while
+enforcing required fields and types. Treat manuscript, import and share files
+as untrusted input and preserve their contents exactly.
 
 Do not send test Telegram messages or use live production quota for tests.
 Do not commit credentials, private endpoints, identifiable logs, generated

@@ -203,7 +203,7 @@ To reproduce one failing native-kernel guard test locally, run it by node id:
 python -m pytest tests/test_native_kernel.py::test_missing_native_kernel_raises_clear_runtime_error
 ```
 
-[`crates/README.md`](../crates/README.md) lists the Cargo, WASM and PyO3 build commands for reproducing a red workflow job. [`docs/research/rust-text-kernel-and-aho-corasick.md`](research/rust-text-kernel-and-aho-corasick.md) holds the earlier research baseline and phase timing analysis.
+[`crates/README.md`](../crates/README.md) lists the Cargo, WASM and PyO3 build commands for reproducing a red workflow job. [`docs/research/rust-text-kernel-and-aho-corasick.md`](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/research/rust-text-kernel-and-aho-corasick.md) holds the earlier research baseline and phase timing analysis.
 
 ## Document anchors and consistency review (kernel 0.3.0)
 

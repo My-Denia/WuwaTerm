@@ -1,52 +1,22 @@
-# translatebot Project Rules
+# WuwaTerm project rules
 
-Project-scoped addendum to the owner's shared rules; angle-bracket paths are
-placeholders resolved from local Git configuration and host bindings. Under the
-owner's shared rules (`principles.md` §3 and `owner-preferences.md` §9),
-deploying the owner's own services is part of the default workflow: Core
-services to the owner's hosts, and the public Web (Sites) when a valid
-deployment channel and credentials exist. This project addendum does not add a
-separate approval gate on top of those shared rules, and deployment is not a
-merge condition for PRs. Deleting production data, credentials, spending,
-force-push, and history rewrite remain governed by the owner's shared rules.
-A fast-forward push on the same PR branch that only fixes a confirmed
-in-scope review finding is already authorized; that never covers force-push,
-history rewrite, or a wider scope. Any VPS deployment must still
-satisfy all pre-deploy and post-deploy verification checks in
-[VPS Deployments](#vps-deployments).
+This public repository contains the dictionary-first Core, its `/v1` API,
+builders and deployment tools, and the [Web workspace](web/AGENTS.md).
+[Products](docs/products.md) tracks releases and independent clients.
 
-## Code Review Rules
+## Code review
 
-Severity and scope are separate questions.
-
-Severity asks how bad a finding is if it is true. Scope asks whether
-this pull request has to fix it now. A severity label does not decide
-scope. A finding can be real and important and still be a follow-up.
-
-Treat a finding as a blocker for the current pull request only when one
-of these is true:
-
-- this pull request introduced the defect
-- this pull request caused a regression
-- a behavior this pull request states does not hold
-- this pull request caused a correctness, security, data-integrity, or
-  destructive-risk problem
-- the fix is required by the contract this pull request already states
-
-When a problem was not introduced here and does not break that contract,
-record it as a follow-up. That includes a pre-existing defect, an
-adjacent problem that already existed, theoretical hardening, a deeper
-architecture invariant, a new capability, a broader refactor, unrelated
-cleanup, polish, and work justified only by already being nearby.
-
-If the same pull request keeps producing many findings of one kind that
-are inside the current scope, stop the one-by-one patch treadmill. Say
-that the implementation, plan, abstraction, or verification may be
-failing as a whole, and ask for one systematic audit of that concern
-before more patches. That is not permission to add unrelated scope.
-
-A wrong comment, or a comment outside this pull request's scope, is not
-an instruction to change the pull request. Answer it in the thread.
+- Block a PR for defects or regressions it introduces, including security,
+  data integrity and destructive risks, or when it fails its stated contract.
+  Record unrelated and pre-existing issues as follow-ups regardless of severity.
+  Answer incorrect or out-of-scope comments in their threads.
+- Repeated in-scope findings of one kind call for a systematic audit of that
+  concern before more patches. Keep unrelated changes out.
+- A fast-forward push to the same branch for a confirmed in-scope finding
+  is authorized. Resolve only threads the pushed change fixes. Keep disputed,
+  frozen and skipped threads open. Reviews trigger automatically. Do not
+  mention bots to request reviews. Report approval only with a review,
+  comment or successful review workflow for the current head.
 
 ## Development Host
 
@@ -112,17 +82,20 @@ Full validation runs on CI.
   review, and split output for delivery. Web, Windows and Telegram have
   migrated to the document API; do not reintroduce client-side translation
   loops. See [ADR 0030](docs/adr/0030-document-translation-engine.md).
-- Choose language and module boundaries by measured bottlenecks or
-  Core/Web/Windows duplication—not by "already Python" or "already Rust"
-  alone. Neither assume nor rule out a full rewrite; remove the superseded
-  path in the same change, or record who still depends on it and when it goes.
+- Before fixing a problem, designing a feature or refactoring, check official
+  documentation and mature industry solutions. Reuse standard libraries,
+  protocols and existing SQLite, Rust, Qt and React capabilities. Avoid
+  duplicating existing features or stacking workarounds. Build custom
+  logic only for a demonstrated Wuthering Waves need they cannot meet.
+- Choose language and module boundaries by measured bottlenecks or duplication
+  across Core, Web and Windows. Remove superseded paths in the same change or
+  document remaining users and retirement conditions.
 - Do not optimize without a fresh production baseline and pre-frozen success
   criteria. If WuwaTerm is not the bottleneck, close with no-change instead of
   shipping low-value diffs.
 - Keep bot and API as separate processes. Do not add microservices,
-  Kubernetes, Redis, Kafka, or PostgreSQL. Do not redo the v0.4.0 open-source
-  productization campaign. Keep pinned game data up to date with verified
-  upstream WutheringData releases after validating DB integrity and curated
+  Kubernetes, Redis, Kafka, or PostgreSQL. Keep pinned game data up to date
+  with verified upstream WutheringData releases after validating DB integrity and curated
   alias compatibility.
 - Do not send test messages to Telegram chats, groups, or channels; Core API/Web
   probes and natural telemetry are allowed (Telegram `getMe` and bot smoke
@@ -133,9 +106,6 @@ Full validation runs on CI.
   `My-Denia/WuwaTerm-Telegram` owns the delivery side: capacity and transient
   failures go to its bounded recovery queue, and unknown deliveries stay
   owner-visible through `/status` instead of being silently dropped.
-- Until the 1.0 delivery, Web (`web/`), Windows, Telegram, and Core UI/UX
-  optimization is an active parallel workstream alongside translation quality,
-  domain semantics, and long-document performance.
 - In all UI/UX work, prioritize low-friction defaults, content-driven
   contextual interaction, progressive long-document usability that preserves
   user edits across updates, a clear distinction between official knowledge,
@@ -173,10 +143,9 @@ Full validation runs on CI.
   lower the bar, drop hard samples or hide errors to show progress.
 - Keep models replaceable: put model-specific prompts, limits and parameters in
   configuration. Every knowledge source needs a traceable origin; one that
-  reaches translation requests also needs measured translation value. Prefer
-  mature open-source components, and retire local rules that no longer create
-  user value.
-- After the 1.0 delivery the project is in maintenance. These need no further
+  reaches translation requests also needs measured translation value. Retire
+  local rules that no longer create user value.
+- WuwaTerm is in maintenance. These need no further
   request: following game versions; re-checking translation when a notably
   better model ships; fixing what real users, real translation failures or real
   corrections show; keeping dependencies, security, platform support and
@@ -185,43 +154,8 @@ Full validation runs on CI.
   Other research, refactors, optimizations and features wait for a real need,
   and ideas from audits or reviews go to the backlog. A finding that blocks an
   open pull request is still fixed there.
-- CI and tests should catch real defects, not grow for volume. When CI is
-  already red, fix it immediately.
-- After an authorized review-fix commit is on the PR, resolve the GitHub review
-  threads that change actually fixed. Do not resolve skipped, frozen, or
-  still-disputed threads. Do not @ bots.
-- Do not commit generated term DBs, upstream TextMaps, secrets, raw tokens,
-  real Telegram identifiers, or unsanitized production logs. Swap/zram is only
-  an OOM cushion, not a way to hide resident-memory problems.
-- This repo squash-merges with `(#NN)`. Do not force-push main or use admin
-  bypass. Codex PR review is auto-triggered; do not comment `@codex review`.
+- Fix red CI immediately. Use swap/zram only as an OOM cushion.
 - Keep one-off research scripts out of `scripts/`, `tests/`, and CI gates.
-
-## Project Facts
-
-- GitHub repo `My-Denia/WuwaTerm`. WuwaTerm is a dictionary-first official
-  Wuthering Waves term service: the Core repo provides the protocol-neutral
-  application layer, versioned `/v1` HTTP API, dictionary/knowledge-base
-  builders, and deployment tooling. The Web workbench source is `web/` here;
-  `My-Denia/WuwaTerm-Web` keeps its released history and emergency releases.
-  Independent consumers `My-Denia/WuwaTerm-Windows` (Windows desktop) and
-  `My-Denia/WuwaTerm-Telegram` (Telegram bot) are maintained separately and
-  consume Core. The legacy inline Telegram bot and in-process Python Web UI are
-  retired (last available in historical `v0.16.0`).
-- On 2026-11-01, the public Web was first delivered from
-  `My-Denia/WuwaTerm-Web`; this repository no longer tracks `site/`. The Web
-  source is now `web/` here, and the old repository keeps the 0.17.0-era links
-  and emergency releases. `contracts/web-ref.txt` now pins
-  released Web in this repository for metadata and label contract CI, and the
-  installer is switched. The public Sites delivery now uses this repository's
-  released `web/` source and the Web CI public build on the original Sites
-  project and D1 binding; the version and deployment adoption are recorded in
-  [docs/products.md](docs/products.md). Windows packaging lives in
-  WuwaTerm-Windows, independent of backend `release.yml`.
-- The long-running Core service is `wuwaterm-api` (`wuwaterm-bot` is retired and
-  replaced by standalone `My-Denia/WuwaTerm-Telegram`); the builder is
-  on-demand. Production can run either the prebuilt GHCR runtime image or a
-  locally built one, so check the live release and deploy state before acting.
 
 ## Git Branches
 
@@ -229,14 +163,10 @@ Full validation runs on CI.
   after the work, e.g. `fix/translation-limit-2000`. Do not create branches
   named after the agent or tool, including `codex/*`. Project rules override
   generic publish skills that suggest `codex/*` branches or `[codex]` titles.
-
-## Workspace cleanup when finishing
-
-When local agents finish work, they clean up the workspace: archive reusable content first, then delete merged or obsolete local branches and worktrees. A branch is obsolete when it is an ancestor of `origin/main`, `git cherry origin/main <branch>` prints only `-` lines, or its pull request is closed. Disk space is shared by several projects, so leftovers fill it up. (Owner ruling, 2026-10-15: 「删分支是项目设置，规则有没有不重要，本地agent整理工作区删分支工作树归档可复用内容很重要，因为我的储存就这么点…不是只有一个项目在占用资源」)
-
-## Main, PRs, and Merge Semantics
-
-- This is a public repository: change `main` through PRs.
+- After archiving reusable work, clean up merged and obsolete branches and
+  worktrees (2026-10-15). Check ancestry, patch equivalence and PR status.
+- Change `main` through PRs. Squash-merge with `(#NN)`. Never force-push
+  `main` or use admin bypass.
 - Do not confuse patch equivalence with commit reachability. A GitHub squash
   merge puts equivalent content on `main` but does not make the feature branch
   commits ancestors of `main`. If asked whether work is "merged to main",
@@ -246,15 +176,11 @@ When local agents finish work, they clean up the workspace: archive reusable con
 - When merging by API/connector, pass the expected head SHA so a moved PR head
   cannot be merged accidentally.
 
-## PR Review
-
-- Do not claim a reviewer approved unless there is a returned bot comment,
-  review, or successful review workflow for the current head SHA. If a trigger
-  comment (e.g. `@claude review`) gets no response, report that absence instead
-  of waiting indefinitely.
-
 ## VPS Deployments
 
+- Deploy Core to the configured host and public Web to Sites when the channel
+  and credentials are available. Deployment is separate from PR merge.
+  Check the live release and image source (GHCR or local build) first.
 - Use the saved `<SAVED_VPS_PROFILE_SKILL>` workflow/helper for this server.
   Before deploying to `<REMOTE_DEPLOY_ROOT>`, verify the source commit, current
   `origin/main`, and whether the commit is already on `main`. Deployable code
@@ -276,6 +202,7 @@ When local agents finish work, they clean up the workspace: archive reusable con
 
 ## Privacy and Secret Checks
 
+- Keep generated term databases and upstream TextMaps out of Git.
 - Inspect the outgoing diff before commit, push, PR, or deploy. If a secret or
   private identifier appears, remove it before committing; if it was already
   pushed, report the exact commit/ref and assume rotation or history repair may
