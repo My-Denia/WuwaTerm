@@ -165,6 +165,7 @@ _ARIKATSU_CORE_BIN_SOURCE_FILES: tuple[str, ...] = (
     "BinData/phantom/phantomfettergroup.json",
     "BinData/phantom/phantomitem.json",
     "BinData/phantom/phantomskill.json",
+    "BinData/property/propertyindex.json",
     "BinData/quest_chapter/questchapter.json",
     "BinData/questtype/questmaintype.json",
     "BinData/resonate_chain/resonantchain.json",

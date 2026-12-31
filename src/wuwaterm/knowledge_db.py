@@ -27,6 +27,7 @@ from typing import Literal, TypeVar, cast, overload
 from .cjk_span import fold_hant
 from .dialogue_corpus import DIALOGUE_SCHEMA
 from .domain_knowledge import (
+    COMBAT_CONTEXT_TYPES,
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
@@ -37,6 +38,7 @@ from .domain_knowledge import (
     TrustTier,
     evaluate_knowledge_admission,
     extract_weapon_subtype_cues,
+    has_combat_context,
     has_query_domain_context,
     infer_weapon_subtype,
     is_homograph_risk_surface,
@@ -84,7 +86,7 @@ KB_BUILDER_VERSION = "6"
 # Bump when the builder produces different rows from the same official data.
 # It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
 # the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
-KB_CONTENT_VERSION = "10"
+KB_CONTENT_VERSION = "11"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
@@ -2316,6 +2318,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> _RetrievalDetails:
         empty_details = _RetrievalDetails(
@@ -2477,7 +2480,12 @@ class KnowledgeBaseReader:
                 matched_char_len, surface_coverage = compute_partial_surface_coverage(surface, fts_or_all)
                 matched_probe_count = len({p.strip().casefold() for p in fts_or_all if p.strip()})
 
-            requires_ctx = is_homograph_risk_surface(surface) or any(
+            # Prompt assembly only consumes exact evidence. Discard partials
+            # before the reader spends its candidate and scalar budgets.
+            gated = entity_type in COMBAT_CONTEXT_TYPES
+            if (prompt_injection or gated) and ev_tier not in ("exact_surface", "exact_alias"):
+                continue
+            requires_ctx = gated or is_homograph_risk_surface(surface) or any(
                 ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(
@@ -2501,6 +2509,11 @@ class KnowledgeBaseReader:
                 )
             )
 
+        if any(c.entity_type in COMBAT_CONTEXT_TYPES for c in candidates):
+            if not has_combat_context(text, candidates, (*locked_surfaces, *reference_surfaces)):
+                candidates = [
+                    c for c in candidates if c.entity_type not in COMBAT_CONTEXT_TYPES
+                ]
         ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(candidates)
         graph_outcome = _empty_graph_outcome(ranked_candidates)
         if use_graph and candidates:
@@ -2605,6 +2618,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
@@ -2623,6 +2637,7 @@ class KnowledgeBaseReader:
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=prose_translation,
+            prompt_injection=prompt_injection,
             source_to_chinese=source_to_chinese,
         )
         return details.selected, details.graph_outcome
@@ -2818,6 +2833,7 @@ class KnowledgeBaseReader:
         max_candidates: int = DEFAULT_MAX_CANDIDATES,
         max_scalars: int = DEFAULT_MAX_SCALARS,
         prose_translation: bool = False,
+        prompt_injection: bool = False,
         source_to_chinese: bool | None = None,
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
@@ -2836,6 +2852,7 @@ class KnowledgeBaseReader:
             max_candidates=max_candidates,
             max_scalars=max_scalars,
             prose_translation=prose_translation,
+            prompt_injection=prompt_injection,
             source_to_chinese=source_to_chinese,
         )
         return selected

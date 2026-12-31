@@ -4637,3 +4637,92 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
         assert reader.is_negative_shield("任何") == "none"
         assert reader.query_phrases("任何文本") == ()
         assert reader.query_dossiers_for_entities(["resonator:1603"]) == ()
+
+
+def test_combat_properties_and_player_expressions_need_independent_game_evidence(tmp_path: Path):
+    from dataclasses import replace
+
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+    from wuwaterm.knowledge_builder import load_curated_aliases
+
+    pairs = {
+        2: ("生命", "HP"), 4: ("护盾值", "Shield"), 7: ("攻击", "ATK"),
+        10011: ("共鸣效率", "Energy Regen"), 11: ("共鸣效率", "Energy Regen"),
+        12: ("dnt/内部", "Internal"), 13: ("单语", ""),
+    }
+    (tmp_path / "BinData").mkdir()
+    for index, lang in enumerate(("zh-Hans", "en")):
+        _write_json(tmp_path / "Textmaps" / lang / "multi_text/MultiText.json", [
+            {"Id": f"PropertyIndex_{sid}_Name", "Content": pair[index]}
+            for sid, pair in pairs.items()
+        ] + [{
+            "Id": "InstanceDungeon_308060_MonsterTips",
+            "Content": ("全属性伤害提升40%", "40% All-Attribute DMG Bonus")[index],
+        }])
+    minimal, *_ = extract_knowledge_records(tmp_path)
+    assert [e.entity_id for e in minimal] == ["property:all_attribute_bonus"]
+    _write_json(tmp_path / "BinData/property/propertyindex.json", [
+        {"Id": sid, "Name": f"PropertyIndex_{sid}_Name"} for sid in pairs
+    ])
+    entities, aliases, _, _ = extract_knowledge_records(tmp_path)
+    explicit, *_ = extract_knowledge_records(tmp_path, curated_aliases=load_curated_aliases())
+    assert explicit == entities
+    assert sum(e.entity_type == "community_expression" for e in entities) == 7
+    assert {e.entity_id for e in entities if e.entity_type == "property"} == {
+        "property:2", "property:4", "property:7", "property:11", "property:all_attribute_bonus",
+    }
+    path, rev = _create_kb(tmp_path, "combat.db", entities, aliases=aliases)
+    verify_knowledge_database(path, expected_terms_db_revision=rev)
+    with closing(sqlite3.connect(path)) as conn:
+        for table in ("kb_fts_trigram", "kb_short_ngrams"):
+            assert conn.execute(
+                f"SELECT count(*) FROM {table} JOIN kb_entities USING(entity_id) "
+                "WHERE entity_type IN ('property', 'community_expression') OR surface = 'ER'"
+            ).fetchone() == (0,)
+    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        for text in (
+            "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
+            "这次攻击危及生命。", "计算0+1的结果。", "S0R1", "凹分", "速切", "专武", "主C和副C",
+            "quickswap rotation", "Energy Regen", "专武0+1，速切凹分",
+            "失谐攻击", "谐度攻击", "偏谐专武", "排轴",
+            "这次攻击破坏了社区和谐度。", "The ER radio is off-tune.",
+        ):
+            assert not reader.query(text), text
+        for text, target in (
+            ("Off-Tune ER", "property:11"), ("Tune Rupture Shield", "property:4"),
+            ("谐度破坏攻击", "property:7"), ("七丘0+1", "community:build"),
+            ("Tune Break ER", "property:11"), ("梦州共鸣效率", "property:11"),
+            ("鸣潮攻击", "property:7"), ("WuWa HP", "property:2"),
+            ("拉海洛全属性伤害提升", "property:all_attribute_bonus"),
+            ("鸣潮0+1", "community:build"), ("Septimont S0R1", "community:build"),
+            ("震谐凹分", "community:score"), ("Lahai-Roi quickswap", "community:swap"),
+            ("Tune Strain rotation", "community:rotation"), ("鸣潮主C", "community:main"),
+            ("集谐副C", "community:sub"), ("鸣潮专武", "community:signature"),
+            ("七丘排轴", "community:rotation"),
+        ):
+            raw = reader.query(text, prose_translation=True, prompt_injection=True)
+            hits = prepare_prompt_domain_knowledge_candidates(text, raw)
+            assert [c.entity_id for c in hits] == [target], (text, raw)
+            assert hits[0].requires_domain_context and not hits[0].lock_eligible
+            # Direct callers can bypass the reader and omit its context flag.
+            surface = hits[0].source_surface
+            direct = replace(hits[0], requires_domain_context=False, matched_source_spans=((0, len(surface)),))
+            assert not prepare_prompt_domain_knowledge_candidates(surface, [direct]), surface
+
+
+def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from wuwaterm.knowledge_db import _CHANNEL_WEIGHTS
+
+    # Force the partial above the exact hit independently of BM25 changes.
+    monkeypatch.setitem(_CHANNEL_WEIGHTS, "fts5_trigram", 5.0)
+    path, rev = _create_kb(tmp_path, "slots.db", [
+        _ent("term:1", "term", "深海侍祭之令", "Order of the Deep Acolyte"),
+        _ent("term:2", "term", "今州", "Jinzhou"),
+    ])
+    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        text = "Order of the Deep in 今州"
+        assert reader.query_with_evidence(text, max_candidates=1)[0].entity_id == "term:1"
+        assert reader.query(text, prose_translation=True, max_candidates=1)[0].evidence_tier == "partial_surface"
+        assert not reader.query("Order of the Deep", prose_translation=True, prompt_injection=True)
+        hits = reader.query(text, prose_translation=True, prompt_injection=True, max_candidates=1)
+        assert [c.entity_id for c in hits] == ["term:2"]
