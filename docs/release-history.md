@@ -641,3 +641,8 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - [Core 1.0.21](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.21) 发布并[提升镜像](https://github.com/My-Denia/WuwaTerm/actions/runs/52977958268)后，生产 API 只更换了运行时镜像，沿用 1.0.20 构建的 4.0.0 双库（`terms.db` `349de0b3…`、`knowledge.db` `7f558709…`）。回退只需切回 1.0.20 镜像。
 - `/readyz` 返回 HTTP 200，词典、设备和知识库检查均为 `ok`，`/openapi.json` 显示 1.0.21。API 容器健康，无重启和错误日志。Telegram 0.20.10 通过 HTTP 确认 Core 1.0.21 就绪，单文件队列完整性检查通过。
 - [Windows 1.1.12 发布任务](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/52980363758)复用[主分支 CI](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/52979903167) 验证的 ZIP。发布后复核了文件大小（78,376,566 字节）和 SHA-256，包内 Core 清单指向 `686cd115`。
+
+## 2026-12-31 Web 1.1.16
+
+- [Web 1.1.16](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.16) 于 `2026-12-31T15:53:17Z` 发布（`publishedAt`）。[Web CI](https://github.com/My-Denia/WuwaTerm/actions/runs/52993246198)、[候选构建](https://github.com/My-Denia/WuwaTerm/actions/runs/52993917720)和[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/52994305065)均在 `3d4b9054` 通过，标签与 `web-release-manifest.json` 指向同一提交。
+- 已逐项核对 9 个公开资产（含 `SHA256SUMS` 本身），文件名、字节数和 SHA-256 均与 GitHub 发布记录一致。总校验清单及 root、prefix 两份校验清单均通过。
