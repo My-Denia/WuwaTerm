@@ -670,3 +670,9 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - 独立包内置 Web 1.1.17。原生内核 0.4.27 的稿件会话按编辑范围更新偏移和统计，按需刷新审校表。读取概览和交付检查结果无需生成整稿快照（[#1069](https://github.com/My-Denia/WuwaTerm/pull/1069)、[#1073](https://github.com/My-Denia/WuwaTerm/pull/1073)）。
 - [#1071](https://github.com/My-Denia/WuwaTerm/pull/1071) 跳过提示词检索中无用的 FTS5 批查询，移除跨单元缓存。用 4.0.0 双库对比 71 条输入，平均检索耗时由 7.576 毫秒降至 2.095 毫秒（下降 72.3%）。70 条提示词逐字节相同，1 条多出一个官方短语。从 1.0.22 升级无需重建双库。
 - [产品入口](products.md)中的发布提交按当前标签登记。历史重写后，Core 1.0.22、Windows 1.1.13 和 Telegram 0.20.10 的标签分别指向 `31e5cad0`、`7103f44c` 和 `92342aa4`。原发布资产未变，以上历史记录保留发布时的提交号。
+
+## 2027-01-01 Core 1.0.23 上线与 Windows 1.1.14 发布
+
+- [Core 1.0.23](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.23)（`3ef57531`）已在生产 API 上线。沿用 1.0.22 的 4.0.0 词库和知识库，未重建双库。回退只需切回 1.0.22 镜像。Telegram 0.20.10（`92342aa4`）继续通过 HTTP 连接生产 API。
+- [Windows 1.1.14](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.14)（`1a215729`）的未签名便携包内置 Core 1.0.23、本地 Web 1.1.17（`69f73106`）和原生编辑内核 0.4.27。编辑、审校、撤销和重做共用 `ManuscriptSession` 增量会话。两条底栏合为一条。旧稿仍可读取，稿件和崩溃恢复草稿统一写入 v8。
+- Windows 导出翻译记忆或恢复备份时会跳过含不支持的控制字符的旧记录，可在「查看跳过的记录」中核对原文。同一秒保存的记录按原顺序导出。按 `Ctrl+N` 新建稿件会清空上一份稿件的状态提示。
