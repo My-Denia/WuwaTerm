@@ -18,7 +18,7 @@ from wuwaterm.constants import (  # noqa: E402
     get_source_profile,
     source_profile_choices,
 )
-from wuwaterm.domain_knowledge import TRUST_TIERS  # noqa: E402
+from wuwaterm.domain_knowledge import COMBAT_CONTEXT_TYPES, TRUST_TIERS  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
@@ -305,6 +305,7 @@ def _expected_index_entries(
         if len(norm) >= 3 or len(surface.strip()) >= 3:
             expected_fts.add((entity_id, surface))
 
+    exact_only: set[str] = set()
     for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
         if str(row["entity_type"]) == "exploration_tool":
@@ -317,6 +318,9 @@ def _expected_index_entries(
         for val in (zh, en):
             if norm := normalize_text(val):
                 kb_existing.add(norm)
+        if row["entity_type"] in COMBAT_CONTEXT_TYPES:
+            exact_only.add(eid)
+            continue
         register(eid, zh)
         register(eid, en)
     for row in conn.execute(
@@ -325,6 +329,8 @@ def _expected_index_entries(
         surf = str(row["alias_surface"])
         if norm := normalize_text(surf):
             kb_existing.add(norm)
+        if row["entity_id"] in exact_only:
+            continue
         if str(row["trust_tier"]) != "community_curated" and not str(
             row["alias_kind"]
         ).endswith("_ctx"):

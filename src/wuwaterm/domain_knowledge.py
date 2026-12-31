@@ -146,7 +146,7 @@ _WUWA_GAME_TITLE_RE = re.compile(
 # 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
 COMBAT_CONTEXT_TYPES = frozenset({"property", "community_expression"})
 _WUWA_COMBAT_MARKERS = (
-    "震谐", "集谐", "偏谐", "失谐", "谐度", "梦州", "拉海洛",
+    "震谐", "集谐", "谐度破坏", "七丘", "梦州", "拉海洛",
     "鸣潮", "声骸", "共鸣者", "共鸣技能", "共鸣解放", "共鸣回路", "共鸣链",
     "变奏技能", "延奏技能", "今州", "瑝珑", "黎那汐塔", "逆境深塔", "黑海岸",
     "无音区", "拉古那", "乘霄山", "索拉里斯",
@@ -156,7 +156,7 @@ _WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
     "共鸣效率", "协奏", "专武", "配队", "合轴", "声骸套", "主C", "副C",
     "深塔", "衍射", "湮灭", "热熔", "冷凝", "导电", "气动", "光噪",
     "风蚀", "残象", "音感仪", "长刃", "迅刀", "佩枪", "臂铠",
-    "漂泊者", "七丘", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
+    "漂泊者", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
     "协同攻击", "伤害加深",
 )
 _WUWA_EXCLUSIVE_LATIN_PHRASES: tuple[str, ...] = (
@@ -232,6 +232,7 @@ _PROMPT_NON_AUTHORIZING_LATIN_SURFACES: frozenset[str] = (
 )
 _PROMPT_NON_AUTHORIZING_ENTITY_TYPES: frozenset[str] = frozenset(
     {"item", "role_tag", "term", "speaker", "exploration_tool", "official_phrase"}
+    | COMBAT_CONTEXT_TYPES
 )
 
 _WEAPON_SUBTYPE_TOKEN_MAP: dict[str, str] = {
@@ -800,15 +801,12 @@ def has_wuwa_domain_marker(
     if not text:
         return False
     markers = _WUWA_COMBAT_MARKERS if combat_only else _WUWA_DOMAIN_CJK_TERMS
+    if any(marker in text for marker in markers):
+        return True
     if not text.isascii():
-        # Ordinary terms like 和谐度 and 调谐度 contain the full stat label.
         folded_text = fold_hant(text)
-        for marker in markers:
-            if marker == "谐度":
-                if re.search(r"(?<![和调])谐度", folded_text):
-                    return True
-            elif marker in text or marker in folded_text:
-                return True
+        if folded_text != text and any(marker in folded_text for marker in markers):
+            return True
     phrase_re = (
         _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE
         if prompt_only
@@ -1408,6 +1406,7 @@ def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
     # itself or for other candidates.
     return (
         candidate.requires_domain_context
+        or candidate.entity_type in COMBAT_CONTEXT_TYPES
         or is_homograph_risk_surface(candidate.source_surface)
         or candidate.entity_type in ("exploration_tool", "official_phrase")
     )

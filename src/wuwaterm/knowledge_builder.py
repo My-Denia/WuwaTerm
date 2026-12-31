@@ -41,6 +41,7 @@ from .corpus_builder import (
 from .data_source import SourceProvenance, inspect_data_source
 from .dialogue_corpus import write_dialogue_corpus
 from .domain_knowledge import (
+    COMBAT_CONTEXT_TYPES,
     HOMOGRAPH_ENGLISH_WORDS,
     TrustTier,
     is_homograph_risk_surface,
@@ -967,12 +968,14 @@ def extract_knowledge_records(
     property_path = "BinData/property/propertyindex.json"
     properties: dict[tuple[str, str], EntitySpec] = {}
     for sid, row in _iter_valid_rows(root / property_path, "Id"):
-        if not sid.isdecimal() or not int(sid):
+        if not (sid.isascii() and sid.isdigit()) or not int(sid):
             continue
         zh, en, _, _ = _clean_pair(row.get("Name"), zh_raw_map, en_raw_map)
         if not zh or not en:
             continue
         pair = normalize_text(zh), normalize_text(en)
+        if not pair[0] or not pair[1]:
+            continue
         if pair not in properties or int(sid) < int(properties[pair].source_id):
             properties[pair] = EntitySpec(
                 f"property:{sid}", "property", property_path, sid, zh, en
@@ -1103,7 +1106,7 @@ def extract_knowledge_records(
         )
     # Packaged player vocabulary has no official entity to alias. Keep it
     # separate from the official name and nickname derivations above.
-    if entities and curated_aliases is None and (root / "Textmaps").is_dir():
+    if properties:
         for key, zh, en in (
             ("build", "0+1", "S0R1"),
             ("score", "凹分", "retry for a higher score"),
@@ -1781,10 +1784,10 @@ def create_knowledge_database(
                         )
 
             for spec in entity_by_id.values():
-                # Tools reuse only the canonical exact index (kb_entities
+                # Tools and combat vocabulary reuse only the canonical exact index (kb_entities
                 # zh_norm/en_norm): no short-ngram or FTS rows, so they get
                 # no partial recall and cannot crowd bounded probe budgets.
-                if spec.entity_type == "exploration_tool":
+                if spec.entity_type == "exploration_tool" or spec.entity_type in COMBAT_CONTEXT_TYPES:
                     continue
                 index_surface(spec, spec.zh, _detect_lang(spec.zh))
                 index_surface(spec, spec.en, _detect_lang(spec.en))
@@ -1793,6 +1796,8 @@ def create_knowledge_database(
                 # kb_short_ngrams / kb_fts_trigram because those index tables do not
                 # carry alias_kind or trust_tier metadata; exact alias lookup in
                 # kb_aliases preserves both constraints.
+                if entity_by_id[entity_id].entity_type in COMBAT_CONTEXT_TYPES:
+                    continue
                 if trust_tier == "community_curated" or alias_kind.endswith("_ctx"):
                     continue
                 index_surface(entity_by_id[entity_id], alias_surface, lang)
