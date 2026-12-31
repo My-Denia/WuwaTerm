@@ -20,10 +20,13 @@ export type DraftChanges = { source?: readonly TextChange[]; target?: readonly T
 // A non-enumerable cursor stays local to this realm. Draft spreads must
 // neither inherit it nor include the native editor in a worker message.
 const cursor = Symbol('manuscript');
-type LocalDraft = DraftLike & { [cursor]?: Document | null };
+type LocalDraft = DraftLike & { [cursor]?: Document | string | null };
 export function documentOf(draft: LocalDraft): Document {
-  if (draft[cursor]) return draft[cursor];
-  const doc = Document.reopen(draft.source, draft.target, draft.alignments);
+  const saved = draft[cursor];
+  if (saved instanceof Document && saved.owner.handle) return saved;
+  const doc = typeof saved === 'string'
+    ? Document.open(draft.source, draft.target, { state: JSON.parse(saved) })
+    : Document.reopen(draft.source, draft.target, draft.alignments);
   setDocument(draft, doc);
   return doc;
 }
@@ -39,7 +42,30 @@ export function startDocument(draft: LocalDraft): void {
 }
 
 export function releaseDocument(draft: LocalDraft): void {
-  draft[cursor]?.journal.free();
+  const doc = draft[cursor];
+  if (doc instanceof Document) doc.free();
+  delete draft[cursor];
+}
+
+// Crossing a file boundary destroys its native undo stack. Preserve only
+// distinct steps still reachable from the bounded editor history.
+export function closeFile(draft: LocalDraft, history: readonly { draft: LocalDraft }[]): void {
+  const current = draft[cursor];
+  if (!(current instanceof Document) || !current.owner.handle) return;
+  const saved = new Map<number, string>();
+  try {
+    for (const entry of [{ draft }, ...history.slice().reverse()]) {
+      const doc = entry.draft[cursor];
+      if (!(doc instanceof Document) || doc.owner !== current.owner) continue;
+      if (!saved.has(doc.step)) {
+        doc.restore();
+        saved.set(doc.step, doc.session.saveStateJson(true));
+      }
+      Object.defineProperty(entry.draft, cursor, { configurable: true, value: saved.get(doc.step) });
+    }
+  } finally {
+    current.free();
+  }
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
@@ -87,8 +113,7 @@ function exact(before: string, after: string, changes: readonly TextChange[]) {
   return after.length - b === before.length - a && after.startsWith(before.slice(a), b);
 }
 
-export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
-  if (cursor in after) return;
+export function prepareEdit(before: Draft, after: Draft, known?: () => DraftChanges) {
   const changes = known?.();
   const edits: Splice[] = [];
   const accepted: { source?: RangeEdit[]; target?: RangeEdit[] } = {};
@@ -109,8 +134,16 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
       }
     }
   }
-  setDocument(after, edit(documentOf(before), edits, after));
-  return accepted;
+  return { accepted, apply(coalesce = false) {
+    setDocument(after, edit(documentOf(before), edits, after, coalesce));
+  } };
+}
+
+export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
+  if (cursor in after) return;
+  const transaction = prepareEdit(before, after, known);
+  transaction.apply();
+  return transaction.accepted;
 }
 
 /** Read disjoint replacements from the result using their original offsets. */
@@ -144,25 +177,8 @@ export function translationPart(item: PairView | TranslationPart): TranslationPa
 
 /** Same document, occurrences, original wording and relative links, even after a shift or a save. */
 export function translationKeys(draft: Draft, parts: readonly TranslationPart[]): (string | null)[] {
-  if (!parts.length) return [];
-  const session = documentOf(draft).session;
-  // A check can cover packed units while a paragraph action selects just
-  // one. A retry must name the exact source AND target of the sent request.
-  const result = parts.map((): string | null => null);
-  for (const merge of [true, false]) {
-    const { pairs } = session.reviewSlice(0, 0xffffffff, merge ? undefined : 2000, merge);
-    const keys = session.reviewKeys();
-    const byStart = new Map(pairs.map(p => [p.source.core_start, p]));
-    parts.forEach(({ sourceSpan: s, targetSpan: t }, i) => {
-      const p = byStart.get(s.start);
-      if (!p || p.source.core_end !== s.end || (t
-        ? p.target.core_start !== t.start || p.target.core_end !== t.end
-        : p.status !== 'untranslated')) return;
-      result[i] ??= keys[p.index] ?? null;
-    });
-    if (result.every(Boolean)) break;
-  }
-  return result;
+  return documentOf(draft).session.reviewKeysForRanges(parts.map(({ sourceSpan: s, targetSpan: t }) =>
+    [[s.start, s.end], t ? [t.start, t.end] : [0, 0]]));
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */
@@ -176,11 +192,6 @@ export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUn
     op: 'replace_target', target: draft.target, units: paired ? units : [],
   }, draft, null);
   setDocument(draft, doc);
-}
-
-/** v1-v7 compatibility projection. Never drives an edit, resume or structured export. */
-export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
-  return documentOf(draft).query({ op: 'legacy' });
 }
 
 export const pairingKnown = (draft: Draft) => documentOf(draft).info.linked;

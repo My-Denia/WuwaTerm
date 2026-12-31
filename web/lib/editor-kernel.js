@@ -15,8 +15,8 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = '8e0a590c7f79d086d669e9da7730157ee97541ea';
-export const STRUCTURE_KERNEL_WASM_SHA256 = 'd2cb86c70669012db150609dcab39ced8c67597db0700d9b50cc0fa8d099e4d4';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '7f975f9a77aaa9cbc6582393e6097b1812c701a4';
+export const STRUCTURE_KERNEL_WASM_SHA256 = 'b6d769eb41f3d9b94db5522cf42a0e6b52785364ef964d666edcc63e9859e0df';
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = /** @type {const} */ ([
   STRUCTURE_CHECK_VERSION,
@@ -60,6 +60,12 @@ export function startKernelWorker(worker) {
 
 export function editorKernel() {
   return currentEditor().kernel;
+}
+
+// Independent document lifetimes share the verified compiled code. Their
+// linear memory and the native handle tables belong to the document.
+export function manuscriptKernel() {
+  return new WuwaTermTextKernel(new WebAssembly.Instance(currentEditor().module));
 }
 
 function currentEditor() {

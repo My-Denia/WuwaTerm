@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -132,9 +132,10 @@ export function editText(
   // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const applied = followDraft(from, next, () => ({
+  const transaction = prepareEdit(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
   }));
+  const applied = transaction.accepted;
   if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
   const edits = applied?.[side];
   const splice = edits?.length === 1 ? edits[0] : undefined;
@@ -157,6 +158,7 @@ export function editText(
     && top !== undefined
     && top.serial === typing.serial
     && !top.replacedDocument;
+  transaction.apply(canCoalesce);
   let history = state.history;
   let serial = typing?.serial ?? 0;
   if (!open && !canCoalesce) {
@@ -464,8 +466,7 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
   // Restore the native journal before subscribers see the reinstated text.
-  const selected = documentOf(step.draft);
-  selected.journal.at(selected.position);
+  documentOf(step.draft).restore();
   if (step.replacedDocument) {
     host.replaceDocumentState(patch, step.semantic);
     return;
@@ -715,6 +716,9 @@ export async function setStructuredCsvColumns(
 }
 
 export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfile): void {
+  if (pending.stateJson) setDocument(pending.draft, Document.open(pending.draft.source, pending.draft.target, {
+    state: JSON.parse(pending.stateJson),
+  }));
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
   host.replaceDocumentState({
     draft: pending.draft,

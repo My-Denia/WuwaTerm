@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { releaseDocument, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, releaseDocument, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
@@ -417,7 +417,7 @@ export class WorkbenchController {
   /** Abort all in-flight requests, clear timers, and prevent any late async commits. */
   dispose(): void {
     this.rt.disposed = true;
-    releaseDocument(this.state.draft);
+    closeFile(this.state.draft, []);
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
     this.stopDocumentWork();
     this.rt.importAttempt += 1;
@@ -561,6 +561,7 @@ export class WorkbenchController {
     this.rt.tmPrepareAbort = null;
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
+    if (this.rt.translateRun?.staged) releaseDocument(this.rt.translateRun.staged.draft);
     this.rt.translateRun = null;
   }
 
@@ -571,7 +572,9 @@ export class WorkbenchController {
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
     if (nextPatch.draft) {
-      releaseDocument(this.state.draft);
+      if (nextPatch.draft !== this.state.draft) {
+        closeFile(this.state.draft, [...this.state.history, ...this.rt.future]);
+      }
       startDocument(nextPatch.draft);
     }
     this.setState({

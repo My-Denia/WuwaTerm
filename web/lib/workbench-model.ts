@@ -121,7 +121,7 @@ export type SessionBasis = Basis | null | false;
 export type LongState = import('./long-review.ts').LongState;
 export type SegmentRange = { source_start: ScalarOffset; source_end: ScalarOffset; target_start: ScalarOffset; target_end: ScalarOffset };
 export type ManualReason = 'order_crossed';
-export type SegmentInput = { pair: Pair; range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string; alignments: Alignment[] | null; alignmentInput: string; manualReason?: ManualReason };
+export type SegmentInput = { sourceKey?: string | null; pair: Pair; range: SegmentRange; sourceCore: string; targetCore: string; sourceHash: string; targetHash: string; alignments: Alignment[] | null; alignmentInput: string; manualReason?: ManualReason };
 export type RecordView = { state: RecordState; ready: boolean; needsCheck: boolean; finished: boolean; choices: (import('./long-review.ts').Choice & { view: ChoiceView })[] };
 export type LongCtx = { draft: Draft; basis: SessionBasis; features?: readonly string[] | null };
 export type Decision = {
@@ -209,6 +209,7 @@ export type TargetRevisionResult =
 export type ExportArtifact = { filename: string; content: string; mimeType: string };
 export type ImportFileLike = { name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> };
 export type PendingWorkfile = {
+  stateJson?: string;
   draft: Draft;
   choices: Choice[];
   reports: Snapshot[];

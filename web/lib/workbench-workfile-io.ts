@@ -1,7 +1,7 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { documentOf, readTranslationState } from './draft-ownership.ts';
+import { documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
 import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
@@ -205,6 +205,7 @@ export async function importFile(
       if (sameCanonicalState(host.getState(), beforeConfirm)) return needs;
     }
   };
+  let preview: Draft | undefined;
   try {
     const bytes = await file.arrayBuffer();
     if (overtaken()) return { status: 'ignored' };
@@ -285,6 +286,7 @@ export async function importFile(
       throw cause;
     }
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
+    preview = nextDraft;
     // v8 says who translated what; a state that does not fit the texts leaves the draft to be read from them.
     const stateNotice = value.format === WORKFILE_FORMAT_V8 && !readTranslationState(nextDraft, value.translation_state)
       ? 'manuscriptStateUnreadable' : null;
@@ -354,14 +356,20 @@ export async function importFile(
     };
     const confirm = await confirmIfNeeded();
     if (confirm === 'overtaken') return { status: 'ignored' };
-    if (confirm) return { status: 'needs_confirm_workfile', pendingWorkfile };
+    if (confirm) {
+      pendingWorkfile.stateJson = documentOf(nextDraft).session.saveStateJson(true);
+      return { status: 'needs_confirm_workfile', pendingWorkfile };
+    }
     replaceWithWorkfile(host, pendingWorkfile);
+    preview = undefined;
     return { status: 'imported' };
   } catch (cause) {
     if (!host.rt.disposed && host.rt.importAttempt === attempt && host.rt.docGeneration === mine && sameImportOwnerState(host.getState(), startState)) {
       host.setState({ error: errorFrom(cause, 'importInvalid') });
     }
     return { status: 'error' };
+  } finally {
+    if (preview) releaseDocument(preview);
   }
 }
 

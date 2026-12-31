@@ -1,7 +1,6 @@
 // Native history owns the units. A document view names one journal position.
-import { editorKernel } from './editor-kernel.js';
-import { ManuscriptJournal, type Command } from './kernel-sessions.ts';
-import type { ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
+import { manuscriptKernel } from './editor-kernel.js';
+import type { ManuscriptSessionHandle, ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
 export { offsets };
@@ -74,36 +73,8 @@ type Overview = Readonly<{
 }>;
 type Texts = { source: string; target: string };
 
-// The session exposes memory rows but no delivery hint. This read-only check
-// never schedules work or changes a translation.
-type Row = { id: string; source: Span; target: Span | null; trusted: boolean; protected: boolean; origin: string };
-function delivery(doc: Document): DeliveryCheck | undefined {
-  if (!doc.stats.machine || doc.stats.target_chars < 32 || doc.info.resumable) return;
-  const rows = doc.query<Row[]>({ op: 'memory' });
-  const source = offsets(doc.source), target = offsets(doc.target);
-  const lines = (at: ReturnType<typeof offsets>, [a, b]: Span) =>
-    at.text.slice(at.unit(a), at.unit(b)).split(/\r\n|[\r\n\v\f\x85\u2028\u2029]/u).map(strip).filter(Boolean);
-  const letters = (s: string) => s.match(/\p{Alphabetic}/gu) ?? [];
-  for (const [index, row] of rows.entries()) {
-    const { id, source: s, target: t } = row;
-    if (!row.trusted || row.protected || row.origin !== 'machine' || !t || t[1] - t[0] < 32) continue;
-    const a = lines(source, s), b = lines(target, t);
-    const answer = letters(b.join(''));
-    if (answer.length >= 32 && answer.join('') === letters(a.join('')).join('')) return { index, id, source: s, target: t };
-    const prev = rows[index - 1];
-    if (b.length <= a.length || !prev?.trusted || prev.origin !== 'machine' || !prev.target || prev.target[1] > t[0]
-      || strip(doc.target.slice(target.unit(prev.target[1]), target.unit(t[0])))) continue;
-    const tail = lines(target, prev.target).at(-1);
-    if (!tail || !b.includes(tail) || letters(tail).length < 32 || a.includes(lines(source, prev.source).at(-1)!)) continue;
-    const base = target.unit(t[0]);
-    const text = doc.target.slice(base, target.unit(t[1]));
-    for (const line of text.matchAll(/[^\r\n\v\f\x85\u2028\u2029]+/gu)) {
-      if (strip(line[0]) !== tail) continue;
-      const start = target.point(base + line.index + line[0].indexOf(tail));
-      return { index, id, source: s, target: t, focus: [start, start + offsets(tail).length] };
-    }
-  }
-}
+type Command = Parameters<ManuscriptSessionHandle['request']>[0];
+type Session = { handle: ManuscriptSessionHandle | null; step: number };
 
 export class Document {
   readonly source: string;
@@ -113,53 +84,58 @@ export class Document {
   readonly request: unknown;
   readonly revision: object;
   readonly restoredProtection: boolean;
-  readonly delta?: ManuscriptStep['delta'];
-  readonly journal: ManuscriptJournal;
-  readonly position: number;
+  readonly review?: ManuscriptStep['review'];
   readonly step: number;
+  readonly owner: Session;
 
-  private constructor(texts: Texts, journal: ManuscriptJournal, id: string, previous?: Document,
-    command?: Command, step?: ManuscriptStep, token?: unknown) {
+  private constructor(texts: Texts, owner: Session, previous?: Document, op?: string, step?: ManuscriptStep, token?: unknown) {
     this.source = texts.source;
     this.target = texts.target;
     this.request = token;
-    this.step = step?.step_id ?? previous?.step ?? 0;
-    const live = command && previous ? journal.record(previous.position, command, this.step) : null;
-    this.journal = live?.owner ?? journal;
-    this.position = live?.position ?? 0;
-    this.delta = step?.delta;
-    const op = command?.op;
+    this.owner = owner;
+    this.step = owner.step = step?.step_id ?? owner.step;
+    this.review = step?.review;
     this.revision = op === 'mark' && previous ? previous.revision : {};
-    const stats = this.stats = this.session.unitStats();
-    const overview = () => this.overview;
-    const check = () => this.deliveryCheck;
-    this.info = {
-      id, count: stats.total, linked: stats.linked > 0, inferred: stats.inferred, segmented: stats.segmented,
-      get resumable() { return overview().insert || overview().replace; },
-      get pending() { return this.resumable || overview().unresolved > 0; },
-      get unchanged() { return check()?.focus ? undefined : check(); },
-      get repeated() { return check()?.focus ? check() : undefined; },
-    };
+    this.stats = this.session.unitStats();
+    this.info = this.session.info() as Info;
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
     this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')
       || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
   }
-  get session() { return this.journal.at(this.position); }
-  get inferred() { return this.stats.inferred; }
-  #check?: DeliveryCheck | null;
-  get deliveryCheck() {
-    if (this.#check === undefined) this.#check = delivery(this) ?? null;
-    return this.#check ?? undefined;
+  get session() {
+    if (!this.owner.handle) throw new Error('Closed manuscript');
+    return this.owner.handle;
   }
+  free() {
+    this.owner.handle?.free();
+    this.owner.handle = null;
+  }
+  get inferred() { return this.stats.inferred; }
+  get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
   #overview?: Overview;
   #plan?: Plan;
-  get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
+  get overview() { return this.#overview ??= this.session.overview() as Overview; }
   get planned() { return this.#plan ??= this.session.plan() as Plan; }
+
+  // Only explicit history navigation and IME replacement move the cursor.
+  // A read of a deferred view never undoes an edit.
+  restore() {
+    const { owner, step } = this;
+    if (owner.step > step) {
+      owner.step = (owner.step === step + 1 ? this.session.undo() : this.session.undoTo(step)).step_id;
+    }
+    while (owner.step < step) owner.step = this.session.redo().step_id;
+  }
+
   static open(source: string, target: string, fields: { state?: object; [key: string]: unknown }) {
     const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-    const journal = new ManuscriptJournal(editorKernel(), { source, target, ...fields, key });
-    const id = (fields.state as { document?: string })?.document ?? key;
-    return new Document({ source, target }, journal, id);
+    const handle = manuscriptKernel().openManuscriptSession({ source, target, ...fields, key });
+    try {
+      return new Document({ source, target }, { handle, step: 0 });
+    } catch (error) {
+      handle.free();
+      throw error;
+    }
   }
   static reopen(
     source: string, target: string, alignments: readonly AlignmentRow[] | null = null,
@@ -177,11 +153,12 @@ export class Document {
     return this.info.linked ? this.session.reading(side, at) : null;
   }
   change(action: Command, texts: Texts = this, token = this.request) {
+    this.restore();
     const step = this.query<ManuscriptStep | undefined>(action);
     return this.advance(action, step, texts, token);
   }
   advance(action: Command, step: ManuscriptStep | undefined, texts: Texts, token: unknown) {
-    return new Document(texts, this.journal, this.info.id, this, action, step, token);
+    return new Document(texts, this.owner, this, action.op, step, token);
   }
 }
 
@@ -191,14 +168,15 @@ function replace(before: string, a: number, b: number, text: string) {
 }
 
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
-export function edit(doc: Document, splices: readonly Splice[], texts?: Texts): Document;
-export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end = 0, text = '') {
-  const edits = typeof side === 'string' ? [{ side, start: value as number, end, text }] : side;
+export function edit(doc: Document, splices: readonly Splice[], texts?: Texts, coalesce?: boolean): Document;
+export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end: number | boolean = 0, text = '') {
+  const edits = typeof side === 'string' ? [{ side, start: value as number, end: end as number, text }] : side;
+  doc.restore();
   if (!edits.length) return doc;
   const session = doc.session;
   const e = edits[0]!;
   const step = edits.length === 1 && !e.transfer && !e.inferred && !e.pasted
-    ? session.editText(e.side, e.start, e.end, e.text) : session.editBatch([...edits]);
+    ? session.editText(e.side, e.start, e.end, e.text, end === true) : session.editBatch([...edits], end === true);
   const texts = typeof value === 'object' ? value : { source: doc.source, target: doc.target };
   if (typeof value !== 'object') for (const field of new Set(edits.map(e => e.side))) {
     texts[field] = session.request({ op: 'text', side: field }) as string;
@@ -228,6 +206,7 @@ type Landing = {
 export type Reuse = readonly [Span, Span | null, string];
 export function reuse(doc: Document, matches: Reuse[]) {
   const command = { op: 'reuse', matches };
+  doc.restore();
   const step = doc.query<ManuscriptStep>(command);
   const at = offsets(doc.target);
   const chunks: string[] = [];
@@ -253,6 +232,7 @@ export function land_over(
   const from = typeof sent === 'string' ? offsets(sent) : sent;
   if (!(0 <= start && start < end && end <= from.length)) return null;
   const reply = { range: [start, end] as Span, sent: from.text.slice(from.unit(start), from.unit(end)), text, refs: [...refs], human };
+  doc.restore();
   const result = doc.session.land(reply);
   if (!result) return null;
   const value = result.landing as Omit<Landing, 'document'>;

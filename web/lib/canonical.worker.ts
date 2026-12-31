@@ -14,8 +14,12 @@ self.addEventListener('message', async (event: MessageEvent<WebAssembly.Module |
     return;
   }
   const { id, draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = event.data;
-  const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
-  releaseDocument(draft);
+  let canonical;
+  try {
+    canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+  } finally {
+    releaseDocument(draft);
+  }
   const digest = await canonicalDigestAsync(canonical);
   self.postMessage({ id, canonical: includeCanonical ? canonical : null, digest });
 });

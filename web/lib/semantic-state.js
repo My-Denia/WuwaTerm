@@ -87,18 +87,28 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
   const inputs = segmentInputs(draft);
   const context = { draft, basis, features };
   const current = currentResults(draft, state.results);
-  // Windows are already in source order. Consume earlier result ranges
-  // once per side, including invalidated results that still mark an edit.
-  function overlapsResult(side) {
-    const ranges = state.results.map(r => r.region[side]).sort((a, b) => a.start - b.start);
-    let i = 0;
+  const hasResults = state.results.length > 0;
+  const results = state.results;
+  // Whether any result region overlaps a query region, by side: sorted starts with a prefix maximum of ends, so a query is one
+  // binary search instead of a scan of every result for every segment.
+  const overlapIndex = side => {
+    const sorted = hasResults ? [...results].sort((a, b) => a.region[side].start - b.region[side].start || a.region[side].end - b.region[side].end) : [];
+    const starts = sorted.map(row => row.region[side].start);
+    const prefixMaxEnd = sorted.map(row => row.region[side].end);
+    for (let i = 1; i < prefixMaxEnd.length; i++) prefixMaxEnd[i] = Math.max(prefixMaxEnd[i - 1], prefixMaxEnd[i]);
     return region => {
-      while (i < ranges.length && ranges[i].end <= region.start) i++;
-      return i < ranges.length && overlaps(ranges[i], region);
+      let lo = 0;
+      let hi = starts.length - 1;
+      let at = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (starts[mid] < region.end) { at = mid; lo = mid + 1; } else hi = mid - 1;
+      }
+      return at >= 0 && prefixMaxEnd[at] > region.start;
     };
-  }
-  const sourceOverlaps = overlapsResult('source');
-  const targetOverlaps = overlapsResult('target');
+  };
+  const sourceOverlaps = overlapIndex('source');
+  const targetOverlaps = overlapIndex('target');
   const items = inputs.items.map((item, index) => {
     const { pair } = item;
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };

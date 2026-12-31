@@ -164,7 +164,7 @@ test('Runtime step 2: after re-segmentation a record with both hashes equal move
   assert.equal(long.records.length, 4);
   assert.deepEqual(long.records.map(r => r.status), ['pending', 'pending', 'done', 'stale']);
   assert.deepEqual(long.records[2].choices, ALL.segments[1].choices);
-  assert.equal(long.records[2].source_start, ALL.segments[1].source_start + 7);
+  assert.equal(L.workfileParts(long, draftOf(parsed), { basis: B }).segments[2].source_start, ALL.segments[1].source_start + 7);
   assert.deepEqual(long.progress, { current: 1, completed: [2, 3] });
   assert.equal(L.recordView(long, 2, ctx(draftOf(parsed), B)).state, 'current');
   assert.deepEqual(long.history, ALL.segment_choice_history);

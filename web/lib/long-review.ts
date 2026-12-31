@@ -24,7 +24,7 @@ import {
 import type {
   Alignment, Basis, ChoiceKind, ChoiceView, Direction, Draft, DraftEditSplices, ManualReason, Pair,
   ReasonValue, RecordStatus, RecordView, Report, Resolution, ScalarOffset, SegmentIndex,
-  SegmentInput, SessionBasis, Span, Verdict,
+  SegmentInput, SegmentRange, SessionBasis, Span, Verdict,
 } from './workbench-model.ts';
 import { scalarOffset, segmentIndex } from './workbench-model.ts';
 import { directionOf } from './direction.js';
@@ -90,10 +90,7 @@ export type Prior = {
 export type RuntimeRecord = {
   index: SegmentIndex;
   segmentation_version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION | string;
-  source_start: ScalarOffset;
-  source_end: ScalarOffset;
-  target_start: ScalarOffset;
-  target_end: ScalarOffset;
+  anchor?: string | null;
   source_hash: string;
   target_hash: string;
   status: RecordStatus;
@@ -326,7 +323,18 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
   const cached = merge && infoCache.get(doc.revision)?.deref();
   if (cached) return cached;
   const { total, version } = doc.session.reviewSlice(0, 0, limit, merge);
-  const items: SegmentInput[] = new Array(total);
+  const pages: SegmentInput[] = new Array(total);
+  const items = new Proxy(pages, {
+    get(target, key, receiver) {
+      const value = Reflect.get(target, key, receiver);
+      if (value !== undefined || typeof key !== 'string') return value;
+      const i = Number(key);
+      return Number.isInteger(i) && i >= 0 && i < total ? load(i) : undefined;
+    },
+    has(target, key) {
+      return Reflect.has(target, key) || (typeof key === 'string' && Number.isInteger(+key) && +key >= 0 && +key < total);
+    },
+  });
   const pageSize = 32;
   let sourceIndex: TextIndex | undefined, targetIndex: TextIndex | undefined;
   function load(index: number) {
@@ -334,6 +342,7 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
     const session = doc.session;
     const page = session.reviewSlice(start, start + pageSize, limit, merge);
     const hashes = session.reviewHashes(start, page.to);
+    let sourceKeys: (string | null)[] | undefined;
     page.pairs.forEach((raw, j) => {
       const pair = raw as Pair;
       const range = {
@@ -346,6 +355,10 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
       let alignments: Alignment[] | null | undefined, input: string | undefined;
       const item: SegmentInput = {
         pair, range, sourceHash, targetHash,
+        get sourceKey() {
+          sourceKeys ??= session.reviewKeysForRanges(page.pairs.map(({ source: s }) => [[s.core_start, s.core_end], [0, 0]]));
+          return sourceKeys[j] ?? null;
+        },
         get sourceCore() { return source ??= slice(sourceIndex ??= offsets(draft.source), range.source_start, range.source_end); },
         get targetCore() { return target ??= slice(targetIndex ??= offsets(draft.target), range.target_start, range.target_end); },
         get alignments() {
@@ -354,12 +367,9 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
         get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
         ...(page.reasons[j] ? { manualReason: page.reasons[j] as ManualReason } : {}),
       };
-      Object.defineProperty(items, start + j, { value: item, enumerable: true, configurable: true });
+      pages[start + j] = item;
     });
-    return items[index]!;
-  }
-  for (let i = 0; i < total; i++) {
-    Object.defineProperty(items, i, { get: () => load(i), enumerable: true, configurable: true });
+    return pages[index]!;
   }
   let whole: Alignment[] | null | undefined;
   const value = {
@@ -544,7 +554,7 @@ function pendingRecord(index: number, item: SegmentInput, choices: Choice[] = []
   return {
     index: segmentIndex(index),
     segmentation_version: SEGMENTATION_VERSION,
-    ...item.range,
+    anchor: item.sourceKey,
     source_hash: item.sourceHash,
     target_hash: item.targetHash,
     ...BLANK,
@@ -602,14 +612,14 @@ export function longFromWorkfile(parsed: {
   target: string;
   direction: Direction;
   alignments: Alignment[] | null;
-  segments?: readonly RuntimeRecord[];
+  segments?: readonly (RuntimeRecord & SegmentRange)[];
   segment_choice_history?: readonly HistoryEntry[];
   progress?: { current: number | null; completed: number[] };
   review_features?: readonly string[];
 }, givenDraft?: Draft): LongState {
   const fileFeatures = reviewFeatureSet(parsed.review_features);
   const draft: Draft = givenDraft ?? { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
-  const saved = (parsed.segments ?? []) as RuntimeRecord[];
+  const saved = parsed.segments ?? [];
   const history = (parsed.segment_choice_history ?? []).map(e => historyEntry(e, e.source_hash));
   if (!saved.length && !history.length) return emptyLong();
   if (!isLong(draft)) {
@@ -683,106 +693,98 @@ export function applyReviewEdit(
     return { records: [], history, progress: { current: null, completed: [] } };
   }
   const doc = documentOf(after);
-  const previous = long.records.length ? segmentInputs(before).items : [];
-  const { items } = segmentInputs(after);
   const old = long.records;
-  const edits = reviewEdits(before.source, after.source, splices?.source);
   const sameDirection = directionOf(before) === directionOf(after);
+  const { items } = segmentInputs(after);
+  const edits = reviewEdits(before.source, after.source, splices?.source);
+  const delta = doc.review;
+  const local = delta && !delta.window_structural_change && delta.window_count === old.length
+    && delta.window_count === items.length && sameDirection && doc.owner === documentOf(before).owner;
+  const changed = local && delta ? delta.changed_windows : null;
+  if (changed && !changed.length) return long;
+
+  // A record has no document coordinates. Its source occurrence survives
+  // target edits, even if a changed grouping moves it to a different index.
+  const records: RuntimeRecord[] = changed ? old.slice() : new Array(items.length);
+  const used = new Set<number>();
   const done = completedSetOf(long.progress.completed);
-  const next = (item: SegmentInput, j: number, r?: RuntimeRecord): RuntimeRecord => {
-    if (!r) return pendingRecord(j, item);
-    const moved = { ...r, index: segmentIndex(j), ...item.range };
-    if (item.pair.status !== 'ready') {
-      return r.result && r.target_hash === item.targetHash
+  let current = long.progress.current;
+  let completed = long.progress.completed;
+  const update = (j: number, k: number | null | undefined) => {
+    const item = items[j]!;
+    const r = k == null ? undefined : old[k];
+    if (!r || r.source_hash !== item.sourceHash || used.has(r.index)) {
+      records[j] = pendingRecord(j, item);
+      return;
+    }
+    used.add(r.index);
+    const moved = { ...r, index: segmentIndex(j), anchor: item.sourceKey };
+    if (!sameDirection) records[j] = pendingRecord(j, item, r.choices.map(unconfirm));
+    else if (item.pair.status !== 'ready') {
+      records[j] = r.result && r.target_hash === item.targetHash
         ? { ...moved, status: 'stale', choices: r.choices.map(unconfirm) }
         : pendingRecord(j, item, r.choices.map(unconfirm));
+    } else if (r.target_hash === item.targetHash) records[j] = moved;
+    else {
+      const prior = r.result ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis } : r.prior;
+      records[j] = { ...moved, ...BLANK, target_hash: item.targetHash, prior };
     }
-    if (r.target_hash === item.targetHash) return moved;
-    const prior = r.result
-      ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis }
-      : r.prior;
-    return { ...moved, ...BLANK, target_hash: item.targetHash, prior };
   };
-
-  // A local edit strictly inside one window that retained both boundaries
-  // cannot change its neighbours. Records have relative findings. Absolute
-  // positions for display, export and subsequent edits come from Rust.
-  const side = splices?.source?.length ? 'source' : 'target';
-  const change = splices?.[side]?.[0];
-  const delta = doc.delta;
-  if (change && sameDirection && delta && !delta.structural_change && delta.changed_units.length === 1
-    && (splices?.source?.length ?? 0) + (splices?.target?.length ?? 0) === 1
-    && old.length === items.length && previous.length === items.length) {
-    const i = delta.changed_units[0]!;
-    const prior = previous[i]?.pair, current = items[i]?.pair;
-    const other = side === 'source' ? 'target' : 'source';
-    if (prior && current && prior[side].core_start < change.start && change.oldEnd < prior[side].core_end
-      && prior[side].core_start === current[side].core_start
-      && prior[side].core_end + change.newEnd - change.oldEnd === current[side].core_end
-      && prior[other].core_start === current[other].core_start && prior[other].core_end === current[other].core_end
-      && (side === 'target' || !old[i]!.choices.length)) {
-      const records = old.slice();
-      records[i] = next(items[i]!, i, side === 'target' ? old[i] : undefined);
-      const completed = records[i].result && current.status === 'ready' ? long.progress.completed
-        : long.progress.completed.filter(n => n !== i);
-      return { records, history, progress: { current: long.progress.current, completed } };
+  if (changed) {
+    for (const j of changed) update(j, j);
+    const invalid = new Set(changed.filter(j => !records[j]!.result || items[j]!.pair.status !== 'ready'));
+    if (invalid.size) completed = completed.filter(j => !invalid.has(j));
+  } else {
+    completed = [];
+    const anchors = new Map<string, number>();
+    for (const r of old) if (r.anchor) anchors.set(r.anchor, r.index);
+    // Independent input drafts have no shared unit namespace. Resolve
+    // their correspondence with the same kernel mapping as historical files.
+    const independent = old.length && doc.owner !== documentOf(before).owner;
+    const location = independent ? doc.query<{ owner: (number | null)[]; current: SegmentIndex | null }>({
+      op: 'review_map', edits, ...long.progress,
+      old: segmentInputs(before).items.map(({ range: r }) => [r.source_start, r.source_end]),
+      new: items.map(({ range: r }) => [r.source_start, r.source_end]),
+    }) : null;
+    current = location ? location.current : current === null || !items.length ? null : segmentIndex(Math.min(current, items.length - 1));
+    for (let j = 0; j < items.length; j++) {
+      const item = items[j]!;
+      const k = location ? location.owner[j] : (item.sourceKey ? anchors.get(item.sourceKey) : undefined)
+        ?? (before.source === after.source && old.length === items.length ? j : null);
+      update(j, k);
+      if (k != null && sameDirection && used.has(k)) {
+        if (k === long.progress.current) current = segmentIndex(j);
+        if (done.has(segmentIndex(k)) && records[j]!.result && item.pair.status === 'ready') completed.push(segmentIndex(j));
+      }
     }
   }
 
-  // Repacking or moving a unit can change the number and order of windows.
-  // Prefer intact occurrence keys. A changed translation has no matching
-  // key, but its untouched source can still own choices and a prior check.
-  const positions = old.length ? doc.query<[number, number, boolean][]>({
-    op: 'review_positions', edits, ranges: previous.map(({ range: r }) => [r.source_start, r.source_end]),
-  }) : [];
-  const byStart = new Map<number, number>();
-  positions.forEach(([a, b, hit], i) => { if (!hit && a < b) byStart.set(a, i); });
-  const keyed = old.length && delta?.structural_change && documentOf(before).journal === doc.journal;
-  const priorKeys = keyed ? reviewOrigins(before).index : null;
-  const keys = keyed ? reviewOrigins(after).keys : [];
-  const used = new Set<number>();
-  const completed: SegmentIndex[] = [];
-  let current: SegmentIndex | null = null;
-  let records = items.map((item, j) => {
-    const key = keys[j];
-    const anchored = key ? priorKeys?.get(key) : undefined;
-    const k = anchored ?? byStart.get(item.range.source_start);
-    if (k === undefined || used.has(k) || (anchored === undefined && positions[k]?.[1] !== item.range.source_end)
-      || old[k]?.source_hash !== item.sourceHash) return pendingRecord(j, item);
-    used.add(k);
-    if (long.progress.current === k) current = segmentIndex(j);
-    const record = next(item, j, old[k]);
-    if (record.result && item.pair.status === 'ready' && done.has(segmentIndex(k))) completed.push(segmentIndex(j));
-    return record;
+  // Only choices that lost their window need a scalar projection. Never
+  // transport all the window ranges on each keystroke.
+  const loose = (changed ?? old.map(r => r.index)).flatMap(i => {
+    const r = old[i]!;
+    return used.has(i) ? [] : r.choices.map(choice => ({ r, choice }));
   });
-  if (current === null && long.progress.current !== null && items.length) {
-    const pos = positions[long.progress.current]?.[0];
-    if (pos !== undefined) {
-      const at = items.findIndex(item => item.range.source_end > pos);
-      current = segmentIndex(at < 0 ? items.length - 1 : at);
+  if (loose.length) {
+    const previous = segmentInputs(before).items;
+    const moved = doc.query<[number, number, boolean][]>({
+      op: 'review_positions', edits, ranges: loose.map(({ r, choice: { source_span: s } }) => {
+        const base = previous[r.index]?.range.source_start ?? 0;
+        return [base + s.start, base + s.end];
+      }),
+    });
+    for (const [i, { r, choice }] of loose.entries()) {
+      const [start, end, hit] = moved[i]!;
+      const j = hit ? -1 : items.findIndex(item => item.range.source_start <= start && end <= item.range.source_end);
+      const into = records[j];
+      const base = items[j]?.range.source_start;
+      const relative = base === undefined ? null : { start: scalarOffset(start - base), end: scalarOffset(end - base), text: choice.source_span.text };
+      if (!into || !relative || !sliceEquals(items[j]!.sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
+        || into.choices.some(x => sameSpan(x.source_span, relative))) history.push(historyEntry(choice, r.source_hash));
+      else records[j] = { ...into, choices: [...into.choices, { ...orderChoice(choice), source_span: relative, confirmed: false }] };
     }
   }
-  const loose = old.flatMap((r, k) => used.has(k) ? [] : r.choices.map(choice => ({ r, choice })));
-  const moved = loose.length ? documentOf(after).query<[number, number, boolean][]>({
-    op: 'review_positions', edits, ranges: loose.map(({ r, choice: { source_span: s } }) =>
-      [previous[r.index]!.range.source_start + s.start, previous[r.index]!.range.source_start + s.end]),
-  }) : [];
-  for (const [i, { r, choice }] of loose.entries()) {
-    const [start, end, hit] = moved[i]!;
-    const j = hit ? -1 : items.findIndex(item => item.range.source_start <= start && end <= item.range.source_end);
-    const into = records[j];
-    const relative: Span | undefined = into && {
-      start: scalarOffset(start - into.source_start), end: scalarOffset(end - into.source_start), text: choice.source_span.text,
-    };
-    if (!into || !relative || !sliceEquals(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
-      || into.choices.some(x => sameSpan(x.source_span, relative))) {
-      history.push(historyEntry(choice, r.source_hash));
-      continue;
-    }
-    records[j] = { ...into, choices: [...into.choices, { ...orderChoice(choice), source_span: relative, confirmed: false }] };
-  }
-  if (!sameDirection) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
-  return { records, history, progress: { current, completed: sameDirection ? completed : [] } };
+  return { records, history, progress: { current, completed } };
 }
 
 /** Only the same intact units and the same local request inputs can
@@ -817,7 +819,7 @@ export function restoreCheckedWindows(later: LongState, from: Draft, snapshot: L
     const item = segmentInputs(to).items[index];
     if (item.pair.status !== 'ready' || !reusable(old, item, to) || JSON.stringify(choices) !== JSON.stringify(old.choices)) continue;
     if (records === snapshot.records) records = records.length ? [...records] : withReviewRecords(snapshot, to).records;
-    records[index] = { ...old, ...item.range, index, choices };
+    records[index] = { ...old, anchor: item.sourceKey, index, choices };
   }
   return records === snapshot.records ? snapshot : { ...snapshot, records };
 }

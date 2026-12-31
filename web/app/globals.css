@@ -688,7 +688,7 @@ footer div { display:flex; gap:20px; }
   .workspace-inspector .semantic-items { max-height:240px; padding:2px; }
 }
 
-.editor-toolbar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px; }
+.editor-toolbar { position:relative; display:flex; flex-wrap:wrap; gap:6px; align-items:center; margin-bottom:10px; }
 .toolbar-toggle { min-height:34px; padding:4px 11px; font-size:12px; font-weight:600; color:var(--muted); background:var(--raised); border-color:var(--line); transition:color .15s ease, border-color .15s ease, background-color .15s ease; }
 .toolbar-toggle:hover:not(:disabled) { color:var(--text); border-color:var(--accent); background:var(--raised-hover); }
 .toolbar-toggle[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:var(--ok-bg); }
@@ -703,10 +703,10 @@ footer div { display:flex; gap:20px; }
 .structured-export-actions { display:flex; flex-wrap:wrap; gap:8px; }
 .structured-export-primary { border-color:var(--accent); color:var(--accent); }
 
-.highlight-legend { position:relative; margin-inline-start:auto; font-size:12px; color:var(--muted); }
-.highlight-legend summary { display:grid; grid-template-columns:repeat(2,8px); gap:3px; padding:9px; cursor:pointer; border-radius:6px; list-style:none; }
+.highlight-legend { margin-inline-start:auto; font-size:12px; color:var(--muted); }
+.highlight-legend summary { min-height:40px; min-width:40px; display:grid; place-content:center; grid-template-columns:repeat(2,8px); gap:3px; padding:9px; cursor:pointer; border-radius:6px; list-style:none; }
 .highlight-legend summary:hover,.highlight-legend[open] summary { background:var(--raised); }
-.highlight-legend [role=note] { display:grid; gap:8px; position:absolute; inset-inline-end:0; top:100%; z-index:5; width:max-content; max-width:min(18rem,70vw); padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
+.highlight-legend [role=note] { display:grid; gap:8px; position:absolute; inset-inline-end:0; top:100%; z-index:5; width:max-content; max-width:min(18rem,100%); box-sizing:border-box; overflow-wrap:anywhere; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--surface); }
 .highlight-cap-notice { color:var(--caution-text); font-size:12px; }
 .legend-dot { display:inline-flex; align-items:center; gap:5px; }
 .legend-dot::before { content:""; width:8px; height:8px; border-radius:2px; display:inline-block; }

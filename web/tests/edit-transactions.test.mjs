@@ -1,5 +1,5 @@
 // The same 19 editor transactions and three history traces run through the Qt client.
-import { documentOf, planOf } from '../lib/draft-ownership.ts';
+import { hasDocument, documentOf, planOf } from '../lib/draft-ownership.ts';
 import { land, mark } from '../lib/ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -497,20 +497,32 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
   }
 });
 
-test('session release and grouped history preserve occurrence ids past the native undo limit', () => {
+test('52 typed characters use one native step and pending imports release their own session', async () => {
   const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
   const current = () => documentOf(doc.getSnapshot().draft);
-  const start = current().session.saveStateJson(true);
+  const handle = current().session;
+  const start = handle.saveStateJson(true);
   for (let i = 0; i < MAX_UNDO + 2; i++) {
     const base = current().source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
   const end = current().session.saveStateJson(true);
+  assert.equal(current().step, 1);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);
   doc.undo();
+  assert.equal(current().session, handle);
   assert.equal(current().session.saveStateJson(true), start);
   assert.equal(doc.redo(), true);
   assert.equal(current().session.saveStateJson(true), end);
+  assert.equal(current().session, handle);
+  const bytes = new TextEncoder().encode(serializeWorkfile({
+    source: 'Other', target: '另一段', direction: 'en', alignments: null, choices: [], history: [],
+  }));
+  const pending = await doc.importFile({ name: 'pending.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(pending.status, 'needs_confirm_workfile');
+  assert.equal(hasDocument(pending.pendingWorkfile.draft), false);
+  assert.equal(current().session, handle);
+  assert.equal(handle.saveStateJson(true), end);
   const prior = current().session;
   load(doc, { source: 'Other', target: '', direction: null, alignments: null });
   assert.throws(() => prior.unitStats(), /freed/);

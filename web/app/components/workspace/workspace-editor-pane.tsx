@@ -543,7 +543,13 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
     : null;
 
-  const showHighlightLegend = !!(sourceHighlights?.length || targetHighlights?.length || omittedHighlights);
+  const highlightsReady = sourceHighlights !== null && targetHighlights !== null;
+  const [legend, setLegend] = useState({ epoch: snapshot.resetSignal, visible: false });
+  const showHighlightLegend = highlightsReady ? !!(sourceHighlights?.length || targetHighlights?.length || omittedHighlights)
+    : legend.epoch === snapshot.resetSignal && legend.visible;
+  if (highlightsReady && (legend.epoch !== snapshot.resetSignal || legend.visible !== showHighlightLegend)) {
+    setLegend({ epoch: snapshot.resetSignal, visible: showHighlightLegend });
+  }
   const lastSide = useRef<'source' | 'target'>('source');
   const promptRefsToggle = (
     <label className="inline-check prompt-refs-toggle">
@@ -747,7 +753,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {omittedHighlights > 0 && <span className="highlight-cap-notice" data-testid="highlight-cap-notice">
           {fill(w.highlightCapNotice, { cap: WORKSPACE_HIGHLIGHT_CAP, n: omittedHighlights })}
         </span>}
-        {showHighlightLegend && <details className="highlight-legend">
+        {showHighlightLegend && <details key={snapshot.resetSignal} className="highlight-legend">
           <summary aria-label={w.highlightLegendAria} title={w.highlightLegendAria}>
             <span aria-hidden="true" className="legend-dot legend-term" />
             <span aria-hidden="true" className="legend-dot legend-conflict" />
@@ -996,7 +1002,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       );
     })()}
     {!quick && <>
-      <LocalDraftBar lang={lang} localDraft={localDraft} saveStateText={saveStateText} />
       <div className="actions draft-actions">
         <div className="draft-primary-actions">
           {holdsWork && <>
@@ -1016,6 +1021,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
         </MoreActions>}
       </div>
+      <LocalDraftBar lang={lang} localDraft={localDraft} saveStateText={saveStateText} />
       {structuredFormat && structuredPillText && structuredExportLabel && (
         <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">
           <div className="structured-format-meta">

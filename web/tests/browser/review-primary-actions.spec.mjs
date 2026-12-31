@@ -88,7 +88,7 @@ async function documentOrder(page) {
     const draft = card.querySelector('.draft-actions');
     const submit = form.querySelector('button[type="submit"]');
     const controls = [...draft.querySelectorAll('button, input[type="file"]')];
-    // Siblings between the form and the draft block: the hidden file input and the save-state line, no visible control.
+    // Siblings between the form and the draft block: only the hidden file input.
     const between = [];
     for (let node = form.nextElementSibling; node && node !== draft; node = node.nextElementSibling) between.push(node.tagName + (node.type === 'file' ? '[file]' : ''));
     const buttons = controls.filter(node => node.tagName === 'BUTTON');
@@ -100,6 +100,8 @@ async function documentOrder(page) {
     return {
       formCount: card.querySelectorAll('form').length,
       draftAfterForm: follows(form, draft),
+      statusAfterTools: follows(draft, card.querySelector('.local-draft-bar .manuscript-save-state')),
+      toggleAfterTools: follows(draft, card.querySelector('.local-draft-bar input')),
       between,
       draftOutsideForm: !form.contains(draft),
       checkBeforeDraftButtons: buttons.map(button => follows(submit, button)),
@@ -142,8 +144,9 @@ test('the input form and its check action precede every manuscript file tool', a
   // Three buttons on the block itself; the export menu after them may gain entries.
   expect(order.labels.slice(0, 3)).toEqual([ZH.clear, ZH.save, ZH.import]);
   expect(order.labels.slice(3)).toEqual(expect.arrayContaining([ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown]));
-  // DOM hierarchy: the block follows the form with only the hidden file input and the save-state line between them.
-  expect(order.between).toEqual(['INPUT[file]', 'P']);
+  expect(order.between).toEqual(['INPUT[file]']);
+  expect(order.statusAfterTools).toBe(true);
+  expect(order.toggleAfterTools).toBe(true);
   expect(order.draftAfterForm).toBe(true);
   // Rendered/accessibility-tree order: primary submit before every draft button.
   expect(order.checkBeforeDraftButtons).not.toContain(false);
