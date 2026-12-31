@@ -1203,11 +1203,17 @@ def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
             "Content": "Only English has <te href=850086>Rangers Watch</te> and <te href=\"850086a\">Broken</te>.",
         }
     )
+    rejected = ("them", "place", "mirror", "{Cus:Sap,Name}", "Broken}")
+    for index, anchor in enumerate((*rejected, "Gladiator's Agon", "MR")):
+        en_rows.append({
+            "Id": f"Anchor_{index}",
+            "Content": f"<te href=850086>{anchor}</te>",
+        })
     _write_json(zh_mt, zh_rows)
     _write_json(en_mt, en_rows)
 
     terms_db = tmp_path / "terms.db"
-    _build_synthetic_terms_db(terms_db)
+    revision = _build_synthetic_terms_db(terms_db)
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
@@ -1232,6 +1238,18 @@ def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
         }
         assert "Rangers Watch" in en_te_aliases
         assert "Broken" not in en_te_aliases
+        assert "MR" in en_te_aliases
+        rows = dict(conn.execute(
+            "SELECT alias_surface, alias_kind FROM kb_aliases WHERE entity_id = 'term:850086'"
+        ))
+        assert rows.keys().isdisjoint(rejected)
+        assert rows["Gladiator's Agon"] == "te_anchor_ctx"
+
+    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
+        assert not any(
+            hit.entity_id == "term:850086"
+            for hit in reader.query("We played Gladiator's Agon yesterday.", prose_translation=True)
+        )
 
 
 def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_path: Path):
@@ -4408,6 +4426,36 @@ def _write_structured_wutheringdata(root: Path) -> Path:
             ],
         )
     return root
+
+
+def test_combat_clone_does_not_compete_with_resonator_in_translation(tmp_path: Path):
+    from wuwaterm.knowledge_runtime import KnowledgeRuntime
+    from wuwaterm.lookup import TermService
+
+    root = _write_structured_wutheringdata(tmp_path / "structured")
+    path = root / "BinData" / "role" / "roleinfo.json"
+    roles = json.loads(path.read_text(encoding="utf-8"))
+    roles.append({"Id": 1000, "RoleType": 2, "Name": "RoleInfo_1001_Name"})
+    _write_json(path, roles)
+    terms = tmp_path / "terms.db"
+    _build_synthetic_terms_db(terms)
+    kb = tmp_path / "structured.db"
+    build_knowledge_database(root, kb, terms_db_path=terms, source_provenance=_provenance())
+
+    with closing(TermService(terms)) as service, closing(KnowledgeRuntime(kb)) as runtime:
+        for surface in ("清风", "清風"):
+            text = f"鸣潮{surface}"
+            result = runtime.query_candidates_with_revision(service, text, source_to_chinese=False)
+            assert [c.entity_id for c in result.candidates if c.entity_type == "resonator"] == [
+                "resonator:1001"
+            ]
+            locked = runtime.query_candidates_with_revision(
+                service, text, locked_surfaces=(surface,), source_to_chinese=False
+            )
+            assert any(
+                fact.anchored and fact.entity_id == "resonator:1001" and fact.hint == "pronoun: she/her"
+                for fact in locked.structured_facts
+            )
 
 
 def test_archive_mining_tables_and_reader_queries(tmp_path: Path):
