@@ -565,6 +565,7 @@ def test_role_evidence_and_official_plot_synopses(tmp_path: Path) -> None:
     ])
     archive = extract_knowledge_archive(root)
     cards = {card.card_id: card for card in archive.cards}
+    assert len(cards) == len(archive.cards)
     role = cards["role:17"]
     assert {s["field_role"]: s["zh-Hans"] for s in role.semantics} == {
         "combat_trick": "长按攻击", "combat_branch": "震谐", "combat_branch_desc": "切换共鸣模态",

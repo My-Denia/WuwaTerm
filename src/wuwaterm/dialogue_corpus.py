@@ -8,7 +8,12 @@ import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, NamedTuple
 
-_TEST_STATE = re.compile(r"test|测试|demo|gmisland|temp", re.IGNORECASE)
+# Keep case-sensitive token boundaries so InteractTest matches but contest does not.
+_TEST_STATE = re.compile(
+    r"测试|(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+    r"(?i:test|demo|gmisland|temp)"
+    r"(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+)
 
 DIALOGUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dialogue_occurrence (
