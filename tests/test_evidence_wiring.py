@@ -301,6 +301,30 @@ def test_prompt_context_gate_filters_before_render() -> None:
     assert render.block == ""
 
 
+def test_only_local_corroborated_titles_support_exploration_tools() -> None:
+    def admitted(text: str) -> set[str]:
+        candidates = tuple(
+            dataclasses.replace(
+                _kb_candidate(text, name, zh, kind, entity_id=name, gloss=""),
+                score=1.85, requires_domain_context=True,
+            )
+            for name, zh, kind in (
+                ("Nightmare's End", "梦魇终局", "official_phrase"),
+                ("Matrix Mimic", "矩阵拟态", "official_phrase"),
+                ("Sensor", "感知", "exploration_tool"),
+            ) if name in text
+        )
+        built = build_translation_prompt(_kb_plan(text, candidates, to_chinese=True))
+        render = built.domain_knowledge_render
+        assert render is not None
+        return {c.source_surface for c in render.selected_candidates}
+
+    titles = "Nightmare's End and Matrix Mimic"
+    assert "Sensor" in admitted(f"Use Sensor for {titles}.")
+    assert "Sensor" not in admitted(f"{titles}.\n\nUse Sensor.")
+    assert not admitted("Use Sensor for Nightmare's End.")
+
+
 def test_prompt_context_gate_uses_weak_and_strong_reference_positions() -> None:
     def counter_candidate(source: str) -> DomainKnowledgeCandidate:
         start = source.index("Counter")

@@ -49,6 +49,7 @@ from .domain_knowledge import (
     is_single_cjk_char,
     is_weak_prose_latin_partial,
 )
+from .english_plural import plural_forms
 from .entity_graph import EntityGraph, GraphBoostOutcome
 from .knowledge_probes import (
     FTS_HIGHLIGHT_CLOSE,
@@ -1575,7 +1576,7 @@ class KnowledgeBaseReader:
         return index
 
     def query_phrases(
-        self, text: str, *, folded_text: str | None = None
+        self, text: str, *, folded_text: str | None = None, to_chinese: bool = False
     ) -> tuple[KnowledgePhrase, ...]:
         """Return verified official compound phrases that occur in ``text``.
 
@@ -1599,9 +1600,14 @@ class KnowledgeBaseReader:
         if tokens:
             for start, token in enumerate(tokens):
                 for width in range(1, min(en_widths.get(token, 0), len(tokens) - start) + 1):
-                    matched.update(
-                        en_index.get(" ".join(tokens[start : start + width]), ())
-                    )
+                    key = " ".join(tokens[start : start + width])
+                    matched.update(en_index.get(key, ()))
+                    # Probe only existing official stems. Avoid doubling the phrase index.
+                    if to_chinese and width > 1 and key.endswith("s"):
+                        for suffix in ("s", "es"):
+                            stem = key.removesuffix(suffix)
+                            if stem != key and stem in en_index and key in plural_forms(stem):
+                                matched.update(en_index[stem])
             for token in tokens:
                 if "-" in token:
                     for part in token.split("-"):
