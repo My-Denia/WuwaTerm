@@ -189,15 +189,18 @@ async function saveCurrent(
   setView(prev => ({ ...prev, status: errorStatus }));
 }
 
-export function useLocalDraft(options: UseLocalDraftOptions): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, saveView } = options;
-  const [view, setView] = useState<LocalDraftView>({
+export function useLocalDraftView() {
+  return useState<LocalDraftView>({
     supported: true,
     enabled: false,
     status: 'off',
     savedAt: null,
     recoverable: [],
   });
+}
+
+export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: ReturnType<typeof useLocalDraftView>): LocalDraftControls {
+  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, saveView } = options;
   const runtimeRef = useRef<DraftRuntime>({
     options,
     lock: null,

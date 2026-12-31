@@ -8,6 +8,7 @@
 import type { EntityProfile } from './entity-profiles.ts';
 import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
 import { paragraphProtectionOf } from './workbench-protection.ts';
+import { validManuscriptText } from './manuscript.js';
 import { canonicalOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
@@ -24,6 +25,28 @@ export type CanonicalInput = {
   formatEnvelope?: FormatEnvelopeV6 | null;
   entityProfiles?: readonly EntityProfile[];
 };
+
+// Unequal texts prove divergence. Equal texts never prove a match: unit
+// ownership, profiles and review decisions can change independently.
+// Only skip validation for plain edits with no review data to reconcile.
+export function needsCanonicalCheck(
+  input: CanonicalInput,
+  previous: { input: CanonicalInput; value: string | null } | null,
+  imported: string | null,
+  downloaded: string | null,
+): boolean {
+  const { draft, choices, reports, semantic } = input;
+  if (imported !== null || downloaded !== null) {
+    if (!previous || (imported !== null && imported !== previous.value)
+      || (downloaded !== null && downloaded !== previous.value)) return true;
+    const saved = previous.input.draft;
+    if (draft.source === saved.source && draft.target === saved.target) return true;
+  }
+  return !!(choices.length || reports.length || semantic.results.length || semantic.history.length
+    || semantic.decisions.length || semantic.long.records.length || semantic.long.history.length
+    || input.entityProfiles?.length || input.formatEnvelope)
+    || !validManuscriptText(draft.source) || !validManuscriptText(draft.target);
+}
 
 export type CanonicalComputer = {
   /** Compute canonical manuscript asynchronously (off-main-thread when Worker is available and needed). */

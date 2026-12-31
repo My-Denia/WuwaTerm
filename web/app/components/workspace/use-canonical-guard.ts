@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { createCanonicalComputer, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
+import { createCanonicalComputer, needsCanonicalCheck, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
 import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
 import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
@@ -34,6 +34,7 @@ export function useCanonicalAndLeaveGuard(options: {
   entityProfiles: readonly EntityProfile[];
   importedCanonical: string | null;
   downloadedCanonical: string | null;
+  localDraftEnabled: boolean;
   localDraftSavedCanonical?: string | null;
   resetSignal: number;
   checkInFlight: boolean;
@@ -41,7 +42,7 @@ export function useCanonicalAndLeaveGuard(options: {
 }) {
   const {
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
-    importedCanonical, downloadedCanonical, localDraftSavedCanonical = null, resetSignal, checkInFlight, sidebarUnsaved,
+    importedCanonical, downloadedCanonical, localDraftEnabled, localDraftSavedCanonical = null, resetSignal, checkInFlight, sidebarUnsaved,
   } = options;
   const hasSidebarUnsaved = Boolean(
     sidebarUnsaved?.termbase || sidebarUnsaved?.memory || sidebarUnsaved?.pendingReview,
@@ -87,12 +88,18 @@ export function useCanonicalAndLeaveGuard(options: {
     let cancelled = false;
     const timer = setTimeout(() => {
       if (!input) return setResult(null);
+      // Leave the conservative page-only/diverged view in place. Draft
+      // persistence always needs the actual bytes at this idle boundary.
+      if (!localDraftEnabled && !needsCanonicalCheck(input, result, importedCanonical, downloadedCanonical)) {
+        if (!baseline && result) setResult(null);
+        return;
+      }
       void computer.current!.compute(input).then(value => {
         if (!cancelled) setResult({ input, value });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [input, current, importedCanonical, downloadedCanonical, resetSignal]);
+  }, [input, current, result, baseline, localDraftEnabled, importedCanonical, downloadedCanonical, resetSignal]);
 
   function computeCanonicalAsync() {
     if (!input || current) return Promise.resolve(canonical);
@@ -105,6 +112,8 @@ export function useCanonicalAndLeaveGuard(options: {
     if (hasSidebarUnsaved || checkInFlight) return true;
     if (!input) return false;
     if (importedCanonical === null && localDraftSavedCanonical === null) return true;
+    if (!current && localDraftSavedCanonical === null
+      && !needsCanonicalCheck(input, result, importedCanonical, downloadedCanonical)) return true;
     const latest = current ? canonical : computer.current!.computeSync(input);
     if (latest !== null && latest === localDraftSavedCanonical) return false;
     const view = manuscriptSaveView({ holdsWork, canonical: latest, importedCanonical, downloadedCanonical });

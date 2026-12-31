@@ -173,8 +173,12 @@ function scalarLength(x) {
 }
 /** @param {unknown} x @param {number} [max] @param {boolean} [empty] @returns {x is string} */
 function text(x, max = 2000, empty = true) {
-  return typeof x === 'string' && (empty || x.length > 0) && scalarLength(x) <= max
+  return typeof x === 'string' && (empty || x.length > 0) && (x.length <= max || scalarLength(x) <= max)
     && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(x);
+}
+/** @param {string} value */
+export function validManuscriptText(value) {
+  return text(value, MAX_V3_WORKFILE_BYTES);
 }
 /** @param {unknown} x @returns {x is Direction} */
 function direction(x) { return x === 'en' || x === 'zh'; }
