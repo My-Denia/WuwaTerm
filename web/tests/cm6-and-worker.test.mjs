@@ -28,7 +28,7 @@ import {
   WORKER_OFFLOAD_CHAR_THRESHOLD,
 } from '../lib/canonical-worker-client.ts';
 import { canonicalOf, createWorkbenchController, EMPTY_DRAFT } from '../lib/workbench-controller.ts';
-import { serializeWorkfile } from '../lib/manuscript.js';
+import { canonicalDigest, serializeWorkfile } from '../lib/manuscript.js';
 import { emptySemantic } from '../lib/semantic-state.js';
 
 test('editor-coords round-trips CRLF, CR, CJK, and astral emoji scalar/UTF-16/DOM coordinates losslessly', () => {
@@ -495,6 +495,62 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
 
   computer.dispose();
   assert.equal(await computer.compute(smallInput), null);
+});
+
+test('createCanonicalComputer computeResult returns digest without retaining canonical when includeCanonical is false', async () => {
+  const input = {
+    draft: { ...EMPTY_DRAFT, source: '今汐。'.repeat(Math.ceil(WORKER_OFFLOAD_CHAR_THRESHOLD / 3) + 10), target: 'Jinhsi. '.repeat(200) },
+    choices: [],
+    reports: [],
+    semantic: emptySemantic(),
+    basis: null,
+  };
+  const expectedCanonical = canonicalOf(input.draft, input.choices, input.reports, input.semantic, input.basis);
+  const expectedDigest = canonicalDigest(expectedCanonical);
+  assert.match(expectedDigest, /^[0-9a-f]{64}$/u);
+
+  const posted = [];
+  const workerComputer = createCanonicalComputer({
+    workerFactory: () => {
+      let messageListener = null;
+      return {
+        addEventListener(type, fn) {
+          if (type === 'message') messageListener = fn;
+        },
+        postMessage(payload) {
+          if (payload instanceof WebAssembly.Module) return;
+          posted.push(payload);
+          const { draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = structuredClone(payload);
+          const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+          const digest = canonicalDigest(canonical);
+          queueMicrotask(() => messageListener?.({ data: { id: payload.id, canonical: includeCanonical ? canonical : null, digest } }));
+        },
+        terminate() {},
+      };
+    },
+  });
+
+  const digestOnly = await workerComputer.computeResult(input, { includeCanonical: false });
+  assert.deepEqual(digestOnly, { canonical: null, digest: expectedDigest });
+  assert.equal(posted[0].includeCanonical, false);
+
+  const withBody = await workerComputer.computeResult(input, { includeCanonical: true });
+  assert.deepEqual(withBody, { canonical: expectedCanonical, digest: expectedDigest });
+  assert.equal(posted[1].includeCanonical, true);
+
+  workerComputer.dispose();
+
+  // Synchronous fallback honours includeCanonical and returns the exact digest.
+  const fallbackComputer = createCanonicalComputer({ disableWorker: true });
+  assert.deepEqual(await fallbackComputer.computeResult(input, { includeCanonical: false }), {
+    canonical: null,
+    digest: expectedDigest,
+  });
+  assert.deepEqual(await fallbackComputer.computeResult(input, { includeCanonical: true }), {
+    canonical: expectedCanonical,
+    digest: expectedDigest,
+  });
+  fallbackComputer.dispose();
 });
 
 test('split workbench controller submodules and worker libs have zero React imports', () => {

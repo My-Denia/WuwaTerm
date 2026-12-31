@@ -18,7 +18,7 @@ import {
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { CanonicalInput } from '../../../lib/canonical-worker-client';
+import type { CanonicalInput, CanonicalResult } from '../../../lib/canonical-worker-client';
 import type { PendingWorkfile } from '../../../lib/workbench-model';
 
 export type LocalDraftStatus =
@@ -58,9 +58,10 @@ type UseLocalDraftOptions = {
   holdsWork: boolean;
   saveInput: CanonicalInput | null;
   canonical: string | null;
-  computeCanonicalAsync: () => Promise<string | null>;
+  canonicalHash: string | null;
+  computeCanonicalAsync: () => Promise<CanonicalResult>;
   saveView: string;
-  onSavedCanonicalChange: (canonical: string | null) => void;
+  onSavedCanonicalChange: (digest: string | null) => void;
   onNeedsConfirm: (workfile: PendingWorkfile, record: LocalDraftRecord) => void;
 };
 
@@ -147,14 +148,17 @@ async function saveCurrent(
   runtime: DraftRuntime,
   setView: SetView,
 ): Promise<void> {
-  const { quick, holdsWork, saveInput, canonical, computeCanonicalAsync, saveView } = runtime.options;
+  const { quick, holdsWork, saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView } = runtime.options;
   if (!runtime.enabled || quick || !holdsWork || saveInput === runtime.cleared) return;
   stopTimers(runtime);
   const seq = ++runtime.seq;
-  const text = canonical ?? await computeCanonicalAsync();
+  const computed: CanonicalResult = canonical !== null && canonicalHash !== null
+    ? { canonical, digest: canonicalHash }
+    : await computeCanonicalAsync();
   if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== seq) {
     return;
   }
+  const text = computed.canonical;
   if (!text) {
     if (saveView === 'not-serializable' || runtime.options.saveView === 'not-serializable') {
       runtime.options.onSavedCanonicalChange(null);
@@ -162,7 +166,8 @@ async function saveCurrent(
     }
     return;
   }
-  if (text === runtime.lastSaved || text === runtime.cleared) return;
+  const textDigest = computed.digest;
+  if (textDigest !== null && (textDigest === runtime.lastSaved || textDigest === runtime.cleared)) return;
 
   // Undo can return to the last confirmed bytes before this write
   // finishes. They are no longer safe to skip or to leave unguarded.
@@ -174,9 +179,9 @@ async function saveCurrent(
   const result = await held.write(text);
   if (runtime.seq !== seq) return;
   if (result.ok) {
-    runtime.lastSaved = text;
+    runtime.lastSaved = textDigest;
     runtime.cleared = null;
-    runtime.options.onSavedCanonicalChange(text);
+    runtime.options.onSavedCanonicalChange(textDigest);
     setView(prev => ({ ...prev, status: 'saved', savedAt: result.savedAt }));
     return;
   }
@@ -200,7 +205,7 @@ export function useLocalDraftView() {
 }
 
 export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: ReturnType<typeof useLocalDraftView>): LocalDraftControls {
-  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, saveView } = options;
+  const { doc, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, saveView } = options;
   const runtimeRef = useRef<DraftRuntime>({
     options,
     lock: null,
@@ -276,7 +281,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
     // Rule 1: handle manuscript replacement (or quick-mode edits/emptying) before checking emptiness;
     // the old record stays recoverable, and only the explicit "clear" button deletes it.
     const otherInQuick = quick && runtime.lastSaved !== null
-      && (!holdsWork || (canonical !== null && canonical !== runtime.lastSaved));
+      && (!holdsWork || (canonicalHash !== null && canonicalHash !== runtime.lastSaved));
     if (documentEpoch !== runtime.lastEpoch || otherInQuick) {
       runtime.lastEpoch = documentEpoch;
       runtime.cleared = null;
@@ -312,8 +317,8 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       return;
     }
 
-    if (saveInput === runtime.cleared && canonical !== null) runtime.cleared = canonical;
-    const alreadyHandled = canonical !== null && (canonical === runtime.lastSaved || canonical === runtime.cleared);
+    if (saveInput === runtime.cleared && canonicalHash !== null) runtime.cleared = canonicalHash;
+    const alreadyHandled = canonicalHash !== null && (canonicalHash === runtime.lastSaved || canonicalHash === runtime.cleared);
     if (saveInput === runtime.cleared || alreadyHandled) {
       stopTimers(runtime);
       return;
@@ -329,7 +334,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
         void saveCurrent(runtime, setView);
       }, LOCAL_DRAFT_MAX_WAIT_MS);
     }
-  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, saveView]);
+  }, [view.enabled, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, saveView]);
 
   const completeRestore = (record: LocalDraftRecord) => {
     const runtime = runtimeRef.current;
@@ -401,7 +406,7 @@ export function useLocalDraft(options: UseLocalDraftOptions, [view, setView]: Re
       const runtime = runtimeRef.current;
       stopTimers(runtime);
       const seq = ++runtime.seq;
-      runtime.cleared = canonical ?? saveInput;
+      runtime.cleared = canonicalHash ?? saveInput;
       void Promise.all([removeCurrent(runtime), deleteUnheldDrafts()]).then(([ownOk, others]) => {
         if (runtime.seq !== seq || !runtime.enabled) return;
         if (!ownOk || !others.ok) {

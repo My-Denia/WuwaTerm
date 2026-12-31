@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { MAX_WORKFILE_BYTES, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { createCanonicalResultCoalescer, dropCanonicalValue } from '../lib/canonical-worker-client.ts';
+import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture } from './fixtures/manuscript.mjs';
 
 const blank = { source: '', target: '', direction: 'en', alignments: null, choices: [], history: [] };
@@ -135,4 +137,138 @@ test('unserializable work is guarded and is not described as a download match', 
   assert.equal(leaveGuardActive({ view }), true);
   assert.equal(recoverableWorkPresent({ source: '\uD800', target: '', choices: [], alignments: null, reports: [] }), true);
   assert.equal(canonicalManuscript({ ...blank, source: '\uD800' }), null);
+});
+
+test('controller stores 64-char SHA-256 digests for imported and downloaded baselines while keeping dirty, undo, and dual-baseline semantics', async () => {
+  assert.equal(canonicalDigest(null), null);
+  assert.equal(canonicalDigest(undefined), null);
+  assert.equal(canonicalDigest(''), '');
+
+  const payload = fullPayload();
+  const raw = serializeWorkfile(payload);
+  assert.ok(raw.length > 64);
+  assert.equal(canonicalDigest(raw), createHash('sha256').update(raw).digest('hex'));
+
+  const fileOf = (name, text) => {
+    const bytes = new TextEncoder().encode(text);
+    return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const outcome = await doc.importFile(fileOf('baseline.json', raw));
+  assert.equal(outcome.status, 'imported');
+  const importedSnap = doc.getSnapshot();
+  assert.match(importedSnap.importedCanonical, /^[0-9a-f]{64}$/u);
+  assert.equal(importedSnap.downloadedCanonical, null);
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Re-saving unchanged matches the canonical imported digest (note: v1 raw imports canonicalize to the current format on save).
+  const canonicalSaved = doc.save();
+  assert.ok(canonicalSaved);
+  const canonicalImportDigest = createHash('sha256').update(canonicalSaved.content).digest('hex');
+  assert.equal(importedSnap.importedCanonical, canonicalImportDigest);
+  assert.equal(doc.getSnapshot().downloadedCanonical, canonicalImportDigest);
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Editing marks dirty; undoing back to exact imported text returns clean.
+  doc.editText('target', 'Jinhsi edited.');
+  assert.equal(doc.replacementNeedsConfirm(), true);
+  doc.undo();
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Saving after an edit creates a second distinct digest baseline while returning full JSON in artifact content.
+  doc.editText('target', 'Jinhsi saved.');
+  const saved = doc.save();
+  assert.ok(saved);
+  assert.ok(saved.content.length > 64);
+  const afterSave = doc.getSnapshot();
+  const expectedDownloadDigest = createHash('sha256').update(saved.content).digest('hex');
+  assert.match(afterSave.downloadedCanonical, /^[0-9a-f]{64}$/u);
+  assert.equal(afterSave.downloadedCanonical, expectedDownloadDigest);
+  assert.notEqual(afterSave.downloadedCanonical, afterSave.importedCanonical);
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: expectedDownloadDigest,
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'matches-download',
+  );
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: canonicalImportDigest,
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'matches-import',
+  );
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: canonicalDigest(saved.content + ' '),
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'diverged',
+  );
+  // A matching download still guards overwrite/leave because write-to-disk is unobserved.
+  assert.equal(doc.replacementNeedsConfirm(), true);
+  doc.undo();
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  doc.dispose();
+});
+
+test('dropCanonicalValue releases cached body while keeping input and digest, and coalescer deduplicates same-input full requests', async () => {
+  const inputA = { draft: { source: 'a', target: 'b', direction: 'en', alignments: null }, choices: [], reports: [], semantic: {}, basis: null };
+  const inputB = { ...inputA, draft: { ...inputA.draft, target: 'c' } };
+  const digestA = canonicalDigest('{"a":1}');
+  const cachedWithBody = { input: inputA, value: '{"a":1}', digest: digestA };
+
+  assert.equal(dropCanonicalValue(null), null);
+  const stripped = dropCanonicalValue(cachedWithBody);
+  assert.deepEqual(stripped, { input: inputA, value: null, digest: digestA });
+  assert.equal(stripped.input, inputA);
+  // Already stripped entries return the exact same object reference so React state does not loop.
+  assert.equal(dropCanonicalValue(stripped), stripped);
+
+  const coalescer = createCanonicalResultCoalescer();
+  let callsA = 0;
+  let resolveA;
+  const computeA = () => {
+    callsA += 1;
+    return new Promise(resolve => { resolveA = resolve; });
+  };
+  const first = coalescer.run(inputA, computeA);
+  const second = coalescer.run(inputA, computeA);
+  assert.equal(first, second);
+  assert.equal(callsA, 1);
+
+  // A different input starts its own request without being blocked by inputA.
+  let callsB = 0;
+  let resolveB;
+  const third = coalescer.run(inputB, () => {
+    callsB += 1;
+    return new Promise(resolve => { resolveB = resolve; });
+  });
+  assert.notEqual(third, first);
+  assert.equal(callsB, 1);
+
+  const resultA = { canonical: '{"a":1}', digest: digestA };
+  const resultB = { canonical: '{"b":2}', digest: canonicalDigest('{"b":2}') };
+  resolveA(resultA);
+  resolveB(resultB);
+  assert.deepEqual(await first, resultA);
+  assert.deepEqual(await second, resultA);
+  assert.deepEqual(await third, resultB);
+
+  // After completion, a new request for inputA runs fresh instead of returning a stale cached promise.
+  const fourth = await coalescer.run(inputA, async () => {
+    callsA += 1;
+    return { canonical: '{"a":2}', digest: canonicalDigest('{"a":2}') };
+  });
+  assert.equal(callsA, 2);
+  assert.equal(fourth.canonical, '{"a":2}');
 });

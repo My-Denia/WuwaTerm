@@ -13,6 +13,7 @@ import {
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
+  canonicalDigest,
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
@@ -69,7 +70,7 @@ export function shouldConfirmImport(host: WorkbenchHost): boolean {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
   const holdsWork = workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles);
   if (importedCanonical === null) return holdsWork || downloadedCanonical !== null;
-  const canonical = canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+  const canonical = canonicalDigest(canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
   const saveView = manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
   return leaveGuardActive({ view: saveView });
 }
@@ -271,7 +272,7 @@ export async function importFile(
     if (overtaken()) return { status: 'ignored' };
     // Recovery never establishes an imported-file baseline.
     const importedBody = options.localDraft ? null
-      : canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles });
+      : canonicalDigest(canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles }));
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
       choices: nextChoices,
@@ -340,7 +341,7 @@ export function saveWorkfile(host: WorkbenchHost, options: {
     return null;
   }
 
-  const saved = { downloadedCanonical: file.content, error: null, notice };
+  const saved = { downloadedCanonical: canonicalDigest(file.content), error: null, notice };
   if (cleaned) {
     const { history } = host.pushUndo();
     host.rt.docAbort?.abort();

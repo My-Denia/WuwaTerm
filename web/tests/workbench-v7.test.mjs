@@ -9,6 +9,7 @@ import {
   WORKFILE_FORMAT_V6,
   WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
+  canonicalDigest,
   entityProfileNameKey,
   leaveGuardActive,
   manuscriptSaveView,
@@ -36,7 +37,7 @@ function saveViewOf(ctrl) {
   const holdsWork = workPresent(s.draft, s.choices, s.reports, s.semantic, s.formatEnvelope, s.entityProfiles);
   return manuscriptSaveView({
     holdsWork,
-    canonical,
+    canonical: canonicalDigest(canonical),
     importedCanonical: s.importedCanonical,
     downloadedCanonical: s.downloadedCanonical,
   });
