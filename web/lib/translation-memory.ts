@@ -1,53 +1,22 @@
-// Explicit in-memory Translation Memory, portable format `wuwaterm-tm-v1` (ADR 0023 / MY-491).
-//
-// Pure and in memory only: strict reader, canonical writer, confirmation helper, lookup index, and 4-tier matcher.
-// Never touches browser storage (localStorage / sessionStorage / IndexedDB), network, or `.wuwaterm` manuscripts.
-import {
-  HASH_HEX,
-  LONE_SURROGATE,
-  MAX_TM_BYTES,
-  MAX_TM_ENTRIES,
-  MAX_USE_COUNT,
-  TM_DIRECTION_VALUES,
-  TM_FORMAT,
-  TM_LIMITS,
-  TM_ORIGIN_HUMAN,
-  TM_ORIGIN_IMPORTED,
-  TM_ORIGIN_VALUES,
-  TM_SCHEMA_VERSION,
-  applyTmConfirmationUpdate,
-  canonicalTmEntry,
-  compareInstants,
-  contextHash,
-  createConfirmedTmEntry,
-  isTmTimestamp,
-  mergeTmEntryPair,
-  normalizeSource,
-  scalarLength,
-  sourceHash,
-  tmEntryIdentity,
-  tmNow,
-  validateTmConfirmCandidate,
-} from './tm-shared.js';
+// Personal translation memory (ADR 0023). Only the adapters own the clock,
+// storage and UI diagnostics. The verified editor module owns portable rules.
+import { editorKernel } from './structure-worker-client.ts';
 
-export {
-  MAX_TM_BYTES,
-  MAX_TM_ENTRIES,
-  MAX_USE_COUNT,
-  TM_DIRECTION_VALUES,
-  TM_FORMAT,
-  TM_LIMITS,
-  TM_ORIGIN_HUMAN,
-  TM_ORIGIN_IMPORTED,
-  TM_ORIGIN_VALUES,
-  TM_SCHEMA_VERSION,
-  contextHash,
-  isTmTimestamp,
-  normalizeSource,
-  sourceHash,
-  tmEntryIdentity,
-  tmNow,
-};
+export const TM_FORMAT = 'wuwaterm-tm-v1';
+export const TM_SCHEMA_VERSION = 1;
+export const TM_ORIGIN_HUMAN = 'human_confirmed';
+export const TM_ORIGIN_IMPORTED = 'imported_confirmed';
+export type TmDirection = 'en' | 'zh';
+export type TmOrigin = typeof TM_ORIGIN_HUMAN | typeof TM_ORIGIN_IMPORTED;
+
+export const MAX_TM_ENTRIES = 10_000;
+export const MAX_TM_BYTES = 8 * 1_048_576;
+export const TM_LIMITS = Object.freeze({
+  source: Object.freeze({ min: 1, max: 2_000 }),
+  target: Object.freeze({ min: 1, max: 2_000 }),
+  note: Object.freeze({ min: 0, max: 160 }),
+  revision: Object.freeze({ min: 1, max: 128 }),
+});
 
 export const TM_MATCH_CONTEXT_EXACT = 'context_exact' as const;
 export const TM_MATCH_EXACT = 'exact' as const;
@@ -83,7 +52,6 @@ export const TM_STALE_REASONS = [
 export const MAX_LOOKUP_LIMIT = 50;
 export const MAX_TM_FEW_SHOT_REFERENCES = 3;
 export const MAX_TM_FEW_SHOT_SIDE_SCALARS = 400;
-export const TM_SIMILAR_DEFAULT_MIN_SCORE = 0.15;
 
 export const MEMORY_REFERENCE_MATCH_KINDS = ['similar', 'normalized', 'masked'] as const;
 export type MemoryReferenceMatchKind = (typeof MEMORY_REFERENCE_MATCH_KINDS)[number];
@@ -116,8 +84,6 @@ export const TM_ERROR_CODES = [
 ] as const;
 
 export type TmErrorCode = (typeof TM_ERROR_CODES)[number];
-export type TmDirection = (typeof TM_DIRECTION_VALUES)[number];
-export type TmOrigin = (typeof TM_ORIGIN_VALUES)[number];
 export type TmMatchKind = (typeof TM_MATCH_KINDS)[number];
 export type TmFreshness = (typeof TM_FRESHNESS_VALUES)[number];
 export type TmStaleReason = (typeof TM_STALE_REASONS)[number];
@@ -173,298 +139,6 @@ export class TranslationMemoryError extends Error {
   }
 }
 
-const MAX_DEPTH = 8;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-const TOP_KEYS = ['format', 'schema_version', 'exported_at', 'entries'] as const;
-const ENTRY_KEYS = [
-  'direction',
-  'source_text',
-  'target_text',
-  'prev_source_hash',
-  'next_source_hash',
-  'origin',
-  'terms_db_revision',
-  'game_version',
-  'note',
-  'use_count',
-  'created_at',
-  'updated_at',
-] as const;
-
-/** Every run of ASCII digits replaced by NUL marker, matching Windows `numeric_mask`. */
-export function numericMask(text: string): string {
-  return text.replace(/[0-9]+/g, '\u0000');
-}
-
-// ---- strict JSON reader ----
-
-type Json = null | boolean | number | string | Json[] | { [key: string]: Json };
-
-const WHITESPACE = new Set([' ', '\t', '\n', '\r']);
-const NUMBER = /-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?/y;
-const ESCAPES: Record<string, string> = { '"': '"', '\\': '\\', '/': '/', b: '\b', f: '\f', n: '\n', r: '\r', t: '\t' };
-
-function notJson(text: string, at: number, what: string): TranslationMemoryError {
-  return new TranslationMemoryError('tm_not_json', `${what} at character ${at} of ${text.length}`);
-}
-
-function readJson(text: string): Json {
-  let i = 0;
-
-  const skip = () => { while (i < text.length && WHITESPACE.has(text[i]!)) i += 1; };
-
-  function readString(): string {
-    i += 1;
-    let out = '';
-    for (;;) {
-      if (i >= text.length) throw notJson(text, i, 'unterminated string');
-      const ch = text[i]!;
-      if (ch === '"') { i += 1; return out; }
-      if (ch === '\u0000') throw new TranslationMemoryError('tm_nul', `character ${i}`);
-      if (ch < ' ') throw notJson(text, i, 'control character in string');
-      if (ch !== '\\') { out += ch; i += 1; continue; }
-      const esc = text[i + 1];
-      if (esc === undefined) throw notJson(text, i, 'unterminated escape');
-      if (esc !== 'u') {
-        if (!Object.hasOwn(ESCAPES, esc)) throw notJson(text, i, 'unknown escape');
-        out += ESCAPES[esc]!;
-        i += 2;
-        continue;
-      }
-      const hex = text.slice(i + 2, i + 6);
-      if (!/^[0-9a-fA-F]{4}$/.test(hex)) throw notJson(text, i, 'bad unicode escape');
-      const unit = parseInt(hex, 16);
-      i += 6;
-      if (unit === 0) throw new TranslationMemoryError('tm_nul', `escape at character ${i - 6}`);
-      if (unit >= 0xd800 && unit <= 0xdbff) {
-        const next = /^\\u([dD][c-fC-F][0-9a-fA-F]{2})/.exec(text.slice(i, i + 6));
-        if (!next) throw new TranslationMemoryError('tm_surrogate', `escape at character ${i - 6}`);
-        out += String.fromCharCode(unit, parseInt(next[1]!, 16));
-        i += 6;
-      } else if (unit >= 0xdc00 && unit <= 0xdfff) {
-        throw new TranslationMemoryError('tm_surrogate', `escape at character ${i - 6}`);
-      } else {
-        out += String.fromCharCode(unit);
-      }
-    }
-  }
-
-  function readValue(depth: number): Json {
-    if (depth > MAX_DEPTH) throw new TranslationMemoryError('tm_invalid_content', `nesting deeper than ${MAX_DEPTH}`);
-    skip();
-    const ch = text[i];
-    if (ch === undefined) throw notJson(text, i, 'unexpected end');
-    if (ch === '{') {
-      i += 1;
-      const object: Record<string, Json> = Object.create(null);
-      skip();
-      if (text[i] === '}') { i += 1; return object; }
-      for (;;) {
-        skip();
-        if (text[i] !== '"') throw notJson(text, i, 'expected a key');
-        const key = readString();
-        if (FORBIDDEN_KEYS.has(key)) throw new TranslationMemoryError('tm_forbidden_key', key.slice(0, 40));
-        if (Object.hasOwn(object, key)) throw new TranslationMemoryError('tm_duplicate_key', key.slice(0, 40));
-        skip();
-        if (text[i] !== ':') throw notJson(text, i, 'expected a colon');
-        i += 1;
-        object[key] = readValue(depth + 1);
-        skip();
-        if (text[i] === ',') { i += 1; continue; }
-        if (text[i] === '}') { i += 1; return object; }
-        throw notJson(text, i, 'expected a comma or a closing brace');
-      }
-    }
-    if (ch === '[') {
-      i += 1;
-      const list: Json[] = [];
-      skip();
-      if (text[i] === ']') { i += 1; return list; }
-      for (;;) {
-        list.push(readValue(depth + 1));
-        skip();
-        if (text[i] === ',') { i += 1; continue; }
-        if (text[i] === ']') { i += 1; return list; }
-        throw notJson(text, i, 'expected a comma or a closing bracket');
-      }
-    }
-    if (ch === '"') return readString();
-    for (const [word, value] of [['true', true], ['false', false], ['null', null]] as const) {
-      if (text.startsWith(word, i)) { i += word.length; return value; }
-    }
-    for (const word of ['NaN', 'Infinity', '-Infinity']) {
-      if (text.startsWith(word, i)) throw new TranslationMemoryError('tm_non_finite', word);
-    }
-    NUMBER.lastIndex = i;
-    const m = NUMBER.exec(text);
-    if (!m) throw notJson(text, i, 'unexpected character');
-    i += m[0].length;
-    const value = Number(m[0]);
-    if (!Number.isFinite(value)) throw new TranslationMemoryError('tm_non_finite', 'number out of range');
-    return value;
-  }
-
-  const value = readValue(0);
-  skip();
-  if (i < text.length) throw notJson(text, i, 'content after the value');
-  return value;
-}
-
-// ---- validation ----
-
-function invalid(path: string, why: string): never {
-  throw new TranslationMemoryError('tm_invalid_content', `${path}: ${why}`);
-}
-
-function exactKeys(value: object, keys: readonly string[], path: string) {
-  for (const key of Object.keys(value)) {
-    if (!keys.includes(key)) invalid(`${path}.${key}`, 'unknown key');
-  }
-  for (const key of keys) {
-    if (!Object.hasOwn(value, key)) invalid(`${path}.${key}`, 'missing key');
-  }
-}
-
-function boundedString(value: unknown, path: string, min: number, max: number): string {
-  if (typeof value !== 'string') return invalid(path, 'expected a string');
-  if (value.includes('\u0000')) throw new TranslationMemoryError('tm_nul', path);
-  if (LONE_SURROGATE.test(value)) throw new TranslationMemoryError('tm_surrogate', path);
-  const n = scalarLength(value);
-  if (n < min || n > max) invalid(path, `expected ${min}..${max} characters, got ${n}`);
-  return value;
-}
-
-function optionalBoundedString(value: unknown, path: string, min: number, max: number): string | null {
-  return value === null ? null : boundedString(value, path, min, max);
-}
-
-function hashOrNull(value: unknown, path: string): string | null {
-  if (value === null) return null;
-  if (typeof value !== 'string' || !HASH_HEX.test(value)) {
-    invalid(path, 'expected a lowercase SHA-256 digest or null');
-  }
-  return value;
-}
-
-function validateOrigin(value: unknown, path: string): TmOrigin {
-  if (typeof value !== 'string' || !(TM_ORIGIN_VALUES as readonly string[]).includes(value)) {
-    throw new TranslationMemoryError('tm_unconfirmed_origin', path);
-  }
-  return value as TmOrigin;
-}
-
-function validateEntry(value: unknown, index: number): TmEntry {
-  const path = `entries[${index}]`;
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return invalid(path, 'expected an object');
-  exactKeys(value, ENTRY_KEYS, path);
-  const e = value as Record<string, unknown>;
-  const direction = e.direction;
-  if (typeof direction !== 'string' || !(TM_DIRECTION_VALUES as readonly string[]).includes(direction)) {
-    invalid(`${path}.direction`, 'expected "en" or "zh"');
-  }
-  const sourceText = boundedString(e.source_text, `${path}.source_text`, TM_LIMITS.source.min, TM_LIMITS.source.max);
-  const targetText = boundedString(e.target_text, `${path}.target_text`, TM_LIMITS.target.min, TM_LIMITS.target.max);
-  if (!normalizeSource(sourceText) || !normalizeSource(targetText)) {
-    invalid(path, 'expected non-blank source and target text');
-  }
-  const prevSourceHash = hashOrNull(e.prev_source_hash, `${path}.prev_source_hash`);
-  const nextSourceHash = hashOrNull(e.next_source_hash, `${path}.next_source_hash`);
-  const origin = validateOrigin(e.origin, `${path}.origin`);
-  const termsDbRevision = optionalBoundedString(e.terms_db_revision, `${path}.terms_db_revision`, TM_LIMITS.revision.min, TM_LIMITS.revision.max);
-  const gameVersion = optionalBoundedString(e.game_version, `${path}.game_version`, TM_LIMITS.revision.min, TM_LIMITS.revision.max);
-  const note = boundedString(e.note, `${path}.note`, TM_LIMITS.note.min, TM_LIMITS.note.max);
-  const useCount = e.use_count;
-  if (typeof useCount !== 'number' || !Number.isInteger(useCount) || useCount < 0 || useCount > MAX_USE_COUNT) {
-    invalid(`${path}.use_count`, `expected an integer in 0..${MAX_USE_COUNT}`);
-  }
-  if (!isTmTimestamp(e.created_at)) invalid(`${path}.created_at`, 'expected an RFC 3339 UTC timestamp');
-  if (!isTmTimestamp(e.updated_at)) invalid(`${path}.updated_at`, 'expected an RFC 3339 UTC timestamp');
-
-  return canonicalTmEntry({
-    direction: direction as TmDirection,
-    source_text: sourceText,
-    target_text: targetText,
-    prev_source_hash: prevSourceHash,
-    next_source_hash: nextSourceHash,
-    origin,
-    terms_db_revision: termsDbRevision,
-    game_version: gameVersion,
-    note,
-    use_count: useCount,
-    created_at: e.created_at as string,
-    updated_at: e.updated_at as string,
-  });
-}
-
-/** Validates a `wuwaterm-tm-v1` object and returns a clean copy; refuses anything invalid with `TranslationMemoryError`. */
-export function validateTranslationMemory(value: unknown): TmFile {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return invalid('$', 'expected an object');
-  exactKeys(value, TOP_KEYS, '$');
-  const v = value as Record<string, unknown>;
-  if (v.format !== TM_FORMAT) invalid('$.format', `expected "${TM_FORMAT}"`);
-  if (typeof v.schema_version !== 'number' || v.schema_version !== TM_SCHEMA_VERSION) {
-    invalid('$.schema_version', `expected ${TM_SCHEMA_VERSION}`);
-  }
-  if (!isTmTimestamp(v.exported_at)) invalid('$.exported_at', 'expected an RFC 3339 UTC timestamp');
-  if (!Array.isArray(v.entries)) return invalid('$.entries', 'expected an array');
-  if (v.entries.length > MAX_TM_ENTRIES) {
-    throw new TranslationMemoryError('tm_too_many_entries', `${v.entries.length} entries`);
-  }
-  const seen = new Set<string>();
-  const entries = v.entries.map((item, index) => {
-    const entry = validateEntry(item, index);
-    const id = tmEntryIdentity(entry);
-    if (seen.has(id)) invalid(`entries[${index}]`, 'duplicate candidate');
-    seen.add(id);
-    return entry;
-  });
-  return {
-    format: TM_FORMAT,
-    schema_version: TM_SCHEMA_VERSION,
-    exported_at: v.exported_at,
-    entries,
-  };
-}
-
-// ---- reading and writing ----
-
-/** Parses a `wuwaterm-tm-v1` file from exact UTF-8 bytes; enforces the 8 MiB limit before decoding. */
-export function parseTranslationMemoryBytes(bytes: Uint8Array): TmFile {
-  if (bytes.byteLength > MAX_TM_BYTES) {
-    throw new TranslationMemoryError('tm_too_large', `${bytes.byteLength} bytes`);
-  }
-  let text: string;
-  try {
-    // Keep any UTF-8 BOM as U+FEFF so the JSON parser refuses it: the format is plain UTF-8 without BOM.
-    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    throw new TranslationMemoryError('tm_not_json', 'not valid UTF-8');
-  }
-  if (text.includes('\u0000')) throw new TranslationMemoryError('tm_nul', 'NUL byte');
-  return validateTranslationMemory(readJson(text));
-}
-
-/** Parses a `wuwaterm-tm-v1` file from text already in memory; refuses lone surrogates. */
-export function parseTranslationMemoryText(text: string): TmFile {
-  if (LONE_SURROGATE.test(text)) throw new TranslationMemoryError('tm_surrogate', 'isolated surrogate in text');
-  return parseTranslationMemoryBytes(new TextEncoder().encode(text));
-}
-
-/** Serializes an already-validated canonical `TmFile` and enforces the exact 8 MiB UTF-8 byte ceiling. */
-export function serializeValidatedTmFile(clean: TmFile): string {
-  const text = JSON.stringify(clean, null, 2) + '\n';
-  const bytes = new TextEncoder().encode(text).byteLength;
-  if (bytes > MAX_TM_BYTES) throw new TranslationMemoryError('tm_too_large', `${bytes} bytes`);
-  return text;
-}
-
-/** Canonical `wuwaterm-tm-v1` JSON: exact key order, 2-space indent, LF, trailing newline, <= 8 MiB UTF-8. */
-export function serializeTranslationMemory(tm: TmFile): string {
-  return serializeValidatedTmFile(validateTranslationMemory(tm));
-}
-
-// ---- in-memory mutations ----
-
 export type TmConfirmCandidate = {
   sourceText: string;
   targetText: string;
@@ -481,562 +155,206 @@ export type TmConfirmResult =
   | { status: 'added' | 'updated'; entry: TmEntry; entries: TmEntry[] }
   | { status: 'invalid'; error: 'field_required' | 'field_too_long' | 'field_invalid' | 'unconfirmed_origin' | 'list_full' | 'list_too_large'; field?: 'source' | 'target' | 'note'; max?: number };
 
-/**
- * Records one explicitly confirmed translation into the in-memory TM list.
- * Strictly refuses any origin outside `"human_confirmed" | "imported_confirmed"` (default `"human_confirmed"`).
- */
-export function confirmTranslationMemoryEntry(
-  entries: readonly TmEntry[],
-  candidate: TmConfirmCandidate,
-  now: Date = new Date(),
-): TmConfirmResult {
-  const checked = validateTmConfirmCandidate(candidate);
-  if (!checked.ok) return checked.invalid;
+export const tmNow = (now = new Date()) => now.toISOString().replace(/\.\d{3}Z$/, 'Z');
 
-  const stamp = tmNow(now);
-  const probe = createConfirmedTmEntry(checked.value, stamp);
-  const key = tmEntryIdentity(probe);
-  const existingIndex = entries.findIndex(item => tmEntryIdentity(item) === key);
+function tm<T>(request: { op: string; [key: string]: unknown }): T {
+  const result = editorKernel().tmDispatch(request);
+  if (!result.ok) throw new TranslationMemoryError(result.error.code as TmErrorCode);
+  return result.data as T;
+}
 
-  let nextEntries: TmEntry[];
-  let status: 'added' | 'updated';
+export function tmKeys(source: string) {
+  return tm<{ source_hash: string; context_hash: string | null; source_norm: string; source_masked: string }>({
+    op: 'keys', source,
+  });
+}
 
-  if (existingIndex >= 0) {
-    const resultEntry = applyTmConfirmationUpdate(entries[existingIndex]!, checked.value, stamp);
-    nextEntries = entries.map((item, idx) => (idx === existingIndex ? resultEntry : item));
-    status = 'updated';
-  } else {
-    if (entries.length >= MAX_TM_ENTRIES) {
-      return { status: 'invalid', error: 'list_full' };
-    }
-    nextEntries = [...entries, probe];
-    status = 'added';
-  }
+export function tmEntryIdentity(entry: TmEntry) {
+  return tm<string>({ op: 'identity', entry });
+}
 
+export function tmFile<T extends readonly TmEntry[]>(entries: T, exported_at = tmNow()) {
+  return { format: TM_FORMAT, schema_version: TM_SCHEMA_VERSION, exported_at, entries } as const;
+}
+
+export function parseTranslationMemoryBytes(bytes: Uint8Array): TmFile {
+  if (bytes.byteLength > MAX_TM_BYTES) throw new TranslationMemoryError('tm_too_large');
+  let text: string;
   try {
-    const validated = validateTranslationMemory({
-      format: TM_FORMAT,
-      schema_version: TM_SCHEMA_VERSION,
-      exported_at: stamp,
-      entries: nextEntries,
-    });
-    serializeValidatedTmFile(validated);
-    return {
-      status,
-      entry: validated.entries[existingIndex >= 0 ? existingIndex : validated.entries.length - 1]!,
-      entries: validated.entries,
-    };
-  } catch (error) {
-    if (error instanceof TranslationMemoryError && error.code === 'tm_too_large') {
-      return { status: 'invalid', error: 'list_too_large' };
-    }
-    return { status: 'invalid', error: 'field_invalid', field: 'source' };
+    // Preserve the BOM so the strict reader can reject it.
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new TranslationMemoryError('tm_not_json');
   }
+  return parseTranslationMemoryText(text);
 }
 
-/** Merges validated incoming entries into existing ones without duplicating candidates or downgrading human origin. */
+export function parseTranslationMemoryText(raw: string): TmFile {
+  return tm({ op: 'parse', raw });
+}
+
+export function serializeTranslationMemory(file: ReturnType<typeof tmFile>): string {
+  return tm({ op: 'format', file });
+}
+
 export function mergeTranslationMemoryEntries(existing: readonly TmEntry[], incoming: readonly TmEntry[]): TmEntry[] {
-  const byKey = new Map<string, number>();
-  const merged: TmEntry[] = existing.map((item, index) => {
-    byKey.set(tmEntryIdentity(item), index);
-    return canonicalTmEntry(item);
-  });
+  return tm<TmFile>({ op: 'merge', file: tmFile(existing), incoming }).entries;
+}
 
-  for (const item of incoming) {
-    const key = tmEntryIdentity(item);
-    const index = byKey.get(key);
-    if (index !== undefined) {
-      merged[index] = mergeTmEntryPair(merged[index]!, item);
-      continue;
+export function mergeTmEntryPair(existing: TmEntry, incoming: TmEntry): TmEntry {
+  return tm({ op: 'merge_pair', existing, incoming });
+}
+
+type Refusal = Extract<TmConfirmResult, { status: 'invalid' }>;
+
+// Rust returns a stable refusal code without user text. Supply field hints
+// only after rejection so the UI can focus and explain the offending input.
+function confirmationError(error: unknown, c: TmConfirmCandidate): Refusal {
+  if (!(error instanceof TranslationMemoryError)) throw error;
+  switch (error.code) {
+    case 'tm_unconfirmed_origin': return { status: 'invalid', error: 'unconfirmed_origin' };
+    case 'tm_too_large': return { status: 'invalid', error: 'list_too_large' };
+    case 'tm_too_many_entries': return { status: 'invalid', error: 'list_full' };
+  }
+  for (const [field, value] of [['source', c.sourceText], ['target', c.targetText], ['note', c.note ?? '']] as const) {
+    if (typeof value !== 'string' || invalidText.test(value)) return { status: 'invalid', error: 'field_invalid', field };
+    if (field !== 'note' && !value.trim()) return { status: 'invalid', error: 'field_required', field };
+    const max = TM_LIMITS[field].max;
+    if (Array.from(field === 'note' ? value.trim() : value).length > max) {
+      return { status: 'invalid', error: 'field_too_long', field, max };
     }
-    if (merged.length >= MAX_TM_ENTRIES) {
-      throw new TranslationMemoryError('tm_too_many_entries', `${merged.length + 1} entries`);
+  }
+  return { status: 'invalid', error: 'field_invalid', field: 'source' };
+}
+
+function candidateFields(c: TmConfirmCandidate) {
+  return {
+    direction: c.direction, source_text: c.sourceText, target_text: c.targetText,
+    prev_source: c.prevSource, next_source: c.nextSource, origin: c.origin,
+    terms_db_revision: c.termsDbRevision, game_version: c.gameVersion, note: c.note,
+  };
+}
+
+export function confirmTmRow(c: TmConfirmCandidate, stamp: string, existing?: TmEntry):
+  { status: 'added' | 'updated'; entry: TmEntry } | Refusal {
+  try {
+    const entry = tm<TmEntry>({ op: 'confirm_entry', candidate: candidateFields(c), stamp, existing });
+    return { status: existing ? 'updated' : 'added', entry };
+  } catch (error) {
+    return confirmationError(error, c);
+  }
+}
+
+export function confirmTranslationMemoryEntry(
+  entries: readonly TmEntry[], candidate: TmConfirmCandidate, now = new Date(),
+): TmConfirmResult {
+  const stamp = tmNow(now);
+  try {
+    const file = tm<TmFile>({ op: 'confirm', candidate: candidateFields(candidate), stamp, file: tmFile(entries, stamp) });
+    if (file.entries.length > entries.length) {
+      return { status: 'added', entry: file.entries.at(-1)!, entries: file.entries };
     }
-    byKey.set(key, merged.length);
-    merged.push(canonicalTmEntry(item));
+    // An already saturated counter may remain unchanged even on re-confirmation.
+    const probe = confirmTmRow(candidate, stamp);
+    if (probe.status === 'invalid') return probe;
+    const entry = file.entries.find(e => e.direction === probe.entry.direction && e.source_text === probe.entry.source_text
+      && e.target_text === probe.entry.target_text && e.prev_source_hash === probe.entry.prev_source_hash
+      && e.next_source_hash === probe.entry.next_source_hash)!;
+    return { status: 'updated', entry, entries: file.entries };
+  } catch (error) {
+    return confirmationError(error, candidate);
   }
-  serializeTranslationMemory({
-    format: TM_FORMAT,
-    schema_version: TM_SCHEMA_VERSION,
-    exported_at: tmNow(),
-    entries: merged,
-  });
-  return merged;
 }
 
-// ---- 4-tier matching engine ----
+// One malformed paragraph must not invalidate the other queries in a batch.
+// Lone UTF-16 surrogates cannot cross the JSON boundary, even as context.
+const invalidText = /(?![\t\r\n])[\p{Cs}\p{Cc}]/u;
+function usable(text: string) {
+  return text.length <= TM_LIMITS.source.max * 2 && !invalidText.test(text) && Array.from(text).length <= TM_LIMITS.source.max;
+}
 
-const RANK: Record<TmMatchKind, number> = {
-  [TM_MATCH_CONTEXT_EXACT]: 0,
-  [TM_MATCH_EXACT]: 1,
-  [TM_MATCH_NUMERIC_VARIANT]: 2,
-  [TM_MATCH_NORMALIZED_EXACT]: 3,
+type Query = { sourceText: string; prevSource?: string | null; nextSource?: string | null };
+type Hit = {
+  entry_index: number; match_kind: TmMatchKind; freshness: TmFreshness;
+  stale_reasons: TmStaleReason[]; numeric_changed: boolean; needs_recheck: boolean;
 };
 
-function exactKind(
-  entry: TmEntry,
-  prevHash: string | null,
-  nextHash: string | null,
-  allowContextExact: boolean,
-): TmMatchKind {
-  return allowContextExact &&
-    (prevHash !== null || nextHash !== null) &&
-    entry.prev_source_hash === prevHash &&
-    entry.next_source_hash === nextHash
-    ? TM_MATCH_CONTEXT_EXACT
-    : TM_MATCH_EXACT;
-}
-
-function staleBasisDrift(
-  entry: Pick<TmEntry, 'terms_db_revision' | 'game_version'>,
-  currentTermsDbRevision: string | null,
-  currentGameVersion: string | null,
-): { termsChanged: boolean; gameChanged: boolean } {
-  return {
-    termsChanged:
-      currentTermsDbRevision !== null &&
-      entry.terms_db_revision !== null &&
-      entry.terms_db_revision !== currentTermsDbRevision,
-    gameChanged:
-      currentGameVersion !== null &&
-      entry.game_version !== null &&
-      entry.game_version !== currentGameVersion,
-  };
-}
-
-function buildMatch(
-  entry: TmEntry,
-  matchKind: TmMatchKind,
-  currentTermsDbRevision: string | null,
-  currentGameVersion: string | null,
-): TmMatch {
-  const staleReasons: TmStaleReason[] = [];
-  const { termsChanged, gameChanged } = staleBasisDrift(entry, currentTermsDbRevision, currentGameVersion);
-  if (termsChanged) {
-    staleReasons.push(TM_STALE_TERMS_REVISION);
+function queryRows<T>(
+  op: 'lookup' | 'few_shot', entries: readonly TmEntry[], inputs: readonly Query[],
+  direction: TmDirection, options: TmFewShotOptions,
+): T[][] {
+  const rows: T[][] = inputs.map(() => []);
+  if (!entries.length) return rows;
+  const positions: number[] = [];
+  const queries = [];
+  for (const [i, { sourceText: source, prevSource, nextSource }] of inputs.entries()) {
+    if (!source.trim() || !usable(source)) continue;
+    const prev = !!prevSource && !usable(prevSource);
+    const next = !!nextSource && !usable(nextSource);
+    positions.push(i);
+    queries.push({
+      source, direction,
+      prev_source: prev ? undefined : prevSource, next_source: next ? undefined : nextSource,
+      prev_unhashable: prev, next_unhashable: next,
+      current_terms_db_revision: options.currentTermsDbRevision, current_game_version: options.currentGameVersion,
+      limit: options.limit === undefined ? undefined : Math.max(1, Math.min(MAX_LOOKUP_LIMIT, Math.trunc(options.limit))),
+    });
   }
-  if (gameChanged) {
-    staleReasons.push(TM_STALE_GAME_VERSION);
+  const config = op === 'few_shot' && Number.isFinite(options.minScore)
+    ? { min_score: Math.max(0, Math.min(1, options.minScore!)) } : undefined;
+  // The wire format bounds every list, including queries, to 10,000 records.
+  for (let start = 0; start < queries.length; start += MAX_TM_ENTRIES) {
+    const batch = queries.slice(start, start + MAX_TM_ENTRIES);
+    const results = tm<T[][]>({ op, entries, queries: batch, config });
+    results.forEach((row, i) => { rows[positions[start + i]!] = row; });
   }
-  const numericChanged = matchKind === TM_MATCH_NUMERIC_VARIANT;
-  if (numericChanged) {
-    staleReasons.push(TM_STALE_NUMERIC);
-  }
-  const provenanceUnknown =
-    currentTermsDbRevision === null ||
-    entry.terms_db_revision === null ||
-    (currentGameVersion === null) !== (entry.game_version === null);
-  if (provenanceUnknown) {
-    staleReasons.push(TM_STALE_PROVENANCE_UNKNOWN);
-  }
-  const freshness: TmFreshness =
-    termsChanged || gameChanged || numericChanged
-      ? TM_FRESHNESS_STALE
-      : provenanceUnknown
-        ? TM_FRESHNESS_UNKNOWN
-        : TM_FRESHNESS_VERIFIED;
-  const needsRecheck = freshness !== TM_FRESHNESS_VERIFIED || numericChanged;
-  return {
-    entry,
-    matchKind,
-    freshness,
-    staleReasons,
-    numericChanged,
-    needsRecheck,
-  };
+  return rows;
 }
 
-/** Re-evaluates a single cached TM hit's staleness/provenance against current service basis. */
-export function recheckTmMatchFreshness(
-  match: TmMatch,
-  options: { currentTermsDbRevision?: string | null; currentGameVersion?: string | null } = {},
-): TmMatch {
-  return buildMatch(
-    match.entry,
-    match.matchKind,
-    options.currentTermsDbRevision ?? null,
-    options.currentGameVersion ?? null,
-  );
+export function matchTmBatch(
+  entries: readonly TmEntry[], queries: readonly Query[], direction: TmDirection, options: TmMatchOptions,
+): TmMatch[][] {
+  return queryRows<Hit>('lookup', entries, queries, direction, options).map(hits => hits.map(hit => ({
+    entry: entries[hit.entry_index]!, matchKind: hit.match_kind, freshness: hit.freshness,
+    staleReasons: hit.stale_reasons, numericChanged: hit.numeric_changed, needsRecheck: hit.needs_recheck,
+  })));
 }
 
-/** One TM occurrence in a lookup index, with its lookup keys precomputed once. */
-export type TmLookupIndexEntry = {
-  entry: TmEntry;
-  /** Position in the indexed list; the final, always-unique tie-breaker. */
-  order: number;
-  normalizedSource: string;
-  numericMaskedSource: string;
-};
-
-/**
- * Direction-scoped buckets over a fixed TM entry list, keyed by raw source,
- * normalized source, and numeric-masked source. Build once for a batch of
- * lookups and reuse it for every query in the batch, so each entry is
- * normalized and masked once instead of once per query. The index is a
- * snapshot of the list it was built from: rebuild it after entries change.
- */
-export type TmLookupIndex = {
-  size: number;
-  byExactSource: ReadonlyMap<string, readonly TmLookupIndexEntry[]>;
-  byNormalizedSource: ReadonlyMap<string, readonly TmLookupIndexEntry[]>;
-  byNumericMaskedSource: ReadonlyMap<string, readonly TmLookupIndexEntry[]>;
-};
-
-type TmLookupQuery = {
-  norm: string;
-  masked: string;
-  prevHash: string | null;
-  nextHash: string | null;
-  allowContextExact: boolean;
-  currentTermsDbRevision: string | null;
-  currentGameVersion: string | null;
-  limit: number;
-};
-
-function prepareTmLookup(source: string, options: TmMatchOptions): TmLookupQuery | null {
-  const norm = normalizeSource(source);
-  if (!norm || source.includes('\u0000') || LONE_SURROGATE.test(source) || scalarLength(source) > TM_LIMITS.source.max) {
-    return null;
-  }
-  const rawLimit = options.limit ?? 5;
-  const limit = Math.max(1, Math.min(MAX_LOOKUP_LIMIT, Math.trunc(rawLimit)));
-  const neighbourTooLong = (value: string | null | undefined): boolean =>
-    typeof value === 'string' && value.trim().length > 0 && scalarLength(value) > TM_LIMITS.source.max;
-  const allowContextExact = !neighbourTooLong(options.prevSource) && !neighbourTooLong(options.nextSource);
-  return {
-    norm,
-    masked: numericMask(source),
-    prevHash: allowContextExact ? contextHash(options.prevSource) : null,
-    nextHash: allowContextExact ? contextHash(options.nextSource) : null,
-    allowContextExact,
-    currentTermsDbRevision: options.currentTermsDbRevision ?? null,
-    currentGameVersion: options.currentGameVersion ?? null,
-    limit,
-  };
+// The live panel asks once per edit. Send only a coarse bucket to WASM:
+// masking the normalized source includes all four tiers, in original order.
+// Rust still checks the raw text and neighbours and ranks the actual hits.
+function panelKey(source: string) {
+  const keys = tmKeys(source);
+  return keys.source_norm === source ? keys.source_masked : tmKeys(keys.source_norm).source_masked;
 }
 
-/** Classifies one entry against a prepared query, in exact > normalized > numeric priority. */
-function classifyTmEntry(
-  entry: TmEntry,
-  normalizedSource: string,
-  numericMaskedSource: string,
-  source: string,
-  query: TmLookupQuery,
-): TmMatchKind | null {
-  if (entry.source_text === source) {
-    return exactKind(entry, query.prevHash, query.nextHash, query.allowContextExact);
-  }
-  if (normalizedSource === query.norm) return TM_MATCH_NORMALIZED_EXACT;
-  if (numericMaskedSource === query.masked) return TM_MATCH_NUMERIC_VARIANT;
-  return null;
-}
-
-function rankTmCandidates(candidates: { match: TmMatch; order: number }[], limit: number): TmMatch[] {
-  candidates.sort((a, b) => {
-    const rankDiff = RANK[a.match.matchKind] - RANK[b.match.matchKind];
-    if (rankDiff !== 0) return rankDiff;
-    const useDiff = b.match.entry.use_count - a.match.entry.use_count;
-    if (useDiff !== 0) return useDiff;
-    const timeDiff = compareInstants(b.match.entry.updated_at, a.match.entry.updated_at);
-    if (timeDiff !== 0) return timeDiff;
-    return a.order - b.order;
-  });
-  return candidates.slice(0, limit).map(item => item.match);
-}
-
-/** Builds the one-time lookup index over `entries`; see `TmLookupIndex`. */
-export function buildTmLookupIndex(entries: readonly TmEntry[]): TmLookupIndex {
-  const byExactSource = new Map<string, TmLookupIndexEntry[]>();
-  const byNormalizedSource = new Map<string, TmLookupIndexEntry[]>();
-  const byNumericMaskedSource = new Map<string, TmLookupIndexEntry[]>();
-  const add = (buckets: Map<string, TmLookupIndexEntry[]>, key: string, record: TmLookupIndexEntry) => {
+export function buildTmLookupIndex(entries: readonly TmEntry[]) {
+  const buckets = new Map<string, TmEntry[]>();
+  for (const entry of entries) {
+    const key = panelKey(entry.source_text);
     const bucket = buckets.get(key);
-    if (bucket) bucket.push(record);
-    else buckets.set(key, [record]);
-  };
-  entries.forEach((entry, order) => {
-    const record: TmLookupIndexEntry = {
-      entry,
-      order,
-      normalizedSource: normalizeSource(entry.source_text),
-      numericMaskedSource: numericMask(entry.source_text),
-    };
-    const prefix = `${entry.direction}\u0000`;
-    add(byExactSource, `${prefix}${entry.source_text}`, record);
-    add(byNormalizedSource, `${prefix}${record.normalizedSource}`, record);
-    add(byNumericMaskedSource, `${prefix}${record.numericMaskedSource}`, record);
-  });
-  return { size: entries.length, byExactSource, byNormalizedSource, byNumericMaskedSource };
+    if (bucket) bucket.push(entry);
+    else buckets.set(key, [entry]);
+  }
+  return buckets;
 }
 
-/**
- * Matches against a prebuilt `TmLookupIndex`, ranked by:
- * `context_exact` > `exact` > `numeric_variant` > `normalized_exact`,
- * then `use_count` desc, then parsed `updated_at` instant desc, then list order.
- */
 export function matchTmLookupIndex(
-  index: TmLookupIndex,
-  source: string,
-  direction: TmDirection,
-  options: TmMatchOptions = {},
+  index: ReturnType<typeof buildTmLookupIndex>, source: string, direction: TmDirection, options: TmMatchOptions = {},
 ): TmMatch[] {
-  if (!index.size || !source) return [];
-  const query = prepareTmLookup(source, options);
-  if (!query) return [];
-  const prefix = `${direction}\u0000`;
-  const candidates: { match: TmMatch; order: number }[] = [];
-  const seen = new Set<number>();
-  const visit = (bucket: readonly TmLookupIndexEntry[] | undefined) => {
-    if (!bucket) return;
-    for (const record of bucket) {
-      if (seen.has(record.order)) continue;
-      seen.add(record.order);
-      const kind = classifyTmEntry(record.entry, record.normalizedSource, record.numericMaskedSource, source, query);
-      if (kind === null) continue;
-      candidates.push({
-        match: buildMatch(record.entry, kind, query.currentTermsDbRevision, query.currentGameVersion),
-        order: record.order,
-      });
-    }
-  };
-  visit(index.byExactSource.get(`${prefix}${source}`));
-  visit(index.byNormalizedSource.get(`${prefix}${query.norm}`));
-  visit(index.byNumericMaskedSource.get(`${prefix}${query.masked}`));
-  return rankTmCandidates(candidates, query.limit);
+  if (!index.size || !source || !usable(source)) return [];
+  const entries = index.get(panelKey(source));
+  return entries ? matchTmBatch(entries, [{ sourceText: source, ...options }], direction, options)[0]! : [];
 }
 
-// ---- few-shot style retrieval (user-memory-context-v1) ----
-
-function extractCharNgrams(normalizedLower: string): string[] {
-  const chars = Array.from(normalizedLower);
-  const len = chars.length;
-  if (len < 2) return [];
-  const seen = new Set<string>();
-  for (let i = 0; i + 1 < len; i += 1) {
-    seen.add(chars[i]! + chars[i + 1]!);
-    if (i + 2 < len) {
-      seen.add(chars[i]! + chars[i + 1]! + chars[i + 2]!);
-    }
-  }
-  return [...seen];
+export function selectTmFewShotBatch(
+  entries: readonly TmEntry[], sources: readonly string[], direction: TmDirection, options: TmFewShotOptions = {},
+): TmFewShotReference[][] {
+  return queryRows('few_shot', entries, sources.map(sourceText => ({ sourceText })), direction, options);
 }
 
-export type TmSimilarIndexEntry = {
-  entry: TmEntry;
-  order: number;
-  normalizedSource: string;
-  numericMaskedSource: string;
-  gramCount: number;
-};
-
-type TmSimilarDirectionBucket = {
-  entries: readonly TmSimilarIndexEntry[];
-  postings: ReadonlyMap<string, readonly number[]>;
-  byNormalized: ReadonlyMap<string, readonly number[]>;
-  byNumericMasked: ReadonlyMap<string, readonly number[]>;
-};
-
-/**
- * Direction-scoped character 2/3-gram inverted index over confirmed TM entries
- * eligible for read-only few-shot style references (`<= 400` scalars/side).
- * Never used for model-skipping auto-reuse; rebuild when entries change.
- */
-export type TmSimilarIndex = {
-  size: number;
-  byDirection: Readonly<Record<TmDirection, TmSimilarDirectionBucket>>;
-};
-
-function eligibleForFewShot(entry: TmEntry): boolean {
-  if (!(TM_ORIGIN_VALUES as readonly string[]).includes(entry.origin)) return false;
-  if (
-    entry.source_text.includes('\u0000')
-    || entry.target_text.includes('\u0000')
-    || LONE_SURROGATE.test(entry.source_text)
-    || LONE_SURROGATE.test(entry.target_text)
-  ) {
-    return false;
-  }
-  if (!normalizeSource(entry.source_text) || !normalizeSource(entry.target_text)) return false;
-  return (
-    scalarLength(entry.source_text) <= MAX_TM_FEW_SHOT_SIDE_SCALARS
-    && scalarLength(entry.target_text) <= MAX_TM_FEW_SHOT_SIDE_SCALARS
-  );
-}
-
-/** Builds a direction-scoped 2/3-gram inverted index for sub-millisecond few-shot style retrieval. */
-export function buildTmSimilarIndex(entries: readonly TmEntry[]): TmSimilarIndex {
-  const buckets: Record<
-    TmDirection,
-    {
-      entries: TmSimilarIndexEntry[];
-      postings: Map<string, number[]>;
-      byNormalized: Map<string, number[]>;
-      byNumericMasked: Map<string, number[]>;
-    }
-  > = {
-    en: { entries: [], postings: new Map(), byNormalized: new Map(), byNumericMasked: new Map() },
-    zh: { entries: [], postings: new Map(), byNormalized: new Map(), byNumericMasked: new Map() },
-  };
-  const pushMap = (map: Map<string, number[]>, key: string, idx: number) => {
-    const list = map.get(key);
-    if (list) list.push(idx);
-    else map.set(key, [idx]);
-  };
-
-  let indexedCount = 0;
-  entries.forEach((entry, order) => {
-    if (!eligibleForFewShot(entry)) return;
-    const bucket = buckets[entry.direction];
-    if (!bucket) return;
-    const normalizedSource = normalizeSource(entry.source_text);
-    const numericMaskedSource = numericMask(entry.source_text);
-    const gramList = extractCharNgrams(normalizedSource.toLowerCase());
-    const denseIdx = bucket.entries.length;
-    bucket.entries.push({
-      entry,
-      order,
-      normalizedSource,
-      numericMaskedSource,
-      gramCount: gramList.length,
-    });
-    indexedCount += 1;
-    pushMap(bucket.byNormalized, normalizedSource, denseIdx);
-    pushMap(bucket.byNumericMasked, numericMaskedSource, denseIdx);
-    for (const gram of gramList) {
-      pushMap(bucket.postings, gram, denseIdx);
-    }
-  });
-
-  return { size: indexedCount, byDirection: buckets };
-}
-
-const FEW_SHOT_KIND_RANK: Record<MemoryReferenceMatchKind, number> = {
-  normalized: 0,
-  masked: 1,
-  similar: 2,
-};
-
-/**
- * Selects up to 3 read-only style references (`<= 400` scalars/side) from a `TmSimilarIndex`.
- * Hard guardrails:
- * - Strictly filters out any entry whose staleness includes `terms_revision_changed` or `game_version_changed`.
- * - Computes exact 2/3-gram Jaccard over every non-stale hit (equivalent to full-scan exact Jaccard) and caps at 3 items.
- * - Read-only style reference only: never triggers model-skipping auto-reuse.
- */
 export function selectTmFewShotReferences(
-  index: TmSimilarIndex,
-  source: string,
-  direction: TmDirection,
-  options: TmFewShotOptions = {},
+  entries: readonly TmEntry[], source: string, direction: TmDirection, options: TmFewShotOptions = {},
 ): TmFewShotReference[] {
-  if (!index.size || !source) return [];
-  const bucket = index.byDirection[direction];
-  if (!bucket || bucket.entries.length === 0) return [];
-  const queryNorm = normalizeSource(source);
-  if (!queryNorm || source.includes('\u0000') || LONE_SURROGATE.test(source) || scalarLength(source) > TM_LIMITS.source.max) {
-    return [];
-  }
-  const limit = Math.max(1, Math.min(MAX_TM_FEW_SHOT_REFERENCES, Math.trunc(options.limit ?? MAX_TM_FEW_SHOT_REFERENCES)));
-  const minScore = Number.isFinite(options.minScore) ? Math.max(0, Math.min(1, options.minScore!)) : TM_SIMILAR_DEFAULT_MIN_SCORE;
-  const currentTermsDbRevision = options.currentTermsDbRevision ?? null;
-  const currentGameVersion = options.currentGameVersion ?? null;
-
-  const isEligibleFresh = (entry: TmEntry): { ok: boolean; verifiedFresh: boolean } => {
-    const { termsChanged, gameChanged } = staleBasisDrift(entry, currentTermsDbRevision, currentGameVersion);
-    if (termsChanged || gameChanged) return { ok: false, verifiedFresh: false };
-    const verifiedFresh =
-      currentTermsDbRevision !== null
-      && entry.terms_db_revision !== null
-      && (currentGameVersion === null) === (entry.game_version === null);
-    return { ok: true, verifiedFresh };
-  };
-
-  type ScoredCandidate = {
-    record: TmSimilarIndexEntry;
-    matchKind: MemoryReferenceMatchKind;
-    score: number;
-    verifiedFresh: boolean;
-  };
-
-  const candidates = new Map<number, ScoredCandidate>();
-  const registerDirect = (denseIndices: readonly number[] | undefined, matchKind: 'normalized' | 'masked') => {
-    if (!denseIndices) return;
-    for (const idx of denseIndices) {
-      if (candidates.has(idx)) continue;
-      const record = bucket.entries[idx]!;
-      const fresh = isEligibleFresh(record.entry);
-      if (!fresh.ok) continue;
-      candidates.set(idx, {
-        record,
-        matchKind,
-        score: 1,
-        verifiedFresh: fresh.verifiedFresh,
-      });
-    }
-  };
-
-  const queryMasked = numericMask(source);
-  registerDirect(bucket.byNormalized.get(queryNorm), 'normalized');
-  registerDirect(bucket.byNumericMasked.get(queryMasked), 'masked');
-
-  const queryGrams = extractCharNgrams(queryNorm.toLowerCase());
-  if (queryGrams.length > 0) {
-    const hitCounts = new Uint32Array(bucket.entries.length);
-    const touched: number[] = [];
-    for (const gram of queryGrams) {
-      const list = bucket.postings.get(gram);
-      if (!list) continue;
-      for (let i = 0; i < list.length; i += 1) {
-        const idx = list[i]!;
-        if (candidates.has(idx)) continue;
-        if (hitCounts[idx] === 0) touched.push(idx);
-        hitCounts[idx] = hitCounts[idx]! + 1;
-      }
-    }
-    for (let i = 0; i < touched.length; i += 1) {
-      const idx = touched[i]!;
-      const record = bucket.entries[idx]!;
-      const fresh = isEligibleFresh(record.entry);
-      if (!fresh.ok) continue;
-      const hits = hitCounts[idx]!;
-      const union = queryGrams.length + record.gramCount - hits;
-      const score = union > 0 ? hits / union : 0;
-      if (score < minScore) continue;
-      candidates.set(idx, {
-        record,
-        matchKind: 'similar',
-        score,
-        verifiedFresh: fresh.verifiedFresh,
-      });
-    }
-  }
-
-  if (candidates.size === 0) return [];
-  const ranked = [...candidates.values()].sort((a, b) => {
-    const kindDiff = FEW_SHOT_KIND_RANK[a.matchKind] - FEW_SHOT_KIND_RANK[b.matchKind];
-    if (kindDiff !== 0) return kindDiff;
-    if (b.score !== a.score) return b.score - a.score;
-    const freshDiff = Number(b.verifiedFresh) - Number(a.verifiedFresh);
-    if (freshDiff !== 0) return freshDiff;
-    const useDiff = b.record.entry.use_count - a.record.entry.use_count;
-    if (useDiff !== 0) return useDiff;
-    const timeDiff = compareInstants(b.record.entry.updated_at, a.record.entry.updated_at);
-    if (timeDiff !== 0) return timeDiff;
-    return a.record.order - b.record.order;
-  });
-
-  const out: TmFewShotReference[] = [];
-  const seenPairs = new Set<string>();
-  for (const item of ranked) {
-    const pairKey = `${item.record.entry.source_text}\u0000${item.record.entry.target_text}`;
-    if (seenPairs.has(pairKey)) continue;
-    seenPairs.add(pairKey);
-    out.push({
-      source: item.record.entry.source_text,
-      target: item.record.entry.target_text,
-      match_kind: item.matchKind,
-    });
-    if (out.length >= limit) break;
-  }
-  return out;
+  return selectTmFewShotBatch(entries, [source], direction, options)[0]!;
 }

@@ -105,6 +105,8 @@ try {
   check(limitsPage.status === 200, 'authenticated limits page failed');
   check((await limitsPage.text()).includes('<td>—</td>'), 'private limits page displayed defaults before loading instance configuration');
   check((await get('/api/pool', { headers: authorized })).status === 200, 'authenticated pool API failed');
+  const memory = await get('/api/tm', { headers: authorized });
+  check(memory.status === 200 && (await memory.json()).entries.length === 0, 'packaged TM kernel failed to load');
   for (const status of [429, 503]) {
     temporarilyUnavailable = status;
     check((await get('/api/pool', { headers: authorized })).status === 503, 'unavailable Core status did not fail closed');

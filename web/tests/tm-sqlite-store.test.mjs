@@ -9,7 +9,7 @@ import { createNodeEnvironment, NODE_ENVIRONMENT } from '../lib/runtime/node.js'
 import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION } from '../lib/runtime/tm-store.js';
 import {
   buildTmLookupIndex,
-  contextHash,
+  tmKeys,
   matchTmLookupIndex,
   MAX_TM_BYTES,
   serializeTranslationMemory,
@@ -150,6 +150,23 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(confirmed.entry.origin, 'human_confirmed');
     assert.equal(confirmed.entry.terms_db_revision, rev);
     assert.equal(confirmed.entry.game_version, '3.7.0');
+
+    const repeat = async evidence => {
+      const response = await postTm(new Request('https://site.test/api/tm', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'confirm', candidate: {
+          sourceText: confirmed.entry.source_text, targetText: confirmed.entry.target_text,
+          direction: 'en', prevSource: '战斗开始。', nextSource: '战斗结束。', ...evidence,
+        } }),
+      }));
+      const body = await response.json();
+      assert.equal(body.status, 'updated');
+      return body.entry;
+    };
+    assert.equal((await repeat({})).terms_db_revision, rev);
+    assert.equal((await repeat({ gameVersion: '3.8.0' })).terms_db_revision, null);
+    assert.equal((await repeat({ gameVersion: null })).game_version, null);
 
     // Reject unconfirmed origin
     const badOrigin = await postTm(new Request('http://127.0.0.1/api/tm', {
@@ -526,7 +543,7 @@ function buildBulkEntries(count, rev = 'a'.repeat(64)) {
   return entries;
 }
 
-test('incremental confirm/update/delete/merge on 3,000 TM entries touches only target row, preserves conflict checks and full replace, and measures write latency', async () => {
+test('incremental confirm/update/delete/merge on 3,000 TM entries touches only target row, preserves conflict checks and full replace', async () => {
   const prevMode = process.env.WUWATERM_RUNTIME_MODE;
   const prevEnv = globalThis[NODE_ENVIRONMENT];
   const revV1 = 'a'.repeat(64);
@@ -542,8 +559,8 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     // 1. Seed 3,000 entries via full replace.
     const bulk = buildBulkEntries(COUNT, revV1);
     const seeded = runtime.TM_DB.replaceEntries(bulk);
-    assert.equal(seeded.length, COUNT);
-    const initialVersion = runtime.TM_DB.getVersion();
+    assert.equal(seeded.entries.length, COUNT);
+    const initialVersion = seeded.storageVersion;
 
     const inspectBefore = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
     const rowsBefore = inspectBefore.prepare('SELECT id, source_text, use_count, updated_at FROM tm_entries ORDER BY id ASC').all();
@@ -551,8 +568,7 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(rowsBefore.length, COUNT);
     const idBySourceBefore = new Map(rowsBefore.map(r => [r.source_text, r.id]));
 
-    // 2. Measure incremental single confirm (ADD new entry #3001) via /api/tm and direct store.
-    const tAdd0 = performance.now();
+    // 2. Check incremental single confirm (ADD new entry #3001) via /api/tm and direct store.
     const addRes = await postTm(new Request('http://127.0.0.1/api/tm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -570,15 +586,13 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
         },
       }),
     }));
-    const tAddMs = performance.now() - tAdd0;
     assert.equal(addRes.status, 200);
     const addBody = await addRes.json();
     assert.equal(addBody.status, 'added');
     assert.equal(addBody.entries.length, COUNT + 1);
     assert.notEqual(addBody.storageVersion, initialVersion);
 
-    // Measure direct incremental confirmEntry without returning full list (pure SQLite write cost).
-    const tDirectAdd0 = performance.now();
+    // Confirm directly without returning the full list.
     const directAdd = runtime.TM_DB.confirmEntry({
       sourceText: '纯增量新增段落：忌炎重击。',
       targetText: 'Direct incremental added: Jiyan Heavy Attack.',
@@ -589,8 +603,8 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
       termsDbRevision: revV1,
       gameVersion: '3.7.0',
     }, { includeEntries: false });
-    const tDirectAddMs = performance.now() - tDirectAdd0;
     assert.equal(directAdd.status, 'added');
+    assert.equal(Object.hasOwn(directAdd, 'entries'), false);
 
     // Verify ALL original 3,000 rows kept their EXACT SQLite primary key `id`s (no delete-all + re-insert!).
     const inspectAfterAdd = new DatabaseSync(runtime.TM_DB.path, { readOnly: true });
@@ -604,7 +618,6 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
 
     // 3. Single confirm (UPDATE existing middle row #1500) via /api/tm.
     const midTarget = bulk[1500];
-    const tUpdate0 = performance.now();
     const updateRes = await postTm(new Request('http://127.0.0.1/api/tm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -623,7 +636,6 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
         },
       }),
     }));
-    const tUpdateMs = performance.now() - tUpdate0;
     assert.equal(updateRes.status, 200);
     const updateBody = await updateRes.json();
     assert.equal(updateBody.status, 'updated');
@@ -648,7 +660,6 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     }
 
     // 4. Incremental delete removes ONLY target row and leaves remaining rows' IDs intact.
-    const tDel0 = performance.now();
     const delRes = await postTm(new Request('http://127.0.0.1/api/tm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -657,7 +668,6 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
         entry: updateBody.entries[COUNT + 1],
       }),
     }));
-    const tDelMs = performance.now() - tDel0;
     assert.equal(delRes.status, 200);
     const delBody = await delRes.json();
     assert.equal(delBody.deleted, true);
@@ -759,8 +769,7 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
     assert.equal(conflictBody.entries.length, COUNT + 3);
     assert.equal(conflictBody.storageVersion, afterTabB.storageVersion);
 
-    // 7. Full replace baseline timing & verification with matching expectedVersion.
-    const tFullReplace0 = performance.now();
+    // 7. Full replace with matching expectedVersion.
     const fullReplaceRes = await postTm(new Request('http://127.0.0.1/api/tm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -776,43 +785,10 @@ test('incremental confirm/update/delete/merge on 3,000 TM entries touches only t
         },
       }),
     }));
-    const tFullReplaceMs = performance.now() - tFullReplace0;
     assert.equal(fullReplaceRes.status, 200);
     const fullReplaceBody = await fullReplaceRes.json();
     assert.equal(fullReplaceBody.entries.length, COUNT);
     assert.notEqual(fullReplaceBody.storageVersion, afterTabB.storageVersion);
-
-    // Baseline comparison: runAtomic full-table rewrite for 1 confirm on 3,000 entries vs incremental confirm.
-    const tBaseline0 = performance.now();
-    runtime.TM_DB.runAtomic(current => ({
-      write: true,
-      entries: [
-        ...current,
-        {
-          direction: 'en',
-          source_text: '全量重写基准句段。',
-          target_text: 'Full rewrite baseline segment.',
-          prev_source_hash: null,
-          next_source_hash: null,
-          origin: 'human_confirmed',
-          terms_db_revision: revV1,
-          game_version: '3.7.0',
-          note: '',
-          use_count: 1,
-          created_at: '2026-11-28T00:00:00Z',
-          updated_at: '2026-11-28T00:00:00Z',
-        },
-      ],
-      result: { ok: true },
-    }));
-    const tBaselineMs = performance.now() - tBaseline0;
-
-    console.info(
-      `[TM SQLite 3,000-entry benchmark] directConfirm(includeEntries=false)=${tDirectAddMs.toFixed(2)}ms, `
-      + `apiConfirmAdd=${tAddMs.toFixed(2)}ms, apiConfirmUpdate=${tUpdateMs.toFixed(2)}ms, `
-      + `apiDelete=${tDelMs.toFixed(2)}ms, fullReplace=${tFullReplaceMs.toFixed(2)}ms, `
-      + `runAtomicFullRewriteBaseline=${tBaselineMs.toFixed(2)}ms`,
-    );
 
     runtime.TM_DB.close();
     runtime.DB.close();
@@ -838,7 +814,7 @@ test('confirmEntry and mergeEntries reject invalid inputs and enforce bounds ato
       gameVersion: '3.7.0',
     });
     assert.equal(ok.status, 'added');
-    const vBefore = store.getVersion();
+    const before = store.getSnapshot();
 
     // Validation rejections must not bump storageVersion or alter rows.
     assert.deepEqual(store.confirmEntry({
@@ -857,8 +833,7 @@ test('confirmEntry and mergeEntries reject invalid inputs and enforce bounds ato
       targetText: 'x'.repeat(2001),
       direction: 'en',
     }), { status: 'invalid', error: 'field_too_long', field: 'target', max: 2000 });
-    assert.equal(store.getVersion(), vBefore);
-    assert.equal(store.listEntries().length, 1);
+    assert.deepEqual(store.getSnapshot(), before);
 
     // Atomic rollback of mergeEntries when an invalid later entry fails validation (first valid entry must NOT persist).
     assert.throws(() => store.mergeEntries([
@@ -891,8 +866,7 @@ test('confirmEntry and mergeEntries reject invalid inputs and enforce bounds ato
         updated_at: '2026-11-28T00:00:00Z',
       },
     ]), /tm_unconfirmed_origin/);
-    assert.equal(store.listEntries().length, 1);
-    assert.equal(store.getVersion(), vBefore);
+    assert.deepEqual(store.getSnapshot(), before);
   } finally {
     store.close();
   }
@@ -983,8 +957,7 @@ test('confirmEntry rejects re-confirming a use_count=9 entry (+1 byte to 10) whe
     }), 'utf8');
     assert.equal(exactBytes, MAX_TM_BYTES);
 
-    runtime.TM_DB.replaceEntries(entries);
-    const vBefore = runtime.TM_DB.getVersion();
+    const vBefore = runtime.TM_DB.replaceEntries(entries).storageVersion;
 
     // Re-confirming entry[0] with identical revision, gameVersion, and note bumps use_count 9 -> 10 (+1 byte) -> MUST reject 413 list_too_large!
     const res = await postTm(new Request('http://127.0.0.1/api/tm', {
@@ -1009,15 +982,16 @@ test('confirmEntry rejects re-confirming a use_count=9 entry (+1 byte to 10) whe
     const body = await res.json();
     assert.equal(body.status, 'invalid');
     assert.equal(body.error, 'list_too_large');
-    assert.equal(runtime.TM_DB.getVersion(), vBefore);
-    assert.equal(runtime.TM_DB.listEntries()[0].use_count, 9);
+    const after = runtime.TM_DB.getSnapshot();
+    assert.equal(after.storageVersion, vBefore);
+    assert.equal(after.entries[0].use_count, 9);
 
     // Export serialization must still succeed within MAX_TM_BYTES.
     const exported = serializeTranslationMemory({
       format: TM_FORMAT,
       schema_version: TM_SCHEMA_VERSION,
       exported_at: stamp,
-      entries: runtime.TM_DB.listEntries(),
+      entries: after.entries,
     });
     assert.equal(Buffer.byteLength(exported, 'utf8'), MAX_TM_BYTES);
 
@@ -1037,8 +1011,8 @@ test('SQLite mergeEntries keeps a single provenance witness, completes only with
   const stamp = '2026-11-27T00:00:00Z';
   const prev = '前一句。';
   const next = '后一句。';
-  const prevHash = contextHash(prev);
-  const nextHash = contextHash(next);
+  const prevHash = tmKeys(prev).context_hash;
+  const nextHash = tmKeys(next).context_hash;
   try {
     // Local record: (null, 3.0) imported_confirmed.
     const added = store.confirmEntry({

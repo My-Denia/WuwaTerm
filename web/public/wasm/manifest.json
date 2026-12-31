@@ -2,23 +2,23 @@
   "files": [
     {
       "name": "index.d.mts",
-      "sha256": "2e4c2376b2cec6b6e554b28f856e8dc1685ca61447eb8cd5318629cf99e3d741",
-      "size": 18226
+      "sha256": "a248703ed2de27c18cb46cbfc78aa7f17800e8874dbebeec03e7ce3b48add5c8",
+      "size": 18371
     },
     {
       "name": "index.mjs",
-      "sha256": "95506474ce814f6527715830cd0c65aae37ac347cf410304ff79a7431d13e2f0",
-      "size": 20569
+      "sha256": "03d7ffc50bbd8e6b3ad4813010dcf396b8cac579afd6a370086e08d1a1529ec8",
+      "size": 20654
     },
     {
       "name": "wuwaterm_text_kernel_wasm.wasm",
-      "sha256": "0f5ed6ba1d109381728ad459b97834453cae1acbff5652efab45ffc260a9e774",
-      "size": 2306545
+      "sha256": "3237b4d1bc18337e1e735b986603dd608a50d353759fcef45bc123194559e6fc",
+      "size": 2531199
     }
   ],
   "kernel_version": "0.4.0",
   "name": "wuwaterm-text-kernel-wasm",
-  "source_commit": "86c2245d3cf9a890a36f69eda8500b29ee983703",
+  "source_commit": "b03eb7ae949207ef6a2ebdcf4769f0520308bc2c",
   "target": "wasm32-unknown-unknown",
   "version": "1.0.21"
 }

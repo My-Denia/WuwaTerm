@@ -7,33 +7,20 @@ import { closeSync, constants, lstatSync, openSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-  HASH_HEX,
-  LONE_SURROGATE,
   MAX_TM_BYTES,
   MAX_TM_ENTRIES,
-  MAX_USE_COUNT,
-  TM_DIRECTION_VALUES,
-  TM_FORMAT,
-  TM_LIMITS,
-  TM_ORIGIN_VALUES,
-  TM_SCHEMA_VERSION,
-  applyTmConfirmationUpdate,
-  canonicalTmEntry,
-  createConfirmedTmEntry,
-  isTmTimestamp,
+  TranslationMemoryError,
+  confirmTmRow,
   mergeTmEntryPair,
-  normalizeSource,
-  scalarLength,
-  sourceHash,
+  serializeTranslationMemory,
+  tmFile,
+  tmKeys,
   tmNow,
-  validateTmConfirmCandidate,
-} from '../tm-shared.js';
+} from '../translation-memory.ts';
 
 export const TM_APPLICATION_ID = 0x5755544e;
 export const TM_SQLITE_SCHEMA_VERSION = 1;
 const BUSY_TIMEOUT_MS = 1_000;
-const VALID_DIRECTIONS = new Set(TM_DIRECTION_VALUES);
-const VALID_ORIGINS = new Set(TM_ORIGIN_VALUES);
 
 const EXPECTED_COLUMNS = [
   'id',
@@ -100,21 +87,11 @@ function invalidConfiguration() {
   return new Error('Invalid self-host runtime configuration or database');
 }
 
-function tmStorageError(code, detail = '') {
-  const error = new Error(detail ? `${code}: ${detail}` : code);
-  error.code = code;
-  error.detail = detail;
-  return error;
-}
-
-const NUMERIC_MASK_ESCAPE = '\uE000';
-
-function numericMask(text) {
-  // Never emit NUL (\x00): SQLite length(TEXT) stops at the first NUL byte,
-  // which would fail CHECK(length(source_masked) > 0) for leading-digit sources like "10% 暴击率".
-  return text
-    .replaceAll(NUMERIC_MASK_ESCAPE, `${NUMERIC_MASK_ESCAPE}\uE001`)
-    .replace(/[0-9]+/gu, `${NUMERIC_MASK_ESCAPE}0`);
+// Both the file and bare-entry API forms must be exportable. Let Rust
+// validate the original fields before binding any of them to SQLite.
+function validatedEntries(payload) {
+  const file = Array.isArray(payload) ? tmFile(payload) : payload;
+  return JSON.parse(serializeTranslationMemory(file)).entries;
 }
 
 function entryRawBytes(entry) {
@@ -127,71 +104,6 @@ function entryRawBytes(entry) {
 
 function withinMaxBytesFast(cnt, rawBytes) {
   return 256 + cnt * 600 + rawBytes * 6 <= MAX_TM_BYTES;
-}
-
-function entrySerializedJsonBytes(entry) {
-  return Buffer.byteLength(JSON.stringify(canonicalTmEntry(entry), null, 2), 'utf8');
-}
-
-function serializedSizeBytes(entries) {
-  const serialized = JSON.stringify({
-    format: TM_FORMAT,
-    schema_version: TM_SCHEMA_VERSION,
-    exported_at: '2026-01-01T00:00:00Z',
-    entries: entries.map(canonicalTmEntry),
-  }, null, 2) + '\n';
-  return Buffer.byteLength(serialized, 'utf8');
-}
-
-function assertValidSingleEntry(entry) {
-  if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw tmStorageError('tm_invalid_content');
-  if (!VALID_DIRECTIONS.has(entry.direction)) throw tmStorageError('tm_invalid_content');
-  if (!VALID_ORIGINS.has(entry.origin)) throw tmStorageError('tm_unconfirmed_origin');
-  if (typeof entry.source_text !== 'string' || !normalizeSource(entry.source_text)) throw tmStorageError('tm_invalid_content');
-  if (typeof entry.target_text !== 'string' || !normalizeSource(entry.target_text)) throw tmStorageError('tm_invalid_content');
-  if (entry.source_text.includes('\u0000') || entry.target_text.includes('\u0000')) throw tmStorageError('tm_nul');
-  if (LONE_SURROGATE.test(entry.source_text) || LONE_SURROGATE.test(entry.target_text)) throw tmStorageError('tm_surrogate');
-  if (scalarLength(entry.source_text) > TM_LIMITS.source.max || scalarLength(entry.target_text) > TM_LIMITS.target.max) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (entry.prev_source_hash !== null && (typeof entry.prev_source_hash !== 'string' || !HASH_HEX.test(entry.prev_source_hash))) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (entry.next_source_hash !== null && (typeof entry.next_source_hash !== 'string' || !HASH_HEX.test(entry.next_source_hash))) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (entry.terms_db_revision !== null && (typeof entry.terms_db_revision !== 'string' || entry.terms_db_revision.includes('\u0000') || LONE_SURROGATE.test(entry.terms_db_revision) || scalarLength(entry.terms_db_revision) < TM_LIMITS.revision.min || scalarLength(entry.terms_db_revision) > TM_LIMITS.revision.max)) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (entry.game_version !== null && (typeof entry.game_version !== 'string' || entry.game_version.includes('\u0000') || LONE_SURROGATE.test(entry.game_version) || scalarLength(entry.game_version) < TM_LIMITS.revision.min || scalarLength(entry.game_version) > TM_LIMITS.revision.max)) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  const note = entry.note ?? '';
-  if (typeof note !== 'string' || note.includes('\u0000') || LONE_SURROGATE.test(note) || scalarLength(note) > TM_LIMITS.note.max) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (typeof entry.use_count !== 'number' || !Number.isInteger(entry.use_count) || entry.use_count < 0 || entry.use_count > MAX_USE_COUNT) {
-    throw tmStorageError('tm_invalid_content');
-  }
-  if (!isTmTimestamp(entry.created_at) || !isTmTimestamp(entry.updated_at)) {
-    throw tmStorageError('tm_invalid_content');
-  }
-}
-
-function assertValidEntriesForStorage(entries) {
-  if (!Array.isArray(entries)) throw tmStorageError('tm_invalid_content');
-  if (entries.length > MAX_TM_ENTRIES) throw tmStorageError('tm_too_many_entries', `${entries.length} entries`);
-  for (const entry of entries) {
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) throw tmStorageError('tm_invalid_content');
-    if (!VALID_DIRECTIONS.has(entry.direction)) throw tmStorageError('tm_invalid_content');
-    if (!VALID_ORIGINS.has(entry.origin)) throw tmStorageError('tm_unconfirmed_origin');
-    if (typeof entry.source_text !== 'string' || !normalizeSource(entry.source_text)) throw tmStorageError('tm_invalid_content');
-    if (typeof entry.target_text !== 'string' || !normalizeSource(entry.target_text)) throw tmStorageError('tm_invalid_content');
-  }
-  const bytes = serializedSizeBytes(entries);
-  if (bytes > MAX_TM_BYTES) {
-    throw tmStorageError('tm_too_large', `${bytes} bytes`);
-  }
 }
 
 export function tmDatabasePathForPool(poolDbPath) {
@@ -293,17 +205,7 @@ export function openTmStore(filename) {
        note, use_count, created_at, updated_at
      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   );
-  const updateConfirmByIdStmt = sqlite.prepare(
-    `UPDATE tm_entries
-     SET origin = ?,
-         terms_db_revision = ?,
-         game_version = ?,
-         note = ?,
-         use_count = ?,
-         updated_at = ?
-     WHERE id = ?`,
-  );
-  const updateMergedByIdStmt = sqlite.prepare(
+  const updateByIdStmt = sqlite.prepare(
     `UPDATE tm_entries
      SET origin = ?,
          terms_db_revision = ?,
@@ -336,32 +238,40 @@ export function openTmStore(filename) {
   }
 
   function readEntriesInternal() {
-    return selectAllStmt.all().map(canonicalTmEntry);
+    return selectAllStmt.all().map(row => ({ ...row }));
   }
 
-  function writeEntriesInternal(entries) {
-    assertValidEntriesForStorage(entries);
-    deleteAllStmt.run();
-    for (const entry of entries) {
-      insertStmt.run(
-        entry.direction,
-        entry.source_text,
-        sourceHash(entry.source_text),
-        normalizeSource(entry.source_text),
-        numericMask(entry.source_text),
-        entry.target_text,
-        entry.prev_source_hash ?? null,
-        entry.next_source_hash ?? null,
-        entry.origin,
-        entry.terms_db_revision ?? null,
-        entry.game_version ?? null,
-        entry.note ?? '',
-        entry.use_count,
-        entry.created_at,
-        entry.updated_at,
-      );
-    }
-    return bumpVersionInternal();
+  function find(entry, keys) {
+    return selectByCandidateStmt.get(
+      entry.direction, keys.source_hash, entry.prev_source_hash ?? '', entry.next_source_hash ?? '', entry.target_text,
+    );
+  }
+
+  function insert(entry, keys) {
+    // SQLite length(TEXT) stops at NUL. Keep the on-disk escape used by v1.
+    const masked = keys.source_masked.replaceAll('\uE000', '\uE000\uE001').replaceAll('\0', '\uE0000');
+    insertStmt.run(
+      entry.direction, entry.source_text, keys.source_hash, keys.source_norm, masked, entry.target_text,
+      entry.prev_source_hash, entry.next_source_hash, entry.origin, entry.terms_db_revision, entry.game_version,
+      entry.note, entry.use_count, entry.created_at, entry.updated_at,
+    );
+  }
+
+  function update(id, entry) {
+    updateByIdStmt.run(
+      entry.origin, entry.terms_db_revision, entry.game_version, entry.note,
+      entry.use_count, entry.created_at, entry.updated_at, id,
+    );
+  }
+
+  // A conservative bound avoids materializing every row for small writes.
+  // Near the cap, validate the transaction's actual rows before committing
+  // and return that same snapshot to the caller.
+  function finishWrite(count, rawBytes, includeEntries) {
+    const checkSize = !withinMaxBytesFast(count, rawBytes);
+    const entries = checkSize || includeEntries ? readEntriesInternal() : undefined;
+    if (checkSize) serializeTranslationMemory(tmFile(entries));
+    return { ...(includeEntries ? { entries } : {}), storageVersion: bumpVersionInternal() };
   }
 
   function withImmediateTransaction(fn) {
@@ -378,207 +288,88 @@ export function openTmStore(filename) {
 
   return {
     path: filename,
-    getVersion() {
-      return readVersionInternal();
-    },
-    listEntries() {
-      return readEntriesInternal();
-    },
     getSnapshot() {
-      return withImmediateTransaction(() => ({
-        entries: readEntriesInternal(),
-        storageVersion: readVersionInternal(),
+      const snapshot = withImmediateTransaction(() => ({
+        entries: readEntriesInternal(), storageVersion: readVersionInternal(),
       }));
+      // Check older stores before the browser uses the entries for lookup.
+      serializeTranslationMemory(tmFile(snapshot.entries));
+      return snapshot;
     },
-    replaceEntries(entries) {
+    replaceEntries(payload, { expectedVersion = null, forceReplace = false } = {}) {
+      const entries = validatedEntries(payload);
       return withImmediateTransaction(() => {
-        writeEntriesInternal(entries);
-        return readEntriesInternal();
+        const storageVersion = readVersionInternal();
+        const mismatched = expectedVersion === null ? storageVersion !== '0' : expectedVersion !== storageVersion;
+        if (mismatched || (!forceReplace && countAndBytesStmt.get().cnt > 0)) {
+          return { conflict: true, entries: readEntriesInternal(), storageVersion };
+        }
+        deleteAllStmt.run();
+        for (const entry of entries) insert(entry, tmKeys(entry.source_text));
+        return { conflict: false, entries, storageVersion: bumpVersionInternal() };
       });
     },
-    runAtomic(transform) {
-      return withImmediateTransaction(() => {
-        const current = readEntriesInternal();
-        const currentVersion = readVersionInternal();
-        const outcome = transform(current, currentVersion);
-        if (outcome && outcome.write && Array.isArray(outcome.entries)) {
-          const storageVersion = writeEntriesInternal(outcome.entries);
-          return { ...outcome.result, entries: readEntriesInternal(), storageVersion };
-        }
-        return { ...(outcome?.result ?? { entries: current }), storageVersion: currentVersion };
-      });
-    },
-    confirmEntry(candidate, options = {}) {
-      const checked = validateTmConfirmCandidate(candidate);
-      if (!checked.ok) return checked.invalid;
-      const v = checked.value;
-      const includeEntries = options.includeEntries ?? true;
-      const stamp = tmNow(options.now ?? new Date());
-      const srcHash = sourceHash(v.sourceText);
-      const srcNorm = normalizeSource(v.sourceText);
-      const srcMasked = numericMask(v.sourceText);
-
-      return withImmediateTransaction(() => {
-        const existing = selectByCandidateStmt.get(
-          v.direction,
-          srcHash,
-          v.prevHash ?? '',
-          v.nextHash ?? '',
-          v.targetText,
-        );
-        if (existing) {
-          const updatedEntry = applyTmConfirmationUpdate(existing, v, stamp);
-          const oldRowBytes = entrySerializedJsonBytes(existing);
-          const newRowBytes = entrySerializedJsonBytes(updatedEntry);
-          if (newRowBytes > oldRowBytes) {
-            const { cnt, raw_bytes } = countAndBytesStmt.get();
-            const delta = entryRawBytes(updatedEntry) - entryRawBytes(existing);
-            if (!withinMaxBytesFast(cnt, raw_bytes + delta)) {
-              const all = readEntriesInternal();
-              const prospective = all.map(item => (
-                item.direction === updatedEntry.direction
-                && item.source_text === updatedEntry.source_text
-                && item.target_text === updatedEntry.target_text
-                && item.prev_source_hash === updatedEntry.prev_source_hash
-                && item.next_source_hash === updatedEntry.next_source_hash
-                  ? updatedEntry
-                  : item
-              ));
-              if (serializedSizeBytes(prospective) > MAX_TM_BYTES) {
-                return { status: 'invalid', error: 'list_too_large' };
-              }
-            }
-          }
-          updateConfirmByIdStmt.run(
-            updatedEntry.origin,
-            updatedEntry.terms_db_revision,
-            updatedEntry.game_version,
-            updatedEntry.note,
-            updatedEntry.use_count,
-            updatedEntry.updated_at,
-            existing.id,
-          );
-          const storageVersion = bumpVersionInternal();
-          return {
-            status: 'updated',
-            entry: updatedEntry,
-            ...(includeEntries ? { entries: readEntriesInternal() } : {}),
-            storageVersion,
-          };
-        }
-
-        const { cnt, raw_bytes } = countAndBytesStmt.get();
-        if (cnt >= MAX_TM_ENTRIES) {
-          return { status: 'invalid', error: 'list_full' };
-        }
-        const newEntry = createConfirmedTmEntry(v, stamp);
-        if (!withinMaxBytesFast(cnt + 1, raw_bytes + entryRawBytes(newEntry))) {
-          if (serializedSizeBytes([...readEntriesInternal(), newEntry]) > MAX_TM_BYTES) {
-            return { status: 'invalid', error: 'list_too_large' };
-          }
-        }
-        insertStmt.run(
-          newEntry.direction,
-          newEntry.source_text,
-          srcHash,
-          srcNorm,
-          srcMasked,
-          newEntry.target_text,
-          newEntry.prev_source_hash,
-          newEntry.next_source_hash,
-          newEntry.origin,
-          newEntry.terms_db_revision,
-          newEntry.game_version,
-          newEntry.note,
-          1,
-          stamp,
-          stamp,
-        );
-        const storageVersion = bumpVersionInternal();
-        return {
-          status: 'added',
-          entry: newEntry,
-          ...(includeEntries ? { entries: readEntriesInternal() } : {}),
-          storageVersion,
-        };
-      });
-    },
-    mergeEntries(incoming, options = {}) {
-      if (!Array.isArray(incoming)) throw tmStorageError('tm_invalid_content');
-      for (const item of incoming) {
-        assertValidSingleEntry(item);
-      }
-      const includeEntries = options.includeEntries ?? true;
-      return withImmediateTransaction(() => {
-        const stats = countAndBytesStmt.get();
-        let cnt = stats.cnt;
-        let rawBytes = stats.raw_bytes;
-        let changed = false;
-
-        for (const item of incoming) {
-          const srcHash = sourceHash(item.source_text);
-          const existing = selectByCandidateStmt.get(
-            item.direction,
-            srcHash,
-            item.prev_source_hash ?? '',
-            item.next_source_hash ?? '',
-            item.target_text,
-          );
-          if (existing) {
-            const oldBytes = entryRawBytes(existing);
-            const nextEntry = mergeTmEntryPair(existing, item);
-            rawBytes += entryRawBytes(nextEntry) - oldBytes;
-            updateMergedByIdStmt.run(
-              nextEntry.origin,
-              nextEntry.terms_db_revision,
-              nextEntry.game_version,
-              nextEntry.note,
-              nextEntry.use_count,
-              nextEntry.created_at,
-              nextEntry.updated_at,
-              existing.id,
-            );
-            changed = true;
+    confirmEntry(candidate, { includeEntries = true, now } = {}) {
+      const stamp = tmNow(now);
+      const probe = confirmTmRow(candidate, stamp);
+      if (probe.status === 'invalid') return probe;
+      const keys = tmKeys(probe.entry.source_text);
+      try {
+        return withImmediateTransaction(() => {
+          const row = find(probe.entry, keys);
+          const { cnt, raw_bytes } = countAndBytesStmt.get();
+          let result = probe;
+          let bytes = raw_bytes;
+          if (row) {
+            const { id, ...old } = row;
+            result = confirmTmRow(candidate, stamp, old);
+            if (result.status === 'invalid') return result;
+            update(id, result.entry);
+            bytes -= entryRawBytes(old);
           } else {
-            if (cnt >= MAX_TM_ENTRIES) {
-              throw tmStorageError('tm_too_many_entries', `${cnt + 1} entries`);
-            }
-            insertStmt.run(
-              item.direction,
-              item.source_text,
-              srcHash,
-              normalizeSource(item.source_text),
-              numericMask(item.source_text),
-              item.target_text,
-              item.prev_source_hash ?? null,
-              item.next_source_hash ?? null,
-              item.origin,
-              item.terms_db_revision ?? null,
-              item.game_version ?? null,
-              item.note ?? '',
-              item.use_count,
-              item.created_at,
-              item.updated_at,
-            );
-            cnt += 1;
-            rawBytes += entryRawBytes(item);
-            changed = true;
+            if (cnt >= MAX_TM_ENTRIES) return { status: 'invalid', error: 'list_full' };
+            insert(probe.entry, keys);
+          }
+          return {
+            ...result,
+            ...finishWrite(row ? cnt : cnt + 1, bytes + entryRawBytes(result.entry), includeEntries),
+          };
+        });
+      } catch (error) {
+        if (error.code === 'tm_too_large') return { status: 'invalid', error: 'list_too_large' };
+        throw error;
+      }
+    },
+    mergeEntries(payload, { includeEntries = true } = {}) {
+      const incoming = validatedEntries(payload);
+      return withImmediateTransaction(() => {
+        if (!incoming.length) return {
+          ...(includeEntries ? { entries: readEntriesInternal() } : {}), storageVersion: readVersionInternal(),
+        };
+        const stats = countAndBytesStmt.get();
+        let count = stats.cnt;
+        let bytes = stats.raw_bytes;
+        for (const item of incoming) {
+          const keys = tmKeys(item.source_text);
+          const row = find(item, keys);
+          if (row) {
+            const { id, ...old } = row;
+            const merged = mergeTmEntryPair(old, item);
+            bytes += entryRawBytes(merged) - entryRawBytes(old);
+            update(id, merged);
+          } else {
+            if (count >= MAX_TM_ENTRIES) throw new TranslationMemoryError('tm_too_many_entries');
+            insert(item, keys);
+            count++;
+            bytes += entryRawBytes(item);
           }
         }
-
-        if (changed && !withinMaxBytesFast(cnt, rawBytes)) {
-          assertValidEntriesForStorage(readEntriesInternal());
-        }
-        const storageVersion = changed ? bumpVersionInternal() : readVersionInternal();
-        return {
-          ...(includeEntries ? { entries: readEntriesInternal() } : {}),
-          storageVersion,
-        };
+        return finishWrite(count, bytes, includeEntries);
       });
     },
     deleteEntry(identity, options = {}) {
       if (!identity || typeof identity !== 'object') throw new Error('tm_invalid_content');
-      if (!VALID_DIRECTIONS.has(identity.direction)
+      if ((identity.direction !== 'en' && identity.direction !== 'zh')
         || typeof identity.source_text !== 'string'
         || typeof identity.target_text !== 'string') {
         throw new Error('tm_invalid_content');
@@ -592,7 +383,7 @@ export function openTmStore(filename) {
       return withImmediateTransaction(() => {
         const result = deleteOneStmt.run(
           identity.direction,
-          sourceHash(identity.source_text),
+          tmKeys(identity.source_text).source_hash,
           prevHash,
           nextHash,
           identity.target_text,

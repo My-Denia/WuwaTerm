@@ -7,23 +7,14 @@ import { isAmbiguousMention, segmentInputs } from './long-review.ts';
 import { judgedReport, type StructureView } from './structure-layer.ts';
 import { adopt, memorySlots, segmentParagraphs, type MemorySlot as AlignedParagraphSlot, type TmSegment } from './tm-segment.ts';
 import {
-  applyTmConfirmationUpdate,
-  createConfirmedTmEntry,
-  formattedTmEntryByteLength,
-  validateTmConfirmCandidate,
-} from './tm-shared.js';
-import {
   MAX_TM_BYTES,
   MAX_TM_ENTRIES,
-  TM_FORMAT,
   TM_LIMITS,
-  TM_ORIGIN_HUMAN,
-  TM_SCHEMA_VERSION,
-  TranslationMemoryError,
-  serializeValidatedTmFile,
+  confirmTmRow,
+  serializeTranslationMemory,
   tmEntryIdentity,
+  tmFile,
   tmNow,
-  validateTranslationMemory,
   type TmConfirmCandidate,
   type TmDirection,
   type TmEntry,
@@ -130,7 +121,6 @@ export type BatchConfirmTmResult = {
 };
 
 const UTF8_ENCODER = new TextEncoder();
-const TM_ENTRIES_SUFFIX_BYTES = UTF8_ENCODER.encode('\n  ]\n}\n').byteLength;
 
 function tmExactKey(direction: TmDirection, sourceText: string, targetText: string): string {
   return `${direction}\u0000${sourceText.trim()}\u0000${targetText.trim()}`;
@@ -510,18 +500,7 @@ export function selectBatchConfirmEligible(visibleRows: readonly SegmentStatusRo
   return visibleRows.filter(row => row.eligibleForBatchConfirm);
 }
 
-function tmEnvelopeByteLength(stamp: string): number {
-  const prefix = `{\n  "format": "${TM_FORMAT}",\n  "schema_version": ${TM_SCHEMA_VERSION},\n  "exported_at": "${stamp}",\n  "entries": [\n`;
-  return UTF8_ENCODER.encode(prefix).byteLength + TM_ENTRIES_SUFFIX_BYTES;
-}
-
-/**
- * Batch-confirms eligible segments into the TM library in O(N + M):
- * - Validates every candidate through `validateTmConfirmCandidate` (O(1) per item).
- * - Deduplicates identical TM identity keys in place (never emits duplicate candidates for `/api/tm`).
- * - Enforces `MAX_TM_ENTRIES` (10,000) and `MAX_TM_BYTES` (8 MiB) incrementally, then validates the final
- *   merged list and deduplicated `batchEntries` once through `validateTranslationMemory` + `serializeValidatedTmFile`.
- */
+/** Confirm the longest fitting prefix without serializing the whole file per segment. */
 export function batchConfirmSegmentsToTm(
   existingEntries: readonly TmEntry[],
   segments: readonly SegmentStatusRow[],
@@ -547,154 +526,53 @@ export function batchConfirmSegmentsToTm(
     };
   }
 
-  const mergedByKey = new Map<string, { entry: TmEntry; bytes: number }>();
-  const envelopeBytes = tmEnvelopeByteLength(stamp);
-  let entriesByteSum = 0;
-
-  for (const item of existingEntries) {
-    const id = tmEntryIdentity(item);
-    const bytes = formattedTmEntryByteLength(item);
-    mergedByKey.set(id, { entry: item, bytes });
-    entriesByteSum += bytes;
-  }
-
-  const serializedBytes = (byteSum: number, entryCount: number): number =>
-    (entryCount === 0 ? 0 : envelopeBytes + byteSum + 2 * (entryCount - 1));
-
-  type BatchCommitStep = {
-    segIndex: number;
-    key: string;
-    wasAdd: boolean;
-    prevMerged: { entry: TmEntry; bytes: number } | undefined;
-    prevBatch: TmEntry | undefined;
-  };
-
-  const batchByKey = new Map<string, TmEntry>();
-  const steps: BatchCommitStep[] = [];
-  const skippedInvalid: { index: number; error: string }[] = [];
-  let added = 0;
-  let updated = 0;
-  let stoppedError: 'list_full' | 'list_too_large' | null = null;
-
+  const merged = new Map(existingEntries.map(entry => [tmEntryIdentity(entry), entry]));
+  const batch = new Map<string, TmEntry>();
+  const confirmedIndices: number[] = [];
+  const skippedInvalid: BatchConfirmTmResult['skippedInvalid'] = [];
+  let stoppedError: BatchConfirmTmResult['stoppedError'] = null;
+  const size = (entries: readonly TmEntry[]) =>
+    UTF8_ENCODER.encode(serializeTranslationMemory(tmFile(entries, stamp))).byteLength;
+  let bytes = size(existingEntries);
+  const empty = size([]);
   for (const seg of eligible) {
     const candidate: TmConfirmCandidate = {
-      sourceText: seg.sourceText,
-      targetText: seg.targetText,
-      direction: options.direction,
-      prevSource: seg.prevSource,
-      nextSource: seg.nextSource,
-      origin: TM_ORIGIN_HUMAN,
-      termsDbRevision: options.termsDbRevision ?? null,
-      gameVersion: options.gameVersion ?? null,
+      sourceText: seg.sourceText, targetText: seg.targetText, direction: options.direction,
+      prevSource: seg.prevSource, nextSource: seg.nextSource,
+      termsDbRevision: options.termsDbRevision ?? null, gameVersion: options.gameVersion ?? null,
     };
-
-    const checked = validateTmConfirmCandidate(candidate);
-    if (!checked.ok) {
-      skippedInvalid.push({ index: seg.index, error: checked.invalid.error });
+    const probe = confirmTmRow(candidate, stamp);
+    if (probe.status === 'invalid') {
+      skippedInvalid.push({ index: seg.index, error: probe.error });
       continue;
     }
-
-    const validated = createConfirmedTmEntry(checked.value, stamp);
-    const key = tmEntryIdentity(validated);
-    const existingRecord = mergedByKey.get(key);
-
-    if (existingRecord) {
-      const nextEntry = applyTmConfirmationUpdate(existingRecord.entry, checked.value, stamp);
-      const nextBytes = formattedTmEntryByteLength(nextEntry);
-      const nextEntriesByteSum = entriesByteSum - existingRecord.bytes + nextBytes;
-      if (serializedBytes(nextEntriesByteSum, mergedByKey.size) > MAX_TM_BYTES) {
-        stoppedError = 'list_too_large';
-        break;
-      }
-      steps.push({
-        segIndex: seg.index,
-        key,
-        wasAdd: false,
-        prevMerged: existingRecord,
-        prevBatch: batchByKey.get(key),
-      });
-      mergedByKey.set(key, { entry: nextEntry, bytes: nextBytes });
-      batchByKey.set(key, nextEntry);
-      entriesByteSum = nextEntriesByteSum;
-      updated += 1;
-    } else {
-      if (mergedByKey.size >= MAX_TM_ENTRIES) {
-        stoppedError = 'list_full';
-        break;
-      }
-      const nextBytes = formattedTmEntryByteLength(validated);
-      const nextEntriesByteSum = entriesByteSum + nextBytes;
-      if (serializedBytes(nextEntriesByteSum, mergedByKey.size + 1) > MAX_TM_BYTES) {
-        stoppedError = 'list_too_large';
-        break;
-      }
-      steps.push({
-        segIndex: seg.index,
-        key,
-        wasAdd: true,
-        prevMerged: undefined,
-        prevBatch: undefined,
-      });
-      mergedByKey.set(key, { entry: validated, bytes: nextBytes });
-      batchByKey.set(key, validated);
-      entriesByteSum = nextEntriesByteSum;
-      added += 1;
+    const key = tmEntryIdentity(probe.entry);
+    const old = merged.get(key);
+    if (!old && merged.size >= MAX_TM_ENTRIES) {
+      stoppedError = 'list_full';
+      break;
     }
-  }
-
-  // Authoritative final validation + serialization check (O(N + M), once).
-  // If exact formatting exceeds MAX_TM_BYTES by a few bytes at the boundary, roll back tail steps cleanly.
-  while (steps.length > 0) {
-    const mergedEntries = Array.from(mergedByKey.values(), v => v.entry);
-    const batchEntries = Array.from(batchByKey.values());
-    try {
-      const validatedMerged = validateTranslationMemory({
-        format: TM_FORMAT,
-        schema_version: TM_SCHEMA_VERSION,
-        exported_at: stamp,
-        entries: mergedEntries,
-      });
-      serializeValidatedTmFile(validatedMerged);
-      const validatedBatch = validateTranslationMemory({
-        format: TM_FORMAT,
-        schema_version: TM_SCHEMA_VERSION,
-        exported_at: stamp,
-        entries: batchEntries,
-      });
-      serializeValidatedTmFile(validatedBatch);
-      return {
-        entries: validatedMerged.entries,
-        batchEntries: validatedBatch.entries,
-        added,
-        updated,
-        confirmedIndices: steps.map(s => s.segIndex),
-        skippedInvalid,
-        stoppedError,
-      };
-    } catch (cause) {
-      if (cause instanceof TranslationMemoryError && cause.code === 'tm_too_large') {
-        const last = steps.pop()!;
-        if (last.prevMerged) mergedByKey.set(last.key, last.prevMerged);
-        else mergedByKey.delete(last.key);
-        if (last.prevBatch) batchByKey.set(last.key, last.prevBatch);
-        else batchByKey.delete(last.key);
-        if (last.wasAdd) added -= 1;
-        else updated -= 1;
-        stoppedError = 'list_too_large';
-        continue;
-      }
-      throw cause;
+    const result = old ? confirmTmRow(candidate, stamp, old) : probe;
+    if (result.status === 'invalid') {
+      skippedInvalid.push({ index: seg.index, error: result.error });
+      continue;
     }
+    // The first row expands [] with two newlines and closing indentation.
+    // Each later row adds only a comma and newline around the same row text.
+    const delta = size([result.entry]) - (old ? size([old]) : empty + (merged.size ? 2 : 0));
+    if (bytes + delta > MAX_TM_BYTES) {
+      stoppedError = 'list_too_large';
+      break;
+    }
+    bytes += delta;
+    merged.set(key, result.entry);
+    batch.set(key, result.entry);
+    confirmedIndices.push(seg.index);
   }
-
+  const added = merged.size - existingEntries.length;
   return {
-    entries: [...existingEntries],
-    batchEntries: [],
-    added: 0,
-    updated: 0,
-    confirmedIndices: [],
-    skippedInvalid,
-    stoppedError,
+    entries: [...merged.values()], batchEntries: [...batch.values()],
+    added, updated: confirmedIndices.length - added, confirmedIndices, skippedInvalid, stoppedError,
   };
 }
 

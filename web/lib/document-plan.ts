@@ -6,7 +6,7 @@ import { bisectRight, offsets, type DoneRow, type Ref } from './ownership.ts';
 import { selectUserGlossaryReferences, type TermbaseEntry } from './termbase.ts';
 import { segmentParagraphs } from './tm-segment.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
-import { selectTmFewShotReferences, type TmSimilarIndex } from './translation-memory.ts';
+import { selectTmFewShotBatch, type TmEntry } from './translation-memory.ts';
 import type { Draft, PromptReferenceItem } from './workbench-model.ts';
 
 export type Range = { start: number; end: number };
@@ -45,7 +45,7 @@ export type DocumentInput = {
   choices: readonly Choice[];
   profiles: Parameters<typeof sanitizeEntityProfiles>[0];
   /** Null while sharing personal references is off. */
-  references: { termbase: readonly TermbaseEntry[]; memory: TmSimilarIndex | null; basis: TmServiceBasis | null } | null;
+  references: { termbase: readonly TermbaseEntry[]; memory: readonly TmEntry[] | null; basis: TmServiceBasis | null } | null;
 };
 
 /**
@@ -83,15 +83,15 @@ function personalReferences(input: DocumentInput, history: readonly DoneRow[], b
   let covered = paragraphs.length;
   let truncated = false;
   if (references.memory && paragraphs.length) {
-    const maxParagraphs = Math.max(MIN_EXAMPLE_PARAGRAPHS, Math.floor(MAX_EXAMPLE_WORK / Math.max(1, references.memory.size)));
+    const maxParagraphs = Math.max(MIN_EXAMPLE_PARAGRAPHS, Math.floor(MAX_EXAMPLE_WORK / Math.max(1, references.memory.length)));
+    const examplesByParagraph = selectTmFewShotBatch(
+      references.memory, paragraphs.slice(0, maxParagraphs).map(p => p.text), direction, references.basis ?? {},
+    );
     covered = 0;
     for (let i = 0; i < paragraphs.length; i += 1) {
       if (i >= maxParagraphs) { truncated = true; break; }
       const p = paragraphs[i]!;
-      const found = selectTmFewShotReferences(references.memory, p.text, direction, {
-        currentTermsDbRevision: references.basis?.currentTermsDbRevision,
-        currentGameVersion: references.basis?.currentGameVersion,
-      }).map(item => ({ start: p.coreStart, end: p.coreEnd, ...item }));
+      const found = examplesByParagraph[i]!.map(item => ({ start: p.coreStart, end: p.coreEnd, ...item }));
       if (found.length) {
         const cost = utf8Bytes(JSON.stringify(found));
         if (cost > left) {

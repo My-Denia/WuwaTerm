@@ -6,6 +6,7 @@
 // point was retired once every production caller moved to the index.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import {
   MAX_LOOKUP_LIMIT,
   TM_LIMITS,
@@ -15,14 +16,14 @@ import {
   TM_MATCH_NUMERIC_VARIANT,
   TM_ORIGIN_HUMAN,
   buildTmLookupIndex,
-  contextHash,
   matchTmLookupIndex,
-  normalizeSource,
-  numericMask,
-  recheckTmMatchFreshness,
-  sourceHash,
+  matchTmBatch,
 } from '../lib/translation-memory.ts';
 
+const sourceHash = source => createHash('sha256').update(source).digest('hex');
+const contextHash = source => source?.trim() ? sourceHash(source) : null;
+const normalizeSource = text => text.trim().replace(/\s+/gu, ' ');
+const numericMask = text => text.replace(/[0-9]+/gu, '\u0000');
 const STAMP = '2026-11-27T00:00:00Z';
 const LATER = '2026-11-27T01:00:00Z';
 
@@ -69,8 +70,7 @@ function compareTmInstants(a, b) {
 
 // Test-only linear reference: scans every entry instead of using index
 // buckets, so a bucket/key omission in the index still fails these
-// differential assertions. It reuses only the exported primitives
-// (normalization, numeric masking, context hashing, freshness recheck).
+// differential assertions. Only freshness comes from the kernel.
 function scanTmLookup(entries, source, direction, options = {}) {
   if (!entries.length || !source) return [];
   const norm = normalizeSource(source);
@@ -100,13 +100,8 @@ function scanTmLookup(entries, source, direction, options = {}) {
       matchKind = TM_MATCH_NUMERIC_VARIANT;
     }
     if (matchKind === null) return;
-    const match = recheckTmMatchFreshness(
-      { entry, matchKind },
-      {
-        currentTermsDbRevision: options.currentTermsDbRevision ?? null,
-        currentGameVersion: options.currentGameVersion ?? null,
-      },
-    );
+    const [hit] = matchTmBatch([entry], [{ sourceText: source, ...options }], direction, options)[0];
+    const match = { ...hit, matchKind };
     candidates.push({ match, order });
   });
   candidates.sort((a, b) => {
@@ -324,12 +319,11 @@ test('indexed lookup keeps same-source context, freshness, and tie order identic
   ]);
 });
 
-test('indexed lookup counts repeated occurrences and rejects invalid queries like scan', () => {
-  // The same entry object listed twice is two occurrences (list positions
-  // 0 and 1) in both implementations; an index keyed by entry identity
-  // would collapse them to one hit.
+test('indexed lookup keeps distinct contexts, rejects duplicate identities and skips invalid queries', () => {
   const shared = makeEntry({ source_text: '重复句子', target_text: 'dup' });
-  const dupEntries = [shared, shared, makeEntry({ source_text: '重复句子', target_text: 'dup-other', use_count: 2 })];
+  assert.throws(() => matchTmLookupIndex(buildTmLookupIndex([shared, shared]), '重复句子', 'en'), /tm_invalid_content/);
+  const dupEntries = [shared, { ...shared, prev_source_hash: sourceHash('前文') },
+    makeEntry({ source_text: '重复句子', target_text: 'dup-other', use_count: 2 })];
   const dupIndex = buildTmLookupIndex(dupEntries);
   assert.deepEqual(
     kindsAndTargets(assertSameAsScan(dupIndex, dupEntries, '重复句子', 'en')),

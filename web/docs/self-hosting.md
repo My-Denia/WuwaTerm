@@ -351,7 +351,12 @@ renderer are not migrated into it. Existing manuscript files remain usable in
 the workbench. In self-host mode, the runtime also stores confirmed translation
 memory entries in `tm.sqlite3` in the same directory as `WUWATERM_LOCAL_DB_PATH`
 (alongside the admission database), following the same `data/` persistence,
-mode-0600 permissions, and stop-before-copy backup/restore rules.
+mode-0600 permissions, and stop-before-copy backup/restore rules. Keep
+`public/wasm/` in the standalone package. Both the Node store and browser
+use the [same kernel](../../crates/README.md#personal-translation-memory)
+to validate and export memory. If the module is missing, its digest differs
+or an older store fails validation, the memory endpoint returns HTTP 503.
+Restore the matching package and check a copy of the database before retrying.
 
 Public Sites mode keeps translation memory in page memory. In both modes, clearing site data removes three kinds of saved information.
 
