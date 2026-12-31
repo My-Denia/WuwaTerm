@@ -13,7 +13,6 @@ export type Segment = {
   hard_cut: boolean;
 };
 
-type Chars = string | readonly string[];
 export const SEGMENTATION_VERSION = 'segmentation-v1';
 /**
  * Pairing label of a draft whose explicit alignments leave text outside every span (contracts/manuscript-v5/SPEC.md "Gap-tolerant
@@ -37,137 +36,22 @@ const WS = new Set(WS_CODES.map(c => String.fromCodePoint(c)));
 const WS_TABLE = new Uint8Array(0x3001);
 for (const code of WS_CODES) WS_TABLE[code] = 1;
 const isParagraphWs = (code: number): boolean => code <= 0x3000 && WS_TABLE[code] === 1;
-const PY_SPACE_EXTRA = new Set(['\x1c', '\x1d', '\x1e', '\x1f', '\x85']);
-const SENTENCE_END = new Set(Array.from('。．.！？!?\n'));
-
-// Code points where Python str.isdigit() is true (Unicode 15.0 as shipped in Python 3.12).
-const DIGIT_RANGES: [number, number][] = (
-  '30-39,b2-b3,b9,660-669,6f0-6f9,7c0-7c9,966-96f,9e6-9ef,a66-a6f,ae6-aef,b66-b6f,be6-bef,c66-c6f,ce6-cef,' +
-  'd66-d6f,de6-def,e50-e59,ed0-ed9,f20-f29,1040-1049,1090-1099,1369-1371,17e0-17e9,1810-1819,1946-194f,' +
-  '19d0-19da,1a80-1a89,1a90-1a99,1b50-1b59,1bb0-1bb9,1c40-1c49,1c50-1c59,2070,2074-2079,2080-2089,2460-2468,' +
-  '2474-247c,2488-2490,24ea,24f5-24fd,24ff,2776-277e,2780-2788,278a-2792,a620-a629,a8d0-a8d9,a900-a909,' +
-  'a9d0-a9d9,a9f0-a9f9,aa50-aa59,abf0-abf9,ff10-ff19,104a0-104a9,10a40-10a43,10d30-10d39,10e60-10e68,' +
-  '11052-1105a,11066-1106f,110f0-110f9,11136-1113f,111d0-111d9,112f0-112f9,11450-11459,114d0-114d9,' +
-  '11650-11659,116c0-116c9,11730-11739,118e0-118e9,11950-11959,11c50-11c59,11d50-11d59,11da0-11da9,' +
-  '11f50-11f59,16a60-16a69,16ac0-16ac9,16b50-16b59,1d7ce-1d7ff,1e140-1e149,1e2f0-1e2f9,1e4f0-1e4f9,' +
-  '1e950-1e959,1f100-1f10a,1fbf0-1fbf9'
-)
-  .split(',')
-  .map(part => {
-    const [a, b] = part.split('-');
-    return [parseInt(a, 16), parseInt(b ?? a, 16)];
-  });
-
 const STATUS_READY: PairStatus = 'ready';
 const STATUS_MANUAL: PairStatus = 'needs_manual_split';
-const isDigit = (ch: string): boolean => {
-  const c = ch.codePointAt(0);
-  return c !== undefined && DIGIT_RANGES.some(([a, b]) => c >= a && c <= b);
-};
-const isPySpace = (ch: string): boolean => WS.has(ch) || PY_SPACE_EXTRA.has(ch);
 
-// ---- review-v2 sentence ranges (text_spans.sentence_ranges_v2) ----
-
-function isSentenceEndV2(t: Chars, i: number): boolean {
-  const ch = t[i];
-  if (!SENTENCE_END.has(ch)) return false;
-  if ((ch === '.' || ch === '．') && i > 0 && i + 1 < t.length && isDigit(t[i - 1]) && isDigit(t[i + 1])) {
-    return false;
-  }
-  return true;
+export function textSpans(text: string) {
+  // An unpaired surrogate during editing occupies one position but cannot
+  // cross the JSON boundary. Use the replacement only for locating ranges.
+  return editorKernel().textSpans(text.toWellFormed());
 }
 
-function separatorOnly(t: Chars, start: number, end: number): boolean {
-  if (!(start < end)) return false;
-  for (let i = start; i < end; i++) {
-    if (!SENTENCE_END.has(t[i]) && !isPySpace(t[i])) return false;
-  }
-  return true;
-}
-
-export function sentenceRangesV2(t: Chars): [ScalarOffset, ScalarOffset][] {
-  const ranges: [ScalarOffset, ScalarOffset][] = [];
-  const length = t.length;
-  let start = 0;
-  let index = 0;
-  while (index < length) {
-    if (isSentenceEndV2(t, index)) {
-      let end = index + 1;
-      while (end < length && isSentenceEndV2(t, end)) end++;
-      if (start < end && !separatorOnly(t, start, end)) ranges.push([scalarOffset(start), scalarOffset(end)]);
-      start = end;
-      index = end;
-      continue;
-    }
-    index++;
-  }
-  if (start < length && !separatorOnly(t, start, length)) ranges.push([scalarOffset(start), scalarOffset(length)]);
-  if (!ranges.length && length && !separatorOnly(t, 0, length)) ranges.push([scalarOffset(0), scalarOffset(length)]);
-  return ranges;
-}
-
-// ---- building blocks ----
-
-export function core(t: Chars, start: number, end: number): [ScalarOffset, ScalarOffset] {
-  if (typeof t === 'string') {
-    let a = start;
-    while (a < end && isParagraphWs(t.charCodeAt(a))) a++;
-    if (a === end) return [scalarOffset(start), scalarOffset(start)];
-    let b = end;
-    while (isParagraphWs(t.charCodeAt(b - 1))) b--;
-    return [scalarOffset(a), scalarOffset(b)];
-  }
+export function core(t: readonly string[], start: number, end: number): [ScalarOffset, ScalarOffset] {
   let a = start;
   while (a < end && WS.has(t[a])) a++;
   if (a === end) return [scalarOffset(start), scalarOffset(start)];
   let b = end;
   while (WS.has(t[b - 1])) b--;
   return [scalarOffset(a), scalarOffset(b)];
-}
-
-function pairsOf(bounds: readonly number[]): [ScalarOffset, ScalarOffset][] {
-  const out: [ScalarOffset, ScalarOffset][] = [];
-  for (let i = 0; i + 1 < bounds.length; i++) out.push([scalarOffset(bounds[i]), scalarOffset(bounds[i + 1])]);
-  return out;
-}
-
-export function paragraphRanges(t: Chars, from = 0, to: number = t.length): [ScalarOffset, ScalarOffset][] {
-  const cuts: number[] = [];
-  if (typeof t === 'string') {
-    let i = from;
-    while (i < to) {
-      if (!isParagraphWs(t.charCodeAt(i))) { i++; continue; }
-      let j = i;
-      let newlines = 0;
-      while (j < to) {
-        const code = t.charCodeAt(j);
-        if (!isParagraphWs(code)) break;
-        if (code === 10) newlines++;
-        j++;
-      }
-      if (newlines >= 2 && i > from && j < to) cuts.push(j);
-      i = j;
-    }
-  } else {
-    let i = from;
-    while (i < to) {
-      if (!WS.has(t[i])) {
-        i++;
-        continue;
-      }
-      let j = i;
-      let newlines = 0;
-      while (j < to && WS.has(t[j])) {
-        if (t[j] === '\n') newlines++;
-        j++;
-      }
-      if (newlines >= 2 && i > from && j < to) cuts.push(j);
-      i = j;
-    }
-  }
-  const [cs, ce] = core(t, from, to);
-  if (cs === ce) return [];
-  return pairsOf([from, ...cuts, to]);
 }
 
 export type TextParagraph = {
@@ -179,7 +63,7 @@ export type TextParagraph = {
 };
 
 /**
- * The exact `paragraphRanges` + `core` result for a text string, read by stepping
+ * Read paragraph and core bounds for the active TM segment by stepping
  * Unicode scalars over the UTF-16 string instead of materializing `Array.from`.
  * Every whitespace code point is BMP, so whitespace runs advance one code unit and
  * one scalar at a time; surrogate pairs advance one scalar over two code units.

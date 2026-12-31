@@ -6,7 +6,7 @@ import { serializeWorkfile, MAX_SEMANTIC_TEXTS } from './manuscript.js';
 import { validPrecedent } from './semantic-review.js';
 import { toDocumentIssue } from './semantic-decisions.js';
 import { offsets } from './editor-coords.ts';
-import { sentenceRangesV2 } from './segmentation.ts';
+import { textSpans } from './segmentation.ts';
 
 const scalars = text => Array.from(text);
 
@@ -49,13 +49,20 @@ export function sliceEquals(text, span) {
 
 const WS_RE = /\s/u;
 
-function snippetOf(chars, span, limit) {
+function snippetOf(chars, sentences, span, limit) {
   const spanLen = span.end - span.start;
   if (spanLen > limit) return null;
-  let lo = 0; let hi = chars.length;
-  const sentence = sentenceRangesV2(chars).find(([a, b]) => a <= span.start && span.end <= b);
-  if (sentence) [lo, hi] = sentence;
-  else { lo = Math.max(0, span.start - limit); hi = Math.min(chars.length, span.end + limit); }
+  // Sorted, disjoint ranges can have gaps or a span crossing two sentences.
+  let first = 0, last = sentences.length;
+  while (first < last) {
+    const mid = (first + last) >>> 1;
+    if (sentences[mid][1] < span.end) first = mid + 1;
+    else last = mid;
+  }
+  const sentence = sentences[first];
+  let [lo, hi] = sentence && sentence[0] <= span.start
+    ? sentence
+    : [Math.max(0, span.start - limit), Math.min(chars.length, span.end + limit)];
   while (lo < span.start && WS_RE.test(chars[lo])) lo++;
   while (hi > span.end && WS_RE.test(chars[hi - 1])) hi--;
   if (hi - lo > limit) {
@@ -77,17 +84,18 @@ function snippetOf(chars, span, limit) {
  */
 export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 12 }) {
   const current = pairs[segmentIndex];
-  if (!current) return [];
+  if (!current || !items.length) return [];
   const chars = scalars(source);
   const coreStart = current.source.core_start;
   const currentCore = chars.slice(coreStart, current.source.core_end).join('');
   const found = new Map();
+  let sentences;
   for (const item of items) {
     const span = item?.span;
-    if (!span || !(span.end <= coreStart) || span.start < 0 || span.start >= span.end || !sliceEquals(source, span)) continue;
+    if (!span || !(span.end <= coreStart) || span.start < 0 || span.start >= span.end || span.end > chars.length) continue;
     const surface = span.text;
     const surfaceLen = span.end - span.start;
-    if (surfaceLen < 1 || surfaceLen > 32) continue;
+    if (surfaceLen < 1 || surfaceLen > 32 || chars.slice(span.start, span.end).join('') !== surface) continue;
     const rendering = item.rendering ?? null;
     if (item.choice === 'not_a_term') { if (rendering !== null) continue; }
     else {
@@ -97,7 +105,8 @@ export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 1
     }
     const pair = pairs.find(p => span.start >= p.source.core_start && span.end <= p.source.core_end);
     if (!pair) continue;
-    const snippet = snippetOf(chars, span, 80);
+    sentences ??= textSpans(source).sentences_v2;
+    const snippet = snippetOf(chars, sentences, span, 80);
     if (snippet === null || !snippet.includes(surface)) continue;
     const precedent = {
       surface, choice: item.choice, rendering, snippet,

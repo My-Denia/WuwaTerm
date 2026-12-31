@@ -14,7 +14,7 @@ import {
 } from '../lib/tm-segment.ts';
 import { documentOf, setDocument, planOf } from '../lib/draft-ownership.ts';
 import { edit, realign } from '../lib/ownership.ts';
-import { core, paragraphRanges } from '../lib/segmentation.ts';
+import { core, textSpans } from '../lib/segmentation.ts';
 
 const fresh = (source, target = '', alignments = null) => ({ source, target, direction: 'en', alignments });
 
@@ -47,7 +47,7 @@ test('segmentParagraphs keeps exact scalar offsets for non-BMP characters, CRLF 
     { index: 2, start: 19, end: 24, coreStart: 19, coreEnd: 22, text: '丙𠀀。' },
   ]);
 
-  // The scalar-array reference (paragraphRanges + core) must agree scalar for scalar,
+  // The kernel paragraph ranges and scalar-array cores must agree scalar for scalar,
   // including lone surrogates, astral characters, CRLF and non-ASCII whitespace.
   const samples = [
     '', '   ', '😀', '𠀀\r\n\r\n燥😀', 'a\u3000\u3000b\n\n\t𠀀\u2028c\r\n \r\nd',
@@ -55,7 +55,7 @@ test('segmentParagraphs keeps exact scalar offsets for non-BMP characters, CRLF 
   ];
   for (const sample of samples) {
     const chars = Array.from(sample);
-    const expected = paragraphRanges(chars).map(([start, end], index) => {
+    const expected = textSpans(sample).paragraphs.map(([start, end], index) => {
       const [coreStart, coreEnd] = core(chars, start, end);
       return { index, start, end, coreStart, coreEnd, text: chars.slice(coreStart, coreEnd).join('') };
     });

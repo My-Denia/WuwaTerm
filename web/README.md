@@ -46,6 +46,14 @@ for that manuscript, though an abrupt close or crash can still lose up to about
 mode or site data cleanup. See the
 [privacy boundary](docs/privacy-and-llm.md) and [product guide](docs/sites.md).
 
+[Web 1.1.16](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.16)
+uses the [Rust WASM kernel](../crates/README.md#personal-translation-memory)
+for translation memory. Public and static local workbenches keep confirmed
+entries in page memory. Export `wuwaterm-tm-v1` JSON to keep them across
+reloads. The [self-hosted Node service](docs/self-hosting.md) stores entries
+in `tm.sqlite3` beside the quota database and uses the same kernel for
+validation and export. Keep `public/wasm/` with the matching bundle.
+
 **Send personal references** is off by default. When the backend supports
 `user-memory-context-v1` and translation context, you can enable it to send
 matching My terms entries and notes and up to three similar confirmed translations
@@ -105,21 +113,34 @@ they do not consume production quota. Details and limits of the evidence are in
 [contracts/backend-ref.txt](contracts/backend-ref.txt) pins the producer checked
 by CI. The contract job checks real Python `/v1/meta` responses through this
 repository's BFF and compares dictionary label keys and desktop Chinese labels.
-CI runs it on every pull request. To reproduce a red run, check out the backend
-and the Windows client at the commits CI uses (`contracts/backend-ref.txt` and
-`contracts/windows-ref.txt`), install the backend, and run the contract tests:
+[Web CI](../.github/workflows/web.yml) runs it for
+[changes that affect the contract](../.github/scripts/web-classify-ci-changes.mjs).
+To reproduce it from `web/` on Linux, use Node 24, `jq` and a fresh Python 3.12
+environment. The Windows checkout pins its own Core wheels. If its Core
+commit differs from the Web pin, the Web backend also needs Rust and Cargo
+to build its native Python extension. This step is separate from the
+prebuilt browser WASM module.
 
 ```sh
 git clone https://github.com/My-Denia/WuwaTerm.git /path/to/backend
 git -C /path/to/backend checkout --detach "$(cat contracts/backend-ref.txt)"
 git clone https://github.com/My-Denia/WuwaTerm-Windows.git /path/to/windows
 git -C /path/to/windows checkout --detach "$(cat contracts/windows-ref.txt)"
-# Core v0.23.0+ requires the native _wuwaterm_text_kernel extension (no
-# pure-Python fallback); build and install its wheel first. This needs a
-# Rust toolchain (cargo) on PATH, exactly as in the contract CI job:
-python -m pip install maturin==1.16.0
-WUWATERM_KERNEL_SOURCE_COMMIT="$(cat contracts/backend-ref.txt)" maturin build --locked --release --manifest-path /path/to/backend/crates/wuwaterm-text-kernel-py/Cargo.toml --interpreter python --out /tmp/wuwaterm-native-wheel
-python -m pip install --force-reinstall /tmp/wuwaterm-native-wheel/*.whl
+work=$(mktemp -d)
+(cd /path/to/windows && python scripts/core_lock.py download --platform manylinux --dest "$work/wheels")
+backend=$(cat contracts/backend-ref.txt)
+if [ "$(jq -r .source_commit /path/to/windows/core-lock.json)" = "$backend" ]; then
+  python -m pip install --no-deps "$work"/wheels/wuwaterm_text_kernel-*.whl
+else
+  python -m venv "$work/windows"
+  export WUWATERM_WINDOWS_PYTHON="$work/windows/bin/python"
+  "$WUWATERM_WINDOWS_PYTHON" -m pip install --no-deps "$work"/wheels/*.whl
+  python -m pip install maturin==1.16.0
+  WUWATERM_KERNEL_SOURCE_COMMIT="$backend" maturin build --locked --release \
+    --manifest-path /path/to/backend/crates/wuwaterm-text-kernel-py/Cargo.toml \
+    --interpreter python --out "$work/native"
+  python -m pip install --no-deps "$work"/native/*.whl
+fi
 python -m pip install -e '/path/to/backend[dev]'
 WUWATERM_BACKEND_ROOT=/path/to/backend WUWATERM_WINDOWS_ROOT=/path/to/windows npm run test:contract
 cd /path/to/backend
