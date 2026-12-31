@@ -33,6 +33,7 @@ export type InspectDisplay = {
   relations: Array<{
     relation_type: string;
     related_entity_id: string;
+    source_file: string;
     related_zh: string;
     related_en: string;
   }>;

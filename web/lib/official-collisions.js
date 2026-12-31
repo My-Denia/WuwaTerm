@@ -94,7 +94,8 @@ function validOfficialCollisionMatch(value, expectedSide) {
  * Strict validator for upstream `POST /v1/terms/official-collisions` responses.
  * @param {unknown} value
  * @param {{ direction: 'en_to_zh' | 'zh_to_en', sources: string[] }} request
- * @returns {boolean}
+ * @returns {value is { direction: 'en_to_zh' | 'zh_to_en', request_id: string,
+ *   matches: Array<{ source: string, direction: 'en' | 'zh', zh: string, en: string }> }}
  */
 export function validOfficialCollisionsResponse(value, request) {
   if (!exactKeys(value, RESPONSE_KEYS)) return false;
