@@ -34,7 +34,7 @@ from .domain_knowledge import (
     EvidenceTier,
     KnowledgeDecisionReason,
     RetrievalChannel,
-    StructuredEntityFact,
+    AtomicFact,
     TRUST_TIERS,
     TrustTier,
     entity_policy,
@@ -1438,54 +1438,26 @@ class KnowledgeBaseReader:
         row = self._conn.execute("SELECT COUNT(*) AS count FROM kb_entities").fetchone()
         return int(row["count"]) if row is not None else 0
 
-    def query_atomic_facts(
-        self, paragraphs: Sequence[tuple[str, Sequence[str]]],
-    ) -> tuple[StructuredEntityFact, ...]:
-        """Rank within confirmed paragraphs, counting bilingual aliases only once."""
+    def query_atomic_facts(self, surfaces: Collection[str]) -> tuple[AtomicFact, ...]:
+        """Fetch potential facts once. Only prompt admission can confirm anchors."""
         if not self.has_atomic_facts:
             return ()
-        ranked: dict[str, tuple[int, int, str, StructuredEntityFact]] = {}
-        for text, surfaces in paragraphs:
-            hits = {s.casefold(): s for s in surfaces}
-            for chunk in _iter_chunks(sorted(hits), _SQL_IN_CHUNK):
-                marks = ",".join("?" for _ in chunk)
-                rows = self._conn.execute(
-                    "SELECT * FROM kb_atomic_facts WHERE fact_id IN "
-                    f"(SELECT fact_id FROM kb_atomic_anchors WHERE anchor_key IN ({marks}))",
-                    chunk,
+        facts: dict[str, AtomicFact] = {}
+        for chunk in _iter_chunks(sorted({s.casefold() for s in surfaces}), _SQL_IN_CHUNK):
+            marks = ",".join("?" for _ in chunk)
+            for row in self._conn.execute(
+                "SELECT * FROM kb_atomic_facts WHERE fact_id IN "
+                f"(SELECT fact_id FROM kb_atomic_anchors WHERE anchor_key IN ({marks}))",
+                chunk,
+            ):
+                fid = row["fact_id"]
+                facts[fid] = AtomicFact(
+                    fid, row["priority"], row["fact_text"], row["category"],
+                    row["subject_zh"], row["subject_en"],
+                    tuple(tuple(group) for group in json.loads(row["anchor_keys"])),
+                    tuple(json.loads(row["context_keywords"])),
                 )
-                for row in rows:
-                    groups = json.loads(row["anchor_keys"])
-                    matched = [next((hits[k] for k in names if k in hits), None) for names in groups]
-                    # A speaker alone cannot authorize an absent subject's title.
-                    if not matched[0]:
-                        continue
-                    keywords = sum(
-                        bool(re.search(rf"(?<![a-z0-9]){re.escape(k)}(?![a-z0-9])", text, re.I))
-                        if k.isascii() else k in text
-                        for k in json.loads(row["context_keywords"])
-                    )
-                    overlap = sum(bool(s) for s in matched) + keywords
-                    if overlap < 2:
-                        continue
-                    fid = row["fact_id"]
-                    fact = StructuredEntityFact(
-                        entity_id=f"atomic:{fid}", surface=matched[0], hint=row["fact_text"],
-                        zh=row["subject_zh"], en=row["subject_en"],
-                        entity_type=row["category"], anchored=True,
-                    )
-                    rank = (-row["priority"], -overlap, fid, fact)
-                    if fid not in ranked or rank[:3] < ranked[fid][:3]:
-                        ranked[fid] = rank
-        selected: list[StructuredEntityFact] = []
-        remaining = 160
-        for _, _, _, fact in sorted(ranked.values(), key=lambda item: item[:3]):
-            if len(fact.hint) <= remaining and fact.hint not in {f.hint for f in selected}:
-                selected.append(fact)
-                remaining -= len(fact.hint) + 1
-                if len(selected) == 2:
-                    break
-        return tuple(selected)
+        return tuple(facts.values())
 
     def query_surface_prior(
         self, surface: str, *, script: str | None = None
@@ -2679,6 +2651,14 @@ class KnowledgeBaseReader:
             )
             entities.update(self._load_entities({c.entity_id for c in late}))
             ranked_candidates = (*ranked_candidates, *late)
+        if prompt_injection:
+            # Preserve every exact hit until locks, references and the full
+            # batch are available. Only the planner spends the prompt budget.
+            return _RetrievalDetails(
+                selected=tuple(ranked_candidates), graph_outcome=graph_outcome,
+                entities=entities, best_tier_by_entity=best_tier_by_entity,
+                channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
+            )
         admission = evaluate_knowledge_admission(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
@@ -2709,7 +2689,8 @@ class KnowledgeBaseReader:
     ) -> tuple[tuple[DomainKnowledgeCandidate, ...], GraphBoostOutcome]:
         """Run hybrid Lexical RAG retrieval with optional 1-hop graph boost and diagnostics.
 
-        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
+        Prompt injection returns unadmitted exact candidates for the planner.
+        Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
         ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
         isolation, evidence-tier, and budget gate.
         """
@@ -2924,7 +2905,8 @@ class KnowledgeBaseReader:
     ) -> tuple[DomainKnowledgeCandidate, ...]:
         """Run hybrid Lexical RAG retrieval (exact alias + short-ngram + FTS5 trigram) with RRF fusion.
 
-        Every returned item is an immutable ``DomainKnowledgeCandidate`` with
+        Prompt injection returns unadmitted exact candidates for the planner.
+        Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
         ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
         isolation and budget gate.
         """

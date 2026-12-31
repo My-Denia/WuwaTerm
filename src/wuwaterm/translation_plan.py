@@ -51,7 +51,8 @@ from .domain_knowledge import (
     StructuredEntityFact,
     archive_anchor_surfaces,
     candidate_needs_domain_context,
-    atomic_fact_paragraphs,
+    AtomicFact,
+    PromptEvidence,
     is_lowercase_english_for_capitalized_official,
     is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
@@ -1242,7 +1243,7 @@ def render_compact_domain_knowledge(
     rendered_lines: list[str] = []
     background_facts: list[StructuredEntityFact] = []
     for fact in structured_facts:
-        if fact.anchored and fact.entity_id.startswith("atomic:"):
+        if fact.render_kind == "standalone_fact":
             rendered_lines.append(fact.hint)
             background_facts.append(fact)
         elif fact.anchored:
@@ -1675,9 +1676,7 @@ def assemble_domain_knowledge(
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
-    atomic_lookup: Callable[
-        [Sequence[tuple[str, Sequence[str]]]], tuple[StructuredEntityFact, ...]
-    ] | None = None,
+    atomic_facts: Sequence[AtomicFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Admit one request's knowledge candidates and render them, once.
 
@@ -1713,7 +1712,9 @@ def assemble_domain_knowledge(
     )
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
     confirmed_spans: set[tuple[int, int]] = set()
-    if merged_kb or atomic_lookup:
+    evidence = None
+    if merged_kb or atomic_facts:
+        evidence = PromptEvidence(source_text, single_newline_paragraphs)
         selections = _prompt_reference_selections(
             locked_source, locks, refs, to_chinese=to_chinese
         )
@@ -1734,6 +1735,7 @@ def assemble_domain_knowledge(
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_collision_surfaces(locks, refs, to_chinese=to_chinese),
             confirmed_reference_spans=confirmed_spans,
+            evidence=evidence,
             phrase_reference_spans=phrase_spans,
             single_newline_paragraphs=single_newline_paragraphs,
             max_candidates=max_candidates,
@@ -1756,15 +1758,14 @@ def assemble_domain_knowledge(
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
         )
-    if atomic_lookup:
-        paragraphs = atomic_fact_paragraphs(
-            source_text, selected_kb, locked_surfaces,
+    if atomic_facts and evidence is not None:
+        selected_facts = evidence.select_facts(
+            atomic_facts, selected_kb, locked_surfaces,
             (span for ref, span in _admitted_occurrences(refs, segment_offsets, len(source_text))
              if ref.origin in ("dictionary", "")),
-            confirmed_spans, single_newline_paragraphs=single_newline_paragraphs,
+            confirmed_spans,
         )
-        if paragraphs:
-            structured_facts = (*structured_facts, *atomic_lookup(paragraphs))
+        structured_facts = (*structured_facts, *selected_facts)
     kb_render = render_compact_domain_knowledge(
         selected_kb,
         to_chinese=to_chinese,

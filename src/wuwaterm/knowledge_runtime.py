@@ -26,6 +26,7 @@ from typing import Any, Literal
 
 from .cjk_span import fold_hant
 from .domain_knowledge import (
+    AtomicFact,
     DomainKnowledgeCandidate,
     KnowledgeDecisionReason as KnowledgeDecisionReason,
     StructuredEntityFact,
@@ -140,6 +141,7 @@ class DomainKnowledgeCandidatesResult:
     # candidates. They never enter ``candidates`` and default to empty, so a
     # v5 artifact or an old caller is unchanged.
     structured_facts: tuple[StructuredEntityFact, ...] = ()
+    atomic_facts: tuple[AtomicFact, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -1081,22 +1083,27 @@ class KnowledgeRuntime:
         finally:
             session.__exit__(None, None, None)
 
-    def query_atomic_facts(
-        self, service: TermService, revision: str,
-        paragraphs: Sequence[tuple[str, Sequence[str]]],
-    ) -> tuple[StructuredEntityFact, ...]:
-        """Prompt admission runs after lexical retrieval. Never mix revisions."""
+    def _prefetch_facts(
+        self, reader: KnowledgeBaseReader, surfaces: Collection[str],
+    ) -> tuple[AtomicFact, ...]:
+        if not surfaces or not getattr(reader, "has_atomic_facts", False):
+            return ()
         try:
-            with self._query_session(service) as (reader, current):
-                if revision == current:
-                    if not getattr(reader, "has_atomic_facts", False):
-                        return ()
-                    return reader.query_atomic_facts(paragraphs)
-        except (KnowledgeUnavailableError, KnowledgeBaseError, sqlite3.Error, ValueError):
+            return reader.query_atomic_facts(surfaces)
+        except (KnowledgeBaseError, sqlite3.Error, ValueError):
             self._logger.warning("atomic fact lookup failed; keeping lexical knowledge only")
-        scope = _read_scope.get()
-        if scope is not None:
-            scope.cacheable = False
+            scope = _read_scope.get()
+            if scope is not None:
+                scope.cacheable = False
+            return ()
+
+    def batch_facts(
+        self, service: TermService, revision: str | None, surfaces: Collection[str],
+    ) -> tuple[AtomicFact, ...]:
+        """Only use the still-pinned batch reader, never reopen after a failure."""
+        pinned = getattr(self._thread_session, "active", None)
+        if pinned and pinned[0] is service and pinned[1][1] == revision:
+            return self._prefetch_facts(pinned[1][0], surfaces)
         return ()
 
     def query_candidates_with_revision(
@@ -1107,6 +1114,7 @@ class KnowledgeRuntime:
         locked_surfaces: Collection[str] = (),
         reference_surfaces: Collection[str] = (),
         source_to_chinese: bool | None = None,
+        batch_surfaces: set[str] | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft prompt candidates and the exact ``knowledge_revision`` read.
 
@@ -1148,11 +1156,6 @@ class KnowledgeRuntime:
                             "dictionary-only mode until a retry succeeds"
                         )
                     return DomainKnowledgeCandidatesResult()
-                # The reader's own admission gate is the only admission
-                # decision on this path: ``assemble_domain_knowledge`` applies
-                # the prompt-specific exact-tier narrowing once, against this
-                # same candidate set. Re-running the full gate here made a
-                # second, drifting copy of that decision.
                 candidates = raw
                 structured_facts: tuple[StructuredEntityFact, ...] = ()
                 # ``KnowledgeBaseReader`` always exposes the capability; a
@@ -1178,6 +1181,12 @@ class KnowledgeRuntime:
                         # candidates.
                         if scope is not None:
                             scope.cacheable = False
+                surfaces = {*locked_surfaces, *reference_surfaces, *(c.source_surface for c in candidates)}
+                atomic_facts: tuple[AtomicFact, ...] = ()
+                if batch_surfaces is None:
+                    atomic_facts = self._prefetch_facts(reader, surfaces)
+                else:
+                    batch_surfaces.update(surfaces)
         except KnowledgeUnavailableError:
             if scope is not None and scope.cache_revision is not None:
                 scope.cacheable = False
@@ -1196,6 +1205,7 @@ class KnowledgeRuntime:
             candidates=tuple(candidates),
             knowledge_revision=revision,
             structured_facts=structured_facts,
+            atomic_facts=atomic_facts,
         )
 
     def query_domain_knowledge(

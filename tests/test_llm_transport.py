@@ -157,6 +157,19 @@ def test_http_connect_request_and_invalid_response_log_outcomes(caplog):
     assert len(lines) == 1 and "outcome=invalid_api_response status=200" in lines[0]
 
 
+def test_prompt_accounting_preserves_unknown_and_zero():
+    for body, expected in [
+        ({}, (None, None, None)),
+        ({"usage": {"prompt_tokens": 24, "prompt_tokens_details": {"cached_tokens": 0}}}, (24, 0, None)),
+        ({"usage": {"input_tokens": 21, "input_tokens_details": {"cached_tokens": 7}}}, (21, 7, None)),
+        ({"usage": {"input_tokens": 3, "cache_read_input_tokens": 10, "cache_creation_input_tokens": 2}}, (3, 10, 2)),
+        ({"usage": {"prompt_cache_hit_tokens": 11}}, (None, 11, None)),
+        ({"usageMetadata": {"promptTokenCount": 15, "cachedContentTokenCount": 12}}, (15, 12, None)),
+        ({"usage": {"prompt_tokens": True, "cache_read_input_tokens": "private"}}, (None, None, None)),
+    ]:
+        assert lt._prompt_accounting(body) == expected
+
+
 def test_log_line_is_redacted(caplog):
     caplog.set_level(logging.INFO, logger="wuwaterm.llm_transport")
     _post(lambda r: _ok("SECRET-MODEL-OUTPUT"), purpose="semantic_review")
@@ -748,7 +761,7 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
     rng = random.Random(seed)
     # U+2028 and U+0085 stay raw in JSON and must not end a data line.
     answer = "第一句。Second\u2028line.\n\n今汐\u0085🙂 “三”。" * 3
-    usage = {"completion_tokens": 7}
+    usage = {"completion_tokens": 7, "prompt_tokens": 20, "prompt_tokens_details": {"cached_tokens": 0}}
     cuts = sorted(rng.sample(range(1, len(answer)), 9))
     pieces = [answer[a:b] for a, b in zip([0, *cuts], [*cuts, len(answer)])]
     raw = _sse(pieces, usage=usage, done=False)
@@ -774,6 +787,8 @@ def test_streamed_answer_equals_the_plain_one(seed, caplog):
     assert seen == [answer[:cut] for cut in [*cuts, len(answer)]]
     assert bodies[1] == {**bodies[0], "stream": True}
     plain_line, streamed_line = [r.getMessage() for r in caplog.records]
+    for line in (plain_line, streamed_line):
+        assert "prompt_tokens=20 cached_prompt_tokens=0 cache_creation_tokens=- " in line
     assert "completion_tokens=7 " in streamed_line
     assert " first_content_ms=" in streamed_line
     assert "first_content_ms" not in plain_line

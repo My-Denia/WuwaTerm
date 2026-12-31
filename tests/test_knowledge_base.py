@@ -4768,6 +4768,24 @@ def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatc
         assert [c.entity_id for c in hits] == ["term:2"]
 
 
+def test_prompt_budget_is_spent_after_collisions(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+
+    names = ("今州", "长离", "忌炎", "秧秧", "白芷", "炽霞", "丹瑾", "散华", "吟霖")
+    path, rev = _create_kb(tmp_path, "nine.db", [
+        _ent(f"term:{i}", "term", name, f"ResonatorUnit{i}") for i, name in enumerate(names)
+    ])
+    text = "鸣潮：" + "、".join(names)
+    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        raw = reader.query(text, prose_translation=True, prompt_injection=True, use_graph=False)
+        assert len(raw) == 9
+        # A merged request may already name the first eight through locks.
+        selected = prepare_prompt_domain_knowledge_candidates(
+            text, raw, locked_surfaces=tuple(c.source_surface for c in raw[:8])
+        )
+        assert [c.entity_id for c in selected] == [raw[8].entity_id]
+
+
 def test_atomic_facts_exact_names_and_prompt_admission(tmp_path: Path):
     from wuwaterm.application import build_translator
 
@@ -4834,6 +4852,24 @@ def test_atomic_facts_exact_names_and_prompt_admission(tmp_path: Path):
         assert facts[selected[0]] == "combat_branch"
         assert any("月影(Moonshade)" in s for s in lines("Wuthering Waves: Yangyang gains Moonshade."))
         assert any("职称:教授" in s for s in lines("Wuthering Waves: Professor Erin arrived."))
+
+        from unittest.mock import patch
+
+        groups = ("Wuthering Waves: Yangyang gains Moonshade.", "Yangyang is here.") * 3
+        statements: list[str] = []
+        runtime = translator._knowledge_runtime
+        with runtime.read_session(translator.service), runtime._query_session(translator.service) as (reader, _):
+            reader._conn.set_trace_callback(statements.append)
+            try:
+                with patch.object(translator, "_assemble_domain_knowledge", wraps=translator._assemble_domain_knowledge) as assemble:
+                    batch = translator.prepare_batch_request(groups, "\n\n".join(groups), to_chinese=True)
+                    assert assemble.call_count == 1
+            finally:
+                reader._conn.set_trace_callback(None)
+        assert sum("FROM kb_atomic_facts" in sql for sql in statements) == 1
+        assert [
+            any(item.gloss in facts for item in refs.items) for refs in batch.group_prompt_references
+        ] == [True, False] * 3
     finally:
         translator.close_knowledge_reader()
 
@@ -4844,7 +4880,7 @@ def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
         conn.execute("DROP TABLE kb_atomic_anchors")
         conn.execute("DROP TABLE kb_atomic_facts")
     with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
-        assert reader.query_atomic_facts([("Yangyang gains Moonshade", ("Yangyang",))]) == ()
+        assert reader.query_atomic_facts(("Yangyang",)) == ()
         assert reader.entity_count() > 0
     with pytest.raises(VerificationError, match="missing atomic fact tables"):
         verify_knowledge_database(db, expected_terms_db_revision=revision)

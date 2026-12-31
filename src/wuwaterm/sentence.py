@@ -38,6 +38,7 @@ from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
     DomainKnowledgeCandidate,
+    AtomicFact,
     StructuredEntityFact,
 )
 from .exclusion_metadata import (
@@ -121,6 +122,7 @@ from .translation_plan import (
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
     CompactDomainKnowledgeRender,
+    _find_surface_span,
     assemble_domain_knowledge,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
@@ -183,7 +185,7 @@ class _PreparedUnit:
     source: str
     locked: LockedSentence
     kb_result: DomainKnowledgeCandidatesResult
-    knowledge: CompactDomainKnowledgeRender
+    knowledge: CompactDomainKnowledgeRender | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -673,6 +675,7 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None = None,
         retrieval_mode: str | None = None,
+        batch_surfaces: set[str] | None = None,
     ) -> DomainKnowledgeCandidatesResult:
         """Retrieve soft read-only KB candidates paired with the lock-consistent revision.
 
@@ -700,6 +703,7 @@ class SentenceTranslator:
             locked_surfaces=locked_surfaces,
             reference_surfaces=reference_surfaces,
             source_to_chinese=to_chinese,
+            batch_surfaces=batch_surfaces,
         )
 
     def request_policy(
@@ -782,7 +786,7 @@ class SentenceTranslator:
         to_chinese: bool,
         context: TranslationContextProtocol | None,
         kb_candidates: Sequence[DomainKnowledgeCandidate],
-        knowledge_revision: str | None = None,
+        atomic_facts: Sequence[AtomicFact] = (),
         structured_facts: Sequence[StructuredEntityFact] = (),
         segment_offsets: Sequence[int] = (0,),
         single_newline_paragraphs: bool = False,
@@ -806,11 +810,7 @@ class SentenceTranslator:
             context_domain_knowledge_candidates=context_kb,
             context=context,
             official_names=self._official_names(snapshot.entries),
-            atomic_lookup=(
-                (lambda paragraphs: self._knowledge_runtime.query_atomic_facts(
-                    self.service, knowledge_revision, paragraphs
-                )) if knowledge_revision else None
-            ),
+            atomic_facts=atomic_facts,
             structured_facts=structured_facts,
             segment_offsets=segment_offsets,
             single_newline_paragraphs=single_newline_paragraphs,
@@ -828,6 +828,7 @@ class SentenceTranslator:
         single_newline_paragraphs: bool | None = None,
         placeholder_prefix: str | None = None,
         placeholder_offset: int = 0,
+        batch_surfaces: set[str] | None = None,
     ) -> _PreparedUnit:
         """Prepare one unit's locks, references and rendered knowledge."""
         single_nl = (
@@ -850,7 +851,10 @@ class SentenceTranslator:
             to_chinese=to_chinese,
             context=context,
             retrieval_mode=retrieval_mode,
+            batch_surfaces=batch_surfaces,
         )
+        if batch_surfaces is not None:
+            return _PreparedUnit(text, locked, kb_result)
         knowledge = self._assemble_domain_knowledge(
             source_text=text,
             locked=locked,
@@ -858,7 +862,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
-            knowledge_revision=kb_result.knowledge_revision,
+            atomic_facts=kb_result.atomic_facts,
             single_newline_paragraphs=single_nl,
         )
         return _PreparedUnit(text, locked, kb_result, knowledge)
@@ -1329,11 +1333,20 @@ class SentenceTranslator:
         html_mode: bool = False,
     ) -> _SegmentRequest:
         """Bind everything one segment's model request sends."""
-        return _SegmentRequest(
-            locked=unit.locked,
-            to_chinese=to_chinese,
-            send=partial(
-                self._call_llm_async_limited,
+        knowledge = unit.knowledge
+
+        async def send(**kwargs: Any) -> str:
+            nonlocal knowledge
+            if knowledge is None:
+                # A successful streamed group never needs its own prompt.
+                knowledge = self._assemble_domain_knowledge(
+                    source_text=unit.source, locked=unit.locked,
+                    to_chinese=to_chinese, context=context,
+                    kb_candidates=unit.kb_result.candidates,
+                    structured_facts=unit.kb_result.structured_facts,
+                    atomic_facts=unit.kb_result.atomic_facts,
+                )
+            return await self._call_llm_async_limited(
                 unit.locked.locked_text,
                 unit.locked.locks,
                 html_mode=html_mode,
@@ -1346,10 +1359,12 @@ class SentenceTranslator:
                 domain_knowledge_candidates=unit.kb_result.candidates,
                 kb_source_text=unit.source,
                 knowledge_revision=unit.kb_result.knowledge_revision,
-                domain_knowledge_render=unit.knowledge,
+                domain_knowledge_render=knowledge,
                 llm_config=llm_config,
-            ),
-        )
+                **kwargs,
+            )
+
+        return _SegmentRequest(locked=unit.locked, to_chinese=to_chinese, send=send)
 
     async def _finalize_translated_text(
         self,
@@ -1846,7 +1861,7 @@ class SentenceTranslator:
             context=context,
             kb_candidates=kb_result.candidates,
             structured_facts=kb_result.structured_facts,
-            knowledge_revision=kb_result.knowledge_revision,
+            atomic_facts=kb_result.atomic_facts,
             segment_offsets=_protected_segment_offsets(protected),
         )
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
@@ -2166,12 +2181,8 @@ class SentenceTranslator:
         prefix = new_placeholder_prefix(source_text)
         units: list[_PreparedUnit] = []
         lock_offset = 0
-        kb_session = (
-            self._knowledge_runtime.read_session(self.service)
-            if self._knowledge_runtime is not None
-            else _nullcontext()
-        )
-        with kb_session:
+        batch_surfaces: set[str] = set()
+        with self._knowledge_runtime.read_session(self.service):
             for g_src in group_texts:
                 if cancel_event is not None and cancel_event.is_set():
                     raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
@@ -2185,9 +2196,19 @@ class SentenceTranslator:
                     single_newline_paragraphs=False,
                     placeholder_prefix=prefix,
                     placeholder_offset=lock_offset,
+                    batch_surfaces=batch_surfaces,
                 )
                 lock_offset += len(unit.locked.locks)
                 units.append(unit)
+            revs = {u.kb_result.knowledge_revision for u in units if u.kb_result.knowledge_revision is not None}
+            kb_revision = next(iter(revs)) if len(revs) == 1 else None
+            atomic_facts = self._knowledge_runtime.batch_facts(self.service, kb_revision, batch_surfaces)
+            if atomic_facts:
+                units = [
+                    replace(u, kb_result=replace(u.kb_result, atomic_facts=atomic_facts))
+                    if u.kb_result.knowledge_revision == kb_revision else u
+                    for u in units
+                ]
 
         parts: list[str] = []
         all_locks: list[tuple[str, str, str]] = []
@@ -2195,9 +2216,11 @@ class SentenceTranslator:
         unit_ref_keys: list[set[tuple[str, str, str, str]]] = []
         kb_map: dict[tuple[str, str], DomainKnowledgeCandidate] = {}
         fact_map: dict[tuple[str, str, str], StructuredEntityFact] = {}
+        group_starts: list[int] = []
         src_pos = model_pos = 0
         for unit in units:
             g_start = source_text.index(unit.source, src_pos)
+            group_starts.append(g_start)
             sep = source_text[src_pos:g_start]
             if sep:
                 parts.append(sep)
@@ -2243,13 +2266,11 @@ class SentenceTranslator:
         merged_locked = LockedSentence("".join(parts), tuple(all_locks), tuple(ref_map.values()))
         merged_kb = tuple(kb_map.values())
         merged_facts = tuple(fact_map.values())
-        revs = {u.kb_result.knowledge_revision for u in units if u.kb_result.knowledge_revision is not None}
-        kb_revision = next(iter(revs)) if len(revs) == 1 else None
         m = max(1, len(units))
         knowledge = self._assemble_domain_knowledge(
             source_text=source_text, locked=merged_locked,
             to_chinese=to_chinese, context=context, kb_candidates=merged_kb,
-            knowledge_revision=kb_revision,
+            atomic_facts=atomic_facts,
             structured_facts=merged_facts, single_newline_paragraphs=False,
             max_candidates=min(DEFAULT_MAX_CANDIDATES * m, 32),
             max_scalars=min(DEFAULT_MAX_SCALARS * m, 1600),
@@ -2273,10 +2294,16 @@ class SentenceTranslator:
         for g_idx, unit in enumerate(units):
             lock_keys = {(lk[lock_idx], lk[1], lk[2]) for lk in unit.locked.locks}
             ref_keys = unit_ref_keys[g_idx]
+            start = group_starts[g_idx]
             kb_keys = {
                 *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
                 *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
-                *((r.entity_id, normalize_text(r.source)) for r in unit.knowledge.references),
+                *((f.entity_id, normalize_text(f.surface)) for f in knowledge.background_facts
+                  if any(start <= pos < start + len(unit.source) for pos in f.subject_offsets)),
+                *((c.entity_id, normalize_text(c.source_surface))
+                  for c in (getattr(context, "domain_knowledge_candidates", ()) or ())
+                  if isinstance(c, DomainKnowledgeCandidate)
+                  and _find_surface_span(unit.source, (c.source_surface,)) is not None),
             }
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
