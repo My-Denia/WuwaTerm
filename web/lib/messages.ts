@@ -558,6 +558,7 @@ const zh = {
     document_too_long: '稿件超过 20 万字，请分成几份再翻译。',
   },
   streaming: {
+    progressAria: '翻译进度',
     previewAria: '流式渐进译文预览',
     stageConnecting: '正在建立流式翻译连接…',
     stageStarting: '已分段，准备翻译…',
@@ -2007,6 +2008,7 @@ const en: typeof zh = {
     document_too_long: 'The manuscript is over 200,000 characters. Split it into parts before translating.',
   },
   streaming: {
+    progressAria: 'Translation progress',
     previewAria: 'Streaming translation preview',
     stageConnecting: 'Connecting to translation stream…',
     stageStarting: 'Segmented, starting translation…',

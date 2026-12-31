@@ -137,7 +137,10 @@ test('a late file read neither cancels a newer translation nor paints its stale 
   await expect.poll(() => pendingReads(page)).toContain('stale-pending.md');
   const release = hold(held);
   await page.getByRole('button', { name: '翻译全文', exact: true }).click();
-  await expect(waiting).toHaveCount(1);
+  await expect(waiting.getByRole('progressbar', { name: '翻译进度' })).toBeVisible();
+  await expect(waiting).not.toHaveAttribute('aria-live');
+  await expect(waiting).not.toHaveRole('status');
+  await expect(page.getByRole('status').filter({ hasText: '正在翻译…' })).toHaveCount(1);
   await page.evaluate(() => window.__resolveRead('stale-pending.md'));
   await expect(source).toHaveValue(NEW.source);
   await expect(waiting).toHaveCount(1);

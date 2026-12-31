@@ -72,6 +72,14 @@ test('J and K switch the current issue and Enter selects its translation text', 
       return [sel.start, sel.end];
     }).toEqual([start, end]);
   };
+  await act(page, S.accept).press('j');
+  await expect(position).toHaveText(fill(S.position, { i: 1, n: 3 }));
+  const tools = page.getByTestId('tools-menu').locator('> summary');
+  await tools.click();
+  await blurFocus(page);
+  await page.keyboard.press('j');
+  await tools.click();
+  await expect(position).toHaveText(fill(S.position, { i: 1, n: 3 }));
   await blurFocus(page);
   await page.keyboard.press('j');
   await expect(position).toHaveText(fill(S.position, { i: 2, n: 3 }));

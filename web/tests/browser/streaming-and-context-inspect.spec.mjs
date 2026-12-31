@@ -48,11 +48,13 @@ test('a translation edited while in flight is offered, never written over the ed
   const readyBanner = page.getByTestId('stream-ready-banner');
   await expect(readyBanner).toBeVisible({ timeout: 10_000 });
   await expect(readyBanner).toContainText(M.streaming.readyTitle);
+  await expect(page.getByRole('status').filter({ hasText: M.streaming.readyTitle })).toHaveText(M.streaming.readyTitle);
   await expect(page.locator('#review-target')).toHaveValue('Manual draft kept.');
 
   // View preview inside banner, then Adopt.
   await page.getByTestId('stream-ready-view').click();
   await expect(page.getByTestId('stream-ready-preview')).toContainText('Echo awakens.');
+  await expect(page.getByRole('status').filter({ hasText: 'Echo awakens.' })).toHaveCount(0);
   await page.getByTestId('stream-ready-adopt').click();
   await expect(page.locator('#review-target')).toHaveValue('Jinhsi arrives.\n\nEcho awakens.');
   await expect(readyBanner).toHaveCount(0);
@@ -197,9 +199,20 @@ for (const [label, viewport] of [
 
     await page.locator('#review-source').fill('Midnight Rangers');
     expect(inspectRequests).toHaveLength(0);
-    await page.getByTestId('inspect-selection').click();
+    const inspect = page.getByTestId('inspect-selection');
+    const close = page.getByTestId('context-popover-close');
+    await inspect.press('Enter');
     await expect.poll(() => inspectRequests[0]?.surface).toBe('Midnight Rangers');
-    await page.getByTestId('context-popover-close').click();
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Enter');
+    await expect(inspect).toBeFocused();
+
+    await setEditorSelection(page, '#review-source', 0, 8);
+    await page.keyboard.press('Alt+i');
+    await expect(close).toBeFocused();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('#review-source')).toBeFocused();
+    await expect(page.locator('#review-source')).toHaveJSProperty('selectionEnd', 8);
 
     await page.locator('#review-source').fill('Resonance Circuit');
     await page.getByTestId('inspect-selection').click();
@@ -207,7 +220,14 @@ for (const [label, viewport] of [
     await expect(entry).toContainText('先锋者 · Waybreaker');
     await expect(entry).not.toContainText('Other actor');
     await expect(entry).not.toContainText('日本語');
-    await page.getByTestId('context-popover-close').click();
+    if (label === 'desktop') {
+      const source = page.locator('#review-source');
+      await source.click({ position: { x: 12, y: 12 } });
+      await expect(close).toHaveCount(0);
+      await expect(source).toBeFocused();
+    } else {
+      await close.click();
+    }
 
     // The same source spelling refers to two skills. Choose the second
     // occurrence and an alternate rendering without changing the first.
