@@ -21,7 +21,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { isLong, sessionReviewFeatures } from '../../lib/long-review';
+import { sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -359,11 +359,11 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       : { reconciled: EMPTY_RECONCILED, ready: EMPTY_READY, current: false },
     [draft, choices, reports, latest, imported, phase],
   );
-  const sourceLength = useMemo(() => scalarLength(source), [source]);
-  const targetLength = useMemo(() => quick ? 0 : scalarLength(target), [quick, target]);
-  const longDocument = isLong(draft);
-  const validInput = useMemo(() => !longDocument && !!source.trim() && !!target.trim(),
-    [longDocument, source, target]);
+  const stats = source || target ? documentOf(draft).stats : null;
+  const sourceLength = stats?.source_chars ?? 0;
+  const targetLength = quick ? 0 : stats?.target_chars ?? 0;
+  const longDocument = stats?.segmented ?? false;
+  const validInput = !longDocument && !!stats?.source_non_ws_chars && !!stats.target_non_ws_chars;
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
   const translationClosed = doc.translationClosed(pool);
   const sourceCompatible = !!latest?.trusted && latest.source === source && latest.direction === direction;
@@ -530,42 +530,20 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     : EMPTY_CONSISTENCY;
   const consistencyScanError = consistencyMatchesLive && consistencyState.status === 'error';
   const consistencyScanReady = consistencyMatchesLive && consistencyState.status === 'ready';
-  const deferredPairViews = useMemo(() => {
-    if (quick) return EMPTY_PAIR_VIEWS;
-    if (
-      deferred.semantic.placed.length === 0
-      && deferred.semantic.results.length === 0
-      && deferred.semantic.long.records.length === 0
-      && (!deferred.longDocument || !reviewOpen)
-    ) {
-      return EMPTY_PAIR_VIEWS;
-    }
-    return (semanticSegmentViews(
-      deferred.draft,
-      { results: deferred.semantic.results, long: deferred.semantic.long },
-      deferred.basis,
-      deferred.reviewFeatures,
-    ) as { items: PairView[] }).items;
-  }, [quick, deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures, deferred.longDocument, reviewOpen]);
-  const layer2 = useMemo(() => {
-    if (quick || deferred.semantic.placed.length === 0) return EMPTY_LAYER2;
-    return layerTwoCounts(layerTwoRows(deferred.semantic, deferredPairViews, layer1));
-  }, [quick, deferred.semantic, deferredPairViews, layer1]);
-  const segmentStatusRows = useMemo(
-    () => (quick || !reviewOpen || activeTab !== 'review'
-      ? EMPTY_SEGMENT_STATUS_ROWS
-      : buildSegmentStatusRows({
-          draft: effectiveReviewDraft.draft,
-          layer1,
-          consistencyScan,
-          latestReport: deferred.latest,
-          semantic: deferred.semantic,
-          pairViews: deferredPairViews,
-          tmEntries: tm.tmEntries,
-          pendingSource: doc.pendingTranslateSources(run),
-        })),
-    [quick, reviewOpen, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred.latest, deferred.semantic, deferredPairViews, tm.tmEntries, doc, run],
-  );
+  const { layer2, segmentStatusRows } = useMemo(() => {
+    const showRows = !quick && reviewOpen && activeTab === 'review';
+    const showIssues = !quick && deferred.semantic.placed.length > 0;
+    const pairViews = showIssues || (showRows && (deferred.longDocument || deferred.semantic.results.length))
+      ? semanticSegmentViews(deferred.draft, deferred.semantic, deferred.basis, deferred.reviewFeatures).items as PairView[]
+      : EMPTY_PAIR_VIEWS;
+    return {
+      layer2: showIssues ? layerTwoCounts(layerTwoRows(deferred.semantic, pairViews, layer1)) : EMPTY_LAYER2,
+      segmentStatusRows: showRows ? buildSegmentStatusRows({
+        draft: effectiveReviewDraft.draft, layer1, consistencyScan, latestReport: deferred.latest,
+        semantic: deferred.semantic, pairViews, tmEntries: tm.tmEntries, pendingSource: doc.pendingTranslateSources(run),
+      }) : EMPTY_SEGMENT_STATUS_ROWS,
+    };
+  }, [quick, reviewOpen, activeTab, effectiveReviewDraft.draft, layer1, consistencyScan, deferred, tm.tmEntries, doc, run]);
   const segmentRowStamp = effectiveReviewDraft;
   const segmentRowsStale = !isSegmentRowSnapshotCurrent(
     { documentEpoch, sourceRevision, targetRevision, draft },
@@ -1086,14 +1064,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     termbase.promoteToTermbase,
   ]);
 
-  const reviewTrackSourceLength = useMemo(
-    () => scalarLength(effectiveReviewDraft.draft.source),
-    [effectiveReviewDraft.draft.source],
-  );
-  const reviewTrackTargetLength = useMemo(
-    () => scalarLength(effectiveReviewDraft.draft.target),
-    [effectiveReviewDraft.draft.target],
-  );
+  const reviewDraft = effectiveReviewDraft.draft;
+  const reviewStats = reviewDraft.source || reviewDraft.target ? documentOf(reviewDraft).stats : null;
+  const reviewTrackSourceLength = reviewStats?.source_chars ?? 0;
+  const reviewTrackTargetLength = reviewStats?.target_chars ?? 0;
   const reviewDirection = directionOf(effectiveReviewDraft.draft);
   const termTrack = useCallback((longTerms: ReactNode): ReactNode => <WorkspaceTermTrack
     lang={lang} doc={doc} latest={latest} judged={judged} summaryParts={summaryParts} comparison={comparison}

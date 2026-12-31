@@ -5,7 +5,7 @@
 // v5 (contracts/manuscript-v5/SPEC.md) adds `review_features`, the `ambiguous_mention` reason and gap-tolerant segment records.
 // v6 adds the format envelope and paragraph protection, v7 adds character profiles.
 // Only v8 is written. Its translation state comes from the shared text kernel.
-import { editorKernel, openManuscript, STATE_VERSION } from './editor-kernel.js';
+import { editorKernel, STATE_VERSION } from './editor-kernel.js';
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
@@ -1054,15 +1054,15 @@ function writeWorkfile(input, limited, fromEditor) {
 function migratedState(file, key) {
   const { source, target, alignments, translation_state: state, paragraph_protection: entries } = file;
   const kernel = editorKernel();
-  let snapshot;
+  let session;
   let version = null;
   if (object(state)) {
     try {
-      [snapshot] = openManuscript(source, target, { state }, key);
+      session = kernel.openManuscriptSession({ source, target, state, key });
       version = state.version;
     } catch { /* Recover from the validated texts and explicit links below. */ }
   }
-  if (!snapshot) {
+  if (!session) {
     // Only completed reviews of the actual text can confirm an explicit pair.
     /** @type {[number, number][]} */
     const approved = [];
@@ -1076,10 +1076,14 @@ function migratedState(file, key) {
         }
       }
     }
-    [snapshot] = openManuscript(source, target, { alignments, confirmed: approved }, key);
+    session = kernel.openManuscriptSession({ source, target, alignments, confirmed: approved, key });
   }
-  if (entries?.length) [snapshot] = kernel.manuscript(snapshot, { op: 'restore_protection', entries, version });
-  return kernel.manuscript(snapshot, { op: 'save', draft: false })[1][1];
+  try {
+    if (entries?.length) session.request({ op: 'restore_protection', entries, version });
+    return JSON.parse(session.saveStateJson());
+  } finally {
+    session.free();
+  }
 }
 
 /** @param {readonly string[]} a @param {readonly string[]} b @returns {boolean} */

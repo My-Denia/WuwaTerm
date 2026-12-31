@@ -139,15 +139,15 @@ export function runWebTrace(trace) {
         source: srcDel.text,
         target: tgtDel.text,
       };
-      long = L.reconcileLong(long, draft, next, { source: [srcDel.splice], target: [tgtDel.splice] });
+      long = L.applyReviewEdit(long, draft, next, { source: [srcDel.splice], target: [tgtDel.splice] });
       draft = next;
     } else if (step.op === 'replace_text') {
       const next = { ...draft, [step.side]: replaceText(draft[step.side], step.find, step.replace) };
-      long = L.reconcileLong(long, draft, next);
+      long = L.applyReviewEdit(long, draft, next);
       draft = next;
     } else if (step.op === 'set_direction') {
       const next = { ...draft, direction: step.direction };
-      long = L.reconcileLong(long, draft, next);
+      long = L.applyReviewEdit(long, draft, next);
       draft = next;
     } else if (step.op === 'set_progress') {
       if ('current' in step) long = L.setCurrent(long, step.current);

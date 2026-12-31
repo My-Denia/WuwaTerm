@@ -1,5 +1,3 @@
-// An editor history step retains the exact native snapshot for that draft.
-// Neither undo nor a cross-tab restore replays text matching.
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
 import {
   Document, edit, offsets, plan, strip, translation_of,
@@ -19,27 +17,29 @@ export type TextChange = {
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
-// Null: not worked out yet; the draft is read from its own texts when something needs it.
-const documents = new WeakMap<DraftLike, Document | null>();
-export function documentOf(draft: DraftLike): Document {
-  let doc = documents.get(draft);
-  if (!doc) {
-    doc = Document.reopen(draft.source, draft.target, draft.alignments);
-    documents.set(draft, doc);
-  }
+// A non-enumerable cursor stays local to this realm. Draft spreads must
+// neither inherit it nor include the native editor in a worker message.
+const cursor = Symbol('manuscript');
+type LocalDraft = DraftLike & { [cursor]?: Document | null };
+export function documentOf(draft: LocalDraft): Document {
+  if (draft[cursor]) return draft[cursor];
+  const doc = Document.reopen(draft.source, draft.target, draft.alignments);
+  setDocument(draft, doc);
   return doc;
 }
 
-/** Whether `draft` already has an ownership Document attached in this realm (false for a structuredClone in a worker). */
-export const hasDocument = (draft: DraftLike): boolean => !!documents.get(draft);
+export const hasDocument = (draft: LocalDraft): boolean => !!draft[cursor];
 
-export function setDocument(draft: DraftLike, doc: Document): void {
-  documents.set(draft, doc);
+export function setDocument(draft: LocalDraft, doc: Document): void {
+  Object.defineProperty(draft, cursor, { configurable: true, value: doc });
 }
 
-/** A manuscript put in place of another is read from its own texts, unless this page has had that state before. */
-export function startDocument(draft: DraftLike): void {
-  if (!documents.has(draft)) documents.set(draft, null);
+export function startDocument(draft: LocalDraft): void {
+  if (!(cursor in draft)) Object.defineProperty(draft, cursor, { configurable: true, value: null });
+}
+
+export function releaseDocument(draft: LocalDraft): void {
+  draft[cursor]?.journal.free();
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
@@ -88,7 +88,7 @@ function exact(before: string, after: string, changes: readonly TextChange[]) {
 }
 
 export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
-  if (documents.has(after)) return;
+  if (cursor in after) return;
   const changes = known?.();
   const edits: Splice[] = [];
   const accepted: { source?: RangeEdit[]; target?: RangeEdit[] } = {};
@@ -144,9 +144,18 @@ export function translationPart(item: PairView | TranslationPart): TranslationPa
 
 /** Same document, occurrences, original wording and relative links, even after a shift or a save. */
 export function translationKeys(draft: Draft, parts: readonly TranslationPart[]): (string | null)[] {
-  return documentOf(draft).query({
-    op: 'review_keys',
-    ranges: parts.map(({ sourceSpan: s, targetSpan: t }) => [[s.start, s.end], t ? [t.start, t.end] : [0, 0]]),
+  const session = documentOf(draft).session;
+  // Review keys address the active partition. A paragraph action may
+  // select one unit inside a packed window, so use the unmerged view.
+  const slice = session.reviewSlice(0, 0xffffffff, 2000, false);
+  const keys = session.reviewKeys();
+  const byStart = new Map(slice.pairs.map(p => [p.source.core_start, p]));
+  return parts.map(({ sourceSpan: s, targetSpan: t }) => {
+    const p = byStart.get(s.start);
+    if (!p || p.source.core_end !== s.end || (t
+      ? p.target.core_start !== t.start || p.target.core_end !== t.end
+      : p.status !== 'untranslated')) return null;
+    return keys[p.index] ?? null;
   });
 }
 
@@ -183,7 +192,7 @@ export function sameOwnershipForPairing(before: Draft, after: Draft) {
 
 export const noticesToSay = (draft: Draft): readonly Notice[] => documentOf(draft).overview.notices;
 
-/** Save on demand. Undo already retains the native snapshot for each revision. */
+/** Serialize the selected step only when requested. */
 export function translationStateFor(draft: Draft): TranslationState {
   return encodeState(documentOf(draft), false);
 }

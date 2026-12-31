@@ -25,7 +25,7 @@ import {
   setCurrent, withReviewRecords,
   setFinished,
   spliceTargetSpan,
-  reviewIndex,
+  resolveReviewWindow,
   type targetedReviewPlan,
   type RepairPreviewResult,
   type TargetedReviewReason,
@@ -137,7 +137,7 @@ export async function runTargetedReview(
         segments: planned.segments.filter(({ segment_id }) => {
           const i = Number(segment_id.slice(1));
           const status = segmentInputs(draft).items[i]?.pair.status;
-          return (status === 'ready' || status === 'untranslated') && reviewIndex(draft, i, now, status) !== null;
+          return (status === 'ready' || status === 'untranslated') && resolveReviewWindow(draft, i, now, status) !== null;
         }),
       };
       if (!batch.segments.length) continue;
@@ -176,7 +176,7 @@ export async function previewTargetedRepair(
   }
   const epoch = host.rt.documentEpoch;
   const live = () => !signal?.aborted && !host.rt.disposed && host.rt.documentEpoch === epoch
-    && reviewIndex(state.draft, input.segmentIndex, host.getState().draft) === input.segmentIndex;
+    && resolveReviewWindow(state.draft, input.segmentIndex, host.getState().draft) === input.segmentIndex;
   try {
     const { response, value } = await host.post('/api/reviews/repair-preview', built.request, { signal, allowInvalidJson: true });
     if (!live()) {

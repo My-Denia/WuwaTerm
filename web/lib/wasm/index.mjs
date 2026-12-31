@@ -207,6 +207,57 @@ export class FormatsDocumentHandle {
   }
 }
 
+/** One mutable timeline per editor. Release explicitly on close. */
+export class ManuscriptSessionHandle {
+  constructor(kernel, handle) {
+    this._kernel = kernel;
+    this._handle = handle;
+  }
+
+  request(action) {
+    if (!this._handle) throw new WuwaTermKernelError("Manuscript session has been freed");
+    return this._kernel._callHandle("wasm_manuscript_session_call", this._handle, action, action.op === "save");
+  }
+
+  editText(side, start, end, text, coalesce = false) {
+    return this.editBatch([{ side, start, end, text }], coalesce);
+  }
+  editBatch(edits, coalesce = false) { return this.request({ op: "edit", edits, coalesce }); }
+  focus(side, at) { return this.request({ op: "focus", side, at }); }
+  reading(side, at) { return this.request({ op: "reading", side, at }); }
+  unitStats() { return this.request({ op: "unit_stats" }); }
+  reviewSlice(from, to, limit = SEGMENT_LIMIT, merge = true) {
+    return this.request({ op: "review_slice", from, to, limit, merge });
+  }
+  reviewHashes(from, to) { return this.request({ op: "review_hashes", from, to }); }
+  reviewKeys() { return this.request({ op: "review_keys" }); }
+  undo() { return this.request({ op: "undo" }); }
+  redo() { return this.request({ op: "redo" }); }
+  undoTo(step_id) { return this.request({ op: "undo_to", step_id }); }
+  saveStateJson(draft = false) { return this.request({ op: "save", draft }); }
+  plan(split = false) { return this.request({ op: "plan", split }); }
+  mark(ranges = null, over = null) { return this.request({ op: "mark", ranges, over }); }
+  land(reply) { return this.request({ ...reply, op: "land" }); }
+  splitUnit(source, target) { return this.request({ op: "align", action: "order", pairs: [{ source, target }] }); }
+  mergeUnits(source, target) { return this.request({ op: "align", action: "align", pairs: [{ source, target }] }); }
+  transfer(side, [start, end], at, text, transfer) {
+    if (!transfer) throw new WuwaTermKernelError("invalid manuscript range or state");
+    return this.editBatch([
+      { side, start, end, text: "", transfer },
+      { side, start: at, end: at, text, transfer },
+    ]);
+  }
+  protection(range, count = false, listed = false) {
+    return this.request({ op: "protection", range, count, listed });
+  }
+  free() {
+    if (this._handle) {
+      this._kernel._freeTableHandle("wasm_manuscript_session_free", this._handle);
+      this._handle = 0;
+    }
+  }
+}
+
 export class WuwaTermTextKernel {
   /**
    * @param {WebAssembly.Instance} instance
@@ -214,6 +265,11 @@ export class WuwaTermTextKernel {
   constructor(instance) {
     this._exports = instance.exports;
     this._memory = /** @type {WebAssembly.Memory} */ (this._exports.memory);
+  }
+
+  openManuscriptSession(input) {
+    const { handle } = this._openHandle("wasm_manuscript_session_open", { ...input, op: "open" });
+    return new ManuscriptSessionHandle(this, handle);
   }
 
   /** One immutable bilingual snapshot per history step. The JS owner
@@ -371,7 +427,7 @@ export class WuwaTermTextKernel {
     }
   }
 
-  _callHandle(fnName, handle, payload) {
+  _callHandle(fnName, handle, payload, raw = false) {
     const encoded = encoder.encode(JSON.stringify(payload));
     const ptr = this._exports.wasm_alloc(encoded.length);
     if (ptr === 0) {
@@ -384,6 +440,7 @@ export class WuwaTermTextKernel {
       if (status !== 0) {
         throw new WuwaTermKernelError(text || `${fnName} failed with status ${status}`);
       }
+      if (raw) return text;
       return text ? JSON.parse(text) : null;
     } finally {
       this._exports.wasm_dealloc(ptr, encoded.length);

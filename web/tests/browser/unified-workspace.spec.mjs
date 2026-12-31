@@ -325,7 +325,12 @@ test('CM6 incremental highlights keep untouched marks with zero redundant dispat
   });
 
   await expect.poll(readHighlights).toEqual(['今汐', '声骸']);
-  await expect(page.locator('.highlight-legend')).toBeVisible();
+  const legend = page.locator('.editor-toolbar .highlight-legend');
+  await expect(legend.getByRole('note')).toBeHidden();
+  await legend.locator('summary').click();
+  await expect(legend.getByRole('note')).toContainText(w.highlightLegendTerm);
+  await legend.locator('summary').click();
+  await expect(page.locator('.local-draft-bar .manuscript-save-state')).toBeVisible();
 
   // Spy on CM6 dispatches to count pure highlight-sync dispatches (effects without doc changes).
   await page.evaluate(() => {

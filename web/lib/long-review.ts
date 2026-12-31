@@ -9,8 +9,7 @@ import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
 import { offsets, scalarLength } from './editor-coords.ts';
 import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
-import { reviewEdits } from './semantic-run.js';
-import { reviewPositions } from './ownership.ts';
+import { reviewEdits, sliceEquals } from './semantic-run.js';
 import {
   GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION,
 } from './segmentation.ts';
@@ -25,7 +24,7 @@ import {
 import type {
   Alignment, Basis, ChoiceKind, ChoiceView, Direction, Draft, DraftEditSplices, ManualReason, Pair,
   ReasonValue, RecordStatus, RecordView, Report, Resolution, ScalarOffset, SegmentIndex,
-  SegmentInput, SegmentRange, SessionBasis, Span, Verdict,
+  SegmentInput, SessionBasis, Span, Verdict,
 } from './workbench-model.ts';
 import { scalarOffset, segmentIndex } from './workbench-model.ts';
 import { directionOf } from './direction.js';
@@ -190,8 +189,6 @@ const TERM_PAIR = 'review.term_pair';
 const HEX = /^[a-f0-9]{64}$/u;
 const EMPTY_KEY = '[]';
 
-const scalars = (text: string): string[] => Array.from(text);
-const sliceOf = (chars: readonly string[], start: number, end: number): string => chars.slice(start, end).join('');
 type TextIndex = ReturnType<typeof offsets>;
 const slice = (at: TextIndex, a: number, b: number) => at.text.slice(at.unit(a), at.unit(b));
 const hex = (x: unknown): x is string => typeof x === 'string' && HEX.test(x);
@@ -280,74 +277,8 @@ export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): 
 
 type Link = [ScalarOffset, ScalarOffset, ScalarOffset, ScalarOffset];
 
-/** Both workbenches request the same review windows. A window can merge
- * units or split a large one for checking, without changing their identity. */
-export function labelledPairs(
-  draft: Pick<Draft, 'source' | 'target' | 'alignments'>,
-  options: { limit?: number; merge?: boolean } = {},
-) {
-  return documentOf(draft).query<{
-    pairs: Pair[]; version: string; reasons: (ManualReason | null)[];
-    whole: Link[] | null; windows: Link[][] | null;
-  }>({ op: 'review', limit: options.limit ?? SEGMENT_LIMIT, merge: options.merge !== false });
-}
-
-/** Extract core slices and content hashes for each pair of a draft without duplicating BMP/scalar logic. */
-export function extractPairCores(
-  draft: Pick<Draft, 'source' | 'target'>,
-  pairs: readonly Pair[],
-) {
-  const s = offsets(draft.source);
-  const t = offsets(draft.target);
-  return pairs.map(pair => {
-    const range: SegmentRange = {
-      source_start: pair.source.core_start,
-      source_end: pair.source.core_end,
-      target_start: pair.target.core_start,
-      target_end: pair.target.core_end,
-    };
-    const sourceCore = slice(s, range.source_start, range.source_end);
-    const targetCore = slice(t, range.target_start, range.target_end);
-    return {
-      range,
-      sourceCore,
-      targetCore,
-      sourceHash: contentHash(sourceCore),
-      targetHash: contentHash(targetCore),
-    };
-  });
-}
-
-/** The pairs of labelledPairs. */
-export function corePairs(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): Pair[] {
-  return labelledPairs(draft).pairs;
-}
-
-const HASH_CACHE_LIMIT = 4096;
-const hashCache = new Map<string, string>();
-
-/**
- * Content hash of a core (SPEC "Terms"), cached by the text itself (texts are immutable, so a hit is exact). While the cache has room
- * a hit is a plain lookup; once it is half full, hits move their key to the end so the frequent cores (the source side of a draft,
- * which no edit touches) stay in it, and the key inserted first leaves when it is full.
- */
-export function contentHash(core: string): string {
-  const cached = hashCache.get(core);
-  if (cached !== undefined) {
-    if (hashCache.size >= HASH_CACHE_LIMIT / 2) {
-      hashCache.delete(core);
-      hashCache.set(core, cached);
-    }
-    return cached;
-  }
-  const hash = sha256Hex(core) as string;
-  if (hashCache.size >= HASH_CACHE_LIMIT) {
-    const oldest = hashCache.keys().next().value;
-    if (oldest !== undefined) hashCache.delete(oldest);
-  }
-  hashCache.set(core, hash);
-  return hash;
-}
+// Only request verification and the wire-format alignment digest need JS hashing.
+export const contentHash = sha256Hex;
 
 /** Only materialise text when a request or the file needs it. The document
  * supplies the applicable spans in local Unicode scalar offsets, already
@@ -368,62 +299,80 @@ export function reviewAlignments(draft: Draft): Alignment[] | null {
 }
 
 type Origins = { keys: (string | null)[]; index: Map<string, number> };
-type ReviewInputs = { whole: Alignment[] | null; long: boolean; items: SegmentInput[]; version: string; origins(): Origins };
-// Long-running edits hold native snapshots for undo, not a second graph
-// of every review window. The inputs are reproducible from the revision.
+type ReviewInputs = { whole: Alignment[] | null; long: boolean; items: SegmentInput[]; version: string };
 const infoCache = new WeakMap<object, WeakRef<ReviewInputs>>();
+const sentWindows = new WeakMap<object, Origins>();
 
-/**
- * Per-pair inputs of a draft, cached per document revision: `long`, the pairing label `version`, and for
- * each pair of corePairs `{pair, range, sourceCore, targetCore, sourceHash, targetHash, alignments, alignmentInput}`, where
- * `alignments` is the list a request sends now (null: omitted) and `range` the core range in record field names.
- */
-export function segmentInputs(
-  draft: Draft,
-): ReviewInputs {
-  const { revision } = documentOf(draft);
-  const cached = infoCache.get(revision)?.deref();
+// Capture the dispatch partition before the first await. Structure checks
+// use a different partition of the same session.
+export function reviewOrigins(draft: Draft): Origins {
+  const doc = documentOf(draft);
+  const cached = sentWindows.get(doc.revision);
   if (cached) return cached;
-  const labelled = labelledPairs(draft);
-  const cores = extractPairCores(draft, labelled.pairs);
-  const items: SegmentInput[] = labelled.pairs.map((pair, idx) => {
-    const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[idx]!;
-    const within = labelled.windows === null ? null : labelled.windows[idx]!;
-    const manualReason = labelled.reasons[idx];
-    // Only a check and a save ask for these two, and this runs on every keystroke.
-    let alignments: Alignment[] | null | undefined;
-    let input: string | undefined;
-    return {
-      pair,
-      range,
-      sourceCore,
-      targetCore,
-      sourceHash,
-      targetHash,
-      get alignments() { return alignments === undefined ? alignments = requestAlignments(within, sourceCore, targetCore) : alignments; },
-      get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
-      ...(manualReason ? { manualReason } : {}),
-    };
-  });
-  // Only needed when a result crosses a revision (editing or history).
-  let origins: Origins | undefined;
+  const session = doc.session;
+  session.reviewSlice(0, 0);
+  const keys = session.reviewKeys();
+  const index = new Map<string, number>();
+  keys.forEach((key, i) => { if (key) index.set(key, i); });
+  const result = { keys, index };
+  sentWindows.set(doc.revision, result);
+  return result;
+}
+
+/** Project only pages actually read by a check, a view or the writer. The
+ * kernel owns partitioning, absolute scalar ranges and both core digests. */
+export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true): ReviewInputs {
+  const doc = documentOf(draft);
+  const cached = merge && infoCache.get(doc.revision)?.deref();
+  if (cached) return cached;
+  const { total, version } = doc.session.reviewSlice(0, 0, limit, merge);
+  const items: SegmentInput[] = new Array(total);
+  const pageSize = 32;
+  function load(index: number) {
+    const start = index - index % pageSize;
+    const session = doc.session;
+    const page = session.reviewSlice(start, start + pageSize, limit, merge);
+    const hashes = session.reviewHashes(start, page.to);
+    page.pairs.forEach((raw, j) => {
+      const pair = raw as Pair;
+      const range = {
+        source_start: pair.source.core_start, source_end: pair.source.core_end,
+        target_start: pair.target.core_start, target_end: pair.target.core_end,
+      };
+      const [sourceHash, targetHash] = hashes[j]!;
+      const within = page.windows?.[j] as Link[] | undefined;
+      let source: string | undefined, target: string | undefined;
+      let alignments: Alignment[] | null | undefined, input: string | undefined;
+      const item: SegmentInput = {
+        pair, range, sourceHash, targetHash,
+        get sourceCore() { return source ??= slice(offsets(draft.source), range.source_start, range.source_end); },
+        get targetCore() { return target ??= slice(offsets(draft.target), range.target_start, range.target_end); },
+        get alignments() {
+          return alignments === undefined ? alignments = within ? requestAlignments(within, this.sourceCore, this.targetCore) : null : alignments;
+        },
+        get alignmentInput() { return input ??= this.alignments === null ? 'automatic' : contentHash(JSON.stringify(this.alignments)); },
+        ...(page.reasons[j] ? { manualReason: page.reasons[j] as ManualReason } : {}),
+      };
+      Object.defineProperty(items, start + j, { value: item, enumerable: true, configurable: true });
+    });
+    return items[index]!;
+  }
+  for (let i = 0; i < total; i++) {
+    Object.defineProperty(items, i, { get: () => load(i), enumerable: true, configurable: true });
+  }
   let whole: Alignment[] | null | undefined;
   const value = {
-    get whole() { return whole === undefined ? whole = requestAlignments(labelled.whole, draft.source, draft.target) : whole; },
-    long: isLong(draft), items, version: labelled.version,
-    origins() {
-      if (!origins) {
-        const keys = documentOf(draft).query<(string | null)[]>({
-          op: 'review_keys', ranges: items.map(({ range: r }) => [[r.source_start, r.source_end], [r.target_start, r.target_end]]),
-        });
-        const index = new Map<string, number>();
-        keys.forEach((key, i) => { if (key) index.set(key, i); });
-        origins = { keys, index };
+    get whole() {
+      // Only a short document accepts a whole-text review request.
+      if (whole === undefined) {
+        const result = doc.query<{ whole: Link[] | null }>({ op: 'review', limit, merge });
+        whole = requestAlignments(result.whole, draft.source, draft.target);
       }
-      return origins;
+      return whole;
     },
+    long: doc.stats.segmented, items, version,
   };
-  infoCache.set(revision, new WeakRef(value));
+  if (merge) infoCache.set(doc.revision, new WeakRef(value));
   return value;
 }
 
@@ -505,12 +454,12 @@ export function compactResult(report: Report | null | undefined): CompactResult 
  * from the cores. Key order as the Web BFF returns a live response.
  */
 export function expandResult(record: RuntimeRecord, sourceCore: string, targetCore: string): ExpandedReport {
-  const s = scalars(sourceCore);
-  const t = scalars(targetCore);
-  const span = (chars: readonly string[], pair: [ScalarOffset, ScalarOffset]): Span => ({
+  const s = offsets(sourceCore);
+  const t = offsets(targetCore);
+  const span = (chars: TextIndex, pair: [ScalarOffset, ScalarOffset]): Span => ({
     start: pair[0],
     end: pair[1],
-    text: sliceOf(chars, pair[0], pair[1]),
+    text: slice(chars, pair[0], pair[1]),
   });
   const basis = record.basis as Basis;
   const result = record.result as CompactResult;
@@ -636,48 +585,6 @@ export function withReviewRecords(long: LongState, draft: Draft): LongState {
   return { ...long, records: segmentInputs(draft).items.map((item, i) => pendingRecord(i, item)) };
 }
 
-/** Only an old file can need content-based recovery. During editing the
- * native document follows the original source occurrence through the splice. */
-function reviewMap(
-  draft: Draft,
-  old: readonly RuntimeRecord[],
-  items: readonly SegmentInput[],
-  progress: { current: number | null; completed: number[] } | undefined,
-  change: number[][] | 'open',
-) {
-  if (!old.length) return { owner: [], current: null, completed: [] };
-  const opening = change === 'open';
-  return documentOf(draft).query<LongState['progress'] & { owner: (number | null)[] }>({
-    op: 'review_map',
-    old: old.map(r => [r.source_start, r.source_end]),
-    new: items.map(({ range: r }) => [r.source_start, r.source_end]),
-    ...(progress ?? { current: null, completed: [] }),
-    edits: opening ? [] : change,
-    saved: opening ? [old.map(r => r.source_hash), items.map(r => r.sourceHash)] : null,
-  });
-}
-
-/**
- * Whether `span` reads the same at its scalar offsets in `core`, in one walk over the core instead of a scalar array of it: a choice
- * of every record is written and checked again on each edit, and a long core is a few hundred scalars each time.
- */
-const readsIn = (core: string, span: Span): boolean => {
-  const { start, end } = span;
-  if (!Number.isInteger(start) || !Number.isInteger(end) || start < 0 || end < start) return false;
-  let offset = 0;
-  let seen = 0;
-  let from = -1;
-  while (seen < end) {
-    if (offset >= core.length) return false;
-    if (seen === start) from = offset;
-    const code = core.charCodeAt(offset);
-    const low = code >= 0xd800 && code <= 0xdbff ? core.charCodeAt(offset + 1) : 0;
-    offset += low >= 0xdc00 && low <= 0xdfff ? 2 : 1;
-    seen += 1;
-  }
-  if (seen === start) from = offset;
-  return from >= 0 && core.slice(from, offset) === span.text;
-};
 const fitsCores = (result: CompactResult | null, sourceLength: number, targetLength: number): boolean =>
   result !== null
   && sourceLength >= 1 && sourceLength <= LONG_LIMIT && targetLength >= 1 && targetLength <= LONG_LIMIT
@@ -709,13 +616,20 @@ export function longFromWorkfile(parsed: {
     return { records: [], history, progress: { current: null, completed: [] } };
   }
   const { items } = segmentInputs(draft);
-  const { owner, current, completed } = reviewMap(draft, saved, items, parsed.progress, 'open');
+  // Historical records predate occurrence ids. Only opening a file may
+  // recover them by unique content rather than an editor transaction.
+  const { owner, current, completed } = documentOf(draft).query<LongState['progress'] & { owner: (number | null)[] }>({
+    op: 'review_map', old: saved.map(r => [r.source_start, r.source_end]),
+    new: items.map(({ range: r }) => [r.source_start, r.source_end]),
+    ...(parsed.progress ?? { current: null, completed: [] }), edits: [],
+    saved: [saved.map(r => r.source_hash), items.map(r => r.sourceHash)],
+  });
   const records: RuntimeRecord[] = items.map((item, j) => {
     const k = owner[j];
     const old = k == null ? undefined : saved[k];
     if (!old) return pendingRecord(j, item);
     const choices: Choice[] = [];
-    for (const c of old.choices) if (readsIn(item.sourceCore, c.source_span)) choices.push(orderChoice(c)); else history.push(historyEntry(c, old.source_hash));
+    for (const c of old.choices) if (sliceEquals(item.sourceCore, c.source_span)) choices.push(orderChoice(c)); else history.push(historyEntry(c, old.source_hash));
     // A result on a pair that is not ready now is not kept: the record is pending (SPEC "Segment record").
     const keep = old.status !== 'pending' && item.pair.status === 'ready' && old.source_hash === item.sourceHash && old.target_hash === item.targetHash
       && old.direction === directionOf(draft) && old.basis !== null && old.result !== null && fitsCores(old.result, scalarLength(item.sourceCore), scalarLength(item.targetCore));
@@ -736,27 +650,6 @@ export function longFromWorkfile(parsed: {
   return { records, history, progress: { current, completed: completed.filter(j => records[j].result) } };
 }
 
-const sameSpanValues = (a: { start: number; end: number; text: string }, b: { start: number; end: number; text: string }): boolean =>
-  a.start === b.start && a.end === b.end && a.text === b.text;
-/**
- * Alignment lists are equal when they hold the same spans in the same order (what comparing their JSON says, without building the two
- * strings): the edit path and the translation paths compare whole lists on every keystroke and every response.
- */
-export function sameAlignments(a: Alignment[] | null, b: Alignment[] | null): boolean {
-  if (a === b) return true;
-  if (a === null || b === null || a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i += 1) {
-    const x = a[i];
-    const y = b[i];
-    if (x === y) continue;
-    if (!x || !y || !sameSpanValues(x.source, y.source)) return false;
-    if (x.target === null || y.target === null) {
-      if (x.target !== y.target) return false;
-    } else if (!sameSpanValues(x.target, y.target)) return false;
-  }
-  return true;
-}
-
 const completedSets = new WeakMap<readonly SegmentIndex[], ReadonlySet<SegmentIndex>>();
 
 /** The finished indexes as a set, memoized per completed array (progress arrays are replaced, never mutated). */
@@ -772,14 +665,14 @@ const completedSetOf = (completed: readonly SegmentIndex[]): ReadonlySet<Segment
 /** Preserve work on surviving occurrences. A source edit can relocate a
  * surviving choice as unconfirmed. A target edit keeps the prior check for
  * one recheck. Decisions that no longer fit are available in history. */
-export function reconcileLong(
+export function applyReviewEdit(
   long: LongState,
   before: Draft,
   after: Draft,
   splices?: DraftEditSplices,
 ): LongState {
   if (before === after || (before.source === after.source && before.target === after.target && directionOf(before) === directionOf(after)
-    && sameAlignments(before.alignments, after.alignments) && sameOwnershipForPairing(before, after))) return long;
+    && sameOwnershipForPairing(before, after))) return long;
   const history = [...long.history];
   if (!isLong(after)) {
     if (long.records.length === 0 && long.progress.current === null && long.progress.completed.length === 0) {
@@ -788,37 +681,91 @@ export function reconcileLong(
     for (const r of long.records) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }
+  const doc = documentOf(after);
+  const previous = segmentInputs(before).items;
   const { items } = segmentInputs(after);
   const old = long.records;
   const edits = reviewEdits(before.source, after.source, splices?.source);
-  const { owner, current, completed } = reviewMap(after, old, items, long.progress, edits);
-  let records: RuntimeRecord[] = items.map((item, j) => {
-    const k = owner[j];
-    if (k == null) return pendingRecord(j, item);
-    const r = old[k];
-    if (r.source_hash !== item.sourceHash) {
-      owner[j] = null;
-      return pendingRecord(j, item);
-    }
-    const moved: RuntimeRecord = { ...r, index: segmentIndex(j), ...item.range };
+  const sameDirection = directionOf(before) === directionOf(after);
+  const done = completedSetOf(long.progress.completed);
+  const next = (item: SegmentInput, j: number, r?: RuntimeRecord): RuntimeRecord => {
+    if (!r) return pendingRecord(j, item);
+    const moved = { ...r, index: segmentIndex(j), ...item.range };
     if (item.pair.status !== 'ready') {
-      // Releasing a link can leave both cores intact. Keep the old check
-      // visible as stale until the user edits or closes the draft. It cannot
-      // be sent or counted, and writeRecord strips it on disk.
       return r.result && r.target_hash === item.targetHash
         ? { ...moved, status: 'stale', choices: r.choices.map(unconfirm) }
         : pendingRecord(j, item, r.choices.map(unconfirm));
     }
     if (r.target_hash === item.targetHash) return moved;
-    const prior: Prior | null = r.result
+    const prior = r.result
       ? { source_hash: r.source_hash, direction: r.direction as Direction, basis: r.basis as Basis }
       : r.prior;
     return { ...moved, ...BLANK, target_hash: item.targetHash, prior };
+  };
+
+  // A local edit strictly inside one window that retained both boundaries
+  // cannot change its neighbours. Records have relative findings. Absolute
+  // positions for display, export and subsequent edits come from Rust.
+  const side = splices?.source?.length ? 'source' : 'target';
+  const change = splices?.[side]?.[0];
+  const delta = doc.delta;
+  if (change && sameDirection && delta && !delta.structural_change && delta.changed_units.length === 1
+    && (splices?.source?.length ?? 0) + (splices?.target?.length ?? 0) === 1
+    && old.length === items.length && previous.length === items.length) {
+    const i = delta.changed_units[0]!;
+    const prior = previous[i]?.pair, current = items[i]?.pair;
+    const other = side === 'source' ? 'target' : 'source';
+    if (prior && current && prior[side].core_start < change.start && change.oldEnd < prior[side].core_end
+      && prior[side].core_start === current[side].core_start
+      && prior[side].core_end + change.newEnd - change.oldEnd === current[side].core_end
+      && prior[other].core_start === current[other].core_start && prior[other].core_end === current[other].core_end
+      && (side === 'target' || !old[i]!.choices.length)) {
+      const records = old.slice();
+      records[i] = next(items[i]!, i, side === 'target' ? old[i] : undefined);
+      const completed = records[i].result && current.status === 'ready' ? long.progress.completed
+        : long.progress.completed.filter(n => n !== i);
+      return { records, history, progress: { current: long.progress.current, completed } };
+    }
+  }
+
+  // Repacking or moving a unit can change the number and order of windows.
+  // Prefer intact occurrence keys. A changed translation has no matching
+  // key, but its untouched source can still own choices and a prior check.
+  const positions = old.length ? doc.query<[number, number, boolean][]>({
+    op: 'review_positions', edits, ranges: previous.map(({ range: r }) => [r.source_start, r.source_end]),
+  }) : [];
+  const byStart = new Map<number, number>();
+  positions.forEach(([a, b, hit], i) => { if (!hit && a < b) byStart.set(a, i); });
+  const keyed = old.length && delta?.structural_change && documentOf(before).journal === doc.journal;
+  const priorKeys = keyed ? reviewOrigins(before).index : null;
+  const keys = keyed ? reviewOrigins(after).keys : [];
+  const used = new Set<number>();
+  const completed: SegmentIndex[] = [];
+  let current: SegmentIndex | null = null;
+  let records = items.map((item, j) => {
+    const key = keys[j];
+    const anchored = key ? priorKeys?.get(key) : undefined;
+    const k = anchored ?? byStart.get(item.range.source_start);
+    if (k === undefined || used.has(k) || (anchored === undefined && positions[k]?.[1] !== item.range.source_end)
+      || old[k]?.source_hash !== item.sourceHash) return pendingRecord(j, item);
+    used.add(k);
+    if (long.progress.current === k) current = segmentIndex(j);
+    const record = next(item, j, old[k]);
+    if (record.result && item.pair.status === 'ready' && done.has(segmentIndex(k))) completed.push(segmentIndex(j));
+    return record;
   });
-  const used = new Set(owner);
+  if (current === null && long.progress.current !== null && items.length) {
+    const pos = positions[long.progress.current]?.[0];
+    if (pos !== undefined) {
+      const at = items.findIndex(item => item.range.source_end > pos);
+      current = segmentIndex(at < 0 ? items.length - 1 : at);
+    }
+  }
   const loose = old.flatMap((r, k) => used.has(k) ? [] : r.choices.map(choice => ({ r, choice })));
-  const moved = reviewPositions(edits, loose.map(({ r, choice: { source_span: s } }) =>
-    [r.source_start + s.start, r.source_start + s.end]));
+  const moved = loose.length ? documentOf(after).query<[number, number, boolean][]>({
+    op: 'review_positions', edits, ranges: loose.map(({ r, choice: { source_span: s } }) =>
+      [previous[r.index]!.range.source_start + s.start, previous[r.index]!.range.source_start + s.end]),
+  }) : [];
   for (const [i, { r, choice }] of loose.entries()) {
     const [start, end, hit] = moved[i]!;
     const j = hit ? -1 : items.findIndex(item => item.range.source_start <= start && end <= item.range.source_end);
@@ -826,48 +773,47 @@ export function reconcileLong(
     const relative: Span | undefined = into && {
       start: scalarOffset(start - into.source_start), end: scalarOffset(end - into.source_start), text: choice.source_span.text,
     };
-    if (!into || !relative || !readsIn(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
+    if (!into || !relative || !sliceEquals(items[j].sourceCore, relative) || into.choices.length >= MAX_SEGMENT_CHOICES
       || into.choices.some(x => sameSpan(x.source_span, relative))) {
       history.push(historyEntry(choice, r.source_hash));
       continue;
     }
     records[j] = { ...into, choices: [...into.choices, { ...orderChoice(choice), source_span: relative, confirmed: false }] };
   }
-  if (directionOf(before) !== directionOf(after)) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
-  return { records, history, progress: { current, completed: completed.filter(j => records[j].result && items[j].pair.status === 'ready') } };
+  if (!sameDirection) records = records.map(r => ({ ...r, ...BLANK, prior: null, choices: r.choices.map(unconfirm) }));
+  return { records, history, progress: { current, completed: sameDirection ? completed : [] } };
 }
 
 /** Only the same intact units and the same local request inputs can
  * receive a result. Text equality alone is not an occurrence. */
-export function reviewIndex(
+export function resolveReviewWindow(
   from: Draft, index: number, to: Draft, status: 'ready' | 'untranslated' = 'ready',
 ): SegmentIndex | null {
   if (directionOf(from) !== directionOf(to)) return null;
-  const before = segmentInputs(from);
-  const sent = before.items[index];
-  if (sent?.pair.status !== status) return null;
-  const now = segmentInputs(to);
-  if (before === now) return sent.pair.index;
-  const key = before.origins().keys[index];
-  if (!key) return null;
-  const at = now.origins().index.get(key);
-  if (at === undefined) return null;
-  const current = now.items[at];
-  return current?.pair.status === status ? current.pair.index : null;
+  const at = sameOwnershipForPairing(from, to) ? index : (() => {
+    const key = reviewOrigins(from).keys[index];
+    return key ? reviewOrigins(to).index.get(key) : undefined;
+  })();
+  const pair = at === undefined ? null : segmentInputs(to).items[at]?.pair;
+  return pair?.status === status ? pair.index : null;
 }
 
 /** A review may finish after the undo snapshot was taken. Keep only the
  * check for an intact occurrence, never the later user's decisions. */
-export function carryChecks(later: LongState, from: Draft, snapshot: LongState, to: Draft): LongState {
+export function restoreCheckedWindows(later: LongState, from: Draft, snapshot: LongState, to: Draft): LongState {
   if (later === snapshot || !later.records.some(r => r.status === 'done') || !isLong(to)) return snapshot;
   let records = snapshot.records;
+  const sent = reviewOrigins(from);
+  const restored = reviewOrigins(to);
   for (const old of later.records) {
     if (old.status !== 'done') continue;
-    const index = reviewIndex(from, old.index, to);
+    const key = sent.keys[old.index];
+    const found = key && restored.index.get(key);
+    const index = typeof found === 'number' ? segmentIndex(found) : null;
     if (index === null || (records.length && records[index]?.status !== 'pending')) continue;
     const choices = records[index]?.choices ?? [];
     const item = segmentInputs(to).items[index];
-    if (!reusable(old, item, to) || JSON.stringify(choices) !== JSON.stringify(old.choices)) continue;
+    if (item.pair.status !== 'ready' || !reusable(old, item, to) || JSON.stringify(choices) !== JSON.stringify(old.choices)) continue;
     if (records === snapshot.records) records = records.length ? [...records] : withReviewRecords(snapshot, to).records;
     records[index] = { ...old, ...item.range, index, choices };
   }
@@ -1095,7 +1041,7 @@ export function chooseTerm(
   const picked = candidate === null ? null : found.candidates.find(c => sameCandidate(c, candidate)) ?? null;
   if (candidate !== null && !picked) return { long, error: 'candidate_missing' };
   const choice: Choice = {
-    source_span: { ...span, text: sliceOf(scalars(item.sourceCore), span.start, span.end) },
+    source_span: { ...span, text: slice(offsets(item.sourceCore), span.start, span.end) },
     choice: picked ? 'official_pair' : 'not_a_term',
     candidate: orderCandidate(picked),
     offered: picked ? [] : offeredOf(found),
@@ -1143,7 +1089,7 @@ export function removeHistoryEntry(long: LongState, position: number): LongState
 /** Whether history entry `entry` could go back into this record: same source hash, the span reads the same, room and no choice there. */
 const canTakeHistory = (record: RuntimeRecord, item: SegmentInput, entry: HistoryEntry): boolean =>
   record.source_hash === entry.source_hash && item.sourceHash === entry.source_hash
-  && readsIn(item.sourceCore, entry.source_span) && record.choices.length < MAX_SEGMENT_CHOICES
+  && sliceEquals(item.sourceCore, entry.source_span) && record.choices.length < MAX_SEGMENT_CHOICES
   && choiceIndex(record, entry.source_span) < 0;
 
 function restoreTargets(long: LongState, position: number, ctx: Context): SegmentIndex[] {
@@ -1312,8 +1258,8 @@ export function exportSegments(long: LongState, ctx: Context): ExportSegmentRow[
       report,
       findings: report.findings.map(f => ({
         verdict: f.verdict,
-        source_span: shift(f.source_span, record.source_start),
-        target_span: f.target_span === null ? null : shift(f.target_span, record.target_start),
+        source_span: shift(f.source_span, item.range.source_start),
+        target_span: f.target_span === null ? null : shift(f.target_span, item.range.target_start),
         candidates: f.candidates.map(c => ({ zh: c.zh, en: c.en })),
         candidates_truncated: f.candidates_truncated === true,
         ...(Object.hasOwn(f, 'reason') && f.reason !== undefined ? { reason: f.reason } : {}),
@@ -1661,7 +1607,7 @@ export function spliceTargetSpan(
   if (span.text === replacement) return { error: 'noop' };
   return {
     target: target.slice(0, start) + replacement + target.slice(end),
-    span: { start: span.start, end: scalarOffset(span.start + scalars(replacement).length), text: replacement },
+    span: { start: span.start, end: scalarOffset(span.start + offsets(replacement).length), text: replacement },
   };
 }
 
@@ -1678,11 +1624,11 @@ export function reviseSegmentTarget(
 ): { target: string; error?: undefined } | { error: 'core_mismatch' | 'text_blank' | 'text_too_long' | 'noop'; target?: undefined } {
   if (typeof text !== 'string' || !text.trim()) return { error: 'text_blank' };
   if (/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(text)) return { error: 'text_blank' };
-  if (scalars(text).length > LONG_LIMIT) return { error: 'text_too_long' };
-  const chars = scalars(target);
-  if (start < 0 || start > end || end > chars.length || sliceOf(chars, start, end) !== expected) return { error: 'core_mismatch' };
+  if (offsets(text).length > LONG_LIMIT) return { error: 'text_too_long' };
+  const chars = offsets(target);
+  if (start < 0 || start > end || end > chars.length || slice(chars, start, end) !== expected) return { error: 'core_mismatch' };
   if (text === expected) return { error: 'noop' };
-  return { target: sliceOf(chars, 0, start) + text + sliceOf(chars, end, chars.length) };
+  return { target: slice(chars, 0, start) + text + slice(chars, end, chars.length) };
 }
 
 // ---- targeted review (POST /v1/reviews/targets) & repair preview (POST /v1/reviews/repair-preview) ----
@@ -1771,7 +1717,7 @@ export function prioritizeTargetedSegments(draft: Draft, state: TargetedReviewSt
   items.forEach((item, index) => {
     const status = checkable(item);
     if (!status) return;
-    const sent = state.draft && reviewIndex(draft, index, state.draft, status);
+    const sent = state.draft && resolveReviewWindow(draft, index, state.draft, status);
     const hit = sent === null ? undefined : state.results[`s${sent}`];
     if (hit === undefined) { unchecked += 1; return; }
     results[`s${index}`] = hit;
@@ -1817,8 +1763,8 @@ export function buildRepairPreviewRequest(
   }
   const item = segmentInputs(draft).items[segmentIdx];
   if (item?.pair.status !== 'ready') return { ok: false, error: 'segment_missing' };
-  const sourceLen = scalars(item.sourceCore).length;
-  const targetChars = scalars(item.targetCore);
+  const sourceLen = offsets(item.sourceCore).length;
+  const targetChars = offsets(item.targetCore);
   if (sourceLen > TARGETED_REPAIR_LIMITS.side || targetChars.length > TARGETED_REPAIR_LIMITS.side) {
     return { ok: false, error: 'input_too_long' };
   }
@@ -1828,10 +1774,10 @@ export function buildRepairPreviewRequest(
     || coreStart < 0 || coreEnd < coreStart || coreEnd > targetChars.length) {
     return { ok: false, error: 'span_outside_segment' };
   }
-  if (sliceOf(targetChars, coreStart, coreEnd) !== wholeTargetSpan.text) {
+  if (slice(targetChars, coreStart, coreEnd) !== wholeTargetSpan.text) {
     return { ok: false, error: 'span_mismatch' };
   }
-  const replacementLen = scalars(replacement).length;
+  const replacementLen = offsets(replacement).length;
   if (coreEnd - coreStart > TARGETED_REPAIR_LIMITS.span
     || replacementLen > TARGETED_REPAIR_LIMITS.replacement
     || targetChars.length - (coreEnd - coreStart) + replacementLen > TARGETED_REPAIR_LIMITS.side) {

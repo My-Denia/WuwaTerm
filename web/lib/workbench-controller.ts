@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { releaseDocument, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
@@ -417,6 +417,7 @@ export class WorkbenchController {
   /** Abort all in-flight requests, clear timers, and prevent any late async commits. */
   dispose(): void {
     this.rt.disposed = true;
+    releaseDocument(this.state.draft);
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
     this.stopDocumentWork();
     this.rt.importAttempt += 1;
@@ -570,6 +571,7 @@ export class WorkbenchController {
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
     if (nextPatch.draft) {
+      releaseDocument(this.state.draft);
       startDocument(nextPatch.draft);
     }
     this.setState({

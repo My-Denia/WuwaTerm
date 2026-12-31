@@ -240,3 +240,81 @@ export function planLqaWithSnapshot(
 ): ReviewResult<LqaPlanWithoutExpectedTarget> {
   return withLqaSession(sessions, kernel, snapshot, key, handle => handle.plan({ ...selection, omit_expected_target: true }));
 }
+
+// The editor and the save worker each have a single native cursor. Drafts
+// carry a position, never a WASM handle. A delayed reader, an IME replacement
+// or an undo can ask for an earlier position. Keep the actual commands, not
+// copies of the document, for a switched-out file or an undo group longer
+// than the native 50-step journal (for example a streaming translation).
+type ManuscriptInput = Parameters<WuwaTermTextKernel['openManuscriptSession']>[0];
+type Handle = ReturnType<WuwaTermTextKernel['openManuscriptSession']>;
+export type Command = Parameters<Handle['request']>[0];
+type Entry = { command: Command; step: number };
+let active: { owner: ManuscriptJournal; handle: Handle; position: number; tip: number } | undefined;
+
+export class ManuscriptJournal {
+  private entries: Entry[] = [];
+  private readonly input: ManuscriptInput;
+  private readonly kernel: WuwaTermTextKernel;
+
+  constructor(kernel: WuwaTermTextKernel, input: ManuscriptInput) {
+    this.kernel = kernel;
+    this.input = input;
+  }
+
+  free() {
+    if (active?.owner !== this) return;
+    active.handle.free();
+    active = undefined;
+  }
+
+  at(position: number): Handle {
+    if (active?.owner === this) {
+      const { handle, position: from } = active;
+      if (from === position) return handle;
+      // Marks have no step id. A branch cut or a change of tickets
+      // requires the original commands, not a different step with that id.
+      const between = this.entries.slice(Math.min(from, position), Math.max(from, position));
+      if (position <= active.tip && position >= active.tip - 50 && between.every(e => e.command.op !== 'mark' && e.command.op !== 'undo_to')) {
+        if (from > position) {
+          if (between.length === 1) handle.undo();
+          else handle.undoTo(this.entries[position - 1]?.step ?? 0);
+        } else {
+          for (const entry of between) {
+            if (handle.redo().step_id !== entry.step) throw new Error('Unexpected manuscript step');
+          }
+        }
+        active.position = position;
+        return handle;
+      }
+    }
+    active?.owner.free();
+    const handle = this.kernel.openManuscriptSession(this.input);
+    try {
+      for (let i = 0; i < position; i++) handle.request(this.entries[i]!.command);
+      active = { owner: this, handle, position, tip: position };
+      return handle;
+    } catch (error) {
+      handle.free();
+      throw error;
+    }
+  }
+
+  record(position: number, command: Command, step: number) {
+    const live = active!;
+    // An edit made after undo starts a new branch. Retain the old timeline
+    // only for readers still displaying it. Replaying the undo also preserves
+    // Rust's occurrence counter when the edits consumed fresh ids.
+    if (live.tip < this.entries.length) {
+      live.owner = new ManuscriptJournal(this.kernel, this.input);
+      live.owner.entries = this.entries.slice(0, live.tip);
+    }
+    if (position < live.tip) {
+      const before = this.entries[position - 1]?.step ?? 0;
+      live.owner.entries.push({ command: { op: 'undo_to', step_id: before }, step: before });
+    }
+    live.owner.entries.push({ command, step });
+    live.tip = live.position = live.owner.entries.length;
+    return live;
+  }
+}

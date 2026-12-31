@@ -20,7 +20,7 @@ import {
   setDocument, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { carryChecks, isLong, reviewAlignments, sameAlignments } from './long-review.ts';
+import { restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
@@ -408,7 +408,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
     && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
-    && sameAlignments(latest.alignments, reviewAlignments(draft))
+    && JSON.stringify(latest.alignments) === JSON.stringify(reviewAlignments(draft))
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }
@@ -463,6 +463,9 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 }
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
+  // Restore the native journal before subscribers see the reinstated text.
+  const selected = documentOf(step.draft);
+  selected.journal.at(selected.position);
   if (step.replacedDocument) {
     host.replaceDocumentState(patch, step.semantic);
     return;
@@ -472,7 +475,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   const state = host.getState();
-  const long = carryChecks(state.semantic.long, state.draft, step.semantic.long, step.draft);
+  const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
     phase: 'idle',

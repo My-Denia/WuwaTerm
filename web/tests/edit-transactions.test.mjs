@@ -223,7 +223,7 @@ test('long mode: the aligned draft pairs into four ready segments, all current a
 test('long mode R2: an edit inside one aligned paragraph leaves the other three segments current and finished', () => {
   const before = checkedLong(LONG_DRAFT);
   const out = applied(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 10, end: 1303 + 10, replacement: '戊' });
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished', 'current+finished']);
 });
 
@@ -231,7 +231,7 @@ test('long mode R1/R5: whitespace typed between aligned paragraphs keeps every s
   const before = checkedLong(LONG_DRAFT);
   const out = applied(LONG_DRAFT, { kind: 'splice', side: 'target', start: 1302, end: 1302, replacement: ' ' });
   assert.equal(units(out).filter(r => r.trusted).length, 4);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), Array(4).fill('current+finished'));
 });
 
@@ -242,7 +242,7 @@ test('long mode R4: deleting one paragraph\'s translation keeps its source ancho
   assert.equal(units(out)[2].target, null);
   const { items } = L.segmentInputs(out);
   assert.deepEqual(items.map(x => x.pair.status), ['ready', 'ready', 'untranslated', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'current+finished', 'pending', 'current+finished']);
 });
 
@@ -258,7 +258,7 @@ test('long mode R3 with covering alignments: the kept list leaves a gap, and onl
   const inputs = L.segmentInputs(out);
   assert.equal(inputs.version, 'segmentation-v1-gaps');
   assert.deepEqual(inputs.items.map(x => x.pair.status), ['ready', 'needs_manual_split', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished']);
 });
 
@@ -495,4 +495,28 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
     check();
     doc.dispose();
   }
+});
+
+test('session release and grouped history preserve occurrence ids past the native undo limit', () => {
+  const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
+  const current = () => documentOf(doc.getSnapshot().draft);
+  const start = current().session.saveStateJson(true);
+  for (let i = 0; i < MAX_UNDO + 2; i++) {
+    const base = current().source;
+    doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
+  }
+  const end = current().session.saveStateJson(true);
+  assert.equal(current().stats.source_chars, MAX_UNDO + 4);
+  doc.undo();
+  assert.equal(current().session.saveStateJson(true), start);
+  assert.equal(doc.redo(), true);
+  assert.equal(current().session.saveStateJson(true), end);
+  const prior = current().session;
+  load(doc, { source: 'Other', target: '', direction: null, alignments: null });
+  assert.throws(() => prior.unitStats(), /freed/);
+  doc.undo();
+  assert.equal(current().session.saveStateJson(true), end);
+  const restored = current().session;
+  doc.dispose();
+  assert.throws(() => restored.unitStats(), /freed/);
 });

@@ -13,7 +13,7 @@ import type {
   ConsistencyScanResult,
 } from '../../lib/consistency-lqa';
 import {
-  reviewIndex,
+  resolveReviewWindow,
   focusedTermOrder,
   hasTargetedRepairCapability,
   hasTargetedReviewCapability,
@@ -591,7 +591,7 @@ export function RepairAction({ doc, snapshot, lang, pool, segmentIndex, targetSp
     && hasTargetedRepairCapability(snapshot.capabilities);
   const current = enabled && check && check.replacement === replacement && check.span.start === targetSpan.start
     && check.span.end === targetSpan.end && check.span.text === targetSpan.text
-    && reviewIndex(check.draft, check.index, snapshot.draft) === segmentIndex ? check : null;
+    && resolveReviewWindow(check.draft, check.index, snapshot.draft) === segmentIndex ? check : null;
   const pending = current && !current.answer ? current.abort : null;
   useEffect(() => () => pending?.abort(), [pending]);
   const preview = current?.answer?.ok ? current.answer.preview : null;

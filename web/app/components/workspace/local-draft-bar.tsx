@@ -54,10 +54,12 @@ function RecoveryList({
 export function LocalDraftBar({
   lang,
   quick = false,
+  saveStateText,
   localDraft,
 }: {
   lang: UiLanguage;
   quick?: boolean;
+  saveStateText?: string;
   localDraft: LocalDraftControls;
 }) {
   const ld = msg(lang).localDraft;
@@ -92,6 +94,7 @@ export function LocalDraftBar({
     <div className="local-draft-area" data-testid="local-draft-area">
       {!quick && (
         <div className="local-draft-bar">
+          <span className="manuscript-save-state" role="status">{saveStateText}</span>
           <label className="inline-check local-draft-toggle">
             <input
               type="checkbox"
@@ -103,7 +106,7 @@ export function LocalDraftBar({
             <span>{ld.toggleLabel}</span>
           </label>
           {statusLine && (
-            <span className="local-draft-status" role="status" data-testid="local-draft-status">
+            <span className="local-draft-status" title={statusLine} role="status" data-testid="local-draft-status">
               {statusLine}
             </span>
           )}

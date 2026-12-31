@@ -10,7 +10,7 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { isLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { isLong, reviewAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
@@ -514,7 +514,7 @@ export function snapshotMatchesDocument(
   return snapshot.direction === directionOf(draft)
     && snapshot.source === draft.source
     && snapshot.target === draft.target
-    && sameAlignments(snapshot.alignments, draft.alignments)
+    && JSON.stringify(snapshot.alignments) === JSON.stringify(draft.alignments)
     && sameResolutions(snapshot.resolutions, resolutions);
 }
 

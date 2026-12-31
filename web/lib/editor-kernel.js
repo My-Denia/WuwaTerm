@@ -15,8 +15,8 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = 'b03eb7ae949207ef6a2ebdcf4769f0520308bc2c';
-export const STRUCTURE_KERNEL_WASM_SHA256 = '3237b4d1bc18337e1e735b986603dd608a50d353759fcef45bc123194559e6fc';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = '8e0a590c7f79d086d669e9da7730157ee97541ea';
+export const STRUCTURE_KERNEL_WASM_SHA256 = 'd2cb86c70669012db150609dcab39ced8c67597db0700d9b50cc0fa8d099e4d4';
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = /** @type {const} */ ([
   STRUCTURE_CHECK_VERSION,
@@ -83,17 +83,3 @@ function currentEditor() {
 }
 
 export const STATE_VERSION = 3;
-
-/**
- * @template Info
- * @param {string} source
- * @param {string} target
- * @param {object} fields
- * @param {string} key
- * @returns {[import('./wasm/index.mjs').ManuscriptSnapshot, Info]}
- */
-export function openManuscript(source, target, fields, key) {
-  const [snapshot, [info]] = editorKernel().manuscript(null, { op: 'open', source, target, ...fields, key });
-  if (!snapshot || !info) throw new Error('Missing manuscript snapshot');
-  return [snapshot, /** @type {Info} */ (info)];
-}

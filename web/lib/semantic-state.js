@@ -6,10 +6,10 @@
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
 import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
-import { reviewPositions } from './ownership.ts';
+import { documentOf } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
-import { emptyLong, reconcileLong, recordView, reviewIndex, segmentInputs } from './long-review.ts';
+import { emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
 import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
@@ -86,34 +86,24 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
   const inputs = segmentInputs(draft);
   const context = { draft, basis, features };
   const current = currentResults(draft, state.results);
-  const hasResults = state.results.length > 0;
-  const results = state.results;
-  // Whether any result region overlaps a query region, by side: sorted starts with a prefix maximum of ends, so a query is one
-  // binary search instead of a scan of every result for every segment.
-  const overlapIndex = side => {
-    const sorted = hasResults ? [...results].sort((a, b) => a.region[side].start - b.region[side].start || a.region[side].end - b.region[side].end) : [];
-    const starts = sorted.map(row => row.region[side].start);
-    const prefixMaxEnd = sorted.map(row => row.region[side].end);
-    for (let i = 1; i < prefixMaxEnd.length; i++) prefixMaxEnd[i] = Math.max(prefixMaxEnd[i - 1], prefixMaxEnd[i]);
+  // Windows are already in source order. Consume earlier result ranges
+  // once per side, including invalidated results that still mark an edit.
+  function overlapsResult(side) {
+    const ranges = state.results.map(r => r.region[side]).sort((a, b) => a.start - b.start);
+    let i = 0;
     return region => {
-      let lo = 0;
-      let hi = starts.length - 1;
-      let at = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (starts[mid] < region.end) { at = mid; lo = mid + 1; } else hi = mid - 1;
-      }
-      return at >= 0 && prefixMaxEnd[at] > region.start;
+      while (i < ranges.length && ranges[i].end <= region.start) i++;
+      return i < ranges.length && overlaps(ranges[i], region);
     };
-  };
-  const sourceOverlaps = overlapIndex('source');
-  const targetOverlaps = overlapIndex('target');
+  }
+  const sourceOverlaps = overlapsResult('source');
+  const targetOverlaps = overlapsResult('target');
   const items = inputs.items.map((item, index) => {
     const { pair, sourceCore: sCore, targetCore: tCore } = item;
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };
     const targetRegion = { start: pair.target.core_start, end: pair.target.core_end };
     const result = current.get(index) ?? null;
-    const edited = !result && hasResults && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
+    const edited = !result && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
     return {
       pair, sCore, tCore,
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
@@ -125,7 +115,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
 
 /** Place a returned segment on the current draft, preserving unrelated edits. */
 export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, doc, imported = false }) {
-  const index = reviewIndex(sentDoc, pair.index, current);
+  const index = resolveReviewWindow(sentDoc, pair.index, current);
   if (index === null) return null;
   const { range } = segmentInputs(current).items[index];
   const region = {
@@ -153,7 +143,7 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
  * Follow one edit (the drafts before and after it) with every live span and
  * region. Nothing is guessed: a span the edit touched becomes stale. The long
  * state is reconciled on every edit, including a direction or alignment change
- * that leaves both texts as they were (lib/long-review.ts reconcileLong).
+ * that leaves both texts as they were (lib/long-review.ts applyReviewEdit).
  * @param {any} state
  * @param {any} before
  * @param {any} after
@@ -165,7 +155,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
   const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
-    ? reconcileLong(state.long, before, after, splices) : state.long;
+    ? applyReviewEdit(state.long, before, after, splices) : state.long;
   if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
   const s = reviewEdits(before.source, after.source, splices?.source);
   const t = reviewEdits(before.target, after.target, splices?.target);
@@ -179,7 +169,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
       const retained = pairing === 'confirm'
         ? new Set([...currentResults(after, state.results).values()].map(r => r.id))
         : new Set([...currentResults(before, state.results)]
-          .filter(([index]) => reviewIndex(before, index, after) !== null).map(([, r]) => r.id));
+          .filter(([index]) => resolveReviewWindow(before, index, after) !== null).map(([, r]) => r.id));
       if (retained.size !== state.results.length) return {
         ...state, long,
         results: state.results.map(r => retained.has(r.id) ? r : { ...r, invalid: true }),
@@ -192,7 +182,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
     if (!edits.length) return null;
     const spans = state.results.map(r => r.region[side]);
     for (const p of state.placed) for (const key of keys) if (p.live[key]) spans.push(p.live[key]);
-    const moved = reviewPositions(edits, spans.map(span => [span.start, span.end]));
+    const moved = documentOf(after).query({ op: 'review_positions', edits, ranges: spans.map(span => [span.start, span.end]) });
     return new Map(spans.map((span, i) => [span, moved[i]]));
   };
   const source = project('source', s, ['source_span']);

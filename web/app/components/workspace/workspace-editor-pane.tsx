@@ -39,7 +39,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   sendUserMemoryReferences: s.sendUserMemoryReferences,
   usePrecedents: s.usePrecedents,
   draft: s.draft,
-  choices: s.choices,
   reports: s.reports,
   historyLength: s.history.length,
   documentCheckpoint: s.documentCheckpoint,
@@ -460,7 +459,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const canResumeRun = useWorkbenchSelector(doc, useCallback(() => doc.canResumeTranslateRun(), [doc]));
   const userMemoryContextOn = sharingSupported(snapshot.capabilities);
   const {
-    draft, choices, reports, historyLength, documentCheckpoint,
+    draft, reports, historyLength, documentCheckpoint,
     phase, translating, error,
     translationStream, redoCount, structuredFormat, lastAutoPropagate,
   } = snapshot;
@@ -544,25 +543,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     ? ({ exact: m.translation.kindExact, fuzzy: m.translation.kindFuzzy, noop: m.translation.kindNoop, llm: m.translation.kindLlm })[quickResult.kind]
     : null;
 
-  const [legendState, setLegendState] = useState<{ resetSignal: number; visible: boolean }>({
-    resetSignal: snapshot.resetSignal,
-    visible: false,
-  });
-  const highlightsReady = sourceHighlights !== null && targetHighlights !== null;
-  const resolvedLegendVisible = (sourceHighlights?.length ?? 0) > 0 || (targetHighlights?.length ?? 0) > 0;
-  useEffect(() => {
-    if (!quick && !highlightsReady) return;
-    const nextVisible = quick ? false : resolvedLegendVisible;
-    const frame = requestAnimationFrame(() => {
-      setLegendState(prev => (prev.resetSignal === snapshot.resetSignal && prev.visible === nextVisible
-        ? prev
-        : { resetSignal: snapshot.resetSignal, visible: nextVisible }));
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [quick, snapshot.resetSignal, highlightsReady, resolvedLegendVisible]);
-  const cachedLegendVisible = legendState.resetSignal === snapshot.resetSignal ? legendState.visible : false;
-  const showHighlightLegend = !quick && (highlightsReady ? resolvedLegendVisible : cachedLegendVisible);
-
+  const showHighlightLegend = !!(sourceHighlights?.length || targetHighlights?.length || omittedHighlights);
   const lastSide = useRef<'source' | 'target'>('source');
   const promptRefsToggle = (
     <label className="inline-check prompt-refs-toggle">
@@ -744,9 +725,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
     if (event.target.closest('#review-target, [data-editor-id="review-target"]')) lastSide.current = 'target';
     if (event.target.closest('#review-source, [data-editor-id="review-source"]')) lastSide.current = 'source';
   }}>
-    {!quick && !latest && !source.trim() && !target.trim() && choices.length === 0 && (
-      <p className="track-note">{m.review.emptyGuide}</p>
-    )}
     <form onKeyDown={quick ? event => {
       if (event.defaultPrevented || event.key !== 'Enter' || !(event.metaKey || event.ctrlKey) || event.altKey || event.shiftKey
         || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || (event.target as HTMLElement).id !== 'review-source') return;
@@ -764,20 +742,26 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       if (!target.trim()) event.currentTarget.querySelector('#review-target')?.scrollIntoView({ block: 'nearest' });
       onTranslate();
     } : onSubmit}>
-      {!quick && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>{inspect}{tools}</div>}
-      {showHighlightLegend && (
-        <div className="highlight-legend" role="note" aria-label={w.highlightLegendAria}>
-          <span className="legend-dot legend-term">{w.highlightLegendTerm}</span>
-          <span className="legend-dot legend-conflict">{w.highlightLegendConflict}</span>
-          <span className="legend-dot legend-structure">{w.highlightLegendStructure}</span>
-          <span className="legend-dot legend-semantic">{w.highlightLegendSemantic}</span>
-          {omittedHighlights > 0 && (
-            <span className="highlight-cap-notice" data-testid="highlight-cap-notice">
-              {fill(w.highlightCapNotice, { cap: WORKSPACE_HIGHLIGHT_CAP, n: omittedHighlights })}
-            </span>
-          )}
-        </div>
-      )}
+      {!quick && <div className="editor-toolbar" role="group" aria-label={w.editorToolbarAria}>
+        {inspect}{tools}
+        {omittedHighlights > 0 && <span className="highlight-cap-notice" data-testid="highlight-cap-notice">
+          {fill(w.highlightCapNotice, { cap: WORKSPACE_HIGHLIGHT_CAP, n: omittedHighlights })}
+        </span>}
+        {showHighlightLegend && <details className="highlight-legend">
+          <summary aria-label={w.highlightLegendAria} title={w.highlightLegendAria}>
+            <span aria-hidden="true" className="legend-dot legend-term" />
+            <span aria-hidden="true" className="legend-dot legend-conflict" />
+            <span aria-hidden="true" className="legend-dot legend-structure" />
+            <span aria-hidden="true" className="legend-dot legend-semantic" />
+          </summary>
+          <div role="note" aria-label={w.highlightLegendAria}>
+            <span className="legend-dot legend-term">{w.highlightLegendTerm}</span>
+            <span className="legend-dot legend-conflict">{w.highlightLegendConflict}</span>
+            <span className="legend-dot legend-structure">{w.highlightLegendStructure}</span>
+            <span className="legend-dot legend-semantic">{w.highlightLegendSemantic}</span>
+          </div>
+        </details>}
+      </div>}
       {userMemoryContextOn && snapshot.sendUserMemoryReferences && (
         <p className="local-reference-notice" role="status">
           {lang === 'zh' ? '翻译时会将命中的个人参考发送给当前后端和模型。' : 'Translation will send matching personal references to the current backend and model.'}
@@ -807,7 +791,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
               base: snapshot.editorWrite.base.source, edits: snapshot.editorWrite.edits.source, undo: snapshot.editorWrite.undo,
             }}
             rows={6}
-            placeholder={quick ? m.translation.placeholder : m.review.sourcePlaceholder}
+            placeholder={quick ? m.translation.placeholder : target ? m.review.sourcePlaceholder : m.review.emptyGuide}
             enhanced={!quick}
             highlights={sourceHighlights}
             preview={markdownPreview}
@@ -1012,7 +996,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       );
     })()}
     {!quick && <>
-      <p className="manuscript-save-state" role="status">{saveStateText}</p>
+      <LocalDraftBar lang={lang} localDraft={localDraft} saveStateText={saveStateText} />
       <div className="actions draft-actions">
         <div className="draft-primary-actions">
           {holdsWork && <>
@@ -1032,7 +1016,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
           {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
         </MoreActions>}
       </div>
-      <LocalDraftBar lang={lang} localDraft={localDraft} />
       {structuredFormat && structuredPillText && structuredExportLabel && (
         <div className="structured-format-bar" role="region" aria-label={m.structured.barAria} data-testid="structured-format-bar">
           <div className="structured-format-meta">
