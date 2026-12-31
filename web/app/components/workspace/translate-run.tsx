@@ -61,7 +61,8 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const input = useMemo(() => ({ draft, run }), [draft, run]);
   // Reading a large manuscript takes a while, so the page is shown first, also when it opens with one.
   const large = draft.source.length > LARGE || draft.target.length > LARGE;
-  const deferred = useDeferredValue(input, large ? { ...input, draft: EMPTY_DRAFT } : undefined);
+  const lagging = useDeferredValue(input, large ? { ...input, draft: EMPTY_DRAFT } : undefined);
+  const deferred = lagging.draft === draft || lagging.draft === EMPTY_DRAFT ? lagging : input;
   const blankLong = useMemo(
     () => !!deferred.draft.source.trim() && !deferred.draft.target.trim() && scalarLength(deferred.draft.source) > 2000,
     [deferred.draft],

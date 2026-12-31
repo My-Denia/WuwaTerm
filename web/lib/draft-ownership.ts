@@ -59,24 +59,66 @@ export function releaseDocument(draft: LocalDraft): void {
   delete draft[cursor];
 }
 
-// Crossing a file boundary destroys its native undo stack. Preserve only
-// distinct steps still reachable from the bounded editor history.
-export function closeFile(draft: LocalDraft, history: readonly { draft: LocalDraft }[]): void {
+// A stream or a grouped edit can outlive the native 50-step journal.
+// Checkpoints follow the immutable revision (including a dispatch mark),
+// and fall out of reach with the bounded editor history.
+const checkpoints = new WeakMap<object, Saved>();
+
+function save(doc: Document): Saved {
+  let saved = checkpoints.get(doc.revision);
+  if (!saved) {
+    doc.restore();
+    saved = {
+      json: doc.session.saveStateJson(true),
+      protection: doc.restoredProtection ? doc.session.protection(null, false, true) as object[] : undefined,
+    };
+    checkpoints.set(doc.revision, saved);
+  }
+  return saved;
+}
+
+export function checkpointGroup(draft: LocalDraft) {
+  save(documentOf(draft));
+}
+
+type History = readonly { draft: LocalDraft }[];
+
+// Preserve older UI entries only when another native change could evict
+// them. Ordinary typing drops the oldest UI entry at the same time.
+export function protectHistory(draft: LocalDraft, history: History, limit: number, grouping: boolean) {
+  const current = draft[cursor];
+  if (!(current instanceof Document) || current.depth < limit) return;
+  const first = !grouping && history.length === limit ? 1 : 0;
+  for (let i = first; i < history.length; i++) {
+    const doc = history[i]!.draft[cursor];
+    if (!(doc instanceof Document) || doc.owner !== current.owner) continue;
+    if (current.depth - doc.depth < limit) break;
+    if (checkpoints.has(doc.revision)) continue;
+    try { save(doc); } finally { current.restore(); }
+  }
+}
+
+export function restoreDocument(draft: LocalDraft) {
+  const doc = documentOf(draft);
+  try {
+    doc.restore();
+  } catch (error) {
+    const saved = checkpoints.get(doc.revision);
+    if (!saved || !(error instanceof Error) || !/unknown undo step|nothing to undo|nothing to redo/.test(error.message)) throw error;
+    Object.defineProperty(draft, cursor, { configurable: true, value: saved });
+    documentOf(draft);
+  }
+}
+
+// Serialize the remaining reachable positions before relinquishing a file.
+export function closeFile(draft: LocalDraft, history: History): void {
   const current = draft[cursor];
   if (!(current instanceof Document) || !current.owner.handle) return;
-  const saved = new Map<number, Saved>();
   try {
     for (const entry of [{ draft }, ...history.slice().reverse()]) {
       const doc = entry.draft[cursor];
       if (!(doc instanceof Document) || doc.owner !== current.owner) continue;
-      if (!saved.has(doc.step)) {
-        doc.restore();
-        saved.set(doc.step, {
-          json: doc.session.saveStateJson(true),
-          protection: doc.restoredProtection ? doc.session.protection(null, false, true) as object[] : undefined,
-        });
-      }
-      Object.defineProperty(entry.draft, cursor, { configurable: true, value: saved.get(doc.step) });
+      Object.defineProperty(entry.draft, cursor, { configurable: true, value: save(doc) });
     }
   } finally {
     current.free();

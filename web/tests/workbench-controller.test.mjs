@@ -2713,3 +2713,31 @@ test('manual correspondence binds the confirmed occurrence to the same scope on 
     doc.dispose();
   }
 });
+
+test('a stream longer than native history can be undone, redone and switched out', async () => {
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript',
+    streamPost: async (_, body) => documentResponse(body, (_, unit, i) => 'Answer ' + i),
+  });
+  const source = Array.from({ length: MAX_UNDO + 2 }, (_, i) => '段' + i + '甲'.repeat(990) + '。').join('\n\n');
+  doc.editText('source', source);
+  const state = () => documentOf(doc.getSnapshot().draft).session.saveStateJson(true);
+  const start = state();
+  doc.startTranslateRun();
+  await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
+  assert.ok(documentOf(doc.getSnapshot().draft).step > MAX_UNDO);
+  const end = state();
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.target, '');
+  assert.equal(state(), start);
+  assert.equal(doc.redo(), true);
+  assert.equal(state(), end);
+  doc.replaceWithText('Other');
+  doc.undo();
+  assert.equal(state(), end);
+  doc.undo();
+  assert.equal(state(), start);
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '');
+  doc.dispose();
+});

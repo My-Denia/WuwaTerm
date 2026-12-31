@@ -17,12 +17,12 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, restoreDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
-import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
+import { currentResults, emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
 import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts';
 import { spliceOccurrence } from './target-revision.js';
@@ -72,7 +72,14 @@ function keptPick(state: Pick<WorkbenchSnapshot, 'workspaceMode' | 'draft'>): Dr
   return state.workspaceMode === 'quick' ? state.draft.direction : null;
 }
 
-export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = '', pairing?: PairAction): void {
+function checkedBeforePairing({ draft, semantic }: WorkbenchSnapshot) {
+  if (!semantic.results.length) return;
+  reviewOrigins(draft);
+  return currentResults(draft, semantic.results);
+}
+
+export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = '', pairing?: PairAction,
+  checked?: ReturnType<typeof currentResults>): void {
   const state = host.getState();
   const before = state.draft;
   const { history } = host.pushUndo();
@@ -80,9 +87,10 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
+  if (!pairing && next.source === before.source && next.target === before.target) checked = checkedBeforePairing(state);
   if (next.alignments?.length && next.alignments !== before.alignments) startDocument(next);
   else followDraft(before, next);
-  const nextSemantic = mapSemanticEdit(state.semantic, before, next, undefined, pairing) as SemanticState;
+  const nextSemantic = mapSemanticEdit(state.semantic, before, next, undefined, pairing, checked) as SemanticState;
   host.setState({
     history,
     phase: 'idle',
@@ -241,6 +249,7 @@ export function recordAlignment(
     host.setState({ notice: both ? 'alignmentHint' : 'selectSourceFirst' });
     return false;
   }
+  const checked = checkedBeforePairing(host.getState());
   const next: Draft = { ...draft, alignments: null };
   try {
     setDocument(next, action === 'confirm' ? doc.change({ op: 'confirm_order' })
@@ -252,7 +261,7 @@ export function recordAlignment(
   editDraft(host, next, {
     confirm: 'alignmentRecorded', order: 'alignmentRecorded', align: 'alignmentRecorded', release: 'alignmentRemoved',
     pending: 'alignmentWaiting', omit: 'alignmentSkipped',
-  }[action], action);
+  }[action], action, checked);
   return true;
 }
 
@@ -478,7 +487,7 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
     reviewOrigins(state.draft);
   }
-  documentOf(step.draft).restore();
+  restoreDocument(step.draft);
   const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,

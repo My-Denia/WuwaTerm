@@ -416,20 +416,14 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     sourceRevision,
     targetRevision,
   }), [draft, structure, semantic, basis, reviewFeatures, current, judged, latest, longDocument, activeSemanticId, segmentPromptReferences, documentEpoch, sourceRevision, targetRevision]);
-  const deferred = useDeferredValue(deferredInput);
+  const lagging = useDeferredValue(deferredInput);
+  const deferred = lagging.draft === draft ? lagging : deferredInput;
   const reviewTabActive = !quick && activeTab === 'review';
   const isLargeDraft = source.length > LARGE_DOC_CHAR_THRESHOLD || target.length > LARGE_DOC_CHAR_THRESHOLD;
-  const deferredReviewDraft = useMemo<SegmentRowSnapshotStamp>(() => ({
+  const effectiveReviewDraft = useMemo<SegmentRowSnapshotStamp>(() => ({
     documentEpoch: deferred.documentEpoch, sourceRevision: deferred.sourceRevision, targetRevision: deferred.targetRevision,
     draft: deferred.draft,
   }), [deferred.documentEpoch, deferred.sourceRevision, deferred.targetRevision, deferred.draft]);
-  const [settledReviewDraft, setSettledReviewDraft] = useState(deferredReviewDraft);
-  useEffect(() => {
-    if (!reviewTabActive || !isLargeDraft) return;
-    const timer = setTimeout(() => setSettledReviewDraft(deferredReviewDraft), 150);
-    return () => clearTimeout(timer);
-  }, [reviewTabActive, isLargeDraft, deferredReviewDraft]);
-  const effectiveReviewDraft = isLargeDraft || !reviewTabActive ? settledReviewDraft : deferredReviewDraft;
   const layer1 = useMemo(
     () => (quick ? EMPTY_LAYER1 : structureViews(deferred.draft, deferred.structure)),
     [quick, deferred.draft, deferred.structure],
@@ -497,22 +491,28 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       termbaseEntries: termbase.termbaseEntries,
       officialTerms: knownOfficialTerms,
     };
-    void scanConsistencyLqa(scanKey.draft, {
-      termbaseEntries: scanKey.termbaseEntries,
-      officialTerms: scanKey.officialTerms,
-      signal: abort.signal,
-    }).then(result => {
-      if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
-      setConsistencyState({ status: 'ready', ...scanKey, result });
-    }).catch(() => {
-      if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
-      setConsistencyState({ status: 'error', ...scanKey });
-    });
+    const scan = () => {
+      if (doc.getSnapshot().draft !== scanKey.draft) return;
+      void scanConsistencyLqa(scanKey.draft, {
+        termbaseEntries: scanKey.termbaseEntries,
+        officialTerms: scanKey.officialTerms,
+        signal: abort.signal,
+      }).then(result => {
+        if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
+        setConsistencyState({ status: 'ready', ...scanKey, result });
+      }).catch(() => {
+        if (abort.signal.aborted || consistencySeqRef.current !== seq) return;
+        setConsistencyState({ status: 'error', ...scanKey });
+      });
+    };
+    const timer = isLargeDraft ? setTimeout(scan, 150) : undefined;
+    if (!isLargeDraft) scan();
     return () => {
+      clearTimeout(timer);
       abort.abort();
     };
   }, [
-    shouldScheduleConsistency,
+    shouldScheduleConsistency, doc, isLargeDraft,
     scanRetry,
     effectiveReviewDraft,
     termbase.termbaseEntries,

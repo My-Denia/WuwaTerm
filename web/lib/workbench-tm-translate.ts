@@ -3,7 +3,7 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, documentOf, isTranslated, planOf,
+  canTranslatePart, checkpointGroup, documentOf, isTranslated, planOf, releaseDocument, sameSession,
   sameOwnershipForPairing, setDocument, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
@@ -311,6 +311,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const workingDraft = staged ? staged.draft : latest;
     const kind = translationKind(segKind);
     const references = promptReferencesOn(curState) ? resolvePromptReferences(segPromptRefs, kind) : null;
+    const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
+    if (editedSince) checkpointGroup(latest);
     const before = documentOf(workingDraft);
     const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction));
@@ -332,7 +334,6 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     setDocument(nextDraft, landed);
     const delivery = references && receiptAt(nextDraft, unitCore.start);
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
-    const editedSince = !staged && (latest.target !== plan.expectedTarget || latest.source !== plan.source);
     if (editedSince) plan.edited = true;
     plan.source = nextDraft.source;
     if (!staged) plan.expectedTarget = nextTarget;
@@ -507,11 +508,17 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   }
 }
 
-function emptyTranslation(draft: Draft): Draft {
+function emptyTranslation(draft: Draft, staged = false): Draft {
   const blank = { ...draft, target: '', alignments: null };
-  const copy = Document.open(draft.source, draft.target, { state: JSON.parse(documentOf(draft).session.saveStateJson(true)) });
-  setDocument(blank, copy.change({ op: 'replace_target', target: '', units: [] }, blank, null));
-  return blank;
+  const live = documentOf(draft);
+  const doc = staged ? Document.open(draft.source, draft.target, { state: JSON.parse(live.session.saveStateJson(true)) }) : live;
+  try {
+    setDocument(blank, doc.change({ op: 'replace_target', target: '', units: [] }, blank, null));
+    return blank;
+  } catch (error) {
+    if (staged) doc.free();
+    throw error;
+  }
 }
 
 /**
@@ -527,13 +534,17 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
     && await startIncrementalTmTranslateRun(host, draft, tmEntries, true)) return;
-  const blank = emptyTranslation(draft);
-  const built = buildTranslatePlan(host, blank);
-  if (!built) return;
-  built.plan.staged = { draft: blank, base: draft };
-  built.plan.expectedTarget = draft.target;
-  host.rt.translateRun = built.plan;
-  beginTranslateBatch(host, built);
+  const blank = emptyTranslation(draft, true);
+  try {
+    const built = buildTranslatePlan(host, blank);
+    if (!built) return;
+    built.plan.staged = { draft: blank, base: draft };
+    built.plan.expectedTarget = draft.target;
+    host.rt.translateRun = built.plan;
+    beginTranslateBatch(host, built);
+  } finally {
+    if (host.rt.translateRun?.staged?.draft !== blank) releaseDocument(blank);
+  }
 }
 
 export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
@@ -549,6 +560,7 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
 
   const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
+  checkpointGroup(d);
   host.rt.translateRun = built.plan;
   const serial = host.commit({
     ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d) } : {}),
@@ -576,6 +588,7 @@ async function startIncrementalTmTranslateRun(
     && host.rt.tmPrepareGeneration === prepGen
     && host.rt.documentEpoch === epoch
     && host.getState().draft === startDraft;
+  let preview: Draft | undefined;
   host.setState({ tmPreparing: true });
 
   try {
@@ -599,7 +612,8 @@ async function startIncrementalTmTranslateRun(
       nextSource: string | null;
     };
 
-    const base = replaceAll ? emptyTranslation(startDraft) : startDraft;
+    if (replaceAll) preview = emptyTranslation(startDraft, true);
+    const base = preview ?? startDraft;
     const slots = memorySlots(base);
     const candidates: CandidateUnit[] = slots.flatMap(({ index, aligned, sourceText, targetSpan }) =>
       aligned && !targetSpan ? [{
@@ -635,21 +649,6 @@ async function startIncrementalTmTranslateRun(
         }
       }
     }
-
-    // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
-    // still says what was looked up.
-
-    const filled = reusedUnits.length
-      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))
-      : null;
-    if (reusedUnits.length && !filled) {
-      host.setState({ notice: 'sem:segmentApart' });
-      return true;
-    }
-    const updatedDraft = filled?.draft ?? base;
-    // A replacement starts from a different (empty) target. Its offsets
-    // cannot describe an edit of the previous translation.
-    const splices = filled && !replaceAll ? { target: filled.splices } : undefined;
 
     const curStructure = host.getState().structure;
     let structureCheckStatus: TmRunReceipt['structureCheckStatus'] = 'skipped';
@@ -745,6 +744,25 @@ async function startIncrementalTmTranslateRun(
         }
       }
     }
+
+    // No provisional write may reach the live session while the checks
+    // can still be cancelled or overtaken by another edit.
+    if (!live()) return true;
+    if (!replaceAll) checkpointGroup(startDraft);
+    // Replacing a whole translation starts from an empty one, also when the memory gives nothing back: the receipt
+    // still says what was looked up.
+
+    const filled = reusedUnits.length
+      ? adopt(base, reusedUnits.map(unit => ({ slot: slots[unit.segmentIndex]!, text: unit.targetText })))
+      : null;
+    if (reusedUnits.length && !filled) {
+      host.setState({ notice: 'sem:segmentApart' });
+      return true;
+    }
+    const updatedDraft = filled?.draft ?? base;
+    // A replacement starts from a different (empty) target. Its offsets
+    // cannot describe an edit of the previous translation.
+    const splices = filled && !replaceAll ? { target: filled.splices } : undefined;
 
     const demotedSegmentIndices = [...demotedSet].sort((a, b) => a - b);
     const tmReceipt: TmRunReceipt = {
@@ -874,6 +892,10 @@ async function startIncrementalTmTranslateRun(
     beginTranslateBatch(host, built);
     return true;
   } finally {
+    if (preview && !sameSession(preview, host.getState().draft)
+      && !(host.rt.translateRun?.staged && sameSession(preview, host.rt.translateRun.staged.draft))) {
+      releaseDocument(preview);
+    }
     if (host.rt.tmPrepareAbort === abort) host.rt.tmPrepareAbort = null;
     if (!host.rt.disposed && host.rt.tmPrepareGeneration === prepGen && host.getState().tmPreparing) {
       host.setState({ tmPreparing: false });

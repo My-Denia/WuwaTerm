@@ -1416,3 +1416,31 @@ test('matching a protected line or a memory entry does not reauthor another occu
   assert.deepEqual(body.done.map(row => row.origin), ['human', 'machine', 'machine']);
   assert.equal(reads, 0);
 });
+
+test('cancelled TM replacement releases its preview without touching the live session', async t => {
+  const { Document } = await import('../lib/ownership.ts');
+  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const { s1, s2, s3, entries } = buildEntries();
+  let proceed;
+  const pending = new Promise(resolve => { proceed = resolve; });
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript', initialCapabilities: [],
+    getTmEntries: () => entries, resolveTmAutoReuseBasis: async () => BASIS,
+    fetchCapabilities: () => pending,
+  });
+  doc.editText('source', [s1, s2, s3].join('\n\n'));
+  doc.editText('target', 'Keep this');
+  const live = documentOf(doc.getSnapshot().draft).session;
+  const opened = t.mock.method(Document, 'open');
+  const replacing = doc.replaceTranslationByRun();
+  await new Promise(setImmediate);
+  const preview = opened.mock.calls[0].result.session;
+  doc.undo();
+  proceed([]);
+  await replacing;
+  assert.throws(() => preview.unitStats(), /freed/);
+  assert.equal(documentOf(doc.getSnapshot().draft).session, live);
+  assert.equal(live.request({ op: 'text', side: 'target' }), 'Keep this');
+  doc.dispose();
+  assert.throws(() => live.unitStats(), /freed/);
+});

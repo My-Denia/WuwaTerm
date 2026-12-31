@@ -12,11 +12,11 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, protectHistory, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
-import { emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
+import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
 import { emptySemantic, mapSemanticEdit, reconcileState, semanticSegmentViews } from './semantic-state.js';
@@ -417,7 +417,13 @@ export class WorkbenchController {
   /** Abort all in-flight requests, clear timers, and prevent any late async commits. */
   dispose(): void {
     this.rt.disposed = true;
-    closeFile(this.state.draft, []);
+    const { draft, history, documentCheckpoint } = this.state;
+    const retained = [...history, ...this.rt.future];
+    if (documentCheckpoint) retained.push(documentCheckpoint.entry);
+    closeFile(draft, []);
+    for (const entry of retained) {
+      if (entry.draft !== draft) releaseDocument(entry.draft);
+    }
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
     this.stopDocumentWork();
     this.rt.importAttempt += 1;
@@ -479,6 +485,13 @@ export class WorkbenchController {
     }
     if (!changed) return;
     const next = { ...prev, ...patch };
+    if (next.draft !== prev.draft || next.semantic.long.records !== prev.semantic.long.records) {
+      captureChoiceBases(next.draft, next.semantic.long);
+    }
+    if (next.draft !== prev.draft) {
+      if (!sameSession(prev.draft, next.draft)) closeFile(prev.draft, [...next.history, ...this.rt.future]);
+      protectHistory(next.draft, next.history, MAX_UNDO, !!this.rt.translateRun || !!this.rt.activeTypingTx);
+    }
     this.state = next;
     for (const listener of this.listeners) listener();
     this.interruptRequests(prev, next);
@@ -571,12 +584,7 @@ export class WorkbenchController {
     this.rt.composition = null;
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
-    if (nextPatch.draft) {
-      if (nextPatch.draft !== this.state.draft && !sameSession(this.state.draft, nextPatch.draft)) {
-        closeFile(this.state.draft, [...this.state.history, ...this.rt.future]);
-      }
-      startDocument(nextPatch.draft);
-    }
+    if (nextPatch.draft) startDocument(nextPatch.draft);
     this.setState({
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),

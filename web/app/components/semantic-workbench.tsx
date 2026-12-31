@@ -225,7 +225,8 @@ export function SemanticWorkbench(props: Props) {
     structure,
     segmentPromptReferences: snapshot.segmentPromptReferences,
   }), [draft, semantic, basis, features, structure, snapshot.segmentPromptReferences]);
-  const deferred = useDeferredValue(displayInput);
+  const lagging = useDeferredValue(displayInput);
+  const deferred = lagging.draft === draft ? lagging : displayInput;
   const isDeferred = deferred !== displayInput;
   const deferredDraft = deferred.draft;
   const deferredSemantic = deferred.semantic;

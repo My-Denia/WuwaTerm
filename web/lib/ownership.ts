@@ -61,7 +61,7 @@ type Overview = Readonly<{
 type Texts = { source: string; target: string };
 
 type Command = Parameters<ManuscriptSessionHandle['request']>[0];
-type Session = { handle: ManuscriptSessionHandle | null; step: number };
+type Session = { handle: ManuscriptSessionHandle | null; step: number; revision?: object };
 
 export class Document {
   readonly source: string;
@@ -73,6 +73,7 @@ export class Document {
   readonly restoredProtection: boolean;
   readonly review?: ManuscriptStep['review'];
   readonly step: number;
+  readonly depth: number;
   readonly owner: Session;
 
   private constructor(texts: Texts, owner: Session, previous?: Document, op?: string, step?: ManuscriptStep, token?: unknown) {
@@ -80,16 +81,19 @@ export class Document {
     this.target = texts.target;
     this.request = token;
     this.owner = owner;
+    this.depth = (previous?.depth ?? 0) + Number(!!step && step.step_id !== owner.step);
     this.step = owner.step = step?.step_id ?? owner.step;
     this.review = step?.review;
-    this.revision = op === 'mark' && previous ? previous.revision : {};
+    this.revision = owner.revision = op === 'mark' && previous ? previous.revision : {};
     this.stats = this.session.unitStats();
     this.info = this.session.info();
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
     this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')
       || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
   }
+  get current() { return this.step === this.owner.step && this.revision === this.owner.revision; }
   get session() {
+    if (!this.current) throw new Error('Stale manuscript revision');
     if (!this.owner.handle) throw new Error('Closed manuscript');
     return this.owner.handle;
   }
@@ -111,10 +115,14 @@ export class Document {
   // A read of a deferred view never undoes an edit.
   restore() {
     const { owner, step } = this;
+    const handle = owner.handle;
+    if (!handle) throw new Error('Closed manuscript');
     if (owner.step > step) {
-      owner.step = (owner.step === step + 1 ? this.session.undo() : this.session.undoTo(step)).step_id;
+      owner.step = (owner.step === step + 1 ? handle.undo() : handle.undoTo(step)).step_id;
     }
-    while (owner.step < step) owner.step = this.session.redo().step_id;
+    while (owner.step < step) owner.step = handle.redo().step_id;
+    if (owner.step !== step) throw new Error('Unreachable manuscript revision');
+    owner.revision = this.revision;
   }
 
   static open(source: string, target: string, fields: { state?: object; [key: string]: unknown }) {

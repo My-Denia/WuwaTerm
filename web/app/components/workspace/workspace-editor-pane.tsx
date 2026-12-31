@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
 import { documentOf, hasDocument } from '../../../lib/draft-ownership';
@@ -156,9 +156,9 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.focus({ preventScroll: true });
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
-  const shown = useDeferredValue(draft);
+  const shown = draft;
   const { proposed, unresolved, omitted } = documentOf(shown).overview;
-  const busy = disabled || shown !== draft;
+  const busy = disabled;
   type Side = 'source' | 'target';
   type Range = [number, number];
   const layout = useMemo(() => open ? documentOf(shown).query<{
