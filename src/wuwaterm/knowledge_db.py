@@ -2305,20 +2305,8 @@ class KnowledgeBaseReader:
         if not text or not text.strip() or (category_filter is not None and not category_filter):
             return empty_details
 
-        # Phase 1 + 2: one pass of bounded per-probe SQLite FTS5 discovery plus
-        # the evidence of every entity those probes kept.
         alias_hits, supplements = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
-        fts_probes = extract_fts_probes(text)
-        fts_probe_spans_map = dict(fts_probes)
-        per_probe_limit = max(max(max_candidates, 8) * 4, 32)
-        existing_tier0_entities = {eid for eid, *_ in alias_hits} | {eid for eid, *_ in short_hits}
-        _, fts_hits = self._query_fts_batched(
-            text, fts_probes, per_probe_limit=per_probe_limit,
-            existing_tier0_entities=existing_tier0_entities, categories=category_filter,
-            include_gloss=not prose_translation,
-        )
-
         raw_hits: list[_RawChannelHit] = [
             *(
                 _RawChannelHit(eid, surf, "lexical_alias", rank, 0, spans, tier, None, (surf,), akind)
@@ -2328,11 +2316,23 @@ class KnowledgeBaseReader:
                 _RawChannelHit(eid, surf, "short_ngram", rank, 0, spans, None, None, (surf,))
                 for rank, (eid, surf, spans) in enumerate(short_hits, start=1)
             ),
-            *(
+        ]
+
+        # Only standalone queries use partial and gloss evidence. Keep FTS
+        # contributions out of exact prompt hits before scores and spans merge.
+        fts_probe_spans_map: dict[str, tuple[tuple[int, int], ...]] = {}
+        if not prompt_injection:
+            fts_probes = extract_fts_probes(text)
+            fts_probe_spans_map = dict(fts_probes)
+            _, fts_hits = self._query_fts_batched(
+                text, fts_probes, per_probe_limit=max(max_candidates, 8) * 4,
+                existing_tier0_entities={hit.entity_id for hit in raw_hits},
+                categories=category_filter, include_gloss=not prose_translation,
+            )
+            raw_hits.extend(
                 _RawChannelHit(eid, surf, "fts5_trigram", rank, tier, spans, None, bm25, probes)
                 for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
-            ),
-        ]
+            )
 
         # Stage 2: Entity-level evidence-tier truncation BEFORE any span/score merge.
         best_tier_by_entity: dict[str, int] = {}
