@@ -576,6 +576,16 @@ def test_review_scanner_contract_and_error_handling() -> None:
     assert [m.source for m in v1_mentions] == ["声骸", "声骸"]
 
 
+def test_personal_translation_memory_pyo3_round_trip() -> None:
+    mod = _require_native_module()
+    assert "wuwaterm-tm-v1" in mod.KERNEL_CAPABILITIES
+    raw = (ROOT / "crates/wuwaterm-text-kernel/tests/tm-v1.json").read_bytes().decode()
+    parsed = json.loads(mod.tm_dispatch(json.dumps({"op": "parse", "raw": raw})))
+    assert parsed == {"ok": True, "data": json.loads(raw)}
+    request = json.dumps({"op": "format", "file": parsed["data"]})
+    assert json.loads(mod.tm_dispatch(request)) == {"ok": True, "data": raw}
+
+
 def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
     """Verify `structured-formats-v1` golden fixtures and limits via PyO3."""
     mod = _require_native_module()
