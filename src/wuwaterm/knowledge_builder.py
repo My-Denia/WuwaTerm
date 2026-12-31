@@ -46,6 +46,7 @@ from .domain_knowledge import (
     is_homograph_risk_surface,
     is_single_cjk_char,
     is_single_latin_word,
+    latin_content_words,
 )
 from .knowledge_archive import (
     ArchiveExtractionResult,
@@ -885,13 +886,34 @@ def extract_knowledge_records(
             target_id = f"term:{term_id}"
             if target_id not in entities:
                 continue
-            aliases.append(AliasSpec(target_id, surface, lang_code, "te_anchor"))
             if src_entity_id is not None and src_entity_id != target_id:
                 relations.append(
                     RelationSpec(
                         src_entity_id, "mentions_term", target_id, source_file, f"{text_key}:{term_id}"
                     )
                 )
+
+            # A link still establishes a mention even if its display text
+            # is a template or a narrative reference rather than a name.
+            if "{" in surface or "}" in surface:
+                continue
+            if lang_code == "en":
+                if surface == surface.lower():
+                    continue
+                name = entities[target_id].en
+                words = latin_content_words(name)
+                initials = "".join(word[0] for word in words)
+                acronym = len(initials) > 1 and surface.casefold() == initials
+                if (
+                    surface.casefold() != name.casefold()
+                    and not acronym
+                    and set(words).isdisjoint(latin_content_words(surface))
+                ):
+                    aliases.append(
+                        AliasSpec(target_id, surface, lang_code, "te_anchor_ctx", "official_derived")
+                    )
+                    continue
+            aliases.append(AliasSpec(target_id, surface, lang_code, "te_anchor"))
 
     observe_cancellation(check_cancelled)
     seen_context_keys: set[str] = set()
