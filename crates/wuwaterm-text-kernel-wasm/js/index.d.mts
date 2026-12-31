@@ -611,6 +611,21 @@ export interface ManuscriptEdit extends SelectionRange {
   pasted?: boolean;
   inferred?: boolean;
 }
+export interface ManuscriptDeliveryItem {
+  index: number; id: string; source: ManuscriptSpan | null; target: ManuscriptSpan | null;
+}
+export interface ManuscriptDeliveryHints {
+  unchanged?: ManuscriptDeliveryItem;
+  repeated?: ManuscriptDeliveryItem & { focus: ManuscriptSpan };
+}
+export interface ManuscriptInfo extends ManuscriptDeliveryHints {
+  id: string; count: number; inferred: boolean; segmented: boolean;
+  linked: boolean; pending: boolean; resumable: boolean;
+}
+export interface ManuscriptOverview {
+  notices: { kind: string; first: number; last: number }[];
+  unresolved: number; omitted: number; proposed: number; insert: boolean; replace: boolean;
+}
 export interface ManuscriptStep {
   step_id: number;
   delta: {
@@ -620,6 +635,8 @@ export interface ManuscriptStep {
     removed_range?: ManuscriptSpan;
     inserted_count: number;
   };
+  /** Present after requesting a review partition. Re-read indices on structural change. */
+  review?: { changed_windows: number[]; window_count: number; window_structural_change: boolean };
   splices: ManuscriptEdit[];
 }
 export interface ManuscriptStats {
@@ -640,6 +657,9 @@ export class ManuscriptSessionHandle {
       receipt: string | null; previous: string | null; fillable: boolean };
   };
   reading(side: ManuscriptSide, at: number): [ManuscriptSpan, ManuscriptSpan] | null;
+  info(): ManuscriptInfo;
+  overview(): ManuscriptOverview;
+  deliveryCheck(): ManuscriptDeliveryHints;
   unitStats(): ManuscriptStats;
   reviewSlice(from: number, to: number, limit?: number, merge?: boolean): PairSegmentsWithGapsResult & {
     from: number; to: number; total: number; windows: [number, number, number, number][][] | null;
@@ -647,6 +667,7 @@ export class ManuscriptSessionHandle {
   };
   reviewHashes(from: number, to: number): [string, string][];
   reviewKeys(): (string | null)[];
+  reviewKeysForRanges(ranges: readonly (readonly [ManuscriptSpan, ManuscriptSpan])[]): (string | null)[];
   undo(): ManuscriptStep;
   redo(): ManuscriptStep;
   undoTo(stepId: number): ManuscriptStep;

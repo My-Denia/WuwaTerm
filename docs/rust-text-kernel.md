@@ -39,11 +39,31 @@ in application order and a unit delta. Python returns each splice as
 `(side, start, end, text)`. The journal retains 50 transactions. A new edit
 after undo discards the redo branch.
 
+Use `info()` for document identity, progress and any delivery hint.
+`delivery_check()` in Python and `deliveryCheck()` in JS return just the
+hint fields (`unchanged`, `repeated` with a focus span, or an empty object).
+`overview()` reports notices, unresolved work and available actions. These
+queries share the snapshot rules and cache their results until a change.
+
 `review_slice` and `reviewSlice` return the requested window range. Python
 uses the same pair tuples as `pair_segments`. The per-side SHA-256 hashes
 are available from `review_hashes` or `reviewHashes`. Use `review_keys` or
-`reviewKeys` for occurrence-sensitive dispatch. A missing key cannot certify
-a result after an edit. `save_state_json(draft)` and `saveStateJson(draft)`
+`reviewKeys` for all keys in the active partition. For individual requests,
+pass a list of `[[sourceStart, sourceEnd], [targetStart, targetEnd]]` pairs to
+`review_keys_for_ranges` or `reviewKeysForRanges`. The lookup leaves the
+partition and its cache intact. It locates ranges by index and hashes the
+selected text, identities and links. A partial source unit yields a missing
+key and cannot certify a result after an edit.
+
+Once a review partition is active, each edit, undo and redo includes
+`step.review` for its current limit and merge settings. `window_count` is the
+new total. If `window_structural_change` is true, discard the old window
+indices and request the visible slice again. Otherwise refresh only the
+zero-based indices in `changed_windows`. Later windows that only shifted
+retain their projections. Read current positions from the session when needed.
+`step.delta.changed_units` continues to index source occurrences.
+
+`save_state_json(draft)` and `saveStateJson(draft)`
 return the serialized translation state for the v8 container. Plans, file
 state, structural transactions and streaming deliveries can inspect the
 whole manuscript. Ordinary typing updates the touching records and the

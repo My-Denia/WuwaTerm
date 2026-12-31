@@ -313,9 +313,47 @@ def test_manuscript_session_typed_operations_and_state_roundtrip() -> None:
     assert session.review_slice(0, 1)["pairs"][0][1] == "untranslated"
     assert len(session.review_hashes(0, 1)[0][0]) == 64
     assert len(session.review_keys()) == 1
-    assert session.undo_to(0)["splices"] == [("source", 1, 2, "")]
+    assert session.info()["resumable"] and session.overview()["insert"]
+    assert session.delivery_check() == {}
+    assert session.review_keys_for_ranges([[[0, 3], [0, 0]]]) == session.review_keys()
+    assert session.review_keys_for_ranges([]) == []
+    undone = session.undo_to(0)
+    assert undone["review"] == {
+        "window_count": 1,
+        "changed_windows": [0],
+        "window_structural_change": False,
+    }
+    assert undone["splices"] == [("source", 1, 2, "")]
     assert session.save_state_json(True) == before
     assert session.redo()["step_id"] == step["step_id"]
     saved = session.save_state_json(False)
     restored = kernel.ManuscriptSession.from_v8_state("2" * 32, "甲乙🌙", "", saved)
     assert restored.save_state_json(False) == saved
+
+
+def test_manuscript_session_delivery_hints_follow_edits() -> None:
+    kernel = pytest.importorskip("_wuwaterm_text_kernel")
+    text = "同" * 32
+    session = kernel.ManuscriptSession.open_json(
+        json.dumps(
+            {
+                "op": "open",
+                "key": "1" * 32,
+                "source": text,
+                "target": text,
+                "units": [
+                    {"start": 0, "end": 32, "left": 0, "right": 32, "drafted": True}
+                ],
+            }
+        )
+    )
+    assert session.info()["unchanged"]["target"] == [0, 32]
+    for op in ("info", "overview", "delivery_check"):
+        assert getattr(session, op)() == json.loads(
+            session.request_json(json.dumps({"op": op}))
+        )
+    session.edit_text("source", 32, 32, "新")
+    assert session.delivery_check() == {}
+    assert session.overview()["notices"] == [{"kind": "changed", "first": 1, "last": 1}]
+    session.undo()
+    assert session.delivery_check()["unchanged"] == session.info()["unchanged"]

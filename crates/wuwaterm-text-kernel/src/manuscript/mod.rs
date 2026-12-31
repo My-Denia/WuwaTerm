@@ -22,13 +22,14 @@ mod session;
 mod state;
 mod terms;
 
-pub use api::execute;
+pub use api::{DeliveryHints, DeliveryItem, ManuscriptInfo, execute};
 pub use edit::{Edit, EditDelta};
+pub use plan::{Notice, Overview};
 use protection::Detached;
 pub use protection::Direction;
 pub use review::{Cell, Pairing, ReviewLink};
 pub use review::{MemoryRow, ReviewSlice, UnitStats};
-pub use session::{Focus, ManuscriptSession, Splice, Step};
+pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step};
 pub type Span = [usize; 2];
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
@@ -100,6 +101,40 @@ struct Unit {
     s: Span,
     t: Option<Span>,
     record: Arc<Record>,
+}
+
+// Read the same manuscript rules from a snapshot or directly from the live
+// indexes. Only the current occurrence needs absolute coordinates.
+#[derive(Clone, Copy)]
+enum Units<'a> {
+    Flat(&'a [Unit]),
+    Indexed(&'a ManuscriptSession),
+}
+
+impl<'a> Units<'a> {
+    fn len(self) -> usize {
+        match self {
+            Self::Flat(rows) => rows.len(),
+            Self::Indexed(s) => s.unit_stats().total,
+        }
+    }
+    fn at(self, i: usize) -> std::borrow::Cow<'a, Unit> {
+        match self {
+            Self::Flat(rows) => std::borrow::Cow::Borrowed(&rows[i]),
+            Self::Indexed(s) => std::borrow::Cow::Owned(s.source_unit(i)),
+        }
+    }
+    fn iter(self) -> impl Iterator<Item = std::borrow::Cow<'a, Unit>> {
+        (0..self.len()).map(move |i| self.at(i))
+    }
+    fn range(self, [a, b]: Span) -> std::ops::Range<usize> {
+        match self {
+            Self::Flat(rows) => {
+                rows.partition_point(|u| u.s[1] <= a)..rows.partition_point(|u| u.s[0] < b)
+            }
+            Self::Indexed(s) => s.source_range([a, b]),
+        }
+    }
 }
 
 impl Unit {
@@ -424,7 +459,7 @@ impl Document {
 
     fn progress_summary(&self) -> ProgressCache {
         *self.progress_cache.get_or_init(|| {
-            let (pending, resumable, check) = self.progress();
+            let (pending, resumable, check) = self.progress(Units::Flat(&self.units));
             let mut linked_count = 0usize;
             let mut trusted_count = 0usize;
             for u in self.units.iter() {

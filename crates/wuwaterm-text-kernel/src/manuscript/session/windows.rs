@@ -60,6 +60,7 @@ struct Part {
     aligned: bool,
     crossed: bool,
     owner: Option<u32>,
+    trusted: bool,
     pieces: Vec<SegmentPair>,
 }
 
@@ -83,6 +84,8 @@ pub(super) struct ReviewTable {
     positions: [ChunkedOffsetIndex; 2],
     windows: Vec<Window>,
     dirty: BTreeSet<usize>,
+    changed: BTreeSet<Cursor>,
+    pub(super) invalid: bool,
     unpaired: bool,
     version: &'static str,
     merge: bool,
@@ -92,7 +95,7 @@ pub(super) struct ReviewTable {
 impl ReviewTable {
     fn new(s: &ManuscriptSession, limit: usize, merge: bool) -> Self {
         let doc = &s.doc;
-        let rows = s.snapshot().review_rows();
+        let rows = doc.rows_for(Units::Indexed(s));
         let unpaired = rows.is_empty();
         let (a, b) = (&doc.source, &doc.target);
         let (bounds, version) = if unpaired {
@@ -137,6 +140,7 @@ impl ReviewTable {
                 aligned,
                 crossed: row.is_some_and(|r| r.crossed),
                 owner,
+                trusted: false,
                 pieces: vec![],
             });
         }
@@ -148,6 +152,8 @@ impl ReviewTable {
             ],
             windows: vec![],
             dirty: BTreeSet::new(),
+            changed: BTreeSet::new(),
+            invalid: false,
             unpaired,
             version,
             merge,
@@ -156,7 +162,7 @@ impl ReviewTable {
         for i in 0..table.parts.len() {
             table.split(s, i);
         }
-        table.pack(0, table.parts.len());
+        table.pack(0, table.parts.len(), None);
         table
     }
 
@@ -170,6 +176,7 @@ impl ReviewTable {
         let source = region(&s.doc.source, a);
         let target = region(&s.doc.target, b);
         let part = &mut self.parts[i];
+        part.trusted = part.owner.is_some_and(|slot| s.unit(slot).trust());
         use PairStatus::{NeedsManualSplit, Ready, UnpairedTarget, Untranslated};
         let status = if source.core_start == source.core_end {
             UnpairedTarget
@@ -187,7 +194,7 @@ impl ReviewTable {
                     &chars(&s.doc.source, a),
                     &chars(&s.doc.target, b),
                     self.limit,
-                    part.owner.is_some_and(|slot| s.unit(slot).trust()),
+                    part.trusted,
                 );
                 return;
             }
@@ -219,7 +226,7 @@ impl ReviewTable {
         }
     }
 
-    fn pack(&mut self, from: usize, through: usize) -> usize {
+    fn pack(&mut self, from: usize, through: usize, mut delta: Option<&mut ReviewDelta>) -> usize {
         let start = self
             .windows
             .partition_point(|w| w.last.0 < from)
@@ -228,7 +235,7 @@ impl ReviewTable {
         let mut fresh = vec![];
         let mut stop = self.windows.len();
         while cursor.0 < self.parts.len() {
-            if cursor.0 > through {
+            if cursor.0 > through && !self.dirty.contains(&cursor.0) {
                 let j = self.windows.partition_point(|w| w.first < cursor);
                 if self.windows.get(j).is_some_and(|w| w.first == cursor) {
                     stop = j;
@@ -256,20 +263,32 @@ impl ReviewTable {
                     cursor = next;
                 }
             }
-            let cache = if cursor.0 < from {
-                self.windows
-                    .get_mut(start + fresh.len())
-                    .filter(|w| w.first == first && w.last == cursor)
-                    .and_then(|w| w.cache.take())
-            } else {
-                None
-            };
+            let index = start + fresh.len();
+            let mut cache = None;
+            if let Some(d) = delta.as_deref_mut() {
+                let old = self
+                    .windows
+                    .get_mut(index)
+                    .filter(|w| w.first == first && w.last == cursor);
+                if let Some(old) = old {
+                    if self.changed.range(first..=cursor).next().is_some() {
+                        d.changed_windows.push(index);
+                    } else {
+                        cache = old.cache.take();
+                    }
+                } else {
+                    d.window_structural_change = true;
+                }
+            }
             fresh.push(Window {
                 first,
                 last: cursor,
                 cache,
             });
             cursor = self.next(cursor);
+        }
+        if let Some(d) = delta {
+            d.window_structural_change |= fresh.len() != stop - start;
         }
         self.windows.splice(start..stop, fresh);
         cursor.0
@@ -291,9 +310,23 @@ impl ReviewTable {
         if self.parts.is_empty() || self.unpaired != unpaired {
             return false;
         }
-        let i = index
+        let mut i = index
             .partition_point(|r| r[1] <= edit.start)
             .min(self.parts.len() - 1);
+        // At an inline seam the editor may have extended the left owner.
+        // The old half-open directory alone would select its right neighbour.
+        let idx = if side == Source { source } else { target };
+        if i > 0
+            && edit.text.is_empty()
+            && edit.end > edit.start
+            && self.span(i, side)[0] == edit.start
+            && self.parts[i - 1]
+                .owner
+                .and_then(|slot| idx.span(slot))
+                .is_some_and(|span| span[1] >= edit.end)
+        {
+            i -= 1;
+        }
         let [a, b] = self.span(i, side);
         let old_end = edit.start + edit.text.chars().count();
         if old_end > b || edit.start < a {
@@ -301,6 +334,9 @@ impl ReviewTable {
         }
         let body = doc.body(side);
         let inserted = body.slice(edit.start..edit.end);
+        if inserted == edit.text.as_str() {
+            return true;
+        }
         let end = b.checked_add_signed(shift).unwrap();
         if self.unpaired {
             if edit.text.chars().any(ws)
@@ -320,7 +356,9 @@ impl ReviewTable {
                 .filter(|&c| c == '\n')
                 .take(2)
                 .count();
-            if adjacent_breaks >= 2 {
+            if adjacent_breaks >= 2
+                && !(edit.start > a && edit.end > edit.start && !ws(body.char(edit.start - 1)))
+            {
                 return false;
             }
         } else {
@@ -329,7 +367,6 @@ impl ReviewTable {
             if part.crossed {
                 return false;
             }
-            let idx = if side == Source { source } else { target };
             let Some(span) = idx.span(slot) else {
                 return false;
             };
@@ -348,22 +385,61 @@ impl ReviewTable {
             }
         }
         self.positions[side as usize].replace(i, 1, &[(i as u32, [a, end])], shift);
+        // Map the old split boundaries into the new local coordinates.
+        // A later fragment that only moved still owns its links and hashes.
+        let range = [edit.start - a, old_end - a];
+        for (j, piece) in self.parts[i].pieces.iter_mut().enumerate() {
+            if self.changed.contains(&(i, j)) {
+                continue;
+            }
+            let r = if side == Source {
+                &mut piece.source
+            } else {
+                &mut piece.target
+            };
+            if range[1] <= r.start {
+                *r = Region {
+                    start: r.start.checked_add_signed(shift).unwrap(),
+                    end: r.end.checked_add_signed(shift).unwrap(),
+                    core_start: r.core_start.checked_add_signed(shift).unwrap(),
+                    core_end: r.core_end.checked_add_signed(shift).unwrap(),
+                };
+            } else if range[0] < r.end {
+                self.changed.insert((i, j));
+            }
+        }
         self.dirty.insert(i);
         true
     }
 
-    fn refresh(&mut self, s: &ManuscriptSession) {
-        let dirty = std::mem::take(&mut self.dirty);
+    fn refresh(&mut self, s: &ManuscriptSession) -> ReviewDelta {
+        let mut delta = ReviewDelta::default();
+        let dirty: Vec<_> = self.dirty.iter().copied().collect();
         for &i in &dirty {
+            let old = std::mem::take(&mut self.parts[i].pieces);
+            let trusted = self.parts[i].trusted;
             self.split(s, i);
+            let part = &self.parts[i];
+            for (j, piece) in part.pieces.iter().enumerate() {
+                if trusted != part.trusted || old.get(j) != Some(piece) {
+                    self.changed.insert((i, j));
+                }
+            }
         }
-        // A changed window can already include later dirty regions.
         let mut next = 0;
         for i in dirty {
             if i >= next {
-                next = self.pack(i, i);
+                next = self.pack(i, i, Some(&mut delta));
             }
         }
+        self.dirty.clear();
+        self.changed.clear();
+        delta.changed_windows.dedup();
+        delta.window_count = self.windows.len();
+        if delta.window_structural_change {
+            delta.changed_windows.clear();
+        }
+        delta
     }
 
     fn pair(&self, index: usize) -> SegmentPair {
@@ -385,21 +461,20 @@ impl ReviewTable {
         if w.cache.is_none() {
             let a = [p.source.core_start, p.source.core_end];
             let b = [p.target.core_start, p.target.core_end];
-            let start = s.source_index.partition_point(|r| r[1] <= a[0]);
-            let end = s.source_index.partition_point(|r| r[0] < a[1]);
-            let mut doc = s.projection(Source, start, end.max(start));
-            // A visible run of pending rows can live in a mixed document.
-            doc.inferred &= self.unpaired;
-            let rows = doc.review_rows();
-            let (links, reasons, cuts) =
-                project_review_slice(&rows, &[p], self.merge && !(self.unpaired && doc.inferred))?;
-            let key = doc.review_keys(vec![[a, b]]).pop().unwrap();
+            let items = Units::Indexed(s);
+            let rows = s.doc.rows_in(items, items.range(a));
+            // Only a wholly inferred document delegates to sentence matching.
+            let explicit = !(self.unpaired && s.doc.inferred);
+            let (links, reasons, cuts) = project_review_slice(&rows, &[p], self.merge && explicit)?;
+            let key = s
+                .doc
+                .review_key(items, a, b, explicit, |_| review::links(&rows, a, b));
             w.cache = Some(Projection {
                 links: links.map(|mut l| l.pop().unwrap()).unwrap_or_default(),
                 key,
                 hashes: [
-                    protection::hash(&doc.source, a),
-                    protection::hash(&doc.target, b),
+                    protection::hash(&s.doc.source, a),
+                    protection::hash(&s.doc.target, b),
                 ],
                 reason: reasons[0],
                 cut: cuts[0],
@@ -410,6 +485,22 @@ impl ReviewTable {
 }
 
 impl ManuscriptSession {
+    pub(super) fn finish_review(&mut self) -> Option<ReviewDelta> {
+        let mut table = self.review.take()?;
+        let delta = if table.invalid {
+            table = ReviewTable::new(self, table.limit, table.merge);
+            ReviewDelta {
+                window_count: table.windows.len(),
+                window_structural_change: true,
+                changed_windows: vec![],
+            }
+        } else {
+            table.refresh(self)
+        };
+        self.review = Some(table);
+        Some(delta)
+    }
+
     fn with_review<T>(
         &mut self,
         limit: usize,
@@ -422,9 +513,8 @@ impl ManuscriptSession {
         let mut table = self
             .review
             .take()
-            .filter(|t| t.limit == limit && t.merge == merge)
+            .filter(|t| !t.invalid && t.limit == limit && t.merge == merge)
             .unwrap_or_else(|| ReviewTable::new(self, limit, merge));
-        table.refresh(self);
         let result = run(self, &mut table);
         self.review = Some(table);
         result
@@ -484,6 +574,35 @@ impl ManuscriptSession {
         })
     }
 
+    /// Range lookup is independent of the active review partition. A link
+    /// crossed by a unit outside the queried range cannot certify its interior.
+    pub fn review_keys_for_ranges(&self, ranges: &[[Span; 2]]) -> Vec<Option<String>> {
+        let explicit = !(self.stats.total == self.stats.pending && self.doc.inferred);
+        ranges
+            .iter()
+            .map(|&[s, t]| {
+                self.doc
+                    .review_key(Units::Indexed(self), s, t, explicit, |units| {
+                        units
+                            .filter_map(|i| {
+                                if self.crossed.get(i).copied().unwrap_or(false) {
+                                    return None;
+                                }
+                                let u = self.source_unit(i);
+                                review::link(
+                                    s,
+                                    t,
+                                    core(&self.doc.source, u.s)?,
+                                    core(&self.doc.target, u.t?)?,
+                                    u.trust(),
+                                )
+                            })
+                            .collect()
+                    })
+            })
+            .collect()
+    }
+
     pub fn review_keys(&mut self) -> Result<Vec<Option<String>>> {
         let (limit, merge) = self
             .review
@@ -531,8 +650,18 @@ mod tests {
             .as_ref()
             .unwrap()
             .as_ptr();
-        s.edit(Edit::text(Target, 560, 560, "x".into()), false)
+        let query = r#"{"op":"review_keys","ranges":[[[0,3],[0,3]]]}"#;
+        let reply: Vec<Option<String>> =
+            serde_json::from_str(&s.request_json(query).unwrap()).unwrap();
+        assert_eq!(reply, s.review_keys_for_ranges(&[[[0, 3], [0, 3]]]));
+        assert_eq!(s.review.as_ref().unwrap().windows.len(), 3);
+        let review = s
+            .edit(Edit::text(Target, 560, 560, "x".into()), false)
+            .unwrap()
+            .review
             .unwrap();
+        assert_eq!(review.changed_windows, [2]);
+        assert!(!review.window_structural_change);
         s.review_slice(0, 1).unwrap();
         let windows = &s.review.as_ref().unwrap().windows;
         assert_eq!(

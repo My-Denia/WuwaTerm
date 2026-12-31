@@ -41,10 +41,21 @@ pub struct Splice {
     pub text: String,
 }
 
+/// Relative to the last requested review partition. A structural change
+/// invalidates window indices, otherwise only the listed projections changed.
+#[derive(Debug, Default, Serialize)]
+pub struct ReviewDelta {
+    pub changed_windows: Vec<usize>,
+    pub window_count: usize,
+    pub window_structural_change: bool,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Step {
     pub step_id: u64,
     pub delta: EditDelta,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<ReviewDelta>,
     pub splices: Vec<Splice>,
 }
 
@@ -162,6 +173,10 @@ pub struct ManuscriptSession {
     source_index: ChunkedOffsetIndex,
     target_index: ChunkedOffsetIndex,
     linked: BTreeSet<usize>,
+    crossed: Vec<bool>,
+    summary: OnceLock<BTreeSet<usize>>,
+    info: OnceLock<ManuscriptInfo>,
+    overview: OnceLock<Overview>,
     trusted: [BTreeSet<usize>; 2],
     stats: UnitStats,
     review: Option<ReviewTable>,
@@ -231,6 +246,10 @@ impl ManuscriptSession {
             source_index: ChunkedOffsetIndex::new(&source),
             target_index: ChunkedOffsetIndex::new(&target),
             linked: BTreeSet::new(),
+            crossed: vec![],
+            summary: OnceLock::new(),
+            info: OnceLock::new(),
+            overview: OnceLock::new(),
             trusted: Default::default(),
             stats: UnitStats::default(),
             review: None,
@@ -262,6 +281,15 @@ impl ManuscriptSession {
         }
     }
 
+    pub(super) fn source_unit(&self, rank: usize) -> Unit {
+        self.unit(self.source_index.slot(rank))
+    }
+
+    pub(super) fn source_range(&self, [a, b]: Span) -> std::ops::Range<usize> {
+        self.source_index.partition_point(|r| r[1] <= a)
+            ..self.source_index.partition_point(|r| r[0] < b)
+    }
+
     fn projection(&self, side: Side, start: usize, end: usize) -> Document {
         let mut doc = self.doc.clone();
         doc.units = Arc::new(
@@ -285,9 +313,32 @@ impl ManuscriptSession {
         self.snapshot().save(draft)
     }
 
+    pub(super) fn summary_indices(&self) -> Option<impl Iterator<Item = usize> + '_> {
+        if self.stats.unlinked != 0 || !self.crossed.is_empty() || self.stats.orphans != 0 {
+            return None;
+        }
+        let indices = self.summary.get_or_init(|| {
+            (0..self.stats.total)
+                .filter(|&i| {
+                    let unit = self.source_unit(i);
+                    self.doc.summary_candidate(&unit)
+                })
+                .collect()
+        });
+        Some(indices.iter().copied())
+    }
+
     fn account(&mut self, slot: u32, add: bool) {
         let unit = self.unit(slot);
         self.stats.adjust(&unit, add);
+        if let Some(indices) = self.summary.get_mut() {
+            let i = self.source_index.rank(slot);
+            if add && self.doc.summary_candidate(&unit) {
+                indices.insert(i);
+            } else {
+                indices.remove(&i);
+            }
+        }
         if unit.trust() {
             for side in [Source, Target] {
                 let rank = self.index(side).rank(slot);
@@ -308,19 +359,36 @@ impl ManuscriptSession {
             ..Default::default()
         };
         self.linked.clear();
+        self.summary.take();
+        // A link belongs to a crossed run if either adjacent cut separates
+        // unequal sets of source and target occurrences. Typing preserves order.
+        self.crossed.clear();
+        let mut high = 0;
+        let mut open = false;
         self.trusted.iter_mut().for_each(BTreeSet::clear);
         for rank in 0..self.source_index.len() {
             let slot = self.source_index.slot(rank);
             if self.target_index.span(slot).is_some() {
+                high = high.max(self.target_index.rank(slot));
+                let next_open = high > self.linked.len();
+                if open || next_open {
+                    self.crossed.resize(rank + 1, false);
+                    self.crossed[rank] = true;
+                }
+                open = next_open;
                 self.linked.insert(rank);
             }
             self.account(slot, true);
         }
         self.stats.refresh(&self.doc);
-        self.review = None;
+        if let Some(review) = &mut self.review {
+            review.invalid = true;
+        }
     }
 
     fn swap_patch(&mut self, patch: &mut Patch, prepared: Option<Document>) {
+        self.info.take();
+        self.overview.take();
         if !patch.global {
             for &(slot, _) in &patch.records {
                 self.account(slot, false);
@@ -376,15 +444,17 @@ impl ManuscriptSession {
             if let Some(review) = &mut self.review {
                 let p = &patch.indexes[0];
                 let edit = &patch.splice[0];
-                if !review.edited(
-                    &self.doc,
-                    edit,
-                    -p.shift,
-                    &self.source_index,
-                    &self.target_index,
-                    self.stats.total == self.stats.pending,
-                ) {
-                    self.review = None;
+                if !review.invalid
+                    && !review.edited(
+                        &self.doc,
+                        edit,
+                        -p.shift,
+                        &self.source_index,
+                        &self.target_index,
+                        self.stats.total == self.stats.pending,
+                    )
+                {
+                    review.invalid = true;
                 }
             }
         }
@@ -527,7 +597,10 @@ impl ManuscriptSession {
                 let mut doc = self.snapshot();
                 let prior = doc.units.clone();
                 let splices = edits.iter().map(Splice::from).collect();
-                let delta = doc.edits(edits, &prior)?;
+                let delta = doc.edits(edits, &prior).inspect_err(|_| {
+                    // Discard speculative invalidations after rolling back the batch.
+                    self.finish_review();
+                })?;
                 let patch = self.install(doc, splices);
                 return Ok(self.commit(vec![patch], delta, None, false));
             }
@@ -596,6 +669,7 @@ impl ManuscriptSession {
         self.redo.clear();
         Step {
             step_id: self.step,
+            review: self.finish_review(),
             delta,
             splices: vec![],
         }
@@ -641,7 +715,7 @@ impl ManuscriptSession {
         changed.sort_unstable();
         changed.dedup();
         let delta = if let Some(before) = before {
-            edit::structural_delta(&before.units, &self.snapshot().units, &touched)
+            edit::structural_delta(Units::Flat(&before.units), Units::Indexed(self), &touched)
         } else {
             EditDelta {
                 changed_units: changed,
@@ -651,6 +725,7 @@ impl ManuscriptSession {
         };
         Ok(Step {
             step_id: self.step,
+            review: self.finish_review(),
             delta,
             splices,
         })
@@ -668,6 +743,7 @@ impl ManuscriptSession {
         self.journal.push_back(record);
         Ok(Step {
             step_id: self.step,
+            review: self.finish_review(),
             delta,
             splices,
         })

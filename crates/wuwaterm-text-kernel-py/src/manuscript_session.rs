@@ -1,7 +1,7 @@
 use super::format_segment_pairs;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use wuwaterm_text_kernel::manuscript::{
-    Direction, Edit, Focus, ManuscriptSession as Session, Origin, Side, Span, Step,
+    DeliveryHints, Direction, Edit, Focus, ManuscriptSession as Session, Origin, Side, Span, Step,
 };
 
 fn parse_side(s: &str) -> PyResult<Side> {
@@ -23,6 +23,13 @@ fn step(py: Python<'_>, result: Result<Step, String>) -> PyResult<Bound<'_, PyDi
     if let Some(span) = s.delta.removed_range {
         delta.set_item("removed_range", span)?;
     }
+    if let Some(r) = s.review {
+        let review = PyDict::new(py);
+        review.set_item("window_count", r.window_count)?;
+        review.set_item("changed_windows", r.changed_windows)?;
+        review.set_item("window_structural_change", r.window_structural_change)?;
+        out.set_item("review", review)?;
+    }
     out.set_item("step_id", s.step_id)?;
     out.set_item("delta", delta)?;
     out.set_item(
@@ -43,6 +50,27 @@ fn step(py: Python<'_>, result: Result<Step, String>) -> PyResult<Bound<'_, PyDi
             })
             .collect::<Vec<_>>(),
     )?;
+    Ok(out)
+}
+
+fn hints<'py>(py: Python<'py>, delivery: &DeliveryHints) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    for (name, item) in [
+        ("unchanged", &delivery.unchanged),
+        ("repeated", &delivery.repeated),
+    ] {
+        if let Some(item) = item {
+            let row = PyDict::new(py);
+            row.set_item("index", item.index)?;
+            row.set_item("id", item.id.as_ref())?;
+            row.set_item("source", item.source)?;
+            row.set_item("target", item.target)?;
+            if let Some(focus) = item.focus {
+                row.set_item("focus", focus)?;
+            }
+            out.set_item(name, row)?;
+        }
+    }
     Ok(out)
 }
 
@@ -163,6 +191,43 @@ impl ManuscriptSession {
         }
         Ok(Some(out))
     }
+    fn info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let info = self.0.info();
+        let out = hints(py, &info.delivery)?;
+        out.set_item("id", info.id.as_ref())?;
+        out.set_item("count", info.count)?;
+        out.set_item("segmented", info.segmented)?;
+        out.set_item("inferred", info.inferred)?;
+        out.set_item("linked", info.linked)?;
+        out.set_item("pending", info.pending)?;
+        out.set_item("resumable", info.resumable)?;
+        Ok(out)
+    }
+
+    fn delivery_check<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        hints(py, self.0.delivery_check())
+    }
+
+    fn overview<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let overview = self.0.overview();
+        let out = PyDict::new(py);
+        let mut notices = Vec::with_capacity(overview.notices.len());
+        for notice in &overview.notices {
+            let row = PyDict::new(py);
+            row.set_item("kind", notice.kind)?;
+            row.set_item("first", notice.first)?;
+            row.set_item("last", notice.last)?;
+            notices.push(row);
+        }
+        out.set_item("notices", notices)?;
+        out.set_item("unresolved", overview.unresolved)?;
+        out.set_item("omitted", overview.omitted)?;
+        out.set_item("proposed", overview.proposed)?;
+        out.set_item("insert", overview.insert)?;
+        out.set_item("replace", overview.replace)?;
+        Ok(out)
+    }
+
     fn unit_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let stats = self.0.unit_stats();
         let out = PyDict::new(py);
@@ -226,6 +291,9 @@ impl ManuscriptSession {
     }
     fn review_keys(&mut self) -> PyResult<Vec<Option<String>>> {
         self.0.review_keys().map_err(PyValueError::new_err)
+    }
+    fn review_keys_for_ranges(&self, ranges: Vec<[Span; 2]>) -> Vec<Option<String>> {
+        self.0.review_keys_for_ranges(&ranges)
     }
     fn undo<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         step(py, self.0.undo())

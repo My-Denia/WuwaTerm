@@ -121,7 +121,7 @@ struct Member {
 }
 
 impl Terms {
-    pub(super) fn project(&self, doc: &Document) -> Result<Vec<Group>> {
+    pub(super) fn project(&self, doc: &Document, items: Units) -> Result<Vec<Group>> {
         let mut spellings = HashMap::new();
         let mut names = Vec::with_capacity(self.places.len());
         for p in &self.places {
@@ -164,8 +164,10 @@ impl Terms {
                 groups.len() - 1
             });
             let group = &mut groups[g];
-            let (key, passage) = match doc.slice(p.source) {
-                [u] if includes(u.s, p.source) => {
+            let units = items.range(p.source);
+            let unit = (units.len() == 1).then(|| items.at(units.start));
+            let (key, passage) = match unit {
+                Some(u) if includes(u.s, p.source) => {
                     let [a, b] = p.source;
                     let key = format!("{}:{}:{}", u.record.id, a - u.s[0], b - u.s[0]);
                     let passage = if p.target.is_none() && u.trust() {

@@ -7,21 +7,44 @@ fn encode(value: impl Serialize) -> Result<String> {
 
 impl ManuscriptSession {
     fn structural(&mut self, doc: Document, splices: Vec<Splice>) -> Step {
-        let delta = edit::structural_delta(&self.snapshot().units, &doc.units, &HashSet::new());
+        let delta = edit::structural_delta(
+            Units::Indexed(self),
+            Units::Flat(&doc.units),
+            &HashSet::new(),
+        );
         let patch = self.install(doc, splices.clone());
         let mut step = self.commit(vec![patch], delta, None, false);
         step.splices = splices;
         step
     }
 
+    pub fn info(&self) -> &ManuscriptInfo {
+        self.info.get_or_init(|| {
+            let items = Units::Indexed(self);
+            self.doc.info_for(
+                items,
+                self.stats.segmented,
+                self.stats.linked != 0,
+                self.doc.progress(items),
+            )
+        })
+    }
+
+    pub fn delivery_check(&self) -> &DeliveryHints {
+        &self.info().delivery
+    }
+
+    pub fn overview(&self) -> &Overview {
+        self.overview
+            .get_or_init(|| self.doc.overview(Units::Indexed(self)))
+    }
+
     pub fn plan(&self, split: bool) -> Result<String> {
-        encode(self.snapshot().detailed_plan(split))
+        encode(self.doc.detailed_plan(Units::Indexed(self), split))
     }
 
     pub fn mark(&mut self, ranges: Option<Vec<Span>>, over: Option<Span>) -> Result<()> {
-        let mut doc = self.snapshot();
-        doc.mark(ranges, over)?;
-        self.doc.tickets = doc.tickets;
+        self.doc.tickets = Arc::new(self.doc.dispatch(Units::Indexed(self), ranges, over)?);
         if let Some(last) = self.journal.back_mut() {
             last.typing = None;
         }
@@ -103,7 +126,10 @@ impl ManuscriptSession {
         self.edit_batch(vec![cut, paste], false)
     }
     pub fn protection(&self, range: Option<Span>, count: bool, listed: bool) -> Result<String> {
-        encode(self.snapshot().projection(range, count, listed))
+        encode(
+            self.doc
+                .projection(Units::Indexed(self), range, count, listed),
+        )
     }
 
     pub fn land_json(&mut self, request: &str) -> Result<String> {
@@ -134,6 +160,11 @@ impl ManuscriptSession {
             step_id: Option<u64>,
             from: Option<usize>,
             to: Option<usize>,
+            #[serde(default, deserialize_with = "present")]
+            ranges: bool,
+        }
+        fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
+            serde::de::IgnoredAny::deserialize(d).map(|_| true)
         }
         let req: Request<'_> = serde_json::from_str(input).map_err(|_| INVALID)?;
         match req.op {
@@ -145,12 +176,35 @@ impl ManuscriptSession {
                     self.review_hashes(req.from.unwrap_or(0), req.to.unwrap_or(usize::MAX))?,
                 );
             }
-            "review_keys" => return encode(self.review_keys()?),
+            "review_keys" if !req.ranges => return encode(self.review_keys()?),
+            "info" => return encode(self.info()),
+            "delivery_check" => return encode(self.delivery_check()),
             "land" => return self.land_json(input),
             _ => {}
         }
         let action: Action = serde_json::from_str(input).map_err(|_| INVALID)?;
+        let items = Units::Indexed(self);
         match action {
+            Action::ReviewKeys { ranges } => encode(self.review_keys_for_ranges(&ranges)),
+            Action::Overview => encode(self.overview()),
+            Action::Asked => encode(self.doc.asked(items)),
+            Action::Memory => encode(self.doc.memory(items)),
+            Action::Layout => encode(self.doc.layout_for(items)),
+            Action::Translations { ranges } => encode(self.doc.translations(items, ranges)),
+            Action::Preview { range, text } => encode(self.doc.preview(items, range, &text)),
+            Action::Text { side } => encode(self.doc.body(side).to_string()),
+            Action::ReviewMap(mapping) => encode(mapping.resolve()?),
+            Action::ReviewPositions { edits, ranges } => encode(review::positions(edits, ranges)?),
+            Action::Edited { source, target } => {
+                let idx = &self.target_index;
+                let [a, b] = target.unwrap_or_else(|| whole(&self.doc.target));
+                let ranks = idx.partition_point(|r| r[1] <= a)..idx.partition_point(|r| r[0] < b);
+                encode(self.doc.edited(
+                    ranks.map(|i| std::borrow::Cow::Owned(self.unit(idx.slot(i)))),
+                    source,
+                    target,
+                ))
+            }
             Action::Edit { edits } => encode(self.edit_batch(edits, req.coalesce)?),
             Action::Focus { side, at } => encode(self.focus(side, at)),
             Action::Reading { side, at } => encode(self.reading(side, at)),
@@ -195,8 +249,7 @@ impl ManuscriptSession {
                 encode(self.structural(doc, vec![]))
             }
             Action::ConfirmOrder => {
-                let doc = self.snapshot();
-                let proposed = doc.plan(plan::View::Layout).proposed;
+                let proposed = self.doc.plan_for(items, plan::View::Layout).proposed;
                 if proposed.is_empty() {
                     return Err(INVALID.into());
                 }
@@ -229,14 +282,22 @@ impl ManuscriptSession {
                 encode(self.structural(doc, splices))
             }
             Action::Open { .. } | Action::Land { .. } => Err(INVALID.into()),
-            _ => {
-                let (next, result) = execute(Some(&self.snapshot()), input)?;
-                if next.is_some() {
-                    return Err(INVALID.into());
-                }
-                let (_, value): ((), Value) = serde_json::from_str(&result).map_err(|_| INVALID)?;
-                encode(value)
+            Action::Pairing => encode(self.doc.pairing_for(items)),
+            Action::ReviewLinks => encode(self.doc.links_for(items)),
+            Action::Review { limit, merge } => {
+                encode(self.doc.review(items, self.stats.segmented, limit, merge)?)
             }
+            Action::TermGroups(terms) => encode(terms.project(&self.doc, items)?),
+            Action::Slots => encode(self.doc.slots(items)),
+            Action::Legacy => encode(self.doc.legacy_rows(items)),
+            Action::Receipt { start } => encode(self.doc.receipt(items, start)),
+            Action::Receipts => encode(
+                items
+                    .iter()
+                    .filter(|u| u.trust())
+                    .filter_map(|u| u.record.receipt.clone())
+                    .collect::<Vec<_>>(),
+            ),
         }
     }
 }
