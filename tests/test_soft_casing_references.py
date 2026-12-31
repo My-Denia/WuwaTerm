@@ -19,6 +19,7 @@ from wuwaterm.lookup import build_lockable_snapshot
 from wuwaterm.models import TermEntry, TermRecord
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.translation_plan import assemble_domain_knowledge
 from wuwaterm.term_matching import (
     soft_casing_reference_index,
     uninflected_english_surfaces,
@@ -213,6 +214,37 @@ def test_everyday_word_phrases_need_context_like_every_other_spelling():
 
     game = _prepare("A quiet, reserved old man watched Jinhsi.")
     assert _soft_sources(game) == {"old man"}
+
+
+def test_dialogue_labels_and_generic_terms_cannot_authorize_soft_casing():
+    entries = GAME_TERMS + (
+        _entry(9, "speaker", "追逐", "Chase"),
+        _entry(10, "speaker", "时刻", "Moments"),
+        _entry(11, "speaker", "守卫", "Guard"),
+        _entry(12, "speaker", "提示音", "Tone"),
+        _entry(13, "core_term", "导电", "Electro"),
+        _entry(14, "core_term", "超频", "Overclocking"),
+        _entry(15, "core_term", "迅捷", "Speed"),
+        _entry(16, "core_term", "共鸣效率", "Energy Regen"),
+    )
+    prose = "The old man spoke to the guard in a quiet tone for a few moments."
+    for label in ("Chase", "Electro", "Waveplate", "Overclocking", "Speed", "Energy Regen"):
+        prepared = _prepare(f"{label}: {prose}", entries)
+        assert label in {ref.source for ref in prepared.references}
+        assert not _soft_sources(prepared)
+    assert _soft_sources(_prepare(f"Jinhsi: {prose}", entries)) == {
+        "old man", "guard", "tone", "moments",
+    }
+
+
+def test_relaxed_multiword_hint_cannot_anchor_its_own_document():
+    source = "In Genshin Impact, the support and healer wait by the gate."
+    hint = term_preparation.TermReference(
+        "support and healer", "生存治疗", "Support and Healer", "core_term",
+        origin=SOFT_ORIGIN, reason="soft_casing",
+    )
+    render = assemble_domain_knowledge(source_text=source, references=(hint,), to_chinese=True)
+    assert render.admitted_references == ()
 
 
 def test_casing_relaxation_reuses_the_shared_plural_rule():

@@ -20,7 +20,10 @@ from .cjk_span import (
 )
 from .domain_knowledge import (
     has_query_domain_context,
+    has_wuwa_domain_marker,
+    is_prompt_authorizing_surface,
 )
+from .entity_scope import is_distinctive_core_term
 from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
 from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
 from .text_spans import clause_units
@@ -44,6 +47,7 @@ from .term_matching import (
 # Names can be ordinary words in English; the model needs context to choose.
 # In the other direction every term is a reference so English can inflect it.
 CONTEXTUAL_REFERENCE_CATEGORIES = NAME_CATEGORIES
+NON_AUTHORIZING_REFERENCE_CATEGORIES = frozenset({"speaker", "skill", "item"})
 
 Lockable = tuple[tuple[str, tuple[str, str]], ...]
 Lock = tuple[str, str, str]
@@ -994,11 +998,11 @@ def _soft_casing_evidence_paragraphs(
     The same paragraph granularity as the derived soft-casing gate applies, and
     a paragraph qualifies through one of two signals:
 
-    - it already holds a non-derived official dictionary span
+    - it already holds an authorizing official dictionary span
       (``official_paragraphs``), the gate derived references already use;
     - it carries an explicit Wuthering Waves domain marker
-      (``domain_knowledge.has_query_domain_context``): ``resonator``, ``tacet``,
-      ``sonata``, ``Wuthering Waves`` and the other curated markers name the
+      (``domain_knowledge.has_wuwa_domain_marker``): ``resonator``, ``tacet``,
+      ``Jinzhou``, ``Wuthering Waves`` and the other curated markers name the
       game themselves.
 
     Nothing else qualifies, in particular not the relaxed spelling itself. A
@@ -1014,7 +1018,7 @@ def _soft_casing_evidence_paragraphs(
     evidence: set[int] = set(paragraphs & official_paragraphs)
     for paragraph in paragraphs - evidence:
         start, end = para_spans[paragraph]
-        if has_query_domain_context(context_text[start:end]):
+        if has_wuwa_domain_marker(context_text[start:end], prompt_only=True):
             evidence.add(paragraph)
     return frozenset(evidence)
 
@@ -1168,9 +1172,8 @@ def _paragraphs_with_official_terms(
 ) -> frozenset[int]:
     """Return paragraph indices containing >=1 non-derived official dictionary hit.
 
-    Counts both primary non-``reference_only`` dictionary spans and admitted
-    single-character resonator/speaker mentions so derived common-noun and
-    soft-casing references are gated at natural-paragraph granularity.
+    Dialogue labels and incidental dictionary matches cannot turn ordinary
+    prose into a game paragraph.
     """
     if preselected is not None and preselected_offset == 0:
         primary_spans = list(preselected)
@@ -1190,17 +1193,27 @@ def _paragraphs_with_official_terms(
             if reference_span_admitted(span, context_text, 0)
         ]
 
-    qualifying: set[int] = {
-        _paragraph_index(para_spans, span.start)
-        for span in primary_spans
-        if not _span_matches_surface_set(span, reference_only)
-    }
+    qualifying: set[int] = set()
+    for span in primary_spans:
+        if _span_matches_surface_set(span, reference_only):
+            continue
+        zh, en = span.official
+        category = categories.get(span.source) or categories.get(en) or categories.get(zh)
+        if category in NON_AUTHORIZING_REFERENCE_CATEGORIES:
+            continue
+        surface = context_text[span.start:span.end]
+        if category == "core_term" and not (
+            is_distinctive_core_term(surface) or has_wuwa_domain_marker(surface, prompt_only=True)
+        ):
+            continue
+        if is_prompt_authorizing_surface(surface):
+            qualifying.add(_paragraph_index(para_spans, span.start))
     for source, _official in (
         _single_char_sources(lockable)
         if single_char_sources is None
         else single_char_sources
     ):
-        if categories.get(source, "") not in CONTEXTUAL_REFERENCE_CATEGORIES:
+        if categories.get(source, "") != "resonator":
             continue
         start = context_text.find(source)
         while start != -1:
