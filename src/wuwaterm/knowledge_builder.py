@@ -18,7 +18,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
-from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
@@ -55,6 +54,7 @@ from .knowledge_archive import (
     EntityCard,
     extract_knowledge_archive,
     has_role_profile,
+    parse_te_href_attr,
     render_compact_card,
 )
 from .knowledge_archive import is_dirty_text as is_archive_placeholder
@@ -91,30 +91,6 @@ _TE_ANCHOR_RE = re.compile(
 # imported into the companion KB only (never terms.db / hard locks) after the
 # structural filters in extract_knowledge_records step 16.
 _EXPLORE_TOOLS_KEY_RE = re.compile(r"^ExploreTools_(0|[1-9]\d*)_Name$")
-
-
-class _TeStartTagParser(HTMLParser):
-    """Parse ``<te ...>`` attributes strictly at HTML attribute boundaries."""
-
-    def __init__(self) -> None:
-        super().__init__(convert_charrefs=True)
-        self.href: str | None = None
-
-    def handle_starttag(
-        self, tag: str, attrs: list[tuple[str, str | None]]
-    ) -> None:
-        if tag.casefold() == "te" and self.href is None:
-            for name, value in attrs:
-                if name.casefold() == "href" and value is not None:
-                    self.href = value
-                    break
-
-
-def _parse_te_href_attr(attrs_text: str) -> str | None:
-    parser = _TeStartTagParser()
-    parser.feed(f"<te{attrs_text}>")
-    parser.close()
-    return parser.href
 _WORD_TBA_RE = re.compile(r"\b(?:tba|tbd)\b", re.IGNORECASE)
 _MAX_GLOSS_SCALARS = 240
 _CJK_ONLY_RE = re.compile(r"^[\u3400-\u9fff]+$")
@@ -251,10 +227,7 @@ def extract_te_anchors(raw: str | None) -> list[tuple[str, str]]:
         return []
     anchors: list[tuple[str, str]] = []
     for match in _TE_ANCHOR_RE.finditer(raw):
-        raw_href = _parse_te_href_attr(match.group(1))
-        if raw_href is None:
-            continue
-        term_id = raw_href.strip()
+        term_id = parse_te_href_attr(match.group(1))
         if not term_id or not term_id.isascii() or not term_id.isdigit() or int(term_id) <= 0:
             continue
         surface = clean_kb_text(match.group(2))
@@ -1376,7 +1349,7 @@ def derive_cjk_leading_stem_ngrams(
 
 
 @dataclass(frozen=True)
-class AtomicFact:
+class _CompiledAtomicFact:
     category: str
     text: str
     anchors: tuple[tuple[str, str], ...]
@@ -1387,7 +1360,7 @@ class AtomicFact:
 
 def _compile_atomic_facts(
     root: Path, maps: RawTextMaps,
-) -> tuple[list[EntitySpec], list[AtomicFact]]:
+) -> tuple[list[EntitySpec], list[_CompiledAtomicFact]]:
     """Join official rows by id. Never infer a relationship from a noun in prose."""
     def pair(key: object) -> tuple[str, str]:
         zh, en, _, _ = _clean_pair(key, maps.zh.texts, maps.en.texts)
@@ -1397,7 +1370,7 @@ def _compile_atomic_facts(
         return f"{names[0]}({names[1]})"
 
     roles = {}
-    facts: list[AtomicFact] = []
+    facts: list[_CompiledAtomicFact] = []
     branches = dict(_iter_valid_rows(root / "skill/skillbranch.json", "Id"))
     for rid, role in _iter_valid_rows(root / "role/roleinfo.json", "Id"):
         name = pair(role.get("Name"))
@@ -1413,7 +1386,7 @@ def _compile_atomic_facts(
         modes = [pair(branches[i].get("Name")) for i in ids]
         modes = [(z.removeprefix("共鸣模态·"), e.removeprefix("Resonance Mode - ")) for z, e in modes]
         if all(all(m) for m in modes) and all(a != b for a, b in zip(*modes)):
-            facts.append(AtomicFact(
+            facts.append(_CompiledAtomicFact(
                 "combat_branch", f"{label(name)}双模态互斥：" + " / ".join(map(label, modes)),
                 (name,), ("共鸣模态", "Resonance Mode", *(s for m in modes for s in m)),
                 10, "skillbranch:" + ",".join(ids),
@@ -1447,7 +1420,7 @@ def _compile_atomic_facts(
                 if len(f"{label(role_name)}战斗机制：" + " / ".join(map(label, (*terms, term)))) <= 75:
                     terms[term] = str(sid)
         if terms:
-            facts.append(AtomicFact(
+            facts.append(_CompiledAtomicFact(
                 "combat_mechanic", f"{label(role_name)}战斗机制：" + " / ".join(map(label, terms)),
                 (role_name,), tuple(s for term in terms for s in term), 9,
                 f"roleskillfighttrick:{tid}/skillinput:" + ",".join(terms.values()),
@@ -1480,20 +1453,20 @@ def _compile_atomic_facts(
             else:
                 hint = f"{label(speaker)}称{label(target)}为「{target[0]}{title}」({address})"
                 anchors = (target, speaker)
-            facts.append(AtomicFact(
+            facts.append(_CompiledAtomicFact(
                 # A generic honorific cannot identify which speaker used it.
                 "favor_address", hint, anchors, (title, english) if len(anchors) == 1 else (),
                 9 if len(anchors) == 1 else 8, source,
             ))
         if re.search("叫[她他]警探", cz) and re.search(r'call (?:her|him) ["“]?Detective\b', ce):
-            facts.append(AtomicFact(
+            facts.append(_CompiledAtomicFact(
                 "favor_address", f"{label(speaker)}称{label(target)}为「警探」(Detective)",
                 (target, speaker), ("警探", "Detective"), 10, source,
             ))
         if cz.startswith("祂") and re.match(
             rf"{target[1]}\b.*?\bitself\b", ce.split(".")[0], re.I
         ):
-            facts.append(AtomicFact(
+            facts.append(_CompiledAtomicFact(
                 "favor_address", f"{label(target)}在{speaker[0]}语音中代词为「祂」(it)",
                 (target, speaker), ("祂",), 11, source,
             ))
@@ -1505,7 +1478,7 @@ def create_knowledge_database(
     *,
     entities: Iterable[EntitySpec],
     mentions: Sequence[EntitySpec] = (),
-    atomic_facts: Sequence[AtomicFact] = (),
+    atomic_facts: Sequence[_CompiledAtomicFact] = (),
     aliases: Iterable[AliasSpec],
     contexts: Iterable[ContextSpec],
     relations: Iterable[RelationSpec],

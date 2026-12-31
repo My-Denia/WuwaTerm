@@ -83,6 +83,13 @@ class _TeHrefParser(HTMLParser):
                     break
 
 
+def parse_te_href_attr(attrs_text: str) -> str | None:
+    parser = _TeHrefParser()
+    parser.feed(f"<te{attrs_text}>")
+    parser.close()
+    return parser.href
+
+
 def extract_term_refs(raw_text: str) -> list[str]:
     """Return distinct ``<te href=TermId>`` targets in first-seen order."""
     if "<te" not in raw_text.casefold():
@@ -90,10 +97,7 @@ def extract_term_refs(raw_text: str) -> list[str]:
     seen: set[str] = set()
     ordered: list[str] = []
     for match in _TE_ANCHOR_RE.finditer(raw_text):
-        parser = _TeHrefParser()
-        parser.feed(f"<te{match.group(1)}>")
-        parser.close()
-        href = parser.href
+        href = parse_te_href_attr(match.group(1))
         if href and href.isdigit() and href not in seen:
             seen.add(href)
             ordered.append(href)
