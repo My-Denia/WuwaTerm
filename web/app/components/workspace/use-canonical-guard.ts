@@ -3,8 +3,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   createCanonicalComputer,
-  createCanonicalResultCoalescer,
-  dropCanonicalValue,
   needsCanonicalCheck,
   type CanonicalComputer,
   type CanonicalInput,
@@ -70,57 +68,45 @@ export function useCanonicalAndLeaveGuard(options: {
     [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles],
   );
   const computer = useRef<CanonicalComputer | null>(null);
-  const coalescer = useRef(createCanonicalResultCoalescer());
   const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
   const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null } | null>(null);
   const current = result?.input === input;
-  const canonical = current ? result.value : null;
+  const canonical = current && localDraftEnabled ? (result?.value ?? null) : null;
   const digest = current ? result.digest : null;
   const needsValue = localDraftEnabled && current && canonical === null && digest !== null;
-  const hasCachedValue = result !== null && result.value !== null;
   const saveView = !input ? 'empty' : current
     ? manuscriptSaveView({ holdsWork, canonical: digest, importedCanonical, downloadedCanonical })
     : baseline ? 'diverged' : 'page-only';
 
   useEffect(() => {
     const instance = createCanonicalComputer();
-    const requestCoalescer = coalescer.current;
     computer.current = instance;
     return () => {
-      requestCoalescer.clear();
       instance.dispose();
       computer.current = null;
     };
   }, []);
 
-  // Release any cached full JSON string independently of the debounced compute
-  // effect so disabling local drafts never bypasses typing debounce.
-  useEffect(() => {
-    if (localDraftEnabled || !hasCachedValue) return;
-    const timer = setTimeout(() => setResult(prev => dropCanonicalValue(prev)), 0);
-    return () => clearTimeout(timer);
-  }, [localDraftEnabled, hasCachedValue]);
-
   useEffect(() => {
     const previous = markers.current;
     markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    if (current && !needsValue) return;
+    if (current && !needsValue && (localDraftEnabled || result?.value == null)) return;
     const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
       || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
     let cancelled = false;
+    const dropBody = () => setResult(prev => (prev?.value != null ? { ...prev, value: null } : prev));
     const timer = setTimeout(() => {
       if (!input) return setResult(null);
+      if (current && !localDraftEnabled) return dropBody();
       // Leave the conservative page-only/diverged view in place. Draft
       // persistence always needs the actual bytes at this idle boundary.
       const previousDigest = result ? { input: result.input, value: result.digest } : null;
       if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
         if (!baseline && result) setResult(null);
+        else if (result?.value != null) dropBody();
         return;
       }
-      const nextPromise = localDraftEnabled
-        ? coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }))
-        : computer.current!.computeResult(input, { includeCanonical: false });
-      void nextPromise.then(next => {
+      void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
         if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
@@ -132,7 +118,7 @@ export function useCanonicalAndLeaveGuard(options: {
     if (current && (canonical !== null || digest === null)) {
       return Promise.resolve({ canonical, digest });
     }
-    return coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }));
+    return computer.current!.computeResult(input, { includeCanonical: true });
   }
 
   // Navigation can arrive before the debounced worker. Only an import

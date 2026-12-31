@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { createCanonicalResultCoalescer, dropCanonicalValue } from '../lib/canonical-worker-client.ts';
-import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalDigestAsync, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { sha256Hex, sha256HexAsync } from '../lib/sha256.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture } from './fixtures/manuscript.mjs';
 
@@ -221,54 +221,58 @@ test('controller stores 64-char SHA-256 digests for imported and downloaded base
   doc.dispose();
 });
 
-test('dropCanonicalValue releases cached body while keeping input and digest, and coalescer deduplicates same-input full requests', async () => {
-  const inputA = { draft: { source: 'a', target: 'b', direction: 'en', alignments: null }, choices: [], reports: [], semantic: {}, basis: null };
-  const inputB = { ...inputA, draft: { ...inputA.draft, target: 'c' } };
-  const digestA = canonicalDigest('{"a":1}');
-  const cachedWithBody = { input: inputA, value: '{"a":1}', digest: digestA };
+test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:crypto across chunk, padding, UTF-8, and surrogate boundaries', async () => {
+  assert.equal(await canonicalDigestAsync(null), null);
+  assert.equal(await canonicalDigestAsync(undefined), null);
+  assert.equal(await canonicalDigestAsync(''), '');
 
-  assert.equal(dropCanonicalValue(null), null);
-  const stripped = dropCanonicalValue(cachedWithBody);
-  assert.deepEqual(stripped, { input: inputA, value: null, digest: digestA });
-  assert.equal(stripped.input, inputA);
-  // Already stripped entries return the exact same object reference so React state does not loop.
-  assert.equal(dropCanonicalValue(stripped), stripped);
+  const samples = [
+    '',
+    'a'.repeat(55),
+    'a'.repeat(56),
+    'a'.repeat(63),
+    'a'.repeat(64),
+    'a'.repeat(65),
+    // Straddle the 65,536-byte streaming chunk boundary with 2-byte, 3-byte (CJK), and 4-byte (emoji) UTF-8 sequences.
+    `${'x'.repeat(65533)}今汐😀${'y'.repeat(100)}`,
+    `${'x'.repeat(65534)}😀今汐${'z'.repeat(65535)}é😀`,
+    `${'今汐😀'.repeat(12000)}\uD800tail\uDC00`,
+  ];
+  const encoder = new TextEncoder();
+  for (const sample of samples) {
+    const expected = createHash('sha256').update(encoder.encode(sample)).digest('hex');
+    assert.equal(sha256Hex(sample), expected);
+    assert.equal(await sha256HexAsync(sample), expected);
+    if (sample !== '') assert.equal(await canonicalDigestAsync(sample), expected);
+  }
+  const binary = encoder.encode(`${'binary-chunk-'.repeat(6000)}今汐😀`);
+  const binaryExpected = createHash('sha256').update(binary).digest('hex');
+  assert.equal(sha256Hex(binary), binaryExpected);
+  assert.equal(await sha256HexAsync(binary), binaryExpected);
 
-  const coalescer = createCanonicalResultCoalescer();
-  let callsA = 0;
-  let resolveA;
-  const computeA = () => {
-    callsA += 1;
-    return new Promise(resolve => { resolveA = resolve; });
-  };
-  const first = coalescer.run(inputA, computeA);
-  const second = coalescer.run(inputA, computeA);
-  assert.equal(first, second);
-  assert.equal(callsA, 1);
+  // save() reuses a supplied cachedCanonicalHash or backfills downloadedCanonical asynchronously when asyncDigest is set.
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  doc.editText('source', '今汐。');
+  doc.editText('target', 'Jinhsi.');
+  const asyncArtifact = doc.save({ asyncDigest: true });
+  assert.ok(asyncArtifact);
+  const expectedDigest = createHash('sha256').update(asyncArtifact.content).digest('hex');
+  // Async digest resolves on a microtask/promise turn and backfills downloadedCanonical.
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(doc.getSnapshot().downloadedCanonical, expectedDigest);
 
-  // A different input starts its own request without being blocked by inputA.
-  let callsB = 0;
-  let resolveB;
-  const third = coalescer.run(inputB, () => {
-    callsB += 1;
-    return new Promise(resolve => { resolveB = resolve; });
-  });
-  assert.notEqual(third, first);
-  assert.equal(callsB, 1);
+  // Passing cachedCanonicalHash sets downloadedCanonical immediately without recomputing.
+  doc.editText('target', 'Jinhsi!');
+  const cachedProbe = 'f'.repeat(64);
+  const reusedArtifact = doc.save({ cachedCanonicalHash: cachedProbe, asyncDigest: true });
+  assert.ok(reusedArtifact);
+  assert.equal(doc.getSnapshot().downloadedCanonical, cachedProbe);
 
-  const resultA = { canonical: '{"a":1}', digest: digestA };
-  const resultB = { canonical: '{"b":2}', digest: canonicalDigest('{"b":2}') };
-  resolveA(resultA);
-  resolveB(resultB);
-  assert.deepEqual(await first, resultA);
-  assert.deepEqual(await second, resultA);
-  assert.deepEqual(await third, resultB);
-
-  // After completion, a new request for inputA runs fresh instead of returning a stale cached promise.
-  const fourth = await coalescer.run(inputA, async () => {
-    callsA += 1;
-    return { canonical: '{"a":2}', digest: canonicalDigest('{"a":2}') };
-  });
-  assert.equal(callsA, 2);
-  assert.equal(fourth.canonical, '{"a":2}');
+  // Clearing the document before an async save digest settles must not leak the old digest onto the new epoch.
+  doc.editText('target', 'Jinhsi?');
+  assert.ok(doc.save({ asyncDigest: true }));
+  doc.clearDraft();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(doc.getSnapshot().downloadedCanonical, null);
+  doc.dispose();
 });

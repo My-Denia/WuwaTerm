@@ -863,10 +863,10 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   }, [openConcordanceFromSelection, inspectSelection]);
   const moveQueryToSource = useCallback((text: string) => {
     if (!text.trim()) return;
-    if (doc.replacementNeedsConfirm()) { setPendingImport({ kind: 'query', text }); return; }
+    if (doc.replacementNeedsConfirm(canonicalHash)) { setPendingImport({ kind: 'query', text }); return; }
     doc.replaceWithText(text, 'movedQuery');
     sourceEditor.current?.focus();
-  }, [doc]);
+  }, [doc, canonicalHash]);
   function replaceWithText(text: string, noticeValue?: string) {
     importDialog.current?.close(); setPendingImport(null); doc.replaceWithText(text, noticeValue);
   }
@@ -877,7 +877,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     importDialog.current?.close(); setPendingImport(null); doc.replaceWithStructured(structured);
   }
   async function importFile(file?: File) {
-    const outcome = await doc.importFile(file);
+    const outcome = await doc.importFile(file, { cachedCanonicalHash: canonicalHash });
     if (outcome.status === 'needs_confirm_text') setPendingImport({ kind: 'text', text: outcome.pendingText });
     else if (outcome.status === 'needs_confirm_workfile') setPendingImport({ kind: 'workfile', workfile: outcome.pendingWorkfile });
     else if (outcome.status === 'needs_confirm_structured') setPendingImport({ kind: 'structured', structured: outcome.pendingStructured });
@@ -885,7 +885,14 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   async function copyTranslation() {
     try { await navigator.clipboard.writeText(target); setCopy({ targetRevision, result: 'done' }); } catch { setCopy({ targetRevision, result: 'failed' }); }
   }
-  function save(resolveConflicts: boolean) { doc.save({ resolveConflicts, download: downloadFile }); }
+  function save(resolveConflicts: boolean) {
+    doc.save({
+      resolveConflicts,
+      download: downloadFile,
+      cachedCanonicalHash: !resolveConflicts ? canonicalHash : null,
+      asyncDigest: true,
+    });
+  }
   function exportProseTxt() { const out = doc.exportProseTxt(); downloadFile(out.filename, out.content, out.mimeType); }
 
   const summaryParts = useMemo(() => (judged ? summarizeReviewParts(judged.report) : null), [judged]);

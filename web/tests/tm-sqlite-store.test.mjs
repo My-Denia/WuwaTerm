@@ -7,7 +7,18 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createNodeEnvironment, NODE_ENVIRONMENT } from '../lib/runtime/node.js';
 import { openTmStore, TM_APPLICATION_ID, TM_SQLITE_SCHEMA_VERSION } from '../lib/runtime/tm-store.js';
-import { MAX_TM_BYTES, serializeTranslationMemory, TM_FORMAT, TM_SCHEMA_VERSION } from '../lib/translation-memory.ts';
+import {
+  buildTmLookupIndex,
+  contextHash,
+  matchTmLookupIndex,
+  MAX_TM_BYTES,
+  serializeTranslationMemory,
+  TM_FORMAT,
+  TM_FRESHNESS_UNKNOWN,
+  TM_FRESHNESS_VERIFIED,
+  TM_MATCH_CONTEXT_EXACT,
+  TM_SCHEMA_VERSION,
+} from '../lib/translation-memory.ts';
 import { GET as getTm, POST as postTm } from '../app/api/tm/route.ts';
 
 const fixtureRoot = mkdtempSync(join(process.env.WUWATERM_TEST_TMPDIR || tmpdir(), 'wuwaterm-tm-sqlite-'));
@@ -1017,5 +1028,95 @@ test('confirmEntry rejects re-confirming a use_count=9 entry (+1 byte to 10) whe
     else globalThis[NODE_ENVIRONMENT] = prevEnv;
     if (prevMode === undefined) delete process.env.WUWATERM_RUNTIME_MODE;
     else process.env.WUWATERM_RUNTIME_MODE = prevMode;
+  }
+});
+
+test('SQLite mergeEntries keeps a single provenance witness, completes only within the same revision, is idempotent, and never fabricates verified_fresh', () => {
+  const dir = mkdtempSync(join(fixtureRoot, 'provenance-merge-'));
+  const store = openTmStore(join(dir, 'tm.sqlite3'));
+  const stamp = '2026-11-27T00:00:00Z';
+  const prev = '前一句。';
+  const next = '后一句。';
+  const prevHash = contextHash(prev);
+  const nextHash = contextHash(next);
+  try {
+    // Local record: (null, 3.0) imported_confirmed.
+    const added = store.confirmEntry({
+      sourceText: '主C',
+      targetText: 'main DPS',
+      direction: 'en',
+      prevSource: prev,
+      nextSource: next,
+      origin: 'imported_confirmed',
+      termsDbRevision: null,
+      gameVersion: '3.0',
+    }, { now: new Date(stamp) });
+    assert.equal(added.status, 'added');
+
+    // Imported record: (r14, null) human_confirmed with note.
+    const incoming = [{
+      direction: 'en',
+      source_text: '主C',
+      target_text: 'main DPS',
+      prev_source_hash: prevHash,
+      next_source_hash: nextHash,
+      origin: 'human_confirmed',
+      terms_db_revision: 'r14',
+      game_version: null,
+      note: '人工',
+      use_count: 1,
+      created_at: stamp,
+      updated_at: stamp,
+    }];
+    const once = store.mergeEntries(incoming);
+    const twice = store.mergeEntries(incoming);
+    assert.deepEqual(twice.entries, once.entries);
+    assert.equal(once.entries.length, 1);
+    assert.equal(once.entries[0].origin, 'human_confirmed');
+    assert.equal(once.entries[0].use_count, 1);
+    assert.equal(once.entries[0].terms_db_revision, 'r14');
+    assert.equal(once.entries[0].game_version, null);
+    assert.equal(once.entries[0].note, '人工');
+
+    // Must NOT be classified as verified_fresh under live basis (r14, 3.0).
+    const [hit] = matchTmLookupIndex(buildTmLookupIndex(once.entries), '主C', 'en', {
+      prevSource: prev,
+      nextSource: next,
+      currentTermsDbRevision: 'r14',
+      currentGameVersion: '3.0',
+    });
+    assert.equal(hit.matchKind, TM_MATCH_CONTEXT_EXACT);
+    assert.equal(hit.freshness, TM_FRESHNESS_UNKNOWN);
+    assert.equal(hit.needsRecheck, true);
+
+    // Cross-revision (r15, 3.1) must not splice game_version onto local (r14, null).
+    const cross = store.mergeEntries([{
+      ...incoming[0],
+      origin: 'imported_confirmed',
+      terms_db_revision: 'r15',
+      game_version: '3.1',
+    }]);
+    assert.equal(cross.entries[0].terms_db_revision, 'r14');
+    assert.equal(cross.entries[0].game_version, null);
+
+    // Same revision (r14, 3.0) completes missing game_version legitimately.
+    const completed = store.mergeEntries([{
+      ...incoming[0],
+      origin: 'imported_confirmed',
+      terms_db_revision: 'r14',
+      game_version: '3.0',
+    }]);
+    assert.equal(completed.entries[0].terms_db_revision, 'r14');
+    assert.equal(completed.entries[0].game_version, '3.0');
+    const [verifiedHit] = matchTmLookupIndex(buildTmLookupIndex(completed.entries), '主C', 'en', {
+      prevSource: prev,
+      nextSource: next,
+      currentTermsDbRevision: 'r14',
+      currentGameVersion: '3.0',
+    });
+    assert.equal(verifiedHit.freshness, TM_FRESHNESS_VERIFIED);
+    assert.equal(verifiedHit.needsRecheck, false);
+  } finally {
+    store.close();
   }
 });

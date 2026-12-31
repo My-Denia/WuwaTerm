@@ -14,6 +14,7 @@ import {
   WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
   canonicalDigest,
+  canonicalDigestAsync,
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
@@ -66,13 +67,29 @@ import {
 } from './workbench-segment-filter.ts';
 import { directionOf } from './direction.js';
 
-export function shouldConfirmImport(host: WorkbenchHost): boolean {
+function importConfirmState(host: WorkbenchHost, cachedCanonicalHash?: string | null) {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
   const holdsWork = workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles);
-  if (importedCanonical === null) return holdsWork || downloadedCanonical !== null;
-  const canonical = canonicalDigest(canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }));
-  const saveView = manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical });
-  return leaveGuardActive({ view: saveView });
+  if (importedCanonical === null) return { done: true as const, needsConfirm: holdsWork || downloadedCanonical !== null };
+  const judge = (canonical: string | null) => leaveGuardActive({
+    view: manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical }),
+  });
+  if (cachedCanonicalHash?.length === 64) return { done: true as const, needsConfirm: judge(cachedCanonicalHash) };
+  return {
+    done: false as const,
+    canonicalText: () => canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles }),
+    judge,
+  };
+}
+
+export function shouldConfirmImport(host: WorkbenchHost, cachedCanonicalHash?: string | null): boolean {
+  const check = importConfirmState(host, cachedCanonicalHash);
+  return check.done ? check.needsConfirm : check.judge(canonicalDigest(check.canonicalText()));
+}
+
+async function shouldConfirmImportAsync(host: WorkbenchHost, cachedCanonicalHash?: string | null): Promise<boolean> {
+  const check = importConfirmState(host, cachedCanonicalHash);
+  return check.done ? check.needsConfirm : check.judge(await canonicalDigestAsync(check.canonicalText()));
 }
 
 const PLAIN_TEXT_EXT = /\.(txt|md)$/iu;
@@ -99,12 +116,26 @@ const translating = (host: WorkbenchHost): boolean => {
 export async function importFile(
   host: WorkbenchHost,
   file?: ImportFileLike,
-  options: { localDraft?: boolean } = {},
+  options: { localDraft?: boolean; cachedCanonicalHash?: string | null } = {},
 ): Promise<ImportOutcome> {
   if (!file) return { status: 'ignored' };
   const attempt = ++host.rt.importAttempt;
   host.rt.columnChangeAttempt += 1;
-  const curr = host.getState().error;
+  const startState = host.getState();
+  const curr = startState.error;
+  const liveCachedHash = () => {
+    if (typeof options.cachedCanonicalHash !== 'string') return null;
+    const live = host.getState();
+    return live.draft === startState.draft
+      && live.choices === startState.choices
+      && live.reports === startState.reports
+      && live.semantic === startState.semantic
+      && live.basis === startState.basis
+      && live.formatEnvelope === startState.formatEnvelope
+      && live.entityProfiles === startState.entityProfiles
+      ? options.cachedCanonicalHash
+      : null;
+  };
   if (
     curr
     && (
@@ -139,6 +170,10 @@ export async function importFile(
     host.setState({ notice: 'importChangedDuringRead' });
     return true;
   };
+  const confirmIfNeeded = async (): Promise<'overtaken' | boolean> => {
+    const needs = await shouldConfirmImportAsync(host, liveCachedHash());
+    return overtaken() ? 'overtaken' : needs;
+  };
   try {
     const bytes = await file.arrayBuffer();
     if (overtaken()) return { status: 'ignored' };
@@ -149,9 +184,9 @@ export async function importFile(
         host.setState({ error: { code: 'importReportExport' } });
         return { status: 'error' };
       }
-      if (shouldConfirmImport(host)) {
-        return { status: 'needs_confirm_text', pendingText: text };
-      }
+      const confirm = await confirmIfNeeded();
+      if (confirm === 'overtaken') return { status: 'ignored' };
+      if (confirm) return { status: 'needs_confirm_text', pendingText: text };
       replaceWithText(host, text);
       return { status: 'imported' };
     }
@@ -164,9 +199,9 @@ export async function importFile(
         formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
         notice: structuredImportNotice(parsed.envelope.kind),
       };
-      if (shouldConfirmImport(host)) {
-        return { status: 'needs_confirm_structured', pendingStructured };
-      }
+      const confirm = await confirmIfNeeded();
+      if (confirm === 'overtaken') return { status: 'ignored' };
+      if (confirm) return { status: 'needs_confirm_structured', pendingStructured };
       replaceWithStructured(host, pendingStructured);
       return { status: 'imported' };
     }
@@ -200,9 +235,9 @@ export async function importFile(
           formatEnvelope: formatEnvelopeOf(parsed.envelope, rawTextWithBom),
           notice: structuredImportNotice('json'),
         };
-        if (shouldConfirmImport(host)) {
-          return { status: 'needs_confirm_structured', pendingStructured };
-        }
+        const confirm = await confirmIfNeeded();
+        if (confirm === 'overtaken') return { status: 'ignored' };
+        if (confirm) return { status: 'needs_confirm_structured', pendingStructured };
         replaceWithStructured(host, pendingStructured);
         return { status: 'imported' };
       }
@@ -272,7 +307,8 @@ export async function importFile(
     if (overtaken()) return { status: 'ignored' };
     // Recovery never establishes an imported-file baseline.
     const importedBody = options.localDraft ? null
-      : canonicalDigest(canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles }));
+      : await canonicalDigestAsync(canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles }));
+    if (overtaken()) return { status: 'ignored' };
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
       choices: nextChoices,
@@ -285,9 +321,9 @@ export async function importFile(
       notice: stateNotice ?? v6Notice,
       ...(options.localDraft ? { fromLocalDraft: true } : {}),
     };
-    if (shouldConfirmImport(host)) {
-      return { status: 'needs_confirm_workfile', pendingWorkfile };
-    }
+    const confirm = await confirmIfNeeded();
+    if (confirm === 'overtaken') return { status: 'ignored' };
+    if (confirm) return { status: 'needs_confirm_workfile', pendingWorkfile };
     replaceWithWorkfile(host, pendingWorkfile);
     return { status: 'imported' };
   } catch (cause) {
@@ -305,6 +341,8 @@ const saveNotice = (notice: string, { checks_left_out }: { checks_left_out?: tru
 export function saveWorkfile(host: WorkbenchHost, options: {
   resolveConflicts?: boolean;
   download?: (filename: string, content: string, mimeType: string) => void;
+  cachedCanonicalHash?: string | null;
+  asyncDigest?: boolean;
 } = {}): ExportArtifact | null {
   const state = host.getState();
   const { draft, reports, basis, formatEnvelope, entityProfiles } = state;
@@ -341,7 +379,16 @@ export function saveWorkfile(host: WorkbenchHost, options: {
     return null;
   }
 
-  const saved = { downloadedCanonical: canonicalDigest(file.content), error: null, notice };
+  const digestSeq = ++host.rt.saveDigestSeq;
+  const reusedDigest = !cleaned && options.cachedCanonicalHash?.length === 64
+    ? options.cachedCanonicalHash
+    : null;
+  const deferDigest = reusedDigest === null && options.asyncDigest === true;
+  const saved = {
+    ...(deferDigest ? {} : { downloadedCanonical: reusedDigest ?? canonicalDigest(file.content) }),
+    error: null,
+    notice,
+  };
   if (cleaned) {
     const { history } = host.pushUndo();
     host.rt.docAbort?.abort();
@@ -355,6 +402,14 @@ export function saveWorkfile(host: WorkbenchHost, options: {
   } else {
     host.rt.activeTypingTx = null;
     host.setState(saved);
+  }
+  if (deferDigest) {
+    const epoch = host.rt.documentEpoch;
+    void canonicalDigestAsync(file.content).then(digest => {
+      if (!host.rt.disposed && host.rt.documentEpoch === epoch && host.rt.saveDigestSeq === digestSeq) {
+        host.setState({ downloadedCanonical: digest });
+      }
+    });
   }
   return file;
 }

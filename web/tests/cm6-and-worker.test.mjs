@@ -1,4 +1,4 @@
-import { documentOf } from '../lib/draft-ownership.ts';
+import { changesOf, documentOf } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -458,7 +458,7 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
   // Small draft must NOT spawn a Worker (zero static worker network fetch in quick mode).
   const expectedSmall = canonicalOf(smallInput.draft, smallInput.choices, smallInput.reports, smallInput.semantic, smallInput.basis);
   assert.equal(computer.computeSync(smallInput), expectedSmall);
-  assert.equal(await computer.compute(smallInput), expectedSmall);
+  assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
   assert.equal(spawned, 0);
   assert.equal(posted, 0);
 
@@ -473,28 +473,28 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
   assert.equal(shouldOffloadCanonicalToWorker(largeInput), true);
   const expectedLarge = canonicalOf(largeInput.draft, largeInput.choices, largeInput.reports, largeInput.semantic, largeInput.basis);
   assert.notEqual(expectedLarge, null);
-  assert.equal(await computer.compute(largeInput), expectedLarge);
+  assert.equal((await computer.computeResult(largeInput)).canonical, expectedLarge);
   assert.equal(spawned, 1);
   assert.equal(posted, 1);
 
   // Returning to a small draft after Worker creation must bypass postMessage and run locally.
-  assert.equal(await computer.compute(smallInput), expectedSmall);
+  assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
   assert.equal(posted, 1);
 
   // Async Worker `error` while a large request is in flight must resolve with real canonicalOf() (never null!).
   failNextPost = true;
-  const resolved = await computer.compute(largeInput);
-  assert.equal(resolved, expectedLarge);
+  const resolved = await computer.computeResult(largeInput);
+  assert.equal(resolved.canonical, expectedLarge);
   assert.equal(spawned, 1);
   assert.equal(posted, 2);
   assert.equal(terminated, 1);
 
   // Subsequent call uses fallback without spawning a second broken Worker.
-  assert.equal(await computer.compute(largeInput), expectedLarge);
+  assert.equal((await computer.computeResult(largeInput)).canonical, expectedLarge);
   assert.equal(spawned, 1);
 
   computer.dispose();
-  assert.equal(await computer.compute(smallInput), null);
+  assert.equal((await computer.computeResult(smallInput)).canonical, null);
 });
 
 test('createCanonicalComputer computeResult returns digest without retaining canonical when includeCanonical is false', async () => {
@@ -802,4 +802,80 @@ test('every raw and CM6 boundary survives adjacent CRLF and surrogate pairs', ()
     assert.equal(raw.slice(0, end).replace(/\r\n?/g, '\n'), normalized.slice(0, i));
     assert.notEqual(raw.slice(end - 1, end + 1), '\r\n');
   }
+});
+
+test('blank SSE translation runs emit incremental target splices that project cleanly onto CodeMirror from an empty document', async () => {
+  const source = '🌙今汐出发。\r\n\r\n长离应战。\r\n\r\n声骸共鸣。';
+  const seg1Start = 0;
+  const seg1End = Array.from('🌙今汐出发。').length;
+  const seg2Start = Array.from('🌙今汐出发。\r\n\r\n').length;
+  const seg2End = seg2Start + Array.from('长离应战。').length;
+  const seg3Start = Array.from('🌙今汐出发。\r\n\r\n长离应战。\r\n\r\n').length;
+  const seg3End = Array.from(source).length;
+
+  const events = [
+    `event: start\ndata: ${JSON.stringify({ request_id: 'req-blank-1', direction: 'en', units: 3, remaining: 3 })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({ start: seg1Start, end: seg1End, core_start: seg1Start, core_end: seg1End, text: '🌙Jinhsi departs.', kind: 'llm', dictionary_miss: false })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({ start: seg2Start, end: seg2End, core_start: seg2Start, core_end: seg2End, text: 'Changli answers.', kind: 'llm', dictionary_miss: false })}\n\n`,
+    `event: segment\ndata: ${JSON.stringify({ start: seg3Start, end: seg3End, core_start: seg3Start, core_end: seg3End, text: 'Echo resonates.', kind: 'llm', dictionary_miss: false })}\n\n`,
+    `event: complete\ndata: ${JSON.stringify({ status: 'done', usage: { model_calls: 1 } })}\n\n`,
+  ];
+
+  const encoder = new TextEncoder();
+  const doc = createWorkbenchController({
+    initialMode: 'manuscript',
+    initialCapabilities: ['document-translation-v1'],
+    streamPost: async () => new Response(new ReadableStream({
+      start(controller) {
+        for (const frame of events) controller.enqueue(encoder.encode(frame));
+        controller.close();
+      },
+    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
+  });
+
+  doc.editText('source', source);
+  const writes = [];
+  let domDoc = '';
+  let priorRaw = '';
+  const unsubscribe = doc.subscribe(() => {
+    const snap = doc.getSnapshot();
+    if (snap.draft.target === priorRaw) return;
+    const write = snap.editorWrite;
+    assert.ok(write?.edits.target?.length, 'blank SSE segment must emit incremental target splices');
+    assert.equal(write.base.target, priorRaw);
+    const mapper = createRawTextMapper(write.base.target);
+    const changes = [];
+    for (const { start, oldEnd, inserted } of changesOf(write.edits.target, snap.draft.target) ?? []) {
+      const range = mapper.locateDomSpan(start, oldEnd);
+      assert.ok(range, 'splice scalar range must map onto DOM coordinates');
+      changes.push({ ...range, insert: normalizeLineBreaks(inserted) });
+    }
+    assert.equal(changes.length, 1);
+    const { from, to, insert } = changes[0];
+    assert.ok(from >= 0 && to >= from && to <= domDoc.length);
+    const prevLen = domDoc.length;
+    domDoc = domDoc.slice(0, from) + insert + domDoc.slice(to);
+    assert.equal(domDoc, normalizeLineBreaks(snap.draft.target));
+    writes.push({ from, to, prevLen, inserted: insert });
+    priorRaw = snap.draft.target;
+  });
+
+  await doc.startTranslateRun();
+  for (let i = 0; i < 40 && doc.getSnapshot().run.phase !== 'done'; i += 1) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  unsubscribe();
+
+  assert.equal(doc.getSnapshot().run.phase, 'done');
+  assert.equal(writes.length, 3);
+  assert.deepEqual(writes[0], { from: 0, to: 0, prevLen: 0, inserted: '🌙Jinhsi departs.' });
+  // Segments 2 and 3 append incrementally at the previous end instead of replacing [0, prevLen].
+  assert.equal(writes[1].from, writes[1].prevLen);
+  assert.equal(writes[1].to, writes[1].prevLen);
+  assert.equal(writes[1].inserted, '\n\nChangli answers.');
+  assert.equal(writes[2].from, writes[2].prevLen);
+  assert.equal(writes[2].to, writes[2].prevLen);
+  assert.equal(writes[2].inserted, '\n\nEcho resonates.');
+  assert.equal(domDoc, '🌙Jinhsi departs.\n\nChangli answers.\n\nEcho resonates.');
+  doc.dispose();
 });
