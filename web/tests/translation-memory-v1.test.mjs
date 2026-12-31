@@ -11,6 +11,7 @@ import {
   TM_FRESHNESS_STALE,
   TM_FRESHNESS_UNKNOWN,
   TM_FRESHNESS_VERIFIED,
+  TM_MATCH_CONTEXT_EXACT,
   TM_ORIGIN_HUMAN,
   TM_ORIGIN_IMPORTED,
   TM_SCHEMA_VERSION,
@@ -562,4 +563,98 @@ test('confirmTranslationMemoryEntry and mergeTranslationMemoryEntries enforce hu
     assert.notEqual(errors.exportFailed, errors.importFailed);
     assert.ok(msg(lang).memory.staleReasons.provenance_unknown.length > 0);
   }
+});
+
+test('mergeTranslationMemoryEntries keeps a single provenance witness, completes only within the same revision, is idempotent, and never fabricates verified_fresh', () => {
+  const prev = '前一句。';
+  const next = '后一句。';
+  const prevHash = contextHash(prev);
+  const nextHash = contextHash(next);
+
+  // Counterexample aligned with Windows test_translation_memory.py:
+  // local (null, 3.0) + imported (r14, null) must adopt (r14, null) as one witness,
+  // never splicing into a fabricated (r14, 3.0) pair.
+  const local = [makeEntry({
+    source_text: '主C',
+    target_text: 'main DPS',
+    prev_source_hash: prevHash,
+    next_source_hash: nextHash,
+    origin: TM_ORIGIN_IMPORTED,
+    terms_db_revision: null,
+    game_version: '3.0',
+    note: '',
+    use_count: 1,
+    created_at: '2026-11-27T00:00:00Z',
+    updated_at: '2026-11-27T00:00:00Z',
+  })];
+  const incoming = [makeEntry({
+    source_text: '主C',
+    target_text: 'main DPS',
+    prev_source_hash: prevHash,
+    next_source_hash: nextHash,
+    origin: TM_ORIGIN_HUMAN,
+    terms_db_revision: 'r14',
+    game_version: null,
+    note: '人工',
+    use_count: 1,
+    created_at: '2026-11-27T00:00:00Z',
+    updated_at: '2026-11-27T00:00:00Z',
+  })];
+
+  const mergedOnce = mergeTranslationMemoryEntries(local, incoming);
+  const mergedTwice = mergeTranslationMemoryEntries(mergedOnce, incoming);
+  assert.deepEqual(mergedTwice, mergedOnce);
+  assert.equal(mergedOnce.length, 1);
+  assert.equal(mergedOnce[0].origin, TM_ORIGIN_HUMAN);
+  assert.equal(mergedOnce[0].use_count, 1);
+  assert.equal(mergedOnce[0].terms_db_revision, 'r14');
+  assert.equal(mergedOnce[0].game_version, null);
+  assert.equal(mergedOnce[0].note, '人工');
+
+  // Under live service basis (r14, 3.0), the merged entry must stay provenance_unknown
+  // so it cannot enter verified_fresh auto-reuse.
+  const [hit] = matchTmLookupIndex(buildTmLookupIndex(mergedOnce), '主C', 'en', {
+    prevSource: prev,
+    nextSource: next,
+    currentTermsDbRevision: 'r14',
+    currentGameVersion: '3.0',
+  });
+  assert.equal(hit.matchKind, TM_MATCH_CONTEXT_EXACT);
+  assert.equal(hit.freshness, TM_FRESHNESS_UNKNOWN);
+  assert.equal(hit.needsRecheck, true);
+  assert.deepEqual(hit.staleReasons, [TM_STALE_PROVENANCE_UNKNOWN]);
+
+  // Different revision (r15, 3.1) must not splice game_version onto local (r14, null).
+  const crossRev = mergeTranslationMemoryEntries(mergedOnce, [makeEntry({
+    source_text: '主C',
+    target_text: 'main DPS',
+    prev_source_hash: prevHash,
+    next_source_hash: nextHash,
+    origin: TM_ORIGIN_IMPORTED,
+    terms_db_revision: 'r15',
+    game_version: '3.1',
+  })]);
+  assert.equal(crossRev[0].terms_db_revision, 'r14');
+  assert.equal(crossRev[0].game_version, null);
+
+  // Same revision (r14, 3.0) completes the missing game_version legitimately.
+  const sameRevCompleted = mergeTranslationMemoryEntries(mergedOnce, [makeEntry({
+    source_text: '主C',
+    target_text: 'main DPS',
+    prev_source_hash: prevHash,
+    next_source_hash: nextHash,
+    origin: TM_ORIGIN_IMPORTED,
+    terms_db_revision: 'r14',
+    game_version: '3.0',
+  })]);
+  assert.equal(sameRevCompleted[0].terms_db_revision, 'r14');
+  assert.equal(sameRevCompleted[0].game_version, '3.0');
+  const [verifiedHit] = matchTmLookupIndex(buildTmLookupIndex(sameRevCompleted), '主C', 'en', {
+    prevSource: prev,
+    nextSource: next,
+    currentTermsDbRevision: 'r14',
+    currentGameVersion: '3.0',
+  });
+  assert.equal(verifiedHit.freshness, TM_FRESHNESS_VERIFIED);
+  assert.equal(verifiedHit.needsRecheck, false);
 });

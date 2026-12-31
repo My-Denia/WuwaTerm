@@ -1,7 +1,6 @@
-// Synchronous SHA-256 of a string's UTF-8 bytes, as lowercase hex. Browser-safe
-// and dependency-free, so the manuscript writer can stay synchronous. Equal to
-// revisionOf (lib/review-report.js) and Core text_revision: TextEncoder turns a
-// lone surrogate into U+FFFD, as both of those do.
+// Synchronous and native-async SHA-256 of a string's UTF-8 bytes, as lowercase hex.
+// Browser-safe and dependency-free. Equal to revisionOf (lib/review-report.js) and
+// Core text_revision: TextEncoder turns a lone surrogate into U+FFFD, as both of those do.
 
 const K = new Int32Array([
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -15,6 +14,9 @@ const K = new Int32Array([
 ]);
 const IV = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
 const W = new Int32Array(64);
+const CHUNK = new Uint8Array(65536);
+const TAIL = new Uint8Array(128);
+const TAIL_VIEW = new DataView(TAIL.buffer);
 const encoder = new TextEncoder();
 
 const rotr = (x, n) => (x >>> n) | (x << (32 - n));
@@ -40,23 +42,58 @@ function compress(H, bytes, offset) {
   H[4] = (H[4] + e) | 0; H[5] = (H[5] + f) | 0; H[6] = (H[6] + g) | 0; H[7] = (H[7] + h) | 0;
 }
 
+/** Pads the final `< 64` tail bytes and returns the lowercase 64-char hex digest. */
+function finalize(H, rem, remLen, totalBytes) {
+  const tailLen = remLen < 56 ? 64 : 128;
+  TAIL.fill(0, 0, tailLen);
+  if (remLen > 0) TAIL.set(rem.subarray(0, remLen), 0);
+  TAIL[remLen] = 0x80;
+  TAIL_VIEW.setUint32(tailLen - 8, Math.floor(totalBytes / 0x20000000));
+  TAIL_VIEW.setUint32(tailLen - 4, (totalBytes * 8) >>> 0);
+  for (let offset = 0; offset < tailLen; offset += 64) compress(H, TAIL, offset);
+  return Array.from(H, word => (word >>> 0).toString(16).padStart(8, '0')).join('');
+}
+
 /**
  * Lowercase hexadecimal SHA-256 of the UTF-8 encoding of `text`, with no normalization.
+ * Streams strings through a reusable 64 KiB buffer via `TextEncoder.encodeInto` to avoid
+ * allocating a full-size UTF-8 `Uint8Array` copy on large manuscripts.
  * @param {string | Uint8Array} text
  * @returns {string}
  */
 export function sha256Hex(text) {
-  const bytes = typeof text === 'string' ? encoder.encode(text) : text;
   const H = new Int32Array(IV);
-  const whole = bytes.length - (bytes.length % 64);
-  for (let offset = 0; offset < whole; offset += 64) compress(H, bytes, offset);
-  // The tail: the remaining bytes, 0x80, zeros and the bit length as a 64-bit big-endian integer.
-  const tail = new Uint8Array(bytes.length - whole < 56 ? 64 : 128);
-  tail.set(bytes.subarray(whole));
-  tail[bytes.length - whole] = 0x80;
-  const view = new DataView(tail.buffer);
-  view.setUint32(tail.length - 8, Math.floor(bytes.length / 0x20000000));
-  view.setUint32(tail.length - 4, (bytes.length * 8) >>> 0);
-  for (let offset = 0; offset < tail.length; offset += 64) compress(H, tail, offset);
-  return Array.from(H, word => (word >>> 0).toString(16).padStart(8, '0')).join('');
+  if (typeof text !== 'string') {
+    const whole = text.length - (text.length % 64);
+    for (let offset = 0; offset < whole; offset += 64) compress(H, text, offset);
+    return finalize(H, text.subarray(whole), text.length - whole, text.length);
+  }
+  let pos = 0;
+  let buffered = 0;
+  let totalBytes = 0;
+  while (pos < text.length) {
+    const { read, written } = encoder.encodeInto(pos === 0 ? text : text.slice(pos), CHUNK.subarray(buffered));
+    pos += read;
+    totalBytes += written;
+    const total = buffered + written;
+    const whole = total - (total % 64);
+    for (let offset = 0; offset < whole; offset += 64) compress(H, CHUNK, offset);
+    buffered = total - whole;
+    if (buffered > 0) CHUNK.copyWithin(0, whole, total);
+  }
+  return finalize(H, CHUNK, buffered, totalBytes);
+}
+
+/**
+ * Asynchronous lowercase hexadecimal SHA-256 using native `crypto.subtle.digest` when available,
+ * falling back to synchronous `sha256Hex`.
+ * @param {string | Uint8Array} text
+ * @returns {Promise<string>}
+ */
+export async function sha256HexAsync(text) {
+  const subtle = globalThis.crypto?.subtle;
+  if (!subtle) return sha256Hex(text);
+  const bytes = typeof text === 'string' ? encoder.encode(text) : text;
+  const digest = new Uint8Array(await subtle.digest('SHA-256', bytes));
+  return Array.from(digest, byte => byte.toString(16).padStart(2, '0')).join('');
 }

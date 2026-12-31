@@ -391,6 +391,7 @@ export type WorkbenchRuntimeState = {
   activeStream: ActiveTranslationStream | null;
   importAttempt: number;
   columnChangeAttempt: number;
+  saveDigestSeq: number;
   historySerial: number;
   activeTypingTx: { side: 'source' | 'target'; at: number; serial: number; end: number } | null;
   future: UndoEntry[];

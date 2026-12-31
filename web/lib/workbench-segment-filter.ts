@@ -7,17 +7,21 @@ import { isAmbiguousMention, segmentInputs } from './long-review.ts';
 import { judgedReport, type StructureView } from './structure-layer.ts';
 import { adopt, memorySlots, segmentParagraphs, type MemorySlot as AlignedParagraphSlot, type TmSegment } from './tm-segment.ts';
 import {
+  applyTmConfirmationUpdate,
+  createConfirmedTmEntry,
+  formattedTmEntryByteLength,
+  validateTmConfirmCandidate,
+} from './tm-shared.js';
+import {
   MAX_TM_BYTES,
   MAX_TM_ENTRIES,
-  MAX_USE_COUNT,
   TM_FORMAT,
   TM_LIMITS,
   TM_ORIGIN_HUMAN,
   TM_SCHEMA_VERSION,
   TranslationMemoryError,
-  confirmTranslationMemoryEntry,
-  serializeTranslationMemory,
-  sourceHash,
+  serializeValidatedTmFile,
+  tmEntryIdentity,
   tmNow,
   validateTranslationMemory,
   type TmConfirmCandidate,
@@ -130,12 +134,6 @@ const TM_ENTRIES_SUFFIX_BYTES = UTF8_ENCODER.encode('\n  ]\n}\n').byteLength;
 
 function tmExactKey(direction: TmDirection, sourceText: string, targetText: string): string {
   return `${direction}\u0000${sourceText.trim()}\u0000${targetText.trim()}`;
-}
-
-function tmEntryIdentityKey(
-  entry: Pick<TmEntry, 'direction' | 'source_text' | 'prev_source_hash' | 'next_source_hash' | 'target_text'>,
-): string {
-  return `${entry.direction}\u0000${sourceHash(entry.source_text)}\u0000${entry.prev_source_hash ?? ''}\u0000${entry.next_source_hash ?? ''}\u0000${entry.target_text}`;
 }
 
 function buildTmConfirmedSet(entries: readonly TmEntry[] | null | undefined): Set<string> {
@@ -512,27 +510,6 @@ export function selectBatchConfirmEligible(visibleRows: readonly SegmentStatusRo
   return visibleRows.filter(row => row.eligibleForBatchConfirm);
 }
 
-/** Exact UTF-8 byte length of one entry inside a canonical `wuwaterm-tm-v1` JSON document (excluding `,\n` separator). */
-function formattedEntryByteLength(entry: TmEntry): number {
-  const json = JSON.stringify({
-    direction: entry.direction,
-    source_text: entry.source_text,
-    target_text: entry.target_text,
-    prev_source_hash: entry.prev_source_hash,
-    next_source_hash: entry.next_source_hash,
-    origin: entry.origin,
-    terms_db_revision: entry.terms_db_revision,
-    game_version: entry.game_version,
-    note: entry.note,
-    use_count: entry.use_count,
-    created_at: entry.created_at,
-    updated_at: entry.updated_at,
-  }, null, 2);
-  // Each line inside `"entries": [...]` gets 4 spaces of indentation.
-  const lineCount = json.split('\n').length;
-  return UTF8_ENCODER.encode(json).byteLength + lineCount * 4;
-}
-
 function tmEnvelopeByteLength(stamp: string): number {
   const prefix = `{\n  "format": "${TM_FORMAT}",\n  "schema_version": ${TM_SCHEMA_VERSION},\n  "exported_at": "${stamp}",\n  "entries": [\n`;
   return UTF8_ENCODER.encode(prefix).byteLength + TM_ENTRIES_SUFFIX_BYTES;
@@ -540,10 +517,10 @@ function tmEnvelopeByteLength(stamp: string): number {
 
 /**
  * Batch-confirms eligible segments into the TM library in O(N + M):
- * - Validates every candidate through `confirmTranslationMemoryEntry([], candidate, now)` (O(1) per item).
+ * - Validates every candidate through `validateTmConfirmCandidate` (O(1) per item).
  * - Deduplicates identical TM identity keys in place (never emits duplicate candidates for `/api/tm`).
  * - Enforces `MAX_TM_ENTRIES` (10,000) and `MAX_TM_BYTES` (8 MiB) incrementally, then validates the final
- *   merged list and deduplicated `batchEntries` once through `validateTranslationMemory` + `serializeTranslationMemory`.
+ *   merged list and deduplicated `batchEntries` once through `validateTranslationMemory` + `serializeValidatedTmFile`.
  */
 export function batchConfirmSegmentsToTm(
   existingEntries: readonly TmEntry[],
@@ -575,8 +552,8 @@ export function batchConfirmSegmentsToTm(
   let entriesByteSum = 0;
 
   for (const item of existingEntries) {
-    const id = tmEntryIdentityKey(item);
-    const bytes = formattedEntryByteLength(item);
+    const id = tmEntryIdentity(item);
+    const bytes = formattedTmEntryByteLength(item);
     mergedByKey.set(id, { entry: item, bytes });
     entriesByteSum += bytes;
   }
@@ -611,39 +588,19 @@ export function batchConfirmSegmentsToTm(
       gameVersion: options.gameVersion ?? null,
     };
 
-    // Single-entry authoritative validation (O(1)).
-    const single = confirmTranslationMemoryEntry([], candidate, now);
-    if (single.status === 'invalid') {
-      if (single.error === 'list_full' || single.error === 'list_too_large') {
-        stoppedError = single.error;
-        break;
-      }
-      skippedInvalid.push({ index: seg.index, error: single.error });
+    const checked = validateTmConfirmCandidate(candidate);
+    if (!checked.ok) {
+      skippedInvalid.push({ index: seg.index, error: checked.invalid.error });
       continue;
     }
 
-    const validated = single.entry;
-    const key = tmEntryIdentityKey(validated);
+    const validated = createConfirmedTmEntry(checked.value, stamp);
+    const key = tmEntryIdentity(validated);
     const existingRecord = mergedByKey.get(key);
 
     if (existingRecord) {
-      const cur = existingRecord.entry;
-      const nextRevision = candidate.termsDbRevision !== undefined
-        ? (candidate.termsDbRevision ?? null)
-        : cur.terms_db_revision;
-      const revisionChanged = nextRevision !== cur.terms_db_revision;
-      const nextGameVersion = candidate.gameVersion !== undefined
-        ? (candidate.gameVersion ?? null)
-        : (revisionChanged ? null : cur.game_version);
-      const nextEntry: TmEntry = {
-        ...cur,
-        origin: TM_ORIGIN_HUMAN,
-        terms_db_revision: nextRevision,
-        game_version: nextGameVersion,
-        use_count: Math.min(MAX_USE_COUNT, cur.use_count + 1),
-        updated_at: stamp,
-      };
-      const nextBytes = formattedEntryByteLength(nextEntry);
+      const nextEntry = applyTmConfirmationUpdate(existingRecord.entry, checked.value, stamp);
+      const nextBytes = formattedTmEntryByteLength(nextEntry);
       const nextEntriesByteSum = entriesByteSum - existingRecord.bytes + nextBytes;
       if (serializedBytes(nextEntriesByteSum, mergedByKey.size) > MAX_TM_BYTES) {
         stoppedError = 'list_too_large';
@@ -665,7 +622,7 @@ export function batchConfirmSegmentsToTm(
         stoppedError = 'list_full';
         break;
       }
-      const nextBytes = formattedEntryByteLength(validated);
+      const nextBytes = formattedTmEntryByteLength(validated);
       const nextEntriesByteSum = entriesByteSum + nextBytes;
       if (serializedBytes(nextEntriesByteSum, mergedByKey.size + 1) > MAX_TM_BYTES) {
         stoppedError = 'list_too_large';
@@ -697,14 +654,14 @@ export function batchConfirmSegmentsToTm(
         exported_at: stamp,
         entries: mergedEntries,
       });
-      serializeTranslationMemory(validatedMerged);
+      serializeValidatedTmFile(validatedMerged);
       const validatedBatch = validateTranslationMemory({
         format: TM_FORMAT,
         schema_version: TM_SCHEMA_VERSION,
         exported_at: stamp,
         entries: batchEntries,
       });
-      serializeTranslationMemory(validatedBatch);
+      serializeValidatedTmFile(validatedBatch);
       return {
         entries: validatedMerged.entries,
         batchEntries: validatedBatch.entries,

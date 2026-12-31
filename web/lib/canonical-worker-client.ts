@@ -8,7 +8,7 @@
 import type { EntityProfile } from './entity-profiles.ts';
 import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
 import { paragraphProtectionOf } from './workbench-protection.ts';
-import { canonicalDigest, validManuscriptText } from './manuscript.js';
+import { canonicalDigestAsync, validManuscriptText } from './manuscript.js';
 import { canonicalOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from './workbench-model.ts';
@@ -53,35 +53,7 @@ export type CanonicalResult = {
   digest: string | null;
 };
 
-/** Drop a retained canonical JSON string while preserving `input` and `digest` for fast-path checks. */
-export function dropCanonicalValue<T extends { input: CanonicalInput; value: string | null; digest: string | null }>(
-  result: T | null,
-): T | null {
-  if (!result || result.value === null) return result;
-  return { ...result, value: null };
-}
-
-/** Coalesce concurrent full-canonical requests for the same `CanonicalInput` reference. */
-export function createCanonicalResultCoalescer() {
-  let inFlight: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
-  return {
-    run(input: CanonicalInput, compute: () => Promise<CanonicalResult>): Promise<CanonicalResult> {
-      if (inFlight && inFlight.input === input) return inFlight.promise;
-      const promise = compute().finally(() => {
-        if (inFlight?.promise === promise) inFlight = null;
-      });
-      inFlight = { input, promise };
-      return promise;
-    },
-    clear(): void {
-      inFlight = null;
-    },
-  };
-}
-
 export type CanonicalComputer = {
-  /** Compute canonical manuscript asynchronously (off-main-thread when Worker is available and needed). */
-  compute(input: CanonicalInput): Promise<string | null>;
   /** Compute canonical manuscript and its 64-character SHA-256 digest asynchronously. */
   computeResult(input: CanonicalInput, options?: { includeCanonical?: boolean }): Promise<CanonicalResult>;
   /** Compute canonical manuscript synchronously (for save/leave-guard confirmation). */
@@ -122,11 +94,11 @@ function runSync(input: CanonicalInput): string | null {
   });
 }
 
-function runResultSync(input: CanonicalInput, includeCanonical: boolean): CanonicalResult {
+async function runResultAsync(input: CanonicalInput, includeCanonical: boolean): Promise<CanonicalResult> {
   const canonical = runSync(input);
   return {
     canonical: includeCanonical ? canonical : null,
-    digest: canonicalDigest(canonical),
+    digest: await canonicalDigestAsync(canonical),
   };
 }
 
@@ -137,6 +109,8 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
   let nextId = 0;
   let disposed = false;
   const pending = new Map<number, PendingResolver>();
+  let inFlightFull: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
+  let inFlightDigest: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
 
   function failWorkerToFallback() {
     workerBroken = true;
@@ -150,7 +124,9 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       if (disposed) {
         entry.resolve({ canonical: null, digest: null });
       } else {
-        entry.resolve(runResultSync(entry.input, entry.includeCanonical));
+        void runResultAsync(entry.input, entry.includeCanonical).then(result => {
+          entry.resolve(disposed ? { canonical: null, digest: null } : result);
+        });
       }
     }
   }
@@ -171,11 +147,18 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
         if (!entry) return;
         pending.delete(event.data.id);
         const rawCanonical = event.data.canonical ?? null;
-        const digest = event.data.digest !== undefined ? event.data.digest : canonicalDigest(rawCanonical);
-        entry.resolve({
-          canonical: entry.includeCanonical ? rawCanonical : null,
-          digest,
-        });
+        if (event.data.digest !== undefined) {
+          entry.resolve({
+            canonical: entry.includeCanonical ? rawCanonical : null,
+            digest: event.data.digest,
+          });
+        } else {
+          void canonicalDigestAsync(rawCanonical).then(digest => {
+            entry.resolve(disposed
+              ? { canonical: null, digest: null }
+              : { canonical: entry.includeCanonical ? rawCanonical : null, digest });
+          });
+        }
       });
       instance.addEventListener('error', () => {
         failWorkerToFallback();
@@ -192,18 +175,13 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
     }
   }
 
-  function computeResult(
-    input: CanonicalInput,
-    resultOptions: { includeCanonical?: boolean } = {},
-  ): Promise<CanonicalResult> {
-    const includeCanonical = resultOptions.includeCanonical !== false;
-    if (disposed) return Promise.resolve({ canonical: null, digest: null });
+  function startCompute(input: CanonicalInput, includeCanonical: boolean): Promise<CanonicalResult> {
     if (!shouldOffloadCanonicalToWorker(input, charThreshold)) {
-      return Promise.resolve().then(() => (disposed ? { canonical: null, digest: null } : runResultSync(input, includeCanonical)));
+      return Promise.resolve().then(() => (disposed ? { canonical: null, digest: null } : runResultAsync(input, includeCanonical)));
     }
     const instance = ensureWorker();
     if (!instance) {
-      return Promise.resolve().then(() => (disposed ? { canonical: null, digest: null } : runResultSync(input, includeCanonical)));
+      return Promise.resolve().then(() => (disposed ? { canonical: null, digest: null } : runResultAsync(input, includeCanonical)));
     }
     const id = ++nextId;
     return new Promise<CanonicalResult>(resolve => {
@@ -219,21 +197,45 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
       } catch {
         pending.delete(id);
         failWorkerToFallback();
-        resolve(disposed ? { canonical: null, digest: null } : runResultSync(input, includeCanonical));
+        void runResultAsync(input, includeCanonical).then(result => {
+          resolve(disposed ? { canonical: null, digest: null } : result);
+        });
       }
     });
   }
 
+  function computeResult(
+    input: CanonicalInput,
+    resultOptions: { includeCanonical?: boolean } = {},
+  ): Promise<CanonicalResult> {
+    const includeCanonical = resultOptions.includeCanonical !== false;
+    if (disposed) return Promise.resolve({ canonical: null, digest: null });
+    if (inFlightFull && inFlightFull.input === input) {
+      return includeCanonical
+        ? inFlightFull.promise
+        : inFlightFull.promise.then(result => ({ canonical: null, digest: result.digest }));
+    }
+    if (!includeCanonical && inFlightDigest && inFlightDigest.input === input) {
+      return inFlightDigest.promise;
+    }
+    const promise = startCompute(input, includeCanonical).finally(() => {
+      if (includeCanonical && inFlightFull?.promise === promise) inFlightFull = null;
+      if (!includeCanonical && inFlightDigest?.promise === promise) inFlightDigest = null;
+    });
+    if (includeCanonical) inFlightFull = { input, promise };
+    else inFlightDigest = { input, promise };
+    return promise;
+  }
+
   return {
-    compute(input: CanonicalInput): Promise<string | null> {
-      return computeResult(input, { includeCanonical: true }).then(result => result.canonical);
-    },
     computeResult,
     computeSync(input: CanonicalInput): string | null {
       return runSync(input);
     },
     dispose(): void {
       disposed = true;
+      inFlightFull = null;
+      inFlightDigest = null;
       if (worker) {
         try { worker.terminate(); } catch { /* ignore */ }
         worker = null;

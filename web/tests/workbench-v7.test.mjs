@@ -173,7 +173,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
     formatEnvelope: snap.formatEnvelope,
     entityProfiles: snap.entityProfiles,
   };
-  const fallbackCanonical = await computer.compute(input);
+  const fallbackCanonical = (await computer.computeResult(input)).canonical;
   assert.equal(fallbackCanonical, computer.computeSync(input));
   assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V8);
   assert.equal(JSON.parse(fallbackCanonical).entity_profiles.length, 2);
@@ -201,7 +201,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
       };
     },
   });
-  const workerCanonical = await offloadComputer.compute(input);
+  const workerCanonical = (await offloadComputer.computeResult(input)).canonical;
   assert.equal(postedToWorker.length, 1);
   assert.deepEqual(postedToWorker[0].entityProfiles, snap.entityProfiles);
   assert.equal(workerCanonical, fallbackCanonical);

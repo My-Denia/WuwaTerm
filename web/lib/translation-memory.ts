@@ -2,14 +2,52 @@
 //
 // Pure and in memory only: strict reader, canonical writer, confirmation helper, lookup index, and 4-tier matcher.
 // Never touches browser storage (localStorage / sessionStorage / IndexedDB), network, or `.wuwaterm` manuscripts.
-import { sha256Hex } from './sha256.js';
+import {
+  HASH_HEX,
+  LONE_SURROGATE,
+  MAX_TM_BYTES,
+  MAX_TM_ENTRIES,
+  MAX_USE_COUNT,
+  TM_DIRECTION_VALUES,
+  TM_FORMAT,
+  TM_LIMITS,
+  TM_ORIGIN_HUMAN,
+  TM_ORIGIN_IMPORTED,
+  TM_ORIGIN_VALUES,
+  TM_SCHEMA_VERSION,
+  applyTmConfirmationUpdate,
+  canonicalTmEntry,
+  compareInstants,
+  contextHash,
+  createConfirmedTmEntry,
+  isTmTimestamp,
+  mergeTmEntryPair,
+  normalizeSource,
+  scalarLength,
+  sourceHash,
+  tmEntryIdentity,
+  tmNow,
+  validateTmConfirmCandidate,
+} from './tm-shared.js';
 
-export const TM_FORMAT = 'wuwaterm-tm-v1' as const;
-export const TM_SCHEMA_VERSION = 1 as const;
-export const TM_DIRECTION_VALUES = ['en', 'zh'] as const;
-export const TM_ORIGIN_HUMAN = 'human_confirmed' as const;
-export const TM_ORIGIN_IMPORTED = 'imported_confirmed' as const;
-export const TM_ORIGIN_VALUES = [TM_ORIGIN_HUMAN, TM_ORIGIN_IMPORTED] as const;
+export {
+  MAX_TM_BYTES,
+  MAX_TM_ENTRIES,
+  MAX_USE_COUNT,
+  TM_DIRECTION_VALUES,
+  TM_FORMAT,
+  TM_LIMITS,
+  TM_ORIGIN_HUMAN,
+  TM_ORIGIN_IMPORTED,
+  TM_ORIGIN_VALUES,
+  TM_SCHEMA_VERSION,
+  contextHash,
+  isTmTimestamp,
+  normalizeSource,
+  sourceHash,
+  tmEntryIdentity,
+  tmNow,
+};
 
 export const TM_MATCH_CONTEXT_EXACT = 'context_exact' as const;
 export const TM_MATCH_EXACT = 'exact' as const;
@@ -42,10 +80,7 @@ export const TM_STALE_REASONS = [
   TM_STALE_PROVENANCE_UNKNOWN,
 ] as const;
 
-export const MAX_TM_ENTRIES = 10_000;
-export const MAX_TM_BYTES = 8 * 1_048_576;
 export const MAX_LOOKUP_LIMIT = 50;
-export const MAX_USE_COUNT = 2_147_483_647;
 export const MAX_TM_FEW_SHOT_REFERENCES = 3;
 export const MAX_TM_FEW_SHOT_SIDE_SCALARS = 400;
 export const TM_SIMILAR_DEFAULT_MIN_SCORE = 0.15;
@@ -65,13 +100,6 @@ export type TmFewShotOptions = {
   limit?: number;
   minScore?: number;
 };
-
-export const TM_LIMITS = {
-  source: { min: 1, max: 2_000 },
-  target: { min: 1, max: 2_000 },
-  note: { min: 0, max: 160 },
-  revision: { min: 1, max: 128 },
-} as const;
 
 export const TM_ERROR_CODES = [
   'tm_not_json',
@@ -163,66 +191,9 @@ const ENTRY_KEYS = [
   'updated_at',
 ] as const;
 
-const TIMESTAMP = /^(\d{4})-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,9}))?Z$/;
-const HASH_HEX = /^[0-9a-f]{64}$/;
-const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-
-const scalarLength = (text: string): number => Array.from(text).length;
-
-function daysIn(year: number, month: number): number {
-  if (month === 2) return year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0) ? 29 : 28;
-  return [4, 6, 9, 11].includes(month) ? 30 : 31;
-}
-
-/** An RFC 3339 UTC instant: uppercase `T` and `Z`, optional 1..9-digit fraction, and a real calendar day. */
-export function isTmTimestamp(value: unknown): value is string {
-  if (typeof value !== 'string') return false;
-  const m = TIMESTAMP.exec(value);
-  return !!m && Number(m[3]) <= daysIn(Number(m[1]), Number(m[2]));
-}
-
-/** The current UTC instant to the second, matching Windows `tm_now`. */
-export function tmNow(now: Date = new Date()): string {
-  return now.toISOString().replace(/\.\d{3}Z$/, 'Z');
-}
-
-function compareInstants(a: string, b: string): number {
-  const ma = TIMESTAMP.exec(a);
-  const mb = TIMESTAMP.exec(b);
-  if (!ma || !mb) return 0;
-  const msA = Date.UTC(Number(ma[1]), Number(ma[2]) - 1, Number(ma[3]), Number(ma[4]), Number(ma[5]), Number(ma[6]));
-  const msB = Date.UTC(Number(mb[1]), Number(mb[2]) - 1, Number(mb[3]), Number(mb[4]), Number(mb[5]), Number(mb[6]));
-  if (msA !== msB) return msA < msB ? -1 : 1;
-  const fracA = Number((ma[7] ?? '').padEnd(9, '0'));
-  const fracB = Number((mb[7] ?? '').padEnd(9, '0'));
-  return fracA === fracB ? 0 : fracA < fracB ? -1 : 1;
-}
-
-// ---- normalization, hashing, and numeric masking ----
-
-/** SHA-256 of the exact UTF-8 source text, as lowercase 64-char hex. */
-export function sourceHash(text: string): string {
-  return sha256Hex(text);
-}
-
-/** Whitespace and line endings collapsed to single ASCII spaces without leading/trailing whitespace. */
-export function normalizeSource(text: string): string {
-  return text.trim().replace(/\s+/gu, ' ');
-}
-
 /** Every run of ASCII digits replaced by NUL marker, matching Windows `numeric_mask`. */
 export function numericMask(text: string): string {
   return text.replace(/[0-9]+/g, '\u0000');
-}
-
-/** Context neighbour hash: whitespace-only/empty/null neighbour is no context (`null`). */
-export function contextHash(text: string | null | undefined): string | null {
-  if (text === null || text === undefined) return null;
-  return text.trim() ? sourceHash(text) : null;
-}
-
-function entryIdentity(entry: Pick<TmEntry, 'direction' | 'source_text' | 'prev_source_hash' | 'next_source_hash' | 'target_text'>): string {
-  return `${entry.direction}\u0000${sourceHash(entry.source_text)}\u0000${entry.prev_source_hash ?? ''}\u0000${entry.next_source_hash ?? ''}\u0000${entry.target_text}`;
 }
 
 // ---- strict JSON reader ----
@@ -409,7 +380,7 @@ function validateEntry(value: unknown, index: number): TmEntry {
   if (!isTmTimestamp(e.created_at)) invalid(`${path}.created_at`, 'expected an RFC 3339 UTC timestamp');
   if (!isTmTimestamp(e.updated_at)) invalid(`${path}.updated_at`, 'expected an RFC 3339 UTC timestamp');
 
-  return {
+  return canonicalTmEntry({
     direction: direction as TmDirection,
     source_text: sourceText,
     target_text: targetText,
@@ -422,7 +393,7 @@ function validateEntry(value: unknown, index: number): TmEntry {
     use_count: useCount,
     created_at: e.created_at as string,
     updated_at: e.updated_at as string,
-  };
+  });
 }
 
 /** Validates a `wuwaterm-tm-v1` object and returns a clean copy; refuses anything invalid with `TranslationMemoryError`. */
@@ -442,7 +413,7 @@ export function validateTranslationMemory(value: unknown): TmFile {
   const seen = new Set<string>();
   const entries = v.entries.map((item, index) => {
     const entry = validateEntry(item, index);
-    const id = entryIdentity(entry);
+    const id = tmEntryIdentity(entry);
     if (seen.has(id)) invalid(`entries[${index}]`, 'duplicate candidate');
     seen.add(id);
     return entry;
@@ -479,31 +450,17 @@ export function parseTranslationMemoryText(text: string): TmFile {
   return parseTranslationMemoryBytes(new TextEncoder().encode(text));
 }
 
-/** Canonical `wuwaterm-tm-v1` JSON: exact key order, 2-space indent, LF, trailing newline, <= 8 MiB UTF-8. */
-export function serializeTranslationMemory(tm: TmFile): string {
-  const clean = validateTranslationMemory(tm);
-  const text = JSON.stringify({
-    format: clean.format,
-    schema_version: clean.schema_version,
-    exported_at: clean.exported_at,
-    entries: clean.entries.map(entry => ({
-      direction: entry.direction,
-      source_text: entry.source_text,
-      target_text: entry.target_text,
-      prev_source_hash: entry.prev_source_hash,
-      next_source_hash: entry.next_source_hash,
-      origin: entry.origin,
-      terms_db_revision: entry.terms_db_revision,
-      game_version: entry.game_version,
-      note: entry.note,
-      use_count: entry.use_count,
-      created_at: entry.created_at,
-      updated_at: entry.updated_at,
-    })),
-  }, null, 2) + '\n';
+/** Serializes an already-validated canonical `TmFile` and enforces the exact 8 MiB UTF-8 byte ceiling. */
+export function serializeValidatedTmFile(clean: TmFile): string {
+  const text = JSON.stringify(clean, null, 2) + '\n';
   const bytes = new TextEncoder().encode(text).byteLength;
   if (bytes > MAX_TM_BYTES) throw new TranslationMemoryError('tm_too_large', `${bytes} bytes`);
   return text;
+}
+
+/** Canonical `wuwaterm-tm-v1` JSON: exact key order, 2-space indent, LF, trailing newline, <= 8 MiB UTF-8. */
+export function serializeTranslationMemory(tm: TmFile): string {
+  return serializeValidatedTmFile(validateTranslationMemory(tm));
 }
 
 // ---- in-memory mutations ----
@@ -533,86 +490,26 @@ export function confirmTranslationMemoryEntry(
   candidate: TmConfirmCandidate,
   now: Date = new Date(),
 ): TmConfirmResult {
-  const originRaw = candidate.origin ?? TM_ORIGIN_HUMAN;
-  if (typeof originRaw !== 'string' || !(TM_ORIGIN_VALUES as readonly string[]).includes(originRaw)) {
-    return { status: 'invalid', error: 'unconfirmed_origin' };
-  }
-  const origin = originRaw as TmOrigin;
+  const checked = validateTmConfirmCandidate(candidate);
+  if (!checked.ok) return checked.invalid;
 
-  const checkText = (field: 'source' | 'target' | 'note', value: string, min: number, max: number): TmConfirmResult | null => {
-    if (value.includes('\u0000') || LONE_SURROGATE.test(value)) {
-      return { status: 'invalid', error: 'field_invalid', field };
-    }
-    if (field !== 'note' && !normalizeSource(value)) {
-      return { status: 'invalid', error: 'field_required', field };
-    }
-    const len = scalarLength(value);
-    if (len < min) return { status: 'invalid', error: 'field_required', field };
-    if (len > max) return { status: 'invalid', error: 'field_too_long', field, max };
-    return null;
-  };
-
-  const sourceText = candidate.sourceText;
-  const targetText = candidate.targetText;
-  const note = (candidate.note ?? '').trim();
-  const problem = checkText('source', sourceText, TM_LIMITS.source.min, TM_LIMITS.source.max)
-    ?? checkText('target', targetText, TM_LIMITS.target.min, TM_LIMITS.target.max)
-    ?? checkText('note', note, TM_LIMITS.note.min, TM_LIMITS.note.max);
-  if (problem) return problem;
-
-  const prevHash = contextHash(candidate.prevSource);
-  const nextHash = contextHash(candidate.nextSource);
-  const termsDbRevision = candidate.termsDbRevision ?? null;
-  const gameVersion = candidate.gameVersion ?? null;
   const stamp = tmNow(now);
-
-  const probe: TmEntry = {
-    direction: candidate.direction,
-    source_text: sourceText,
-    target_text: targetText,
-    prev_source_hash: prevHash,
-    next_source_hash: nextHash,
-    origin,
-    terms_db_revision: termsDbRevision,
-    game_version: gameVersion,
-    note,
-    use_count: 1,
-    created_at: stamp,
-    updated_at: stamp,
-  };
-  const key = entryIdentity(probe);
-  const existingIndex = entries.findIndex(item => entryIdentity(item) === key);
+  const probe = createConfirmedTmEntry(checked.value, stamp);
+  const key = tmEntryIdentity(probe);
+  const existingIndex = entries.findIndex(item => tmEntryIdentity(item) === key);
 
   let nextEntries: TmEntry[];
-  let resultEntry: TmEntry;
   let status: 'added' | 'updated';
 
   if (existingIndex >= 0) {
-    const existing = entries[existingIndex]!;
-    const nextRevision = candidate.termsDbRevision !== undefined
-      ? termsDbRevision
-      : existing.terms_db_revision;
-    const revisionChanged = nextRevision !== existing.terms_db_revision;
-    const nextGameVersion = candidate.gameVersion !== undefined
-      ? gameVersion
-      : (revisionChanged ? null : existing.game_version);
-    resultEntry = {
-      ...existing,
-      origin: existing.origin === TM_ORIGIN_HUMAN || origin === TM_ORIGIN_HUMAN ? TM_ORIGIN_HUMAN : TM_ORIGIN_IMPORTED,
-      terms_db_revision: nextRevision,
-      game_version: nextGameVersion,
-      note: note || existing.note,
-      use_count: Math.min(MAX_USE_COUNT, existing.use_count + 1),
-      updated_at: stamp,
-    };
+    const resultEntry = applyTmConfirmationUpdate(entries[existingIndex]!, checked.value, stamp);
     nextEntries = entries.map((item, idx) => (idx === existingIndex ? resultEntry : item));
     status = 'updated';
   } else {
     if (entries.length >= MAX_TM_ENTRIES) {
       return { status: 'invalid', error: 'list_full' };
     }
-    resultEntry = probe;
-    nextEntries = [...entries, resultEntry];
+    nextEntries = [...entries, probe];
     status = 'added';
   }
 
@@ -623,7 +520,7 @@ export function confirmTranslationMemoryEntry(
       exported_at: stamp,
       entries: nextEntries,
     });
-    serializeTranslationMemory(validated);
+    serializeValidatedTmFile(validated);
     return {
       status,
       entry: validated.entries[existingIndex >= 0 ? existingIndex : validated.entries.length - 1]!,
@@ -641,32 +538,22 @@ export function confirmTranslationMemoryEntry(
 export function mergeTranslationMemoryEntries(existing: readonly TmEntry[], incoming: readonly TmEntry[]): TmEntry[] {
   const byKey = new Map<string, number>();
   const merged: TmEntry[] = existing.map((item, index) => {
-    byKey.set(entryIdentity(item), index);
-    return { ...item };
+    byKey.set(tmEntryIdentity(item), index);
+    return canonicalTmEntry(item);
   });
 
   for (const item of incoming) {
-    const key = entryIdentity(item);
+    const key = tmEntryIdentity(item);
     const index = byKey.get(key);
     if (index !== undefined) {
-      const cur = merged[index]!;
-      merged[index] = {
-        ...cur,
-        origin: cur.origin === TM_ORIGIN_HUMAN || item.origin === TM_ORIGIN_HUMAN ? TM_ORIGIN_HUMAN : TM_ORIGIN_IMPORTED,
-        terms_db_revision: cur.terms_db_revision !== null ? cur.terms_db_revision : item.terms_db_revision,
-        game_version: cur.game_version !== null ? cur.game_version : item.game_version,
-        note: cur.note || item.note,
-        use_count: Math.max(cur.use_count, item.use_count),
-        created_at: compareInstants(cur.created_at, item.created_at) <= 0 ? cur.created_at : item.created_at,
-        updated_at: compareInstants(cur.updated_at, item.updated_at) >= 0 ? cur.updated_at : item.updated_at,
-      };
+      merged[index] = mergeTmEntryPair(merged[index]!, item);
       continue;
     }
     if (merged.length >= MAX_TM_ENTRIES) {
       throw new TranslationMemoryError('tm_too_many_entries', `${merged.length + 1} entries`);
     }
     byKey.set(key, merged.length);
-    merged.push({ ...item });
+    merged.push(canonicalTmEntry(item));
   }
   serializeTranslationMemory({
     format: TM_FORMAT,

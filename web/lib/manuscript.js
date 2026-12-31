@@ -9,7 +9,7 @@ import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_M
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
-import { sha256Hex } from './sha256.js';
+import { sha256Hex, sha256HexAsync } from './sha256.js';
 
 /**
  * @typedef {import('./workbench-model.ts').Alignment} Alignment
@@ -1297,6 +1297,19 @@ export function canonicalDigest(canonical) {
   if (canonical == null) return null;
   if (canonical === '') return '';
   return sha256Hex(canonical);
+}
+
+/**
+ * Asynchronous 64-character lowercase SHA-256 baseline digest using native
+ * `crypto.subtle.digest` when available, falling back to `sha256Hex`.
+ * Keeps `null` and `""` sentinels unchanged.
+ * @param {string | null | undefined} canonical
+ * @returns {Promise<string | null>}
+ */
+export async function canonicalDigestAsync(canonical) {
+  if (canonical == null) return null;
+  if (canonical === '') return '';
+  return sha256HexAsync(canonical);
 }
 
 /**
