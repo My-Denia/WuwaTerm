@@ -276,3 +276,58 @@ test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:cryp
   assert.equal(doc.getSnapshot().downloadedCanonical, null);
   doc.dispose();
 });
+
+test('importFile aborts instead of overwriting when entityProfiles change during async confirmation digest', async () => {
+  const fileOf = (name, text) => {
+    const bytes = new TextEncoder().encode(text);
+    return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+
+  // Build and import a clean v7+ baseline with 1 entity profile so replacement confirmation has to hash the live state.
+  const maker = createWorkbenchController({ initialMode: 'manuscript' });
+  maker.editText('source', '今汐。');
+  maker.editText('target', 'Jinhsi.');
+  assert.equal(maker.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
+  const savedV7 = maker.save();
+  assert.ok(savedV7);
+  maker.dispose();
+
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  assert.equal((await doc.importFile(fileOf('baseline.json', savedV7.content))).status, 'imported');
+  assert.equal(doc.getSnapshot().entityProfiles.length, 1);
+
+  const subtle = globalThis.crypto.subtle;
+  const origDigest = subtle.digest.bind(subtle);
+  let releaseGate;
+  let gateEntered;
+  const enteredPromise = new Promise(resolve => { gateEntered = resolve; });
+  const gatePromise = new Promise(resolve => { releaseGate = resolve; });
+
+  subtle.digest = async (...args) => {
+    gateEntered();
+    await gatePromise;
+    return origDigest(...args);
+  };
+
+  try {
+    const importPromise = doc.importFile(fileOf('replacement.txt', '全新原文。'));
+    await enteredPromise;
+
+    // Mutate entityProfiles while canonicalDigestAsync is in flight (does not bump docGeneration).
+    assert.equal(
+      doc.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' }).ok,
+      true,
+    );
+    assert.equal(doc.getSnapshot().entityProfiles.length, 2);
+
+    releaseGate();
+    const outcome = await importPromise;
+    assert.equal(outcome.status, 'ignored');
+    assert.equal(doc.getSnapshot().notice, 'importChangedDuringRead');
+    assert.equal(doc.getSnapshot().entityProfiles.length, 2);
+    assert.equal(doc.getSnapshot().draft.source, '今汐。');
+  } finally {
+    subtle.digest = origDigest;
+    doc.dispose();
+  }
+});

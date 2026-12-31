@@ -551,6 +551,51 @@ test('createCanonicalComputer computeResult returns digest without retaining can
     digest: expectedDigest,
   });
   fallbackComputer.dispose();
+
+  // Concurrent same-input requests coalesce to one Worker postMessage (e.g. idle guard + visibilitychange/max-wait draft save).
+  const coalescedPosts = [];
+  const pendingReplies = [];
+  const coalescingComputer = createCanonicalComputer({
+    offloadCharThreshold: 0,
+    workerFactory: () => {
+      let messageListener = null;
+      return {
+        addEventListener(type, fn) {
+          if (type === 'message') messageListener = fn;
+        },
+        postMessage(payload) {
+          if (payload instanceof WebAssembly.Module) return;
+          coalescedPosts.push(payload);
+          pendingReplies.push(() => {
+            const { draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = structuredClone(payload);
+            const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+            const digest = canonicalDigest(canonical);
+            messageListener?.({ data: { id: payload.id, canonical: includeCanonical ? canonical : null, digest } });
+          });
+        },
+        terminate() {},
+      };
+    },
+  });
+  const otherInput = { ...input, draft: { ...input.draft, target: `${input.draft.target}!` } };
+  const pFullA1 = coalescingComputer.computeResult(input, { includeCanonical: true });
+  const pFullA2 = coalescingComputer.computeResult(input, { includeCanonical: true });
+  const pDigestA = coalescingComputer.computeResult(input, { includeCanonical: false });
+  const pFullB = coalescingComputer.computeResult(otherInput, { includeCanonical: true });
+  assert.equal(pFullA1, pFullA2);
+  assert.equal(coalescedPosts.length, 2);
+  for (const flush of pendingReplies) flush();
+  assert.deepEqual(await pFullA1, { canonical: expectedCanonical, digest: expectedDigest });
+  assert.deepEqual(await pFullA2, { canonical: expectedCanonical, digest: expectedDigest });
+  assert.deepEqual(await pDigestA, { canonical: null, digest: expectedDigest });
+  assert.ok((await pFullB).canonical);
+
+  // After settling, a subsequent call for the same input starts a fresh request.
+  const pFresh = coalescingComputer.computeResult(input, { includeCanonical: true });
+  assert.equal(coalescedPosts.length, 3);
+  pendingReplies[2]();
+  assert.deepEqual(await pFresh, { canonical: expectedCanonical, digest: expectedDigest });
+  coalescingComputer.dispose();
 });
 
 test('split workbench controller submodules and worker libs have zero React imports', () => {

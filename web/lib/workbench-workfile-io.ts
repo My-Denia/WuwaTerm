@@ -60,12 +60,38 @@ import {
   reviewSelection,
   workPresent,
   type WorkbenchHost,
+  type WorkbenchSnapshot,
 } from './workbench-store.ts';
 import {
   isSegmentRowSnapshotCurrent,
   type SegmentRowSnapshotStamp,
 } from './workbench-segment-filter.ts';
 import { directionOf } from './direction.js';
+
+type CanonicalStateRefs = Pick<
+  WorkbenchSnapshot,
+  | 'draft'
+  | 'choices'
+  | 'reports'
+  | 'semantic'
+  | 'basis'
+  | 'formatEnvelope'
+  | 'entityProfiles'
+  | 'importedCanonical'
+  | 'downloadedCanonical'
+>;
+
+function sameCanonicalState(a: CanonicalStateRefs, b: CanonicalStateRefs): boolean {
+  return a.draft === b.draft
+    && a.choices === b.choices
+    && a.reports === b.reports
+    && a.semantic === b.semantic
+    && a.basis === b.basis
+    && a.formatEnvelope === b.formatEnvelope
+    && a.entityProfiles === b.entityProfiles
+    && a.importedCanonical === b.importedCanonical
+    && a.downloadedCanonical === b.downloadedCanonical;
+}
 
 function importConfirmState(host: WorkbenchHost, cachedCanonicalHash?: string | null) {
   const { draft, choices, reports, semantic, basis, importedCanonical, downloadedCanonical, formatEnvelope, entityProfiles } = host.getState();
@@ -123,19 +149,11 @@ export async function importFile(
   host.rt.columnChangeAttempt += 1;
   const startState = host.getState();
   const curr = startState.error;
-  const liveCachedHash = () => {
-    if (typeof options.cachedCanonicalHash !== 'string') return null;
-    const live = host.getState();
-    return live.draft === startState.draft
-      && live.choices === startState.choices
-      && live.reports === startState.reports
-      && live.semantic === startState.semantic
-      && live.basis === startState.basis
-      && live.formatEnvelope === startState.formatEnvelope
-      && live.entityProfiles === startState.entityProfiles
+  const liveCachedHash = () => (
+    typeof options.cachedCanonicalHash === 'string' && sameCanonicalState(host.getState(), startState)
       ? options.cachedCanonicalHash
-      : null;
-  };
+      : null
+  );
   if (
     curr
     && (
@@ -166,13 +184,25 @@ export async function importFile(
    */
   const overtaken = () => {
     if (host.rt.disposed || host.rt.importAttempt !== attempt) return true;
-    if (host.rt.docGeneration === mine && (wasTranslating || !translating(host))) return false;
+    if (
+      host.rt.docGeneration === mine
+      && (wasTranslating || !translating(host))
+      && sameCanonicalState(host.getState(), startState)
+    ) {
+      return false;
+    }
     host.setState({ notice: 'importChangedDuringRead' });
     return true;
   };
   const confirmIfNeeded = async (): Promise<'overtaken' | boolean> => {
+    const beforeConfirm = host.getState();
     const needs = await shouldConfirmImportAsync(host, liveCachedHash());
-    return overtaken() ? 'overtaken' : needs;
+    if (overtaken()) return 'overtaken';
+    if (!sameCanonicalState(host.getState(), beforeConfirm)) {
+      host.setState({ notice: 'importChangedDuringRead' });
+      return 'overtaken';
+    }
+    return needs;
   };
   try {
     const bytes = await file.arrayBuffer();
@@ -327,7 +357,7 @@ export async function importFile(
     replaceWithWorkfile(host, pendingWorkfile);
     return { status: 'imported' };
   } catch (cause) {
-    if (!host.rt.disposed && host.rt.importAttempt === attempt && host.rt.docGeneration === mine) {
+    if (!host.rt.disposed && host.rt.importAttempt === attempt && host.rt.docGeneration === mine && sameCanonicalState(host.getState(), startState)) {
       host.setState({ error: errorFrom(cause, 'importInvalid') });
     }
     return { status: 'error' };

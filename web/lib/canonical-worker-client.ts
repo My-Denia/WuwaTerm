@@ -109,6 +109,8 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
   let nextId = 0;
   let disposed = false;
   const pending = new Map<number, PendingResolver>();
+  let inFlightFull: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
+  let inFlightDigest: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
 
   function failWorkerToFallback() {
     workerBroken = true;
@@ -173,12 +175,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
     }
   }
 
-  function computeResult(
-    input: CanonicalInput,
-    resultOptions: { includeCanonical?: boolean } = {},
-  ): Promise<CanonicalResult> {
-    const includeCanonical = resultOptions.includeCanonical !== false;
-    if (disposed) return Promise.resolve({ canonical: null, digest: null });
+  function startCompute(input: CanonicalInput, includeCanonical: boolean): Promise<CanonicalResult> {
     if (!shouldOffloadCanonicalToWorker(input, charThreshold)) {
       return Promise.resolve().then(() => (disposed ? { canonical: null, digest: null } : runResultAsync(input, includeCanonical)));
     }
@@ -207,6 +204,29 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
     });
   }
 
+  function computeResult(
+    input: CanonicalInput,
+    resultOptions: { includeCanonical?: boolean } = {},
+  ): Promise<CanonicalResult> {
+    const includeCanonical = resultOptions.includeCanonical !== false;
+    if (disposed) return Promise.resolve({ canonical: null, digest: null });
+    if (inFlightFull && inFlightFull.input === input) {
+      return includeCanonical
+        ? inFlightFull.promise
+        : inFlightFull.promise.then(result => ({ canonical: null, digest: result.digest }));
+    }
+    if (!includeCanonical && inFlightDigest && inFlightDigest.input === input) {
+      return inFlightDigest.promise;
+    }
+    const promise = startCompute(input, includeCanonical).finally(() => {
+      if (includeCanonical && inFlightFull?.promise === promise) inFlightFull = null;
+      if (!includeCanonical && inFlightDigest?.promise === promise) inFlightDigest = null;
+    });
+    if (includeCanonical) inFlightFull = { input, promise };
+    else inFlightDigest = { input, promise };
+    return promise;
+  }
+
   return {
     computeResult,
     computeSync(input: CanonicalInput): string | null {
@@ -214,6 +234,8 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
     },
     dispose(): void {
       disposed = true;
+      inFlightFull = null;
+      inFlightDigest = null;
       if (worker) {
         try { worker.terminate(); } catch { /* ignore */ }
         worker = null;
