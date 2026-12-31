@@ -11,8 +11,9 @@ from __future__ import annotations
 
 import ipaddress
 import os
-from dataclasses import dataclass, field
+from dataclasses import MISSING, dataclass, field, fields
 from pathlib import Path
+from typing import Any, TypeVar
 
 
 class ApiConfigError(ValueError):
@@ -191,31 +192,6 @@ def parse_bool(raw: str, default: bool) -> bool:
     return default
 
 
-def parse_int(raw: str, default: int, *, minimum: int, maximum: int) -> int:
-    """Lenient integer parsing for serve-only settings read on every command.
-
-    Unreadable or out-of-range values become the default here because
-    ``from_env()`` runs for ``device revoke`` too; strict serve-time validation
-    lives in ``validate_serve_numeric_settings``.
-    """
-    try:
-        value = int((raw or "").strip())
-    except (TypeError, ValueError):
-        return default
-    return value if minimum <= value <= maximum else default
-
-
-def parse_float(
-    raw: str, default: float, *, minimum: float, maximum: float
-) -> float:
-    """Lenient float parsing with strict validation deferred to ``serve``."""
-    try:
-        value = float((raw or "").strip())
-    except (TypeError, ValueError):
-        return default
-    return value if minimum <= value <= maximum else default
-
-
 def validate_metrics_enabled_setting(raw: str) -> None:
     """Fail closed on serve if the metrics switch holds an unknown word.
 
@@ -254,30 +230,38 @@ def validate_retired_web_setting(raw: str) -> None:
     raise ApiConfigError(RETIRED_WEB_ERROR_MESSAGE)
 
 
-def _validate_int(name: str, raw: str, *, minimum: int, maximum: int) -> None:
-    candidate = (raw or "").strip()
-    if not candidate:
-        return
-    try:
-        value = int(candidate)
-    except ValueError:
-        raise ApiConfigError(f"{name} must be an integer") from None
-    if not minimum <= value <= maximum:
-        raise ApiConfigError(f"{name} must be between {minimum} and {maximum}")
+_Number = TypeVar("_Number", int, float)
 
 
-def _validate_float(
-    name: str, raw: str, *, minimum: float, maximum: float
-) -> None:
-    candidate = (raw or "").strip()
-    if not candidate:
-        return
-    try:
-        value = float(candidate)
-    except ValueError:
-        raise ApiConfigError(f"{name} must be a number") from None
-    if not minimum <= value <= maximum:
-        raise ApiConfigError(f"{name} must be between {minimum} and {maximum}")
+def _numeric(default: _Number, minimum: _Number, maximum: _Number) -> _Number:
+    return field(default=default, metadata={"bounds": (minimum, maximum)})
+
+
+@dataclass(frozen=True)
+class _NumericSetting:
+    attribute: str
+    default: int | float
+    minimum: int | float
+    maximum: int | float
+
+    @property
+    def env(self) -> str:
+        return "WUWATERM_API_" + self.attribute.upper()
+
+    def parse(self, raw: str) -> int | float:
+        if not raw:
+            return self.default
+        convert = type(self.default)
+        try:
+            value = convert(raw)
+        except ValueError:
+            expected = "an integer" if convert is int else "a number"
+            raise ApiConfigError(f"{self.env} must be {expected}") from None
+        if not self.minimum <= value <= self.maximum:
+            raise ApiConfigError(
+                f"{self.env} must be between {self.minimum} and {self.maximum}"
+            )
+        return value
 
 
 def _env_path(name: str, default: str) -> Path:
@@ -314,17 +298,33 @@ class ApiSettings:
     # is checked for one.
     device_db_is_default: bool = True
     bind: str = DEFAULT_BIND
-    port: int = DEFAULT_PORT
-    llm_timeout_seconds: float = DEFAULT_LLM_TIMEOUT_SECONDS
-    llm_max_concurrency: int = DEFAULT_LLM_MAX_CONCURRENCY
-    llm_max_transient_retries: int = DEFAULT_LLM_MAX_TRANSIENT_RETRIES
-    llm_calls_per_minute: int = DEFAULT_LLM_CALLS_PER_MINUTE
-    rate_limit_per_minute: int = DEFAULT_RATE_LIMIT_PER_MINUTE
-    max_body_bytes: int = DEFAULT_MAX_BODY_BYTES
-    request_timeout_seconds: float = DEFAULT_REQUEST_TIMEOUT_SECONDS
-    auth_max_concurrency: int = DEFAULT_AUTH_MAX_CONCURRENCY
-    translation_cache_max_entries: int = DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES
-    translation_cache_ttl_seconds: int = DEFAULT_TRANSLATION_CACHE_TTL_SECONDS
+    port: int = _numeric(DEFAULT_PORT, MIN_PORT, MAX_PORT)
+    llm_timeout_seconds: float = _numeric(DEFAULT_LLM_TIMEOUT_SECONDS, 0.1, 300.0)
+    llm_max_concurrency: int = _numeric(DEFAULT_LLM_MAX_CONCURRENCY, 1, 64)
+    llm_max_transient_retries: int = _numeric(
+        DEFAULT_LLM_MAX_TRANSIENT_RETRIES,
+        MIN_LLM_MAX_TRANSIENT_RETRIES,
+        MAX_LLM_MAX_TRANSIENT_RETRIES,
+    )
+    llm_calls_per_minute: int = _numeric(DEFAULT_LLM_CALLS_PER_MINUTE, 1, 10000)
+    rate_limit_per_minute: int = _numeric(DEFAULT_RATE_LIMIT_PER_MINUTE, 1, 10000)
+    max_body_bytes: int = _numeric(DEFAULT_MAX_BODY_BYTES, 64, 1024 * 1024)
+    request_timeout_seconds: float = _numeric(
+        DEFAULT_REQUEST_TIMEOUT_SECONDS,
+        1.0,
+        600.0,
+    )
+    auth_max_concurrency: int = _numeric(DEFAULT_AUTH_MAX_CONCURRENCY, 1, 64)
+    translation_cache_max_entries: int = _numeric(
+        DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
+        MIN_TRANSLATION_CACHE_MAX_ENTRIES,
+        MAX_TRANSLATION_CACHE_MAX_ENTRIES,
+    )
+    translation_cache_ttl_seconds: int = _numeric(
+        DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
+        MIN_TRANSLATION_CACHE_TTL_SECONDS,
+        MAX_TRANSLATION_CACHE_TTL_SECONDS,
+    )
     # Every operator command constructs ApiSettings, so these serve-only raw
     # values cannot be validated until `_serve`. Keep them immutable and out of
     # repr/equality: raw environment input must not leak or change value
@@ -368,39 +368,17 @@ class ApiSettings:
             knowledge_db_path = None
         else:
             knowledge_db_path = Path(knowledge_db.strip())
-        numeric_raw = _ServeNumericRaw(
-            port=(os.getenv("WUWATERM_API_PORT") or "").strip(),
-            llm_timeout_seconds=(
-                os.getenv("WUWATERM_API_LLM_TIMEOUT_SECONDS") or ""
-            ).strip(),
-            llm_max_concurrency=(
-                os.getenv("WUWATERM_API_LLM_MAX_CONCURRENCY") or ""
-            ).strip(),
-            llm_max_transient_retries=(
-                os.getenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES") or ""
-            ).strip(),
-            llm_calls_per_minute=(
-                os.getenv("WUWATERM_API_LLM_CALLS_PER_MINUTE") or ""
-            ).strip(),
-            rate_limit_per_minute=(
-                os.getenv("WUWATERM_API_RATE_LIMIT_PER_MINUTE") or ""
-            ).strip(),
-            max_body_bytes=(
-                os.getenv("WUWATERM_API_MAX_BODY_BYTES") or ""
-            ).strip(),
-            request_timeout_seconds=(
-                os.getenv("WUWATERM_API_REQUEST_TIMEOUT_SECONDS") or ""
-            ).strip(),
-            auth_max_concurrency=(
-                os.getenv("WUWATERM_API_AUTH_MAX_CONCURRENCY") or ""
-            ).strip(),
-            translation_cache_max_entries=(
-                os.getenv("WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES") or ""
-            ).strip(),
-            translation_cache_ttl_seconds=(
-                os.getenv("WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS") or ""
-            ).strip(),
-        )
+        numeric_raw: dict[str, str] = {}
+        numeric: dict[str, Any] = {}
+        for spec in _NUMERIC_SETTINGS:
+            raw = os.getenv(spec.env, "").strip()
+            numeric_raw[spec.attribute] = raw
+            try:
+                numeric[spec.attribute] = spec.parse(raw)
+            except ApiConfigError:
+                # Operator commands must still work with invalid serve settings.
+                # Omit the argument so the dataclass supplies its default.
+                continue
         return cls(
             db_path=terms_db_path,
             device_db_path=(
@@ -418,70 +396,8 @@ class ApiSettings:
             # actually bound; see validate_loopback_bind and cli._serve.
             bind=(os.getenv("WUWATERM_API_BIND") or DEFAULT_BIND).strip()
             or DEFAULT_BIND,
-            port=parse_int(
-                numeric_raw.port, DEFAULT_PORT, minimum=MIN_PORT, maximum=MAX_PORT
-            ),
-            llm_timeout_seconds=parse_float(
-                numeric_raw.llm_timeout_seconds,
-                DEFAULT_LLM_TIMEOUT_SECONDS,
-                minimum=0.1,
-                maximum=300.0,
-            ),
-            llm_max_concurrency=parse_int(
-                numeric_raw.llm_max_concurrency,
-                DEFAULT_LLM_MAX_CONCURRENCY,
-                minimum=1,
-                maximum=64,
-            ),
-            llm_max_transient_retries=parse_int(
-                numeric_raw.llm_max_transient_retries,
-                DEFAULT_LLM_MAX_TRANSIENT_RETRIES,
-                minimum=MIN_LLM_MAX_TRANSIENT_RETRIES,
-                maximum=MAX_LLM_MAX_TRANSIENT_RETRIES,
-            ),
-            llm_calls_per_minute=parse_int(
-                numeric_raw.llm_calls_per_minute,
-                DEFAULT_LLM_CALLS_PER_MINUTE,
-                minimum=1,
-                maximum=10000,
-            ),
-            rate_limit_per_minute=parse_int(
-                numeric_raw.rate_limit_per_minute,
-                DEFAULT_RATE_LIMIT_PER_MINUTE,
-                minimum=1,
-                maximum=10000,
-            ),
-            max_body_bytes=parse_int(
-                numeric_raw.max_body_bytes,
-                DEFAULT_MAX_BODY_BYTES,
-                minimum=64,
-                maximum=1024 * 1024,
-            ),
-            request_timeout_seconds=parse_float(
-                numeric_raw.request_timeout_seconds,
-                DEFAULT_REQUEST_TIMEOUT_SECONDS,
-                minimum=1.0,
-                maximum=600.0,
-            ),
-            auth_max_concurrency=parse_int(
-                numeric_raw.auth_max_concurrency,
-                DEFAULT_AUTH_MAX_CONCURRENCY,
-                minimum=1,
-                maximum=64,
-            ),
-            translation_cache_max_entries=parse_int(
-                numeric_raw.translation_cache_max_entries,
-                DEFAULT_TRANSLATION_CACHE_MAX_ENTRIES,
-                minimum=MIN_TRANSLATION_CACHE_MAX_ENTRIES,
-                maximum=MAX_TRANSLATION_CACHE_MAX_ENTRIES,
-            ),
-            translation_cache_ttl_seconds=parse_int(
-                numeric_raw.translation_cache_ttl_seconds,
-                DEFAULT_TRANSLATION_CACHE_TTL_SECONDS,
-                minimum=MIN_TRANSLATION_CACHE_TTL_SECONDS,
-                maximum=MAX_TRANSLATION_CACHE_TTL_SECONDS,
-            ),
-            _serve_numeric_raw=numeric_raw,
+            **numeric,
+            _serve_numeric_raw=_ServeNumericRaw(**numeric_raw),
             # Carried raw for the same reason as `bind`, and validated in the
             # same place: from_env() runs for EVERY subcommand, so a typo in a
             # serve-time knob must not be able to block `device revoke`. See
@@ -503,43 +419,18 @@ class ApiSettings:
         )
 
 
+# Keep the original error priority: integers first, then timeouts in field order.
+_NUMERIC_SETTINGS = sorted(
+    (
+        _NumericSetting(item.name, item.default, *item.metadata["bounds"])
+        for item in fields(ApiSettings)
+        if "bounds" in item.metadata and item.default is not MISSING
+    ),
+    key=lambda spec: isinstance(spec.default, float),
+)
+
+
 def validate_serve_numeric_settings(settings: ApiSettings) -> None:
     """Strictly validate raw numeric settings on the only path that serves."""
-    raw = settings._serve_numeric_raw
-    for name, value, minimum, maximum in (
-        ("WUWATERM_API_PORT", raw.port, MIN_PORT, MAX_PORT),
-        ("WUWATERM_API_LLM_MAX_CONCURRENCY", raw.llm_max_concurrency, 1, 64),
-        (
-            "WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES",
-            raw.llm_max_transient_retries,
-            MIN_LLM_MAX_TRANSIENT_RETRIES,
-            MAX_LLM_MAX_TRANSIENT_RETRIES,
-        ),
-        ("WUWATERM_API_LLM_CALLS_PER_MINUTE", raw.llm_calls_per_minute, 1, 10000),
-        ("WUWATERM_API_RATE_LIMIT_PER_MINUTE", raw.rate_limit_per_minute, 1, 10000),
-        ("WUWATERM_API_MAX_BODY_BYTES", raw.max_body_bytes, 64, 1024 * 1024),
-        ("WUWATERM_API_AUTH_MAX_CONCURRENCY", raw.auth_max_concurrency, 1, 64),
-        (
-            "WUWATERM_API_TRANSLATION_CACHE_MAX_ENTRIES",
-            raw.translation_cache_max_entries,
-            MIN_TRANSLATION_CACHE_MAX_ENTRIES,
-            MAX_TRANSLATION_CACHE_MAX_ENTRIES,
-        ),
-        (
-            "WUWATERM_API_TRANSLATION_CACHE_TTL_SECONDS",
-            raw.translation_cache_ttl_seconds,
-            MIN_TRANSLATION_CACHE_TTL_SECONDS,
-            MAX_TRANSLATION_CACHE_TTL_SECONDS,
-        ),
-    ):
-        _validate_int(name, value, minimum=minimum, maximum=maximum)
-    for name, value, min_val, max_val in (
-        ("WUWATERM_API_LLM_TIMEOUT_SECONDS", raw.llm_timeout_seconds, 0.1, 300.0),
-        (
-            "WUWATERM_API_REQUEST_TIMEOUT_SECONDS",
-            raw.request_timeout_seconds,
-            1.0,
-            600.0,
-        ),
-    ):
-        _validate_float(name, value, minimum=min_val, maximum=max_val)
+    for spec in _NUMERIC_SETTINGS:
+        spec.parse(getattr(settings._serve_numeric_raw, spec.attribute))
