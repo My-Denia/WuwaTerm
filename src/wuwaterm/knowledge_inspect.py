@@ -428,16 +428,15 @@ def _prefix_upper_bound(prefix: str) -> str | None:
 def _lookup_phrases(
     conn: sqlite3.Connection,
     zh_keys: Sequence[str],
+    en_key: str = "",
 ) -> tuple[InspectPhrase, ...]:
-    """Index-bounded phrase lookup over ``kb_phrases`` PK ``(phrase_zh, phrase_en)``.
-
-    Never scans ``kb_phrases`` and never loads a phrase index into memory;
-    English-only keys with no CJK official match return ``()`` because
-    ``kb_phrases`` has no index on ``phrase_en``.
-    """
-    keys = tuple(dict.fromkeys(k for k in zh_keys if k and has_cjk(k)))
-    if not keys:
-        return ()
+    """Use the Chinese primary key and, when available, the English NOCASE index."""
+    keys = [(key, "phrase_zh") for key in dict.fromkeys(zh_keys) if key and has_cjk(key)]
+    if en_key:
+        # SQLite NOCASE folds ASCII only. Fold before incrementing the last
+        # character so a prefix ending in Z has the correct exclusive bound.
+        folded = re.sub("[A-Z]", lambda m: m[0].lower(), en_key)
+        keys.append((folded, "phrase_en COLLATE NOCASE"))
     seen: set[tuple[str, str]] = set()
     collected: list[InspectPhrase] = []
 
@@ -457,11 +456,11 @@ def _lookup_phrases(
                 )
             )
 
-    for key in keys:
+    for key, column in keys:
         _append_rows(
             conn.execute(
                 "SELECT phrase_zh, phrase_en, support, dice, pmi "
-                "FROM kb_phrases WHERE phrase_zh = ? LIMIT ?",
+                f"FROM kb_phrases WHERE {column} = ? LIMIT ?",
                 (key, _PHRASE_RANGE_LIMIT),
             ).fetchall()
         )
@@ -469,10 +468,13 @@ def _lookup_phrases(
             continue
         upper = _prefix_upper_bound(key)
         if upper is not None:
+            # The successor of @ in NOCASE order is [, since A-Z fold to a-z.
+            if column != "phrase_zh" and upper.endswith("A"):
+                upper = upper[:-1] + "["
             _append_rows(
                 conn.execute(
                     "SELECT phrase_zh, phrase_en, support, dice, pmi "
-                    "FROM kb_phrases WHERE phrase_zh >= ? AND phrase_zh < ? LIMIT ?",
+                    f"FROM kb_phrases WHERE {column} >= ? AND {column} < ? LIMIT ?",
                     (key, upper, _PHRASE_RANGE_LIMIT),
                 ).fetchall()
             )
@@ -851,15 +853,16 @@ def inspect_knowledge(
                         and str(meta_row["value"]) == identity.revision
                     ):
                         knowledge_revision = kb_status.knowledge_revision
-                        tables = {
+                        schema_names = {
                             str(row["name"])
                             for row in conn.execute(
-                                "SELECT name FROM sqlite_master WHERE type = 'table'"
+                                "SELECT name FROM sqlite_master WHERE type = 'table' OR "
+                                "(type = 'index' AND tbl_name = 'kb_phrases' AND name = 'idx_kb_phrases_en')"
                             ).fetchall()
                         }
-                        has_structured = EXPECTED_KB_STRUCTURED_TABLES <= tables
-                        has_parallel = EXPECTED_KB_PARALLEL_TABLES <= tables
-                        has_dialogue = "dialogue_occurrence" in tables and has_parallel
+                        has_structured = EXPECTED_KB_STRUCTURED_TABLES <= schema_names
+                        has_parallel = EXPECTED_KB_PARALLEL_TABLES <= schema_names
+                        has_dialogue = "dialogue_occurrence" in schema_names and has_parallel
                         corpus_has_rows = False
                         if has_parallel:
                             corpus_has_rows = (
@@ -887,7 +890,11 @@ def inspect_knowledge(
                         if has_structured:
                             dossiers = _lookup_dossiers(conn, entity_ids)
                             senses = _lookup_senses(conn, zh_keys)
-                            phrases = _lookup_phrases(conn, zh_keys)
+                            phrases = _lookup_phrases(
+                                conn, zh_keys,
+                                cleaned_surface if "idx_kb_phrases_en" in schema_names
+                                and not has_cjk(cleaned_surface) else "",
+                            )
                         relations = _lookup_relations(conn, entity_ids)
                         if include_examples and corpus_has_rows:
                             examples = _lookup_examples(

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, NamedTuple
+
+_TEST_STATE = re.compile(r"test|测试|demo|gmisland|temp", re.IGNORECASE)
 
 DIALOGUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dialogue_occurrence (
@@ -137,7 +140,7 @@ def write_dialogue_corpus(
             continue
         state = _key(row.get("StateKey"))
         raw = row.get("Actions")
-        if not state or not isinstance(raw, str) or not raw:
+        if not state or _TEST_STATE.search(state) or not isinstance(raw, str) or not raw:
             continue
         actions = json.loads(raw)
         if not isinstance(actions, list):

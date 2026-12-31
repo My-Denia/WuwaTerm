@@ -103,3 +103,13 @@ def test_branch_breaks_only_local_edges_and_jump_destination(db):
     assert first.previous == DialogueText("a", "甲", "A")
     assert first.following is target.previous is None
     assert target.following == DialogueText("c", "丙", "C")
+
+
+def test_test_states_are_excluded_before_parsing_actions(db):
+    show = _state([_talk(1, "a")])
+    states = [dict(show, StateKey=key) for key in (
+        "GMIsland_1", "InteractTest", "剧情测试", "DEMO", "Temp_2", "剧情_序章",
+    )]
+    states.append({"StateKey": "test_invalid", "Actions": "invalid"})
+    assert write_dialogue_corpus(db, states) == 1
+    assert db.execute("SELECT state_key FROM dialogue_occurrence").fetchone()[0] == "剧情_序章"
