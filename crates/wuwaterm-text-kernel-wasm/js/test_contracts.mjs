@@ -44,6 +44,8 @@ for (let i = 0; i < 20; ++i) {
   const session = kernel.openManuscriptSession(openDocument);
   const state = session.saveStateJson();
   assert.equal(JSON.parse(state).version, 3);
+  assert.throws(() => session.transfer("target", [0, 1], 3, "M", ""), WuwaTermKernelError);
+  assert.equal(session.saveStateJson(), state);
   assert.equal(session.focus("target", 2).index, 0);
   assert.deepEqual(session.reading("source", 1), [[0, 2], [0, 4]]);
   const [key] = session.reviewKeys();

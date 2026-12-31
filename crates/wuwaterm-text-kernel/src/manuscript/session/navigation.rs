@@ -56,14 +56,14 @@ impl ManuscriptSession {
                 let slot = idx.slot(rank);
                 let span = idx.span(slot)?;
                 if span[0] > at {
-                    free[1] = span[0];
+                    free[1] = free[1].min(span[0]);
                     break;
                 }
                 let t = core(&self.doc.target, span)?;
                 if t[1] < at {
-                    free[0] = t[1];
+                    free[0] = free[0].max(t[1]);
                 } else if t[0] > at {
-                    free[1] = t[0];
+                    free[1] = free[1].min(t[0]);
                 } else {
                     found = Some((slot, t));
                     if at < t[1] {

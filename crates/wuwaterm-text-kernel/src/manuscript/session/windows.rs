@@ -219,7 +219,7 @@ impl ReviewTable {
         }
     }
 
-    fn pack(&mut self, from: usize, through: usize) {
+    fn pack(&mut self, from: usize, through: usize) -> usize {
         let start = self
             .windows
             .partition_point(|w| w.last.0 < from)
@@ -272,6 +272,7 @@ impl ReviewTable {
             cursor = self.next(cursor);
         }
         self.windows.splice(start..stop, fresh);
+        cursor.0
     }
 
     // The splice now contains the inverse text and the new end. Boundary
@@ -302,13 +303,24 @@ impl ReviewTable {
         let inserted = body.slice(edit.start..edit.end);
         let end = b.checked_add_signed(shift).unwrap();
         if self.unpaired {
-            if edit.text.chars().any(line_break)
-                || inserted.chars().any(line_break)
-                || edit.text.chars().any(ws)
+            if edit.text.chars().any(ws)
                 || inserted.chars().any(ws)
                 || extent(body, a, end).is_none()
                 || edit.start == a && i > 0 && edit.start == edit.end
             {
+                return false;
+            }
+            // Even a non-space can split or join the whitespace run that
+            // determines a paragraph boundary, including at the first line.
+            let adjacent_breaks = body
+                .chars_at(edit.start)
+                .reversed()
+                .take_while(|&c| ws(c))
+                .chain(body.chars_at(edit.end).take_while(|&c| ws(c)))
+                .filter(|&c| c == '\n')
+                .take(2)
+                .count();
+            if adjacent_breaks >= 2 {
                 return false;
             }
         } else {
@@ -341,9 +353,16 @@ impl ReviewTable {
     }
 
     fn refresh(&mut self, s: &ManuscriptSession) {
-        while let Some(i) = self.dirty.pop_first() {
+        let dirty = std::mem::take(&mut self.dirty);
+        for &i in &dirty {
             self.split(s, i);
-            self.pack(i, i);
+        }
+        // A changed window can already include later dirty regions.
+        let mut next = 0;
+        for i in dirty {
+            if i >= next {
+                next = self.pack(i, i);
+            }
         }
     }
 

@@ -241,6 +241,7 @@ export class ManuscriptSessionHandle {
   splitUnit(source, target) { return this.request({ op: "align", action: "order", pairs: [{ source, target }] }); }
   mergeUnits(source, target) { return this.request({ op: "align", action: "align", pairs: [{ source, target }] }); }
   transfer(side, [start, end], at, text, transfer) {
+    if (!transfer) throw new WuwaTermKernelError("invalid manuscript range or state");
     return this.editBatch([
       { side, start, end, text: "", transfer },
       { side, start: at, end: at, text, transfer },

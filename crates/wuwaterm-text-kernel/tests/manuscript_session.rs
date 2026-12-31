@@ -262,6 +262,77 @@ fn typing_coalesces_and_failed_batches_are_atomic() {
 }
 
 #[test]
+fn unpaired_review_tracks_ink_between_and_before_blank_lines() {
+    let source = format!("{}\n\n{}", "甲".repeat(950), "乙".repeat(950));
+    let target = format!("{}\n\n{}", "A".repeat(950), "B".repeat(950));
+    for (prefix, at) in [("", 951), ("  \n\n", 0)] {
+        let (mut doc, mut s) = opened(json!({
+            "op":"open","key":KEY,"source":source,"target":format!("{prefix}{target}")
+        }));
+        // Warm the directory before each change. Only equal paragraph
+        // counts allow these two long passages to be reviewed separately.
+        assert_eq!(s.review_slice(0, 2).unwrap().total, 2);
+        for (end, text, total) in [(at, "x", 1), (at + 1, "", 2)] {
+            run(
+                &mut doc,
+                &mut s,
+                json!({"op":"edit","edits":[{"side":"target","start":at,"end":end,"text":text}]}),
+            );
+            assert_eq!(s.review_slice(0, 2).unwrap().total, total);
+        }
+    }
+}
+
+#[test]
+fn restored_target_padding_cannot_extend_loose_focus_into_a_link() {
+    let (original, _) = opened(json!({
+        "op":"open","key":KEY,"source":"甲乙","target":"X  A B",
+        "units":[{"start":0,"end":1,"left":3,"right":4},
+                 {"start":1,"end":2,"left":5,"right":6}]
+    }));
+    let mut state = read(&original, json!({"op":"save","draft":false}));
+    // A saved target span can include padding that a new seed trims.
+    state["units"][0]["t"] = json!([1, 4]);
+    let (doc, s) = opened(json!({
+        "op":"open","key":"22222222222222222222222222222222",
+        "source":"甲乙","target":"X  A B","state":state
+    }));
+    for at in 0..=6 {
+        let expected = read(&doc, json!({"op":"focus","side":"target","at":at}));
+        if at == 1 {
+            assert_eq!(expected, json!({"loose":[0,1]}));
+        }
+        assert_eq!(json!(s.focus(Some(Side::Target), at)), expected, "at {at}");
+    }
+}
+
+#[test]
+fn batch_reflows_merged_windows_with_all_new_piece_lengths() {
+    let (doc, mut s) = opened(repeated(12));
+    s.review_range(8, true, 0, 12).unwrap();
+    let command = json!({"op":"edit","edits":[
+        {"side":"target","start":1,"end":1,"text":"!"},
+        {"side":"target","start":5,"end":6,"text":""},
+        {"side":"target","start":28,"end":28,"text":"🌙"}
+    ]});
+    let input = command.to_string();
+    let updated = execute(Some(&doc), &input).unwrap().0.unwrap();
+    s.request_json(&input).unwrap();
+    let check_windows = |s: &mut ManuscriptSession, reference: &Document| {
+        assert_eq!(
+            json!(s.review_range(8, true, 0, 12).unwrap()),
+            read(
+                reference,
+                json!({"op":"review_slice","limit":8,"from":0,"to":12})
+            )
+        );
+    };
+    check_windows(&mut s, &updated);
+    s.undo().unwrap();
+    check_windows(&mut s, &doc);
+}
+
+#[test]
 fn long_head_typing_review_and_bounded_undo() {
     let (_, mut s) = opened(repeated(3200));
     let initial = s.review_slice(0, 40).unwrap();
