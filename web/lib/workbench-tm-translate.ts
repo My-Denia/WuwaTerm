@@ -23,11 +23,8 @@ import {
   TM_FRESHNESS_UNKNOWN,
   TM_FRESHNESS_VERIFIED,
   TM_MATCH_CONTEXT_EXACT,
-  buildTmLookupIndex,
-  buildTmSimilarIndex,
-  matchTmLookupIndex,
+  matchTmBatch,
   type TmEntry,
-  type TmSimilarIndex,
 } from './translation-memory.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
@@ -131,14 +128,6 @@ export function pendingTranslateSources(host: WorkbenchHost, run: RunState): { s
   return planOf(host.getState().draft).pending.map(({ start, end }) => ({ start, end }));
 }
 
-function cachedTmSimilarIndex(host: WorkbenchHost, entries: readonly TmEntry[]): TmSimilarIndex {
-  const cached = host.rt.tmSimilarIndex;
-  if (cached && cached.entries === entries) return cached.index;
-  const index = buildTmSimilarIndex(entries);
-  host.rt.tmSimilarIndex = { entries, index };
-  return index;
-}
-
 function resolveFewShotTmBasis(host: WorkbenchHost, planBasis?: TmServiceBasis | null): TmServiceBasis {
   const fromOpt = host.currentTmServiceBasis();
   const state = host.getState();
@@ -213,7 +202,7 @@ export function documentBody(host: WorkbenchHost, input: {
     profiles: state.entityProfiles,
     references: state.sendUserMemoryReferences ? {
       termbase: host.currentTermbaseEntries(),
-      memory: entries.length ? cachedTmSimilarIndex(host, entries) : null,
+      memory: entries.length ? entries : null,
       basis: entries.length ? resolveFewShotTmBasis(host, input.tmBasis) : null,
     } : null,
   });
@@ -624,19 +613,9 @@ async function startIncrementalTmTranslateRun(
     let staleOrUnknown = 0;
     const reusedUnits: (CandidateUnit & { targetText: string })[] = [];
 
-    // One index over the whole TM for this batch: each entry is normalized
-    // and numeric-masked once here instead of once per candidate segment.
-    const tmIndex = buildTmLookupIndex(tmEntries);
-
-    for (const unit of candidates) {
-      const matches = matchTmLookupIndex(tmIndex, unit.sourceText, directionOf(startDraft), {
-        prevSource: unit.prevSource,
-        nextSource: unit.nextSource,
-        currentTermsDbRevision: basis.currentTermsDbRevision,
-        currentGameVersion: basis.currentGameVersion,
-        limit: 1,
-      });
-      const top = matches[0] ?? null;
+    const matches = matchTmBatch(tmEntries, candidates, directionOf(startDraft), { ...basis, limit: 1 });
+    for (const [i, unit] of candidates.entries()) {
+      const top = matches[i]![0] ?? null;
       if (
         basis.currentTermsDbRevision !== null
         && top !== null

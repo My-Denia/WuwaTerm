@@ -1,14 +1,6 @@
 import {
   MAX_TM_BYTES,
   TM_ERROR_CODES,
-  TM_FORMAT,
-  TM_SCHEMA_VERSION,
-  TranslationMemoryError,
-  confirmTranslationMemoryEntry,
-  mergeTranslationMemoryEntries,
-  serializeTranslationMemory,
-  tmNow,
-  validateTranslationMemory,
   type TmConfirmCandidate,
   type TmConfirmResult,
   type TmEntry,
@@ -28,24 +20,14 @@ const MAX_TM_REQUEST_BYTES = MAX_TM_BYTES + 16_384;
 
 const TM_ERROR_CODE_SET = new Set<string>(TM_ERROR_CODES);
 
+type Snapshot = { entries: TmEntry[]; storageVersion: string };
 type TmStoreAdapter = {
-  getVersion?: () => string;
-  getSnapshot?: () => { entries: TmEntry[]; storageVersion: string };
-  listEntries: () => TmEntry[];
-  replaceEntries: (entries: TmEntry[]) => TmEntry[];
-  confirmEntry?: (candidate: TmConfirmCandidate) => TmConfirmResult & { storageVersion?: string };
-  mergeEntries?: (incoming: TmEntry[]) => { entries: TmEntry[]; storageVersion: string };
-  runAtomic: <T>(
-    transform: (current: TmEntry[], currentVersion: string) => { write: boolean; entries?: TmEntry[]; result: T },
-  ) => T & { entries?: TmEntry[]; storageVersion?: string };
-  deleteEntry: (identity: {
-    direction: string;
-    source_text: string;
-    target_text: string;
-    prev_source_hash: string | null;
-    next_source_hash: string | null;
-  }) => { deleted: boolean; entries: TmEntry[]; storageVersion?: string };
-  clearEntries: () => TmEntry[] | { entries: TmEntry[]; storageVersion: string };
+  getSnapshot: () => Snapshot;
+  replaceEntries: (payload: unknown, options: { expectedVersion: string | null; forceReplace: boolean }) => Snapshot & { conflict: boolean };
+  confirmEntry: (candidate: TmConfirmCandidate) => TmConfirmResult & { storageVersion: string };
+  mergeEntries: (payload: unknown) => Snapshot;
+  deleteEntry: (identity: Pick<TmEntry, 'direction' | 'source_text' | 'target_text' | 'prev_source_hash' | 'next_source_hash'>) => Snapshot & { deleted: boolean };
+  clearEntries: () => Snapshot;
 };
 
 function jsonResponse(status: number, body: Record<string, unknown>): Response {
@@ -59,7 +41,9 @@ function strictJsonContentType(value: string): boolean {
 function resolveSelfhostStore(env: Record<string, unknown>): { mode: 'public' } | { mode: 'unavailable' } | { mode: 'selfhost'; store: TmStoreAdapter } {
   if (env.WUWATERM_RUNTIME_MODE !== 'selfhost') return { mode: 'public' };
   const store = env.TM_DB as TmStoreAdapter | undefined;
-  if (!store || typeof store.listEntries !== 'function' || typeof store.runAtomic !== 'function') {
+  if (!store || typeof store.getSnapshot !== 'function' || typeof store.replaceEntries !== 'function'
+    || typeof store.confirmEntry !== 'function' || typeof store.mergeEntries !== 'function'
+    || typeof store.deleteEntry !== 'function' || typeof store.clearEntries !== 'function') {
     return { mode: 'unavailable' };
   }
   return { mode: 'selfhost', store };
@@ -106,20 +90,6 @@ async function readBoundedText(request: Request, limit: number): Promise<{ ok: t
   }
 }
 
-function validateFilePayload(payload: unknown): TmEntry[] {
-  const normalized = payload && typeof payload === 'object' && !Array.isArray(payload) && Object.hasOwn(payload, 'format')
-    ? payload
-    : {
-        format: TM_FORMAT,
-        schema_version: TM_SCHEMA_VERSION,
-        exported_at: tmNow(),
-        entries: payload,
-      };
-  const clean = validateTranslationMemory(normalized);
-  serializeTranslationMemory(clean);
-  return clean.entries;
-}
-
 export async function GET(): Promise<Response> {
   const env = await runtimeEnvironment();
   const resolved = resolveSelfhostStore(env);
@@ -130,14 +100,7 @@ export async function GET(): Promise<Response> {
     return jsonResponse(503, { status: 'unavailable', reason: 'tm_store_unavailable' });
   }
   try {
-    const snap = typeof resolved.store.getSnapshot === 'function'
-      ? resolved.store.getSnapshot()
-      : { entries: resolved.store.listEntries(), storageVersion: resolved.store.getVersion?.() ?? '0' };
-    return jsonResponse(200, {
-      mode: 'selfhost_sqlite',
-      entries: snap.entries,
-      storageVersion: snap.storageVersion,
-    });
+    return jsonResponse(200, { mode: 'selfhost_sqlite', ...resolved.store.getSnapshot() });
   } catch {
     return jsonResponse(503, { status: 'unavailable', reason: 'tm_store_unavailable' });
   }
@@ -177,34 +140,8 @@ export async function POST(request: Request): Promise<Response> {
       if (!candidate || typeof candidate !== 'object' || Array.isArray(candidate)) {
         return jsonResponse(400, { status: 'unavailable', reason: 'site_invalid_request' });
       }
-      const c = candidate as Record<string, unknown>;
-      if (typeof c.sourceText !== 'string' || typeof c.targetText !== 'string' || (c.direction !== 'en' && c.direction !== 'zh')) {
-        return jsonResponse(400, { status: 'invalid', error: 'field_invalid' });
-      }
-      const confirmInput: TmConfirmCandidate = {
-        sourceText: c.sourceText,
-        targetText: c.targetText,
-        direction: c.direction,
-        prevSource: typeof c.prevSource === 'string' || c.prevSource === null ? c.prevSource : null,
-        nextSource: typeof c.nextSource === 'string' || c.nextSource === null ? c.nextSource : null,
-        ...(c.origin !== undefined ? { origin: String(c.origin) } : {}),
-        termsDbRevision: typeof c.termsDbRevision === 'string' || c.termsDbRevision === null ? c.termsDbRevision : null,
-        gameVersion: typeof c.gameVersion === 'string' || c.gameVersion === null ? c.gameVersion : null,
-        ...(typeof c.note === 'string' ? { note: c.note } : {}),
-      };
-      const result = resolved.store.confirmEntry
-        ? resolved.store.confirmEntry(confirmInput)
-        : resolved.store.runAtomic<TmConfirmResult>(current => {
-            const outcome = confirmTranslationMemoryEntry(current, confirmInput);
-            if (outcome.status === 'invalid') {
-              return { write: false, result: outcome };
-            }
-            return {
-              write: true,
-              entries: outcome.entries,
-              result: outcome,
-            };
-          });
+      // Forward omissions unchanged. Explicit null clears recorded evidence.
+      const result = resolved.store.confirmEntry(candidate as TmConfirmCandidate);
       if (result.status === 'invalid') {
         const status = result.error === 'list_too_large' ? 413 : 400;
         return jsonResponse(status, { mode: 'selfhost_sqlite', ...result });
@@ -214,24 +151,14 @@ export async function POST(request: Request): Promise<Response> {
         status: result.status,
         entry: result.entry,
         entries: result.entries,
-        storageVersion: result.storageVersion ?? '0',
+        storageVersion: result.storageVersion,
       });
     }
 
     if (action === 'replace') {
-      const validated = validateFilePayload(body.file ?? body.entries);
-      const forceReplace = body.forceReplace === true;
-      const expectedVersion = typeof body.expectedVersion === 'string' ? body.expectedVersion : null;
-      const outcome = resolved.store.runAtomic<{ conflict: boolean; entries: TmEntry[] }>((current, currentVersion) => {
-        const currentVersionNum = Number(currentVersion);
-        const versionRequired = !Number.isFinite(currentVersionNum) || currentVersionNum > 0;
-        const versionMissing = versionRequired && expectedVersion === null;
-        const versionMismatch = expectedVersion !== null && expectedVersion !== currentVersion;
-        const unconfirmedOverwrite = !forceReplace && current.length > 0;
-        if (versionMissing || versionMismatch || unconfirmedOverwrite) {
-          return { write: false, result: { conflict: true, entries: current } };
-        }
-        return { write: true, entries: validated, result: { conflict: false, entries: validated } };
+      const outcome = resolved.store.replaceEntries(body.file ?? body.entries, {
+        forceReplace: body.forceReplace === true,
+        expectedVersion: typeof body.expectedVersion === 'string' ? body.expectedVersion : null,
       });
       if (outcome.conflict) {
         return jsonResponse(409, {
@@ -239,29 +166,18 @@ export async function POST(request: Request): Promise<Response> {
           code: 'tm_storage_conflict',
           mode: 'selfhost_sqlite',
           entries: outcome.entries,
-          storageVersion: outcome.storageVersion ?? '0',
+          storageVersion: outcome.storageVersion,
         });
       }
       return jsonResponse(200, {
         mode: 'selfhost_sqlite',
         entries: outcome.entries,
-        storageVersion: outcome.storageVersion ?? '0',
+        storageVersion: outcome.storageVersion,
       });
     }
 
     if (action === 'merge') {
-      const incoming = validateFilePayload(body.file ?? body.entries);
-      const result = resolved.store.mergeEntries
-        ? resolved.store.mergeEntries(incoming)
-        : resolved.store.runAtomic(current => {
-            const merged = mergeTranslationMemoryEntries(current, incoming);
-            return { write: true, entries: merged, result: { merged: incoming.length } };
-          });
-      return jsonResponse(200, {
-        mode: 'selfhost_sqlite',
-        entries: result.entries,
-        storageVersion: result.storageVersion ?? '0',
-      });
+      return jsonResponse(200, { mode: 'selfhost_sqlite', ...resolved.store.mergeEntries(body.file ?? body.entries) });
     }
 
     if (action === 'delete') {
@@ -288,23 +204,16 @@ export async function POST(request: Request): Promise<Response> {
         mode: 'selfhost_sqlite',
         deleted: outcome.deleted,
         entries: outcome.entries,
-        storageVersion: outcome.storageVersion ?? '0',
+        storageVersion: outcome.storageVersion,
       });
     }
 
     if (action === 'clear') {
-      const cleared = resolved.store.clearEntries();
-      const entries = Array.isArray(cleared) ? cleared : cleared.entries;
-      const storageVersion = Array.isArray(cleared) ? (resolved.store.getVersion?.() ?? '0') : cleared.storageVersion;
-      return jsonResponse(200, { mode: 'selfhost_sqlite', entries, storageVersion });
+      return jsonResponse(200, { mode: 'selfhost_sqlite', ...resolved.store.clearEntries() });
     }
 
     return jsonResponse(400, { status: 'unavailable', reason: 'site_invalid_request' });
   } catch (error) {
-    if (error instanceof TranslationMemoryError) {
-      const status = error.code === 'tm_too_large' ? 413 : 400;
-      return jsonResponse(status, { status: 'invalid', code: error.code, detail: error.detail });
-    }
     const tmCode = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
       ? (error as { code: string; detail?: unknown }).code
       : null;

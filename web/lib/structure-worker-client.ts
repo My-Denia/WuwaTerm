@@ -24,7 +24,7 @@ import {
   scanLqaSession,
   srtQaFormatsFromSession,
 } from './kernel-sessions.ts';
-import { workbenchPath } from './ui-runtime.ts';
+import { isSelfHosted, workbenchPath } from './ui-runtime.ts';
 import {
   CONSISTENCY_LQA_VERSION,
   DOCUMENT_ANCHOR_EXTRACT_VERSION,
@@ -65,12 +65,13 @@ import {
 /** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
 export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
 export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = '86c2245d3cf9a890a36f69eda8500b29ee983703';
-export const STRUCTURE_KERNEL_WASM_SHA256 = '0f5ed6ba1d109381728ad459b97834453cae1acbff5652efab45ffc260a9e774';
+export const STRUCTURE_KERNEL_SOURCE_COMMIT = 'b03eb7ae949207ef6a2ebdcf4769f0520308bc2c';
+export const STRUCTURE_KERNEL_WASM_SHA256 = '3237b4d1bc18337e1e735b986603dd608a50d353759fcef45bc123194559e6fc';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
 
 export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
   STRUCTURE_CHECK_VERSION,
+  'wuwaterm-tm-v1',
   STRUCTURED_FORMATS_VERSION,
   SUBTITLE_QA_VERSION,
   PROOFSHEET_EXPORT_VERSION,
@@ -406,7 +407,10 @@ function currentEditor() {
     const { createHash } = process.getBuiltinModule('crypto');
     const { fileURLToPath } = process.getBuiltinModule('url');
     const { dirname, join } = process.getBuiltinModule('path');
-    const path = join(dirname(fileURLToPath(import.meta.url)), '..', 'public', STRUCTURE_KERNEL_WASM_PATH);
+    // Next standalone changes cwd to its packaged root. Webpack's import.meta.url
+    // still points at the build tree, which is absent on the deployment host.
+    const root = isSelfHosted() ? process.cwd() : join(dirname(fileURLToPath(import.meta.url)), '..');
+    const path = join(root, 'public', STRUCTURE_KERNEL_WASM_PATH);
     const bytes = readFileSync(path);
     if (createHash('sha256').update(bytes).digest('hex') !== STRUCTURE_KERNEL_WASM_SHA256) {
       throw new Error('WASM SHA-256 mismatch');

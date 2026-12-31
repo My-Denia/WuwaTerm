@@ -19,19 +19,19 @@ import {
   TranslationMemoryError,
   buildTmLookupIndex,
   confirmTranslationMemoryEntry,
-  contextHash,
-  isTmTimestamp,
   matchTmLookupIndex,
   mergeTranslationMemoryEntries,
-  numericMask,
   parseTranslationMemoryBytes,
   parseTranslationMemoryText,
   serializeTranslationMemory,
-  sourceHash,
+  tmKeys,
   tmNow,
 } from '../lib/translation-memory.ts';
 import { msg } from '../lib/messages.ts';
 
+const sourceHash = source => tmKeys(source).source_hash;
+const contextHash = source => tmKeys(source).context_hash;
+const numericMask = source => tmKeys(source).source_masked;
 const STAMP = '2026-11-27T00:00:00Z';
 const LATER = '2026-11-27T01:00:00Z';
 
@@ -543,7 +543,8 @@ test('confirmTranslationMemoryEntry and mergeTranslationMemoryEntries enforce hu
   assert.equal(merged[0].origin, 'human_confirmed');
   assert.equal(merged[0].use_count, 4);
   assert.equal(merged[0].note, '人工');
-  assert.equal(isTmTimestamp(tmNow()), true);
+  const stamp = tmNow();
+  assert.equal(parseTranslationMemoryText(JSON.stringify(makeFile([], { exported_at: stamp }))).exported_at, stamp);
 
   // Merge exceeding MAX_TM_BYTES is rejected directly by mergeTranslationMemoryEntries.
   const mkLarge = (prefix, count) => Array.from({ length: count }, (_, i) => makeEntry({
