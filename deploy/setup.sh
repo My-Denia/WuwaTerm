@@ -1064,7 +1064,7 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # instead of three. The constants stay for a checkout or a host without python3.
 DEFAULT_TELEGRAM_VERSION=v0.20.10
 DEFAULT_WEB_VERSION=web-v1.1.15
-DEFAULT_WINDOWS_VERSION=v1.1.11
+DEFAULT_WINDOWS_VERSION=v1.1.12
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
