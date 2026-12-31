@@ -77,6 +77,7 @@ export function useCanonicalAndLeaveGuard(options: {
   const canonical = current ? result.value : null;
   const digest = current ? result.digest : null;
   const needsValue = localDraftEnabled && current && canonical === null && digest !== null;
+  const hasCachedValue = result !== null && result.value !== null;
   const saveView = !input ? 'empty' : current
     ? manuscriptSaveView({ holdsWork, canonical: digest, importedCanonical, downloadedCanonical })
     : baseline ? 'diverged' : 'page-only';
@@ -92,26 +93,28 @@ export function useCanonicalAndLeaveGuard(options: {
     };
   }, []);
 
+  // Release any cached full JSON string independently of the debounced compute
+  // effect so disabling local drafts never bypasses typing debounce.
+  useEffect(() => {
+    if (localDraftEnabled || !hasCachedValue) return;
+    const timer = setTimeout(() => setResult(prev => dropCanonicalValue(prev)), 0);
+    return () => clearTimeout(timer);
+  }, [localDraftEnabled, hasCachedValue]);
+
   useEffect(() => {
     const previous = markers.current;
     markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    const shouldDropValue = !localDraftEnabled && result !== null && result.value !== null;
-    if (current && !needsValue && !shouldDropValue) return;
-    const immediate = !input || needsValue || shouldDropValue || previous.importedCanonical !== importedCanonical
+    if (current && !needsValue) return;
+    const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
       || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (!input) return setResult(null);
-      if (current && !needsValue) {
-        setResult(prev => dropCanonicalValue(prev));
-        return;
-      }
       // Leave the conservative page-only/diverged view in place. Draft
       // persistence always needs the actual bytes at this idle boundary.
       const previousDigest = result ? { input: result.input, value: result.digest } : null;
       if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
         if (!baseline && result) setResult(null);
-        else if (shouldDropValue) setResult(prev => dropCanonicalValue(prev));
         return;
       }
       const nextPromise = localDraftEnabled
