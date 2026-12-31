@@ -44,6 +44,12 @@ assert.equal(ver.segment_limit, 1800);
 assert.equal(ver.structured_formats_version, STRUCTURED_FORMATS_VERSION);
 assert.ok(Array.isArray(ver.capabilities));
 assert.ok(ver.capabilities.includes(STRUCTURED_FORMATS_VERSION));
+assert.ok(ver.capabilities.includes("wuwaterm-tm-v1"));
+
+const tmRaw = fs.readFileSync(path.join(repoRoot, "crates/wuwaterm-text-kernel/tests/tm-v1.json"), "utf8");
+const tm = kernel.tmDispatch({ op: "parse", raw: tmRaw });
+assert.deepEqual(tm, { ok: true, data: JSON.parse(tmRaw) });
+assert.deepEqual(kernel.tmDispatch({ op: "format", file: tm.data }), { ok: true, data: tmRaw });
 
 // 2. contracts/segmentation-v1.json (20 segment + 20 pair = 40 cases)
 const fixturePath = path.join(repoRoot, "contracts", "segmentation-v1.json");

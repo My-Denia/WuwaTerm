@@ -606,6 +606,9 @@ export class WuwaTermTextKernel {
   manuscript<Info, Value>(snapshot: ManuscriptSnapshot | null, action: object):
     [ManuscriptSnapshot | null, [Info | null, Value]];
   version(): KernelVersionInfo;
+  tmDispatch(request: { op: string; [field: string]: unknown }):
+    | { ok: true; data: unknown }
+    | { ok: false; error: { code: string } };
   anchorExtract(request: { segments: AnchorSegment[] }): ReviewResult<AnchorHarvest[]>;
   lqaScan(request: LqaScanRequest): ReviewResult<LqaReport>;
   lqaPlan(

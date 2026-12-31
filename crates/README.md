@@ -6,7 +6,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 | Crate | Purpose | Runtime Dependencies |
 | --- | --- | --- |
-| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `manuscript`, `structure_check`, `formats`, `anchor`, `consistency_lqa`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr`, `ropey`, `sha2`, `serde`, `serde_json`, `regex`, `unicode-general-category`, `unicode-normalization` |
+| [`wuwaterm-text-kernel`](wuwaterm-text-kernel/) | Pure-algorithm core library (`text_spans`, `segmentation`, `manuscript`, `tm`, `structure_check`, `formats`, `anchor`, `consistency_lqa`, `aho_corasick`, `gating`) | `aho-corasick`, `fst` (no default features), `memchr`, `ropey`, `sha2`, `serde`, `serde_json`, `regex`, `unicode-general-category`, `unicode-normalization` |
 | [`wuwaterm-text-kernel-py`](wuwaterm-text-kernel-py/) | Required PyO3 Python native extension (`_wuwaterm_text_kernel`); one `cp311-abi3` wheel covers Python 3.11-3.14 | `pyo3`, core crate |
 | [`wuwaterm-text-kernel-wasm`](wuwaterm-text-kernel-wasm/) | Optional `wasm32-unknown-unknown` `cdylib` + zero-bundler ESM wrapper (`js/index.mjs`) | `serde`, `serde_json`, core crate |
 
@@ -22,6 +22,49 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 - Batch document anchors and consistency review via `anchor_extract_v1_json`, `lqa_scan_v1_json` and `lqa_plan_v1_json` ([shared ABI and golden cases](../contracts/consistency-lqa-v1/SPEC.md)), plus WASM handles: `LqaSession` (one snapshot and analysis reused across scans and plans, optional inline conflict anchor renderings) and `FormatsDocument` (one SRT/CSV/TSV/JSON parse reused across exports and re-columned without re-sending the raw text). PyO3 opens the same consistency session on trusted manuscript units via `Manuscript.consistency`, with lazy link access. Both WASM tables are 1-based, capped at 16 live slots, explicitly freed, and reject a full table instead of growing memory.
 - Deterministic SubRip QA (`subtitle-qa-v1`) and the bilingual LQA proofsheet export (`proofsheet-export-v1`), sharing the `formats/` SRT scanner, per-cue metrics and structure-check markup tokens: `formats_srt_qa_v1` / `formats_export_proofsheet_v1` exist on both runtimes with WASM handle exports (`wasm_formats_srt_qa_handle`, `wasm_formats_export_proofsheet_handle`), and golden vectors live in [`contracts/structured-formats-v1/qa_cases.json`](../contracts/structured-formats-v1/qa_cases.json).
 - Capability discovery via `KERNEL_CAPABILITIES` (PyO3) and `wasm_version().capabilities` (WASM) alongside `KERNEL_VERSION` (`0.4.0`).
+
+## Personal translation memory
+
+The `wuwaterm-tm-v1` capability exposes the [ADR 0023](../docs/adr/0023-local-translation-memory.md)
+portable format and local matching rules. Call Python `tm_dispatch(json.dumps(request))`
+and decode the returned JSON, or call `kernel.tmDispatch(request)` in JavaScript
+(raw WASM export `wasm_tm_dispatch`). Both return `{ok: true, data}` or
+`{ok: false, error: {code}}`. No file, clock or storage access occurs in the kernel.
+
+| Request `op` | Other request fields | Success data |
+| --- | --- | --- |
+| `parse` | `raw` as the original UTF-8 text, including any BOM | Validated file in input order |
+| `format` | `file` | Two-space JSON sorted by candidate identity, including the final LF |
+| `keys` | `source` | Raw SHA-256, nullable context hash, case-folded whitespace key and ASCII digit mask |
+| `identity` | `entry` | NUL-separated candidate key |
+| `merge_pair` | `existing`, `incoming` entries with the same identity | One merged entry |
+| `merge` | `file`, `incoming` entry array | Merged file in local order |
+| `confirm_entry` | `candidate`, UTC `stamp`, optional `existing` entry | New or updated entry |
+| `confirm` | `file`, `candidate`, UTC `stamp` | Updated file |
+| `lookup` | `entries`, `queries` | Ranked hits per query with zero-based `entry_index`, match kind, freshness and reasons |
+| `few_shot` | `entries`, `queries`, optional `config` | Read-only `{source, target, match_kind}` references per query |
+
+Decode bytes strictly before passing `raw`. Parsing and formatting enforce the
+8 MiB UTF-8 limit. File mutations check the complete canonical size. Callers
+using individual row operations must check the resulting file before commit.
+A candidate requires `direction`, `source_text` and `target_text`, with optional
+`prev_source`, `next_source`, `origin` (default `human_confirmed`), `note`,
+`terms_db_revision` and `game_version`. Omitted evidence survives a repeat
+confirmation. Explicit null clears that field. A new game version alone
+cannot certify a previous revision.
+
+Batch queries share an index. Each requires `direction` and `source`, with optional
+`limit`, `current_terms_db_revision`, `current_game_version`, `prev_source`,
+`next_source`, `prev_unhashable` and `next_unhashable`. Only raw source and
+two-sided context equality can produce `context_exact`. Only verified fresh
+context matches qualify for reuse. The separate reference selector ranks
+normalized, masked, then similar hits by score, verified freshness, usage,
+update time and input order. Its defaults are `config.min_score = 0.35` and
+`config.max_total_scalars = 1200`, with at most three pairs and 400 scalars per side.
+
+The released clients still use their own TM rules until each adapter adopts
+this capability. Recompute derived lookup keys on migration and keep SQLite
+encoding local to the adapter. The in-memory numeric mask contains NUL.
 
 ## Build & Verification
 

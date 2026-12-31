@@ -1027,6 +1027,15 @@ pub unsafe extern "C" fn wasm_lqa_plan_v1(ptr: *const u8, len: usize) -> u32 {
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_tm_dispatch(ptr: *const u8, len: usize) -> u32 {
+    unsafe {
+        dispatch_json(ptr, len, |input| {
+            Ok(wuwaterm_text_kernel::tm::dispatch(input))
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_formats_parse_v1(ptr: *const u8, len: usize) -> u32 {
     unsafe { dispatch_json(ptr, len, handle_formats_parse_v1_json) }
 }

@@ -886,6 +886,11 @@ fn set_structure_unicode_overrides(
 }
 
 #[pyfunction]
+fn tm_dispatch(py: Python<'_>, request_json: &str) -> String {
+    py.allow_threads(|| wuwaterm_text_kernel::tm::dispatch(request_json))
+}
+
+#[pyfunction]
 fn formats_parse_v1(py: Python<'_>, request_json: &str) -> String {
     py.allow_threads(|| formats_parse_v1_json(request_json))
 }
@@ -1121,6 +1126,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(anchor_extract_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_scan_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_plan_v1_json, m)?)?;
+    m.add_function(wrap_pyfunction!(tm_dispatch, m)?)?;
     m.add_function(wrap_pyfunction!(formats_parse_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_export_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_validate_slots_v1, m)?)?;
