@@ -2511,6 +2511,8 @@ class KnowledgeBaseReader:
             tier_raw = acc.trust_tier if acc.trust_tier is not None else entity_tier_raw
             if tier_raw not in TRUST_TIERS:
                 continue
+            if prose_translation and not entity_policy(row["entity_type"], tier_raw).prose_translation_eligible:
+                continue
             zh_text, en_text = str(row["zh"]), str(row["en"])
             entity_type, context_gloss = str(row["entity_type"]), str(row["context_gloss"])
             key_probes = acc.probes or set()
@@ -2655,7 +2657,10 @@ class KnowledgeBaseReader:
             # Preserve every exact hit until locks, references and the full
             # batch are available. Only the planner spends the prompt budget.
             return _RetrievalDetails(
-                selected=tuple(ranked_candidates), graph_outcome=graph_outcome,
+                selected=tuple(
+                    c for c in ranked_candidates
+                    if category_filter is None or c.entity_type in category_filter
+                ), graph_outcome=graph_outcome,
                 entities=entities, best_tier_by_entity=best_tier_by_entity,
                 channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
             )

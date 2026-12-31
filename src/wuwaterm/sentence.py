@@ -40,6 +40,7 @@ from .domain_knowledge import (
     DomainKnowledgeCandidate,
     AtomicFact,
     StructuredEntityFact,
+    is_rejected_lowercase_single_latin_candidate,
 )
 from .exclusion_metadata import (
     parse_free_text_lock_exclusions as parse_free_text_lock_exclusions,
@@ -122,7 +123,7 @@ from .translation_plan import (
     TranslationPlan as TranslationPlan,
     TranslationRequestSpec as TranslationRequestSpec,
     CompactDomainKnowledgeRender,
-    _find_surface_span,
+    find_surface_span,
     assemble_domain_knowledge,
     build_translation_request_spec as build_translation_request_spec,
     canonical_json,
@@ -2295,16 +2296,28 @@ class SentenceTranslator:
             lock_keys = {(lk[lock_idx], lk[1], lk[2]) for lk in unit.locked.locks}
             ref_keys = unit_ref_keys[g_idx]
             start = group_starts[g_idx]
+            end = start + len(unit.source)
             kb_keys = {
-                *((c.entity_id, normalize_text(c.source_surface)) for c in unit.kb_result.candidates),
-                *((f.entity_id, normalize_text(f.surface)) for f in unit.kb_result.structured_facts),
-                *((f.entity_id, normalize_text(f.surface)) for f in knowledge.background_facts
-                  if any(start <= pos < start + len(unit.source) for pos in f.subject_offsets)),
-                *((c.entity_id, normalize_text(c.source_surface))
-                  for c in (getattr(context, "domain_knowledge_candidates", ()) or ())
-                  if isinstance(c, DomainKnowledgeCandidate)
-                  and _find_surface_span(unit.source, (c.source_surface,)) is not None),
+                (f.entity_id, normalize_text(f.surface)) for f in knowledge.background_facts
+                if any(start <= pos < end for pos in f.subject_offsets)
+                or any(
+                    local.anchored and local.entity_id == f.entity_id and local.surface == f.surface
+                    for local in unit.kb_result.structured_facts
+                )
             }
+            for candidate in knowledge.selected_candidates:
+                spans = tuple(
+                    (a, b) for a, b in candidate.matched_source_spans if start <= a < b <= end
+                )
+                if not candidate.matched_source_spans:
+                    # Explicit context candidates can lack retrieval offsets.
+                    span = find_surface_span(unit.source, (candidate.source_surface,))
+                    if span:
+                        spans = ((start + span[0], start + span[1]),)
+                if spans and not is_rejected_lowercase_single_latin_candidate(
+                    source_text, candidate, uncovered_spans=spans
+                ):
+                    kb_keys.add((candidate.entity_id, normalize_text(candidate.source_surface)))
             mem_keys = (
                 {(m.source, m.target, m.match_kind) for m in group_memory_references[g_idx]}
                 if group_memory_references is not None

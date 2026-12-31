@@ -490,6 +490,15 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         assert neg_plan.domain_knowledge_candidates == ()
         neg_msgs = build_translation_prompt(neg_plan).messages
         assert DOMAIN_KNOWLEDGE_HEADER not in neg_msgs[0]["content"]
+
+        groups = ("Wuthering Waves: Echo returns.", "We heard an echo.")
+        _, ordinary = translator.plan_translation(groups[1], to_chinese=True)
+        assert ordinary is not None and ordinary.domain_knowledge_candidates == ()
+        batch = translator.prepare_batch_request(groups, "\n".join(groups), to_chinese=True)
+        assert [
+            any(item.entity_id == "term:850082" for item in refs.items)
+            for refs in batch.group_prompt_references
+        ] == [True, False]
     finally:
         translator.close_knowledge_reader()
 

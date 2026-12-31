@@ -866,7 +866,8 @@ def test_translation_recovers_only_standalone_names_without_displacing_evidence(
     selected = evaluate_knowledge_admission(text, pool, prose_translation=True).candidates
     assert [c.entity_id for c in selected] == ["a", "d"]
     assert len(original[0].context_gloss) - len(selected[0].context_gloss) == 27
-    prompt = prepare_prompt_domain_knowledge_candidates(text, selected)
+    prompt = prepare_prompt_domain_knowledge_candidates(text, pool)
+    assert prompt == selected
     assert render_compact_domain_knowledge(prompt, to_chinese=True).lines == (
         "Aster=紫菀", "Silver Comet=银彗星",
     )

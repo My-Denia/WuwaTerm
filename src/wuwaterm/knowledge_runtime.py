@@ -54,6 +54,7 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
+from .normalize import normalize_text
 from .term_preparation import without_cut_names
 
 
@@ -646,46 +647,39 @@ def _enrich_with_structured_evidence(
     by the module limits. Nothing here changes admission or locks.
     """
     facts: list[StructuredEntityFact] = []
-    # Only real entity-level exact hits may spend the structured quota. A
-    # partial or graph hit is not an official name, and a synthesized phrase
-    # id is not an entity at all.
-    exact = tuple(
-        candidate
-        for candidate in candidates
-        if candidate.evidence_tier in ("exact_surface", "exact_alias")
-        and not candidate.entity_id.startswith("official_phrase:")
-    )
     if to_chinese is not None:
-        for candidate in exact:
-            dossiers = reader.query_dossiers_for_entities(
-                (candidate.entity_id,),
-                max_hops=_MAX_DOSSIER_HOPS,
-                max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
-            )
-            facts.extend(
-                _dossier_facts(
-                    dossiers,
-                    to_chinese=to_chinese,
-                    surface=candidate.source_surface,
-                    anchored=False,
-                )
-            )
-        for surface, entity_id in _anchor_entity_pairs(
-            reader, (*locked_surfaces, *reference_surfaces)
+        anchored = (*locked_surfaces, *reference_surfaces)
+        blocked = {normalize_text(surface) for surface in anchored}
+        # Soft hints attach by entity. Background hints also need the
+        # specific attested surface for reference attribution.
+        soft: dict[str, str] = {}
+        for c in candidates:
+            if (
+                c.evidence_tier in ("exact_surface", "exact_alias")
+                and c.policy.surface_kind != "phrase"
+                and not any(normalize_text(s) in blocked for s in (c.source_surface, c.zh, c.en))
+            ):
+                soft.setdefault(c.entity_id, c.source_surface)
+        anchors = _anchor_entity_pairs(reader, anchored)
+        entity_ids = set(soft).union(entity_id for _, entity_id in anchors)
+        by_entity: dict[str, list[KnowledgeDossier]] = {}
+        if entity_ids:
+            for dossier in reader.query_dossiers_for_entities(
+                entity_ids, max_hops=_MAX_DOSSIER_HOPS,
+                max_dossiers=len(entity_ids) * _MAX_DOSSIERS_PER_ENTITY,
+            ):
+                cards = by_entity.setdefault(dossier.entity_id, [])
+                if len(cards) < _MAX_DOSSIERS_PER_ENTITY:
+                    cards.append(dossier)
+        for is_anchor, pairs in (
+            (False, ((surface, eid) for eid, surface in soft.items())),
+            (True, anchors),
         ):
-            dossiers = reader.query_dossiers_for_entities(
-                (entity_id,),
-                max_hops=_MAX_DOSSIER_HOPS,
-                max_dossiers=_MAX_DOSSIERS_PER_ENTITY,
-            )
-            facts.extend(
-                _dossier_facts(
-                    dossiers,
-                    to_chinese=to_chinese,
-                    surface=surface,
-                    anchored=True,
-                )
-            )
+            for surface, entity_id in pairs:
+                facts.extend(_dossier_facts(
+                    by_entity.get(entity_id, ()), to_chinese=to_chinese,
+                    surface=surface, anchored=is_anchor,
+                ))
     return (
         (
             *_official_phrase_candidates(

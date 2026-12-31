@@ -2315,14 +2315,15 @@ def evaluate_knowledge_admission(
     # Freeze the normal selection first, including any clipped sense cues.
     # Only translation can omit glosses of unambiguous complete names. Spend
     # that space on other such names, never on weaker overflow evidence.
-    if prose_translation and not prompt_injection and 0 < len(selected) < min(
+    if prose_translation and 0 < len(selected) < min(
         max_candidates, len(validated)
     ):
         counts = Counter(normalize_text(c.source_surface) for c in category_candidates)
 
         def unambiguous(c: DomainKnowledgeCandidate) -> bool:
             return (
-                is_reliable_complete_official_candidate(c)
+                c.policy.surface_kind != "phrase"
+                and is_reliable_complete_official_candidate(c)
                 and counts[normalize_text(c.source_surface)] == 1
             )
 

@@ -1059,6 +1059,12 @@ class CompactDomainKnowledgeRender:
     background_facts: tuple[StructuredEntityFact, ...] = ()
     admitted_references: tuple[TermReference, ...] | None = None
 
+    def retrieved_from(
+        self, candidates: Sequence[DomainKnowledgeCandidate],
+    ) -> tuple[DomainKnowledgeCandidate, ...]:
+        keys = {_kb_candidate_identity(candidate) for candidate in candidates}
+        return tuple(c for c in self.selected_candidates if _kb_candidate_identity(c) in keys)
+
 
 @dataclass(frozen=True)
 class TranslationPlan:
@@ -1086,6 +1092,15 @@ class TranslationPlan:
     # the admitted candidates.
     # Metadata only: never enters prompt bytes or identity hashes.
     knowledge_revision: str | None = None
+
+    def __post_init__(self) -> None:
+        # The render may also include caller-supplied context. Only admitted
+        # database hits can establish the companion revision.
+        if self.domain_knowledge_render is not None and self.domain_knowledge_candidates:
+            object.__setattr__(
+                self, "domain_knowledge_candidates",
+                self.domain_knowledge_render.retrieved_from(self.domain_knowledge_candidates),
+            )
 
     @property
     def direction(self) -> Direction:
@@ -1254,7 +1269,7 @@ def render_compact_domain_knowledge(
         surface = group_facts[0].surface
         if not hint:
             continue
-        if source_text and _find_surface_span(
+        if source_text and find_surface_span(
             source_text, surface_forms(surface, group_facts[0].entity_type)
         ) is None:
             continue
@@ -1523,7 +1538,7 @@ def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
     )
 
 
-def _find_surface_span(source: str, forms: Sequence[str]) -> tuple[int, int] | None:
+def find_surface_span(source: str, forms: Sequence[str]) -> tuple[int, int] | None:
     if not source or not forms or not forms[0]:
         return None
     surface = forms[0]
@@ -1753,7 +1768,7 @@ def assemble_domain_knowledge(
         }
         confirmed.update(
             surface for surface in anchored.intersection(locked_surfaces)
-            if _find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
+            if find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
         )
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
@@ -2538,25 +2553,11 @@ def build_translation_prompt(
         ),
     ]
 
-    effective_kb_revision = None
-    # Background facts are KB evidence from the same snapshot even when no
-    # soft candidate survived, so they establish the revision too.
-    if plan.knowledge_revision is not None and kb_render.background_facts:
-        effective_kb_revision = plan.knowledge_revision
-    if (
-        plan.knowledge_revision is not None
-        and kb_render.selected_candidates
-        and plan.domain_knowledge_candidates
-    ):
-        retrieved_keys = {
-            _kb_candidate_identity(candidate)
-            for candidate in plan.domain_knowledge_candidates
-        }
-        if any(
-            _kb_candidate_identity(candidate) in retrieved_keys
-            for candidate in kb_render.selected_candidates
-        ):
-            effective_kb_revision = plan.knowledge_revision
+    retrieved = (
+        plan.domain_knowledge_candidates if plan.domain_knowledge_render is not None
+        else kb_render.retrieved_from(plan.domain_knowledge_candidates)
+    )
+    effective_kb_revision = plan.knowledge_revision if retrieved or kb_render.background_facts else None
 
     messages = (
         {"role": "system", "content": system_content},
