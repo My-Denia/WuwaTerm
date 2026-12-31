@@ -51,7 +51,8 @@ from .domain_knowledge import (
     StructuredEntityFact,
     archive_anchor_surfaces,
     candidate_needs_domain_context,
-    atomic_fact_paragraphs,
+    AtomicFact,
+    PromptEvidence,
     is_lowercase_english_for_capitalized_official,
     is_reliable_complete_official_candidate,
     prepare_prompt_domain_knowledge_candidates,
@@ -1058,6 +1059,12 @@ class CompactDomainKnowledgeRender:
     background_facts: tuple[StructuredEntityFact, ...] = ()
     admitted_references: tuple[TermReference, ...] | None = None
 
+    def retrieved_from(
+        self, candidates: Sequence[DomainKnowledgeCandidate],
+    ) -> tuple[DomainKnowledgeCandidate, ...]:
+        keys = {_kb_candidate_identity(candidate) for candidate in candidates}
+        return tuple(c for c in self.selected_candidates if _kb_candidate_identity(c) in keys)
+
 
 @dataclass(frozen=True)
 class TranslationPlan:
@@ -1085,6 +1092,15 @@ class TranslationPlan:
     # the admitted candidates.
     # Metadata only: never enters prompt bytes or identity hashes.
     knowledge_revision: str | None = None
+
+    def __post_init__(self) -> None:
+        # The render may also include caller-supplied context. Only admitted
+        # database hits can establish the companion revision.
+        if self.domain_knowledge_render is not None and self.domain_knowledge_candidates:
+            object.__setattr__(
+                self, "domain_knowledge_candidates",
+                self.domain_knowledge_render.retrieved_from(self.domain_knowledge_candidates),
+            )
 
     @property
     def direction(self) -> Direction:
@@ -1242,7 +1258,7 @@ def render_compact_domain_knowledge(
     rendered_lines: list[str] = []
     background_facts: list[StructuredEntityFact] = []
     for fact in structured_facts:
-        if fact.anchored and fact.entity_id.startswith("atomic:"):
+        if fact.render_kind == "standalone_fact":
             rendered_lines.append(fact.hint)
             background_facts.append(fact)
         elif fact.anchored:
@@ -1253,7 +1269,7 @@ def render_compact_domain_knowledge(
         surface = group_facts[0].surface
         if not hint:
             continue
-        if source_text and _find_surface_span(
+        if source_text and find_surface_span(
             source_text, surface_forms(surface, group_facts[0].entity_type)
         ) is None:
             continue
@@ -1522,7 +1538,7 @@ def _ascii_surface_pattern(form: str) -> re.Pattern[str]:
     )
 
 
-def _find_surface_span(source: str, forms: Sequence[str]) -> tuple[int, int] | None:
+def find_surface_span(source: str, forms: Sequence[str]) -> tuple[int, int] | None:
     if not source or not forms or not forms[0]:
         return None
     surface = forms[0]
@@ -1675,9 +1691,7 @@ def assemble_domain_knowledge(
     structured_facts: Sequence[StructuredEntityFact] = (),
     context: TranslationContextProtocol | None = None,
     official_names: Sequence[tuple[str, str]] = (),
-    atomic_lookup: Callable[
-        [Sequence[tuple[str, Sequence[str]]]], tuple[StructuredEntityFact, ...]
-    ] | None = None,
+    atomic_facts: Sequence[AtomicFact] = (),
 ) -> CompactDomainKnowledgeRender:
     """Admit one request's knowledge candidates and render them, once.
 
@@ -1713,7 +1727,9 @@ def assemble_domain_knowledge(
     )
     selected_kb: tuple[DomainKnowledgeCandidate, ...] = ()
     confirmed_spans: set[tuple[int, int]] = set()
-    if merged_kb or atomic_lookup:
+    evidence = None
+    if merged_kb or atomic_facts:
+        evidence = PromptEvidence(source_text, single_newline_paragraphs)
         selections = _prompt_reference_selections(
             locked_source, locks, refs, to_chinese=to_chinese
         )
@@ -1734,6 +1750,7 @@ def assemble_domain_knowledge(
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_collision_surfaces(locks, refs, to_chinese=to_chinese),
             confirmed_reference_spans=confirmed_spans,
+            evidence=evidence,
             phrase_reference_spans=phrase_spans,
             single_newline_paragraphs=single_newline_paragraphs,
             max_candidates=max_candidates,
@@ -1751,20 +1768,19 @@ def assemble_domain_knowledge(
         }
         confirmed.update(
             surface for surface in anchored.intersection(locked_surfaces)
-            if _find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
+            if find_surface_span(source_text, (surface, *plural_forms(surface))) is not None
         )
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
         )
-    if atomic_lookup:
-        paragraphs = atomic_fact_paragraphs(
-            source_text, selected_kb, locked_surfaces,
+    if atomic_facts and evidence is not None:
+        selected_facts = evidence.select_facts(
+            atomic_facts, selected_kb, locked_surfaces,
             (span for ref, span in _admitted_occurrences(refs, segment_offsets, len(source_text))
              if ref.origin in ("dictionary", "")),
-            confirmed_spans, single_newline_paragraphs=single_newline_paragraphs,
+            confirmed_spans,
         )
-        if paragraphs:
-            structured_facts = (*structured_facts, *atomic_lookup(paragraphs))
+        structured_facts = (*structured_facts, *selected_facts)
     kb_render = render_compact_domain_knowledge(
         selected_kb,
         to_chinese=to_chinese,
@@ -2537,25 +2553,11 @@ def build_translation_prompt(
         ),
     ]
 
-    effective_kb_revision = None
-    # Background facts are KB evidence from the same snapshot even when no
-    # soft candidate survived, so they establish the revision too.
-    if plan.knowledge_revision is not None and kb_render.background_facts:
-        effective_kb_revision = plan.knowledge_revision
-    if (
-        plan.knowledge_revision is not None
-        and kb_render.selected_candidates
-        and plan.domain_knowledge_candidates
-    ):
-        retrieved_keys = {
-            _kb_candidate_identity(candidate)
-            for candidate in plan.domain_knowledge_candidates
-        }
-        if any(
-            _kb_candidate_identity(candidate) in retrieved_keys
-            for candidate in kb_render.selected_candidates
-        ):
-            effective_kb_revision = plan.knowledge_revision
+    retrieved = (
+        plan.domain_knowledge_candidates if plan.domain_knowledge_render is not None
+        else kb_render.retrieved_from(plan.domain_knowledge_candidates)
+    )
+    effective_kb_revision = plan.knowledge_revision if retrieved or kb_render.background_facts else None
 
     messages = (
         {"role": "system", "content": system_content},
