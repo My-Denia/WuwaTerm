@@ -6,8 +6,8 @@
 // async Worker error, preserving exact canonical results for in-flight requests.
 // Zero React imports.
 import type { EntityProfile } from './entity-profiles.ts';
-import { alignmentsForCopy, translationStateFor } from './draft-ownership.ts';
-import { paragraphProtectionOf } from './workbench-protection.ts';
+import { translationStateFor } from './draft-ownership.ts';
+import { fileProtection } from './workbench-protection.ts';
 import { canonicalDigestAsync, validManuscriptText } from './manuscript.js';
 import { canonicalOf } from './workbench-store.ts';
 import { startKernelWorker } from './structure-worker-client.ts';
@@ -191,8 +191,7 @@ export function createCanonicalComputer(options: CanonicalComputerOptions = {}):
           ...input, id,
           includeCanonical,
           translationState: translationStateFor(input.draft),
-          paragraphProtection: paragraphProtectionOf(input.draft),
-          legacy: alignmentsForCopy(input.draft),
+          paragraphProtection: fileProtection(input.draft),
         });
       } catch {
         pending.delete(id);

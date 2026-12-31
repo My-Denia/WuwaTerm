@@ -367,7 +367,7 @@ export function semanticTextsWithinBudget({ payload, candidates, currentTexts })
   let dropped = 0;
   for (;;) {
     try {
-      serializeWorkfile({ ...payload, semantic_texts: texts });
+      serializeWorkfile({ ...payload, semantic_texts: texts }, { fromEditor: true });
       return { texts, dropped };
     } catch (error) {
       if (error?.code !== 'workfile_too_large') throw error;

@@ -51,7 +51,7 @@ export async function semanticFromWorkfile(parsed: WorkfileV2, draft: Draft): Pr
   return state;
 }
 
-/** The v2 parts of a manuscript body; the body is returned unchanged when there is no semantic data (written as v1). */
+/** The v2 parts of a manuscript body; the body is returned unchanged when there is no semantic data. */
 export function semanticWorkfileParts<T extends { source: string; target: string; direction: 'en' | 'zh' }>(base: T, semantic: SemanticState, draft: Draft): T {
   const snapshot = historySnapshot(draft, semantic.results);
   const history = [...semantic.history] as HistorySnap[];

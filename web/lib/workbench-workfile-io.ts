@@ -46,7 +46,7 @@ import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './w
 import { formatEnvelopeOf, openProtection, restoreFormatEnvelope } from './workbench-protection.ts';
 import type { EntityProfile } from './entity-profiles.ts';
 import type {
-  CompatibleCopyTarget, Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
+  Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
   Report, Resolution, SemanticState, Snapshot,
 } from './workbench-model.ts';
 import { semanticExport, semanticFromWorkfile } from './workbench-persistence.ts';
@@ -398,7 +398,7 @@ export function saveWorkfile(host: WorkbenchHost, options: {
   let notice: string;
   try {
     const body = manuscriptBody(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
-    file = { filename: 'wuwaterm-manuscript.json', content: serializeWorkfile(body), mimeType: 'application/json' };
+    file = { filename: 'wuwaterm-manuscript.json', content: serializeWorkfile(body, { fromEditor: true }), mimeType: 'application/json' };
     notice = saveNotice(cleaned ? 'resolvedConflictsSaved' : 'saved', body);
     options.download?.(file.filename, file.content, file.mimeType);
   } catch (cause) {
@@ -443,35 +443,6 @@ export function saveWorkfile(host: WorkbenchHost, options: {
     });
   }
   return file;
-}
-
-/**
- * A compatible copy of the manuscript for older clients: no format of theirs holds the translation state, so which part
- * is translated and what a person changed are not in it.
- * - `target: 'v6'`: keeps the v6 skeleton and paragraph protection while omitting v7 `entity_profiles`.
- * - `target: 'v5'` (default): omits v7 `entity_profiles` as well as the v6 skeleton and protection.
- * Uses its own file name and does not touch the current save state: the page still holds the live document.
- */
-export function saveCompatibleCopy(
-  host: WorkbenchHost,
-  options: { target?: CompatibleCopyTarget } = {},
-): ExportArtifact | null {
-  const { draft, choices, reports, semantic, basis, formatEnvelope } = host.getState();
-  const keepV6 = options.target === 'v6';
-  try {
-    const extras = keepV6 ? { formatEnvelope } : { paragraphProtection: [] };
-    const body = manuscriptBody(draft, choices, reports, semantic, basis, { ...extras, translationState: null });
-    const content = serializeWorkfile(body);
-    host.setState({ error: null, notice: saveNotice(keepV6 ? 'savedCompatibleCopyV6' : 'savedCompatibleCopy', body) });
-    return {
-      filename: keepV6 ? 'wuwaterm-manuscript-v6-compatible.json' : 'wuwaterm-manuscript-compatible.json',
-      content,
-      mimeType: 'application/json',
-    };
-  } catch (cause) {
-    host.setState({ error: errorFrom(cause, 'saveFailed') });
-    return null;
-  }
 }
 
 export function exportProseTxt(host: WorkbenchHost): ExportArtifact {

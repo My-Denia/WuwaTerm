@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { makeChoice, serializeWorkfile } from '../lib/manuscript.js';
+import { makeChoice } from '../lib/manuscript.js';
 import { pairSegments } from '../lib/segmentation.ts';
 import { buildFixtures as buildV2Fixtures } from './build-manuscript-v2-fixtures.mjs';
 
@@ -119,14 +119,21 @@ const orderRecord = r => ({
 export function canonicalV3(payload, { maxBytes = MAX_V3_BYTES } = {}) {
   const segments = payload.segments ?? [];
   const historyChoices = payload.segment_choice_history ?? [];
-  if (segments.length === 0 && historyChoices.length === 0) {
-    try { return serializeWorkfile(payload); } catch (error) { if (error.code !== 'workfile_too_large') throw error; }
-  }
   const decisions = payload.semantic_decisions ?? [];
   const needed = new Set(decisions.filter(d => d.decision === 'ignored').flatMap(d => [d.source_revision, d.target_revision]));
   const seen = new Set();
   const texts = (payload.semantic_texts ?? []).filter(t => needed.has(t.revision) && !seen.has(t.revision) && seen.add(t.revision));
   const semanticHistory = (payload.semantic_history ?? []).slice(-2);
+  // Reproduce only the historical v1/v2 fixture shapes, independent of the live v8 writer.
+  if (!segments.length && !historyChoices.length) {
+    const { source, target, direction, alignments, choices, history } = payload;
+    const base = { source, target, direction, alignments, choices, history };
+    const legacy = decisions.length || semanticHistory.length
+      ? { format: 'wuwaterm-manuscript-v2', ...base, semantic_decisions: decisions, semantic_texts: texts, semantic_history: semanticHistory }
+      : { format: 'wuwaterm-manuscript-v1', ...base };
+    const bytes = JSON.stringify(legacy, null, 2);
+    if (bytesOf(bytes) <= MAX_V2_BYTES) return bytes;
+  }
   const write = () => minify({
     format: V3_FORMAT, source: payload.source, target: payload.target, direction: payload.direction, alignments: payload.alignments,
     choices: payload.choices, history: payload.history.slice(-2), semantic_decisions: decisions, semantic_texts: texts, semantic_history: semanticHistory,
@@ -393,7 +400,7 @@ function validV1() {
     coverage: { evaluated: 2, not_evaluated: 0, rules: ['review.term_pair'] }, findings, truncated: false,
   };
   const choice = makeChoice({ source, direction: 'en', alignments: null, report, finding: findings[0], candidate: findings[0].candidates[0] });
-  return serializeWorkfile({ source, target, direction: 'en', alignments: null, choices: [choice], history: [{ source, target, direction: 'en', alignments: null, report }] });
+  return canonicalV3({ source, target, direction: 'en', alignments: null, choices: [choice], history: [{ source, target, direction: 'en', alignments: null, report }] });
 }
 
 // ---- size models (SPEC "Size arithmetic") ----

@@ -6,8 +6,6 @@ import { resolveEntityProfileEditIndex } from '../lib/entity-profiles.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
   MAX_V7_WORKFILE_BYTES,
-  WORKFILE_FORMAT_V6,
-  WORKFILE_FORMAT_V7,
   WORKFILE_FORMAT_V8,
   canonicalDigest,
   entityProfileNameKey,
@@ -43,7 +41,7 @@ function saveViewOf(ctrl) {
   });
 }
 
-test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state, and entity profiles with lossless export', async () => {
+test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state, and entity profiles with lossless export', async () => {
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
   assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
@@ -71,7 +69,8 @@ test('v7 round-trip preserves CSV skeleton, paragraph protection, semantic state
     { name: '漂泊者', rendering: 'Rover', pronoun: 'they', address: '' },
   ]);
   assert.equal(v7.format_envelope.kind, 'csv');
-  assert.equal(v7.paragraph_protection.length, 2);
+  assert.deepEqual(v7.paragraph_protection, []);
+  assert.equal(v7.translation_state.units[0].record.confirmed, 'zh-en');
 
   const exportedCsv = await doc.exportStructured();
   assert.ok(exportedCsv);
@@ -193,6 +192,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
           const canonical = canonicalOf(payload.draft, payload.choices, payload.reports, payload.semantic, payload.basis, {
             formatEnvelope: payload.formatEnvelope,
             paragraphProtection: payload.paragraphProtection,
+            translationState: payload.translationState,
             entityProfiles: payload.entityProfiles,
           });
           listeners.get('message')?.({ data: { id: payload.id, canonical } });
@@ -290,14 +290,14 @@ test('profile edits and history preserve the changed unit without relinking it b
   doc.dispose();
 });
 
-test('clearing the last profile on an imported or saved profile-only v7 manuscript still triggers dirty confirmation while a brand-new blank page stays empty', async () => {
+test('clearing the last profile on an imported or saved profile-only v8 manuscript still triggers dirty confirmation while a brand-new blank page stays empty', async () => {
   // Brand-new blank workbench: empty, no guard.
   const blank = createWorkbenchController({ initialMode: 'manuscript' });
   assert.equal(saveViewOf(blank), 'empty');
   assert.equal(leaveGuardActive({ view: saveViewOf(blank) }), false);
   assert.equal(blank.replacementNeedsConfirm(), false);
 
-  // Build a valid profile-only v7 manuscript (empty source and target, one entity profile).
+  // Build a valid profile-only v8 manuscript (empty source and target, one entity profile).
   const maker = createWorkbenchController({ initialMode: 'manuscript' });
   assert.equal(maker.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
   const savedProfileOnly = maker.save();
@@ -310,7 +310,7 @@ test('clearing the last profile on an imported or saved profile-only v7 manuscri
   assert.equal(leaveGuardActive({ view: saveViewOf(maker) }), true);
   assert.equal(maker.replacementNeedsConfirm(), true);
 
-  // Importing the profile-only v7 file starts clean, then removing/clearing the last profile diverges and triggers confirmation.
+  // Importing the profile-only v8 file starts clean, then removing/clearing the last profile diverges and triggers confirmation.
   const opened = createWorkbenchController({ initialMode: 'manuscript' });
   assert.equal((await opened.importFile(fileOf('profiles-only.json', savedProfileOnly.content))).status, 'imported');
   assert.equal(saveViewOf(opened), 'matches-import');
@@ -378,7 +378,7 @@ test('cleared entityProfiles leave the saved file, and switching/clearing/openin
   assert.equal(cleared.format, WORKFILE_FORMAT_V8);
   assert.deepEqual(cleared.entity_profiles, []);
   assert.equal(cleared.format_envelope.kind, 'csv');
-  assert.equal(cleared.paragraph_protection.length, 1);
+  assert.deepEqual(cleared.paragraph_protection, []);
 
   // Plain manuscript with profiles -> clear profiles.
   const plain = createWorkbenchController({ initialMode: 'manuscript' });
@@ -461,51 +461,7 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
   huge.dispose();
 });
 
-test('v7->v6 compatible copy keeps skeleton and protection while stripping entity_profiles without dirtying save state', async () => {
-  const maker = createWorkbenchController({ initialMode: 'manuscript' });
-  await maker.importFile(fileOf('table.csv', 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n'));
-  maker.editText('target', 'Jinhsi edited\n\nEcho edited');
-  maker.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '令尹' });
-  const savedV7 = maker.save().content;
-
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal((await doc.importFile(fileOf('wuwaterm-manuscript.json', savedV7))).status, 'imported');
-  assert.equal(saveViewOf(doc), 'matches-import');
-  assert.equal(doc.replacementNeedsConfirm(), false);
-
-  // Export v6 compatible copy: keeps skeleton + protection, removes entity_profiles, keeps live state & saveView untouched.
-  const v6Copy = doc.saveCompatibleCopy({ target: 'v6' });
-  assert.ok(v6Copy);
-  assert.equal(v6Copy.filename, 'wuwaterm-manuscript-v6-compatible.json');
-  const parsedV6 = JSON.parse(v6Copy.content);
-  assert.equal(parsedV6.format, WORKFILE_FORMAT_V6);
-  assert.equal(Object.hasOwn(parsedV6, 'entity_profiles'), false);
-  assert.equal(parsedV6.format_envelope.kind, 'csv');
-  assert.equal(parsedV6.paragraph_protection.length, 2);
-  assert.equal(doc.getSnapshot().notice, 'savedCompatibleCopyV6');
-  assert.equal(doc.getSnapshot().entityProfiles.length, 1, 'live profiles untouched');
-  assert.equal(saveViewOf(doc), 'matches-import');
-  assert.equal(doc.replacementNeedsConfirm(), false);
-
-  // Export legacy v5 compatible copy: strips skeleton, protection, and entity_profiles, keeps save state untouched.
-  const v5Copy = doc.saveCompatibleCopy();
-  assert.ok(v5Copy);
-  assert.equal(v5Copy.filename, 'wuwaterm-manuscript-compatible.json');
-  const parsedV5 = JSON.parse(v5Copy.content);
-  assert.equal(parsedV5.format === WORKFILE_FORMAT_V6 || parsedV5.format === WORKFILE_FORMAT_V7, false);
-  assert.equal(Object.hasOwn(parsedV5, 'format_envelope'), false);
-  assert.equal(Object.hasOwn(parsedV5, 'paragraph_protection'), false);
-  assert.equal(Object.hasOwn(parsedV5, 'entity_profiles'), false);
-  assert.equal(doc.getSnapshot().notice, 'savedCompatibleCopy');
-  assert.equal(doc.getSnapshot().entityProfiles.length, 1);
-  assert.equal(saveViewOf(doc), 'matches-import');
-  assert.equal(doc.save().content, savedV7, 'normal save still emits the original v7 bytes');
-
-  maker.dispose();
-  doc.dispose();
-});
-
-test('conflict-resolution save preserves entityProfiles in the saved v7 workfile', async () => {
+test('conflict-resolution save preserves entityProfiles in the saved v8 workfile', async () => {
   const basis = {
     rule_version: 'review-v2',
     dictionary: { schema_version: '2', source_commit: 'c0ffee', term_count: 5, revision: 'd'.repeat(64) },
@@ -538,7 +494,7 @@ test('conflict-resolution save preserves entityProfiles in the saved v7 workfile
   assert.equal(doc.getSnapshot().error?.code, 'workfile_duplicate_choices');
   assert.equal(doc.getSnapshot().error?.saveConflict, true);
 
-  // Resolving conflicting choices and saving retains entityProfiles in v7.
+  // Resolving conflicting choices and saving retains entityProfiles in v8.
   const resolved = doc.save({ resolveConflicts: true });
   assert.ok(resolved);
   const parsed = JSON.parse(resolved.content);
@@ -576,7 +532,7 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
   assert.deepEqual(doc.getSnapshot().entityProfiles, expectedProfiles);
 
   // Translate: the request drops names that collide under toLowerCase() (Σ and σ, keeping Σ), yet the profiles in
-  // memory and in the v7 file stay untouched.
+  // memory and in the v8 file stay untouched.
   doc.editText('source', 'Straße, STRASSE, Σ and σ walk with Alice.');
   await doc.translateInReview();
   assert.equal(route.calls.length, 1);
@@ -586,18 +542,15 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
 
   const saved = doc.save();
   assert.ok(saved);
-  assert.deepEqual(JSON.parse(saved.content).entity_profiles, expectedProfiles, 'saved v7 file keeps all original cards verbatim');
+  assert.deepEqual(JSON.parse(saved.content).entity_profiles, expectedProfiles, 'saved v8 file keeps all original cards verbatim');
   doc.dispose();
 });
 
-test('entityProfiles and v6 compatible-copy catalog entries reflect manuscript v7 persistence across both locales', () => {
+test('entityProfiles and resume help describe manuscript persistence across both locales', () => {
   for (const lang of ['zh', 'en']) {
     const catalog = msg(lang);
     const ep = catalog.entityProfiles;
     assert.ok(/\bv7\b/iu.test(ep.sessionNote), `${lang}: sessionNote mentions v7`);
     assert.ok(catalog.limits.s3p1.includes('wuwaterm-manuscript.json'), `${lang}: resume help names the download`);
-    assert.ok(catalog.review.saveCompatibleV6.length > 0, `${lang}: saveCompatibleV6 label present`);
-    assert.ok(catalog.review.saveCompatibleV6Hint.includes('v6'), `${lang}: saveCompatibleV6Hint names v6`);
-    assert.ok(catalog.notices.savedCompatibleCopyV6.includes('v6'), `${lang}: savedCompatibleCopyV6 notice names v6`);
   }
 });

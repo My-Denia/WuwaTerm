@@ -66,7 +66,7 @@ test('a check asks for the session features, stores them with an ambiguous_menti
   assert.deepEqual(out.long.records[2].features, AMB);
   assert.deepEqual(states(out.long, ctx), ['current', 'stale', 'current']);
   const written = parseWorkfile(serializeWorkfile({ ...parsed, ...draft, ...L.workfileParts(out.long, draft, { basis }) }));
-  assert.equal(written.format, 'wuwaterm-manuscript-v5');
+  assert.equal(written.format, 'wuwaterm-manuscript-v8');
   assert.deepEqual(written.review_features, AMB);
   assert.deepEqual(states(L.longFromWorkfile(written), ctx), ['current', 'stale', 'current']);
   // The same check made without the feature is not reused by a session that asks for it.

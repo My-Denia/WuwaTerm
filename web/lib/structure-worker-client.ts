@@ -24,15 +24,17 @@ import {
   scanLqaSession,
   srtQaFormatsFromSession,
 } from './kernel-sessions.ts';
-import { isSelfHosted, workbenchPath } from './ui-runtime.ts';
+import { workbenchPath } from './ui-runtime.ts';
 import {
-  CONSISTENCY_LQA_VERSION,
-  DOCUMENT_ANCHOR_EXTRACT_VERSION,
-  PROOFSHEET_EXPORT_VERSION,
-  SEGMENT_LIMIT,
-  STRUCTURED_FORMATS_VERSION,
-  STRUCTURE_CHECK_VERSION,
-  SUBTITLE_QA_VERSION,
+  STRUCTURE_KERNEL_WASM_PATH, STRUCTURE_KERNEL_WASM_SHA256,
+  editorKernel, installedEditor, installEditorModule, startKernelWorker,
+} from './editor-kernel.js';
+export {
+  STRUCTURE_KERNEL_WASM_PATH, STRUCTURE_KERNEL_WASM_SHA256,
+  STRUCTURE_KERNEL_VERSION, STRUCTURE_KERNEL_SOURCE_COMMIT, TEXT_KERNEL_REQUIRED_CAPABILITIES,
+  editorKernel, installEditorModule, startKernelWorker,
+} from './editor-kernel.js';
+import {
   type ColumnSelection,
   type FormatsExportData,
   type FormatsExportProofsheetRequest,
@@ -59,25 +61,10 @@ import {
   type SrtQaSelection,
   type StructureBatchResult,
   type StructureBatchSegmentInput,
-  WuwaTermTextKernel,
+  type WuwaTermTextKernel,
 } from './wasm/index.mjs';
 
-/** Pinned static asset path and manifest metadata for `wuwaterm_text_kernel_wasm.wasm`. */
-export const STRUCTURE_KERNEL_WASM_PATH = '/wasm/wuwaterm_text_kernel_wasm.wasm';
-export const STRUCTURE_KERNEL_VERSION = '0.4.0';
-export const STRUCTURE_KERNEL_SOURCE_COMMIT = 'b03eb7ae949207ef6a2ebdcf4769f0520308bc2c';
-export const STRUCTURE_KERNEL_WASM_SHA256 = '3237b4d1bc18337e1e735b986603dd608a50d353759fcef45bc123194559e6fc';
 export const STRUCTURE_KERNEL_TIMEOUT_MS = 10_000;
-
-export const TEXT_KERNEL_REQUIRED_CAPABILITIES = [
-  STRUCTURE_CHECK_VERSION,
-  'wuwaterm-tm-v1',
-  STRUCTURED_FORMATS_VERSION,
-  SUBTITLE_QA_VERSION,
-  PROOFSHEET_EXPORT_VERSION,
-  CONSISTENCY_LQA_VERSION,
-  DOCUMENT_ANCHOR_EXTRACT_VERSION,
-] as const;
 
 export type LocalStructureFailureReason =
   | 'aborted'
@@ -370,62 +357,12 @@ class HandleMissError extends Error {
   }
 }
 
-function verifyKernelInfo(kernel: WuwaTermTextKernel): void {
-  const info = kernel.version();
-  const caps = Array.isArray(info?.capabilities) ? info.capabilities : [];
-  const hasAllCaps = TEXT_KERNEL_REQUIRED_CAPABILITIES.every(cap => caps.includes(cap));
-  if (!info || info.version !== STRUCTURE_KERNEL_VERSION || info.segment_limit !== SEGMENT_LIMIT || !hasAllCaps) {
-    throw new Error(`Unexpected WASM kernel version: ${JSON.stringify(info)}`);
-  }
-}
-
-// A live document needs synchronous edits. The workspace waits for the
-// verified module once, before accepting the first editor transaction.
-let editor: { kernel: WuwaTermTextKernel; module: WebAssembly.Module } | undefined;
-
-export function installEditorModule(module: WebAssembly.Module) {
-  const kernel = new WuwaTermTextKernel(new WebAssembly.Instance(module));
-  verifyKernelInfo(kernel);
-  editor = { kernel, module };
-  return editor;
-}
-
-// Module is structured-cloneable. A dedicated worker receives the compiled
-// code once, before any requests, without copying a manuscript or sharing memory.
-export function startKernelWorker(worker: Worker): void {
-  worker.postMessage(currentEditor().module);
-}
-
-export function editorKernel(): WuwaTermTextKernel {
-  return currentEditor().kernel;
-}
-
-function currentEditor() {
-  if (editor) return editor;
-  if (typeof process !== 'undefined' && process.versions?.node && process.getBuiltinModule) {
-    const { readFileSync } = process.getBuiltinModule('fs');
-    const { createHash } = process.getBuiltinModule('crypto');
-    const { fileURLToPath } = process.getBuiltinModule('url');
-    const { dirname, join } = process.getBuiltinModule('path');
-    // Next standalone changes cwd to its packaged root. Webpack's import.meta.url
-    // still points at the build tree, which is absent on the deployment host.
-    const root = isSelfHosted() ? process.cwd() : join(dirname(fileURLToPath(import.meta.url)), '..');
-    const path = join(root, 'public', STRUCTURE_KERNEL_WASM_PATH);
-    const bytes = readFileSync(path);
-    if (createHash('sha256').update(bytes).digest('hex') !== STRUCTURE_KERNEL_WASM_SHA256) {
-      throw new Error('WASM SHA-256 mismatch');
-    }
-    return installEditorModule(new WebAssembly.Module(bytes));
-  }
-  throw new Error('The manuscript editor has not been loaded');
-}
-
 export async function prepareEditorKernel(): Promise<void> {
   await loadDirectWasmKernel();
 }
 
 async function loadDirectWasmKernel(): Promise<WuwaTermTextKernel> {
-  if (editor) return editor.kernel;
+  if (installedEditor) return installedEditor.kernel;
   if (directKernelPromise) return directKernelPromise;
   const promise = (async () => {
     if (typeof process !== 'undefined' && process.versions?.node && typeof window === 'undefined') return editorKernel();

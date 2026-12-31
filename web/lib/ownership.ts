@@ -1,6 +1,6 @@
 // Both editors own their native text and selection. Only a transaction's
 // scalar delta crosses the WASM boundary. History retains snapshot references.
-import { editorKernel } from './structure-worker-client.ts';
+import { editorKernel, openManuscript } from './editor-kernel.js';
 import type { ManuscriptSnapshot } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
@@ -74,10 +74,6 @@ type Overview = Readonly<{
 }>;
 type Texts = { source: string; target: string };
 
-function key() {
-  return Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-}
-
 export class Document {
   readonly source: string;
   readonly target: string;
@@ -87,13 +83,18 @@ export class Document {
   // A dispatch ticket changes the request that can write, not the document
   // seen by a proofreader, a draft save or an undo step.
   readonly revision: object;
-  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, revision = {}) {
-    this.revision = revision;
+  // Only legacy protection restored outside linked units needs a separate file field.
+  readonly restoredProtection: boolean;
+  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, previous?: Document, op?: string) {
+    this.revision = op === 'mark' && previous ? previous.revision : {};
     this.source = texts.source;
     this.target = texts.target;
     this.snapshot = snapshot;
     this.info = info;
     this.request = request;
+    const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
+    this.restoredProtection = restored && (!info.linked || (op !== 'restore_protection' && op !== 'align')
+      || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
   }
   get inferred() { return this.info.inferred; }
   get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
@@ -104,9 +105,10 @@ export class Document {
   get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
   get planned() { return this.#plan ??= this.query<Plan>({ op: 'plan' }); }
   static open(source: string, target: string, fields: object) {
-    const [snapshot, [info]] = editorKernel().manuscript<Info, null>(null,
-      { op: 'open', key: key(), source, target, ...fields });
-    return new Document({ source, target }, snapshot!, info!);
+    // Each editing session needs a fresh namespace for future insertions.
+    const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    const [snapshot, info] = openManuscript<Info>(source, target, fields, key);
+    return new Document({ source, target }, snapshot, info);
   }
   static reopen(
     source: string, target: string, alignments: readonly AlignmentRow[] | null = null,
@@ -129,7 +131,7 @@ export class Document {
   }
   change<T extends { op: string }>(action: T, texts: Texts = this, token = this.request) {
     const [snapshot, [info]] = this.run<null>(action);
-    return new Document(texts, snapshot!, info!, token, action.op === 'mark' ? this.revision : undefined);
+    return new Document(texts, snapshot!, info!, token, this, action.op);
   }
 }
 
@@ -156,7 +158,7 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
   for (const field of new Set(edits.map(e => e.side))) {
     texts[field] = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: field })[1][1];
   }
-  return new Document(texts, snapshot!, info!, doc.request);
+  return new Document(texts, snapshot!, info!, doc.request, doc);
 }
 
 export function plan(doc: Document, { split = false } = {}): Plan {
@@ -194,7 +196,7 @@ export function reuse(doc: Document, matches: Reuse[]) {
   }
   chunks.push(doc.target.slice(cursor));
   const target = chunks.join('');
-  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!) };
+  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!, undefined, doc) };
 }
 
 export function land_over(
@@ -209,7 +211,7 @@ export function land_over(
   });
   if (!snapshot || !value) return null;
   const target = replace(doc.target, value.at, value.over?.[1] ?? value.at, value.written);
-  return { ...value, document: new Document({ source: doc.source, target }, snapshot, info!, request) };
+  return { ...value, document: new Document({ source: doc.source, target }, snapshot, info!, request, doc) };
 }
 
 export function land(

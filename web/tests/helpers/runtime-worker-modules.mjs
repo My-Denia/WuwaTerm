@@ -11,6 +11,8 @@ export const WORKER_LIB_MODULES = Object.freeze([
   'lib/shared-pool.js',
   'lib/sha256.js',
   'lib/manuscript.js',
+  'lib/editor-kernel.js',
+  'lib/wasm/index.mjs',
   'lib/text-offsets.js',
   'lib/direction.js',
   'lib/review-report.js',

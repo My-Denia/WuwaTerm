@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   ENTITY_PROFILE_PRONOUNS, MAX_ENTITY_PROFILE_ADDRESS_SCALARS, MAX_ENTITY_PROFILE_NAME_SCALARS,
   MAX_ENTITY_PROFILE_RENDERING_SCALARS, MAX_ENTITY_PROFILE_SCALARS, MAX_ENTITY_PROFILES, MAX_V7_WORKFILE_BYTES,
-  WORKFILE_FORMAT_V6, WORKFILE_FORMAT_V7, canonicalManuscript, entityProfileNameKey, parseWorkfile, serializeWorkfile,
+  WORKFILE_FORMAT_V7, canonicalManuscript, entityProfileNameKey, parseWorkfile, serializeWorkfile,
   validEntityProfiles,
 } from '../lib/manuscript.js';
 import { ENTITY_PROFILE_PRONOUN_VALUES } from '../lib/generated/manuscript-contract.ts';
@@ -13,7 +13,7 @@ import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
 // contracts/manuscript-v7/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
-// and the unchanged v1-v6 canonicals.
+// and migration to the current container.
 
 const dir = new URL('../contracts/manuscript-v7/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -54,31 +54,12 @@ test('b. constants: six profiles, 180/60/60/24 scalars, five pronouns and 44 MiB
   }
 });
 
-test('c. the shipped reader accepts every valid case and writes back its canonical bytes; every invalid case gets its code', () => {
+test('c. the shipped reader accepts every valid case and preserves its profiles; every invalid case gets its code', () => {
   for (const c of cases.valid) {
     const parsed = parseWorkfile(contentOf(c));
-    assert.equal(serializeWorkfile(parsed), read(c.canonical), c.file);
+    assert.deepEqual(parseWorkfile(serializeWorkfile(parsed)).entity_profiles, parsed.entity_profiles, c.file);
   }
   for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, contentOf(c)), c.error, c.file);
-});
-
-test('d. entity profiles survive a read/write round trip, and clearing them writes the lower format back', () => {
-  const parsed = parseWorkfile(read('valid-v7-six-profiles.json'));
-  assert.equal(parsed.format, WORKFILE_FORMAT_V7);
-  assert.deepEqual(parsed.entity_profiles.map(p => p.name), ['今汐', '长离', '漂泊者', '忌炎', '吟霖', '维里奈']);
-  assert.equal(serializeWorkfile(parsed), read('valid-v7-six-profiles.json'));
-  // Every profile needs the whole 17-key v7 shape, even with no v6 field.
-  const written = JSON.parse(serializeWorkfile(parsed));
-  assert.deepEqual(Object.keys(written), ['format', 'source', 'target', 'direction', 'alignments', 'choices', 'history',
-    'semantic_decisions', 'semantic_texts', 'semantic_history', 'segments', 'segment_choice_history', 'progress', 'review_features',
-    'format_envelope', 'paragraph_protection', 'entity_profiles']);
-  assert.equal(written.format_envelope, null);
-  assert.deepEqual(written.paragraph_protection, []);
-  for (const cleared of [{ ...parsed, entity_profiles: [] }, { ...parsed, entity_profiles: undefined }]) {
-    assert.equal(JSON.parse(serializeWorkfile(cleared)).format, 'wuwaterm-manuscript-v5');
-  }
-  const withEnvelope = parseWorkfile(read('valid-v7-fits-v6.json'));
-  assert.equal(JSON.parse(serializeWorkfile({ ...withEnvelope, entity_profiles: [] })).format, WORKFILE_FORMAT_V6);
 });
 
 test('f. the v1-v7 and standalone v7 schemas accept every valid case; the v6 schema rejects a v7 file', () => {
@@ -129,19 +110,6 @@ test('g. the name key is the frozen rule, and the strict profile validator rejec
   assert.equal(validEntityProfiles([{ ...good, note: 'x' }]), false, 'unknown key');
 });
 
-test('h. every v1-v6 canonical fixture is still read and written byte for byte', () => {
-  for (const versionDir of ['manuscript-v2', 'manuscript-v3', 'manuscript-v4', 'manuscript-v5', 'manuscript-v6']) {
-    const base = new URL(`contracts/${versionDir}/`, root);
-    const indexed = JSON.parse(readFileSync(new URL('cases.json', base), 'utf8'));
-    for (const c of indexed.valid) {
-      if (c.pad_to_bytes || !c.canonical) continue;
-      const content = readFileSync(new URL(c.file, base), 'utf8');
-      const canonical = readFileSync(new URL(c.canonical, base), 'utf8');
-      assert.equal(serializeWorkfile(parseWorkfile(content)), canonical, `${versionDir}/${c.file}`);
-    }
-  }
-});
-
 test('i. duplicate keys in a v7 text are rejected before JSON.parse can hide one, and dangerous keys stay rejected', () => {
   const content = read('valid-v7-one-profile.json');
   assert.ok(content.startsWith('{"format"'), 'the fixture starts with format');
@@ -170,9 +138,9 @@ test('j. a v7 payload over 44 MiB fails closed: the writer drops no profile, the
   const oversized = { ...parsed, source: 'a'.repeat(MAX_V7_WORKFILE_BYTES) };
   assert.throws(() => serializeWorkfile(oversized), { code: 'workfile_too_large' });
   assert.equal(canonicalManuscript(oversized), null);
-  // Only `undefined` or `[]` may degrade to a lower format; any other value is rejected instead of dropped.
+  // Invalid profile lists must never disappear silently.
   for (const bad of [null, { name: 'A' }, 'Alice', 1, true]) {
     assert.throws(() => serializeWorkfile({ ...parsed, entity_profiles: bad }), { code: 'workfile_invalid_content' }, JSON.stringify(bad));
   }
-  assert.equal(JSON.parse(serializeWorkfile({ ...parsed, entity_profiles: [] })).format, 'wuwaterm-manuscript-v5');
+  assert.deepEqual(JSON.parse(serializeWorkfile({ ...parsed, entity_profiles: [] })).entity_profiles, []);
 });

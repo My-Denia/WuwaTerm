@@ -473,8 +473,8 @@ test('the dense v4 fixture opens into groups: 椿 places across segments, five r
   assert.equal(camellyaGroup.status, 'pending', 'the choices wait for the next check');
   assert.deepEqual(groups.flatMap(g => g.occurrences).filter(o => o.reason).map(o => o.reason).sort(), [...REASON_VALUES].sort());
   assert.equal(groups.every(g => g.occurrences.every(o => o.sourceContext && o.sourceContext.hit === o.docSource.text)), true);
-  // The same state written and read again keeps every reason (v4).
+  // The same state written and read again keeps every reason.
   const again = serializeWorkfile({ ...parsed, ...L.workfileParts(long, draft, { basis: null }) });
-  assert.equal(JSON.parse(again).format, 'wuwaterm-manuscript-v4');
+  assert.equal(JSON.parse(again).format, 'wuwaterm-manuscript-v8');
   assert.equal(JSON.parse(again).segments[1].result.findings.filter(f => Object.hasOwn(f, 'reason')).length, 5);
 });

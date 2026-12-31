@@ -10,7 +10,7 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { isLong, reconcileLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { isLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
@@ -18,7 +18,7 @@ import {
   reconcileChoices,
 } from './manuscript.js';
 import { msg } from './messages.ts';
-import { paragraphProtectionOf } from './workbench-protection.ts';
+import { fileProtection } from './workbench-protection.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { longHoldsWork } from './semantic-state.js';
 import type { StructureState } from './structure-layer.ts';
@@ -581,13 +581,10 @@ export function cleanSnapshot(snapshot: Snapshot) {
 
 export type WorkfileExtras = {
   formatEnvelope?: FormatEnvelopeV6 | null;
-  /** File boundary projection from a live editor. Null is an actual projection. */
-  legacy?: Draft['alignments'];
   /** Which paragraphs a person edited or confirmed. Left out, it is taken from the draft. */
   paragraphProtection?: readonly ParagraphProtectionEntry[];
   entityProfiles?: readonly EntityProfile[];
-  /** Who translated what. Left out, it is taken from the draft; null writes a copy without it, for older clients. */
-  translationState?: TranslationState | null;
+  translationState?: TranslationState;
 };
 
 /**
@@ -604,32 +601,23 @@ export function manuscriptBody(
   basis: SessionBasis,
   extras: WorkfileExtras = {},
 ) {
-  const state = extras.translationState === undefined ? translationStateFor(nextDraft) : extras.translationState;
-  // The worker already has the file projections. Only live review records
-  // need the native editor again to resolve their actual windows.
-  const projected = extras.legacy !== undefined && extras.paragraphProtection !== undefined;
-  if (state && !hasDocument(nextDraft) && (!projected || semantic.results.length || semantic.long.records.length)) {
-    if (!readTranslationState(nextDraft, state)) throw new Error('Cannot restore the manuscript for review');
-  }
-  const alignments = extras.legacy === undefined ? alignmentsForCopy(nextDraft) : extras.legacy;
-  const draft = state ? nextDraft : { ...nextDraft, alignments };
-  const long = draft === nextDraft || !semantic.long.records.length ? semantic.long : reconcileLong(semantic.long, nextDraft, draft);
-  const parts = workfileParts(long, draft, { basis });
-  const listed = extras.paragraphProtection ?? paragraphProtectionOf(nextDraft);
+  const state = extras.translationState ?? translationStateFor(nextDraft);
+  // A worker receives the snapshot separately from its cloned draft. Only live
+  // review records need the native editor to resolve their actual windows.
+  if (!hasDocument(nextDraft) && (semantic.results.length || semantic.long.records.length)
+    && !readTranslationState(nextDraft, state)) throw new Error('Cannot restore the manuscript for review');
   const base = {
-    ...draft, alignments,
+    ...nextDraft, alignments: null,
     direction: directionOf(nextDraft),
     choices: nextChoices,
     history: nextReports.map(cleanSnapshot),
-    ...parts,
-    // Empty extras write no key, so an ordinary manuscript keeps its lower format and its exact bytes.
-    ...(extras.formatEnvelope ? { format_envelope: extras.formatEnvelope } : {}),
-    ...(listed.length ? { paragraph_protection: listed } : {}),
-    // Trimmed before handing to the v7 container writer; empty profiles keep v6 or lower.
-    ...(extras.entityProfiles?.length ? { entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles) } : {}),
-    ...(state ? { translation_state: state } : {}),
+    ...workfileParts(semantic.long, nextDraft, { basis }),
+    format_envelope: extras.formatEnvelope ?? null,
+    paragraph_protection: extras.paragraphProtection ?? fileProtection(nextDraft),
+    entity_profiles: normalizeEntityProfilesForSave(extras.entityProfiles ?? []),
+    translation_state: state,
   };
-  return semanticWorkfileParts(base, semantic, draft);
+  return semanticWorkfileParts(base, semantic, nextDraft);
 }
 
 /**
@@ -661,7 +649,7 @@ export function canonicalOf(
   basis: SessionBasis,
   extras: WorkfileExtras = {},
 ): string | null {
-  try { return canonicalManuscript(manuscriptBody(nextDraft, nextChoices, nextReports, semantic, basis, extras)); } catch { return null; }
+  try { return canonicalManuscript(manuscriptBody(nextDraft, nextChoices, nextReports, semantic, basis, extras), { fromEditor: true }); } catch { return null; }
 }
 
 export function isRunActive(run: RunState, pairTranslating: number | null = null): boolean {

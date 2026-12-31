@@ -89,7 +89,9 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   await expect(lane(page, 'source').filter({ hasText: '已对应' })).toContainText(['今汐']);
   const saved = JSON.parse((await download(page, '保存稿件')).toString());
   const expected = fixture(source, target).report.findings[0];
-  expect(saved.alignments.filter(link => link.target)).toEqual([{ source: expected.source_span, target: expected.target_span }]);
+  const span = ({ start, end }) => [start, end];
+  expect(saved.translation_state.units.filter(u => u.t).map(({ s, t }) => [s, t]))
+    .toEqual([[span(expected.source_span), span(expected.target_span)]]);
   expect(saved.source).toBe(source);
   expect(saved.target).toBe(target);
   // A selected range spanning a normalized newline must retain raw CRLF text.
@@ -100,10 +102,9 @@ test('manual alignment uses raw CRLF report coordinates for selected normalized 
   }
   await pair.click();
   const whole = JSON.parse((await download(page, '保存稿件')).toString());
-  expect(whole.alignments).toEqual([{
-    source: { start: 0, end: Array.from(source).length, text: source },
-    target: { start: 0, end: Array.from(target).length, text: target },
-  }]);
+  expect(whole.translation_state.units.map(({ s, t }) => [s, t])).toEqual([
+    [[0, Array.from(source).length], [0, Array.from(target).length]],
+  ]);
 });
 
 test('English header fits the available width of a 390px viewport with a classic scrollbar', async ({ page }) => {

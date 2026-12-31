@@ -68,11 +68,6 @@ test('translated oversized paragraphs with unequal sentence counts and paragraph
   assert.equal(pasteOut.items.length, 1);
   assert.equal(pasteOut.items[0].pair.status, 'needs_manual_split');
 
-  // Compatible copy save (without translation_state) reconciles long records cleanly without long_state_out_of_sync.
-  const copy = doc.saveCompatibleCopy();
-  assert.ok(copy !== null, 'compatible copy must not throw long_state_out_of_sync');
-  assert.equal(doc.getSnapshot().error, null);
-
   // Saving v8 and reopening into a fresh controller restores ownership pairing (longFromWorkfile receives nextDraft).
   const savedV8 = doc.save();
   assert.ok(savedV8 !== null);
@@ -253,7 +248,7 @@ test('worker canonicalOf with translationState, v1-v7 retranslate save, and clea
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
     streamPost: async (_p, body) => documentResponse(body, () => longTgt),
   });
-  const v1 = serializeWorkfile({ source: shortSrc, target: 'Old pasted translation.', direction: 'en', alignments: null, choices: [], history: [] });
+  const v1 = JSON.stringify({ format: 'wuwaterm-manuscript-v1', source: shortSrc, target: 'Old pasted translation.', direction: 'en', alignments: null, choices: [], history: [] });
   await v1Doc.importFile(fileFromText('old.json', v1));
   await v1Doc.retranslate();
   assert.deepEqual(planOf(v1Doc.getSnapshot().draft).unresolved, []);

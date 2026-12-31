@@ -31,8 +31,16 @@ test('cases.json indexes the current and frozen legacy files', () => {
   assert.deepEqual([...listed].sort(), onDisk);
 });
 
-test('the reader takes every valid case and writes its canonical bytes; every invalid case gets its code', () => {
-  for (const c of cases.valid) assert.equal(serializeWorkfile(parseWorkfile(contentOf(c))), read(c.canonical), c.file);
+test('every accepted v8 file saves with stable state v3 and every invalid case gets its code', () => {
+  for (const c of cases.valid) {
+    const parsed = parseWorkfile(contentOf(c));
+    const saved = serializeWorkfile(parsed);
+    const upgraded = parseWorkfile(saved);
+    assert.equal(upgraded.translation_state.version, 3, c.file);
+    assert.deepEqual({ ...upgraded, translation_state: parsed.translation_state }, parsed, c.file);
+    if (parsed.translation_state.version === 3) assert.equal(saved, read(c.canonical), c.file);
+    assert.equal(serializeWorkfile(upgraded), saved, c.file);
+  }
   for (const c of cases.invalid) assert.equal(codeOf(contentOf(c)), c.error, c.file);
 });
 
@@ -68,12 +76,39 @@ test('the v1-v8 and v8 schemas accept every valid case; the v7 schema rejects a 
   }
 });
 
-test('a payload without the state is written as before, and a save is never lowered to fit', () => {
-  const parsed = parseWorkfile(read('valid-v8-basic.json'));
-  const copy = JSON.parse(serializeWorkfile({ ...parsed, translation_state: undefined }));
-  assert.equal(copy.format, 'wuwaterm-manuscript-v1');
-  assert.equal(Object.hasOwn(copy, 'translation_state'), false);
-  assert.equal(canonicalManuscript(parsed), read('valid-v8-basic.json'));
+test('a bare payload becomes compact v8 with valid native state and no invented translations', () => {
+  const { source, target, direction, choices, history } = parseWorkfile(read('valid-v8-basic.json'));
+  const bare = { source, target, direction, alignments: null, choices, history };
+  const content = serializeWorkfile(bare);
+  const saved = parseWorkfile(content);
+  assert.equal(saved.format, 'wuwaterm-manuscript-v8');
+  assert.equal(Object.keys(saved).length, 18);
+  assert.equal(content, JSON.stringify(saved));
+  assert.equal(validateJsonSchema(json('contracts/manuscript-v8/schema.json'), saved).valid, true);
+  assert.equal(saved.translation_state.version, 3);
+  assert.deepEqual(decodeState(saved.translation_state, source, target).planned.done, []);
+  assert.equal(canonicalManuscript(saved), content);
+  const damaged = { version: 3, digest: 'broken' };
+  const repaired = parseWorkfile(serializeWorkfile({ ...bare, translation_state: damaged }));
+  assert.ok(decodeState(repaired.translation_state, source, target));
+  assert.throws(() => serializeWorkfile({ ...bare, translation_state: { ...damaged, constructor: {} } }),
+    { code: 'workfile_forbidden_field' });
+});
+
+test('standalone migration preserves explicit links, checked ranges and loose paragraph protection', () => {
+  const aligned = json('contracts/manuscript-v3/valid-v3-explicit-alignments.json');
+  const content = serializeWorkfile(aligned);
+  assert.equal(canonicalManuscript(structuredClone(aligned)), content);
+  const upgraded = parseWorkfile(content);
+  assert.deepEqual(upgraded.alignments, aligned.alignments);
+  assert.deepEqual(upgraded.progress, aligned.progress);
+  assert.deepEqual(upgraded.translation_state.units.map(u => u.record.origin), ['imported', 'hand', 'hand']);
+
+  const loose = json('contracts/manuscript-v6/valid-v6-protected.json');
+  const saved = parseWorkfile(serializeWorkfile(loose));
+  assert.notEqual(saved.translation_state.document, upgraded.translation_state.document);
+  assert.deepEqual(saved.paragraph_protection, loose.paragraph_protection);
+  assert.deepEqual(decodeState(saved.translation_state, loose.source, loose.target).planned.done, []);
 });
 
 /** What a page knows of the translation of its draft. */

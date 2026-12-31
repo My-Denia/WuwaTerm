@@ -206,7 +206,6 @@ export type TargetRevisionResult =
   | { status: 'stale' }
   | { status: 'invalid'; error?: string };
 
-export type CompatibleCopyTarget = 'v5' | 'v6';
 export type ExportArtifact = { filename: string; content: string; mimeType: string };
 export type ImportFileLike = { name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> };
 export type PendingWorkfile = {

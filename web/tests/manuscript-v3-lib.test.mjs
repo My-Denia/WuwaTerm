@@ -61,17 +61,18 @@ test('lib: parseWorkfile reads every case in cases.json as the contract says, wi
   assert.equal(codeOf(() => parseWorkfile('[]')), 'workfile_unsupported_format');
 });
 
-test('lib: serializeWorkfile and canonicalManuscript write every valid case\'s canonical bytes, whatever the input key order', () => {
+test('lib: v8 rewrites preserve canonical record order and discard runtime fields', () => {
   for (const c of cases.valid) {
     const parsed = parseWorkfile(contentOf(c));
-    const canonical = read(c.canonical);
-    assert.equal(serializeWorkfile(parsed), canonical, c.file);
-    assert.equal(canonicalManuscript(parsed), canonical, `${c.file} canonicalManuscript`);
-    if (parsed.format !== WORKFILE_FORMAT_V3) continue;
+    const canonical = serializeWorkfile(parsed);
+    const upgraded = parseWorkfile(canonical);
+    assert.equal(upgraded.format, 'wuwaterm-manuscript-v8', c.file);
+    assert.equal(canonicalManuscript(upgraded), canonical, c.file);
+    if (!parsed.segments) continue;
     // The v3 parts and the top level are rebuilt in the SPEC order: reversed input keys, and fields the SPEC does not know, change nothing.
     const extra = r => ({ ...r, report: { runtime: true }, sent: 'x', prior: null });
     const shuffled = Object.fromEntries(Object.entries({
-      ...parsed, segments: reverseKeys(parsed.segments.map(extra)), segment_choice_history: reverseKeys(parsed.segment_choice_history), progress: reverseKeys(parsed.progress),
+      ...upgraded, segments: reverseKeys(parsed.segments.map(extra)), segment_choice_history: reverseKeys(parsed.segment_choice_history), progress: reverseKeys(parsed.progress),
     }).reverse());
     assert.equal(serializeWorkfile(shuffled), canonical, `${c.file} (reversed key order)`);
   }
@@ -122,25 +123,14 @@ test('lib: hashes must be strings, and ranges count scalars, not UTF-16 units', 
 
 test('lib: absent segments, history and progress mean empty, and the format follows SPEC "Writing"', () => {
   const v3 = parseWorkfile(read('valid-v3-all-parts.json'));
-  // History choices without segment records stay v3, with the default progress.
+  // History choices survive even without segment records.
   const noProgress = { ...v3, segments: [] };
   delete noProgress.progress;
   const content = serializeWorkfile(noProgress);
-  assert.equal(JSON.parse(content).format, WORKFILE_FORMAT_V3);
+  assert.equal(JSON.parse(content).format, 'wuwaterm-manuscript-v8');
   assert.deepEqual(parseWorkfile(content).progress, { current: null, completed: [] });
   assert.equal(parseWorkfile(content).segment_choice_history.length, 1);
   assert.equal(content.includes('\n'), false, 'minified');
-  // No segment state: v1, however the absent parts are spelled.
-  const plain = { source: '示例', target: 'Sample', direction: 'en', alignments: null, choices: [], history: [] };
-  const v1 = serializeWorkfile(plain);
-  assert.match(v1, /^\{\n {2}"format": "wuwaterm-manuscript-v1"/u);
-  assert.equal(serializeWorkfile({ ...plain, segments: [], segment_choice_history: [] }), v1);
-  // A payload whose v1 form is over 1 MiB is written as v3, which has no 1 MiB cap.
-  const big = serializeWorkfile({ ...plain, source: 'a'.repeat(MAX_WORKFILE_BYTES) });
-  assert.equal(JSON.parse(big).format, WORKFILE_FORMAT_V3);
-  assert.ok(Buffer.byteLength(big, 'utf8') > MAX_WORKFILE_BYTES);
-  assert.equal(parseWorkfile(big).source.length, MAX_WORKFILE_BYTES);
-  assert.equal(serializeWorkfile(parseWorkfile(big)), big);
   // 513 records are more than a file holds.
   const full = parseWorkfile(read('valid-v3-512-segments.json'));
   const error = (() => { try { serializeWorkfile({ ...full, segments: [...full.segments, { ...full.segments[511], index: 512 }] }); } catch (cause) { return cause; } return null; })();

@@ -42,9 +42,8 @@ rules cover the whole text, that object included.
 
 ### State version 3
 
-The shared text kernel reads state versions 1, 2 and 3. A document opened for
-editing is saved with version 3. Re-serializing the container alone leaves
-older metadata unchanged. All spans are half-open Unicode scalar offsets.
+The shared text kernel reads state versions 1, 2 and 3. New saves use version 3. Historical containers can still carry older
+metadata. All spans are half-open Unicode scalar offsets.
 The state is written in the following order.
 
 | Key | Meaning |
@@ -102,19 +101,22 @@ inputs in `tests/fixtures/translation-state.json` preserve the old bytes.
 
 ## Writing
 
-Saving a manuscript writes v8. There is no lower format to choose, whatever the file
-holds.
+Web and Windows save only `wuwaterm-manuscript-v8`. Formats v1–v7 are
+read-only migration inputs. Opening a file establishes the clean baseline
+without modifying it. Keep the original for clients that cannot read v8.
 
-A copy for an older client is a separate action. It is written without
-`translation_state`, by the v7 "Writing" rules (the lowest format that holds it), and
-the client says it loses the translation progress and the marks of hand edits. Since
-`alignments` are then all the copy says about what is translated, a copy whose
-alignments would call waiting text translated writes `alignments` as `null`.
+Every new save includes a non-null version 3 `translation_state`. When a
+file has no usable state, the kernel reconstructs it from the validated
+texts, explicit links, completed reviews and paragraph protection.
+The Web standalone writer derives initial IDs from the normalized input
+so repeated conversions produce identical bytes. Editors use a fresh
+session ID on each open. Both paths retain existing state v3 identities.
 
-`paragraph_protection` still holds at most 512 entries. Of more, the writer leaves out as
-many as it must, `manual` ones first, then `confirmed` ones, each in the order of the
-list. Where an entry left out protects a line whose words are still a machine's, the
-corresponding units are saved with hand authorship.
+Editors write `alignments: null` and store links and confirmations on the
+units. They write `paragraph_protection: []` unless an imported protection
+record can apply to unpaired target text. In that case the projection keeps
+up to 512 entries, prioritizing confirmations. A standalone conversion can
+retain the original alignment and protection fields alongside the new state.
 
 The 44 MiB cap includes JSON escaping. A payload over it fails with
 `workfile_too_large`; the writer trims only `semantic_history` (oldest first), never
@@ -155,8 +157,8 @@ duplicate key `workfile_invalid_content`, and an over-44-MiB file
 ## Fixtures
 
 `cases.json` lists every case. `state` says whether a reader takes the state (`read`)
-or sets it aside (`ignored`); `canonical` is what a writer produces from the parsed
-file. All text is synthetic or public game terms.
+or sets it aside (`ignored`). `canonical` records the original container bytes
+before state migration. All text is synthetic or public game terms.
 
 - `valid-v8-stable-units.json` covers a stale multi-line pair, one-to-many pairing,
   intentional omission and pending work.

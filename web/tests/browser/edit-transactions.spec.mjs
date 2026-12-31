@@ -42,9 +42,9 @@ test('an edit across one alignment boundary keeps the untouched alignment, and o
   // The saved manuscript holds the one kept alignment, shifted to the new text.
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
   expect(saved.source).toBe('甲一二。\n\n甲三。');
-  expect(saved.alignments.filter(a => a.target)).toEqual([
-    { source: { start: 6, end: 9, text: '甲三。' }, target: { start: 12, end: 18, text: 'Three.' } },
-  ]);
+  expect(saved.translation_state.units.filter(u => u.t && u.record.before === undefined).map(({ s, t }) => [s, t]))
+    .toEqual([[[6, 9], [12, 18]]]);
+  expect(Array.from(saved.target).slice(12, 18).join('')).toBe('Three.');
 
   await undo(page).click();
   await expectEditorValue(page, '#review-source', SOURCE);
@@ -113,6 +113,8 @@ test('CM6 local incremental edits (including multi-change and CRLF) remap alignm
 
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
   expect(saved.source).toBe('甲乙甲一丙。\r\n\r\n甲二。\r\n\r\n甲三。');
-  expect(saved.alignments[0].target).toBeNull();
-  expect(saved.alignments.map(a => a.source.text)).toEqual(['甲乙甲一丙。', '甲二。', '甲三。']);
+  const { units } = saved.translation_state;
+  expect(units[0].record.before).toBe('');
+  expect(units[0].t).toEqual([0, 4]);
+  expect(units.map(({ s: [a, b] }) => Array.from(saved.source).slice(a, b).join('').trim())).toEqual(['甲乙甲一丙。', '甲二。', '甲三。']);
 });

@@ -321,12 +321,12 @@ test('semanticTextsWithinBudget keeps only needed, non-current texts and drops t
     const name = t => ({ [a]: 'a', [b]: 'b', [c]: 'c', [old]: 'old' })[t.text] ?? '?';
     return { ...out, payload, names: out.texts.map(name) };
   };
-  // manuscript-v3 SPEC "Writing", rule 2: texts over 1 MiB in total no longer have to go; the file is saved as v3 instead.
+  // Texts over the legacy 1 MiB cap still fit.
   const kept = await plan(430_000);
   assert.deepEqual(kept.names, ['a', 'b', 'c', 'old']);
   assert.equal(kept.dropped, 0);
-  assert.equal(parseWorkfile(serializeWorkfile({ ...kept.payload, semantic_texts: kept.texts })).format, 'wuwaterm-manuscript-v3');
-  // Over the 44 MiB v3 cap the oldest go first: old, then c, until A+B (32 MB) fit.
+  assert.equal(parseWorkfile(serializeWorkfile({ ...kept.payload, semantic_texts: kept.texts })).format, 'wuwaterm-manuscript-v8');
+  // Over the 44 MiB v8 cap the oldest go first: old, then c, until A+B (32 MB) fit.
   const trimmed = await plan(16_000_000);
   assert.deepEqual(trimmed.names, ['a', 'b']);
   assert.equal(trimmed.dropped, 2);
@@ -350,7 +350,7 @@ function reportFor(source, target, needleS, needleT) {
   };
 }
 
-test('historySnapshot keeps unchanged segments and round-trips through a v2 workfile', () => {
+test('historySnapshot keeps unchanged segments and round-trips through a v8 workfile', () => {
   const draftOf = n => ({
     source: Array(n).fill('Gate' + 'x'.repeat(1000)).join('\n\n'),
     target: Array(n).fill('之门' + '甲'.repeat(1000)).join('\n\n'),
@@ -373,7 +373,7 @@ test('historySnapshot keeps unchanged segments and round-trips through a v2 work
   const payload = { ...draft, choices: [], history: [],
     semantic_decisions: [], semantic_texts: [], semantic_history: [snapshot] };
   const parsed = parseWorkfile(serializeWorkfile(payload));
-  assert.equal(parsed.format, 'wuwaterm-manuscript-v2');
+  assert.equal(parsed.format, 'wuwaterm-manuscript-v8');
   assert.deepEqual(parsed.semantic_history[0], snapshot);
   const many = draftOf(70);
   assert.deepEqual(historySnapshot(many, checks(many)).segments.map(s => s.segment_index), Array.from({ length: 64 }, (_, i) => i));

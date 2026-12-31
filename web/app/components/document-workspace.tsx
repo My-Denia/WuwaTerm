@@ -1217,7 +1217,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
             if (!quick) localDraft.deleteOwnDraft();
             sourceEditor.current?.focus();
           }}
-          onSave={save} onSaveCompatible={target => { const out = doc.saveCompatibleCopy(target ? { target } : undefined); if (out) downloadFile(out.filename, out.content, out.mimeType); }} onExportProseTxt={exportProseTxt}
+          onSave={save} onExportProseTxt={exportProseTxt}
           onExportTxt={() => { const out = doc.exportTxt(); downloadFile(out.filename, out.content, out.mimeType); }}
           onExportStructured={bilingual => {
             void doc.exportStructured({ bilingual }).then(out => {
