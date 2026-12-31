@@ -581,3 +581,133 @@ def test_collision_references_need_document_evidence():
     ):
         spec = _spec(_plan(nasa, to_chinese=True, references=(rover,), context=context))
         assert "Rover = 漂泊者" in spec.system_prompt
+
+
+def test_multi_batch_system_prompt_shares_long_static_prefix():
+    from wuwaterm.document_anchor import DocumentAnchor
+    from wuwaterm.termbase import UserGlossaryReference
+    from wuwaterm.translation_plan import (
+        CONTEXT_RULES_INSTRUCTION,
+        CONTEXTUAL_REFERENCE_INSTRUCTION,
+        EN_ZH_NATURALNESS_INSTRUCTION,
+        EN_ZH_SINGULAR_PRONOUN_INSTRUCTION,
+        MEMORY_REFERENCE_INSTRUCTION,
+        UNTRUSTED_SOURCE_INSTRUCTION,
+        USER_GLOSSARY_INSTRUCTION,
+        ZH_EN_ARTICLE_HINT,
+        ZH_EN_FIDELITY_INSTRUCTION,
+        MemoryReference,
+        build_translation_prompt,
+    )
+
+    def lcp_len(a: str, b: str) -> int:
+        for i, (ca, cb) in enumerate(zip(a, b)):
+            if ca != cb:
+                return i
+        return min(len(a), len(b))
+
+    ctx1_zh = TranslationContext(
+        before=ContextBefore(source="第一段原文", target="First paragraph."),
+        document_anchor=DocumentAnchor(topic="版本更新", section_heading="角色"),
+        user_glossary_references=(
+            UserGlossaryReference("1", "主C", "main DPS", "en", "community_term"),
+        ),
+        memory_references=(
+            MemoryReference("测试句一", "Test sentence one.", "similar"),
+        ),
+    )
+    ctx2_zh = TranslationContext(
+        before=ContextBefore(source="第二段原文", target="Second paragraph."),
+        document_anchor=DocumentAnchor(topic="版本更新", section_heading="武器"),
+        user_glossary_references=(
+            UserGlossaryReference("2", "副C", "sub DPS", "en", "community_term"),
+        ),
+        memory_references=(
+            MemoryReference("测试句二", "Test sentence two.", "similar"),
+        ),
+    )
+    p1_zh = _plan(
+        "今汐和声骸。",
+        locked_text="__WUWA_TERM_0123456789abcdef_0000__和声骸。",
+        locks=(("__WUWA_TERM_0123456789abcdef_0000__", "今汐", "Jinhsi"),),
+        references=(TermReference("声骸", "声骸", "Echo", "core_term"),),
+        context=ctx1_zh,
+    )
+    p2_zh = _plan(
+        "长离和星声。",
+        locked_text="__WUWA_TERM_0123456789abcdef_0001__和星声。",
+        locks=(("__WUWA_TERM_0123456789abcdef_0001__", "长离", "Changli"),),
+        references=(TermReference("星声", "星声", "Astrite", "item"),),
+        context=ctx2_zh,
+    )
+    zh1 = build_translation_prompt(p1_zh).messages[0]["content"]
+    zh2 = build_translation_prompt(p2_zh).messages[0]["content"]
+    zh_lcp = lcp_len(zh1, zh2)
+    assert zh_lcp >= 1500
+    assert zh_lcp / min(len(zh1), len(zh2)) >= 0.60
+    zh_required = (
+        UNTRUSTED_SOURCE_INSTRUCTION,
+        CONTEXT_RULES_INSTRUCTION,
+        ZH_EN_FIDELITY_INSTRUCTION,
+        CONTEXTUAL_REFERENCE_INSTRUCTION,
+        ZH_EN_ARTICLE_HINT,
+        USER_GLOSSARY_INSTRUCTION,
+        MEMORY_REFERENCE_INSTRUCTION,
+        "Placeholder tokens (such as __WUWA_TERM_...__) are mandatory syntax:",
+    )
+    for prompt in (zh1, zh2):
+        dynamic_start = prompt.index("Locked terms:\n")
+        assert dynamic_start < prompt.index("Dictionary term references:\n")
+        for block in zh_required:
+            assert prompt.index(block) < dynamic_start
+
+    ctx1_en = TranslationContext(
+        before=ContextBefore(source="Prev one.", target="前一段。"),
+        document_anchor=DocumentAnchor(topic="Guide", section_heading="Build"),
+        user_glossary_references=(
+            UserGlossaryReference("1", "main DPS", "主C", "zh", "community_term"),
+        ),
+    )
+    ctx2_en = TranslationContext(
+        before=ContextBefore(source="Prev two.", target="第二段。"),
+        document_anchor=DocumentAnchor(topic="Guide", section_heading="Team"),
+        user_glossary_references=(
+            UserGlossaryReference("2", "sub DPS", "副C", "zh", "community_term"),
+        ),
+    )
+    p1_en = _plan(
+        "They used {0} and an Echo.",
+        references=(TermReference("Echo", "声骸", "Echo", "core_term"),),
+        to_chinese=True,
+        context=ctx1_en,
+    )
+    p2_en = _plan(
+        "Changli collects Astrite.",
+        references=(
+            TermReference("Changli", "长离", "Changli", "resonator"),
+            TermReference("Astrite", "星声", "Astrite", "item"),
+        ),
+        to_chinese=True,
+        context=ctx2_en,
+    )
+    en1 = build_translation_prompt(p1_en).messages[0]["content"]
+    en2 = build_translation_prompt(p2_en).messages[0]["content"]
+    en_lcp = lcp_len(en1, en2)
+    assert en_lcp >= 1500
+    assert en_lcp / min(len(en1), len(en2)) >= 0.60
+    en_required = (
+        UNTRUSTED_SOURCE_INSTRUCTION,
+        EN_ZH_NATURALNESS_INSTRUCTION,
+        CONTEXT_RULES_INSTRUCTION,
+        CONTEXTUAL_REFERENCE_INSTRUCTION,
+        USER_GLOSSARY_INSTRUCTION,
+    )
+    for prompt in (en1, en2):
+        dynamic_start = prompt.index("Dictionary term references:\n")
+        for block in en_required:
+            assert prompt.index(block) < dynamic_start
+    assert EN_ZH_SINGULAR_PRONOUN_INSTRUCTION in en1
+    assert en1.index(EN_ZH_SINGULAR_PRONOUN_INSTRUCTION) >= en_lcp
+    assert EN_ZH_SINGULAR_PRONOUN_INSTRUCTION not in en2
+    assert "Keep all placeholders exactly unchanged." in en1
+    assert "Keep all placeholders exactly unchanged." not in en2
