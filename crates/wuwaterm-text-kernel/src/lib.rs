@@ -25,6 +25,7 @@ pub mod structure_check;
 #[cfg(feature = "structure-check")]
 mod structure_unicode_data;
 pub mod text_spans;
+pub mod tm;
 
 pub const KERNEL_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const CONSISTENCY_LQA_VERSION: &str = "consistency-lqa-v1";
@@ -36,6 +37,7 @@ pub const PROOFSHEET_EXPORT_VERSION: &str = formats::PROOFSHEET_EXPORT_VERSION;
 #[cfg(feature = "structure-check")]
 pub const KERNEL_CAPABILITIES: &[&str] = &[
     "manuscript-units-v1",
+    tm::FORMAT,
     segmentation::SEGMENTATION_VERSION,
     segmentation::GAP_SEGMENTATION_VERSION,
     structure_check::STRUCTURE_CHECK_VERSION,
@@ -49,6 +51,7 @@ pub const KERNEL_CAPABILITIES: &[&str] = &[
 #[cfg(not(feature = "structure-check"))]
 pub const KERNEL_CAPABILITIES: &[&str] = &[
     "manuscript-units-v1",
+    tm::FORMAT,
     segmentation::SEGMENTATION_VERSION,
     segmentation::GAP_SEGMENTATION_VERSION,
     formats::STRUCTURED_FORMATS_VERSION,

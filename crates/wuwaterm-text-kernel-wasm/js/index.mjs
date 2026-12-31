@@ -500,6 +500,10 @@ export class WuwaTermTextKernel {
     return this._callJson("wasm_check_structure_batch", payload);
   }
 
+  tmDispatch(request) {
+    return this._callJson("wasm_tm_dispatch", request);
+  }
+
   anchorExtract(request) {
     return this._callJson("wasm_anchor_extract_v1", request);
   }

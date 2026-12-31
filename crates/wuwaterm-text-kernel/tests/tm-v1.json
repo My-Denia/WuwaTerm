@@ -1,0 +1,35 @@
+{
+  "format": "wuwaterm-tm-v1",
+  "schema_version": 1,
+  "exported_at": "2026-11-27T00:00:00Z",
+  "entries": [
+    {
+      "direction": "en",
+      "source_text": "攻击力提高 20%，持续 10 秒",
+      "target_text": "ATK +20% for 10s",
+      "prev_source_hash": "d48bf10daf7aa4c656ee5730067f439185415585a03d1344a773d7be14513c35",
+      "next_source_hash": "f2a91fa14aa205eee5a18e24784ded7fb508fa2574390b1f171494fca0cfc96e",
+      "origin": "human_confirmed",
+      "terms_db_revision": "r14",
+      "game_version": "3.0",
+      "note": "人工确认",
+      "use_count": 3,
+      "created_at": "2026-11-27T00:00:00Z",
+      "updated_at": "2026-11-27T01:00:00Z"
+    },
+    {
+      "direction": "zh",
+      "source_text": "Echo",
+      "target_text": "声骸",
+      "prev_source_hash": null,
+      "next_source_hash": null,
+      "origin": "imported_confirmed",
+      "terms_db_revision": null,
+      "game_version": null,
+      "note": "",
+      "use_count": 1,
+      "created_at": "2026-11-27T00:00:00Z",
+      "updated_at": "2026-11-27T00:00:00Z"
+    }
+  ]
+}
