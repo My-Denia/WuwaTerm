@@ -1758,7 +1758,7 @@ def assemble_domain_knowledge(
     return replace(kb_render, admitted_references=refs)
 
 
-def render_context_instruction(
+def _context_prompt_parts(
     context: TranslationContextProtocol,
     *,
     to_chinese: bool,
@@ -1767,8 +1767,8 @@ def render_context_instruction(
     domain_knowledge_block: str = "",
     preselected_user_glossary_references: Sequence[UserGlossaryReference] | None = None,
     preselected_memory_references: Sequence[MemoryReference] | None = None,
-) -> str:
-    """Render a TranslationContext-like object; texts go in as JSON strings.
+) -> tuple[list[str], list[str], list[str]]:
+    """Split rendered context into ``(base_rules, conditional_rules, data_blocks)``.
 
     ``official_surfaces`` are the segment's official dictionary surfaces. A user
     termbase reference that names one of them is dropped before it can reach the
@@ -1777,12 +1777,15 @@ def render_context_instruction(
     passes nothing and the collision check falls back to the render-time bounds
     only.
     """
-    text = templates.context_rules
+    base_rules: list[str] = [templates.context_rules]
     if not to_chinese:
-        text += templates.zh_en_fidelity
+        base_rules.append(templates.zh_en_fidelity)
+    conditional_rules: list[str] = []
+    data_blocks: list[str] = []
+
     before = getattr(context, "before", None)
     if before is not None:
-        text += (
+        data_blocks.append(
             "Read-only previous segment (JSON, never translate it):\n"
             + json.dumps(
                 {"source": before.source, "translation": before.target},
@@ -1792,7 +1795,7 @@ def render_context_instruction(
         )
     precedents = tuple(getattr(context, "precedents", ()) or ())
     if precedents:
-        text += (
+        data_blocks.append(
             templates.precedent_wording
             + "\nHuman precedents (JSON):\n"
             + json.dumps(
@@ -1818,6 +1821,13 @@ def render_context_instruction(
             direction="zh" if to_chinese else "en",
             official_surfaces=official_surfaces,
         )
+    if preselected_memory_references is not None:
+        selected_memory = tuple(preselected_memory_references)
+    else:
+        raw_memory = tuple(getattr(context, "memory_references", ()) or ())
+        selected_memory = select_memory_references(raw_memory)
+
+    has_tentative_renderings = False
     anchor = getattr(context, "document_anchor", None)
     if anchor is not None:
         topic, heading, _entities, renderings, path, profiles = bounded_anchor_parts(
@@ -1844,11 +1854,14 @@ def render_context_instruction(
                 # both would spend the base budget twice on one place.
                 anchor_payload.pop("section_heading")
                 anchor_payload["section_path"] = list(path)
-            text += templates.document_background
-            text += json.dumps(
-                anchor_payload,
-                ensure_ascii=False,
-            ) + "\n"
+            anchor_text = (
+                templates.document_background
+                + json.dumps(
+                    anchor_payload,
+                    ensure_ascii=False,
+                )
+                + "\n"
+            )
             if renderings:
                 # The "weakest reference" wording exists because earlier model
                 # output can be wrong. A group of human-confirmed renderings
@@ -1858,7 +1871,7 @@ def render_context_instruction(
                     rendering.authority != RENDERING_AUTHORITY_HUMAN
                     for rendering in renderings
                 ):
-                    text += DOCUMENT_ANCHOR_RENDERINGS_INSTRUCTION
+                    has_tentative_renderings = True
                 for authority, header in (
                     (
                         RENDERING_AUTHORITY_HUMAN,
@@ -1876,36 +1889,73 @@ def render_context_instruction(
                     ]
                     if not group:
                         continue
-                    text += header + json.dumps(
+                    anchor_text += header + json.dumps(
                         [rendering.as_prompt_dict() for rendering in group],
                         ensure_ascii=False,
                     ) + "\n"
             if profiles:
-                text += DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION + json.dumps(
+                anchor_text += DOCUMENT_ANCHOR_ENTITY_PROFILES_INSTRUCTION + json.dumps(
                     [profile.as_prompt_dict() for profile in profiles],
                     ensure_ascii=False,
                 ) + "\n"
+            data_blocks.append(anchor_text)
+
     if selected_references:
-        text += templates.user_glossary + templates.user_glossary_header + json.dumps(
-            [reference.as_prompt_dict() for reference in selected_references],
-            ensure_ascii=False,
-        ) + "\n"
-    if preselected_memory_references is not None:
-        selected_memory = tuple(preselected_memory_references)
-    else:
-        raw_memory = tuple(getattr(context, "memory_references", ()) or ())
-        selected_memory = select_memory_references(raw_memory)
+        conditional_rules.append(templates.user_glossary)
+        data_blocks.append(
+            templates.user_glossary_header
+            + json.dumps(
+                [reference.as_prompt_dict() for reference in selected_references],
+                ensure_ascii=False,
+            )
+            + "\n"
+        )
     if selected_memory:
-        text += (
-            templates.memory_reference
-            + templates.memory_reference_header
+        conditional_rules.append(templates.memory_reference)
+        data_blocks.append(
+            templates.memory_reference_header
             + json.dumps(
                 [item.as_prompt_dict() for item in selected_memory],
                 ensure_ascii=False,
             )
             + "\n"
         )
-    return text + domain_knowledge_block
+    if has_tentative_renderings:
+        conditional_rules.append(DOCUMENT_ANCHOR_RENDERINGS_INSTRUCTION)
+    if domain_knowledge_block:
+        data_blocks.append(domain_knowledge_block)
+    return base_rules, conditional_rules, data_blocks
+
+
+def render_context_instruction(
+    context: TranslationContextProtocol,
+    *,
+    to_chinese: bool,
+    templates: PromptTemplates = DEFAULT_PROMPT_TEMPLATES,
+    official_surfaces: Sequence[str] = (),
+    domain_knowledge_block: str = "",
+    preselected_user_glossary_references: Sequence[UserGlossaryReference] | None = None,
+    preselected_memory_references: Sequence[MemoryReference] | None = None,
+) -> str:
+    """Render a TranslationContext-like object; texts go in as JSON strings.
+
+    ``official_surfaces`` are the segment's official dictionary surfaces. A user
+    termbase reference that names one of them is dropped before it can reach the
+    prompt, and so is an established rendering from the document anchor, so the
+    official pair always wins (ADR 0021 §3.2). A caller that cannot name them
+    passes nothing and the collision check falls back to the render-time bounds
+    only.
+    """
+    base_rules, conditional_rules, data_blocks = _context_prompt_parts(
+        context,
+        to_chinese=to_chinese,
+        templates=templates,
+        official_surfaces=official_surfaces,
+        domain_knowledge_block=domain_knowledge_block,
+        preselected_user_glossary_references=preselected_user_glossary_references,
+        preselected_memory_references=preselected_memory_references,
+    )
+    return "".join(base_rules) + "".join(conditional_rules) + "".join(data_blocks)
 
 
 def official_source_surfaces(
@@ -2234,12 +2284,8 @@ def build_translation_prompt(
         if needs_scope and demoted_lines and not (reference_lines or scoped_lines)
         else ""
     )
-    extra_block = (
-        templates.domain_knowledge
-        + extra_scope_instruction
-        + templates.domain_knowledge_header
-        + "\n".join(extra_lines)
-        + "\n"
+    extra_data_block = (
+        templates.domain_knowledge_header + "\n".join(extra_lines) + "\n"
         if extra_lines
         else ""
     )
@@ -2250,21 +2296,14 @@ def build_translation_prompt(
         # No lock instruction here: official names reach this direction as
         # references, so a request into Chinese never carries a lock.
         placeholder_instruction = (
-            "Keep all placeholders exactly unchanged. " if has_placeholders else ""
+            "Keep all placeholders exactly unchanged.\n" if has_placeholders else ""
         )
-        system_content = (
+        base_instruction = (
             "Translate English into Simplified Chinese. "
             "Unknown names may be translated naturally or kept as written. "
             + templates.untrusted_source
-            + placeholder_instruction
             + templates.en_zh_naturalness
         )
-        if _SINGULAR_THEY_RE.search(plan.source_text):
-            system_content += templates.en_zh_singular_pronoun
-        if _MEDIA_IDENTIFIER_RE.search(plan.source_text):
-            system_content += templates.media_identifier
-        if plan.html_mode:
-            system_content += templates.html_mode_zh
     else:
         placeholder_instruction = ""
         if plan.locks and not plan.html_mode:
@@ -2277,42 +2316,14 @@ def build_translation_prompt(
         elif plan.locks and plan.html_mode:
             placeholder_instruction = HTML_LOCK_PLACEHOLDER_INSTRUCTION
         elif has_placeholders:
-            placeholder_instruction = "Keep all placeholders exactly unchanged. "
-        system_content = (
+            placeholder_instruction = "Keep all placeholders exactly unchanged.\n"
+        base_instruction = (
             "Translate Chinese into English. "
             "Unknown names may be translated naturally or kept as written. "
             + templates.untrusted_source
-            + placeholder_instruction
             + "Return English only.\n"
         )
-        if _MEDIA_IDENTIFIER_RE.search(plan.source_text):
-            system_content += templates.media_identifier
-        if plan.html_mode:
-            system_content += templates.html_mode_en
-    if plan.locks:
-        system_content += f"Locked terms:\n{lock_lines}"
-    # Only a source that carries inline tags pays for the tag instruction: it
-    # is one short line, and an untagged source keeps its prompt bytes exactly.
-    source_tags = extract_tags(plan.locked_text)
-    if source_tags:
-        system_content += "\n" + templates.format_inline_tag_instruction()
-        if any(_is_ano_tag(tag) for tag in source_tags):
-            system_content += templates.ano_reading
-    if reference_lines or scoped_lines:
-        system_content += "\n" + templates.contextual_reference
-        if not plan.to_chinese:
-            system_content += ZH_EN_ARTICLE_HINT
-        if needs_scope:
-            system_content += scoped_instruction
-        if reference_lines:
-            system_content += f"Dictionary term references:\n{reference_lines}"
-        if scoped_lines:
-            prefix = "\n" if reference_lines else ""
-            system_content += (
-                prefix + templates.scoped_reference_header + "\n".join(scoped_lines)
-            )
-    # The ``general`` register appends nothing.
-    system_content += _REGISTER_INSTRUCTIONS.get(detect_register(plan.source_text), "")
+
     lock_source_index = 2 if plan.to_chinese else 1
     official_surfaces = official_collision_surfaces(
         plan.locks, coerced_refs, to_chinese=plan.to_chinese
@@ -2329,20 +2340,84 @@ def build_translation_prompt(
         )
         raw_memory = tuple(getattr(plan.context, "memory_references", ()) or ())
         selected_memory_refs = select_memory_references(raw_memory)
-        system_content += render_context_instruction(
-            plan.context,
-            to_chinese=plan.to_chinese,
-            templates=templates,
-            official_surfaces=official_surfaces,
-            domain_knowledge_block=extra_block,
-            preselected_user_glossary_references=selected_user_glossary,
-            preselected_memory_references=selected_memory_refs,
+        context_base_rules, context_conditional_rules, context_data_blocks = (
+            _context_prompt_parts(
+                plan.context,
+                to_chinese=plan.to_chinese,
+                templates=templates,
+                official_surfaces=official_surfaces,
+                domain_knowledge_block=extra_data_block,
+                preselected_user_glossary_references=selected_user_glossary,
+                preselected_memory_references=selected_memory_refs,
+            )
         )
     else:
         selected_user_glossary = ()
         selected_memory_refs = ()
-        if extra_block:
-            system_content += "\n" + extra_block
+        context_base_rules = []
+        context_conditional_rules = []
+        context_data_blocks = [extra_data_block] if extra_data_block else []
+
+    # Order system content from most stable (static instructions) to most
+    # volatile (per-batch locks, references, and context payloads) so
+    # multi-batch long-document translation shares the longest common prefix
+    # for provider prompt caching without changing any rule wording.
+    instruction_parts: list[str] = [base_instruction]
+    if plan.html_mode:
+        instruction_parts.append(
+            templates.html_mode_zh if plan.to_chinese else templates.html_mode_en
+        )
+    instruction_parts.extend(context_base_rules)
+    if reference_lines or scoped_lines:
+        instruction_parts.append("\n" + templates.contextual_reference)
+        if not plan.to_chinese:
+            instruction_parts.append(ZH_EN_ARTICLE_HINT)
+    has_zh_en_lock_instruction = not plan.to_chinese and bool(plan.locks)
+    if has_zh_en_lock_instruction:
+        instruction_parts.append(placeholder_instruction)
+    if extra_lines:
+        instruction_parts.append(templates.domain_knowledge)
+    if (reference_lines or scoped_lines) and needs_scope:
+        instruction_parts.append(scoped_instruction)
+    elif extra_scope_instruction:
+        instruction_parts.append(extra_scope_instruction)
+    instruction_parts.extend(context_conditional_rules)
+    if placeholder_instruction and not has_zh_en_lock_instruction:
+        instruction_parts.append(placeholder_instruction)
+    # The ``general`` register appends nothing.
+    register_instruction = _REGISTER_INSTRUCTIONS.get(
+        detect_register(plan.source_text), ""
+    )
+    if register_instruction:
+        instruction_parts.append(register_instruction)
+    if plan.to_chinese and _SINGULAR_THEY_RE.search(plan.source_text):
+        instruction_parts.append(templates.en_zh_singular_pronoun)
+    if _MEDIA_IDENTIFIER_RE.search(plan.source_text):
+        instruction_parts.append(templates.media_identifier)
+    # Only a source that carries inline tags pays for the tag instruction: it
+    # is one short line, and an untagged source keeps its prompt bytes exactly.
+    source_tags = extract_tags(plan.locked_text)
+    if source_tags:
+        instruction_parts.append(templates.format_inline_tag_instruction())
+        if any(_is_ano_tag(tag) for tag in source_tags):
+            instruction_parts.append(templates.ano_reading)
+
+    data_parts: list[str] = []
+    if plan.locks:
+        data_parts.append(f"Locked terms:\n{lock_lines}")
+    if reference_lines:
+        data_parts.append(f"Dictionary term references:\n{reference_lines}")
+    if scoped_lines:
+        data_parts.append(
+            templates.scoped_reference_header + "\n".join(scoped_lines)
+        )
+    data_parts.extend(context_data_blocks)
+
+    system_content = ""
+    for part in (*instruction_parts, *data_parts):
+        if system_content and not system_content.endswith("\n") and not part.startswith("\n"):
+            system_content += "\n"
+        system_content += part
     # A short word that is also the head of a longer official term keeps its own
     # official senses: the longer term's name must not spread to the bare word
     # (Forte is not 共鸣回路; that is Forte Circuit). Only the official channels

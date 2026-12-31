@@ -990,7 +990,8 @@ def test_byte_identity_without_opt_in_and_custom_templates():
         TranslationContext(document_anchor=DocumentAnchor(topic="t"), user_glossary_references=_glossary(_ref("主C", "main DPS", kind="community_term"))),
         to_chinese=False, templates=templates,
     )
-    assert "BG:\n" in rendered and "GLOSS:\nREFS:\n" in rendered
+    assert "BG:\n" in rendered and "GLOSS:\n" in rendered and "REFS:\n" in rendered
+    assert rendered.index("GLOSS:\n") < rendered.index("BG:\n") < rendered.index("REFS:\n")
 
 
 # --------------------------------------------------------------------------
