@@ -473,7 +473,7 @@ def _add_semantic(
     source_key: str,
     triple: Mapping[str, str],
     *,
-    max_chars: int = _MAX_SEMANTIC_CHARS,
+    max_chars: int | None = _MAX_SEMANTIC_CHARS,
 ) -> None:
     zh = triple.get("zh-Hans", "")
     en = triple.get("en", "")
@@ -486,7 +486,7 @@ def _add_semantic(
     for lang in DEFAULT_LANGUAGES:
         val = triple.get(lang, "")
         if val:
-            entry[lang] = _truncate_text(val, max_chars)
+            entry[lang] = val if max_chars is None else _truncate_text(val, max_chars)
     card.semantics.append(entry)
 
 
@@ -582,6 +582,11 @@ def _build_needed_keys(tables: Mapping[str, list[dict[str, Any]]]) -> tuple[set[
         ),
         needed,
     )
+    _collect_table_keys(tables["favorword"], ("Content",), needed)
+    _collect_table_keys(tables["skillinput"], ("Description",), needed)
+    _collect_table_keys(tables["skillbranch"], ("Name", "Desc"), needed)
+    _collect_table_keys(tables["questtreenode"], ("Name", "Summary"), needed)
+    _collect_table_keys(tables["questreviewnode"], ("Title", "Brief", "Desc"), needed)
     _collect_table_keys(tables.get("favorstory", ()), ("Title", "Content"), needed)
     _collect_table_keys(tables.get("favorgoods", ()), ("Title", "Content"), needed)
     _collect_table_keys(
@@ -972,6 +977,44 @@ def extract_knowledge_archive(
                 metadata={"cv_lang": cv["cv_lang"], "prior": 0.0},
             )
         )
+
+    # Tricks reference inputs directly, even for roles without a skill group.
+    inputs = {r["Id"]: r.get("Description", "") for r in tables["skillinput"]}
+    for row in tables["roleskillfighttrick"]:
+        owner = role_cards.get(row.get("RoleId", 0))
+        if owner is None:
+            continue
+        for input_id in row.get("SkillDesc", ()):
+            key = inputs.get(input_id, "")
+            triple, _ = _lookup_triple(texts, key)
+            _add_semantic(owner, "combat_trick", key, triple, max_chars=max_semantic_chars)
+
+    branches = {r["Id"]: r for r in tables["skillbranch"]}
+    for row in tables["roleinfo"]:
+        owner = role_cards.get(row.get("Id", 0))
+        if owner is None:
+            continue
+        for branch_id in row.get("SkillBranchIds", ()):
+            branch = branches.get(branch_id, {})
+            for field_name, field_role in (("Name", "combat_branch"), ("Desc", "combat_branch_desc")):
+                key = branch.get(field_name, "")
+                triple, _ = _lookup_triple(texts, key)
+                _add_semantic(owner, field_role, key, triple, max_chars=max_semantic_chars)
+
+    for row in tables["favorword"]:
+        owner = role_cards.get(row.get("RoleId", 0))
+        if owner is None:
+            continue
+        for raw in texts.get(row.get("Content", ""), {}).values():
+            refs = extract_term_refs(raw)
+            if not refs:
+                continue
+            line = clean_archive_text(raw)
+            if is_dirty_text(line) or re.fullmatch(r"（语气词）|\(Effort sound\)|[.…\s]+", line, re.I):
+                continue
+            for ref_id in refs:
+                t_zh, t_en = term_titles.get(ref_id, ("", ""))
+                _add_unique_relation(owner, "mentions_term", f"term:{ref_id}", label_zh=t_zh, label_en=t_en)
 
     # 5. Combat Skills (linked to roles via SkillGroupId == RoleInfo.SkillId)
     for row in tables["skill"]:
@@ -1378,7 +1421,61 @@ def extract_knowledge_archive(
         _add_semantic(card, "title_honor", honor_key, honor_triple, max_chars=400)
         cards.append(card)
 
-    # 12. PlotHandBook (ordered quest summary TidTips)
+    # A tree node can cover several quests, and multiple nodes can share
+    # the same QuestArray. Only merge unambiguous nodes with handbook cards.
+    tree_rows = tables["questtreenode"]
+    quest_counts = Counter(q for node in tree_rows for q in node.get("QuestArray", ()))
+    plot_cards: dict[int, EntityCard] = {}
+    for row in tree_rows:
+        node_id = row["Id"]
+        quests = row.get("QuestArray", ())
+        name_key = row.get("Name", "")
+        names, _ = _lookup_triple(texts, name_key)
+        summary_key = row.get("Summary", "")
+        summary, _ = _lookup_triple(texts, summary_key)
+        if not names or not summary:
+            continue
+        single = len(quests) == 1 and quest_counts[quests[0]] == 1
+        card = EntityCard(
+            card_id=f"plot_quest:{quests[0]}" if single else f"quest_tree:{node_id}",
+            entity_type="plot_quest",
+            field_role="quest_tree",
+            source_table=KNOWLEDGE_ARCHIVE_TABLE_PATHS["questtreenode"],
+            source_id=node_id,
+            names=names,
+            textmap_keys={"name": name_key},
+            metadata={"quest_ids": quests},
+        )
+        _add_semantic(card, "plot_summary", summary_key, summary, max_chars=None)
+        if single:
+            plot_cards[quests[0]] = card
+        cards.append(card)
+
+    for row in tables["questreviewnode"]:
+        node_id = row["Id"]
+        title_key = row.get("Title", "")
+        names, _ = _lookup_triple(texts, title_key)
+        if not names:
+            continue
+        card = EntityCard(
+            card_id=f"quest_review:{node_id}",
+            entity_type="plot_quest",
+            field_role="quest_review",
+            source_table=KNOWLEDGE_ARCHIVE_TABLE_PATHS["questreviewnode"],
+            source_id=node_id,
+            names=names,
+            textmap_keys={"name": title_key},
+        )
+        for field_name, field_role in (("Brief", "plot_brief"), ("Desc", "plot_desc")):
+            key = row.get(field_name, "")
+            triple, _ = _lookup_triple(texts, key)
+            _add_semantic(card, field_role, key, triple, max_chars=None)
+        if successor := row.get("SuccessorNodeId"):
+            _add_unique_relation(card, "successor", f"quest_review:{successor}")
+        cards.append(card)
+
+    # PlotHandBook retains ordered steps after the official synopsis, or alone
+    # when the tree does not identify a unique quest.
     for row in tables["plothandbook"]:
         qid = row.get("QuestId")
         if not isinstance(qid, int):
@@ -1400,17 +1497,20 @@ def extract_knowledge_archive(
         for lang in DEFAULT_LANGUAGES:
             if any(step.get(lang) for step in window):
                 summary_triple[lang] = " | ".join(step.get(lang, "") for step in window)
-        card = EntityCard(
-            card_id=f"plot_quest:{qid}",
-            entity_type="plot_quest",
-            field_role="plot_handbook",
-            source_table="BinData/PlotHandBook/plothandbookconfig.json",
-            source_id=qid,
-            names=dict(resolved_steps[0]),
-            metadata={"tip_count_total": len(tips), "tip_count_unique": len(resolved_steps)},
-        )
+        if qid in plot_cards:
+            card = plot_cards[qid]
+        else:
+            card = EntityCard(
+                card_id=f"plot_quest:{qid}",
+                entity_type="plot_quest",
+                field_role="plot_handbook",
+                source_table=KNOWLEDGE_ARCHIVE_TABLE_PATHS["plothandbook"],
+                source_id=qid,
+                names=dict(resolved_steps[0]),
+            )
+            cards.append(card)
+        card.metadata.update(tip_count_total=len(tips), tip_count_unique=len(resolved_steps))
         _add_semantic(card, "plot_steps", f"PlotHandBook:{qid}", summary_triple, max_chars=max_semantic_chars)
-        cards.append(card)
 
     # Build native 1:1 zh-Hant alias map and core entity divergence stats
     type_counts: dict[str, Counter[str]] = {}
