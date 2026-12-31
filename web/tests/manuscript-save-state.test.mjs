@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { MAX_WORKFILE_BYTES, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture } from './fixtures/manuscript.mjs';
 
 const blank = { source: '', target: '', direction: 'en', alignments: null, choices: [], history: [] };
@@ -135,4 +136,86 @@ test('unserializable work is guarded and is not described as a download match', 
   assert.equal(leaveGuardActive({ view }), true);
   assert.equal(recoverableWorkPresent({ source: '\uD800', target: '', choices: [], alignments: null, reports: [] }), true);
   assert.equal(canonicalManuscript({ ...blank, source: '\uD800' }), null);
+});
+
+test('controller stores 64-char SHA-256 digests for imported and downloaded baselines while keeping dirty, undo, and dual-baseline semantics', async () => {
+  assert.equal(canonicalDigest(null), null);
+  assert.equal(canonicalDigest(undefined), null);
+  assert.equal(canonicalDigest(''), '');
+
+  const payload = fullPayload();
+  const raw = serializeWorkfile(payload);
+  assert.ok(raw.length > 64);
+  assert.equal(canonicalDigest(raw), createHash('sha256').update(raw).digest('hex'));
+
+  const fileOf = (name, text) => {
+    const bytes = new TextEncoder().encode(text);
+    return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+  };
+
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const outcome = await doc.importFile(fileOf('baseline.json', raw));
+  assert.equal(outcome.status, 'imported');
+  const importedSnap = doc.getSnapshot();
+  assert.match(importedSnap.importedCanonical, /^[0-9a-f]{64}$/u);
+  assert.equal(importedSnap.downloadedCanonical, null);
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Re-saving unchanged matches the canonical imported digest (note: v1 raw imports canonicalize to the current format on save).
+  const canonicalSaved = doc.save();
+  assert.ok(canonicalSaved);
+  const canonicalImportDigest = createHash('sha256').update(canonicalSaved.content).digest('hex');
+  assert.equal(importedSnap.importedCanonical, canonicalImportDigest);
+  assert.equal(doc.getSnapshot().downloadedCanonical, canonicalImportDigest);
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Editing marks dirty; undoing back to exact imported text returns clean.
+  doc.editText('target', 'Jinhsi edited.');
+  assert.equal(doc.replacementNeedsConfirm(), true);
+  doc.undo();
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  // Saving after an edit creates a second distinct digest baseline while returning full JSON in artifact content.
+  doc.editText('target', 'Jinhsi saved.');
+  const saved = doc.save();
+  assert.ok(saved);
+  assert.ok(saved.content.length > 64);
+  const afterSave = doc.getSnapshot();
+  const expectedDownloadDigest = createHash('sha256').update(saved.content).digest('hex');
+  assert.match(afterSave.downloadedCanonical, /^[0-9a-f]{64}$/u);
+  assert.equal(afterSave.downloadedCanonical, expectedDownloadDigest);
+  assert.notEqual(afterSave.downloadedCanonical, afterSave.importedCanonical);
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: expectedDownloadDigest,
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'matches-download',
+  );
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: canonicalImportDigest,
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'matches-import',
+  );
+  assert.equal(
+    manuscriptSaveView({
+      holdsWork: true,
+      canonical: canonicalDigest(saved.content + ' '),
+      importedCanonical: afterSave.importedCanonical,
+      downloadedCanonical: afterSave.downloadedCanonical,
+    }),
+    'diverged',
+  );
+  // A matching download still guards overwrite/leave because write-to-disk is unobserved.
+  assert.equal(doc.replacementNeedsConfirm(), true);
+  doc.undo();
+  assert.equal(doc.replacementNeedsConfirm(), false);
+
+  doc.dispose();
 });

@@ -9,6 +9,7 @@ import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_M
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
 import { directionOf } from './direction.js';
+import { sha256Hex } from './sha256.js';
 
 /**
  * @typedef {import('./workbench-model.ts').Alignment} Alignment
@@ -1286,6 +1287,21 @@ export function recoverableWorkPresent({ source, target, choices, alignments, re
 }
 
 /**
+ * 64-character lowercase SHA-256 baseline digest for equality checks against
+ * imported, downloaded, or locally saved canonical workfiles. Keeps `null`
+ * and `""` sentinels unchanged.
+ * @param {string | null | undefined} canonical
+ * @returns {string | null}
+ */
+export function canonicalDigest(canonical) {
+  if (canonical == null) return null;
+  if (canonical === '') return '';
+  return sha256Hex(canonical);
+}
+
+/**
+ * Compares the current canonical value (or 64-character SHA-256 digest)
+ * against matching baseline values (or digests).
  * @param {{ holdsWork: boolean, canonical: string | null | undefined, importedCanonical: string | null | undefined, downloadedCanonical: string | null | undefined }} params
  * @returns {'empty' | 'not-serializable' | 'matches-import' | 'matches-download' | 'diverged' | 'page-only'}
  */

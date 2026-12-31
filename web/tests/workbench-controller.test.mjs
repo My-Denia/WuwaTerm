@@ -18,7 +18,7 @@ import { MAX_UNDO, canonicalOf, createWorkbenchController, isRunActive } from '.
 import { selectInspectorState, shallowEqual } from '../lib/workbench-selector.ts';
 import { recordView } from '../lib/long-review.ts';
 import {
-  makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
+  canonicalDigest, makeChoice, sanitizeDuplicateChoices, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { emptySemantic, issueStatus, semanticSegmentViews } from '../lib/semantic-state.js';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
@@ -227,7 +227,7 @@ test('document review start, abort, stale generation guard, commit, undo and exp
   const saved = doc.save();
   assert.ok(saved);
   assert.equal(saved.filename, 'wuwaterm-manuscript.json');
-  assert.equal(doc.getSnapshot().downloadedCanonical, saved.content);
+  assert.equal(doc.getSnapshot().downloadedCanonical, canonicalDigest(saved.content));
 
   const exported = doc.exportResult();
   assert.equal(exported.filename, 'wuwaterm-result.json');

@@ -580,17 +580,17 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
 
   const draftView = useLocalDraftView();
   const [localDraftSavedCanonical, setLocalDraftSavedCanonical] = useState<string | null>(null);
-  const { saveInput, canonical, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
+  const { saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway } = useCanonicalAndLeaveGuard({
     holdsWork, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles,
     localDraftEnabled: draftView[0].enabled,
     importedCanonical, downloadedCanonical, localDraftSavedCanonical, resetSignal, checkInFlight, sidebarUnsaved,
   });
   const localDraft = useLocalDraft({
-    doc, quick, documentEpoch, holdsWork, saveInput, canonical, computeCanonicalAsync, saveView,
+    doc, quick, documentEpoch, holdsWork, saveInput, canonical, canonicalHash, computeCanonicalAsync, saveView,
     onSavedCanonicalChange: setLocalDraftSavedCanonical,
     onNeedsConfirm: (workfile, localRecord) => setPendingImport({ kind: 'workfile', workfile, localRecord }),
   }, draftView);
-  const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonical !== null && localDraftSavedCanonical === canonical;
+  const manuscriptSavedLocally = localDraftSavedCanonical !== null && canonicalHash !== null && localDraftSavedCanonical === canonicalHash;
 
   const m = msg(lang);
   const w = m.workspace;

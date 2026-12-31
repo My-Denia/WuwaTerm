@@ -4,7 +4,7 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import { createCanonicalComputer, needsCanonicalCheck, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
 import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
-import { leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
+import { canonicalDigest, leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
 
 function unloadUrl(anchor: HTMLAnchorElement): string | null {
@@ -63,11 +63,13 @@ export function useCanonicalAndLeaveGuard(options: {
   );
   const computer = useRef<CanonicalComputer | null>(null);
   const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
-  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null } | null>(null);
+  const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null } | null>(null);
   const current = result?.input === input;
   const canonical = current ? result.value : null;
+  const digest = current ? result.digest : null;
+  const needsValue = localDraftEnabled && current && canonical === null && digest !== null;
   const saveView = !input ? 'empty' : current
-    ? manuscriptSaveView({ holdsWork, canonical, importedCanonical, downloadedCanonical })
+    ? manuscriptSaveView({ holdsWork, canonical: digest, importedCanonical, downloadedCanonical })
     : baseline ? 'diverged' : 'page-only';
 
   useEffect(() => {
@@ -82,27 +84,28 @@ export function useCanonicalAndLeaveGuard(options: {
   useEffect(() => {
     const previous = markers.current;
     markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    if (current) return;
-    const immediate = !input || previous.importedCanonical !== importedCanonical
+    if (current && !needsValue) return;
+    const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
       || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (!input) return setResult(null);
       // Leave the conservative page-only/diverged view in place. Draft
       // persistence always needs the actual bytes at this idle boundary.
-      if (!localDraftEnabled && !needsCanonicalCheck(input, result, importedCanonical, downloadedCanonical)) {
+      const previousDigest = result ? { input: result.input, value: result.digest } : null;
+      if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
         if (!baseline && result) setResult(null);
         return;
       }
-      void computer.current!.compute(input).then(value => {
-        if (!cancelled) setResult({ input, value });
+      void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
+        if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
-  }, [input, current, result, baseline, localDraftEnabled, importedCanonical, downloadedCanonical, resetSignal]);
+  }, [input, current, needsValue, result, baseline, localDraftEnabled, importedCanonical, downloadedCanonical, resetSignal]);
 
   function computeCanonicalAsync() {
-    if (!input || current) return Promise.resolve(canonical);
+    if (!input || (current && (canonical !== null || digest === null))) return Promise.resolve(canonical);
     return computer.current!.compute(input);
   }
 
@@ -112,9 +115,10 @@ export function useCanonicalAndLeaveGuard(options: {
     if (hasSidebarUnsaved || checkInFlight) return true;
     if (!input) return false;
     if (importedCanonical === null && localDraftSavedCanonical === null) return true;
+    const previousDigest = result ? { input: result.input, value: result.digest } : null;
     if (!current && localDraftSavedCanonical === null
-      && !needsCanonicalCheck(input, result, importedCanonical, downloadedCanonical)) return true;
-    const latest = current ? canonical : computer.current!.computeSync(input);
+      && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) return true;
+    const latest = current ? digest : canonicalDigest(computer.current!.computeSync(input));
     if (latest !== null && latest === localDraftSavedCanonical) return false;
     const view = manuscriptSaveView({ holdsWork, canonical: latest, importedCanonical, downloadedCanonical });
     return leaveGuardActive({ view, checkInFlight });
@@ -169,7 +173,7 @@ export function useCanonicalAndLeaveGuard(options: {
   }
 
   return {
-    saveInput: input, canonical, computeCanonicalAsync,
+    saveInput: input, canonical, canonicalHash: digest, computeCanonicalAsync,
     saveView,
     pendingLeaveUrl, setPendingLeaveUrl, leaveDialog, stayLeaveButton, leaveAnyway,
   };
