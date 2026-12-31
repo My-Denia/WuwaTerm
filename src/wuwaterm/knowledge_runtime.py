@@ -54,8 +54,9 @@ from .knowledge_db import (
     kb_builder_identity_mismatches,
 )
 from .lookup import TermService
-from .normalize import normalize_text
+from .normalize import is_cjk_character, normalize_text
 from .term_preparation import without_cut_names
+from .text_spans import is_span_covered
 
 
 LOGGER = logging.getLogger(__name__)
@@ -333,8 +334,6 @@ _MAX_ANCHOR_SURFACES = 8
 # prompts (only 0.0 and 0.60 were compared on the offline corpus).
 _MIN_PHRASE_DICE = 0.60
 _EN_PHRASE_TOKEN_RE = re.compile(r"[A-Za-z0-9]+(?:['\u2019-][A-Za-z0-9]+)*")
-_CJK_START = "\u3400"
-_CJK_END = "\u9fff"
 
 # Character dossier hints are kept strictly to grammatical gender/pronoun:
 # offline audits on the development and OOS corpora showed 0/111 non-pronoun
@@ -342,10 +341,6 @@ _CJK_END = "\u9fff"
 # source text, while leaking cross-domain noise onto non-game prose.
 _PRONOUN_RELATION = "pronoun_from_sex"
 _PRONOUN_LABELS: tuple[str, str] = ("性别", "pronoun")
-
-
-def _is_cjk_char(char: str) -> bool:
-    return _CJK_START <= char <= _CJK_END
 
 
 def _kb_script_for_surface(surface: str) -> str | None:
@@ -358,7 +353,7 @@ def _kb_script_for_surface(surface: str) -> str | None:
     """
     if not surface:
         return None
-    if any(_is_cjk_char(char) for char in surface):
+    if any(is_cjk_character(char) for char in surface):
         return None
     if any(char.isascii() and char.isalpha() for char in surface):
         return "en"
@@ -448,7 +443,7 @@ def _latin_phrase_spans(text: str, phrase: str) -> tuple[tuple[int, int], ...]:
 def _phrase_source_spans(
     text: str, surface: str, *, folded_text: str | None = None
 ) -> tuple[tuple[int, int], ...]:
-    if any(_is_cjk_char(char) for char in surface):
+    if any(is_cjk_character(char) for char in surface):
         folded = fold_hant(text) if folded_text is None else folded_text
         return _literal_spans(folded, fold_hant(surface))
     return _latin_phrase_spans(text, surface)
@@ -459,11 +454,6 @@ def _is_single_lowercase_latin_word(surface: str) -> bool:
     return bool(
         stripped and stripped.isascii() and stripped.isalpha() and stripped.islower()
     )
-
-
-def _span_covered(span: tuple[int, int], covers: Sequence[tuple[int, int]]) -> bool:
-    start, end = span
-    return any(c_start <= start and end <= c_end for c_start, c_end in covers)
 
 
 def _official_phrase_candidates(
@@ -541,7 +531,7 @@ def _official_phrase_candidates(
         seen_sources.add(source)
         spans = _phrase_source_spans(text, source, folded_text=folded_text)
         uncovered = tuple(
-            span for span in spans if not _span_covered(span, covered_spans)
+            span for span in spans if not is_span_covered(span, covered_spans)
         )
         if not uncovered:
             continue

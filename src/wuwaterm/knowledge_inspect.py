@@ -43,7 +43,7 @@ from .lookup import (
     dictionary_revision,
     preferred_exact_entry,
 )
-from .normalize import has_cjk, normalize_text, strip_markup
+from .normalize import has_cjk, has_surrogate_or_nul, normalize_text, strip_markup
 
 INSPECT_MAX_SURFACE_SCALARS = 200
 INSPECT_MAX_CONTEXT_EXCERPT_SCALARS = 400
@@ -204,10 +204,6 @@ class KnowledgeInspectResult:
     relations: tuple[InspectRelation, ...] = ()
     examples: tuple[InspectExample, ...] = ()
     examples_available: bool = False
-
-
-def _has_isolated_surrogate_or_nul(value: str) -> bool:
-    return "\x00" in value or any("\ud800" <= ch <= "\udfff" for ch in value)
 
 
 def _cap_text(value: str, limit: int) -> str:
@@ -802,7 +798,7 @@ def inspect_knowledge(
         raise ValueError(
             f"surface must be between 1 and {INSPECT_MAX_SURFACE_SCALARS} characters"
         )
-    if _has_isolated_surrogate_or_nul(cleaned_surface):
+    if has_surrogate_or_nul(cleaned_surface):
         raise ValueError("surface contains an isolated surrogate or NUL")
     if direction not in (None, "en", "zh"):
         raise ValueError("direction must be 'en', 'zh', or null")
@@ -812,7 +808,7 @@ def inspect_knowledge(
             raise ValueError(
                 f"context_excerpt must be at most {INSPECT_MAX_CONTEXT_EXCERPT_SCALARS} characters"
             )
-        if _has_isolated_surrogate_or_nul(context_excerpt):
+        if has_surrogate_or_nul(context_excerpt):
             raise ValueError("context_excerpt contains an isolated surrogate or NUL")
         cleaned_excerpt = context_excerpt.strip() or None
     if (

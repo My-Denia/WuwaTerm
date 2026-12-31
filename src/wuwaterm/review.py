@@ -53,6 +53,7 @@ from .lookup import (
 from .models import TermEntry
 from .name_boundary import NameBoundary
 from .native_kernel import build_review_scanner
+from .normalize import has_isolated_surrogate, is_cjk_character
 from .single_char_context import (
     ContextEntity,
     RequestContextIndex,
@@ -106,8 +107,6 @@ REASON_AMBIGUOUS_REPEAT = "ambiguous_repeat"
 # resolves it, so it can never become a verified constraint or a conflict on
 # its own.
 REASON_AMBIGUOUS_MENTION = "ambiguous_mention"
-_SURROGATE_MIN = "\ud800"
-_SURROGATE_MAX = "\udfff"
 
 
 class ReviewRequestError(ValueError):
@@ -228,10 +227,6 @@ def text_revision(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def _has_isolated_surrogate(text: str) -> bool:
-    return any(_SURROGATE_MIN <= char <= _SURROGATE_MAX for char in text)
-
-
 def _is_ascii_word_char(char: str) -> bool:
     return char.isascii() and char.isalnum()
 
@@ -271,7 +266,7 @@ def _validate_side(name: str, text: object) -> str:
         raise ReviewRequestError(
             "invalid_request", f"{name} must be a non-empty string"
         )
-    if _has_isolated_surrogate(text):
+    if has_isolated_surrogate(text):
         raise ReviewRequestError(
             "invalid_request", f"{name} contains an isolated surrogate"
         )
@@ -508,7 +503,7 @@ def _single_char_resonator(
     surface: str, surface_entries: Sequence[TermEntry]
 ) -> TermEntry | None:
     """The resonator a one-character Chinese surface names first, if any."""
-    if len(surface) != 1 or not _is_cjk_character(surface):
+    if len(surface) != 1 or not is_cjk_character(surface):
         return None
     winner = _winning_entry(surface_entries)
     return winner if surface == winner.zh and winner.category == "resonator" else None
@@ -923,12 +918,6 @@ def _automatic_term_exclusions(
     return frozenset(surfaces), had_invalid
 
 
-def _is_cjk_character(char: str) -> bool:
-    # Same range as sentence._is_cjk_character. This module must not import
-    # sentence; the review tests pin the shared one-character results.
-    return "\u3400" <= char <= "\u9fff"
-
-
 def _winning_entry(entries: Sequence[TermEntry]) -> TermEntry:
     return min(entries, key=lambda entry: CATEGORY_ORDER.get(entry.category, 999))
 
@@ -1306,7 +1295,7 @@ def _target_occurrences(
     single_character_names = {
         candidate.zh for candidate in candidates
         if direction == "zh" and candidate.category == "resonator"
-        and len(candidate.zh) == 1 and _is_cjk_character(candidate.zh)
+        and len(candidate.zh) == 1 and is_cjk_character(candidate.zh)
     }
 
     # direction == "en": the target may spell an official English form as its

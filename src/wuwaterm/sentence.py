@@ -68,7 +68,7 @@ from .lookup import (
     preferred_exact_entry,
 )
 from .models import TermEntry
-from .normalize import layout_text, normalize_prose_text, normalize_text
+from .normalize import is_cjk_character, layout_text, normalize_prose_text, normalize_text
 from .protected_text import (
     ProtectedText,
     ProtectedTextIntegrityError,
@@ -86,7 +86,6 @@ from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
     ReferenceCandidates,
     exact_lockable_sources as exact_lockable_sources,
-    is_cjk_character,
     select_term_spans as select_term_spans,
 )
 from .term_preparation import (

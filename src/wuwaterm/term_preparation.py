@@ -25,7 +25,7 @@ from .domain_knowledge import (
 )
 from .entity_scope import is_distinctive_core_term
 from .english_plural import NAME_CATEGORIES, admits_number_inflection, plural_forms
-from .normalize import LINE_BREAK_RE, LINE_BREAKS, has_cjk, match_view
+from .normalize import LINE_BREAKS, LINE_BREAK_RE, has_cjk, is_cjk_character, match_view
 from .text_spans import clause_units
 from .protected_text import PLACEHOLDER_PREFIX, ProtectedText
 from .skill_references import SkillReference, skill_occurrences
@@ -37,7 +37,6 @@ from .term_matching import (
     TermSpan,
     TermSpanMatcher,
     has_latin_word_boundaries,
-    is_cjk_character,
     reference_span_admitted,
     select_term_spans,
     resolve_matcher,

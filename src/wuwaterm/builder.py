@@ -52,7 +52,7 @@ from .data_source import inspect_data_source
 from .db import connect, create_database
 from .english_plural import number_variants
 from .models import TermRecord
-from .normalize import clean_source_text, normalize_text, strip_markup
+from .normalize import clean_source_text, is_cjk_character, normalize_text, strip_markup
 
 
 @dataclass(frozen=True)
@@ -914,7 +914,7 @@ def _exclusion_dictionary(source: str | Path | _ExclusionDictionary) -> _Exclusi
 
 
 def _is_cjk_text(text: str) -> bool:
-    return any("\u3400" <= char <= "\u9fff" for char in text)
+    return any(is_cjk_character(char) for char in text)
 
 
 def _is_latin_surface(text: str) -> bool:

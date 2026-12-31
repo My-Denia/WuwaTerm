@@ -58,6 +58,7 @@ from .domain_knowledge import (
     prepare_prompt_domain_knowledge_candidates,
 )
 from .english_plural import plural_forms, surface_forms
+from .normalize import has_surrogate_or_nul
 from .prompt_references import (
     PromptReferenceRecord,
     RenderedPromptReferences,
@@ -368,18 +369,6 @@ SHORT_SURFACE_SENSES_INSTRUCTION = (
 # The line goes into a prompt, so the longer terms it names are bounded.
 MAX_SHADOWING_LONGER_TERMS = 3
 
-def _has_isolated_surrogate(text: str) -> bool:
-    return any("\ud800" <= char <= "\udfff" for char in text)
-
-
-def _has_control_nul(text: str) -> bool:
-    return "\x00" in text
-
-
-def _contains_non_whitespace(text: str) -> bool:
-    return any(not char.isspace() for char in text)
-
-
 @dataclass(frozen=True)
 class MemoryReference:
     """Bounded read-only confirmed translation-memory reference (language-neutral)."""
@@ -400,9 +389,9 @@ class MemoryReference:
                 raise ValueError(
                     f"memory reference {field_name} must be 1..{MAX_MEMORY_REFERENCE_SIDE_SCALARS} scalars"
                 )
-            if not _contains_non_whitespace(value):
+            if not value.strip():
                 raise ValueError(f"memory reference {field_name} must not be blank")
-            if _has_isolated_surrogate(value) or _has_control_nul(value):
+            if has_surrogate_or_nul(value):
                 raise ValueError(
                     f"memory reference {field_name} contains an isolated surrogate or NUL"
                 )
@@ -423,9 +412,9 @@ def _memory_reference_within_bounds(reference: MemoryReference) -> bool:
             return False
         if not 1 <= len(value) <= MAX_MEMORY_REFERENCE_SIDE_SCALARS:
             return False
-        if not _contains_non_whitespace(value):
+        if not value.strip():
             return False
-        if _has_isolated_surrogate(value) or _has_control_nul(value):
+        if has_surrogate_or_nul(value):
             return False
     return True
 

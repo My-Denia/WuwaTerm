@@ -24,6 +24,7 @@ from functools import lru_cache
 
 from .cjk_span import MAX_WORD_LEN, hant_fold_table, is_ordinary_cjk_word, resource_text
 from .models import TermEntry
+from .normalize import is_cjk_character
 
 TABLE_RESOURCE = "name_boundary.json"
 NAME_CATEGORIES = frozenset({"speaker", "resonator"})
@@ -34,7 +35,7 @@ NAME_LENGTHS = (2, 3)
 
 
 def is_cjk_text(text: str) -> bool:
-    return bool(text) and all("\u3400" <= char <= "\u9fff" for char in text)
+    return bool(text) and all(is_cjk_character(char) for char in text)
 
 
 def surface_categories(

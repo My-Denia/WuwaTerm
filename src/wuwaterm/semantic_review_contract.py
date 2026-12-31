@@ -30,6 +30,7 @@ from typing import Any, Literal
 
 # segmentation-v1's whitespace set, so the fingerprint normalization does not
 # depend on a runtime's idea of whitespace.
+from .normalize import has_isolated_surrogate
 from .segmentation import WHITESPACE as _WHITESPACE
 
 REVIEW_VERSION = "semantic-review-v1"
@@ -225,14 +226,10 @@ def issue_fingerprint(category: str, source_quote: str | None, target_quote: str
     )
 
 
-def _has_isolated_surrogate(text: str) -> bool:
-    return any("\ud800" <= char <= "\udfff" for char in text)
-
-
 def _check_text(name: str, value: object) -> str:
     if not isinstance(value, str):
         raise SemanticContractError(f"{name} must be a string")
-    if _has_isolated_surrogate(value):
+    if has_isolated_surrogate(value):
         raise SemanticContractError(f"{name} contains an isolated surrogate")
     return value
 
