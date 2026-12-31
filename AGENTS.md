@@ -6,17 +6,8 @@ builders and deployment tools, and the [Web workspace](web/AGENTS.md).
 
 ## Code review
 
-- Block a PR for defects or regressions it introduces, including security,
-  data integrity and destructive risks, or when it fails its stated contract.
-  Record unrelated and pre-existing issues as follow-ups regardless of severity.
-  Answer incorrect or out-of-scope comments in their threads.
-- Repeated in-scope findings of one kind call for a systematic audit of that
-  concern before more patches. Keep unrelated changes out.
-- A fast-forward push to the same branch for a confirmed in-scope finding
-  is authorized. Resolve only threads the pushed change fixes. Keep disputed,
-  frozen and skipped threads open. Reviews trigger automatically. Do not
-  mention bots to request reviews. Report approval only with a review,
-  comment or successful review workflow for the current head.
+- Block introduced regressions, security or integrity defects, destructive changes and unmet contracts. Track unrelated prior defects separately. Investigate recurring failures together.
+- Answer disputed or out-of-scope findings in-thread. Push only confirmed in-scope fixes to the same branch by fast-forward. Resolve only fixed threads, leaving disputed, frozen and skipped ones open. Reviews start automatically, without bot mentions. Claim approval only from a current-head review, comment or successful review workflow.
 
 ## Development Host
 
@@ -159,18 +150,8 @@ Full validation runs on CI.
 
 ## Git Branches
 
-- Use conventional branch prefixes (`fix/`, `feat/`, `chore/`, `docs/`) named
-  after the work, e.g. `fix/translation-limit-2000`. Do not create branches
-  named after the agent or tool, including `codex/*`. Project rules override
-  generic publish skills that suggest `codex/*` branches or `[codex]` titles.
-- After archiving reusable work, clean up merged and obsolete branches and
-  worktrees (2026-10-15). Check ancestry, patch equivalence and PR status.
-- Change `main` through PRs. Squash-merge with `(#NN)`. Never force-push
-  `main` or use admin bypass.
-- Do not confuse patch equivalence with commit reachability. A GitHub squash
-  merge puts equivalent content on `main` but does not make the feature branch
-  commits ancestors of `main`. If asked whether work is "merged to main",
-  report both when they differ.
+- Use work-based `fix/`, `feat/`, `chore/` or `docs/` branches. No tool names or `[codex]` titles.
+- Squash through PRs with `(#NN)`. Never force-push `main` or use admin bypass. Check PR status, patch equivalence and ancestry before cleanup. Report differences between merged content and reachable commits when asked. Archive reusable work first.
 - Signed commits are preferred. Do not point the signing key at a Windows path
   via `/mnt/c`: DrvFs shows mode 0777 and `ssh-keygen -Y sign` refuses it.
 - When merging by API/connector, pass the expected head SHA so a moved PR head
