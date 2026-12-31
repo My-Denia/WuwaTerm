@@ -34,6 +34,8 @@ def _build_fixture_root(tmp_path: Path) -> Path:
     (root / "README.md").write_text("# Fixture\n> Game Version: 9.9.9\n", encoding="utf-8")
 
     # BinData tables
+    for rel_path in KNOWLEDGE_ARCHIVE_TABLE_PATHS.values():
+        _write_json(root / rel_path, [])
     _write_json(
         bd / "role" / "roleinfo.json",
         [
@@ -533,3 +535,46 @@ def test_plothandbook_preserves_step_alignment_when_translation_missing(tmp_path
     sem = next(s for s in plot_card.semantics if s["field_role"] == "plot_steps")
     assert sem["zh-Hans"].split(" | ") == ["第一步", "第二步", "第三步"]
     assert sem["en"].split(" | ") == ["Step One", "", "Step Three"]
+
+
+def test_role_evidence_and_official_plot_synopses(tmp_path: Path) -> None:
+    root = _build_fixture_root(tmp_path)
+    tables = {
+        "roleinfo": [{"Id": 17, "Name": "role", "SkillId": 0, "SkillBranchIds": [43]}],
+        "roleskillfighttrick": [{"RoleId": 17, "SkillDesc": [42]}],
+        "skillinput": [{"Id": 42, "Description": "trick"}],
+        "skillbranch": [{"Id": 43, "Name": "branch", "Desc": "mode"}],
+        "favorword": [{"RoleId": 17, "Content": k} for k in ("line", "grunt", "pause", "effort")],
+        "questtreenode": [{"Id": 11, "QuestArray": [801], "Name": "quest", "Summary": "summary"}],
+        "questreviewnode": [
+            {"Id": 11, "Title": "review", "Brief": "brief", "Desc": "desc", "SuccessorNodeId": 12},
+            {"Id": 12, "Title": "next", "SuccessorNodeId": 0},
+        ],
+    }
+    for name, rows in tables.items():
+        _write_json(root / KNOWLEDGE_ARCHIVE_TABLE_PATHS[name], rows)
+    texts = {
+        "role": "清风", "trick": "长按攻击", "branch": "震谐", "mode": "切换共鸣模态",
+        "line": "前往<te href=123>今州</te>。", "grunt": "<te href=456>（语气词）</te>",
+        "pause": "<te href=789>……</te>", "effort": "<te href=999>(Effort sound)</te>",
+        "quest": "序章", "summary": "完整故事" * 320, "review": "回顾", "brief": "概要",
+        "desc": "故事正文", "next": "后续", "Quest_801_Tip_1": "任务步骤",
+    }
+    _write_json(root / "Textmaps/zh-Hans/multi_text/MultiText.json", [
+        {"Id": key, "Content": value, "RedirectDbIndex": 0} for key, value in texts.items()
+    ])
+    archive = extract_knowledge_archive(root)
+    cards = {card.card_id: card for card in archive.cards}
+    assert len(cards) == len(archive.cards)
+    role = cards["role:17"]
+    assert {s["field_role"]: s["zh-Hans"] for s in role.semantics} == {
+        "combat_trick": "长按攻击", "combat_branch": "震谐", "combat_branch_desc": "切换共鸣模态",
+    }
+    assert role.relations == [{"type": "mentions_term", "target": "term:123"}]
+    quest = cards["plot_quest:801"]
+    assert quest.names["zh-Hans"] == "序章"
+    assert [s["zh-Hans"] for s in quest.semantics] == [texts["summary"], "任务步骤"]
+    review = cards["quest_review:11"]
+    assert [s["zh-Hans"] for s in review.semantics] == ["概要", "故事正文"]
+    assert review.relations == [{"type": "successor", "target": "quest_review:12"}]
+    assert not cards["quest_review:12"].relations

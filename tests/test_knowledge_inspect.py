@@ -475,3 +475,38 @@ def test_knowledge_inspect_projection_excludes_undeclared_fields():
     serialized = json.dumps(bounded.model_dump(mode="json"), ensure_ascii=False)
     assert "internal_secret" not in serialized
     assert sentinel not in serialized
+
+
+def test_english_phrase_queries_use_index_and_skip_legacy_tables(tmp_path: Path, monkeypatch):
+    from wuwaterm import knowledge_inspect
+
+    path, revision = _seed_terms(tmp_path)
+    kb = tmp_path / "knowledge.db"
+    _seed_full_knowledge(kb, terms_db_revision=revision, with_corpus=False)
+    service = build_term_service(path)
+    statements: list[str] = []
+    connect = knowledge_inspect.connect_knowledge_db_read_only
+
+    def traced(path):
+        conn = connect(path)
+        conn.set_trace_callback(statements.append)
+        return conn
+
+    monkeypatch.setattr(knowledge_inspect, "connect_knowledge_db_read_only", traced)
+    runtime = build_knowledge_runtime(kb)
+    for surface in ("MAGIsTRATE Jinhsi", "mAGIST"):
+        result = inspect_knowledge(service, runtime, surface)
+        assert [p.phrase_zh for p in result.phrases] == ["今汐令尹"]
+    queries = [sql for sql in statements if "FROM kb_phrases" in sql]
+    assert any(" = " in sql for sql in queries)
+    assert any(" >= " in sql for sql in queries)
+    with closing(sqlite3.connect(kb)) as conn:
+        for sql in queries:
+            plan = conn.execute("EXPLAIN QUERY PLAN " + sql).fetchone()[3]
+            assert "SEARCH" in plan and "idx_kb_phrases_en" in plan
+        conn.execute("DROP INDEX idx_kb_phrases_en")
+    statements.clear()
+    legacy = build_knowledge_runtime(kb)
+    assert not inspect_knowledge(service, legacy, "Magistrate").phrases
+    assert not any("FROM kb_phrases" in sql for sql in statements)
+    assert inspect_knowledge(service, legacy, "今汐").phrases[0].phrase_en == "Magistrate Jinhsi"

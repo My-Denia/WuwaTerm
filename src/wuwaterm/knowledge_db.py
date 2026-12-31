@@ -84,7 +84,7 @@ KB_BUILDER_VERSION = "6"
 # Bump when the builder produces different rows from the same official data.
 # It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
 # the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
-KB_CONTENT_VERSION = "7"
+KB_CONTENT_VERSION = "8"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
@@ -428,6 +428,7 @@ CREATE TABLE IF NOT EXISTS kb_phrases (
   pmi REAL NOT NULL,
   PRIMARY KEY (phrase_zh, phrase_en)
 ) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS idx_kb_phrases_en ON kb_phrases(phrase_en COLLATE NOCASE);
 """
 
 

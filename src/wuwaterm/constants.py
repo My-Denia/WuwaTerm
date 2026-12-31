@@ -103,6 +103,12 @@ KNOWLEDGE_ARCHIVE_TABLE_PATHS: Mapping[str, str] = MappingProxyType(
     {
         "roleinfo": "BinData/role/roleinfo.json",
         "favorroleinfo": "BinData/favor/favorroleinfo.json",
+        "favorword": "BinData/favor/favorword.json",
+        "roleskillfighttrick": "BinData/skillTree/roleskillfighttrick.json",
+        "skillinput": "BinData/skillTree/skillinput.json",
+        "skillbranch": "BinData/skill/skillbranch.json",
+        "questtreenode": "BinData/QuestTree/questtreenode.json",
+        "questreviewnode": "BinData/QuestReview/questreviewnode.json",
         "favorstory": "BinData/favor/favorstory.json",
         "favorgoods": "BinData/favor/favorgoods.json",
         "roleskin": "BinData/role/roleskin.json",

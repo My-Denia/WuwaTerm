@@ -3,9 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from collections.abc import Callable, Iterable, Iterator
 from typing import Any, NamedTuple
+
+# Keep case-sensitive token boundaries so InteractTest matches but contest does not.
+_TEST_STATE = re.compile(
+    r"测试|(?:(?<![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+    r"(?i:test|demo|gmisland|temp)"
+    r"(?:(?![A-Za-z])|(?<=[a-z])(?=[A-Z]))"
+)
 
 DIALOGUE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS dialogue_occurrence (
@@ -137,7 +145,7 @@ def write_dialogue_corpus(
             continue
         state = _key(row.get("StateKey"))
         raw = row.get("Actions")
-        if not state or not isinstance(raw, str) or not raw:
+        if not state or _TEST_STATE.search(state) or not isinstance(raw, str) or not raw:
             continue
         actions = json.loads(raw)
         if not isinstance(actions, list):
