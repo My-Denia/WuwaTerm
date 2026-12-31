@@ -4726,3 +4726,85 @@ def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatc
         assert not reader.query("Order of the Deep", prose_translation=True, prompt_injection=True)
         hits = reader.query(text, prose_translation=True, prompt_injection=True, max_candidates=1)
         assert [c.entity_id for c in hits] == ["term:2"]
+
+
+def test_atomic_facts_exact_names_and_prompt_admission(tmp_path: Path):
+    from wuwaterm.application import build_translator
+
+    root, terms, db, revision = _synthetic_kb(tmp_path)
+    with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
+        before = reader.entity_count()
+    role_path = root / "BinData/role/roleinfo.json"
+    roles = json.loads(role_path.read_text(encoding="utf-8"))
+    next(row for row in roles if row["Id"] == 1402)["SkillBranchIds"] = [1, 2]
+    _write_json(role_path, roles)
+    _write_json(root / "BinData/skill/skillbranch.json", [
+        {"Id": 1, "Name": "first"}, {"Id": 2, "Name": "second"},
+    ])
+    _write_json(root / "BinData/skillTree/roleskillfighttrick.json", [
+        {"Id": 3, "RoleId": 1402, "SkillDesc": [4]},
+    ])
+    _write_json(root / "BinData/skillTree/skillinput.json", [{"Id": 4, "Description": "gain"}])
+    _write_json(root / "BinData/favor/favorword.json", [
+        {"Id": 5, "RoleId": 1402, "Title": "about", "Content": "line"},
+        {"Id": 6, "RoleId": 1402, "Title": "other", "Content": "owner"},
+    ])
+    pairs = {
+        "first": ("共鸣模态·星火", "Resonance Mode - Spark"),
+        "second": ("共鸣模态·流光", "Resonance Mode - Gleam"),
+        "gain": ("回复【月影】", "The skill recovers Moonshade."),
+        "about": ("关于艾琳·其一", "About Erin I"),
+        "line": ("艾琳教授是我的老师。", "Professor Erin taught me."),
+        "other": ("关于森露", "About Sylva"),
+        "owner": ("祂自称是森林的主人。", "Sylva calls itself the forest's owner."),
+    }
+    for index, lang in enumerate(("zh-Hans", "en")):
+        path = root / "Textmaps" / lang / "multi_text" / "MultiText.json"
+        rows = json.loads(path.read_text(encoding="utf-8"))
+        rows.extend({"Id": k, "Content": v[index]} for k, v in pairs.items())
+        _write_json(path, rows)
+    stats = build_knowledge_database(root, db, terms_db_path=terms, source_provenance=_provenance())
+    assert stats.entities == before + 2
+    verify_knowledge_database(db, terms_db_path=terms)
+    with closing(sqlite3.connect(db)) as conn:
+        for table in ("kb_fts_trigram", "kb_short_ngrams"):
+            assert conn.execute(
+                f"SELECT count(*) FROM {table} JOIN kb_entities USING(entity_id) "
+                "WHERE entity_type='mentioned_npc'"
+            ).fetchone() == (0,)
+        facts = dict(conn.execute("SELECT fact_text, category FROM kb_atomic_facts"))
+        assert set(facts.values()) == {"combat_branch", "combat_mechanic", "favor_address"}
+        assert "森露(Sylva)在秧秧语音中代词为「祂」(it)" in facts
+        assert all(len(s) <= 75 and "主人" not in s and "rel:" not in s for s in facts)
+
+    translator = build_translator(terms, knowledge_db_path=db)
+    try:
+        def lines(text: str) -> tuple[str, ...]:
+            _, plan = translator.plan_translation(text, to_chinese=True)
+            assert plan is not None and plan.domain_knowledge_render is not None
+            return plan.domain_knowledge_render.lines
+
+        assert not any("Erin" in s for s in lines("Professor Erin teaches history."))
+        assert not set(facts).intersection(lines("Yangyang is here."))
+        assert not set(facts).intersection(lines("Yangyang is here.\n\nMoonshade is a book."))
+        admitted = lines("Wuthering Waves: Yangyang, Professor Erin, Spark and Moonshade.")
+        assert any("Erin=艾琳" in s for s in admitted)
+        selected = [s for s in admitted if s in facts]
+        assert len(selected) == 2 and len("\n".join(selected)) <= 160
+        assert facts[selected[0]] == "combat_branch"
+        assert any("月影(Moonshade)" in s for s in lines("Wuthering Waves: Yangyang gains Moonshade."))
+        assert any("职称:教授" in s for s in lines("Wuthering Waves: Professor Erin arrived."))
+    finally:
+        translator.close_knowledge_reader()
+
+
+def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
+    _, _, db, revision = _synthetic_kb(tmp_path)
+    with closing(sqlite3.connect(db)) as conn:
+        conn.execute("DROP TABLE kb_atomic_anchors")
+        conn.execute("DROP TABLE kb_atomic_facts")
+    with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
+        assert reader.query_atomic_facts([("Yangyang gains Moonshade", ("Yangyang",))]) == ()
+        assert reader.entity_count() > 0
+    with pytest.raises(VerificationError, match="missing atomic fact tables"):
+        verify_knowledge_database(db, expected_terms_db_revision=revision)

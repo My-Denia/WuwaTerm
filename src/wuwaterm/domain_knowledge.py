@@ -231,7 +231,7 @@ _PROMPT_NON_AUTHORIZING_LATIN_SURFACES: frozenset[str] = (
     | _WUWA_DOMAIN_LATIN_CAPITALIZED_ONLY
 )
 _PROMPT_NON_AUTHORIZING_ENTITY_TYPES: frozenset[str] = frozenset(
-    {"item", "role_tag", "term", "speaker", "exploration_tool", "official_phrase"}
+    {"item", "role_tag", "term", "speaker", "exploration_tool", "official_phrase", "mentioned_npc"}
     | COMBAT_CONTEXT_TYPES
 )
 
@@ -1408,7 +1408,7 @@ def candidate_needs_domain_context(candidate: DomainKnowledgeCandidate) -> bool:
         candidate.requires_domain_context
         or candidate.entity_type in COMBAT_CONTEXT_TYPES
         or is_homograph_risk_surface(candidate.source_surface)
-        or candidate.entity_type in ("exploration_tool", "official_phrase")
+        or candidate.entity_type in ("exploration_tool", "official_phrase", "mentioned_npc")
     )
 
 
@@ -2546,6 +2546,47 @@ def match_exploration_tool_candidates(
     # Chinese surface before shared admission can reject a lowercase
     # English one. Admission dedups by entity only after a candidate passes.
     return tuple(survivors)
+
+
+def atomic_fact_paragraphs(
+    text: str,
+    candidates: Sequence[DomainKnowledgeCandidate],
+    locked_surfaces: Sequence[str],
+    reference_spans: Iterable[tuple[int, int]],
+    confirmed_spans: Collection[tuple[int, int]],
+    *,
+    single_newline_paragraphs: bool,
+) -> list[tuple[str, Sequence[str]]]:
+    """Keep admitted anchors and their independent evidence in the same paragraph."""
+    occurrences: dict[tuple[int, int], bool] = {}
+    for span in reference_spans:
+        if _span_has_full_boundaries(text, span):
+            surface = text[slice(*span)]
+            occurrences[span] = span in confirmed_spans and is_prompt_authorizing_surface(surface)
+    if locked_surfaces or candidates:
+        index = build_normalized_index(text)
+        for surface in locked_surfaces:
+            for span in _full_surface_name_spans(text, index, surface):
+                occurrences[span] = is_prompt_authorizing_surface(surface)
+        for candidate in candidates:
+            if candidate.evidence_tier not in ("exact_alias", "exact_surface"):
+                continue
+            for span in _full_surface_name_spans(text, index, candidate.source_surface):
+                if _candidate_spans_lowercase_for_capitalized_official(text, candidate, (span,)):
+                    continue
+                occurrences[span] = occurrences.get(span, False) or _can_authorize_prompt_context(candidate)
+    paragraphs: list[tuple[str, Sequence[str]]] = []
+    for start, end in paragraph_spans(text, single_newline_paragraphs=single_newline_paragraphs):
+        hits = {text[a:b] for a, b in occurrences if start <= a and b <= end}
+        if not hits:
+            continue
+        paragraph = text[start:end]
+        segment_has_prompt_context = any(
+            allowed and start <= a and b <= end for (a, b), allowed in occurrences.items()
+        ) or has_wuwa_domain_marker(paragraph, prompt_only=True)
+        if segment_has_prompt_context:
+            paragraphs.append((paragraph, sorted(hits)))
+    return paragraphs
 
 
 def prepare_prompt_domain_knowledge_candidates(
