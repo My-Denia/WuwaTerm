@@ -328,6 +328,7 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
   const { total, version } = doc.session.reviewSlice(0, 0, limit, merge);
   const items: SegmentInput[] = new Array(total);
   const pageSize = 32;
+  let sourceIndex: TextIndex | undefined, targetIndex: TextIndex | undefined;
   function load(index: number) {
     const start = index - index % pageSize;
     const session = doc.session;
@@ -345,8 +346,8 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
       let alignments: Alignment[] | null | undefined, input: string | undefined;
       const item: SegmentInput = {
         pair, range, sourceHash, targetHash,
-        get sourceCore() { return source ??= slice(offsets(draft.source), range.source_start, range.source_end); },
-        get targetCore() { return target ??= slice(offsets(draft.target), range.target_start, range.target_end); },
+        get sourceCore() { return source ??= slice(sourceIndex ??= offsets(draft.source), range.source_start, range.source_end); },
+        get targetCore() { return target ??= slice(targetIndex ??= offsets(draft.target), range.target_start, range.target_end); },
         get alignments() {
           return alignments === undefined ? alignments = within ? requestAlignments(within, this.sourceCore, this.targetCore) : null : alignments;
         },
@@ -682,7 +683,7 @@ export function applyReviewEdit(
     return { records: [], history, progress: { current: null, completed: [] } };
   }
   const doc = documentOf(after);
-  const previous = segmentInputs(before).items;
+  const previous = long.records.length ? segmentInputs(before).items : [];
   const { items } = segmentInputs(after);
   const old = long.records;
   const edits = reviewEdits(before.source, after.source, splices?.source);
@@ -790,10 +791,11 @@ export function resolveReviewWindow(
   from: Draft, index: number, to: Draft, status: 'ready' | 'untranslated' = 'ready',
 ): SegmentIndex | null {
   if (directionOf(from) !== directionOf(to)) return null;
-  const at = sameOwnershipForPairing(from, to) ? index : (() => {
+  let at: number | undefined = index;
+  if (!sameOwnershipForPairing(from, to)) {
     const key = reviewOrigins(from).keys[index];
-    return key ? reviewOrigins(to).index.get(key) : undefined;
-  })();
+    at = key ? reviewOrigins(to).index.get(key) : undefined;
+  }
   const pair = at === undefined ? null : segmentInputs(to).items[at]?.pair;
   return pair?.status === status ? pair.index : null;
 }

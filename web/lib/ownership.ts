@@ -126,13 +126,14 @@ export class Document {
     const op = command?.op;
     this.revision = op === 'mark' && previous ? previous.revision : {};
     const stats = this.stats = this.session.unitStats();
-    const doc = this;
+    const overview = () => this.overview;
+    const check = () => this.deliveryCheck;
     this.info = {
       id, count: stats.total, linked: stats.linked > 0, inferred: stats.inferred, segmented: stats.segmented,
-      get resumable() { return doc.overview.insert || doc.overview.replace; },
-      get pending() { return this.resumable || doc.overview.unresolved > 0; },
-      get unchanged() { return doc.deliveryCheck?.focus ? undefined : doc.deliveryCheck; },
-      get repeated() { return doc.deliveryCheck?.focus ? doc.deliveryCheck : undefined; },
+      get resumable() { return overview().insert || overview().replace; },
+      get pending() { return this.resumable || overview().unresolved > 0; },
+      get unchanged() { return check()?.focus ? undefined : check(); },
+      get repeated() { return check()?.focus ? check() : undefined; },
     };
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
     this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')

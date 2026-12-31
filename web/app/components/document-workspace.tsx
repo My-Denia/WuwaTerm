@@ -21,7 +21,7 @@ import {
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
 import { scalarLength } from '../../lib/editor-coords';
-import { sessionReviewFeatures } from '../../lib/long-review';
+import { isLong, sessionReviewFeatures } from '../../lib/long-review';
 import { judgedReport, layerTwoCounts, layerTwoRows, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
   CAPABILITY_KNOWLEDGE_RETRIEVAL,
@@ -362,7 +362,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const stats = source || target ? documentOf(draft).stats : null;
   const sourceLength = stats?.source_chars ?? 0;
   const targetLength = quick ? 0 : stats?.target_chars ?? 0;
-  const longDocument = stats?.segmented ?? false;
+  const longDocument = isLong(draft);
   const validInput = !longDocument && !!stats?.source_non_ws_chars && !!stats.target_non_ws_chars;
   const reviewsClosed = pool.kind === 'success' && pool.data.reviews.remaining === 0;
   const translationClosed = doc.translationClosed(pool);
