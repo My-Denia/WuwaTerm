@@ -353,7 +353,7 @@ test('background review completing during pending file read or async confirmatio
     return { response: new Response(null, { status: 200 }), value: apiReport };
   };
 
-  // Case 1: in-flight review completes while file.arrayBuffer() is pending.
+  // Case 1: in-flight review completes and user saves a backup (updating downloadedCanonical) while file.arrayBuffer() is pending.
   const doc1 = createWorkbenchController({ initialMode: 'manuscript', post });
   doc1.editText('source', reviewed.source);
   doc1.editText('target', reviewed.target);
@@ -365,12 +365,14 @@ test('background review completing during pending file read or async confirmatio
   });
   const importPromise = doc1.importFile(fileOf('file-b.json', incomingJson, readGate));
 
-  // Wait until check() is waiting on post, then let review finish before file read completes.
+  // Wait until check() is waiting on post, then let review finish and save a backup copy before file read completes.
   for (let i = 0; i < 20 && !releaseCheck; i += 1) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(releaseCheck);
   releaseCheck();
   await checkPromise;
   assert.equal(doc1.getSnapshot().reports.length, 1);
+  assert.ok(doc1.save());
+  assert.match(doc1.getSnapshot().downloadedCanonical, /^[0-9a-f]{64}$/u);
 
   releaseRead();
   const outcome1 = await importPromise;

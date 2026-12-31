@@ -70,25 +70,28 @@ import { directionOf } from './direction.js';
 
 type ImportOwnerRefs = Pick<
   WorkbenchSnapshot,
-  'draft' | 'choices' | 'formatEnvelope' | 'entityProfiles' | 'importedCanonical' | 'downloadedCanonical'
+  'draft' | 'choices' | 'formatEnvelope' | 'entityProfiles'
 >;
 
-type CanonicalStateRefs = ImportOwnerRefs & Pick<WorkbenchSnapshot, 'reports' | 'semantic' | 'basis'>;
+type CanonicalStateRefs = ImportOwnerRefs & Pick<
+  WorkbenchSnapshot,
+  'reports' | 'semantic' | 'basis' | 'importedCanonical' | 'downloadedCanonical'
+>;
 
 function sameImportOwnerState(a: ImportOwnerRefs, b: ImportOwnerRefs): boolean {
   return a.draft === b.draft
     && a.choices === b.choices
     && a.formatEnvelope === b.formatEnvelope
-    && a.entityProfiles === b.entityProfiles
-    && a.importedCanonical === b.importedCanonical
-    && a.downloadedCanonical === b.downloadedCanonical;
+    && a.entityProfiles === b.entityProfiles;
 }
 
 function sameCanonicalState(a: CanonicalStateRefs, b: CanonicalStateRefs): boolean {
   return sameImportOwnerState(a, b)
     && a.reports === b.reports
     && a.semantic === b.semantic
-    && a.basis === b.basis;
+    && a.basis === b.basis
+    && a.importedCanonical === b.importedCanonical
+    && a.downloadedCanonical === b.downloadedCanonical;
 }
 
 function importConfirmState(host: WorkbenchHost, cachedCanonicalHash?: string | null) {
