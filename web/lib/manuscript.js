@@ -1013,7 +1013,9 @@ function writeWorkfile(input, limited, fromEditor) {
       throw fail('workfile_too_large');
     }
     const parsed = readWrittenWorkfile({ value, content }, limited);
-    after.translation_state = migratedState(parsed);
+    // Standalone conversions have no session. Give the same normalized input
+    // repeatable IDs. The kernel retains existing IDs when reading state v3.
+    after.translation_state = migratedState(parsed, sha256Hex(content).slice(0, 32));
     value = valueFor(kept);
   }
   let content = JSON.stringify(value);
@@ -1048,15 +1050,15 @@ function writeWorkfile(input, limited, fromEditor) {
   return content;
 }
 
-/** @param {ParsedWorkfile} file */
-function migratedState(file) {
+/** @param {ParsedWorkfile} file @param {string} key */
+function migratedState(file, key) {
   const { source, target, alignments, translation_state: state, paragraph_protection: entries } = file;
   const kernel = editorKernel();
   let snapshot;
   let version = null;
   if (object(state)) {
     try {
-      [snapshot] = openManuscript(source, target, { state });
+      [snapshot] = openManuscript(source, target, { state }, key);
       version = state.version;
     } catch { /* Recover from the validated texts and explicit links below. */ }
   }
@@ -1074,7 +1076,7 @@ function migratedState(file) {
         }
       }
     }
-    [snapshot] = openManuscript(source, target, { alignments, confirmed: approved });
+    [snapshot] = openManuscript(source, target, { alignments, confirmed: approved }, key);
   }
   if (entries?.length) [snapshot] = kernel.manuscript(snapshot, { op: 'restore_protection', entries, version });
   return kernel.manuscript(snapshot, { op: 'save', draft: false })[1][1];

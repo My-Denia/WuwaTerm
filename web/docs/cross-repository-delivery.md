@@ -23,7 +23,7 @@ The current pinned SHAs and their change history live in [contracts/backend-ref.
 The [manuscript contract test](../tests/contracts/windows-manuscript.test.mjs)
 checks both readers against historical v1–v7 files, rejected inputs and v8
 snapshots. Both clients save [v8](../contracts/manuscript-v8/SPEC.md) only.
-Independent migrations assign fresh document IDs. Once a file has state v3,
+Independent migrations can assign different document IDs. Once a file has state v3,
 each client must preserve the other's IDs and canonical bytes. Runtime cases
 also compare segment decisions, progress, feature-dependent reuse, structured
 format envelopes, paragraph protection and character profiles.

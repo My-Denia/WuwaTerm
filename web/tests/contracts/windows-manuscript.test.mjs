@@ -452,7 +452,7 @@ function windows(request) {
   return response;
 }
 
-// Two independent upgrades create different random document namespaces. Compare
+// Windows assigns a random namespace and Web derives one from the input. Compare
 // every byte including the occurrence counters, then keep the actual IDs on reopen.
 function sameUpgrade(web, win, label) {
   const a = parseWorkfile(web), b = parseWorkfile(win);

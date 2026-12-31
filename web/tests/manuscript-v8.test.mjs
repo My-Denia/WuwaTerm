@@ -97,13 +97,16 @@ test('a bare payload becomes compact v8 with valid native state and no invented 
 
 test('standalone migration preserves explicit links, checked ranges and loose paragraph protection', () => {
   const aligned = json('contracts/manuscript-v3/valid-v3-explicit-alignments.json');
-  const upgraded = parseWorkfile(serializeWorkfile(aligned));
+  const content = serializeWorkfile(aligned);
+  assert.equal(canonicalManuscript(structuredClone(aligned)), content);
+  const upgraded = parseWorkfile(content);
   assert.deepEqual(upgraded.alignments, aligned.alignments);
   assert.deepEqual(upgraded.progress, aligned.progress);
   assert.deepEqual(upgraded.translation_state.units.map(u => u.record.origin), ['imported', 'hand', 'hand']);
 
   const loose = json('contracts/manuscript-v6/valid-v6-protected.json');
   const saved = parseWorkfile(serializeWorkfile(loose));
+  assert.notEqual(saved.translation_state.document, upgraded.translation_state.document);
   assert.deepEqual(saved.paragraph_protection, loose.paragraph_protection);
   assert.deepEqual(decodeState(saved.translation_state, loose.source, loose.target).planned.done, []);
 });

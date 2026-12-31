@@ -105,7 +105,9 @@ export class Document {
   get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
   get planned() { return this.#plan ??= this.query<Plan>({ op: 'plan' }); }
   static open(source: string, target: string, fields: object) {
-    const [snapshot, info] = openManuscript<Info>(source, target, fields);
+    // Each editing session needs a fresh namespace for future insertions.
+    const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
+    const [snapshot, info] = openManuscript<Info>(source, target, fields, key);
     return new Document({ source, target }, snapshot, info);
   }
   static reopen(

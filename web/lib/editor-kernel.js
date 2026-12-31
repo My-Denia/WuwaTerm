@@ -89,11 +89,11 @@ export const STATE_VERSION = 3;
  * @param {string} source
  * @param {string} target
  * @param {object} fields
+ * @param {string} key
  * @returns {[import('./wasm/index.mjs').ManuscriptSnapshot, Info]}
  */
-export function openManuscript(source, target, fields) {
-  const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-  const [snapshot, [info]] = editorKernel().manuscript(null, { op: 'open', key, source, target, ...fields });
+export function openManuscript(source, target, fields, key) {
+  const [snapshot, [info]] = editorKernel().manuscript(null, { op: 'open', source, target, ...fields, key });
   if (!snapshot || !info) throw new Error('Missing manuscript snapshot');
   return [snapshot, /** @type {Info} */ (info)];
 }

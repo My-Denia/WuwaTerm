@@ -107,9 +107,10 @@ without modifying it. Keep the original for clients that cannot read v8.
 
 Every new save includes a non-null version 3 `translation_state`. When a
 file has no usable state, the kernel reconstructs it from the validated
-texts, explicit links, completed reviews and paragraph protection. Independent
-migrations assign fresh document and occurrence IDs. Subsequent saves retain
-the identities of existing occurrences.
+texts, explicit links, completed reviews and paragraph protection.
+The Web standalone writer derives initial IDs from the normalized input
+so repeated conversions produce identical bytes. Editors use a fresh
+session ID on each open. Both paths retain existing state v3 identities.
 
 Editors write `alignments: null` and store links and confirmations on the
 units. They write `paragraph_protection: []` unless an imported protection
