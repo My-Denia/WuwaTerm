@@ -18,8 +18,7 @@ import {
   type LocalDraftSummary,
 } from '../../../lib/local-draft';
 import type { WorkbenchController } from '../../../lib/workbench-controller';
-import type { CanonicalInput } from '../../../lib/canonical-worker-client';
-import { canonicalDigest } from '../../../lib/manuscript.js';
+import type { CanonicalInput, CanonicalResult } from '../../../lib/canonical-worker-client';
 import type { PendingWorkfile } from '../../../lib/workbench-model';
 
 export type LocalDraftStatus =
@@ -60,7 +59,7 @@ type UseLocalDraftOptions = {
   saveInput: CanonicalInput | null;
   canonical: string | null;
   canonicalHash: string | null;
-  computeCanonicalAsync: () => Promise<string | null>;
+  computeCanonicalAsync: () => Promise<CanonicalResult>;
   saveView: string;
   onSavedCanonicalChange: (digest: string | null) => void;
   onNeedsConfirm: (workfile: PendingWorkfile, record: LocalDraftRecord) => void;
@@ -153,10 +152,13 @@ async function saveCurrent(
   if (!runtime.enabled || quick || !holdsWork || saveInput === runtime.cleared) return;
   stopTimers(runtime);
   const seq = ++runtime.seq;
-  const text = canonical ?? await computeCanonicalAsync();
+  const computed: CanonicalResult = canonical !== null && canonicalHash !== null
+    ? { canonical, digest: canonicalHash }
+    : await computeCanonicalAsync();
   if (!runtime.enabled || runtime.options.quick || !runtime.options.holdsWork || runtime.seq !== seq) {
     return;
   }
+  const text = computed.canonical;
   if (!text) {
     if (saveView === 'not-serializable' || runtime.options.saveView === 'not-serializable') {
       runtime.options.onSavedCanonicalChange(null);
@@ -164,8 +166,8 @@ async function saveCurrent(
     }
     return;
   }
-  const textDigest = text === canonical && canonicalHash !== null ? canonicalHash : canonicalDigest(text);
-  if (textDigest === runtime.lastSaved || textDigest === runtime.cleared) return;
+  const textDigest = computed.digest;
+  if (textDigest !== null && (textDigest === runtime.lastSaved || textDigest === runtime.cleared)) return;
 
   // Undo can return to the last confirmed bytes before this write
   // finishes. They are no longer safe to skip or to leave unguarded.

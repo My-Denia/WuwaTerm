@@ -53,6 +53,32 @@ export type CanonicalResult = {
   digest: string | null;
 };
 
+/** Drop a retained canonical JSON string while preserving `input` and `digest` for fast-path checks. */
+export function dropCanonicalValue<T extends { input: CanonicalInput; value: string | null; digest: string | null }>(
+  result: T | null,
+): T | null {
+  if (!result || result.value === null) return result;
+  return { ...result, value: null };
+}
+
+/** Coalesce concurrent full-canonical requests for the same `CanonicalInput` reference. */
+export function createCanonicalResultCoalescer() {
+  let inFlight: { input: CanonicalInput; promise: Promise<CanonicalResult> } | null = null;
+  return {
+    run(input: CanonicalInput, compute: () => Promise<CanonicalResult>): Promise<CanonicalResult> {
+      if (inFlight && inFlight.input === input) return inFlight.promise;
+      const promise = compute().finally(() => {
+        if (inFlight?.promise === promise) inFlight = null;
+      });
+      inFlight = { input, promise };
+      return promise;
+    },
+    clear(): void {
+      inFlight = null;
+    },
+  };
+}
+
 export type CanonicalComputer = {
   /** Compute canonical manuscript asynchronously (off-main-thread when Worker is available and needed). */
   compute(input: CanonicalInput): Promise<string | null>;

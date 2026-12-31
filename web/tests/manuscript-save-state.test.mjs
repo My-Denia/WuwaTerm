@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import { createCanonicalResultCoalescer, dropCanonicalValue } from '../lib/canonical-worker-client.ts';
 import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture } from './fixtures/manuscript.mjs';
@@ -218,4 +219,56 @@ test('controller stores 64-char SHA-256 digests for imported and downloaded base
   assert.equal(doc.replacementNeedsConfirm(), false);
 
   doc.dispose();
+});
+
+test('dropCanonicalValue releases cached body while keeping input and digest, and coalescer deduplicates same-input full requests', async () => {
+  const inputA = { draft: { source: 'a', target: 'b', direction: 'en', alignments: null }, choices: [], reports: [], semantic: {}, basis: null };
+  const inputB = { ...inputA, draft: { ...inputA.draft, target: 'c' } };
+  const digestA = canonicalDigest('{"a":1}');
+  const cachedWithBody = { input: inputA, value: '{"a":1}', digest: digestA };
+
+  assert.equal(dropCanonicalValue(null), null);
+  const stripped = dropCanonicalValue(cachedWithBody);
+  assert.deepEqual(stripped, { input: inputA, value: null, digest: digestA });
+  assert.equal(stripped.input, inputA);
+  // Already stripped entries return the exact same object reference so React state does not loop.
+  assert.equal(dropCanonicalValue(stripped), stripped);
+
+  const coalescer = createCanonicalResultCoalescer();
+  let callsA = 0;
+  let resolveA;
+  const computeA = () => {
+    callsA += 1;
+    return new Promise(resolve => { resolveA = resolve; });
+  };
+  const first = coalescer.run(inputA, computeA);
+  const second = coalescer.run(inputA, computeA);
+  assert.equal(first, second);
+  assert.equal(callsA, 1);
+
+  // A different input starts its own request without being blocked by inputA.
+  let callsB = 0;
+  let resolveB;
+  const third = coalescer.run(inputB, () => {
+    callsB += 1;
+    return new Promise(resolve => { resolveB = resolve; });
+  });
+  assert.notEqual(third, first);
+  assert.equal(callsB, 1);
+
+  const resultA = { canonical: '{"a":1}', digest: digestA };
+  const resultB = { canonical: '{"b":2}', digest: canonicalDigest('{"b":2}') };
+  resolveA(resultA);
+  resolveB(resultB);
+  assert.deepEqual(await first, resultA);
+  assert.deepEqual(await second, resultA);
+  assert.deepEqual(await third, resultB);
+
+  // After completion, a new request for inputA runs fresh instead of returning a stale cached promise.
+  const fourth = await coalescer.run(inputA, async () => {
+    callsA += 1;
+    return { canonical: '{"a":2}', digest: canonicalDigest('{"a":2}') };
+  });
+  assert.equal(callsA, 2);
+  assert.equal(fourth.canonical, '{"a":2}');
 });

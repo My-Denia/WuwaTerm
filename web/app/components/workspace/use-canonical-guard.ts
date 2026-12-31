@@ -1,7 +1,15 @@
 'use client';
 
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
-import { createCanonicalComputer, needsCanonicalCheck, type CanonicalComputer, type CanonicalInput } from '../../../lib/canonical-worker-client';
+import {
+  createCanonicalComputer,
+  createCanonicalResultCoalescer,
+  dropCanonicalValue,
+  needsCanonicalCheck,
+  type CanonicalComputer,
+  type CanonicalInput,
+  type CanonicalResult,
+} from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
 import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
 import { canonicalDigest, leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
@@ -62,6 +70,7 @@ export function useCanonicalAndLeaveGuard(options: {
     [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles],
   );
   const computer = useRef<CanonicalComputer | null>(null);
+  const coalescer = useRef(createCanonicalResultCoalescer());
   const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
   const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null } | null>(null);
   const current = result?.input === input;
@@ -74,8 +83,10 @@ export function useCanonicalAndLeaveGuard(options: {
 
   useEffect(() => {
     const instance = createCanonicalComputer();
+    const requestCoalescer = coalescer.current;
     computer.current = instance;
     return () => {
+      requestCoalescer.clear();
       instance.dispose();
       computer.current = null;
     };
@@ -84,7 +95,12 @@ export function useCanonicalAndLeaveGuard(options: {
   useEffect(() => {
     const previous = markers.current;
     markers.current = { importedCanonical, downloadedCanonical, resetSignal };
-    if (current && !needsValue) return;
+    if (current && !needsValue) {
+      if (!localDraftEnabled && result && result.value !== null) {
+        setResult(prev => dropCanonicalValue(prev));
+      }
+      return;
+    }
     const immediate = !input || needsValue || previous.importedCanonical !== importedCanonical
       || previous.downloadedCanonical !== downloadedCanonical || previous.resetSignal !== resetSignal;
     let cancelled = false;
@@ -95,18 +111,25 @@ export function useCanonicalAndLeaveGuard(options: {
       const previousDigest = result ? { input: result.input, value: result.digest } : null;
       if (!localDraftEnabled && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) {
         if (!baseline && result) setResult(null);
+        else if (result && result.value !== null) setResult(prev => dropCanonicalValue(prev));
         return;
       }
-      void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
+      const nextPromise = localDraftEnabled
+        ? coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }))
+        : computer.current!.computeResult(input, { includeCanonical: false });
+      void nextPromise.then(next => {
         if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
     return () => { cancelled = true; clearTimeout(timer); };
   }, [input, current, needsValue, result, baseline, localDraftEnabled, importedCanonical, downloadedCanonical, resetSignal]);
 
-  function computeCanonicalAsync() {
-    if (!input || (current && (canonical !== null || digest === null))) return Promise.resolve(canonical);
-    return computer.current!.compute(input);
+  function computeCanonicalAsync(): Promise<CanonicalResult> {
+    if (!input) return Promise.resolve({ canonical: null, digest: null });
+    if (current && (canonical !== null || digest === null)) {
+      return Promise.resolve({ canonical, digest });
+    }
+    return coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }));
   }
 
   // Navigation can arrive before the debounced worker. Only an import
