@@ -21,11 +21,7 @@ from .constants import (
     REFERENCE_ONLY_BIN_SOURCE_FILES,
 )
 from .models import TermEntry
-from .normalize import normalize_prose_text, normalize_text
-
-
-def _is_cjk_character(char: str) -> bool:
-    return "\u3400" <= char <= "\u9fff"
+from .normalize import is_cjk_character, normalize_prose_text, normalize_text
 
 
 def _is_bidirectional_reference_only(entry: TermEntry) -> bool:
@@ -99,7 +95,7 @@ def derived_reference_only_sources(entries: Iterable[TermEntry]) -> frozenset[st
     return frozenset(
         surface
         for surface in derived
-        if (any(map(_is_cjk_character, surface)) or surface in bidirectional_surfaces)
+        if (any(map(is_cjk_character, surface)) or surface in bidirectional_surfaces)
         and normalize_text(surface) not in established_norms
     )
 

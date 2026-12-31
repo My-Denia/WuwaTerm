@@ -38,7 +38,7 @@ from .models import (
     TermEntry,
 )
 from .name_boundary import NameBoundary
-from .normalize import normalize_text
+from .normalize import is_cjk_character, normalize_text
 from .skill_references import SkillReference, skill_references
 from .term_classification import (
     derived_context_gated_sources,
@@ -54,7 +54,6 @@ from .term_matching import (
     admissible_nfkc_spellings,
     case_variant_sources,
     exact_lockable_source_records,
-    is_cjk_character,
     is_eligible_lockable,
     model_reference_candidates,
     soft_casing_reference_index,

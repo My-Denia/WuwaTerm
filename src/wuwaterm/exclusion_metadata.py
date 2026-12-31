@@ -28,15 +28,12 @@ from .constants import (
     LOWERCASE_ENGLISH_MIN_OCCURRENCES,
     LOWERCASE_ENGLISH_PAIRS_VERSION,
 )
+from .normalize import is_cjk_character
 
 
 def _is_exact_int(value: object) -> bool:
     # bool is an int subclass; the metadata contract accepts exact ints only.
     return type(value) is int
-
-
-def _is_cjk_character(char: str) -> bool:
-    return "\u3400" <= char <= "\u9fff"
 
 
 def _has_latin_letter(text: str) -> bool:
@@ -88,7 +85,7 @@ def parse_free_text_lock_exclusions(value: str) -> tuple[tuple[str, int, int], .
         if (
             type(surface) is not str
             or not _has_latin_letter(surface)
-            or any(map(_is_cjk_character, surface))
+            or any(map(is_cjk_character, surface))
             or "\n" in surface
         ):
             raise ValueError("exclusion surface must be single-line Latin text")
@@ -151,7 +148,7 @@ def parse_free_text_zh_lock_exclusions(value: str) -> tuple[tuple[str, int, int]
         surface, occurrences, aligned = row
         if (
             type(surface) is not str
-            or not any(map(_is_cjk_character, surface))
+            or not any(map(is_cjk_character, surface))
             or "\n" in surface
         ):
             raise ValueError("zh exclusion surface must be single-line CJK text")
@@ -195,7 +192,7 @@ def parse_lowercase_english_pairs(
     for zh, en, occurrences, capitalized in pairs:
         if not (
             type(zh) is str
-            and any(map(_is_cjk_character, zh))
+            and any(map(is_cjk_character, zh))
             and type(en) is str
             and en != en.lower()
             and _is_exact_int(occurrences)

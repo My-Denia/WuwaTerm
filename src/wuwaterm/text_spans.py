@@ -10,6 +10,7 @@ indices).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from typing import cast
 
 from . import native_kernel as _native_kernel
@@ -29,6 +30,11 @@ WHITESPACE: frozenset[str] = frozenset(
     + "".join(chr(code) for code in range(0x2000, 0x200B))
     + "\u2028\u2029\u202f\u205f\u3000"
 )
+
+
+def is_span_covered(span: tuple[int, int], covers: Iterable[tuple[int, int]]) -> bool:
+    start, end = span
+    return any(left <= start and end <= right for left, right in covers)
 
 
 def sentence_ranges(text: str) -> list[tuple[int, int]]:

@@ -29,6 +29,7 @@ from .english_plural import (
 from .models import TermEntry
 from .name_boundary import NameBoundary
 from .native_kernel import build_gated_matcher
+from .normalize import is_cjk_character
 from .term_classification import is_derived_name_entry
 
 
@@ -59,10 +60,6 @@ class SourceSpan:
 class TermSpan(SourceSpan):
     official: tuple[str, str]
     order: int
-
-
-def is_cjk_character(char: str) -> bool:
-    return "\u3400" <= char <= "\u9fff"
 
 
 def reference_span_admitted(
