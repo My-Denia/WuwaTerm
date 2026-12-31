@@ -84,7 +84,7 @@ KB_BUILDER_VERSION = "6"
 # Bump when the builder produces different rows from the same official data.
 # It only drifts ``kb_feature_fingerprint``: older artifacts stay readable, and
 # the Windows client, which compares ``KB_BUILDER_VERSION``, can still update.
-KB_CONTENT_VERSION = "9"
+KB_CONTENT_VERSION = "10"
 
 # Native scripts a mined surface can be written in. ``Hans``/``Hant`` are the
 # simplified/traditional Chinese surfaces of one MultiText key and ``Latn`` is
@@ -999,6 +999,11 @@ class _KeyAccum:
     has_short_ngram: bool = False
 
 
+def _is_combat_label(row: sqlite3.Row) -> bool:
+    """Combat labels remain searchable but cannot supply translation profiles."""
+    return row["entity_type"] == "resonator" and row["trust_tier"] == "official_derived"
+
+
 class _ThreadReadHandle:
     """One thread's read-only SQLite handle, released with the thread."""
 
@@ -1672,9 +1677,9 @@ class KnowledgeBaseReader:
         """Map surfaces to entity ids through indexed name and alias columns.
 
         Returns ``(surface, entity_id)`` pairs for at most ``limit`` distinct
-        surfaces, in input order and then entity-id order. Only
-        ``kb_entities.zh_norm``/``en_norm`` and ``kb_aliases.alias_norm`` are
-        read; a table is never scanned. This is the bounded bridge from a
+        surfaces, in input order and then entity-id order. Combat labels
+        are excluded before the per-surface cap, including alias matches.
+        This is the bounded bridge from a
         locked or referenced official surface to the dossier keyed by entity
         id. A surface may map to several entities; the caller decides whether
         that ambiguity is usable evidence.
@@ -1698,24 +1703,29 @@ class KnowledgeBaseReader:
             chunk_set = set(chunk)
             placeholders = ",".join("?" for _ in chunk)
             entity_rows = self._conn.execute(
-                f"SELECT entity_id, zh_norm, en_norm FROM kb_entities "
+                f"SELECT entity_id, entity_type, trust_tier, zh_norm, en_norm FROM kb_entities "
                 f"WHERE zh_norm IN ({placeholders}) OR en_norm IN ({placeholders}) "
                 f"ORDER BY entity_id",
                 [*chunk, *chunk],
             ).fetchall()
             alias_rows = self._conn.execute(
-                f"SELECT entity_id, alias_norm FROM kb_aliases "
+                "SELECT entity_id, entity_type, e.trust_tier, alias_norm "
+                "FROM kb_aliases JOIN kb_entities AS e USING (entity_id) "
                 f"WHERE alias_norm IN ({placeholders}) "
                 f"ORDER BY entity_id, alias_surface",
                 chunk,
             ).fetchall()
             matched: list[tuple[str, str]] = []
             for row in entity_rows:
+                if _is_combat_label(row):
+                    continue
                 entity_id = str(row["entity_id"])
                 for norm in (str(row["zh_norm"]), str(row["en_norm"])):
                     if norm in chunk_set:
                         matched.append((norm, entity_id))
             for row in alias_rows:
+                if _is_combat_label(row):
+                    continue
                 norm = str(row["alias_norm"])
                 if norm in chunk_set:
                     matched.append((norm, str(row["entity_id"])))
@@ -2429,6 +2439,8 @@ class KnowledgeBaseReader:
         for key, acc in accums.items():
             entity_id, surface = key
             if (row := entities.get(entity_id)) is None:
+                continue
+            if prose_translation and _is_combat_label(row):
                 continue
             entity_tier_raw = str(row["trust_tier"])
             tier_raw = acc.trust_tier if acc.trust_tier is not None else entity_tier_raw

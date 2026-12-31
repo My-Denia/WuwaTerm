@@ -1124,7 +1124,7 @@ def _distinct_capitalized_content_words(
     return words
 
 
-def _latin_content_words(value: str) -> list[str]:
+def latin_content_words(value: str) -> list[str]:
     """Return the casefolded non-stopword Latin words of ``value``, in order."""
     words: list[str] = []
     for match in _LATIN_WORD_RE.finditer(value):
@@ -1350,7 +1350,7 @@ def _is_isolated_single_token_partial_mismatch(
         if not _SINGLE_LATIN_WORD_RE.fullmatch(piece):
             return False
         fragments.append(piece.casefold())
-    surface_content = _latin_content_words(surface)
+    surface_content = latin_content_words(surface)
     if len(surface_content) < 2:
         return False
     matched_words = set(fragments)
@@ -1436,7 +1436,7 @@ def _is_gloss_grounded_alias(candidate: DomainKnowledgeCandidate) -> bool:
     if not candidate.en.strip() or not candidate.context_gloss.strip():
         return False
     content_words = tuple(
-        dict.fromkeys(_latin_content_words(candidate.source_surface))
+        dict.fromkeys(latin_content_words(candidate.source_surface))
     )
     if len(content_words) < 2:
         return False
@@ -1526,7 +1526,7 @@ def _independent_name_span(
     if has_cjk(name):
         return len(name) >= 3
     first = _LATIN_WORD_RE.match(text, start, end)
-    if not first or len(_latin_content_words(name)) < 2:
+    if not first or len(latin_content_words(name)) < 2:
         return False
     # An unknown longer English title can combine several retrieved names.
     # A single sentence-initial capital (e.g. an imperative) is inconclusive.
