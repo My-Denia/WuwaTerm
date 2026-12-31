@@ -6,6 +6,7 @@
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
 import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
+import { bisectRight } from './ownership.ts';
 import { changesOf, documentOf, followDraft, hasDocument } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
@@ -97,13 +98,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
     const prefixMaxEnd = sorted.map(row => row.region[side].end);
     for (let i = 1; i < prefixMaxEnd.length; i++) prefixMaxEnd[i] = Math.max(prefixMaxEnd[i - 1], prefixMaxEnd[i]);
     return region => {
-      let lo = 0;
-      let hi = starts.length - 1;
-      let at = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (starts[mid] < region.end) { at = mid; lo = mid + 1; } else hi = mid - 1;
-      }
+      const at = bisectRight(starts, region.end - 1) - 1;
       return at >= 0 && prefixMaxEnd[at] > region.start;
     };
   };

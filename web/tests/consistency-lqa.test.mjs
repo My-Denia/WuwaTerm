@@ -39,7 +39,7 @@ function makeTermbaseEntry(overrides = {}) {
 
 /** `draft` as opened from a file that protects the paragraphs at `indices`. */
 function guarded(draft, ...indices) {
-  const doc = documentOf(draft);
+  const doc = documentOf(paired({ ...draft }));
   const ids = doc.query({ op: 'memory' }).filter((_, i) => indices.includes(i)).map(row => row.id);
   assert.equal(ids.length, indices.length);
   const next = { ...draft };

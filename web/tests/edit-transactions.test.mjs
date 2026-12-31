@@ -1,6 +1,6 @@
 // The same 19 editor transactions and three history traces run through the Qt client.
-import { hasDocument, documentOf, planOf } from '../lib/draft-ownership.ts';
-import { land, mark } from '../lib/ownership.ts';
+import { hasDocument, documentOf, planOf, setDocument } from '../lib/draft-ownership.ts';
+import { Document, land, mark } from '../lib/ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -532,4 +532,28 @@ test('52 typed characters use one native step and pending imports release their 
   const restored = current().session;
   doc.dispose();
   assert.throws(() => restored.unitStats(), /freed/);
+});
+
+test('typing at the end of a packed unit invalidates its window without reading the other pages', t => {
+  const units = Array.from({ length: 3200 }, (_, i) => ({
+    start: 3 * i, end: 3 * i + 2, left: 3 * i, right: 3 * i + 2, drafted: true,
+  }));
+  const draft = { source: units.map(() => '甲乙').join('\n'), target: units.map(() => 'AB').join('\n'), direction: 'en', alignments: null };
+  setDocument(draft, Document.seed(draft.source, draft.target, units));
+  const long = checkedLong(draft);
+  const { doc } = loaded(draft);
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
+  const session = documentOf(draft).session;
+  const request = t.mock.method(session, 'request');
+  spliceIn(doc, { side: 'target', start: 302, end: 302, replacement: 'x' });
+  const after = doc.getSnapshot();
+  assert.deepEqual(documentOf(after.draft).review.changed_windows, [1]);
+  assert.equal(after.semantic.long.records[1].status, 'pending');
+  assert.equal(after.semantic.long.records[32], long.records[32]);
+  for (const { arguments: [action] } of request.mock.calls) {
+    assert.ok(!['undo', 'undo_to', 'redo', 'review_map', 'review_positions'].includes(action.op));
+    if (action.op === 'review_slice') assert.ok(action.to <= 32);
+    if (action.op === 'review_keys') assert.ok(action.ranges?.length <= 32);
+  }
+  doc.dispose();
 });

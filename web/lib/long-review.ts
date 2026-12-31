@@ -10,9 +10,7 @@ import { offsets, scalarLength } from './editor-coords.ts';
 import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16 } from './review-report.js';
 import { reviewEdits, sliceEquals } from './semantic-run.js';
-import {
-  GAP_SEGMENTATION_VERSION, SEGMENT_LIMIT, SEGMENTATION_VERSION,
-} from './segmentation.ts';
+import { SEGMENT_LIMIT } from './segmentation.ts';
 import { sha256Hex } from './sha256.js';
 import {
   CAPABILITY_TARGETED_REPAIR,
@@ -89,7 +87,6 @@ export type Prior = {
  */
 export type RuntimeRecord = {
   index: SegmentIndex;
-  segmentation_version: typeof SEGMENTATION_VERSION | typeof GAP_SEGMENTATION_VERSION | string;
   anchor?: string | null;
   source_hash: string;
   target_hash: string;
@@ -553,7 +550,6 @@ const BLANK = {
 function pendingRecord(index: number, item: SegmentInput, choices: Choice[] = []): RuntimeRecord {
   return {
     index: segmentIndex(index),
-    segmentation_version: SEGMENTATION_VERSION,
     anchor: item.sourceKey,
     source_hash: item.sourceHash,
     target_hash: item.targetHash,

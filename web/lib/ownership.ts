@@ -1,6 +1,6 @@
 // Native history owns the units. A document view names one journal position.
 import { manuscriptKernel } from './editor-kernel.js';
-import type { ManuscriptSessionHandle, ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
+import type { ManuscriptInfo, ManuscriptSessionHandle, ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
 export { offsets };
@@ -11,21 +11,14 @@ type Span = [number, number];
 // Python's `str.isspace()`, which is not JavaScript's `\s`: it has U+001C–U+001F and U+0085, and not U+FEFF.
 const OTHER = '\\t\\v\\f\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const WHITE = `${OTHER}\\r\\n`;
-export const SPACE = new RegExp(`[${WHITE}]`);
-
-export function lstrip(text: string): string {
-  let at = 0;
-  while (at < text.length && SPACE.test(text[at]!)) at += 1;
-  return text.slice(at);
+const SPACE = new RegExp(`[${WHITE}]`);
+export function strip(text: string): string {
+  let a = 0, b = text.length;
+  while (a < b && SPACE.test(text[a]!)) a++;
+  while (b > a && SPACE.test(text[b - 1]!)) b--;
+  return text.slice(a, b);
 }
 
-export function rstrip(text: string): string {
-  let at = text.length;
-  while (at && SPACE.test(text[at - 1]!)) at -= 1;
-  return text.slice(0, at);
-}
-
-export const strip = (text: string) => rstrip(lstrip(text));
 export function bisectRight(list: readonly number[], value: number): number {
   let low = 0;
   let high = list.length;
@@ -62,12 +55,6 @@ export type Plan = {
   pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
-type DeliveryCheck = { id: string; index: number; source: Span; target: Span; focus?: Span };
-type Info = Readonly<{
-  id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean;
-  unchanged?: DeliveryCheck;
-  repeated?: DeliveryCheck;
-}>;
 type Overview = Readonly<{
   notices: Notice[]; proposed: number; omitted: number; unresolved: number; insert: boolean; replace: boolean;
 }>;
@@ -79,7 +66,7 @@ type Session = { handle: ManuscriptSessionHandle | null; step: number };
 export class Document {
   readonly source: string;
   readonly target: string;
-  readonly info: Info;
+  readonly info: ManuscriptInfo;
   readonly stats: ManuscriptStats;
   readonly request: unknown;
   readonly revision: object;
@@ -97,7 +84,7 @@ export class Document {
     this.review = step?.review;
     this.revision = op === 'mark' && previous ? previous.revision : {};
     this.stats = this.session.unitStats();
-    this.info = this.session.info() as Info;
+    this.info = this.session.info();
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
     this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')
       || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
@@ -111,7 +98,10 @@ export class Document {
     this.owner.handle = null;
   }
   get inferred() { return this.stats.inferred; }
-  get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
+  get deliveryCheck() {
+    const hint = this.info.unchanged ?? this.info.repeated;
+    return hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: this.info.repeated?.focus } : undefined;
+  }
   #overview?: Overview;
   #plan?: Plan;
   get overview() { return this.#overview ??= this.session.overview() as Overview; }
@@ -208,19 +198,10 @@ export function reuse(doc: Document, matches: Reuse[]) {
   const command = { op: 'reuse', matches };
   doc.restore();
   const step = doc.query<ManuscriptStep>(command);
-  const at = offsets(doc.target);
-  const chunks: string[] = [];
-  const splices: ReviewEdit[] = [];
-  let cursor = 0;
-  for (const { start, end, text } of step.splices.reverse()) {
-    chunks.push(doc.target.slice(cursor, at.unit(start)), text);
-    cursor = at.unit(end);
-    splices.push({
-      start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
-    });
-  }
-  chunks.push(doc.target.slice(cursor));
-  const target = chunks.join('');
+  const target = doc.query<string>({ op: 'text', side: 'target' });
+  const splices: ReviewEdit[] = step.splices.reverse().map(({ start, end, text }) => ({
+    start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
+  }));
   return { splices, document: doc.advance(command, step, { source: doc.source, target }, undefined) };
 }
 
