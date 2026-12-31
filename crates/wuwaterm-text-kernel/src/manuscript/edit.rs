@@ -750,7 +750,8 @@ impl Document {
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.
-        if !taken.is_empty() {
+        let had_taken = !taken.is_empty();
+        if had_taken {
             let old = old.unwrap();
             let mut copied = HashSet::new();
             if side == Source {
@@ -849,7 +850,7 @@ impl Document {
             || target_link_changed
             || moving
             || fill
-            || !taken.is_empty()
+            || had_taken
             || self.inferred != prev_inferred
             || post_doubt_reset;
 
