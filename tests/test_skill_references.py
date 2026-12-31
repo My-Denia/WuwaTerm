@@ -64,8 +64,25 @@ def _lock(translator, source, *, to_chinese: bool = False):
 def _scoped_section(body):
     system = body["messages"][0]["content"]
     user = body["messages"][1]["content"]
-    section = system.split(SCOPED_REFERENCE_HEADER, 1)[1].split("\nContext rules:", 1)[0]
-    return user, section.splitlines()
+    tail = system.split(SCOPED_REFERENCE_HEADER, 1)[1]
+    lines = []
+    for line in tail.splitlines():
+        if line.startswith(
+            (
+                "Read-only previous segment",
+                "Human precedents",
+                "Document background",
+                "User preference references",
+                "Translation memory references",
+                "Extra game terms",
+                "Short surface senses",
+                "The source has exactly",
+                "The following are human judgments",
+            )
+        ):
+            break
+        lines.append(line)
+    return user, lines
 
 
 @pytest.fixture(autouse=True)

@@ -677,9 +677,9 @@ def test_plain_references_keep_the_prompt_without_the_speaker_label_rule(tmp_pat
         + "\n"
         + CONTEXTUAL_REFERENCE_INSTRUCTION
         + ZH_EN_ARTICLE_HINT
+        + DOMAIN_KNOWLEDGE_INSTRUCTION
         + "Dictionary term references:\n"
         "今汐 = Jinhsi\n"
-        + DOMAIN_KNOWLEDGE_INSTRUCTION
         + DOMAIN_KNOWLEDGE_HEADER
         + "调音师 = Tuner\n"
     )
@@ -905,9 +905,9 @@ def test_zh_en_locked_spans_carry_the_placeholder_protocol(tmp_path):
     assert prompt.startswith(
         "Translate Chinese into English. Unknown names may be translated naturally or kept as written. "
         + UNTRUSTED_SOURCE_INSTRUCTION
-        + _ZH_EN_PLACEHOLDER_PROTOCOL
         + "Return English only.\n"
-        "Locked terms:\n"
+        + _ZH_EN_PLACEHOLDER_PROTOCOL
+        + "Locked terms:\n"
     )
 
 
