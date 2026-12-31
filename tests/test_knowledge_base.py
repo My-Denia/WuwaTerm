@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import json
 import logging
 import sqlite3
@@ -21,6 +22,7 @@ from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
     DEFAULT_MAX_SCALARS,
+    ENTITY_TYPE_POLICIES,
     DomainKnowledgeCandidate,
     evaluate_knowledge_admission,
     is_single_cjk_char,
@@ -508,6 +510,25 @@ def _synthetic_kb(tmp_path: Path):
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
     )
     return data_dir, terms_db, kb_path, revision
+
+
+def test_builder_entity_types_have_explicit_policies():
+    """Cover declarations even when the synthetic data lacks the source table."""
+    from wuwaterm import knowledge_builder
+
+    tree = ast.parse(Path(knowledge_builder.__file__).read_text(encoding="utf-8"))
+    declared = set()
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or not isinstance(call.func, ast.Name):
+            continue
+        if call.func.id not in {"_TableSpec", "EntitySpec", "add_bilingual_entity"}:
+            continue
+        kinds = [kw.value for kw in call.keywords if kw.arg == "entity_type"]
+        if len(call.args) >= 2:
+            kinds.append(call.args[1])
+        declared.update(node.value for node in kinds if isinstance(node, ast.Constant))
+    assert declared
+    assert not declared - ENTITY_TYPE_POLICIES.keys()
 
 
 def test_terms_db_revision_matches_lookup_identity(tmp_path: Path):

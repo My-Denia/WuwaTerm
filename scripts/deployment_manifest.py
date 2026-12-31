@@ -28,18 +28,13 @@ from scripts import deployment_admission  # noqa: E402
 from wuwaterm.constants import get_source_profile  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
-    EXPECTED_KB_ATOMIC_TABLES,
-    EXPECTED_KB_CORE_TABLES,
-    EXPECTED_KB_LEGACY_TABLES,
-    EXPECTED_KB_STRUCTURED_TABLES,
     KB_BUILDER_VERSION,
-    KB_PARALLEL_CORPUS_ABSENT,
-    KB_PARALLEL_CORPUS_INCLUDED,
     KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
+    validate_kb_table_set,
 )
 
 # Where data/, .deployments/ and .deploy_commit live: the checkout itself, or
@@ -899,27 +894,6 @@ def resolve_knowledge_db_relpath(root: Path) -> str | None:
     return "data/knowledge.db"
 
 
-def _kb_table_shape_ok(tables: set[str], *, allow_v4: bool = False) -> bool:
-    """Whether ``tables`` is a legal companion knowledge table shape.
-
-    The parallel corpus is opt-in and the structured archive/mined tables are
-    one optional group: both may be absent (an older artifact) but never
-    partially present. ``allow_v4`` also recognizes the historical corpus
-    shape without ShowTalk occurrences, only so the caller can report the
-    rebuild it needs instead of a generic schema error.
-    """
-    present_structured = EXPECTED_KB_STRUCTURED_TABLES & tables
-    if present_structured not in (frozenset(), EXPECTED_KB_STRUCTURED_TABLES):
-        return False
-    if tables & EXPECTED_KB_ATOMIC_TABLES not in (set(), EXPECTED_KB_ATOMIC_TABLES):
-        return False
-    base = tables - EXPECTED_KB_STRUCTURED_TABLES - EXPECTED_KB_ATOMIC_TABLES
-    allowed = {EXPECTED_KB_LEGACY_TABLES, EXPECTED_KB_CORE_TABLES}
-    if allow_v4:
-        allowed.add(EXPECTED_KB_LEGACY_TABLES - {"dialogue_occurrence"})
-    return base in allowed
-
-
 def read_knowledge_identity(
     root: Path, relpath: str, *, expected_terms_revision: str | None = None
 ) -> KnowledgeIdentity:
@@ -935,10 +909,7 @@ def read_knowledge_identity(
     try:
         with closing(sqlite3.connect(database_uri, uri=True)) as conn:
             tables = {str(row[0]) for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
-            # The parallel corpus is opt-in now, so both the full and the
-            # corpus-free shape are current. A v4 artifact (corpus, no ShowTalk
-            # occurrences) is recognized only to report the required rebuild.
-            if not _kb_table_shape_ok(tables, allow_v4=True):
+            if "kb_metadata" not in tables:
                 raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
             rows = conn.execute(
                 "SELECT key, value FROM kb_metadata WHERE key IN "
@@ -953,23 +924,8 @@ def read_knowledge_identity(
     metadata = {str(key): str(value) for key, value in rows}
     if metadata.get("kb_schema_version") != KB_SCHEMA_VERSION:
         raise ManifestError("knowledge database schema version mismatch", code="knowledge_database_schema_mismatch")
-    corpus_marker = metadata.get(KB_PARALLEL_CORPUS_METADATA_KEY)
-    if corpus_marker is not None:
-        if corpus_marker not in (
-            KB_PARALLEL_CORPUS_INCLUDED,
-            KB_PARALLEL_CORPUS_ABSENT,
-        ):
-            raise ManifestError(
-                "knowledge database has an unsupported "
-                f"{KB_PARALLEL_CORPUS_METADATA_KEY}: {corpus_marker!r}",
-                code="knowledge_database_schema_mismatch",
-            )
-        if (corpus_marker == KB_PARALLEL_CORPUS_INCLUDED) != ("parallel_text" in tables):
-            raise ManifestError(
-                f"knowledge database {KB_PARALLEL_CORPUS_METADATA_KEY}="
-                f"{corpus_marker!r} disagrees with its table set",
-                code="knowledge_database_schema_mismatch",
-            )
+    if error := validate_kb_table_set(tables, metadata, allow_v4=True):
+        raise ManifestError(f"knowledge database {error}", code="knowledge_database_schema_mismatch")
     revision = metadata.get("terms_db_revision", "")
     if not SHA256_RE.fullmatch(revision):
         raise ManifestError("knowledge database terms_db_revision is missing or invalid", code="invalid_knowledge_database")
@@ -987,31 +943,7 @@ def read_knowledge_identity(
     # and never reads the stale one back through this function.
     actual_builder_version = metadata.get("kb_builder_version", "")
     actual_fingerprint = metadata.get("kb_feature_fingerprint", "")
-    if (
-        actual_builder_version == KB_BUILDER_VERSION
-        and not EXPECTED_KB_STRUCTURED_TABLES <= tables
-    ):
-        raise ManifestError(
-            "knowledge database is missing its structured tables",
-            code="knowledge_database_schema_mismatch",
-        )
-    if (
-        actual_builder_version == KB_BUILDER_VERSION
-        and "parallel_text" in tables
-        and "dialogue_occurrence" not in tables
-    ):
-        raise ManifestError(
-            "knowledge database parallel corpus is missing its dialogue occurrences",
-            code="knowledge_database_schema_mismatch",
-        )
-    if not _kb_table_shape_ok(tables) and actual_builder_version in ("", KB_BUILDER_VERSION):
-        raise ManifestError("knowledge database table schema mismatch", code="knowledge_database_schema_mismatch")
     expected_fingerprint = compute_kb_feature_fingerprint()
-    if actual_fingerprint == expected_fingerprint and not EXPECTED_KB_ATOMIC_TABLES <= tables:
-        raise ManifestError(
-            "knowledge database is missing its atomic fact tables",
-            code="knowledge_database_schema_mismatch",
-        )
     if actual_builder_version != KB_BUILDER_VERSION or actual_fingerprint != expected_fingerprint:
         raise ManifestError(
             "knowledge.db builder identity drift: "

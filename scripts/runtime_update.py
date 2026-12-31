@@ -62,7 +62,9 @@ from scripts.deployment_manifest import (  # noqa: E402
 from scripts.full_update import full_journal_exists  # noqa: E402
 from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
+    EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
+    validate_kb_table_set,
     compute_kb_feature_fingerprint,
 )
 
@@ -104,7 +106,6 @@ import hashlib, os, sqlite3, sys
 from contextlib import closing
 from pathlib import Path
 from wuwaterm.knowledge_db import (
-    EXPECTED_KB_ALL_TABLES,
     KB_SCHEMA_VERSION,
     KnowledgeBaseReader,
 )
@@ -163,35 +164,10 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
         str(row[0])
         for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
     }
-    # Both current shapes are legal: the parallel corpus is opt-in. Derived by
-    # literal names so a rollback container's older knowledge_db module (which
-    # predates EXPECTED_KB_CORE_TABLES and the structured tables) still runs
-    # this probe: the structured tables are normalized away on both sides and
-    # the builder-identity check below decides their version.
-    structured_tables = {
-        "kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases",
-    }
-    corpus_tables = {
-        "dialogue_occurrence", "parallel_text", "parallel_fts",
-        "parallel_fts_data", "parallel_fts_idx", "parallel_fts_docsize",
-        "parallel_fts_config",
-    }
-    atomic_tables = {"kb_atomic_facts", "kb_atomic_anchors"}
-    if tables & atomic_tables not in (set(), atomic_tables):
-        raise SystemExit(8)
-    base_tables = tables - structured_tables - atomic_tables
-    expected_base = EXPECTED_KB_ALL_TABLES - structured_tables - atomic_tables
-    core_tables = expected_base - corpus_tables
-    if base_tables not in (expected_base, core_tables):
-        raise SystemExit(8)
-    present_structured = tables & structured_tables
-    if present_structured not in (set(), structured_tables):
-        raise SystemExit(8)
-    if (
-        expected_builder.isdigit()
-        and int(expected_builder) >= 6
-        and present_structured != structured_tables
-    ):
+    # The host supplies the legal shapes even when rolling back into an
+    # image whose knowledge_db module predates structured or atomic tables.
+    current = expected_builder.isdigit() and int(expected_builder) >= 6
+    if sorted(tables) not in SHAPES_BY_VERSION[current]:
         raise SystemExit(8)
     meta = {
         str(row[0]): str(row[1])
@@ -210,7 +186,11 @@ with closing(sqlite3.connect(uri, uri=True)) as conn:
         raise SystemExit(12)
 with KnowledgeBaseReader(expected_path, expected_terms_db_revision=expected_rev):
     pass
-""".strip()
+""".strip().replace("SHAPES_BY_VERSION", repr([
+    sorted(sorted(shape) for shape in EXPECTED_KB_TABLE_SHAPES
+           if validate_kb_table_set(shape, {"kb_builder_version": version}) is None)
+    for version in ("5", KB_BUILDER_VERSION)
+]))
 EXPECTED_DB_SCHEMA = {
     "metadata": (("key", "TEXT", 0, 1), ("value", "TEXT", 1, 0)),
     "terms": (

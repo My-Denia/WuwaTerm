@@ -492,7 +492,7 @@ def _official_phrase_candidates(
     for candidate in existing:
         if (
             candidate.evidence_tier in ("exact_surface", "exact_alias")
-            and candidate.entity_type != "exploration_tool"
+            and not candidate.policy.late_supplement
             and is_canonical_official_surface(candidate)
         ):
             if candidate.matched_source_spans:

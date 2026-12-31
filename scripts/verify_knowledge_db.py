@@ -18,7 +18,7 @@ from wuwaterm.constants import (  # noqa: E402
     get_source_profile,
     source_profile_choices,
 )
-from wuwaterm.domain_knowledge import COMBAT_CONTEXT_TYPES, TRUST_TIERS  # noqa: E402
+from wuwaterm.domain_knowledge import TRUST_TIERS, entity_policy  # noqa: E402
 from wuwaterm.knowledge_builder import (  # noqa: E402
     KnowledgeBuildError,
     derive_cjk_leading_stem_ngrams,
@@ -27,18 +27,13 @@ from wuwaterm.knowledge_builder import (  # noqa: E402
     validate_source_commit,
 )
 from wuwaterm.knowledge_db import (  # noqa: E402
-    EXPECTED_KB_ATOMIC_TABLES,
-    EXPECTED_KB_STRUCTURED_TABLES,
-    EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
-    KB_PARALLEL_CORPUS_ABSENT,
-    KB_PARALLEL_CORPUS_INCLUDED,
-    KB_PARALLEL_CORPUS_METADATA_KEY,
     KB_SCHEMA_VERSION,
     KnowledgeBaseError,
     KnowledgeBaseReader,
     compute_kb_feature_fingerprint,
     compute_terms_db_revision,
+    validate_kb_table_set,
     connect_knowledge_db_read_only,
 )
 from wuwaterm.normalize import normalize_text  # noqa: E402
@@ -65,42 +60,6 @@ class VerificationError(RuntimeError):
 
 class SourceCommitMismatchError(VerificationError):
     """Raised when ``terms.db`` ``source_commit`` disagrees with the pinned commit."""
-
-
-def _table_set_errors(conn: sqlite3.Connection) -> list[str]:
-    tables = {
-        str(row["name"])
-        for row in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name"
-        )
-    }
-    if EXPECTED_KB_ATOMIC_TABLES <= tables and not EXPECTED_KB_STRUCTURED_TABLES & tables:
-        return ["structured tables are missing"]
-    if tables not in EXPECTED_KB_TABLE_SHAPES:
-        expected = " | ".join(
-            str(sorted(shape))
-            for shape in sorted(
-                EXPECTED_KB_TABLE_SHAPES, key=lambda shape: (len(shape), sorted(shape))
-            )
-        )
-        return [
-            f"table set mismatch: expected one of {expected}, got {sorted(tables)}"
-        ]
-    marker = conn.execute(
-        "SELECT value FROM kb_metadata WHERE key = ?",
-        (KB_PARALLEL_CORPUS_METADATA_KEY,),
-    ).fetchone()
-    has_corpus = "parallel_text" in tables
-    if marker is not None:
-        value = str(marker["value"])
-        if value not in (KB_PARALLEL_CORPUS_INCLUDED, KB_PARALLEL_CORPUS_ABSENT):
-            return [f"unsupported {KB_PARALLEL_CORPUS_METADATA_KEY}: {value!r}"]
-        if (value == KB_PARALLEL_CORPUS_INCLUDED) != has_corpus:
-            return [
-                f"{KB_PARALLEL_CORPUS_METADATA_KEY}={value!r} disagrees with "
-                "the table set"
-            ]
-    return []
 
 
 def _schema_constraint_errors(conn: sqlite3.Connection) -> list[str]:
@@ -136,36 +95,7 @@ def _foreign_key_errors(conn: sqlite3.Connection) -> list[str]:
     return []
 
 
-def _structured_table_errors(
-    conn: sqlite3.Connection, metadata: dict[str, str]
-) -> list[str]:
-    """Validate the optional archive/mined tables when an artifact carries them.
-
-    A v5 artifact has none of them and stays a legal (if stale) artifact; a
-    partial set is a corrupt build. When present, the invariants the reader
-    relies on (bounded priors, CV hard-shield rows at zero, boolean sense
-    flags, JSON L3 relations) must hold.
-    """
-    tables = {
-        str(row["name"])
-        for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-    }
-    if metadata.get("kb_feature_fingerprint") == compute_kb_feature_fingerprint() and not (
-        EXPECTED_KB_ATOMIC_TABLES <= tables
-    ):
-        return ["current knowledge database is missing atomic fact tables"]
-    present = EXPECTED_KB_STRUCTURED_TABLES & tables
-    if not present:
-        if metadata.get("kb_builder_version") == KB_BUILDER_VERSION:
-            return [
-                "kb_builder_version is current but the structured tables are missing"
-            ]
-        return []
-    if present != EXPECTED_KB_STRUCTURED_TABLES:
-        return [
-            "incomplete structured table set: "
-            f"{sorted(EXPECTED_KB_STRUCTURED_TABLES - present)} missing"
-        ]
+def _structured_table_errors(conn: sqlite3.Connection) -> list[str]:
     errors: list[str] = []
     bad_prior = conn.execute(
         "SELECT COUNT(*) AS count FROM kb_surface_prior "
@@ -315,9 +245,10 @@ def _expected_index_entries(
     exact_only: set[str] = set()
     for row in conn.execute("SELECT entity_id, entity_type, zh, en FROM kb_entities"):
         eid = str(row["entity_id"])
-        if str(row["entity_type"]) in ("exploration_tool", "mentioned_npc"):
-            # Tools reuse only the canonical exact index: no short-ngram or
-            # FTS rows, no stem triples, and their surfaces never block a stem.
+        policy = entity_policy(str(row["entity_type"]))
+        if policy.index_mode != "full":
+            exact_only.add(eid)
+        if not policy.blocks_stem:
             continue
         zh = str(row["zh"])
         en = str(row["en"])
@@ -325,8 +256,7 @@ def _expected_index_entries(
         for val in (zh, en):
             if norm := normalize_text(val):
                 kb_existing.add(norm)
-        if row["entity_type"] in COMBAT_CONTEXT_TYPES:
-            exact_only.add(eid)
+        if policy.index_mode != "full":
             continue
         register(eid, zh)
         register(eid, en)
@@ -657,12 +587,11 @@ def verify_knowledge_database(
         if integrity != ["ok"]:
             errors.append(f"integrity check failed: {integrity!r}")
 
-        errors.extend(_table_set_errors(conn))
+        tables = {str(r["name"]) for r in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+        if "kb_metadata" not in tables:
+            errors.append("table set mismatch: missing kb_metadata")
         if errors:
             raise VerificationError("; ".join(errors))
-
-        errors.extend(_schema_constraint_errors(conn))
-        errors.extend(_foreign_key_errors(conn))
 
         raw_metadata: dict[str, object] = {
             str(row["key"]): row["value"]
@@ -672,6 +601,10 @@ def verify_knowledge_database(
             key: value if isinstance(value, str) else str(value)
             for key, value in raw_metadata.items()
         }
+        if error := validate_kb_table_set(tables, metadata):
+            raise VerificationError(error)
+        errors.extend(_schema_constraint_errors(conn))
+        errors.extend(_foreign_key_errors(conn))
         errors.extend(
             _metadata_errors(
                 metadata,
@@ -681,7 +614,8 @@ def verify_knowledge_database(
                 allow_legacy_builder=allow_legacy_builder,
             )
         )
-        errors.extend(_structured_table_errors(conn, metadata))
+        if "kb_dossiers" in tables:
+            errors.extend(_structured_table_errors(conn))
 
         counts = {
             str(row["entity_type"]): int(row["count"])
