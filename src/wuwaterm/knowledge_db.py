@@ -1158,27 +1158,18 @@ class KnowledgeBaseReader:
         with self._state_lock:
             return len(self._live_handles_locked())
 
-    def _fts_session_cache(
-        self,
-    ) -> dict[tuple[str, int, frozenset[str] | None], tuple[tuple[float, str, int], ...]] | None:
-        return getattr(self._thread_handle, "fts_cache", None)
-
     @contextmanager
     def session(self) -> Iterator[None]:
         """Hold the read handles open for one read-only operation.
 
         A ``close()`` racing this operation defers teardown to the release of
         the last session, so a reload cannot close a handle that another
-        thread is mid-query on. Outermost entry also binds a request-scoped
-        FTS probe cache that is dropped immediately when the session ends.
+        thread is mid-query on.
         """
         with self._state_lock:
             if self._closed:
                 raise KnowledgeBaseError("knowledge base reader is closed")
-            depth = self._session_depth()
-            if depth == 0:
-                self._thread_handle.fts_cache = {}
-            self._thread_handle.depth = depth + 1
+            self._thread_handle.depth = self._session_depth() + 1
             self._active_sessions += 1
         try:
             yield
@@ -1203,8 +1194,6 @@ class KnowledgeBaseReader:
             depth = self._session_depth()
             if depth:
                 self._thread_handle.depth = depth - 1
-                if depth == 1:
-                    self._thread_handle.fts_cache = None
             self._active_sessions -= 1
             if self._active_sessions or not self._closed:
                 return
@@ -1802,8 +1791,7 @@ class KnowledgeBaseReader:
         Each probe keeps only the best-ranked row per entity and at most
         ``per_probe_limit`` entities, with ``categories`` filtered in SQL before
         truncation. Uses one simple prepared statement so empty probes
-        avoid window-function setup and ``UNION ALL`` recompilation, and reuses
-        a request-scoped cache across probes and batch units.
+        avoid window-function setup and ``UNION ALL`` recompilation.
         """
         if not probe_queries or per_probe_limit <= 0:
             return {}
@@ -1823,14 +1811,13 @@ class KnowledgeBaseReader:
                 "SELECT rowid, entity_id, bm25(kb_fts_trigram) "
                 "FROM kb_fts_trigram WHERE kb_fts_trigram MATCH ?"
             )
-        fts_cache = self._fts_session_cache()
-        cache = fts_cache if fts_cache is not None else {}
+        # Distinct source probes can yield the same lowercased MATCH query.
+        cache: dict[str, tuple[tuple[float, str, int], ...]] = {}
         by_probe: dict[int, tuple[tuple[float, str, int], ...]] = {}
         with closing(self._conn.cursor()) as cursor:
             cursor.row_factory = None
             for probe_idx, fts_query in probe_queries:
-                ckey = (fts_query, per_probe_limit, categories)
-                cached = cache.get(ckey)
+                cached = cache.get(fts_query)
                 if cached is not None:
                     if cached:
                         by_probe[probe_idx] = cached
@@ -1845,14 +1832,14 @@ class KnowledgeBaseReader:
                             best_by_entity[entity_id] = (score, rid)
                 except sqlite3.OperationalError as exc:
                     # Even a quoted probe can be truncated at an embedded NUL.
-                    # Other failures must reach the runtime's cache guard.
+                    # Other failures must surface as an unavailable index.
                     message = str(exc)
                     if message != "unterminated string" and not message.startswith("fts5: syntax error"):
                         raise
-                    cache[ckey] = ()
+                    cache[fts_query] = ()
                     continue
                 if not best_by_entity:
-                    cache[ckey] = ()
+                    cache[fts_query] = ()
                     continue
                 items = ((sc, eid, rid) for eid, (sc, rid) in best_by_entity.items())
                 top = tuple(
@@ -1860,7 +1847,7 @@ class KnowledgeBaseReader:
                     if len(best_by_entity) > per_probe_limit
                     else sorted(items, key=lambda item: (item[0], item[1]))
                 )
-                cache[ckey] = top
+                cache[fts_query] = top
                 by_probe[probe_idx] = top
         return by_probe
 
@@ -2305,20 +2292,8 @@ class KnowledgeBaseReader:
         if not text or not text.strip() or (category_filter is not None and not category_filter):
             return empty_details
 
-        # Phase 1 + 2: one pass of bounded per-probe SQLite FTS5 discovery plus
-        # the evidence of every entity those probes kept.
         alias_hits, supplements = self._query_exact_aliases(text)
         short_hits = self._query_short_ngrams(text)
-        fts_probes = extract_fts_probes(text)
-        fts_probe_spans_map = dict(fts_probes)
-        per_probe_limit = max(max(max_candidates, 8) * 4, 32)
-        existing_tier0_entities = {eid for eid, *_ in alias_hits} | {eid for eid, *_ in short_hits}
-        _, fts_hits = self._query_fts_batched(
-            text, fts_probes, per_probe_limit=per_probe_limit,
-            existing_tier0_entities=existing_tier0_entities, categories=category_filter,
-            include_gloss=not prose_translation,
-        )
-
         raw_hits: list[_RawChannelHit] = [
             *(
                 _RawChannelHit(eid, surf, "lexical_alias", rank, 0, spans, tier, None, (surf,), akind)
@@ -2328,11 +2303,23 @@ class KnowledgeBaseReader:
                 _RawChannelHit(eid, surf, "short_ngram", rank, 0, spans, None, None, (surf,))
                 for rank, (eid, surf, spans) in enumerate(short_hits, start=1)
             ),
-            *(
+        ]
+
+        # Only standalone queries use partial and gloss evidence. Keep FTS
+        # contributions out of exact prompt hits before scores and spans merge.
+        fts_probe_spans_map: dict[str, tuple[tuple[int, int], ...]] = {}
+        if not prompt_injection:
+            fts_probes = extract_fts_probes(text)
+            fts_probe_spans_map = dict(fts_probes)
+            _, fts_hits = self._query_fts_batched(
+                text, fts_probes, per_probe_limit=max(max_candidates, 8) * 4,
+                existing_tier0_entities={hit.entity_id for hit in raw_hits},
+                categories=category_filter, include_gloss=not prose_translation,
+            )
+            raw_hits.extend(
                 _RawChannelHit(eid, surf, "fts5_trigram", rank, tier, spans, None, bm25, probes)
                 for rank, (eid, surf, tier, spans, bm25, probes) in enumerate(fts_hits, start=1)
-            ),
-        ]
+            )
 
         # Stage 2: Entity-level evidence-tier truncation BEFORE any span/score merge.
         best_tier_by_entity: dict[str, int] = {}
@@ -2458,10 +2445,9 @@ class KnowledgeBaseReader:
                 matched_char_len, surface_coverage = compute_partial_surface_coverage(surface, fts_or_all)
                 matched_probe_count = len({p.strip().casefold() for p in fts_or_all if p.strip()})
 
-            # Prompt assembly only consumes exact evidence. Discard partials
-            # before the reader spends its candidate and scalar budgets.
+            # Combat vocabulary requires exact evidence even in standalone queries.
             gated = entity_policy(entity_type).context_gate == "combat"
-            if (prompt_injection or gated) and ev_tier not in ("exact_surface", "exact_alias"):
+            if gated and ev_tier not in ("exact_surface", "exact_alias"):
                 continue
             requires_ctx = gated or is_homograph_risk_surface(surface) or any(
                 ak.endswith("_ctx") for ak in (acc.alias_kinds or ())

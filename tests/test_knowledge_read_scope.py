@@ -131,8 +131,7 @@ def test_a_replaced_knowledge_db_is_read_from_the_next_batch_on(tmp_path: Path) 
         service.close()
 
 
-@pytest.mark.parametrize("missing_table", [False, True], ids=["miss", "missing-table"])
-def test_only_successful_fts_misses_are_cacheable(tmp_path: Path, missing_table: bool) -> None:
+def test_standalone_query_distinguishes_fts_failure_from_no_matches(tmp_path: Path) -> None:
     db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
     revision = make_terms_db(db)
     make_knowledge_db(
@@ -142,88 +141,14 @@ def test_only_successful_fts_misses_are_cacheable(tmp_path: Path, missing_table:
     service = TermService(db)
     runtime = KnowledgeRuntime(kb)
     try:
-        with runtime.read_session(service), runtime._query_session(service) as (reader, rev):
-            # Break the index after validation so the MATCH itself fails.
-            if missing_table:
-                with closing(sqlite3.connect(kb)) as conn:
-                    conn.execute("DROP TABLE kb_fts_trigram")
-            scope = KnowledgeReadScope(cache_revision=rev)
-            with scope.track():
-                result = runtime.query_candidates_with_revision(
-                    service, '"Unknown phrase"', source_to_chinese=True
-                )
-            assert result.candidates == ()
-            cache = reader._fts_session_cache()
-            if missing_table:
-                assert not scope.cacheable
-                assert cache == {}
-                assert runtime._reader is None
-            else:
-                assert scope.cacheable
-                assert cache and all(rows == () for rows in cache.values())
-    finally:
-        runtime.close()
-        service.close()
-
-
-def test_read_session_reuses_fts_probes_and_clears_cache_on_exit(
-    tmp_path: Path,
-) -> None:
-    db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
-    revision = make_terms_db(db)
-    make_knowledge_db(
-        kb,
-        terms_db_revision=revision,
-        entities=(
-            EntitySpec(
-                "resonator:jinhsi",
-                "resonator",
-                "fixture",
-                "1",
-                "今汐",
-                "Jinhsi",
-                context_gloss="Magistrate of Jinzhou in Huanglong.",
-            ),
-        ),
-    )
-    service = TermService(db)
-    runtime = KnowledgeRuntime(kb)
-    traced: list[str] = []
-    try:
-        baseline = runtime.query_candidates_with_revision(
-            service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
-        )
+        # Pin the validated reader so the second query fails during MATCH.
         with runtime.read_session(service):
-            with runtime._query_session(service) as (reader, _rev):
-                reader._conn.set_trace_callback(traced.append)
-                first = runtime.query_candidates_with_revision(
-                    service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
-                )
-                first_fts = [s for s in traced if "kb_fts_trigram" in s and "MATCH" in s]
-                traced.clear()
-                second = runtime.query_candidates_with_revision(
-                    service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
-                )
-                second_fts = [s for s in traced if "kb_fts_trigram" in s and "MATCH" in s]
-                assert first == baseline
-                assert second == baseline
-                assert first_fts
-                assert not second_fts
-                assert not any("context_gloss" in s for s in first_fts)
-                fts_cache = reader._fts_session_cache()
-                assert fts_cache is not None
-                assert all(isinstance(v, tuple) for v in fts_cache.values())
-        assert reader._fts_session_cache() is None
-        with pytest.raises(KnowledgeUnavailableError, match="inner error"):
-            with runtime.read_session(service):
-                raise KnowledgeUnavailableError("inner error")
-        assert reader._fts_session_cache() is None
-        traced.clear()
-        after = runtime.query_candidates_with_revision(
-            service, "Sentinel Jinhsi Magistrate.", source_to_chinese=True
-        )
-        assert after == baseline
-        assert any("kb_fts_trigram" in s and "MATCH" in s for s in traced)
+            assert runtime.query_domain_knowledge(service, "Unknown phrase").hits == ()
+            with closing(sqlite3.connect(kb)) as conn:
+                conn.execute("DROP TABLE kb_fts_trigram")
+            with pytest.raises(KnowledgeUnavailableError):
+                runtime.query_domain_knowledge(service, "Unknown phrase")
+            assert runtime._reader is None
     finally:
         runtime.close()
         service.close()

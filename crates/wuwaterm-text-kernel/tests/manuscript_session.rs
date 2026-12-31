@@ -26,6 +26,9 @@ fn run(doc: &mut Document, s: &mut ManuscriptSession, cmd: Value) {
     if cmd["op"] == "edit" {
         assert_eq!(result["delta"], old[0]["delta"], "{input}");
     }
+    if next.is_some() {
+        compare_info(s, old[0].clone());
+    }
     if cmd["op"] == "land" {
         assert_eq!(result["landing"], old[1]);
     }
@@ -33,6 +36,21 @@ fn run(doc: &mut Document, s: &mut ManuscriptSession, cmd: Value) {
         *doc = next;
     }
     check(doc, s);
+}
+
+fn compare_info(s: &mut ManuscriptSession, mut expected: Value) {
+    expected.as_object_mut().unwrap().remove("delta");
+    assert_eq!(json!(s.info()), expected);
+    let mut hints = expected.clone();
+    hints
+        .as_object_mut()
+        .unwrap()
+        .retain(|key, _| matches!(key.as_str(), "unchanged" | "repeated"));
+    assert_eq!(json!(s.delivery_check()), hints);
+    for (op, value) in [("info", expected), ("delivery_check", hints)] {
+        let actual = s.request_json(&json!({"op":op}).to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&actual).unwrap(), value);
+    }
 }
 
 fn check(doc: &Document, s: &mut ManuscriptSession) {
@@ -70,6 +88,24 @@ fn check(doc: &Document, s: &mut ManuscriptSession) {
         }
     }
     assert_eq!(json!(s.unit_stats()), stats);
+    assert_eq!(json!(s.overview()), read(doc, json!({"op":"overview"})));
+    for cmd in [
+        json!({"op":"memory"}),
+        json!({"op":"layout"}),
+        json!({"op":"asked"}),
+        json!({"op":"edited","target":[1,4]}),
+        json!({"op":"translations","ranges":[[0,2],[3,5]]}),
+        json!({"op":"overview"}),
+        json!({"op":"receipts"}),
+        json!({"op":"receipt","start":0}),
+    ] {
+        let reply = s.request_json(&cmd.to_string()).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&reply).unwrap(),
+            read(doc, cmd.clone()),
+            "{cmd}"
+        );
+    }
     let slice = s.review_slice(0, 50).unwrap();
     assert_eq!(
         json!(slice),
@@ -85,6 +121,10 @@ fn check(doc: &Document, s: &mut ManuscriptSession) {
             ]
         })
         .collect();
+    assert_eq!(
+        json!(s.review_keys_for_ranges(&ranges)),
+        read(doc, json!({"op":"review_keys","ranges":ranges}))
+    );
     assert_eq!(
         json!(s.review_keys().unwrap()),
         read(doc, json!({"op":"review_keys","ranges":ranges}))
@@ -361,4 +401,181 @@ fn long_head_typing_review_and_bounded_undo() {
     let undone = s.undo_to(first.step_id).unwrap();
     assert_eq!(undone.splices.len(), 50);
     assert_eq!(s.save_state_json(true).unwrap(), state);
+}
+
+#[test]
+fn delivery_hints_match_snapshot_precedence_and_follow_the_previous_answer() {
+    let line = "A".repeat(32);
+    for input in [
+        json!({"op":"open","key":KEY,"source":"待译","target":""}),
+        json!({"op":"open","key":KEY,"source":line,"target":line,
+        "units":[{"start":0,"end":32,"left":0,"right":32,"drafted":true}]}),
+        json!({"op":"open","key":KEY,"source":format!("{line}\n待译"),"target":line,
+        "units":[{"start":0,"end":32,"left":0,"right":32,"drafted":true}]}),
+        json!({"op":"open","key":KEY,"source":"甲\n乙","target":format!("{line}\n{line}\nB"),
+        "units":[{"start":0,"end":1,"left":0,"right":32,"drafted":true},
+        {"start":2,"end":3,"left":33,"right":67,"drafted":true}]}),
+    ] {
+        let (mut doc, mut s) = opened(input.clone());
+        let (_, output) = execute(None, &input.to_string()).unwrap();
+        let info = serde_json::from_str::<Value>(&output).unwrap()[0].clone();
+        compare_info(&mut s, info.clone());
+        check(&doc, &mut s);
+        if info["repeated"].is_object() {
+            assert_eq!(info["repeated"]["focus"], json!([33, 65]));
+            run(
+                &mut doc,
+                &mut s,
+                json!({"op":"edit","edits":[{"side":"target","start":1,"end":2,"text":"Z"}]}),
+            );
+            assert_eq!(json!(s.delivery_check()), json!({}));
+            s.undo().unwrap();
+            compare_info(&mut s, info);
+        } else if info["resumable"] == true {
+            assert_eq!(json!(s.delivery_check()), json!({}));
+        } else {
+            assert_eq!(info["unchanged"]["index"], 0);
+        }
+    }
+}
+
+#[test]
+fn range_keys_are_occurrence_specific_even_across_external_crossings() {
+    let (mut doc, mut s) = opened(repeated(4));
+    let verify = |doc: &Document, s: &mut ManuscriptSession, ranges: Vec<[[usize; 2]; 2]>| {
+        let cmd = json!({"op":"review_keys","ranges":ranges});
+        let expected = read(doc, cmd.clone());
+        assert_eq!(json!(s.review_keys_for_ranges(&ranges)), expected);
+        assert_eq!(
+            serde_json::from_str::<Value>(&s.request_json(&cmd.to_string()).unwrap()).unwrap(),
+            expected
+        );
+    };
+    let ranges = vec![
+        [[0, 2], [0, 2]],
+        [[3, 5], [3, 5]],
+        [[0, 5], [0, 5]],
+        [[1, 2], [0, 2]],
+        [[0, 2], [0, 99]],
+        [[0, 11], [0, 11]],
+    ];
+    verify(&doc, &mut s, ranges.clone());
+    let keys = s.review_keys_for_ranges(&ranges);
+    assert_ne!(keys[0], keys[1]);
+    assert_eq!(&keys[3..5], &[None, None]);
+    let step = s
+        .edit(Edit::text(Side::Target, 1, 1, "x".into()), false)
+        .unwrap();
+    assert!(step.review.is_none());
+    s.undo().unwrap();
+    let merged = s.review_range(20, true, 0, 1).unwrap();
+    assert_eq!(merged.total, 1);
+    verify(&doc, &mut s, ranges);
+    assert_eq!(s.review_keys().unwrap(), [keys[5].clone()]);
+    run(
+        &mut doc,
+        &mut s,
+        json!({"op":"edit","edits":[{"side":"target","start":1,"end":1,"text":"🌙"}]}),
+    );
+    let shifted = vec![[[3, 5], [4, 6]], [[0, 5], [0, 6]]];
+    verify(&doc, &mut s, shifted.clone());
+    assert_eq!(s.review_keys_for_ranges(&shifted)[0], keys[1]);
+    let (doc, mut s) = opened(
+        json!({"op":"open","key":KEY,"source":"甲乙丙","target":"ABC",
+        "alignments":[{"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
+                      {"source":{"start":1,"end":2},"target":{"start":1,"end":2}},
+                      {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}]}),
+    );
+    verify(
+        &doc,
+        &mut s,
+        vec![[[1, 2], [1, 2]], [[0, 2], [0, 3]], [[0, 3], [0, 3]]],
+    );
+}
+
+#[test]
+fn merged_tail_typing_and_history_follow_the_active_partition() {
+    let (_, mut s) = opened(repeated(3200));
+    assert_eq!(s.review_slice(0, 1).unwrap().total, 50);
+    for at in [301, 303] {
+        let step = s
+            .edit(Edit::text(Side::Target, at, at, "x".into()), false)
+            .unwrap();
+        assert_eq!(step.delta.changed_units, [100]);
+        assert!(!step.delta.structural_change);
+        let r = step.review.unwrap();
+        assert_eq!(r.window_count, 50);
+        assert!(!r.window_structural_change);
+        assert_eq!(r.changed_windows, [1]);
+    }
+    s.review_range(1800, false, 0, 1).unwrap();
+    assert_eq!(s.undo().unwrap().review.unwrap().changed_windows, [100]);
+    s.review_slice(0, 1).unwrap();
+    assert_eq!(s.redo().unwrap().review.unwrap().changed_windows, [1]);
+    let r = s.undo_to(0).unwrap().review.unwrap();
+    assert_eq!(r.changed_windows, [1]);
+    assert!(!r.window_structural_change);
+}
+
+#[test]
+fn insertion_on_a_shared_edge_extends_the_left_window() {
+    let (doc, mut s) = opened(json!({"op":"open","key":KEY,"source":"甲乙","target":"AB",
+        "units":[{"start":0,"end":1,"left":0,"right":1},{"start":1,"end":2,"left":1,"right":2}]}));
+    s.review_range(8, false, 0, 2).unwrap();
+    let step = s
+        .edit(Edit::text(Side::Target, 1, 1, "x".into()), false)
+        .unwrap();
+    assert_eq!(step.delta.changed_units, [0]);
+    let r = step.review.unwrap();
+    assert_eq!(r.changed_windows, [0]);
+    assert!(!r.window_structural_change);
+    let (doc, _) = execute(
+        Some(&doc),
+        r#"{"op":"edit","edits":[{"side":"target","start":1,"end":1,"text":"x"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        json!(s.review_range(8, false, 0, 2).unwrap()),
+        read(
+            &doc.unwrap(),
+            json!({"op":"review_slice","limit":8,"merge":false,"from":0,"to":2})
+        )
+    );
+}
+
+#[test]
+fn split_units_keep_untouched_fragments_and_report_repacking() {
+    let body = vec!["甲乙丙丁。"; 80].join("\n");
+    let n = body.chars().count();
+    let (doc, mut s) = opened(json!({"op":"open","key":KEY,"source":body,"target":body,
+        "units":[{"start":0,"end":n,"left":0,"right":n,"human":true}]}));
+    let view = s.review_range(8, true, 0, 80).unwrap();
+    assert_eq!(view.total, 80);
+    let at = view.pairs[37].target.core_start + 2;
+    let step = s
+        .edit(Edit::text(Side::Target, at, at, "🌙".into()), false)
+        .unwrap();
+    assert_eq!(step.delta.changed_units, [0]);
+    let r = step.review.unwrap();
+    assert_eq!(r.window_count, 80);
+    assert_eq!(r.changed_windows, [37]);
+    assert!(!r.window_structural_change);
+    s.undo().unwrap();
+    assert_eq!(
+        json!(s.review_range(8, true, 0, 80).unwrap()),
+        read(
+            &doc,
+            json!({"op":"review_slice","limit":8,"from":0,"to":80})
+        )
+    );
+
+    let (_, mut s) = opened(repeated(3));
+    assert_eq!(s.review_range(8, true, 0, 3).unwrap().total, 1);
+    let step = s
+        .edit(Edit::text(Side::Target, 2, 2, "x".into()), false)
+        .unwrap();
+    let r = step.review.unwrap();
+    assert!(!step.delta.structural_change);
+    assert!(r.window_structural_change);
+    assert_eq!(r.window_count, 2);
 }

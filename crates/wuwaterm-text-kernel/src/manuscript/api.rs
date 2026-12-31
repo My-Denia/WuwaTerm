@@ -160,33 +160,88 @@ impl Document {
             .is_some()
     }
 }
+#[derive(Clone, Serialize)]
+pub struct DeliveryItem {
+    pub index: usize,
+    pub id: Arc<str>,
+    pub source: Option<Span>,
+    pub target: Option<Span>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Span>,
+}
+
+#[derive(Clone, Default, Serialize)]
+pub struct DeliveryHints {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<DeliveryItem>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repeated: Option<DeliveryItem>,
+}
+
+#[derive(Clone, Serialize)]
+pub struct ManuscriptInfo {
+    pub id: Arc<str>,
+    pub count: usize,
+    pub inferred: bool,
+    pub segmented: bool,
+    pub linked: bool,
+    pub pending: bool,
+    pub resumable: bool,
+    #[serde(flatten)]
+    pub delivery: DeliveryHints,
+}
+
+impl Document {
+    pub(super) fn info_for(
+        &self,
+        items: Units,
+        segmented: bool,
+        linked: bool,
+        (pending, resumable, check): (bool, bool, Option<plan::DeliveryCheck>),
+    ) -> ManuscriptInfo {
+        let mut delivery = DeliveryHints::default();
+        if let Some(plan::DeliveryCheck { index, repeat }) = check {
+            let unit = items.at(index);
+            let item = DeliveryItem {
+                index,
+                id: unit.record.id.clone(),
+                source: core(&self.source, unit.s),
+                target: unit.t.and_then(|t| core(&self.target, t)),
+                focus: repeat,
+            };
+            if repeat.is_some() {
+                delivery.repeated = Some(item);
+            } else {
+                delivery.unchanged = Some(item);
+            }
+        }
+        ManuscriptInfo {
+            id: self.id.clone(),
+            count: items.len(),
+            inferred: self.inferred,
+            segmented,
+            linked,
+            pending,
+            resumable,
+            delivery,
+        }
+    }
+}
+
 fn next_with_delta(
     doc: Document,
     result: String,
     delta: Option<edit::EditDelta>,
 ) -> Result<(Option<Document>, String)> {
     let summary = doc.progress_summary();
-    let segmented = doc.segmented();
-    let mut info = json!({"id":&*doc.id,"count":doc.units.len(),"inferred":doc.inferred,"segmented":segmented,
-        "linked":summary.linked_count > 0,
-        "pending":summary.pending,"resumable":summary.resumable});
+    let mut info = json!(doc.info_for(
+        Units::Flat(&doc.units),
+        doc.segmented(),
+        summary.linked_count > 0,
+        (summary.pending, summary.resumable, summary.check)
+    ));
     if let Some(delta) = delta {
         info["delta"] = json!(delta);
-    }
-    if let Some(plan::DeliveryCheck { index, repeat }) = summary.check {
-        let unit = &doc.units[index];
-        let mut item = json!({
-            "index": index,
-            "id": &unit.record.id,
-            "source": core(&doc.source, unit.s),
-            "target": unit.t.and_then(|t| core(&doc.target, t)),
-        });
-        if let Some(span) = repeat {
-            item["focus"] = json!(span);
-            info["repeated"] = item;
-        } else {
-            info["unchanged"] = item;
-        }
     }
     Ok((Some(doc), format!("[{info},{result}]")))
 }
@@ -235,6 +290,7 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         return read(mapping.resolve()?);
     }
     let doc = current.ok_or(INVALID)?;
+    let items = Units::Flat(&doc.units);
     let mut new = doc.clone();
     let value = match action {
         Action::Open { .. } | Action::ReviewMap(_) | Action::ReviewPositions { .. } => {
@@ -244,47 +300,29 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
         Action::Save { draft } => {
             return Ok((None, format!("[null,{}]", doc.save(draft)?)));
         }
-        Action::Translations { ranges } => {
-            // Unassigned target text may cover any source in its gap. Only
-            // a known vacancy may be shown or written as an empty slot.
-            let mut plan = None;
-            return read(
-                ranges
-                    .into_iter()
-                    .map(|s| {
-                        let at = doc.translation(s)?;
-                        if at.is_empty()
-                            && !plan
-                                .get_or_insert_with(|| doc.plan(plan::View::Slots))
-                                .allows(core(&doc.source, s)?)
-                        {
-                            return None;
-                        }
-                        Some(at)
-                    })
-                    .collect::<Vec<_>>(),
-            );
-        }
-        Action::Asked => return read(doc.asked()),
-        Action::Preview { range, text } => return read(doc.preview(range, &text)),
+        Action::Translations { ranges } => return read(doc.translations(items, ranges)),
+        Action::Asked => return read(doc.asked(items)),
+        Action::Preview { range, text } => return read(doc.preview(items, range, &text)),
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
-        Action::Memory => return read(doc.memory()),
+        Action::Memory => return read(doc.memory(items)),
         Action::Focus { side, at } => return read(doc.focus(side, at)),
         Action::Reading { side, at } => return read(doc.reading(side, at)),
-        Action::Layout => return read(doc.layout()),
+        Action::Layout => return read(doc.layout_for(items)),
         Action::Pairing => return read(doc.pairing()),
         Action::ReviewLinks => return read(doc.review_links()),
-        Action::Slots => return read(doc.slots()),
-        Action::Legacy => return read(doc.legacy_rows()),
+        Action::Slots => return read(doc.slots(items)),
+        Action::Legacy => return read(doc.legacy_rows(items)),
         Action::Receipts => return read(doc.receipts()),
-        Action::Receipt { start } => return read(doc.receipt(start)),
+        Action::Receipt { start } => return read(doc.receipt(items, start)),
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
             return next(new, encode(writes)?);
         }
         Action::ReviewKeys { ranges } => return read(doc.review_keys(ranges)),
-        Action::TermGroups(terms) => return read(terms.project(doc)?),
-        Action::Review { limit, merge } => return read(doc.review(limit, merge)?),
+        Action::TermGroups(terms) => return read(terms.project(doc, items)?),
+        Action::Review { limit, merge } => {
+            return read(doc.review(items, doc.segmented(), limit, merge)?);
+        }
         Action::ReviewSlice {
             segment_limit,
             limit,
@@ -326,13 +364,13 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             fields.remove("target_non_ws_chars");
             return read(stats);
         }
-        Action::Edited { source, target } => return read(doc.edited(source, target)),
+        Action::Edited { source, target } => return read(doc.edited(items.iter(), source, target)),
         Action::Protection {
             range,
             count,
             listed,
         } => {
-            return read(doc.projection(range, count, listed));
+            return read(doc.projection(items, range, count, listed));
         }
         Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
@@ -350,8 +388,8 @@ pub fn execute(current: Option<&Document>, input: &str) -> Result<(Option<Docume
             }
             new.align(pairs, "align")?;
         }
-        Action::Overview => return read(doc.overview()),
-        Action::Plan { split } => return read(doc.detailed_plan(split)),
+        Action::Overview => return read(doc.overview(items)),
+        Action::Plan { split } => return read(doc.detailed_plan(items, split)),
         Action::Mark { ranges, over } => new.mark(ranges, over)?,
         Action::Land {
             range,

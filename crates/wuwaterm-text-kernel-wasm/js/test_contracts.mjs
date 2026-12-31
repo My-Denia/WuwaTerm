@@ -49,7 +49,14 @@ for (let i = 0; i < 20; ++i) {
   assert.equal(session.focus("target", 2).index, 0);
   assert.deepEqual(session.reading("source", 1), [[0, 2], [0, 4]]);
   const [key] = session.reviewKeys();
-  assert.deepEqual(session.editText("target", 0, 0, "🌙").delta.changed_units, [0]);
+  assert.equal(session.info().linked, true);
+  assert.equal(session.overview().insert, false);
+  assert.deepEqual(session.deliveryCheck(), {});
+  assert.deepEqual(session.reviewKeysForRanges([[[0, 2], [0, 4]], [[1, 2], [0, 4]]]), [key, null]);
+  assert.deepEqual(session.reviewKeysForRanges([]), []);
+  const step = session.editText("target", 0, 0, "🌙");
+  assert.deepEqual(step.delta.changed_units, [0]);
+  assert.deepEqual(step.review, { changed_windows: [0], window_count: 1, window_structural_change: false });
   assert.equal(session.unitStats().target_non_ws_chars, 5);
   assert.equal(session.reviewSlice(0, 1).pairs[0].target.end, 5);
   assert.notEqual(session.reviewKeys()[0], key);
@@ -60,6 +67,19 @@ for (let i = 0; i < 20; ++i) {
   session.free();
   assert.throws(() => session.undo(), WuwaTermKernelError);
 }
+
+const original = "同".repeat(32);
+const copied = kernel.openManuscriptSession({
+  ...openDocument, source: original, target: original,
+  units: [{ start: 0, end: 32, left: 0, right: 32, drafted: true }],
+});
+assert.deepEqual(copied.deliveryCheck().unchanged.source, [0, 32]);
+assert.deepEqual(copied.deliveryCheck().unchanged, copied.info().unchanged);
+copied.editText("target", 32, 32, "!");
+assert.deepEqual(copied.deliveryCheck(), {});
+copied.undo();
+assert.equal(copied.deliveryCheck().unchanged.index, 0);
+copied.free();
 
 // 1. Version metadata
 const ver = kernel.version();
