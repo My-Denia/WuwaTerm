@@ -1274,7 +1274,7 @@ class SentenceTranslator:
         )
         # An answer with lock placeholders is not readable before it is restored.
         draft_kwargs: dict[str, Any] = (
-            {"on_content": DraftFeed(on_draft)}
+            {"on_delta": DraftFeed(on_draft)}
             if on_draft is not None and not unit.locked.locks
             else {}
         )
@@ -1917,7 +1917,7 @@ class SentenceTranslator:
         knowledge_revision: str | None = None,
         domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
         llm_config: LlmRuntimeConfig | None = None,
-        on_content: Callable[[str], None] | None = None,
+        on_delta: Callable[[str], None] | None = None,
     ) -> str:
         """One model call under the shared slot and the caller's guard.
 
@@ -2001,8 +2001,8 @@ class SentenceTranslator:
                 extra_kb_kwargs["knowledge_revision"] = knowledge_revision
             if domain_knowledge_render is not None:
                 extra_kb_kwargs["domain_knowledge_render"] = domain_knowledge_render
-            if on_content is not None:
-                extra_kb_kwargs["on_content"] = on_content
+            if on_delta is not None:
+                extra_kb_kwargs["on_delta"] = on_delta
             if self.llm_max_transient_retries > 0 and window is None:
                 extra_kb_kwargs["max_transient_retries"] = self.llm_max_transient_retries
             effective_config = self._resolve_llm_config(llm_config)
@@ -2355,17 +2355,16 @@ class SentenceTranslator:
         splitter = StreamingGroupSplitter(tuple(u.locked.locked_text for u in prepared.units))
         active_draft_group = -1
         draft_feed: DraftFeed | None = None
-        seen_len = 0
+        received_delta = False
         aborted_by_splitter = False
         post_task: asyncio.Task[str] | None = None
 
-        def _on_content(cumulative: str) -> None:
-            nonlocal seen_len, aborted_by_splitter, active_draft_group, draft_feed
-            if aborted_by_splitter or len(cumulative) <= seen_len:
+        def _on_delta(piece: str) -> None:
+            nonlocal received_delta, aborted_by_splitter, active_draft_group, draft_feed
+            if aborted_by_splitter:
                 return
-            delta = cumulative[seen_len:]
-            seen_len = len(cumulative)
-            for g_idx, raw_slice in splitter.feed(delta):
+            received_delta = True
+            for g_idx, raw_slice in splitter.feed(piece):
                 on_group(g_idx, raw_slice)
             if splitter.aborted:
                 aborted_by_splitter = True
@@ -2373,11 +2372,13 @@ class SentenceTranslator:
                     post_task.cancel()
                 return
             if on_draft is not None and splitter.committed_count < len(prepared.units):
-                cur_g, cur_raw = splitter.current_group_draft()
+                cur_g = splitter.committed_count
                 if cur_g != active_draft_group or draft_feed is None:
                     active_draft_group = cur_g
                     draft_feed = DraftFeed(partial(on_draft, cur_g))
-                draft_feed(cur_raw)
+                    # Confirmation can lag behind the start of this group.
+                    piece = splitter.current_group_draft()[1]
+                draft_feed(piece)
 
         try:
             if op_budget is not None:
@@ -2426,7 +2427,7 @@ class SentenceTranslator:
                                 extra_body=dict(spec.extra_body) if spec.extra_body else None,
                                 timeout_seconds=attempt_timeout,
                                 max_transient_retries=0,
-                                on_content=_on_content,
+                                on_delta=_on_delta,
                                 **cfg_kwargs,
                             )
                         )
@@ -2443,7 +2444,7 @@ class SentenceTranslator:
                             raise
                     if aborted_by_splitter or splitter.aborted:
                         return splitter.committed_count, "misaligned", None
-                    if seen_len == 0 and content:
+                    if not received_delta and content:
                         for g_idx, raw_slice in splitter.feed(content):
                             on_group(g_idx, raw_slice)
                         if splitter.aborted:
@@ -2559,7 +2560,7 @@ async def _call_llm_async(
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
-    on_content: Callable[[str], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> str:
     cfg_kwargs: dict[str, Any] = (
         {"llm_config": llm_config} if llm_config is not None else {}
@@ -2598,7 +2599,7 @@ async def _call_llm_async(
             knowledge_revision=knowledge_revision,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
-            on_content=on_content,
+            on_delta=on_delta,
             **cfg_kwargs,
         )
     scoped_attempt_timeout = (
@@ -2629,7 +2630,7 @@ async def _call_llm_async(
             knowledge_revision=knowledge_revision,
             domain_knowledge_render=domain_knowledge_render,
             max_transient_retries=max_transient_retries,
-            on_content=on_content,
+            on_delta=on_delta,
             **cfg_kwargs,
         )
 
@@ -2653,7 +2654,7 @@ async def _call_llm_async_with_client(
     domain_knowledge_render: CompactDomainKnowledgeRender | None = None,
     max_transient_retries: int = 0,
     llm_config: LlmRuntimeConfig | None = None,
-    on_content: Callable[[str], None] | None = None,
+    on_delta: Callable[[str], None] | None = None,
 ) -> str:
     """One translation POST, with the prompt this request's references need.
 
@@ -2748,8 +2749,8 @@ async def _call_llm_async_with_client(
                 if max_transient_retries > 0
                 else {}
             )
-            if on_content is not None:
-                retry_kwargs["on_content"] = on_content
+            if on_delta is not None:
+                retry_kwargs["on_delta"] = on_delta
             content = await llm_transport.post_chat_completion(
                 client,
                 [dict(message) for message in spec.messages],
