@@ -5,6 +5,32 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## 1.0.22 - 2026-12-31
+
+- **Upgrading from 1.0.21 requires a knowledge database rebuild.** Changes
+  to `curated_aliases.json` and `community_expressions.json` change the
+  builder's `kb_feature_fingerprint` (#1062). Use the 1.0.22 builder to
+  rebuild `knowledge.db` for game data 4.0.0. Both `SCHEMA_VERSION` and
+  `KB_SCHEMA_VERSION` are unchanged. You can reuse a verified `terms.db`.
+  Before switching, run all four checks in `scripts/` on the candidate pair:
+  `verify_db.py`, `verify_knowledge_db.py`, `verify_exact_hits.py` and
+  `verify_seed_terms.py`.
+- Only game context triggers the shorthand 守岸. 排轴 remains available
+  for Chinese-to-English lookup without forcing “rotation” to translate
+  as 排轴. Rejected phrases no longer hide valid matches inside them,
+  and nested matches cannot corroborate their enclosing phrase (#1062).
+- API environment parsing and startup validation now share the same numeric
+  setting definitions (#1059).
+- Native Python wheel 0.4.26 adds incremental manuscript progress tracking,
+  a shared target-order index, minimal edit deltas (`delta`), `review_slice`
+  and `unit_stats`. The Rust kernel also consolidates text scanners (#1061).
+  Its `wuwaterm-text-kernel::tm` module now handles personal translation
+  memory through PyO3 `tm_dispatch` and WASM (#1063).
+- The installer and contracts pin `web-v1.1.16` (`3d4b9054`). The browser
+  and self-hosted SQLite service use the same Rust WASM translation memory
+  rules and default to a similarity threshold of 0.35 for few-shot examples.
+  Reading invalid memory rows returns HTTP 503 on self-hosted Web (#1064).
+
 ## 1.0.21 - 2026-12-31
 
 - **Upgrade the runtime only from 1.0.20.** The schema and builder
