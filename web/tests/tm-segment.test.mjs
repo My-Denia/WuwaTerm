@@ -175,18 +175,18 @@ test('inspection matches the selected live delivery, never its identical neighbo
 test('the memory panel uses only the delivery for this occurrence, even beside an identical pair', () => {
   const both = take(take(fresh('甲\n\n甲'), 0, 'A'), 1, 'A');
   const at = (draft, offset) => resolveActiveSegment(draft, { kind: 'offset', side: 'target', offset });
+  const first = { receipt: at(both, 0).receipt };
   const second = at(both, 3);
   assert.ok(second.receipt);
   assert.notEqual(second.receipt, at(both, 0).receipt);
   const changed = edit(documentOf(both), 'source', 3, 4, '乙');
   const draft = fresh(changed.source, changed.target);
   setDocument(draft, changed);
-  assert.equal(at(draft, 0).receipt, at(both, 0).receipt);
+  assert.equal(at(draft, 0).receipt, first.receipt);
   assert.equal(at(draft, 3).targetOffsetUnaligned, true);
   assert.equal(resolveActiveSegment(draft, { kind: 'index', index: 1 }).receipt, null);
   assert.equal(draft.target, both.target);
 
-  const first = { receipt: at(both, 0).receipt };
   const parts = { [second.receipt]: second };
   for (const current of [both, draft, both]) {
     documentOf(current).restore();

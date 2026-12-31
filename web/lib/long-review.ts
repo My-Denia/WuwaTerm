@@ -1723,13 +1723,20 @@ export function prioritizeTargetedSegments(draft: Draft, state: TargetedReviewSt
   const { items } = segmentInputs(draft);
   const flagged: TargetedSegmentFlag[] = [];
   const results: TargetedReviewState['results'] = {};
+  // The previous partition is no longer readable after an edit. Resolve
+  // its already dispatched keys against the current, checkable windows.
+  const previous = state.draft;
+  const same = previous && sameOwnershipForPairing(draft, previous);
+  const prior = previous && !same && directionOf(previous) === directionOf(draft) ? reviewOrigins(previous).index : null;
+  const keys = prior ? reviewOrigins(draft).keys : [];
   let checked = 0;
   let unchecked = 0;
   items.forEach((item, index) => {
     const status = checkable(item);
     if (!status) return;
-    const sent = state.draft && resolveReviewWindow(draft, index, state.draft, status);
-    const hit = sent === null ? undefined : state.results[`s${sent}`];
+    const key = keys[index];
+    const sent = same ? index : key ? prior?.get(key) : undefined;
+    const hit = sent === undefined ? undefined : state.results[`s${sent}`];
     if (hit === undefined) { unchecked += 1; return; }
     results[`s${index}`] = hit;
     checked += 1;

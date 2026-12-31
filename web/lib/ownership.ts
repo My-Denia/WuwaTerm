@@ -117,6 +117,7 @@ export class Document {
     const { owner, step } = this;
     const handle = owner.handle;
     if (!handle) throw new Error('Closed manuscript');
+    if (owner.step === step && !this.current) throw new Error('Stale manuscript revision');
     if (owner.step > step) {
       owner.step = (owner.step === step + 1 ? handle.undo() : handle.undoTo(step)).step_id;
     }

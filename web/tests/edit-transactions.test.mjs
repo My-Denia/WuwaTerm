@@ -444,13 +444,14 @@ test('a repeated insertion moves the existing review suggestion with its aligned
   const semantic = emptySemantic();
   semantic.placed.push({ live: { source_span: null, target_span: draft.alignments[0].target, suggestion_span: null }, stale: false });
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic, importedBody: null });
+  const priorId = units(draft)[0].id;
   doc.editText('target', 'aaa', {
     typed: { base: draft.target, ranges: [{ from: 0, to: 0, insert: 'a' }] },
   });
   const state = doc.getSnapshot();
   const span = state.semantic.placed[0].live.target_span;
   assert.deepEqual(span, { start: 1, end: 2, text: 'a' });
-  assert.equal(units(state.draft)[0].id, units(draft)[0].id);
+  assert.equal(units(state.draft)[0].id, priorId);
   doc.dispose();
 });
 
@@ -503,12 +504,16 @@ test('52 typed characters use one native step and pending imports release their 
   const current = () => documentOf(doc.getSnapshot().draft);
   const handle = current().session;
   const start = handle.saveStateJson(true);
+  let first;
   for (let i = 0; i < MAX_UNDO + 2; i++) {
+    if (i === 1) first = current();
     const base = current().source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
+  assert.equal(first.step, current().step);
+  assert.throws(() => first.session, /Stale manuscript/);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);
   doc.undo();
   assert.equal(current().session, handle);

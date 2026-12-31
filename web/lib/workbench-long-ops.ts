@@ -135,10 +135,9 @@ export async function runTargetedReview(
       const now = host.getState().draft;
       const batch = now === draft ? planned : {
         ...planned,
-        segments: planned.segments.filter(({ segment_id }) => {
+        segments: planned.segments.filter(({ segment_id, target }) => {
           const i = Number(segment_id.slice(1));
-          const status = segmentInputs(draft).items[i]?.pair.status;
-          return (status === 'ready' || status === 'untranslated') && resolveReviewWindow(draft, i, now, status) !== null;
+          return resolveReviewWindow(draft, i, now, target ? 'ready' : 'untranslated') !== null;
         }),
       };
       if (!batch.segments.length) continue;
