@@ -1,5 +1,8 @@
 # ADR 0014: Private web presentation layer
 
+> Historical decision. Core retired the in-process UI after `v0.16.0`.
+> The [Web workspace](../web-workspace.md) now runs separately.
+
 - Status: **Accepted** (2026-08-19). [The ADR index](README.md) admits
   "Accepted decisions that shape the **running** system", and this record now
   describes one, so it belongs in that table and is listed there. The basis, in
@@ -17,7 +20,7 @@
      request log carrying owner web-layer requests dated 2026-08-16 — served on
      the authenticated path, and refused `401` without credentials. The edge
      block itself, with its rollback, is written down in
-     [docs/web-presentation-layer.md](../web-presentation-layer.md), the guide
+     [docs/web-presentation-layer.md](https://github.com/My-Denia/WuwaTerm/blob/v0.16.0/docs/web-presentation-layer.md), the guide
      that extends `docs/deployment.md` for this surface.
   3. **The owner directed the record to describe the running system.** The
      campaign goal issued 2026-08-19 requires the documentation set and this
@@ -546,6 +549,6 @@ the third presentation layer are in [the architecture map](../architecture.md);
 and this record is listed in [the ADR index](README.md). One item landed
 differently from the way it was written: the edge site block, its validation
 command and its rollback are in
-[docs/web-presentation-layer.md](../web-presentation-layer.md) — the guide that
+[docs/web-presentation-layer.md](https://github.com/My-Denia/WuwaTerm/blob/v0.16.0/docs/web-presentation-layer.md) — the guide that
 opens by declaring it extends `docs/deployment.md` — rather than inside
 `docs/deployment.md` itself.

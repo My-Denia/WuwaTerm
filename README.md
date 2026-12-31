@@ -32,7 +32,7 @@
 
 WuwaTerm is for anyone who reads or writes about Wuthering Waves across Chinese and English: fan translators, guide and wiki writers, and community admins.
 
-A general-purpose translator sees game names as ordinary words, so an official name can come back paraphrased, or rendered differently from one sentence to the next. WuwaTerm checks a dictionary built from the game's own text data first. When the whole query is a term, you get the dictionary's official string back byte for byte, with no model involved. When it is a sentence, the matching official terms are supplied to the model as references with their official renderings: English-to-Chinese uses soft references by default (checked deterministically afterwards; if that check finds defects and budget allows, at most one model correction retry is tried), and only hard-locked names and structural placeholders fail closed if altered.
+A general-purpose translator sees game names as ordinary words, so an official name can come back paraphrased, or rendered differently from one sentence to the next. WuwaTerm checks a dictionary built from the game's own text data first. When the whole query is a term, you get the dictionary's official string back byte for byte, with no model involved. For sentences, the model sees matching terms alongside their official translations. In English-to-Chinese translation, these are suggestions by default. The model can follow the context when a name is also an ordinary word.
 
 In a live 48-sample same-model paired evaluation using `deepseek-v4.1-flash` (Core `v0.22.0` with `3.8.0` `terms.db` + `knowledge.db`, matched `temperature=0` and reasoning settings; [full report](docs/eval/same-model-deepseek-v4.1-flash-20261213.md)):
 
@@ -55,7 +55,7 @@ Paired outcomes: `12` wins, `2` losses (both `en->zh` fail-closed `missing_place
 ## What you can do
 
 - **Look up a term in either direction.** Type Chinese or English and get the official pair. Short romanised queries such as `shenghai` can also match by pinyin.
-- **Translate a sentence with the dictionary's terms.** The direction is detected from the script, or you choose it. Official terms are supplied to the model with their translations as references — soft references for English-to-Chinese by default, checked deterministically afterwards, with at most one budget-gated model correction retry tried when defects are found and kept only if the defect count strictly decreases, while only hard-locked names and structural placeholders fail closed when altered. A surface that is also an ordinary word is not forced to its official sense; its rendering follows the sentence context.
+- **Translate a sentence with the dictionary’s terms.** WuwaTerm detects the direction, or you can choose it. Skipping a suggested term or using different wording does not trigger a retry. For English-to-Chinese translation, Core can try once to restore missing paragraphs, ordinary placeholders, damaged inline tags or text missing from HTML. For Chinese-to-English translation, this repair covers broken tag pairs only. Core rejects results that cannot restore hard-locked names or protected structures.
 - **Review a translation you already have.** Paste the source and your translation; WuwaTerm shows which official terms are confirmed and which need a look, and offers the official pair for each. It checks terminology only, not sentence meaning, and never calls a model.
 - **Ask about the world behind the names.** A lightweight companion knowledge database (about 39 MiB, built by default on a self-hosted install) answers entity questions with source provenance, bilingual context and one-hop relations. If the file is missing or stale, the API says so and keeps answering from the dictionary.
 - **Pick up where you left off.** The review workbench downloads your draft as a manuscript file on your own computer, and you import it later to continue. The page cannot confirm the download reached disk. Ordinary leave and refresh ask first when the work cannot be restored from the manuscript imported in this visit. A crash or forced quit can still discard the page. There are no accounts and no cloud copy of your manuscript.
@@ -127,7 +127,7 @@ There is no shared public bot. The bot is its own product in [WuwaTerm-Telegram]
 | `/tr Echo` | `声骸` |
 | `/tr --to en 今汐装备了声骸` | the sentence in English with official terms |
 
-Commands, group authorization and linked-channel auto-translation are covered in [Telegram Behavior](docs/telegram-behavior.md).
+Commands, group authorization and linked-channel auto-translation are covered in [Telegram Behavior](https://github.com/My-Denia/WuwaTerm-Telegram).
 
 ### HTTP API
 
@@ -139,7 +139,7 @@ Versioned `/v1` routes cover terms, translations (with opt-in `prompt_references
 | --- | --- | --- |
 | [Public Beta Site](docs/sites.md) | [Self-Hosting](docs/self-hosting.md) | [Contributing](CONTRIBUTING.md) |
 | [Windows client](https://github.com/My-Denia/WuwaTerm-Windows) (in Chinese) | [Support Matrix](docs/support-matrix.md) | [Architecture](docs/architecture.md) |
-| [Telegram Behavior](docs/telegram-behavior.md) | [Data Refresh](docs/data-refresh.md) | [Decision records](docs/adr/README.md) |
+| [Telegram Behavior](https://github.com/My-Denia/WuwaTerm-Telegram) | [Data Refresh](docs/data-refresh.md) | [Decision records](docs/adr/README.md) |
 | [Privacy and LLM](docs/privacy-and-llm.md) | [HTTP API contract](docs/api/openapi.json) | [Validation](docs/validation.md) |
 
 Every guide is listed in the [documentation index](docs/README.md).

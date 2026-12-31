@@ -255,7 +255,7 @@ translation logic of its own.
 
 | Presentation | Responsibility | Module |
 |--------------|----------------|--------|
-| Routes | `/v1/translations`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
+| Routes | `/v1/translations`, `/v1/documents/translations`, `/v1/terms`, `/v1/terms/localized`, `/v1/terms/official-collisions`, `/v1/meta`, `/v1/dictionary`, `/v1/capabilities`, `/v1/knowledge/query`, `/v1/knowledge/inspect`, `/v1/reviews`, `/v1/reviews/targets`, `/v1/reviews/repair-preview`, `/v1/semantic-reviews`, `/v1/structure-checks`, `/v1/auth/status`, `/healthz`, `/readyz`, the non-contract `GET /metrics` (off by default, loopback only, excluded from the published document), and the managed-only `/v1/local/*` control surface (never in the published document) | `src/wuwaterm_api/routes/` (`system`, `dictionary`, `translate`, `documents`, `review`, `local_control`) |
 | Request guards | Device verification and revocation windows, the three per-device rate-limit windows, the model-call budget guard, the bounded credential pool, request feature headers and the capability checks | `src/wuwaterm_api/dependencies.py` |
 | Request record | The server-minted correlation id and the one sanitized completion record per request | `src/wuwaterm_api/request_record.py` |
 | Wire models | Published request/response bodies, their validators and the pure wire projection helpers | `src/wuwaterm_api/schemas.py` |
@@ -299,13 +299,13 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `entity_scope`, `fuzzy_index`, `knowledge_db`, `knowledge_inspect`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
 | Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application`, `document_translation`, `document_selection` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Presentation (chat) | *(retired from Core; standalone `WuwaTerm-Telegram`)* | — |
-| Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; standalone `WuwaTerm-Web`) | everything in `wuwaterm` except the six allowlisted modules below; the Telegram SDK |
+| Presentation (HTTP) | `wuwaterm_api.*` (in-process `wuwaterm_api.web` retired; Web runs separately from `web/`) | everything in `wuwaterm` except the six allowlisted modules below; the Telegram SDK |
 | Local state | `logging_utils`, `request_trace` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Storage | `db` | presentation / Telegram SDK; `build_pinyin` only inside write helpers (lazy) |
 | Builder | `builder`, `data_source`, `build_pinyin`, `knowledge_builder`, `corpus_builder`, `cancellation`, `knowledge_archive`, `knowledge_mining` | presentation / Telegram SDK |
@@ -409,7 +409,7 @@ reach `lookup` or `sentence` directly could grow a second, divergent pipeline
 without anyone noticing, which is exactly what a second
 surface is most likely to do.
 
-The fifth entry is an instrument, not a way in. `request_trace` holds the
+`request_trace` holds the
 per-request stage timings (`llm_slot_wait`, `llm_post`), strategy/thinking/budget
 counters (`llm strategy` summary logs), and the in-process `RuntimeMetrics`
 aggregator read by `app.state.metrics`; the stages are opened by `sentence` and
@@ -515,9 +515,11 @@ complete delivery. In `en->zh` that means fewer paragraphs than the source, a
 lost ordinary placeholder, a lost or broken tag, or HTML structure that came
 back without words; `zh->en` repairs broken paired tags. A completely blank
 answer fails at once in both directions. A lock placeholder that did not survive has its own
-bounded retry, which draws on the same corrective slot. Wording never starts a
-call: official names, numbers and extra paragraphs are left as the model wrote
-them, and so is a gender switch such as `{Male=his;Female=her}`, whose values
+bounded retry, which draws on the same corrective slot. A missed soft
+reference or a different term rendering never triggers repair
+([ADR 0029](adr/0029-evidence-ledger-and-structured-domain-knowledge.md)).
+Official names, numbers and extra paragraphs do not trigger repair either.
+The same applies to a gender switch such as `{Male=his;Female=her}`, whose values
 are text to translate. The retry repeats the segment's whole first request
 (locks, references, context, knowledge base, thinking mode), adds the draft and
 its defects, and restores the locks before the answer is judged; an answer that
@@ -529,7 +531,8 @@ store it in the translation cache, so translating the same text again asks the
 model again.
 
 **Document translation.** One Core iterator handles unit selection,
-streaming batching and context across a document.
+streaming batches and context across a document. If alignment fails, Core
+keeps committed groups, retries the affected group alone, then resumes batching.
 It plans 1,800-scalar `segmentation-v1` units,
 batches contiguous pending newline-separated plain units into one streaming
 call up to 11,000 scalars (bounded by `max_units`), validates alignment
@@ -573,38 +576,8 @@ game context so non-game prose stays clean). Strict-fragment alias candidates (f
 dossier fields, and the `Text register: dialogue` prompt are retired; the
 `en->zh` abbreviation clause is narrowed to technical abbreviations only.
 
-Observed edges (static imports among shipped modules):
+Runtime boundaries:
 
-- `wuwaterm_api` → `wuwaterm.application` (pipeline, translator factory,
-  lookup entry points, error codes) from `app.py`, `dependencies.py`,
-  `errors.py`, `schemas.py` and the route modules; `wuwaterm.logging_utils`
-  (`redact_id`) from `dependencies.py`, `request_record.py` and the route
-  modules; `wuwaterm.request_trace` (start/reset the per-request stage trace,
-  render its fields) from `app.py`, `dependencies.py`, `request_record.py` and
-  the route modules; and `wuwaterm.translation_policy`
-  (`LLM_INPUT_CHAR_LIMIT`) from `app.py` and the route modules. The boundary
-  guard permits those four modules plus `models`, and nothing beyond the five.
-- `sentence` → `request_trace` (open the model-slot stage and record the
-  direction), so the slot wait and the POST are timed by the layer that runs
-  them; `llm_transport` → `request_trace` for the POST stage. Both edges are
-  no-ops when no HTTP request is being traced (such as offline CLI runs or
-  external library callers).
-- `sentence` → `translation_plan` → `term_preparation`, `text_spans`, `cjk_span`, `semantic_review_contract`, `llm_transport`;
-- `sentence` → `lookup`, `normalize`, `protected_text`, `term_matching`,
-  `term_preparation`, `httpx` (with zero presentation or Telegram SDK imports).
-- `term_preparation` → `term_matching`, `cjk_span`, `protected_text`,
-  `skill_references`; `review` → `single_char_context`
-  (only for the opt-in `review-v2` feature `ambiguous-mention-v1`);
-  `single_char_context` → `cjk_span` (request-local evidence for ambiguous
-  one-character mentions; standard library otherwise); `term_matching` → `cjk_span`, `constants`,
-  `english_plural`, `models`, `name_boundary`, `term_classification` (no `lookup` or `db`);
-  `name_boundary` → `cjk_span`, `models` (plus its packaged table);
-  `knowledge_runtime` → `term_preparation` (`without_cut_names` only);
-  `term_classification` → `constants`, `models`, `normalize`;
-  `skill_references` → `cjk_span`, `models`;
-  `builder` → `term_matching` for both free-text exclusion measurements.
-- `lookup` → `db` (read helpers), `models`, `name_boundary`, `normalize`,
-  `constants`, `term_classification`.
 - `db.insert_records` lazily imports `build_pinyin` (builder-only dependency).
 - Runtime image refuses `bot` and `build-db` and excludes builder tooling,
   serving `api` and `device` commands only
@@ -782,7 +755,7 @@ likely product/ops changes:
 | Private overlay network instead of the public route | Evidence of unwanted traffic on the route; a decision that the surface should not be public; a second machine that also needs access ([ADR 0012](adr/0012-client-transport-selection.md)) |
 | Multi-user / a principals table | A second human user, or per-user quotas. Today the device id IS the principal id |
 | Shared cross-process LLM budget | A second client machine, an observed breach of the model account's limits, or more than one instance of the API — see [cost topology](#cost-topology-budgets-are-per-process) |
-| Web admin console | Operators need bulk allowlist/audit or device management over HTTP; multi-owner RBAC. Standalone `WuwaTerm-Web` (which replaced the retired in-process private web layer) holds no administration capability and cannot issue/revoke devices or authorize Telegram chats |
+| Web admin console | Operators need bulk allowlist/audit or device management over HTTP; multi-owner RBAC. The [Web workbench](../web) holds no administration capability and cannot issue/revoke devices or authorize Telegram chats |
 | Multi-instance / external state | Sustained load exceeds one process **and** the delivery model is redesigned |
 | Postgres / Redis / queue | State or job volume exceeds single-host SQLite operational comfort; multi-host deploy becomes a requirement |
 | Public or third-party API clients | Anyone but the owner needs access, which changes rate limits, abuse handling and the identity model together |
@@ -794,7 +767,7 @@ Until those triggers are real, adding the machinery would be ceremony.
 | Supported | Unsupported |
 |-----------|-------------|
 | Single VPS, Compose, one Core API container (`wuwaterm-api`) bound to loopback, published by a path route on the operator's existing HTTPS ingress | The API binding a public interface, a second open port, multi-replica HA, or answering `/v1` without a device credential |
-| Standalone [WuwaTerm-Web](https://github.com/My-Denia/WuwaTerm-Web) (deployed via `./deploy/setup.sh --with-web` or hosted separately) calling `/v1` with a Core device token | Re-enabling the retired in-process `/wuwaterm-web` sub-app on Core `main` (roll back to `v0.16.0` if needed) |
+| [Web workbench](../web) (deployed via `./deploy/setup.sh --with-web` or hosted separately) calling `/v1` with a Core device token | Re-enabling the retired in-process `/wuwaterm-web` sub-app on Core `main` (roll back to `v0.16.0` if needed) |
 | Standalone [WuwaTerm-Telegram](https://github.com/My-Denia/WuwaTerm-Telegram) (deployed via `./deploy/setup.sh --with-telegram`) calling `/v1` with a Core device token | Running the retired inline Core `wuwaterm-bot` alongside current Core `main`, multi-token sharding, or active-active bot polling |
 | `data/terms.db` RO in `wuwaterm-api` + `state-api/` RW to `wuwaterm-api` only | Runtime writing game TextMaps or self-promoting DB; cross-surface state sharing |
 | One owner, devices registered by the operator | Multi-tenant accounts, self-service registration, public sign-up |

@@ -9,7 +9,7 @@
   [ADR 0018](0018-semantic-review.md),
   [ADR 0019](0019-document-context-and-human-precedents.md),
   [ADR 0020](0020-held-out-usability-evaluation.md),
-  [H3 & Raw Baseline Protocol](../eval/h3-and-raw-baseline-protocol.md),
+  [H3 & Raw Baseline Protocol](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/h3-and-raw-baseline-protocol.md),
   [Privacy and LLM](../privacy-and-llm.md)
 
 ## Problem
@@ -35,7 +35,7 @@ layer addresses two recurring gaps observed in `MY-380` and `H1`:
 Solving these without compromising `ADR 0017`, `ADR 0018`, `ADR 0019`, or
 [Privacy and LLM](../privacy-and-llm.md) requires separating local user
 terminology from official game data and sentence translation memory, and gating
-any Core engine changes on the frozen [H3 evaluation protocol](../eval/h3-and-raw-baseline-protocol.md).
+any Core engine changes on the frozen [H3 evaluation protocol](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/h3-and-raw-baseline-protocol.md).
 
 ## Decision
 
@@ -115,7 +115,7 @@ A minimal, portable UTF-8 JSON format shared across `WuwaTerm-Windows`,
 
 ## Companion Core Engine Next-Step Research Design
 
-*(Cross-references `MY-380`, `MY-18`, `MY-489`; gated on [H3 protocol](../eval/h3-and-raw-baseline-protocol.md) budget approval — **0 live LLM calls executed**.)*
+*(Cross-references `MY-380`, `MY-18`, `MY-489`; gated on [H3 protocol](https://github.com/My-Denia/WuwaTerm/blob/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval/h3-and-raw-baseline-protocol.md) budget approval — **0 live LLM calls executed**.)*
 
 1. **`zh->en` adaptive thinking (`WUWATERM_TRANSLATION_THINKING_ZH_EN=auto` candidate)**:
    - Mirror `select_en_zh_auto_thinking` and `RequestPolicy` in `src/wuwaterm/translation_plan.py`:

@@ -1,13 +1,10 @@
 # Evaluation records
 
-Dated evaluation and research records for Core. The harnesses listed under
-[Retired harnesses](#retired-harnesses) have been removed from the repository;
-their documents keep the measured numbers and command lines, except the
-concluded probe studies, which are reduced to the summaries below.
+Core release checks, measured outcomes and [retired harnesses](#retired-harnesses).
 
 ## Product delivery
 
-[Core 1.0.17 release checks](delivery-acceptance-20261229.md) cover upgrade
+[Core 1.0.17 and 1.0.18 release checks](delivery-acceptance-20261229.md) cover upgrade
 and recovery, missing or repeated passages, site quota and Windows editing.
 
 ## Same-model paired evaluation records
@@ -91,22 +88,7 @@ history at commit `2012e15a`:
   and `.github/workflows/historical-replay.yml` (manual evidence replay whose
   recorded results remain in [historical-replay.md](historical-replay.md))
 
-The H3 protocol, paired usability judging, p2 translation-quality validation,
-q7/q8 candidate planning, paragraph-layout replay, structure numeric-fact and
-number-attribution measurement, and the semantic-review scoring harness were
-offline research tools. Their scripts and tests were removed once the studies
-they supported concluded:
-
-- `scripts/eval_h3.py`, `scripts/eval_h3_corpus.py`,
-  `scripts/eval_h3_export.py`, `scripts/eval_h3_tree_diff.py`
-- `scripts/eval_usability.py`, `scripts/eval_p2_translation_quality.py`,
-  `scripts/eval_semantic.py`, `scripts/eval_structure_checks.py`
-- `scripts/build_q7_eval_manifest.py`,
-  `scripts/verify_paragraph_regroup.py`
-
-The documents in this directory keep their measured numbers and the command
-lines used to produce them. Those commands no longer run; the scripts remain in
-git history at tag `v0.19.0` and earlier.
+[Archived protocols and plans](https://github.com/My-Denia/WuwaTerm/tree/5e11cc45fa9ac33ca6c8f99f1c70b13d714b3169/docs/eval) cover H3, usability, p2, q7/q8, layout and latency. The retired scripts are in Git history at `v0.19.0` and earlier. The [number attribution study](structure-attribution-candidates.md) documents the signal used by targeted review.
 
 What shipped from that research is still in Core: `wuwaterm.structural_checks`,
 `wuwaterm.attribution_candidates`, `wuwaterm.semantic_review` and the frozen
