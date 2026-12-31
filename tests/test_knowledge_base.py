@@ -4692,6 +4692,8 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
             {"Id": f"PropertyIndex_{sid}_Name", "Content": pair[index]}
             for sid, pair in pairs.items()
         ] + [{
+            "Id": "Role_1505_Name", "Content": ("守岸人", "Shorekeeper")[index],
+        }, {
             "Id": "InstanceDungeon_308060_MonsterTips",
             "Content": ("全属性伤害提升40%", "40% All-Attribute DMG Bonus")[index],
         }])
@@ -4699,6 +4701,9 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
     assert [e.entity_id for e in minimal] == ["property:all_attribute_bonus"]
     _write_json(tmp_path / "BinData/property/propertyindex.json", [
         {"Id": sid, "Name": f"PropertyIndex_{sid}_Name"} for sid in pairs
+    ])
+    _write_json(tmp_path / "BinData/role/roleinfo.json", [
+        {"Id": 1505, "RoleType": 1, "Name": "Role_1505_Name"},
     ])
     entities, aliases, _, _ = extract_knowledge_records(tmp_path)
     explicit, *_ = extract_knowledge_records(tmp_path, curated_aliases=load_curated_aliases())
@@ -4716,8 +4721,15 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
                 "WHERE entity_type IN ('property', 'community_expression') OR surface = 'ER'"
             ).fetchone() == (0,)
     with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        def prompt_pairs(text: str):
+            raw = reader.query(text, prose_translation=True, prompt_injection=True)
+            return {(c.source_surface, c.en) for c in prepare_prompt_domain_knowledge_candidates(text, raw)}
+
+        assert not prompt_pairs("海风吹过渔村，老船长继续守岸观察潮汐变化。")
+        assert ("守岸", "Shorekeeper") in prompt_pairs("今汐和守岸一起打深塔")
+        assert prompt_pairs("七丘排轴") == {("排轴", "rotation")}
         for text in (
-            "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
+            "Tune Strain each rotation", "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
             "这次攻击危及生命。", "计算0+1的结果。", "S0R1", "凹分", "速切", "专武", "主C和副C",
             "quickswap rotation", "Energy Regen", "专武0+1，速切凹分",
             "失谐攻击", "谐度攻击", "偏谐专武", "排轴",
@@ -4732,7 +4744,7 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
             ("拉海洛全属性伤害提升", "property:all_attribute_bonus"),
             ("鸣潮0+1", "community:build"), ("Septimont S0R1", "community:build"),
             ("震谐凹分", "community:score"), ("Lahai-Roi quickswap", "community:swap"),
-            ("Tune Strain rotation", "community:rotation"), ("鸣潮主C", "community:main"),
+            ("鸣潮主C", "community:main"),
             ("集谐副C", "community:sub"), ("鸣潮专武", "community:signature"),
             ("七丘排轴", "community:rotation"),
         ):
@@ -4882,6 +4894,39 @@ def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
         verify_knowledge_database(db, expected_terms_db_revision=revision)
 
 
+def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
+    from wuwaterm.knowledge_runtime import _official_phrase_candidates
+
+    path = tmp_path / "structured.db"
+    build_knowledge_database(
+        _write_structured_wutheringdata(tmp_path / "structured"), path,
+        terms_db_revision="a" * 64, source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
+            ("声优甲", "VA Alpha Beta Gamma", 0.98),
+            ("甲乙", "Alpha Beta", 0.95), ("乙丙", "Beta Gamma", 0.9),
+            ("新特殊回路", "New Special Circuit", 0.85), ("特殊回路", "Special Circuit", 0.92),
+        ])
+        conn.execute(
+            "INSERT INTO kb_surface_prior VALUES ('VA Alpha Beta Gamma', 'Latn', 'cv', 'cv_name', 0, 1, 0)"
+        )
+        conn.commit()
+    with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
+        def admitted(text: str):
+            hits = _official_phrase_candidates(reader, text, (), to_chinese=True)
+            return {c.en: c.matched_source_spans for c in prepare_prompt_domain_knowledge_candidates(text, hits)}
+
+        assert admitted("Wuthering Waves\n\nnew Special Circuit") == {"Special Circuit": ((21, 36),)}
+        assert reader.is_negative_shield("VA Alpha Beta Gamma") == "hard"
+        assert admitted("WuWa VA Alpha Beta Gamma") == {"Alpha Beta": ((8, 18),)}
+        assert admitted("WuWa VA Alpha Beta Gamma and Beta Gamma") == {
+            "Alpha Beta": ((8, 18),), "Beta Gamma": ((29, 39),),
+        }
+        assert admitted("WuWa New Special Circuit") == {"New Special Circuit": ((5, 24),)}
+
+
 def test_english_phrase_corroboration(tmp_path: Path):
     from wuwaterm.knowledge_runtime import _official_phrase_candidates
     from wuwaterm.translation_plan import assemble_domain_knowledge, find_surface_span
@@ -4893,6 +4938,7 @@ def test_english_phrase_corroboration(tmp_path: Path):
     )
     with closing(sqlite3.connect(path)) as conn:
         conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
+            ("新特殊回路", "New Special Circuit", 0.85),
             ("特殊回路", "Special Circuit", 0.8),
             ("无音回路", "Tacet Circuit", 0.9),
             ("矩阵拟态", "Matrix Mimic", 0.9),
@@ -4917,6 +4963,10 @@ def test_english_phrase_corroboration(tmp_path: Path):
         ) == {"Matrix Mimic"}
         assert not admitted("Use Tacet Circuits and tacet circuit")
         assert not admitted("Special Circuit and Special Circuits")
+        assert not admitted("New Special Circuit and New Special Circuit")
+        assert admitted("New Special Circuit and Special Circuit") == {
+            "New Special Circuit", "Special Circuit",
+        }
         assert not admitted("Special Circuits and Annual Report")
         assert not admitted("Special Circuits and matrix mimic")
         assert not admitted("Special Circuits.\n\nMatrix Mimic")
