@@ -711,3 +711,29 @@ def test_multi_batch_system_prompt_shares_long_static_prefix():
     assert EN_ZH_SINGULAR_PRONOUN_INSTRUCTION not in en2
     assert "Keep all placeholders exactly unchanged." in en1
     assert "Keep all placeholders exactly unchanged." not in en2
+
+
+def test_selected_address_disambiguates_only_speaker_references():
+    from wuwaterm.domain_knowledge import AtomicFact
+    from wuwaterm.translation_plan import assemble_domain_knowledge
+
+    text = "Elaine is called Detective in Wuthering Waves."
+    speaker = TermReference(
+        "Elaine", "伊莱", "Elaine", "speaker", (TermOccurrence(0, 6, "Elaine", 0, 0, 6),),
+    )
+    fact = AtomicFact(
+        "address", 1, "伊蕾因被称为警探", "favor_address", "伊蕾因", "Elaine",
+        (("elaine",),), ("Detective",),
+    )
+
+    def prompt(*refs: TermReference) -> str:
+        render = assemble_domain_knowledge(
+            source_text=text, to_chinese=True, references=refs, atomic_facts=(fact,),
+        )
+        plan = _plan(text, references=refs, to_chinese=True, domain_knowledge_render=render)
+        return _spec(plan).system_prompt
+
+    assert "Elaine = 伊莱 (speaker) / 伊蕾因 (speaker)" in prompt(speaker)
+    official = replace(speaker, category="resonator")
+    assert "Elaine = 伊莱 (speaker) / 伊蕾因" not in prompt(speaker, official)
+    assert "Elaine = 伊莱\n" in prompt(official)

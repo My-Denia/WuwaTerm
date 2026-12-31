@@ -1043,15 +1043,16 @@ def _prompt_candidate_has_domain_context(
     Every boundary-valid occurrence not covered by a confirmed locked/reference
     span or an admitted longer canonical official candidate must sit in a
     paragraph with a prompt-only curated domain marker, a confirmed strong
-    reference or another context-free canonical official candidate pair.
+    reference, another context-free canonical official candidate pair, or
+    two independent high-confidence English compound titles.
     Unconfirmed or uncertain scoped references from the global collision set
     never mask positions here. If any valid occurrence lacks local evidence,
     the whole global candidate line is dropped rather than partially applied
     to one paragraph, except that term-styled non-homograph compound
     ``official_phrase`` candidates may relax across paragraphs when the segment
     explicitly names the game (``WUWA_GAME_TITLE_PATTERNS``). The candidate's
-    own surface is blanked before marker scanning; own and weak candidate
-    surfaces never vouch for it. ``marked_paragraphs`` and ``names_game`` say
+    own surface is blanked before marker scanning. A lone title cannot
+    establish context. ``marked_paragraphs`` and ``names_game`` say
     what the unblanked text holds, so text without a marker is scanned once
     for all candidates.
     """
@@ -1083,6 +1084,8 @@ def _prompt_candidate_has_domain_context(
     allow_gloss_grounded = _is_gloss_grounded_alias(candidate)
     ungrounded_spans: list[tuple[int, int]] = []
     for index in sorted(spans_by_paragraph):
+        if index in evidence.corroborated:
+            continue
         paragraph = paragraphs[index]
         paragraph_start, paragraph_end = paragraph
         if any(
@@ -1938,14 +1941,14 @@ def evaluate_knowledge_admission(
         return KnowledgeAdmissionResult()
 
     if prompt_injection and evidence is None:
-        evidence = PromptEvidence(text, single_newline_paragraphs)
+        evidence = PromptEvidence(text, single_newline_paragraphs, category_candidates)
     norm_index = evidence.index if evidence else build_normalized_index(text)
     blocked_surfaces = tuple(s for s in (*locked_surfaces, *reference_surfaces) if s)
     blocked_norm = {
         norm for surface in blocked_surfaces if (norm := normalize_text(surface))
     }
     occupied = _occupied_spans(text, norm_index, blocked_surfaces)
-    domain_context = has_query_domain_context(
+    domain_context = bool(evidence and evidence.corroborated) or has_query_domain_context(
         text,
         raw_candidates,
         locked_surfaces=locked_surfaces,
@@ -2539,7 +2542,9 @@ class AtomicFact:
 class PromptEvidence:
     """Request-local evidence shared by lexical and atomic admission."""
 
-    def __init__(self, text: str, single_newline_paragraphs: bool):
+    def __init__(
+        self, text: str, single_newline_paragraphs: bool, candidates: Iterable[object] = (),
+    ):
         self.text = text
         self.index = build_normalized_index(text)
         self.paragraphs = paragraph_spans(text, single_newline_paragraphs=single_newline_paragraphs)
@@ -2547,6 +2552,7 @@ class PromptEvidence:
             has_wuwa_domain_marker(text[a:b], prompt_only=True) for a, b in self.paragraphs
         )
         self._spans: dict[str, tuple[tuple[int, int], ...]] = {}
+        self.corroborated = self._corroborated_paragraphs(candidates)
 
     def spans(self, forms: Sequence[str]) -> tuple[tuple[int, int], ...]:
         result: set[tuple[int, int]] = set()
@@ -2555,6 +2561,38 @@ class PromptEvidence:
                 self._spans[form] = _full_surface_name_spans(self.text, self.index, form)
             result.update(self._spans[form])
         return tuple(sorted(result))
+
+    def _corroborated_paragraphs(self, candidates: Iterable[object]) -> set[int]:
+        """Count independent English titles, never repeated or nested mentions."""
+        hits: dict[int, dict[str, tuple[int, int]]] = {}
+        for c in candidates:
+            if (
+                not isinstance(c, DomainKnowledgeCandidate)
+                or c.entity_type != "official_phrase"
+                or c.evidence_tier != "exact_surface"
+                or c.score < 1.80  # Runtime ranks phrases by 1 + Dice + a tiny support tie-break.
+                or has_cjk(c.source_surface)
+                or len(_TERM_WORD_RE.findall(c.en)) < 2
+            ):
+                continue
+            key = normalize_text(c.en)
+            for a, b in self.spans(surface_forms(c.en, c.entity_type)):
+                if not _is_term_styled_compound_official_phrase(self.text, c, ((a, b),)):
+                    continue
+                for i, (start, end) in enumerate(self.paragraphs):
+                    if start <= a and b <= end:
+                        # Only the earliest end and latest start can prove separation.
+                        titles = hits.setdefault(i, {})
+                        first_end, last_start = titles.get(key, (b, a))
+                        titles[key] = min(first_end, b), max(last_start, a)
+                        break
+        return {
+            i for i, titles in hits.items()
+            if any(
+                key != other and end <= start
+                for key, (end, _) in titles.items() for other, (_, start) in titles.items()
+            )
+        }
 
     def select_facts(
         self, facts: Sequence[AtomicFact], candidates: Sequence[DomainKnowledgeCandidate],

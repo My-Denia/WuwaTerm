@@ -4880,3 +4880,40 @@ def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
         assert reader.entity_count() > 0
     with pytest.raises(VerificationError, match="missing atomic fact tables"):
         verify_knowledge_database(db, expected_terms_db_revision=revision)
+
+
+def test_english_phrase_corroboration(tmp_path: Path):
+    from wuwaterm.knowledge_runtime import _official_phrase_candidates
+    from wuwaterm.translation_plan import assemble_domain_knowledge, find_surface_span
+
+    path = tmp_path / "structured.db"
+    build_knowledge_database(
+        _write_structured_wutheringdata(tmp_path / "structured"), path,
+        terms_db_revision="a" * 64, source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
+            ("特殊回路", "Special Circuit", 0.8),
+            ("矩阵拟态", "Matrix Mimic", 0.9),
+            ("普通标题", "Annual Report", 0.79),
+            ("传感器", "Detector", 0.95),
+        ])
+        conn.commit()
+
+    with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
+        def admitted(title: str):
+            text = title + ". Please read the following information carefully. " * 3
+            hits = _official_phrase_candidates(reader, text, (), to_chinese=True)
+            for hit in hits:
+                assert find_surface_span(text, (hit.source_surface,)) == hit.matched_source_spans[0]
+            return {c.source_surface for c in assemble_domain_knowledge(
+                source_text=text, domain_knowledge_candidates=hits, to_chinese=True,
+            ).selected_candidates}
+
+        assert admitted("Special Circuits and Matrix Mimic") == {"Special Circuits", "Matrix Mimic"}
+        assert not admitted("Special Circuit and Special Circuits")
+        assert not admitted("Special Circuits and Annual Report")
+        assert not admitted("Special Circuits and matrix mimic")
+        assert not admitted("Special Circuits.\n\nMatrix Mimic")
+        assert not reader.query_phrases("Detectors", to_chinese=True)
+        assert not reader.query_phrases("Special Circuits", to_chinese=False)
