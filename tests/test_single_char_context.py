@@ -151,7 +151,7 @@ def test_ambiguous_mention_is_not_official_paragraph_evidence():
     )
     assert "教学楼" not in {ref.source for ref in prepared.references}
     paragraphs = _paragraph_spans(text)
-    assert _paragraphs_with_official_terms(
+    evidence = _paragraphs_with_official_terms(
         text,
         paragraphs,
         lockable=lockable,
@@ -159,7 +159,8 @@ def test_ambiguous_mention_is_not_official_paragraph_evidence():
         reference_only=gated,
         allow_plural_inflection=False,
         nfkc_spellings=frozenset(),
-    ) == frozenset({1})
+    )
+    assert evidence.derived == evidence.dictionary_soft_casing == frozenset({1})
 
 
 # ---------------------------------------------------------------------------

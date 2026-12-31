@@ -556,15 +556,8 @@ def _official_phrase_candidates(
             if not uncovered:
                 continue
         covered_spans.extend(uncovered)
-        # A lowercase English target beside a single-character or ordinary
-        # Chinese source is the accidental-title shape; require real compound
-        # evidence on the Chinese side (domain context is still required by
-        # admission).
-        if (
-            not to_chinese
-            and _is_single_lowercase_latin_word(target)
-            and is_homograph_risk_surface(phrase.phrase_zh)
-        ):
+        # English title casing cannot disambiguate an everyday Chinese source.
+        if not to_chinese and is_homograph_risk_surface(phrase.phrase_zh):
             continue
         span_groups: dict[str, list[tuple[int, int]]] = {}
         if to_chinese:

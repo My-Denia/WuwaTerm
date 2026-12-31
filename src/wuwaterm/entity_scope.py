@@ -26,6 +26,7 @@ from .domain_knowledge import (
     WUWA_GAME_TITLE_PATTERNS,
     has_query_domain_context,
     is_homograph_risk_surface,
+    is_shared_combat_phrase,
 )
 
 # --- surface classification ------------------------------------------------
@@ -171,6 +172,15 @@ def classify_surface(surface: str) -> SurfaceScope:
     if _form_is_colliding(surface):
         return SurfaceScope.COLLIDING
     return SurfaceScope.DISTINCTIVE
+
+
+def is_distinctive_core_term(surface: str) -> bool:
+    """A single Latin label can be shared across games even if it is coined."""
+    if not _CJK_RE.search(surface) and (
+        len(_LATIN_TOKEN_RE.findall(surface)) < 2 or is_shared_combat_phrase(surface)
+    ):
+        return False
+    return classify_surface(surface) is SurfaceScope.DISTINCTIVE
 
 
 def _form_is_colliding(surface: str) -> bool:

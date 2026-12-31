@@ -42,6 +42,7 @@ from .entity_scope import (
     classify_surface,
     declared_works,
     document_wuwa_anchors,
+    is_distinctive_core_term,
 )
 from .domain_knowledge import (
     DEFAULT_MAX_CANDIDATES,
@@ -1560,16 +1561,13 @@ def _admitted_occurrences(
 _DOMAIN_CONTEXT_SOFT_REFERENCE_CATEGORIES = frozenset(
     {"weapon", "sonata_effect", "sonata_fetter"}
 )
-_NON_AUTHORIZING_REFERENCE_CATEGORIES = frozenset(
-    {"speaker", "skill", "item", "core_term"}
-)
 
 
 def _reference_can_establish_domain_context(reference: TermReference) -> bool:
     """Whether a prompt reference supplies domain context, not only a pair.
 
     Admitted contextual dictionary references (excluding generic speaker,
-    item, and core_term labels) and soft-referenced official weapon/sonata
+    item, and skill labels), distinctive core terms (phrases only) and weapon/sonata
     names qualify; unified prompt-authorizing surface checks still run against
     the real text slice. Other ``soft_reference`` categories, derived/soft-
     casing rows, ambiguous alternatives and generic categories stay prompt
@@ -1578,7 +1576,11 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
     if reference.origin not in ("dictionary", ""):
         return False
     category = (reference.category or "").strip()
-    if category in _NON_AUTHORIZING_REFERENCE_CATEGORIES:
+    if category == "core_term":
+        return reference.reason in ("contextual", "soft_reference", "") and (
+            is_distinctive_core_term(reference.source)
+        )
+    if category in ("speaker", "skill", "item"):
         return False
     if reference.reason in ("contextual", ""):
         return True
@@ -1610,7 +1612,9 @@ def _document_scope(source: str, context: TranslationContextProtocol | None) -> 
 
 
 _MULTI_SENTENCE_PROSE_MIN_CHARS = 120
-_DICTIONARY_ORIGINS = frozenset({"dictionary", "", "derived_soft_casing"})
+_DICTIONARY_ORIGINS = frozenset(
+    {"dictionary", "", "derived_soft_casing", "dictionary_soft_casing"}
+)
 
 
 def _unanchored_prose(
@@ -1625,7 +1629,8 @@ def _unanchored_prose(
         len(text) < _MULTI_SENTENCE_PROSE_MIN_CHARS or len(_SENTENCE_END_RE.findall(text)) < 2
     ):
         return False
-    dictionary = [r for r in refs if r.origin in _DICTIONARY_ORIGINS]
+    # Case-relaxed hints need independent evidence and cannot supply it.
+    dictionary = [r for r in refs if r.origin in ("dictionary", "")]
     # Count concepts, not occurrences, spelling variants or speaker homonyms.
     core = {
         r.en.casefold() for r in dictionary
@@ -1708,14 +1713,20 @@ def assemble_domain_knowledge(
             ref for ref in (*selections.rendered_global_refs, *selections.rendered_scoped_refs)
             if _reference_can_establish_domain_context(ref)
         )
+        confirmed_spans: set[tuple[int, int]] = set()
+        phrase_spans: set[tuple[int, int]] = set()
+        for ref, span in _admitted_occurrences(authorizing, segment_offsets, len(source_text)):
+            if ref.category.strip() == "core_term":
+                phrase_spans.add(span)
+            else:
+                confirmed_spans.add(span)
         selected_kb = prepare_prompt_domain_knowledge_candidates(
             source_text,
             merged_kb,
             locked_surfaces=locked_surfaces,
             reference_surfaces=official_collision_surfaces(locks, refs, to_chinese=to_chinese),
-            confirmed_reference_spans=tuple(dict.fromkeys(
-                span for _, span in _admitted_occurrences(authorizing, segment_offsets, len(source_text))
-            )),
+            confirmed_reference_spans=confirmed_spans,
+            phrase_reference_spans=phrase_spans,
             single_newline_paragraphs=single_newline_paragraphs,
             max_candidates=max_candidates,
             max_scalars=max_scalars,
