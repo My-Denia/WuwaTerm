@@ -7,9 +7,13 @@ import itertools
 import json
 import os
 import re
+import runpy
 import subprocess
+import sys
 import textwrap
+import tomllib
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import yaml
@@ -481,6 +485,25 @@ def test_assemble_guard_accepts_native_and_wasm_assets_and_rejects_tamper(tmp_pa
     (staging / "wuwaterm-text-kernel-wasm-0.6.1.tar.gz").write_bytes(b"tampered")
     result = _bash(staging, guard)
     assert result.returncode != 0
+
+
+def test_core_bundle_includes_runtime_package_data(monkeypatch):
+    """Capture the real spec's Analysis inputs without building a bundle."""
+    spec = ROOT / "packaging" / "wuwaterm-core.spec"
+    hooks = Mock()
+    hooks.collect_submodules.return_value = []
+    hooks.copy_metadata.return_value = []
+    monkeypatch.setitem(sys.modules, "PyInstaller.utils.hooks", hooks)
+    analysis = Mock(side_effect=SystemExit("stop before freeze"))
+    with pytest.raises(SystemExit, match="stop before freeze"):
+        runpy.run_path(str(spec), {"SPECPATH": str(spec.parent), "Analysis": analysis})
+
+    package = ROOT / "src" / "wuwaterm"
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    declared = project["tool"]["setuptools"]["package-data"]["wuwaterm"]
+    expected = {package / name for name in declared} | set(package.glob("*.json"))
+    bundled = {Path(src) for src, dest in analysis.call_args.kwargs["datas"] if dest == "wuwaterm"}
+    assert expected <= bundled
 
 
 def test_core_bundle_jobs_freeze_the_release_wheels():

@@ -19,6 +19,7 @@ additional shared OpenSSL libraries should ship.
 import importlib.util
 import ssl
 import sys
+import tomllib
 from pathlib import Path
 
 from PyInstaller.utils.hooks import collect_submodules, copy_metadata
@@ -26,13 +27,11 @@ from PyInstaller.utils.hooks import collect_submodules, copy_metadata
 ROOT = Path(SPECPATH).resolve().parent
 SRC = ROOT / "src"
 
-# Only the package data files the runtime reads from the installed
-# package. The dictionary (``.db``) and upstream TextMaps are data a user
-# provides, never part of the program.
+# Share the wheel's allowlist so local dictionaries and TextMaps stay out.
+with (ROOT / "pyproject.toml").open("rb") as project:
+    package_data = tomllib.load(project)["tool"]["setuptools"]["package-data"]["wuwaterm"]
 datas = [
-    (str(SRC / "wuwaterm" / "cjk_words.txt"), "wuwaterm"),
-    (str(SRC / "wuwaterm" / "curated_aliases.json"), "wuwaterm"),
-    (str(SRC / "wuwaterm" / "name_boundary.json"), "wuwaterm"),
+    (str(SRC / "wuwaterm" / name), "wuwaterm") for name in package_data
 ]
 try:
     # service_version() reads the installed distribution's metadata.
