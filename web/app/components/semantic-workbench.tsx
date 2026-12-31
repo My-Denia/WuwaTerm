@@ -395,8 +395,14 @@ export function SemanticWorkbench(props: Props) {
       || (el.tagName === 'INPUT' && !['checkbox', 'radio', 'button'].includes((el as HTMLInputElement).type)));
     if (typing || document.querySelector('dialog[open]') || !rows.length) return;
     const key = event.key.toLowerCase();
-    if (key === 'j' || key === 'k') { event.preventDefault(); onReveal?.(); setAiOpen(true); move(key === 'j' ? 1 : -1); }
-    else if (event.key === 'Enter' && !onReveal && !(el && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].includes(el.tagName))) { event.preventDefault(); locateActive(); }
+    if (key === 'j' || key === 'k') {
+      // Leave single letters to the focused control, including custom widgets and editors.
+      if (el !== document.body || drawerOpen || document.querySelector('[role="dialog"], .more-actions-menu[open]')) return;
+      event.preventDefault();
+      onReveal?.();
+      setAiOpen(true);
+      move(key === 'j' ? 1 : -1);
+    } else if (event.key === 'Enter' && !onReveal && !(el && ['BUTTON', 'A', 'SUMMARY', 'INPUT'].includes(el.tagName))) { event.preventDefault(); locateActive(); }
   }
   useLayoutEffect(() => { keyHandler.current = onKey; });
   useEffect(() => {

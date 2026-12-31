@@ -110,15 +110,22 @@ export function ContextPopover({
   const [localNotice, setLocalNotice] = useState<string | null>(null);
   // Mount corrections on first use. Looking back at the evidence keeps both scroll positions, picks and wording.
   const [applyOpen, setApplyOpen] = useState<boolean | null>(null);
+  const opener = useRef<HTMLElement | null>(null);
+  function restoreFocus() {
+    if (opener.current?.isConnected && popoverRef.current?.contains(document.activeElement)) {
+      opener.current.focus({ preventScroll: true });
+    }
+  }
   const dismiss = useEffectEvent(onClose);
   // Move keyboard focus into the popover on open; dismiss on Escape or outside click.
   useEffect(() => {
-    const opener = document.activeElement;
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && !popoverRef.current?.contains(active)) opener.current = active;
     closeBtnRef.current?.focus({ preventScroll: true });
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.isComposing) {
         event.preventDefault();
-        if (opener instanceof HTMLElement && popoverRef.current?.contains(document.activeElement)) opener.focus({ preventScroll: true });
+        restoreFocus();
         dismiss();
       }
     };
@@ -350,7 +357,10 @@ export function ContextPopover({
             className="context-popover-close"
             data-testid="context-popover-close"
             aria-label={c.close}
-            onClick={onClose}
+            onClick={event => {
+              if (event.detail === 0) restoreFocus();
+              onClose();
+            }}
           >
             ✕
           </button>
