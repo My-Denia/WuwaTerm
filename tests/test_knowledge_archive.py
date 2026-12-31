@@ -596,12 +596,14 @@ def test_plot_titles_are_inspectable_without_becoming_translation_terms(tmp_path
     _write_json(root / KNOWLEDGE_ARCHIVE_TABLE_PATHS["questreviewnode"], [
         {"Id": 8, "Title": "review"},
     ])
-    for lang, names in (
-        ("zh-Hans", ("花束", "宝石")), ("zh-Hant", ("花束", "寶石")), ("en", ("Bouquet", "Gem")),
+    for lang, tree, review, summary in (
+        ("zh-Hans", "花束", "宝石", "关于花束与宝石的故事"),
+        ("zh-Hant", "花束", "寶石", "關於花束與寶石的故事"),
+        ("en", "Bouquet", "Gem", "A story about Bouquet and Gem."),
     ):
         _write_json(root / "Textmaps" / lang / "multi_text/MultiText.json", [
             {"Id": key, "Content": value, "RedirectDbIndex": 0}
-            for key, value in (("tree", names[0]), ("review", names[1]), ("summary", "Story"))
+            for key, value in (("tree", tree), ("review", review), ("summary", summary))
         ])
     archive = extract_knowledge_archive(root)
     db, kb = tmp_path / "terms.db", tmp_path / "knowledge.db"
