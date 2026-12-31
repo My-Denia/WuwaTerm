@@ -646,3 +646,17 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 
 - [Web 1.1.16](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.16) 于 `2026-12-31T15:53:17Z` 发布（`publishedAt`）。[Web CI](https://github.com/My-Denia/WuwaTerm/actions/runs/52993246198)、[候选构建](https://github.com/My-Denia/WuwaTerm/actions/runs/52993917720)和[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/52994305065)均在 `3d4b9054` 通过，标签与 `web-release-manifest.json` 指向同一提交。
 - 已逐项核对 9 个公开资产（含 `SHA256SUMS` 本身），文件名、字节数和 SHA-256 均与 GitHub 发布记录一致。总校验清单及 root、prefix 两份校验清单均通过。
+
+## 2026-12-31 Core 1.0.22
+
+- [Core 1.0.22](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.22) 于 `2026-12-31T16:24:15Z` 发布，标签和 `release-manifest.json` 均指向 `fefc2358`。[CI](https://github.com/My-Denia/WuwaTerm/actions/runs/52995999065)、[Rust Text Kernel](https://github.com/My-Denia/WuwaTerm/actions/runs/52995999071)、[Web CI](https://github.com/My-Denia/WuwaTerm/actions/runs/52995999254)、[依赖审计](https://github.com/My-Denia/WuwaTerm/actions/runs/52995999262)和 [CodeQL](https://github.com/My-Denia/WuwaTerm/actions/runs/52995999113) 均通过。
+- [预演](https://github.com/My-Denia/WuwaTerm/actions/runs/52996938167)、[正式构建](https://github.com/My-Denia/WuwaTerm/actions/runs/52997742109)和[镜像提升](https://github.com/My-Denia/WuwaTerm/actions/runs/52999038111)成功。原生内核为 0.4.26。10 个公开资产的名称、大小和 SHA-256 均与 GitHub 一致，`SHA256SUMS` 校验通过。
+- GHCR 运行时镜像摘要为 `sha256:4b9444d29e3b1dd63120a96226acdebd25e36ab2903444b7e10e0dcd1a4e4549`，构建器为 `sha256:326730e1269cd4f0a4e306a4b04a072e7a07bb218b5256df89822e67e26464b6`。
+- 生产环境沿用已验证的 4.0.0 `terms.db`，用 1.0.22 构建器重建同版游戏数据的 `knowledge.db`（`kb_feature_fingerprint` 为 `d8ad42ea…`）。`verify-db`、`verify_exact_hits`（500 条）、`verify_seed_terms` 和 `verify-kb` 均通过。回退须同时恢复 1.0.21 镜像和该版本的 `knowledge.db` 备份。
+- 生产 API 的 `.deploy_commit` 回读为 `fefc235825b083200500de0dc1284350fc363f54`。`/readyz` 返回 HTTP 200，`dictionary`、`devices` 和 `knowledge` 均为 `ok`。`/openapi.json` 显示 1.0.22。独立 Telegram 机器人实连检查返回 `ready`，`service_version` 为 1.0.22。
+
+## 2026-12-31 Windows 1.1.13
+
+- [Windows 1.1.13](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.13) 于 `2026-12-31T17:00:18Z` 发布，标签和 `manifest.json` 均指向 `501ff639`。[CI](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53003631257)、[依赖审计](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53003631263)和[发布](https://github.com/My-Denia/WuwaTerm-Windows/actions/runs/53004104668)均通过。已核对未签名 ZIP（78,639,476 字节）、`SHA256SUMS` 和 `manifest.json` 的大小及 SHA-256。
+- 便携包内置 Core 1.0.22、本地 Web 1.1.16 和原生编辑器内核 0.4.26。短句和长稿共用翻译页，移除了独立的 `TranslateView`（[#248](https://github.com/My-Denia/WuwaTerm-Windows/pull/248)）。侧栏可切换「审校」「参考」「记忆」（[#247](https://github.com/My-Denia/WuwaTerm-Windows/pull/247)），个人翻译记忆与 Web 共用 Rust 匹配和选例规则（[#249](https://github.com/My-Denia/WuwaTerm-Windows/pull/249)）。
+- 在 3,200 段双语测试稿中连续输入 30 个字符，段落列表整表重置从 30 次降至 0 次（[Qt 离屏测试](https://github.com/My-Denia/WuwaTerm-Windows/pull/246)）。
