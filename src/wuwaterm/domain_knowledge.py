@@ -144,16 +144,25 @@ _WUWA_GAME_TITLE_RE = re.compile(
 # Compact Wuthering Waves domain markers (deliberately excluding out-of-KB
 # gacha/client/cross-game system words such as 抽卡/保底/星声/体力/帧率/手柄/
 # 原神/星铁/pity/banner/PS5/DLSS/UID/Waveplate/Tuner/Sealed Tube/Sonance Casket).
+COMBAT_CONTEXT_TYPES = frozenset({"property", "community_expression"})
+_WUWA_COMBAT_MARKERS = (
+    "震谐", "集谐", "偏谐", "失谐", "谐度", "梦州", "拉海洛",
+    "鸣潮", "声骸", "共鸣者", "共鸣技能", "共鸣解放", "共鸣回路", "共鸣链",
+    "变奏技能", "延奏技能", "今州", "瑝珑", "黎那汐塔", "逆境深塔", "黑海岸",
+    "无音区", "拉古那", "乘霄山", "索拉里斯",
+)
 _WUWA_DOMAIN_CJK_TERMS: tuple[str, ...] = (
-    "声骸", "共鸣者", "共鸣技能", "共鸣解放", "共鸣回路", "共鸣效率", "共鸣链",
-    "协奏", "变奏技能", "延奏技能", "专武", "配队", "合轴", "声骸套", "主C", "副C",
-    "逆境深塔", "深塔", "衍射", "湮灭", "热熔", "冷凝", "导电", "气动", "光噪",
-    "风蚀", "残象", "无音区", "鸣潮", "音感仪", "长刃", "迅刀", "佩枪", "臂铠",
-    "漂泊者", "黑海岸", "瑝珑", "今州", "黎那汐塔", "拉古那", "七丘", "乘霄山",
-    "索拉里斯", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
+    *_WUWA_COMBAT_MARKERS,
+    "共鸣效率", "协奏", "专武", "配队", "合轴", "声骸套", "主C", "副C",
+    "深塔", "衍射", "湮灭", "热熔", "冷凝", "导电", "气动", "光噪",
+    "风蚀", "残象", "音感仪", "长刃", "迅刀", "佩枪", "臂铠",
+    "漂泊者", "七丘", "岁主", "鸣式", "悲鸣", "声痕", "令尹", "轮切", "速切",
     "协同攻击", "伤害加深",
 )
 _WUWA_EXCLUSIVE_LATIN_PHRASES: tuple[str, ...] = (
+    r"tune\s+(?:break|rupture|strain)",
+    r"(?-i:Off-Tune)",  # lowercase off-tune is ordinary musical prose
+    r"lahai-roi",
     r"resonance\s+skill",
     r"resonance\s+liberation",
     r"resonance\s+chain",
@@ -183,7 +192,7 @@ _WUWA_DOMAIN_LATIN_UNAMBIGUOUS: frozenset[str] = frozenset(
         "resonator", "resonators", "sonata", "rectifier", "rectifiers",
         "broadblade", "broadblades", "gauntlets", "havoc", "spectro", "glacio",
         "electro", "aero", "tacet", "frazzle", "wuwa", "wuthering", "solaris",
-        "huanglong", "jinzhou", "rinascita", "ragunna", "concerto", "overworld",
+        "huanglong", "jinzhou", "rinascita", "ragunna", "septimont", "concerto", "overworld",
         "tds",
     }
 )
@@ -211,7 +220,7 @@ _PROMPT_WUWA_DOMAIN_LATIN_MARKERS: frozenset[str] = frozenset(
     {
         "resonator", "resonators", "broadblade", "broadblades",
         "spectro", "glacio", "tacet", "wuwa",
-        "huanglong", "jinzhou", "rinascita", "ragunna",
+        "huanglong", "jinzhou", "rinascita", "ragunna", "septimont",
     }
 )
 # Cross-game or generic Latin terms excluded from prompt-only markers also
@@ -786,19 +795,20 @@ def is_shared_combat_phrase(surface: str) -> bool:
 
 
 def has_wuwa_domain_marker(
-    text: str, *, prompt_only: bool = False
+    text: str, *, prompt_only: bool = False, combat_only: bool = False
 ) -> bool:
     if not text:
         return False
-    for marker in _WUWA_DOMAIN_CJK_TERMS:
-        if marker in text:
-            return True
+    markers = _WUWA_COMBAT_MARKERS if combat_only else _WUWA_DOMAIN_CJK_TERMS
     if not text.isascii():
+        # Ordinary terms like 和谐度 and 调谐度 contain the full stat label.
         folded_text = fold_hant(text)
-        if folded_text != text:
-            for marker in _WUWA_DOMAIN_CJK_TERMS:
-                if marker in folded_text:
+        for marker in markers:
+            if marker == "谐度":
+                if re.search(r"(?<![和调])谐度", folded_text):
                     return True
+            elif marker in text or marker in folded_text:
+                return True
     phrase_re = (
         _PROMPT_WUWA_DOMAIN_LATIN_PHRASE_RE
         if prompt_only
@@ -825,6 +835,26 @@ def has_wuwa_domain_marker(
         ):
             return True
     return False
+
+
+def has_combat_context(
+    text: str,
+    candidates: Sequence[DomainKnowledgeCandidate],
+    known_surfaces: Collection[str],
+) -> bool:
+    """Generic combat vocabulary and build shorthand cannot vouch for each other."""
+    if has_wuwa_domain_marker(text, prompt_only=True, combat_only=True):
+        return True
+    return any(
+        surface in text and is_prompt_authorizing_surface(surface)
+        for surface in known_surfaces
+    ) or any(
+        c.entity_type == "resonator" and _can_authorize_prompt_context(c)
+        and not is_rejected_lowercase_single_latin_candidate(
+            text, c, uncovered_spans=c.matched_source_spans
+        )
+        for c in candidates
+    )
 
 
 def has_query_domain_context(
@@ -1018,9 +1048,12 @@ def _prompt_candidate_has_domain_context(
             if (
                 marked
                 and (
-                    has_wuwa_domain_marker(masked, prompt_only=True)
+                    has_wuwa_domain_marker(
+                        masked, prompt_only=True, combat_only=candidate.entity_type in COMBAT_CONTEXT_TYPES
+                    )
                     or (
-                        is_canonical_official_surface(candidate)
+                        candidate.entity_type not in COMBAT_CONTEXT_TYPES
+                        and is_canonical_official_surface(candidate)
                         and has_wuwa_domain_marker(
                             candidate.source_surface, prompt_only=True
                         )

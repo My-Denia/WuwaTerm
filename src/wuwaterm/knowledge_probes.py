@@ -412,6 +412,10 @@ def extract_alias_probes(text: str) -> dict[str, set[tuple[int, int]]]:
                     (base + idx, base + idx + length),
                 )
 
+    # Mixed-script roles and build notation cross tokenizer boundaries.
+    for match in re.finditer(r"(?:[主副][Cc](?![A-Za-z0-9])|(?<![A-Za-z0-9+])0[+]1(?![A-Za-z0-9+]))", text):
+        add(normalize_text(match.group()), match.span())
+
     latin_tokens = iter_latin_token_spans(text)
     for token, start, end in latin_tokens:
         add(normalize_text(token), (start, end))

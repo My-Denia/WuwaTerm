@@ -314,6 +314,7 @@ def test_fetch_pinned_source_http_writes_manifest_and_builds_non_git(
         "BinData/weapon/weaponreson.json",
         "BinData/phantom/phantomfettergroup.json",
         "BinData/phantom/phantomskill.json",
+        "BinData/property/propertyindex.json",
         *(f"BinData/{spec.config_file}" for spec in builder_mod.ARIKATSU_BIN_SPECS),
         *(f"BinData/{spec.rel_path}" for spec in kb_mod._SIMPLE_TABLE_SPECS),
         *(
