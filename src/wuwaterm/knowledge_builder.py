@@ -1425,6 +1425,9 @@ def create_knowledge_database(
     archive_entity_by_card: dict[str, str] = {}
     archive_dossier_entity_by_card: dict[str, str] = {}
     for card in archive_cards:
+        # Plot titles are inspectable story metadata, not translation terms.
+        if card.entity_type == "plot_quest":
+            continue
         target = _resolve_archive_card_entity_id(card, entity_by_id)
         if target in entity_by_id:
             archive_entity_by_card[card.card_id] = target

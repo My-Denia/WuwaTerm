@@ -1010,7 +1010,9 @@ def extract_knowledge_archive(
             if not refs:
                 continue
             line = clean_archive_text(raw)
-            if is_dirty_text(line) or re.fullmatch(r"（语气词）|\(Effort sound\)|[.…\s]+", line, re.I):
+            if is_dirty_text(line) or re.fullmatch(
+                r"[（(](?:语气词|語氣詞|Effort sound)[）)]|[.…\s]+", line, re.I
+            ):
                 continue
             for ref_id in refs:
                 t_zh, t_en = term_titles.get(ref_id, ("", ""))
