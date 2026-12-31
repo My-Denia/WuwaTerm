@@ -269,7 +269,9 @@ export async function importFile(
       : [];
     await breath();
     if (overtaken()) return { status: 'ignored' };
-    const importedBody = canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles });
+    // Recovery never establishes an imported-file baseline.
+    const importedBody = options.localDraft ? null
+      : canonicalOf(nextDraft, nextChoices, nextReports, nextSemantic, null, { formatEnvelope, entityProfiles });
     const pendingWorkfile: PendingWorkfile = {
       draft: nextDraft,
       choices: nextChoices,
