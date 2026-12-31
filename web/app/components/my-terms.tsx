@@ -7,6 +7,8 @@ import {
   type KnownOfficialTerm,
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
+import { checkKey, checkOfficialTerm, recordCheck, type OfficialChecks } from '../../lib/check-official-term';
+import { useRuntimeStore } from '../../lib/runtime-provider';
 import { downloadFile } from '../../lib/download-file';
 import { fill, msg } from '../../lib/messages';
 import {
@@ -31,6 +33,7 @@ type Feedback = { kind: 'notice' | 'error'; text: string; details?: string[] } |
 
 export type MyTermsPersisted = {
   draft: MyTermsDraft;
+  checks: OfficialChecks;
   editing: string | null;
   feedback: Feedback;
   pending: Termbase | null;
@@ -41,6 +44,7 @@ export type MyTermsPersisted = {
 };
 
 export const INITIAL_MY_TERMS_PERSISTED: MyTermsPersisted = {
+  checks: { revision: null, results: new Map() },
   draft: { source: '', target: '', direction: null, kind: 'community_term', note: '' },
   editing: null,
   feedback: null,
@@ -82,6 +86,7 @@ type Props = {
   onPersistedChange?: Dispatch<SetStateAction<MyTermsPersisted>>;
   /** Called with the exact entries snapshot after a clean file import or export (in-memory leave guard). */
   onSavedBaseline?: (entries: readonly TermbaseEntry[]) => void;
+  dictionaryRevision: string | null;
   /** Known official dictionary terms already observed in the current session (zero extra network requests). */
   knownOfficialTerms?: OfficialTermIndex | readonly KnownOfficialTerm[];
 };
@@ -96,8 +101,9 @@ const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[
  * explicit opt-in and only to a backend that supports personal references.
  * Matches follow the current source text and direction. Import and export are explicit file actions.
  */
-export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms }: Props) {
+export function MyTerms({ onPreview, source, direction, entries, setEntries, open: controlledOpen, onOpenChange, draftSeed, externalFeedback, persisted, onPersistedChange, onSavedBaseline, knownOfficialTerms, dictionaryRevision }: Props) {
   const { lang } = useUiLanguage();
+  const runtime = useRuntimeStore();
   const t = msg(lang).termbase;
   const [localOpen, setLocalOpen] = useState(false);
   const open = controlledOpen ?? localOpen;
@@ -217,12 +223,24 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
   const found = useMemo(() => matchTermbase(entries, deferredSource, direction), [entries, deferredSource, direction]);
   const directionLabel = direction === 'en' ? t.directionEn : t.directionZh;
   const formDirection = draft.direction ?? direction;
-  const draftOfficialCollision = useMemo(
-    () => (draft.source.trim()
-      ? findOfficialTermCollision({ source: draft.source, direction: formDirection }, knownOfficialTerms)
-      : null),
-    [draft.source, formDirection, knownOfficialTerms],
-  );
+  const results = state.checks.revision === dictionaryRevision ? state.checks.results : undefined;
+  const draftKey = checkKey(draft.source, formDirection);
+  const check = results?.get(draftKey);
+  function collisionFor(entry: { source: string; direction: TermbaseDirection }) {
+    const result = results?.get(checkKey(entry.source, entry.direction));
+    return typeof result === 'object' ? result : findOfficialTermCollision(entry, knownOfficialTerms);
+  }
+  const draftOfficialCollision = draft.source.trim() ? collisionFor({ source: draft.source, direction: formDirection }) : null;
+  const canCheck = !dictionaryRevision || (!draftOfficialCollision && check !== 'clear');
+
+  async function checkDraft() {
+    const request = Symbol();
+    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, dictionaryRevision, draftKey, request) }));
+    const result = await checkOfficialTerm(draft.source, formDirection);
+    setState(prev => ({ ...prev, checks: recordCheck(prev.checks, dictionaryRevision, draftKey, request, result) }));
+    runtime.schedulePoolRefresh();
+  }
+
   const renderOfficialCollision = (entry: { source: string; direction: TermbaseDirection }, collision: KnownOfficialTerm | null) => {
     if (!collision) return null;
     const officialTarget = officialTargetForDirection(collision, entry.direction);
@@ -511,7 +529,7 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
       <p className="field-hint">{fill(t.matchBasis, { direction: directionLabel })}</p>
       <div className="my-terms-hits" aria-live="polite">
         {found.matches.length === 0 ? <p className="lookup-empty">{t.hitsNone}</p> : found.matches.map(({ entry, count }) => {
-          const collision = findOfficialTermCollision(entry, knownOfficialTerms);
+          const collision = collisionFor(entry);
           return <article className="my-terms-hit" key={entry.id}>
             <div className="term-pair"><strong>{entry.source}</strong><span>{entry.target}</span></div>
             <p className="my-terms-meta"><span className="my-terms-badge">{t.hitBadge}</span> {t.kinds[entry.kind]} · {fill(t.hitOccurrences, { n: count })}</p>
@@ -525,7 +543,7 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
       <h3>{t.listTitle}</h3>
       {entries.length === 0 ? <p className="lookup-empty">{t.listEmpty}</p> : <ul className="my-terms-list">
         {entries.map(entry => {
-          const collision = findOfficialTermCollision(entry, knownOfficialTerms);
+          const collision = collisionFor(entry);
           return <li key={entry.id}>
             <div className="term-pair"><strong>{entry.source}</strong><span>{entry.target}</span></div>
             <p className="my-terms-meta">{entry.direction === 'en' ? t.directionEn : t.directionZh} · {t.kinds[entry.kind]}</p>
@@ -559,7 +577,19 @@ export function MyTerms({ onPreview, source, direction, entries, setEntries, ope
         )}
         <label htmlFor="my-terms-source">{t.fieldSource}</label>
         <input ref={sourceInput} id="my-terms-source" value={draft.source} autoComplete="off" onChange={e => setDraft({ ...draft, source: e.target.value })} />
-        {renderOfficialCollision({ source: draft.source, direction: formDirection }, draftOfficialCollision)}
+        {draft.source.trim() && <div aria-live="polite">
+          {renderOfficialCollision({ source: draft.source, direction: formDirection }, draftOfficialCollision)}
+          {!draftOfficialCollision && <p className="field-hint">
+            {typeof check === 'symbol' ? t.checkingOfficial : check === 'failed' ? t.checkFailed
+              : check === 'clear' ? t.noCollision : t.unchecked}
+          </p>}
+          {canCheck && <div className="finding-actions">
+            <button type="button" className="text-button" disabled={typeof check === 'symbol'} onClick={() => void checkDraft()}>
+              {t.checkOfficial}
+            </button>
+            <span className="field-hint">{t.checkPrivacy}</span>
+          </div>}
+        </div>}
         <label htmlFor="my-terms-target">{t.fieldTarget}</label>
         <input ref={targetInput} id="my-terms-target" value={draft.target} autoComplete="off" onChange={e => setDraft({ ...draft, target: e.target.value })} />
         <label htmlFor="my-terms-direction">{t.fieldDirection}</label>

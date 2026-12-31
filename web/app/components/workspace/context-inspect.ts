@@ -125,6 +125,7 @@ async function fetchFallbackInspect(
       relations: hits.flatMap(hit => (hit.relations ?? []).slice(0, 4).map(rel => ({
         relation_type: rel.relation_type,
         related_entity_id: rel.related_entity_id,
+        source_file: rel.source_file,
         related_zh: rel.related_zh,
         related_en: rel.related_en,
       }))),

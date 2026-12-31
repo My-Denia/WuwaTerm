@@ -265,6 +265,17 @@ export function ContextPopover({
     }
   }
 
+  function sourceDetails(key: string, value: string) {
+    if (!value) return null;
+    return <details className="context-meta-line">
+      <summary>{c.sourceDetails}</summary>
+      <code>{value}</code>{' '}
+      <button type="button" className="chip-button" onClick={() => void copyValue(key, value)}>
+        {copiedKey === key ? c.copied : c.copySource}
+      </button>
+    </details>;
+  }
+
   function termPair(zh: string, en: string): Pick<TermbaseEntry, 'source' | 'target' | 'direction'> {
     return direction === 'en'
       ? { source: zh, target: en, direction }
@@ -535,6 +546,7 @@ export function ContextPopover({
                         <span className="context-rel-type">{r.relation_type}</span>{' '}
                         <strong>{r.related_zh}</strong>
                         {r.related_en ? ` (${r.related_en})` : ''}
+                        {sourceDetails(`relation-${idx}`, r.source_file)}
                       </li>
                     ))}
                   </ul>
@@ -565,6 +577,7 @@ export function ContextPopover({
                           <small>{c.dialogueNext}:</small> {ex.dialogue.following_zh ?? ex.dialogue.following_en}
                         </p>
                       )}
+                      {sourceDetails(`example-${ex.text_key}`, ex.text_key)}
                     </article>
                   ))}
                 </section>
