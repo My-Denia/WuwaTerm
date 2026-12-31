@@ -342,16 +342,33 @@ def _lookup_entity_ids(
 def _lookup_dossiers(
     conn: sqlite3.Connection,
     entity_ids: Sequence[str],
+    surface: str,
+    schema_names: set[str],
 ) -> tuple[InspectDossier, ...]:
-    if not entity_ids:
+    # Plot titles bypass translation entities. Older artifacts lack these
+    # partial indexes and still resolve titles through their entity rows.
+    ids = set(entity_ids)
+    for lang in ("zh", "hant", "en"):
+        if f"idx_kb_plot_{lang}" not in schema_names:
+            continue
+        collation = " COLLATE NOCASE" if lang == "en" else ""
+        ids.update(
+            str(row[0]) for row in conn.execute(
+                f"SELECT entity_id FROM kb_dossiers INDEXED BY idx_kb_plot_{lang} "
+                f"WHERE entity_type = 'plot_quest' AND name_{lang}{collation} = ? "
+                "ORDER BY card_id LIMIT ?",
+                (surface, INSPECT_MAX_DOSSIERS),
+            )
+        )
+    if not ids:
         return ()
-    placeholders = ",".join("?" for _ in entity_ids)
+    placeholders = ",".join("?" for _ in ids)
     rows = conn.execute(
         "SELECT card_id, entity_id, entity_type, field_role, name_zh, "
         "name_hant, name_en, pronoun, relations_json, summary "
         f"FROM kb_dossiers WHERE entity_id IN ({placeholders}) "
         "ORDER BY card_id LIMIT ?",
-        [*entity_ids, INSPECT_MAX_DOSSIERS],
+        [*ids, INSPECT_MAX_DOSSIERS],
     ).fetchall()
     dossiers: list[InspectDossier] = []
     for row in rows:
@@ -857,7 +874,8 @@ def inspect_knowledge(
                             str(row["name"])
                             for row in conn.execute(
                                 "SELECT name FROM sqlite_master WHERE type = 'table' OR "
-                                "(type = 'index' AND tbl_name = 'kb_phrases' AND name = 'idx_kb_phrases_en')"
+                                "(type = 'index' AND name IN ('idx_kb_phrases_en', "
+                                "'idx_kb_plot_zh', 'idx_kb_plot_hant', 'idx_kb_plot_en'))"
                             ).fetchall()
                         }
                         has_structured = EXPECTED_KB_STRUCTURED_TABLES <= schema_names
@@ -888,7 +906,7 @@ def inspect_knowledge(
                             if spelling != cleaned_surface:
                                 entity_ids = _lookup_entity_ids(conn, [spelling])
                         if has_structured:
-                            dossiers = _lookup_dossiers(conn, entity_ids)
+                            dossiers = _lookup_dossiers(conn, entity_ids, cleaned_surface, schema_names)
                             senses = _lookup_senses(conn, zh_keys)
                             phrases = _lookup_phrases(
                                 conn, zh_keys,

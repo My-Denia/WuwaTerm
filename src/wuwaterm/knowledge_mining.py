@@ -401,7 +401,7 @@ def _build_prior_targets(cards: Sequence[EntityCard]) -> tuple[list[_PriorTarget
     seen_hans: set[tuple[str, str, str]] = set()
     seen_hant: set[tuple[str, str, str]] = set()
     for card in cards:
-        if card.entity_type == "cv":
+        if card.entity_type in {"cv", "plot_quest"}:
             continue
         en = card.names.get("en", "").strip()
         if not en or is_dirty_text(en):
