@@ -66,9 +66,9 @@ normalized, masked, then similar hits by score, verified freshness, usage,
 update time and input order. Its defaults are `config.min_score = 0.35` and
 `config.max_total_scalars = 1200`, with at most three pairs and 400 scalars per side.
 
-The released clients still use their own TM rules until each adapter adopts
-this capability. Keep SQLite encoding local to the adapter. The in-memory
-numeric mask contains NUL.
+Web uses the verified editor WASM module for both page memory and the
+self-hosted Node store. The latter escapes the numeric mask's NUL sentinel
+for SQLite. See the [Web adapter](../web/lib/translation-memory.ts).
 
 ## Build & Verification
 

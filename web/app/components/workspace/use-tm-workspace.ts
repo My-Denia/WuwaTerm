@@ -13,12 +13,10 @@ import {
 import { describeTmSegmentAlignment, resolveActiveSegment, type TmSegmentCursor } from '../../../lib/tm-segment';
 import type { TmLexicalTermReference } from '../../../lib/tm-term-promote';
 import {
-  TM_FORMAT,
   TM_ORIGIN_HUMAN,
-  TM_SCHEMA_VERSION,
   TranslationMemoryError,
   confirmTranslationMemoryEntry,
-  tmNow,
+  tmFile,
   type TmConfirmCandidate,
   type TmConfirmResult,
   type TmDirection,
@@ -477,12 +475,7 @@ export function useTmWorkspace(options: {
     if (tmPersistence) {
       setTmBatchBusy(true);
       try {
-        const res = await tmPersistence.merge({
-          format: TM_FORMAT,
-          schema_version: TM_SCHEMA_VERSION,
-          exported_at: tmNow(),
-          entries: batch.batchEntries,
-        });
+        const res = await tmPersistence.merge(tmFile(batch.batchEntries));
         if (!res.ok) {
           return { confirmedCount: 0, stoppedError: 'storage_error' };
         }

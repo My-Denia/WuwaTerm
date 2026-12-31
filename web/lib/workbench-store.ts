@@ -31,7 +31,7 @@ import {
 import type { LocalStructureChecker } from './structure-worker-client.ts';
 import type { TermbaseEntry } from './termbase.ts';
 import type { TmServiceBasis } from './tm-live-provenance.ts';
-import type { TmEntry, TmSimilarIndex } from './translation-memory.ts';
+import type { TmEntry } from './translation-memory.ts';
 import type { Delivery, translationNumber } from './translation-number.ts';
 import type { UiLanguage } from './ui-language.ts';
 import { pickWire } from './wire-pick.js';
@@ -410,7 +410,6 @@ export type WorkbenchRuntimeState = {
   tmPrepareGeneration: number;
   /** The draft a retranslation is being prepared from; undo cancels that preparation instead of an earlier edit. */
   tmPrepareReplaceDraft: Draft | null;
-  tmSimilarIndex: { entries: readonly TmEntry[]; index: TmSimilarIndex } | null;
   runGeneration: number;
   runAbort: AbortController | null;
   inflight: { key: string; attempt: number } | null;

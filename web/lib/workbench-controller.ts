@@ -270,7 +270,6 @@ export class WorkbenchController {
       tmPrepareAbort: null,
       tmPrepareGeneration: 0,
       tmPrepareReplaceDraft: null,
-      tmSimilarIndex: null,
       runGeneration: 0,
       runAbort: null,
       inflight: null,

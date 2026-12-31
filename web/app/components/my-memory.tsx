@@ -11,18 +11,16 @@ import {
 } from '../../lib/tm-term-promote';
 import {
   MAX_TM_BYTES,
-  TM_FORMAT,
   TM_ORIGIN_HUMAN,
-  TM_SCHEMA_VERSION,
   TranslationMemoryError,
   buildTmLookupIndex,
   confirmTranslationMemoryEntry,
+  matchTmBatch,
   matchTmLookupIndex,
   mergeTranslationMemoryEntries,
   parseTranslationMemoryBytes,
-  recheckTmMatchFreshness,
   serializeTranslationMemory,
-  tmNow,
+  tmFile,
   type TmConfirmCandidate,
   type TmConfirmResult,
   type TmDirection,
@@ -199,10 +197,6 @@ export function MyMemory({
     && deferredQuery.sourceText === currentQuery.sourceText
     && deferredQuery.prevSource === currentQuery.prevSource
     && deferredQuery.nextSource === currentQuery.nextSource;
-  // One snapshot index per `entries` array: keystrokes and segment switches
-  // below only re-query the buckets instead of re-normalizing and
-  // re-masking every entry on each render. A new `entries` array rebuilds
-  // the index, so lookups never read a stale snapshot.
   const tmIndex = useMemo(() => buildTmLookupIndex(entries), [entries]);
   const matchBundle = useMemo(
     () => ({
@@ -356,12 +350,7 @@ export function MyMemory({
 
   function exportFile() {
     try {
-      const text = serializeTranslationMemory({
-        format: TM_FORMAT,
-        schema_version: TM_SCHEMA_VERSION,
-        exported_at: tmNow(),
-        entries,
-      });
+      const text = serializeTranslationMemory(tmFile(entries));
       downloadFile('wuwaterm-tm.json', text);
       onSavedBaseline?.(entries);
       notice(fill(t.notices.exported, { n: entries.length }));
@@ -551,7 +540,8 @@ export function MyMemory({
     }
     // Tier 2 (Manual reference apply): recheck display freshness at click time.
     const liveBasis = getDisplayBasis ? getDisplayBasis() : { currentTermsDbRevision, currentGameVersion };
-    const liveMatch = recheckTmMatchFreshness(match, liveBasis);
+    const liveMatch = matchTmBatch([match.entry], [matchQuery], direction, liveBasis)[0]![0];
+    if (!liveMatch) return;
     if (!onApplySuggestion(match.entry.target_text)) {
       failure(t.errors.segmentAlignmentRequired);
       return;

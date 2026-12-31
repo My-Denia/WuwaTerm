@@ -8,7 +8,6 @@ import { selectUserGlossaryReferences } from '../lib/termbase.ts';
 import {
   MAX_TM_FEW_SHOT_REFERENCES,
   MAX_TM_FEW_SHOT_SIDE_SCALARS,
-  buildTmSimilarIndex,
   selectTmFewShotReferences,
 } from '../lib/translation-memory.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
@@ -111,7 +110,7 @@ test('TM few-shot retrieval strictly filters stale entries (terms_revision_chang
     game_version: '3.7.0',
   });
 
-  const index = buildTmSimilarIndex([
+  const index = [
     staleByRevision,
     staleByGame,
     ...staleFlood,
@@ -120,7 +119,7 @@ test('TM few-shot retrieval strictly filters stale entries (terms_revision_chang
     freshSimilar,
     freshMasked,
     freshNormalized,
-  ]);
+  ];
 
   // Exact/normalized query: stale revision match must be excluded, fresh normalized + fresh similar kept.
   const refsNorm = selectTmFewShotReferences(index, '今汐释放共鸣技能，造成衍射伤害。', 'en', {
@@ -177,7 +176,7 @@ test('TM few-shot retrieval ranks by Jaccard before Top-32 (32 long-prefix compe
     use_count: 1,
     updated_at: STAMP_OLD,
   });
-  const competitionIndex = buildTmSimilarIndex([...longCompetitors, conciseNearMatch]);
+  const competitionIndex = [...longCompetitors, conciseNearMatch];
   const competitionResult = selectTmFewShotReferences(competitionIndex, '共鸣技能伤害', 'en', {
     currentTermsDbRevision: REV_A,
     currentGameVersion: '3.7.0',
@@ -213,8 +212,7 @@ test('TM few-shot retrieval ranks by Jaccard before Top-32 (32 long-prefix compe
       use_count: 2,
     })),
   ];
-  const tiedIndex = buildTmSimilarIndex(tiedEntries);
-  const tiedResult = selectTmFewShotReferences(tiedIndex, '角色在空中施放共鸣技能可以触发额外协同攻击效果。', 'en', {
+  const tiedResult = selectTmFewShotReferences(tiedEntries, '角色在空中施放共鸣技能可以触发额外协同攻击效果。', 'en', {
     currentTermsDbRevision: REV_A,
     currentGameVersion: '3.7.0',
   });
@@ -261,9 +259,9 @@ test('TM few-shot retrieval is strictly equivalent to full-scan exact Jaccard ev
   });
 
   const allEntries = [...staleHighFreqFlood, ...shortCompetitors, prefixOnlyNearMatch, conciseNearMatch];
-  const index = buildTmSimilarIndex(allEntries);
   const query = '共鸣技能伤害';
-  const refs = selectTmFewShotReferences(index, query, 'en', {
+  const refs = selectTmFewShotReferences(allEntries, query, 'en', {
+    minScore: 0.15,
     currentTermsDbRevision: REV_A,
     currentGameVersion: '3.7.0',
   });
@@ -304,6 +302,13 @@ test('TM few-shot retrieval is strictly equivalent to full-scan exact Jaccard ev
   assert.equal(refs[0].source, '共鸣技能伤害！');
   assert.equal(refs[1].source, '共鸣技能伤势');
   assert.ok(refs.every(r => !r.target.includes('Stale high-freq')));
+});
+
+test('few-shot selection folds Unicode, uses the kernel threshold and accepts a lower explicit cutoff', () => {
+  const entries = [tmEntry({ source_text: 'Straße', target_text: '街道' })];
+  assert.equal(selectTmFewShotReferences(entries, 'STRASSE', 'en', { minScore: 1 })[0].target, '街道');
+  assert.deepEqual(selectTmFewShotReferences(entries, 'strasbourg', 'en'), []);
+  assert.equal(selectTmFewShotReferences(entries, 'strasbourg', 'en', { minScore: 0.15 })[0].target, '街道');
 });
 
 test('personal reference preference restores only explicit true and clears on opt-out', t => {
@@ -546,7 +551,8 @@ test('multi-unit document requests include glossary terms past 15,000 chars and 
   const line = `共鸣测试段落。${'测'.repeat(50)}`;
   const tmEntries = Array.from({ length: 3 }, (_, i) => tmEntry({
     source_text: `${line}${i}`,
-    target_text: 'T'.repeat(390) + i,
+    // Two pairs fit the 1,200-scalar budget. Multibyte targets still exhaust the request byte cap.
+    target_text: '译'.repeat(390) + i,
   }));
   const denseSource = Array.from({ length: 2_600 }, () => line).join('\n\n');
   const denseRoute = documentRoute((_text, body) => documentResponse(body, text => `EN ${text.slice(0, 2)}`));
@@ -565,7 +571,7 @@ test('multi-unit document requests include glossary terms past 15,000 chars and 
   denseCtrl.resetRun();
   const payload = denseRoute.calls[0].body;
   assert.deepEqual(payload.glossary?.map(entry => entry.id), ['tb-dense']);
-  assert.ok(payload.examples.length > 0 && payload.examples.length < 2_600 * 3);
+  assert.ok(payload.examples.length > 0 && payload.examples.length < 2_600 * 2);
   assert.ok(Array.isArray(payload.scope) && payload.scope.length > 0, 'truncated examples clamp scope to the covered prefix');
   assert.ok(Buffer.byteLength(JSON.stringify(payload), 'utf8') <= 4 * 1024 * 1024);
 
