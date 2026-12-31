@@ -411,11 +411,8 @@ def _official_phrase_candidates(
 ) -> tuple[DomainKnowledgeCandidate, ...]:
     """Source-side official compound phrases ordered by Dice then support.
 
-    Dictionary-covered spans and existing exact-entity spans are marked covered
-    first so they never consume phrase slots or block a standalone shorter
-    phrase elsewhere in the segment. Longer valid phrases claim their spans
-    first so fragments do not duplicate them, and surviving phrases rank ahead
-    of entity soft candidates by alignment reliability (``dice``, ``support``).
+    Exclude dictionary and exact-entity coverage here. Competing phrases
+    remain alternatives until prompt admission checks their local context.
     """
     if to_chinese is None:
         return ()
@@ -442,22 +439,7 @@ def _official_phrase_candidates(
             covered_spans.extend(find_normalized_spans(norm_index, surface))
 
     added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
-    # Longest valid source phrase claims its spans first so fragments do not
-    # duplicate it, and among rows sharing one span the highest-Dice pair
-    # claims only the written forms that pass the shields.
-    ordered = sorted(
-        phrases,
-        key=lambda row: (
-            -len(row.phrase_en if to_chinese else row.phrase_zh),
-            -row.dice,
-            -row.support,
-            -row.pmi,
-            row.phrase_zh,
-            row.phrase_en,
-        ),
-    )
-    seen_sources: set[str] = set()
-    for phrase in ordered:
+    for phrase in phrases:
         if phrase.dice < _MIN_PHRASE_DICE:
             continue
         source, target = (
@@ -466,10 +448,6 @@ def _official_phrase_candidates(
             else (phrase.phrase_zh, phrase.phrase_en)
         )
         if not source or not target or source == target:
-            continue
-        # Lower-ranked rows for this exact source can only see fewer spans.
-        # Keep casing and script distinct, and skip invalid pairs before claiming.
-        if source in seen_sources:
             continue
         spans = _phrase_source_spans(text, source, folded_text=folded_text, to_chinese=to_chinese)
         uncovered = tuple(
@@ -507,8 +485,6 @@ def _official_phrase_candidates(
                 script=_kb_script_for_surface(source_as_written),
             ) == "hard":
                 continue
-            seen_sources.add(source)
-            covered_spans.extend(group_spans)
             added.append(
                 (
                     (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en, group_spans[0][0]),

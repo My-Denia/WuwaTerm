@@ -2287,6 +2287,29 @@ def evaluate_knowledge_admission(
                 rejected_homograph = True
         validated = locally_validated
 
+    # Resolve competing phrases only after local validation. Prefer longer
+    # names, breaking ties in score order, without reordering the budget queue.
+    phrase_indices = [
+        i for i, (c, _, spans, _) in enumerate(validated)
+        if c.policy.surface_kind == "phrase" and spans
+    ]
+    claimed: list[tuple[int, int]] = []
+    suppressed: set[int] = set()
+    for i in sorted(phrase_indices, key=lambda i: -len(validated[i][0].source_surface)):
+        phrase, exact, spans, pair = validated[i]
+        kept = tuple(
+            (start, end) for start, end in spans
+            if not any(start < b and a < end for a, b in claimed)
+        )
+        if not kept:
+            suppressed.add(i)
+            continue
+        if kept != spans:
+            validated[i] = (replace(phrase, matched_source_spans=kept), exact, kept, pair)
+        claimed.extend(kept)
+    if suppressed:
+        validated = [row for i, row in enumerate(validated) if i not in suppressed]
+
     for candidate, is_exact_tier, candidate_spans, pair_key in validated:
         if len(selected) >= max_candidates or used_scalars >= max_scalars:
             break

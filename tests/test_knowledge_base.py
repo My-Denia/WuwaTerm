@@ -4895,6 +4895,7 @@ def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
 
 
 def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
+    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
     from wuwaterm.knowledge_runtime import _official_phrase_candidates
 
     path = tmp_path / "structured.db"
@@ -4904,13 +4905,26 @@ def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
     )
     with closing(sqlite3.connect(path)) as conn:
         conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
-            ("声优甲", "VA Alpha", 0.95), ("阿尔法", "Alpha", 0.8),
+            ("声优甲", "VA Alpha Beta Gamma", 0.98),
+            ("甲乙", "Alpha Beta", 0.95), ("乙丙", "Beta Gamma", 0.9),
+            ("新特殊回路", "New Special Circuit", 0.85), ("特殊回路", "Special Circuit", 0.92),
         ])
+        conn.execute(
+            "INSERT INTO kb_surface_prior VALUES ('VA Alpha Beta Gamma', 'Latn', 'cv', 'cv_name', 0, 1, 0)"
+        )
         conn.commit()
     with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
-        assert reader.is_negative_shield("VA Alpha") == "hard"
-        hits = _official_phrase_candidates(reader, "VA Alpha", (), to_chinese=True)
-        assert [(c.source_surface, c.matched_source_spans) for c in hits] == [("Alpha", ((3, 8),))]
+        def admitted(text: str):
+            hits = _official_phrase_candidates(reader, text, (), to_chinese=True)
+            return {c.en: c.matched_source_spans for c in prepare_prompt_domain_knowledge_candidates(text, hits)}
+
+        assert admitted("Wuthering Waves\n\nnew Special Circuit") == {"Special Circuit": ((21, 36),)}
+        assert reader.is_negative_shield("VA Alpha Beta Gamma") == "hard"
+        assert admitted("WuWa VA Alpha Beta Gamma") == {"Alpha Beta": ((8, 18),)}
+        assert admitted("WuWa VA Alpha Beta Gamma and Beta Gamma") == {
+            "Alpha Beta": ((8, 18),), "Beta Gamma": ((29, 39),),
+        }
+        assert admitted("WuWa New Special Circuit") == {"New Special Circuit": ((5, 24),)}
 
 
 def test_english_phrase_corroboration(tmp_path: Path):

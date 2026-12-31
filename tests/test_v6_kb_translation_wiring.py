@@ -151,8 +151,9 @@ def test_runtime_projects_v6_dossiers_and_phrases(v6_artifact) -> None:
             and candidate.en.casefold() == "wind guard inspector"
             for candidate in phrases
         )
-        # Fragment rows covered by a kept longer occurrence stay out.
-        assert not any(candidate.zh == "风卫队" for candidate in phrases)
+        # Only admitted phrases can suppress a nested fragment.
+        admitted = prepare_prompt_domain_knowledge_candidates("鸣潮中风卫队巡查官守护此处。", phrases)
+        assert {candidate.zh for candidate in admitted} == {"风卫队巡查官"}
     finally:
         runtime.close()
         service.close()
