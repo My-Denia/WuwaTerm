@@ -1766,11 +1766,11 @@ def assemble_domain_knowledge(
             for surface in (ref.source, ref.en, ref.zh, source_text[start:end])
         }
         for surface in anchored.intersection(locked_surfaces):
-            span = find_surface_span(source_text, (surface, *plural_forms(surface)))
-            if span is not None:
+            locked_span = find_surface_span(source_text, (surface, *plural_forms(surface)))
+            if locked_span is not None:
                 confirmed.add(surface)
                 # A plural match still needs the entity-specific inflection check.
-                if span[1] - span[0] == len(surface):
+                if locked_span[1] - locked_span[0] == len(surface):
                     verified.add(surface)
         structured_facts = tuple(
             fact for fact in structured_facts if not fact.anchored or fact.surface in confirmed
