@@ -80,6 +80,7 @@ impl Document {
         if !ids.is_empty() {
             return Err(INVALID.into());
         }
+        self.invalidate_progress();
         Ok(())
     }
 
@@ -182,6 +183,7 @@ impl Document {
             }
         }
         self.detached = Arc::new(loose);
+        self.invalidate_progress();
     }
 
     /// A conservative v6 projection. Mixed paragraphs never pretend that a

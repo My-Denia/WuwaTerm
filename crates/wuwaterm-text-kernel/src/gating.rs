@@ -12,7 +12,7 @@ use std::sync::Arc;
 use fst::{Set as FstSet, SetBuilder};
 
 use crate::aho_corasick::{CompactAhoCorasick, select_non_overlapping};
-use crate::text_spans::{count_utf8_scalars, scalar_span_to_utf8, scalar_to_utf8};
+use crate::text_spans::{count_utf8_scalars, in_ranges, scalar_span_to_utf8, scalar_to_utf8};
 
 pub const KIND_EXACT: u8 = 0;
 pub const KIND_NFKC: u8 = 1;
@@ -241,21 +241,6 @@ pub struct SelectedSpan {
     pub end: usize,
     pub order: usize,
     pub source: String,
-}
-
-#[inline]
-fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
-    ranges
-        .binary_search_by(|&(lo, hi)| {
-            if cp < lo {
-                std::cmp::Ordering::Greater
-            } else if cp > hi {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Equal
-            }
-        })
-        .is_ok()
 }
 
 #[inline]

@@ -140,7 +140,8 @@ pub fn set_py_digit_overrides(extra: Vec<(u32, u32)>, removed: Vec<(u32, u32)>) 
         .is_ok()
 }
 
-fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
+#[inline]
+pub(crate) fn in_ranges(ranges: &[(u32, u32)], cp: u32) -> bool {
     ranges
         .binary_search_by(|&(lo, hi)| {
             if cp < lo {
@@ -188,15 +189,18 @@ fn separator_only(chars: &[char], start: usize, end: usize) -> bool {
             .all(|&ch| is_sentence_end_char(ch) || is_py_isspace(ch))
 }
 
-pub fn sentence_ranges_chars(chars: &[char]) -> Vec<(usize, usize)> {
+fn scan_sentence_ranges<F>(chars: &[char], is_end: F) -> Vec<(usize, usize)>
+where
+    F: Fn(&[char], usize) -> bool,
+{
     let mut ranges = Vec::new();
     let mut start = 0usize;
     let mut index = 0usize;
     let length = chars.len();
     while index < length {
-        if is_sentence_end_char(chars[index]) {
+        if is_end(chars, index) {
             let mut end = index + 1;
-            while end < length && is_sentence_end_char(chars[end]) {
+            while end < length && is_end(chars, end) {
                 end += 1;
             }
             if start < end && !separator_only(chars, start, end) {
@@ -215,6 +219,10 @@ pub fn sentence_ranges_chars(chars: &[char]) -> Vec<(usize, usize)> {
         ranges.push((0, length));
     }
     ranges
+}
+
+pub fn sentence_ranges_chars(chars: &[char]) -> Vec<(usize, usize)> {
+    scan_sentence_ranges(chars, |cs, i| is_sentence_end_char(cs[i]))
 }
 
 pub fn sentence_ranges(text: &str) -> Vec<(usize, usize)> {
@@ -284,40 +292,8 @@ fn is_review_sentence_end_v2(chars: &[char], index: usize) -> bool {
     !(matches!(chars[index], '.' | '．') && is_list_marker_dot(chars, index))
 }
 
-fn scan_sentence_ranges_v2<F>(chars: &[char], is_end: F) -> Vec<(usize, usize)>
-where
-    F: Fn(&[char], usize) -> bool,
-{
-    let mut ranges = Vec::new();
-    let mut start = 0usize;
-    let mut index = 0usize;
-    let length = chars.len();
-    while index < length {
-        if is_end(chars, index) {
-            let mut end = index + 1;
-            while end < length && is_end(chars, end) {
-                end += 1;
-            }
-            if start < end && !separator_only(chars, start, end) {
-                ranges.push((start, end));
-            }
-            start = end;
-            index = end;
-            continue;
-        }
-        index += 1;
-    }
-    if start < length && !separator_only(chars, start, length) {
-        ranges.push((start, length));
-    }
-    if ranges.is_empty() && length > 0 && !separator_only(chars, 0, length) {
-        ranges.push((0, length));
-    }
-    ranges
-}
-
 pub fn sentence_ranges_v2_chars(chars: &[char]) -> Vec<(usize, usize)> {
-    scan_sentence_ranges_v2(chars, is_sentence_end_v2)
+    scan_sentence_ranges(chars, is_sentence_end_v2)
 }
 
 pub fn sentence_ranges_v2(text: &str) -> Vec<(usize, usize)> {
@@ -326,7 +302,7 @@ pub fn sentence_ranges_v2(text: &str) -> Vec<(usize, usize)> {
 }
 
 pub fn review_sentence_ranges_v2_chars(chars: &[char]) -> Vec<(usize, usize)> {
-    scan_sentence_ranges_v2(chars, is_review_sentence_end_v2)
+    scan_sentence_ranges(chars, is_review_sentence_end_v2)
 }
 
 pub fn review_sentence_ranges_v2(text: &str) -> Vec<(usize, usize)> {
