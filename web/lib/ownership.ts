@@ -95,8 +95,13 @@ function delivery(doc: Document): DeliveryCheck | undefined {
       || strip(doc.target.slice(target.unit(prev.target[1]), target.unit(t[0])))) continue;
     const tail = lines(target, prev.target).at(-1);
     if (!tail || !b.includes(tail) || letters(tail).length < 32 || a.includes(lines(source, prev.source).at(-1)!)) continue;
-    const start = target.point(doc.target.indexOf(tail, target.unit(t[0])));
-    return { index, id, source: s, target: t, focus: [start, start + offsets(tail).length] };
+    const base = target.unit(t[0]);
+    const text = doc.target.slice(base, target.unit(t[1]));
+    for (const line of text.matchAll(/[^\r\n\v\f\x85\u2028\u2029]+/gu)) {
+      if (strip(line[0]) !== tail) continue;
+      const start = target.point(base + line.index + line[0].indexOf(tail));
+      return { index, id, source: s, target: t, focus: [start, start + offsets(tail).length] };
+    }
   }
 }
 

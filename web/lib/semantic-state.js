@@ -100,13 +100,13 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
   const sourceOverlaps = overlapsResult('source');
   const targetOverlaps = overlapsResult('target');
   const items = inputs.items.map((item, index) => {
-    const { pair, sourceCore: sCore, targetCore: tCore } = item;
+    const { pair } = item;
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };
     const targetRegion = { start: pair.target.core_start, end: pair.target.core_end };
     const result = current.get(index) ?? null;
     const edited = !result && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
     return {
-      pair, sCore, tCore,
+      pair, get sCore() { return item.sourceCore; }, get tCore() { return item.targetCore; },
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
       ...(item.manualReason ? { manualReason: item.manualReason } : {}),
     };

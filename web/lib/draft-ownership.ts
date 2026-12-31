@@ -144,19 +144,25 @@ export function translationPart(item: PairView | TranslationPart): TranslationPa
 
 /** Same document, occurrences, original wording and relative links, even after a shift or a save. */
 export function translationKeys(draft: Draft, parts: readonly TranslationPart[]): (string | null)[] {
+  if (!parts.length) return [];
   const session = documentOf(draft).session;
-  // Review keys address the active partition. A paragraph action may
-  // select one unit inside a packed window, so use the unmerged view.
-  const slice = session.reviewSlice(0, 0xffffffff, 2000, false);
-  const keys = session.reviewKeys();
-  const byStart = new Map(slice.pairs.map(p => [p.source.core_start, p]));
-  return parts.map(({ sourceSpan: s, targetSpan: t }) => {
-    const p = byStart.get(s.start);
-    if (!p || p.source.core_end !== s.end || (t
-      ? p.target.core_start !== t.start || p.target.core_end !== t.end
-      : p.status !== 'untranslated')) return null;
-    return keys[p.index] ?? null;
-  });
+  // A check can cover packed units while a paragraph action selects just
+  // one. A retry must name the exact source AND target of the sent request.
+  const result = parts.map((): string | null => null);
+  for (const merge of [true, false]) {
+    const { pairs } = session.reviewSlice(0, 0xffffffff, merge ? undefined : 2000, merge);
+    const keys = session.reviewKeys();
+    const byStart = new Map(pairs.map(p => [p.source.core_start, p]));
+    parts.forEach(({ sourceSpan: s, targetSpan: t }, i) => {
+      const p = byStart.get(s.start);
+      if (!p || p.source.core_end !== s.end || (t
+        ? p.target.core_start !== t.start || p.target.core_end !== t.end
+        : p.status !== 'untranslated')) return;
+      result[i] ??= keys[p.index] ?? null;
+    });
+    if (result.every(Boolean)) break;
+  }
+  return result;
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */

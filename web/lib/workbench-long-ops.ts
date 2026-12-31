@@ -25,7 +25,7 @@ import {
   setCurrent, withReviewRecords,
   setFinished,
   spliceTargetSpan,
-  resolveReviewWindow,
+  resolveReviewWindow, reviewOrigins,
   type targetedReviewPlan,
   type RepairPreviewResult,
   type TargetedReviewReason,
@@ -120,6 +120,7 @@ export async function runTargetedReview(
   if (draft !== state.draft || !hasTargetedReviewCapability(state.capabilities)
     || state.targetedReview.phase === 'running' || !batches.length) return;
   const abort = new AbortController();
+  reviewOrigins(draft);
   host.rt.targetedAbort = abort;
   const epoch = host.rt.documentEpoch;
   const live = () => !host.rt.disposed && !abort.signal.aborted && host.rt.documentEpoch === epoch && host.rt.targetedAbort === abort;
@@ -174,6 +175,7 @@ export async function previewTargetedRepair(
   if (!built.ok) {
     return { ok: false, reason: built.error };
   }
+  reviewOrigins(state.draft);
   const epoch = host.rt.documentEpoch;
   const live = () => !signal?.aborted && !host.rt.disposed && host.rt.documentEpoch === epoch
     && resolveReviewWindow(state.draft, input.segmentIndex, host.getState().draft) === input.segmentIndex;
