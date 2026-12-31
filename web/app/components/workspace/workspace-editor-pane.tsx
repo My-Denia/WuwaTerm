@@ -902,6 +902,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {!quick && !longSource && !retryHere && !translatePrimary && translateButton}
       </div>
       {(!longSource || quick) && pairing}
+      {/* Keep the live region mounted. Errors and cancellations have their own alert and notice below. */}
+      <span className="visually-hidden" role="status">
+        {translating ? m.translation.loadingStatus
+          : translationStream?.status === 'ready_unapplied' || (quickDone && !error && phase !== 'cancelled')
+            ? m.streaming.readyTitle : ''}
+      </span>
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
@@ -910,12 +916,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       e.target.value = '';
       onImportFile(file);
     }} />
-    {/* Keep the live region mounted. Errors and cancellations have their own alert and notice below. */}
-    <span className="visually-hidden" role="status">
-      {translating ? m.translation.loadingStatus
-        : translationStream?.status === 'ready_unapplied' || (quickDone && !error && phase !== 'cancelled')
-          ? m.streaming.readyTitle : ''}
-    </span>
     {quick && translating && !translationStream && <p className="notice-state">{m.translation.loadingStatus}</p>}
     {quick && translating && waitedSeconds >= 2 && <p className="notice-state wait-elapsed" data-waited={waitedSeconds}>{fill(m.translation.loadingElapsed, { n: waitedSeconds })}</p>}
     {translationStream?.status === 'streaming' && (
