@@ -830,7 +830,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             {hint}
             <div className="actions quick-run">
               {quickDone
-                ? <div className="translation-result" role="status">{kindLabel && <span>{kindLabel}</span>}<span>{quickResult.direction === 'en' ? m.translation.directionEn : m.translation.directionZh}</span></div>
+                ? <div className="translation-result">{kindLabel && <span>{kindLabel}</span>}<span>{quickResult.direction === 'en' ? m.translation.directionEn : m.translation.directionZh}</span></div>
                 : <button type="submit" aria-keyshortcuts="Control+Enter Meta+Enter" title={m.translation.submitShortcut}
                     disabled={quickDisabled}>{translating ? m.translation.submitLoading : quickResume ? sm.resumeTranslate : m.translation.submitIdle}</button>}
               {translating && <button className="secondary-button" type="button" onClick={() => doc.cancelWait()}>{m.translation.cancelWait}</button>}
@@ -902,6 +902,12 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
         {!quick && !longSource && !retryHere && !translatePrimary && translateButton}
       </div>
       {(!longSource || quick) && pairing}
+      {/* Keep the live region mounted. Errors and cancellations have their own alert and notice below. */}
+      <span className="visually-hidden" role="status">
+        {translating ? m.translation.loadingStatus
+          : translationStream?.status === 'ready_unapplied' || (quickDone && !error && phase !== 'cancelled')
+            ? m.streaming.readyTitle : ''}
+      </span>
     </form>
     {quick && <LocalDraftBar lang={lang} quick localDraft={localDraft} />}
     {/* One hidden file input for both modes, opened by the visible import buttons and kept out of the tab order. */}
@@ -910,10 +916,10 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       e.target.value = '';
       onImportFile(file);
     }} />
-    {quick && translating && !translationStream && <p className="notice-state" role="status">{m.translation.loadingStatus}</p>}
+    {quick && translating && !translationStream && <p className="notice-state">{m.translation.loadingStatus}</p>}
     {quick && translating && waitedSeconds >= 2 && <p className="notice-state wait-elapsed" data-waited={waitedSeconds}>{fill(m.translation.loadingElapsed, { n: waitedSeconds })}</p>}
     {translationStream?.status === 'streaming' && (
-      <section className="streaming-preview-card" role="status" aria-live="polite" aria-label={m.streaming.previewAria} data-testid="streaming-preview-card">
+      <section className="streaming-preview-card" aria-label={m.streaming.previewAria} data-testid="streaming-preview-card">
         <div className="streaming-preview-head">
           <strong>
             {translationStream.stage === 'connecting'
@@ -925,7 +931,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
                   : fill(m.streaming.stageTranslating, { done: translationStream.completedSegments, total: translationStream.totalSegments })}
           </strong>
         </div>
-        <progress max={Math.max(1, translationStream.totalSegments)} value={Math.min(translationStream.completedSegments, translationStream.totalSegments)} />
+        <progress aria-label={m.streaming.progressAria} max={Math.max(1, translationStream.totalSegments)} value={Math.min(translationStream.completedSegments, translationStream.totalSegments)} />
         {translationStream.previewText ? (
           <div className="streaming-preview-body">
             <pre className="stream-preview-text" data-testid="streaming-preview-text">{translationStream.previewText}</pre>
@@ -953,7 +959,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       </section>
     )}
     {translationStream?.status === 'ready_unapplied' && (
-      <section className="stream-ready-banner" role="status" aria-live="polite" data-testid="stream-ready-banner">
+      <section className="stream-ready-banner" data-testid="stream-ready-banner">
         <div className="stream-banner-head">
           <div>
             <strong>{m.streaming.readyTitle}</strong>
