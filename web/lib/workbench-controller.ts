@@ -252,6 +252,7 @@ export class WorkbenchController {
       activeStream: null,
       importAttempt: 0,
       columnChangeAttempt: 0,
+      saveDigestSeq: 0,
       historySerial: 0,
       activeTypingTx: null,
       future: [],
@@ -997,8 +998,8 @@ export class WorkbenchController {
 
   // ---- Import / Save / Export ----
 
-  replacementNeedsConfirm(): boolean { return ioShouldConfirmImport(this.host); }
-  importFile(file?: ImportFileLike, options?: { localDraft?: boolean }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
+  replacementNeedsConfirm(cachedCanonicalHash?: string | null): boolean { return ioShouldConfirmImport(this.host, cachedCanonicalHash); }
+  importFile(file?: ImportFileLike, options?: { localDraft?: boolean; cachedCanonicalHash?: string | null }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(options?: Parameters<typeof ioSaveWorkfile>[1]): ExportArtifact | null { return ioSaveWorkfile(this.host, options); }
   saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(rows: Parameters<typeof longRecordConfirmedTargetProtection>[1]): void {

@@ -3,8 +3,6 @@
 import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   createCanonicalComputer,
-  createCanonicalResultCoalescer,
-  dropCanonicalValue,
   needsCanonicalCheck,
   type CanonicalComputer,
   type CanonicalInput,
@@ -70,11 +68,10 @@ export function useCanonicalAndLeaveGuard(options: {
     [track, draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles],
   );
   const computer = useRef<CanonicalComputer | null>(null);
-  const coalescer = useRef(createCanonicalResultCoalescer());
   const markers = useRef({ importedCanonical, downloadedCanonical, resetSignal });
   const [result, setResult] = useState<{ input: CanonicalInput; value: string | null; digest: string | null } | null>(null);
   const current = result?.input === input;
-  const canonical = current ? result.value : null;
+  const canonical = current && localDraftEnabled ? (result?.value ?? null) : null;
   const digest = current ? result.digest : null;
   const needsValue = localDraftEnabled && current && canonical === null && digest !== null;
   const hasCachedValue = result !== null && result.value !== null;
@@ -84,20 +81,20 @@ export function useCanonicalAndLeaveGuard(options: {
 
   useEffect(() => {
     const instance = createCanonicalComputer();
-    const requestCoalescer = coalescer.current;
     computer.current = instance;
     return () => {
-      requestCoalescer.clear();
       instance.dispose();
       computer.current = null;
     };
   }, []);
 
-  // Release any cached full JSON string independently of the debounced compute
-  // effect so disabling local drafts never bypasses typing debounce.
+  // Release any retained canonical JSON string independently of typing debounce
+  // so continuous typing after disabling local drafts never pins up to 44 MiB.
   useEffect(() => {
     if (localDraftEnabled || !hasCachedValue) return;
-    const timer = setTimeout(() => setResult(prev => dropCanonicalValue(prev)), 0);
+    const timer = setTimeout(() => {
+      setResult(prev => (prev?.value != null ? { ...prev, value: null } : prev));
+    }, 0);
     return () => clearTimeout(timer);
   }, [localDraftEnabled, hasCachedValue]);
 
@@ -117,10 +114,7 @@ export function useCanonicalAndLeaveGuard(options: {
         if (!baseline && result) setResult(null);
         return;
       }
-      const nextPromise = localDraftEnabled
-        ? coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }))
-        : computer.current!.computeResult(input, { includeCanonical: false });
-      void nextPromise.then(next => {
+      void computer.current!.computeResult(input, { includeCanonical: localDraftEnabled }).then(next => {
         if (!cancelled) setResult({ input, value: localDraftEnabled ? next.canonical : null, digest: next.digest });
       });
     }, immediate ? 0 : LOCAL_DRAFT_DEBOUNCE_MS);
@@ -132,7 +126,7 @@ export function useCanonicalAndLeaveGuard(options: {
     if (current && (canonical !== null || digest === null)) {
       return Promise.resolve({ canonical, digest });
     }
-    return coalescer.current.run(input, () => computer.current!.computeResult(input, { includeCanonical: true }));
+    return computer.current!.computeResult(input, { includeCanonical: true });
   }
 
   // Navigation can arrive before the debounced worker. Only an import
