@@ -444,8 +444,7 @@ def _official_phrase_candidates(
     added: list[tuple[tuple[float, int, str, str, int], DomainKnowledgeCandidate]] = []
     # Longest valid source phrase claims its spans first so fragments do not
     # duplicate it, and among rows sharing one span the highest-Dice pair
-    # claims the span first (even if subsequently rejected as an ordinary word)
-    # so weaker co-occurrence rows for the same surface cannot fall through.
+    # claims only the written forms that pass the shields.
     ordered = sorted(
         phrases,
         key=lambda row: (
@@ -472,7 +471,6 @@ def _official_phrase_candidates(
         # Keep casing and script distinct, and skip invalid pairs before claiming.
         if source in seen_sources:
             continue
-        seen_sources.add(source)
         spans = _phrase_source_spans(text, source, folded_text=folded_text, to_chinese=to_chinese)
         uncovered = tuple(
             span for span in spans if not is_span_covered(span, covered_spans)
@@ -492,7 +490,6 @@ def _official_phrase_candidates(
             )
             if not uncovered:
                 continue
-        covered_spans.extend(uncovered)
         # English title casing cannot disambiguate an everyday Chinese source.
         if not to_chinese and is_homograph_risk_surface(phrase.phrase_zh):
             continue
@@ -510,6 +507,8 @@ def _official_phrase_candidates(
                 script=_kb_script_for_surface(source_as_written),
             ) == "hard":
                 continue
+            seen_sources.add(source)
+            covered_spans.extend(group_spans)
             added.append(
                 (
                     (-phrase.dice, -phrase.support, phrase.phrase_zh, phrase.phrase_en, group_spans[0][0]),

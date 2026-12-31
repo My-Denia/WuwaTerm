@@ -4692,6 +4692,8 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
             {"Id": f"PropertyIndex_{sid}_Name", "Content": pair[index]}
             for sid, pair in pairs.items()
         ] + [{
+            "Id": "Role_1505_Name", "Content": ("守岸人", "Shorekeeper")[index],
+        }, {
             "Id": "InstanceDungeon_308060_MonsterTips",
             "Content": ("全属性伤害提升40%", "40% All-Attribute DMG Bonus")[index],
         }])
@@ -4699,6 +4701,9 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
     assert [e.entity_id for e in minimal] == ["property:all_attribute_bonus"]
     _write_json(tmp_path / "BinData/property/propertyindex.json", [
         {"Id": sid, "Name": f"PropertyIndex_{sid}_Name"} for sid in pairs
+    ])
+    _write_json(tmp_path / "BinData/role/roleinfo.json", [
+        {"Id": 1505, "RoleType": 1, "Name": "Role_1505_Name"},
     ])
     entities, aliases, _, _ = extract_knowledge_records(tmp_path)
     explicit, *_ = extract_knowledge_records(tmp_path, curated_aliases=load_curated_aliases())
@@ -4716,8 +4721,15 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
                 "WHERE entity_type IN ('property', 'community_expression') OR surface = 'ER'"
             ).fetchone() == (0,)
     with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
+        def prompt_pairs(text: str):
+            raw = reader.query(text, prose_translation=True, prompt_injection=True)
+            return {(c.source_surface, c.en) for c in prepare_prompt_domain_knowledge_candidates(text, raw)}
+
+        assert not prompt_pairs("海风吹过渔村，老船长继续守岸观察潮汐变化。")
+        assert ("守岸", "Shorekeeper") in prompt_pairs("今汐和守岸一起打深塔")
+        assert prompt_pairs("七丘排轴") == {("排轴", "rotation")}
         for text in (
-            "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
+            "Tune Strain each rotation", "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
             "这次攻击危及生命。", "计算0+1的结果。", "S0R1", "凹分", "速切", "专武", "主C和副C",
             "quickswap rotation", "Energy Regen", "专武0+1，速切凹分",
             "失谐攻击", "谐度攻击", "偏谐专武", "排轴",
@@ -4732,7 +4744,7 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
             ("拉海洛全属性伤害提升", "property:all_attribute_bonus"),
             ("鸣潮0+1", "community:build"), ("Septimont S0R1", "community:build"),
             ("震谐凹分", "community:score"), ("Lahai-Roi quickswap", "community:swap"),
-            ("Tune Strain rotation", "community:rotation"), ("鸣潮主C", "community:main"),
+            ("鸣潮主C", "community:main"),
             ("集谐副C", "community:sub"), ("鸣潮专武", "community:signature"),
             ("七丘排轴", "community:rotation"),
         ):
@@ -4880,6 +4892,25 @@ def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
         assert reader.entity_count() > 0
     with pytest.raises(VerificationError, match="missing atomic fact tables"):
         verify_knowledge_database(db, expected_terms_db_revision=revision)
+
+
+def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
+    from wuwaterm.knowledge_runtime import _official_phrase_candidates
+
+    path = tmp_path / "structured.db"
+    build_knowledge_database(
+        _write_structured_wutheringdata(tmp_path / "structured"), path,
+        terms_db_revision="a" * 64, source_provenance=_provenance(),
+    )
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executemany("INSERT INTO kb_phrases VALUES (?, ?, 10, ?, 5)", [
+            ("声优甲", "VA Alpha", 0.95), ("阿尔法", "Alpha", 0.8),
+        ])
+        conn.commit()
+    with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
+        assert reader.is_negative_shield("VA Alpha") == "hard"
+        hits = _official_phrase_candidates(reader, "VA Alpha", (), to_chinese=True)
+        assert [(c.source_surface, c.matched_source_spans) for c in hits] == [("Alpha", ((3, 8),))]
 
 
 def test_english_phrase_corroboration(tmp_path: Path):

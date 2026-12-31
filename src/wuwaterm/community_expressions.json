@@ -2,7 +2,7 @@
   ["build", "0+1", "S0R1"],
   ["score", "凹分", "retry for a higher score"],
   ["swap", "速切", "quickswap"],
-  ["rotation", "排轴", "rotation"],
+  ["rotation", "排轴", "rotation", "zh_to_en"],
   ["main", "主C", "main DPS"],
   ["sub", "副C", "sub-DPS"],
   ["signature", "专武", "signature weapon"]
