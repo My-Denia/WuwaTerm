@@ -104,7 +104,7 @@ export function resolveEntityProfileEditIndex(
 }
 
 /**
- * Normalizes entity profiles for `.wuwaterm` v7 serialization: trims SPEC edge blanks on text
+ * Normalizes entity profiles for v8. Trims the v7 SPEC edge blanks on text
  * fields and rebuilds the exact four keys without dropping or deduplicating entries (so the
  * container validator still fails closed on invalid or colliding input).
  */

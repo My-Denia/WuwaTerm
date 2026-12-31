@@ -111,6 +111,10 @@ export function paragraphProtectionOf(draft: Draft, listed = true) {
   return documentOf(draft).query<ParagraphProtectionEntry[]>({ op: 'protection', listed });
 }
 
+export function fileProtection(draft: Draft) {
+  return documentOf(draft).restoredProtection ? paragraphProtectionOf(draft) : [];
+}
+
 export function protectedParagraphs(draft: Draft, range?: { start: number; end: number }) {
   return documentOf(draft).query<number>({
     op: 'protection', count: true, range: range && [range.start, range.end],

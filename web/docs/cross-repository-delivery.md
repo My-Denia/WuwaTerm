@@ -20,32 +20,13 @@ download fails the check, so rebuilding from source cannot mask it.
 
 The current pinned SHAs and their change history live in [contracts/backend-ref.txt](../contracts/backend-ref.txt) and [contracts/windows-ref.txt](../contracts/windows-ref.txt).
 
-The Web and Windows manuscript contract test exchanges manuscripts in every format in both
-directions: the Unicode v1 case, every valid `contracts/manuscript-v2/`,
-`contracts/manuscript-v3/` and `contracts/manuscript-v4/` fixture, is read alike by both and
-written back to its canonical bytes, every invalid fixture is rejected by both with its
-code, the explicit-alignments fixture gets the same alignment input digests, and a long
-manuscript with choices, a target-only edit and progress, built by each client's own
-runtime, gives the same v3 bytes and is kept unchanged by the other. Every
-`contracts/manuscript-v5/` case is handled alike too: the same parse and canonical bytes
-for a valid file, including those written back in a lower format, and the same code for an
-invalid one. Long manuscripts built by each client's own runtime give the same v5 bytes
-with all three v5 additions, with gap-tolerant records alone and with a recorded review
-feature alone; the same steps without them give the same v3 or v4 bytes. In each of those
-cases each client keeps the other's file unchanged and derives
-the same reuse state for every record. The v4 and v5 cases carry no transitional
-expectation: the pinned consumer reads, writes and rejects the same files as the Web, in
-both directions. The v4 schema rejects v5 content (`tests/manuscript-v5.test.mjs`).
-
-`contracts/manuscript-v6/` is the container contract that persists a structured
-localization skeleton and the paragraphs a person edited or confirmed, and still writes a
-lower format when neither is present. `contracts/manuscript-v7/` adds session entity
-profiles as its 17th top-level key under the same minimal-version rule.
-`contracts/manuscript-v8/` adds `translation_state`, what is translated and who changed it,
-as its 18th key; a save always writes v8, whatever the file holds, and only the separate
-compatible copy writes a lower format. All are authored here with their shared fixtures,
-and the Windows client pinned in `contracts/windows-ref.txt` reads, writes and rejects
-them alike, so the parity statements above cover v1 to v8.
+The [manuscript contract test](../tests/contracts/windows-manuscript.test.mjs)
+checks both readers against historical v1–v7 files, rejected inputs and v8
+snapshots. Both clients save [v8](../contracts/manuscript-v8/SPEC.md) only.
+Independent migrations assign fresh document IDs. Once a file has state v3,
+each client must preserve the other's IDs and canonical bytes. Runtime cases
+also compare segment decisions, progress, feature-dependent reuse, structured
+format envelopes, paragraph protection and character profiles.
 
 The structure-check and ambiguous-mention contracts also run against the live Core: a
 review sent with `ambiguous-mention-v1` returns the unsettled name last and unjudged, an
@@ -80,8 +61,7 @@ only while the paired versions remain compatible. Do not assume these two cases
 have the same deployment order.
 
 Keep the `/v1` API path, report `rule_version`, dictionary `schema_version`,
-opt-in `matcher_revision` hash and the `wuwaterm-manuscript-v1`, `-v2`, `-v3`,
-`-v4` and `-v5` formats distinct.
+opt-in `matcher_revision` hash and the manuscript format distinct.
 The matcher hash is requested with `X-WuwaTerm-Matcher-Basis: 1`; it is not
 a report field named `matcher_basis`. Their actual validators and fixtures are the
 contracts. A document-mode import (v1 choices and history, v2 semantic data) is not
@@ -89,10 +69,6 @@ fresh certification against the live DB. A v3 segment result is reused only when
 its content hashes, request inputs and all six basis values equal the current ones,
 where the current basis comes from a live review-v2 request
 ([contract](../contracts/manuscript-v3/SPEC.md)).
-
-Web 0.2.0 and Windows 0.4.2 reject v3 files; Web 0.3.1 and Windows 0.5.1 reject v4
-files; Web 0.4.5 and Windows 0.6.6 reject v5 files. Cross-client v3, v4 and v5
-interchange is verified against the Windows client pinned in `contracts/windows-ref.txt`.
 
 ## Deployment receipt
 

@@ -3,8 +3,10 @@
 // live basis all match (contracts/manuscript-v3/SPEC.md, design note); v1/v2 reports and choices stay history, never certification.
 // v4 (contracts/manuscript-v4/SPEC.md) lifts the per-list caps from 32 to 128 and lets a not_evaluated finding carry a reason.
 // v5 (contracts/manuscript-v5/SPEC.md) adds `review_features`, the `ambiguous_mention` reason and gap-tolerant segment records.
-// v6 (contracts/manuscript-v6/SPEC.md) adds `format_envelope` and `paragraph_protection`, and is written only when one is non-empty.
-// v7 (contracts/manuscript-v7/SPEC.md) adds `entity_profiles` (session character profiles), and is written only when it is non-empty.
+// v6 adds the format envelope and paragraph protection, v7 adds character profiles.
+// Only v8 is written. Its translation state comes from the shared text kernel.
+import { Document } from './ownership.ts';
+import { decodeState, encodeState, STATE_VERSION } from './ownership-state.ts';
 import { DOCUMENT_ANCHOR_ENTITY_PROFILE_PRONOUNS, LONG_DOC_LEDGER_LIMITS, USER_MEMORY_CONTEXT_LIMITS } from './knowledge-query.js';
 import { offsets } from './text-offsets.js';
 import { SEMANTIC_CATEGORIES, SEMANTIC_REVIEW_VERSION, validSemanticReviewResponse } from './semantic-review.js';
@@ -379,7 +381,7 @@ const MESSAGES = {
   workfile_not_json: '无法读取 JSON 稿件文件。',
   workfile_too_large: '稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。',
   workfile_too_deep: '稿件文件嵌套过深。',
-  workfile_too_many_entries: '稿件文件条目过多；v6 兼容副本最多保存 512 个受保护的段落，超过时请拆成几份另存；选择历史过多时请先移除部分记录。',
+  workfile_too_many_entries: '稿件文件条目过多；选择历史过多时请先移除部分记录。',
   workfile_too_many_fields: '稿件文件字段过多。',
   workfile_forbidden_field: '稿件文件含不支持的字段。',
   workfile_unsupported_format: '不支持此稿件格式或版本。请导入“保存稿件”生成的文件。',
@@ -919,46 +921,6 @@ export function semanticPartsOf(parsed) {
     semantic_history: parsed?.semantic_history ?? [],
   };
 }
-/** @param {Record<string, any>} payload @returns {boolean} */
-function hasSemantic(payload) {
-  return (payload.semantic_decisions?.length ?? 0) > 0 || (payload.semantic_history?.length ?? 0) > 0;
-}
-/** @param {Record<string, any>} param0 @returns {Record<string, any>} */
-function v1Value({ source, target, direction, alignments, choices, history }) {
-  return jsonObject({ format: WORKFILE_FORMAT, source, target, direction, alignments, choices, history: history.slice(-MAX_HISTORY) });
-}
-/** @param {Record<string, any>} payload @param {SemanticHistoryEntry[]} semanticHistory @returns {Record<string, any>} */
-function v2Value(payload, semanticHistory) {
-  const decisions = payload.semantic_decisions ?? [];
-  const needed = new Set(decisions.filter((/** @type {any} */ d) => d.decision === 'ignored').flatMap((/** @type {any} */ d) => [d.source_revision, d.target_revision]));
-  const seen = new Set();
-  const texts = (payload.semantic_texts ?? []).filter((/** @type {any} */ t) => needed.has(t.revision) && !seen.has(t.revision) && seen.add(t.revision));
-  const { source, target, direction, alignments, choices, history } = payload;
-  return jsonObject({ format: WORKFILE_FORMAT_V2, source, target, direction, alignments, choices, history: history.slice(-MAX_HISTORY),
-    semantic_decisions: decisions, semantic_texts: texts, semantic_history: semanticHistory });
-}
-// Semantic decisions are user work and are never trimmed; history is untrusted
-// reference data and goes oldest-first until the file fits.
-/** @param {Record<string, any>} payload @returns {{value: Record<string, any>, content: string, capExceeded: boolean}} */
-function writeV1V2(payload) {
-  if (!hasSemantic(payload)) {
-    const value = v1Value(payload);
-    return { value, content: JSON.stringify(value, null, 2), capExceeded: false };
-  }
-  const history = (payload.semantic_history ?? []).slice(-MAX_SEMANTIC_HISTORY);
-  /** @param {SemanticHistoryEntry[]} semanticHistory */
-  const build = (semanticHistory) => {
-    const value = v2Value(payload, semanticHistory);
-    return { value, content: JSON.stringify(value, null, 2), capExceeded: false };
-  };
-  let written = build(history);
-  while (history.length > 0 && bytesOver(written.content, MAX_WORKFILE_BYTES)) {
-    history.shift();
-    written = build(history);
-  }
-  return written;
-}
-
 // The v3 parts are rebuilt from these whitelists in the SPEC key order, so neither the input key order nor a caller's runtime fields
 // (a cached report, bookkeeping) reach the file.
 /** @param {Span} s */
@@ -983,8 +945,6 @@ const orderHistoryEntry = c => ({
 const orderFinding = f => ({
   verdict: f.verdict, source: [...f.source], target: f.target === null ? null : [...f.target], candidates: f.candidates.map(orderCandidate),
   candidates_truncated: f.candidates_truncated,
-  // Last, and only where the finding has one: the writer picks v4 for any finding that does (see writeWorkfile). An `undefined`
-  // reason writes no key, as JSON would, so the value validated below is the value the reader parses.
   ...(f.reason === undefined ? {} : { reason: f.reason }),
 });
 /** @param {Record<string, any>} r */
@@ -1014,11 +974,11 @@ const orderEntityProfiles = list => (list ?? []).map(p => ({
   name: p.name, rendering: p.rendering, pronoun: p.pronoun, address: p.address,
 }));
 
-// Canonical v3 to v8 bytes (`format` says which): minified JSON, no trailing newline. Only semantic_history is ever dropped
-// (oldest first), and only while over the cap. v5 appends `review_features`; v6 appends `format_envelope` and `paragraph_protection`;
-// v7 appends `entity_profiles`; v8 `translation_state`.
-/** @param {Record<string, any>} payload @param {string} format @returns {{value: Record<string, any>, content: string, capExceeded: boolean}} */
-function writeSegmentFile(payload, format) {
+// Canonical v8 bytes. Only the oldest semantic snapshots may yield to the size cap.
+/** @param {Record<string, any>} input @param {boolean} limited @param {boolean} fromEditor */
+function writeWorkfile(input, limited, fromEditor) {
+  const payload = withFileFeatures(input);
+  if (payload.entity_profiles !== undefined && !Array.isArray(payload.entity_profiles)) throw fail('workfile_invalid_content');
   const decisions = payload.semantic_decisions ?? [];
   const needed = new Set(decisions.filter((/** @type {any} */ d) => d.decision === 'ignored').flatMap((/** @type {any} */ d) => [d.source_revision, d.target_revision]));
   const seen = new Set();
@@ -1032,33 +992,38 @@ function writeSegmentFile(payload, format) {
     progress = { current: given.current, completed: [...given.completed] };
   } catch { throw fail('workfile_segment_invalid'); } // a record that is not even shaped like one
   const before = jsonObject({
-    format, source: payload.source, target: payload.target, direction: payload.direction, alignments: payload.alignments,
+    format: WORKFILE_FORMAT_V8, source: payload.source, target: payload.target, direction: payload.direction, alignments: payload.alignments,
     choices: payload.choices, history: payload.history.slice(-MAX_HISTORY), semantic_decisions: decisions, semantic_texts: texts,
   });
-  const v8 = format === WORKFILE_FORMAT_V8;
-  const v7 = v8 || format === WORKFILE_FORMAT_V7;
-  const v6 = v7 || format === WORKFILE_FORMAT_V6;
-  const after = jsonObject({
-    segments, segment_choice_history: historyChoices, progress,
-    ...(v6 || format === WORKFILE_FORMAT_V5 ? { review_features: [...(payload.review_features ?? [])] } : {}),
-    ...(v6 ? {
-      format_envelope: orderFormatEnvelope(payload.format_envelope),
-      paragraph_protection: orderParagraphProtection(payload.paragraph_protection),
-    } : {}),
-    ...(v7 ? { entity_profiles: orderEntityProfiles(payload.entity_profiles) } : {}),
-    ...(v8 ? { translation_state: payload.translation_state } : {}),
-  });
+  const after = {
+    segments, segment_choice_history: historyChoices, progress, review_features: payload.review_features,
+    format_envelope: orderFormatEnvelope(payload.format_envelope),
+    paragraph_protection: orderParagraphProtection(payload.paragraph_protection),
+    entity_profiles: orderEntityProfiles(payload.entity_profiles),
+    translation_state: payload.translation_state ?? null,
+  };
   /** @param {number} kept how many of the newest snapshots are written @returns {Record<string, any>} */
   const valueFor = (kept) => ({ ...before, semantic_history: history.slice(history.length - kept), ...after });
   let kept = history.length;
   let value = valueFor(kept);
+  // Standalone conversions have no live editor. Validate before using offsets or
+  // restoring protection. Workbench snapshots already carry the kernel's state.
+  if (!fromEditor || after.translation_state?.version !== STATE_VERSION) {
+    const content = JSON.stringify(value);
+    if (limited && bytesOver(content, MAX_V8_WORKFILE_BYTES) && (!kept || bytesOver(JSON.stringify(valueFor(0)), MAX_V8_WORKFILE_BYTES))) {
+      throw fail('workfile_too_large');
+    }
+    const parsed = readWrittenWorkfile({ value, content }, limited);
+    after.translation_state = migratedState(parsed);
+    value = valueFor(kept);
+  }
   let content = JSON.stringify(value);
   // A UTF-16 unit takes one to three bytes, so the string length alone settles every file that is not near the cap; a file that is
   // near it is measured once, and that measurement carries the trimming.
   let capExceeded = false;
-  if (content.length * 3 > MAX_V3_WORKFILE_BYTES) {
+  if (content.length * 3 > MAX_V8_WORKFILE_BYTES) {
     const totalBytes = utf8Bytes(content);
-    capExceeded = totalBytes > MAX_V3_WORKFILE_BYTES;
+    capExceeded = totalBytes > MAX_V8_WORKFILE_BYTES;
     // Oldest snapshot first, while there is one. The file is `before`, then the semantic_history array, then `after`, so dropping a
     // snapshot costs that snapshot's own bytes and one comma, where re-writing the file cost a 44 MiB stringify and encoding each time.
     if (capExceeded && kept > 0) {
@@ -1069,37 +1034,46 @@ function writeSegmentFile(payload, format) {
       for (const size of entryBytes) bytes += size;
       const fixed = totalBytes - bytes;
       let from = 0;
-      while (from < entries.length && fixed + bytes > MAX_V3_WORKFILE_BYTES) {
+      while (from < entries.length && fixed + bytes > MAX_V8_WORKFILE_BYTES) {
         bytes -= entryBytes[from] + (entries.length - from > 1 ? 1 : 0);
         from += 1;
       }
-      capExceeded = fixed + bytes > MAX_V3_WORKFILE_BYTES;
+      capExceeded = fixed + bytes > MAX_V8_WORKFILE_BYTES;
       kept = history.length - from;
       value = valueFor(kept);
       content = `${JSON.stringify(before).slice(0, -1)},"semantic_history":[${entries.slice(from).join(',')}],${JSON.stringify(after).slice(1)}`;
     }
   }
-  return { value, content, capExceeded };
+  if (limited && capExceeded) throw fail('workfile_too_large');
+  readWrittenWorkfile({ value, content }, limited);
+  return content;
 }
 
-// Whether the document-mode parts fit the v1-v3 limits: at most 32 choices, resolutions and findings per list, and no finding `reason`.
-// Only the history that is written (the last two reports) counts.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function documentFitsV3(payload) {
-  try {
-    return (payload.choices?.length ?? 0) <= MAX_CHOICES
-      && (payload.history ?? []).slice(-MAX_HISTORY).every((/** @type {any} */ h) => (h.resolutions?.length ?? 0) <= MAX_CHOICES && h.report.findings.length <= MAX_CHOICES
-        && h.report.findings.every((/** @type {any} */ f) => !Object.hasOwn(f, 'reason')));
-  } catch { return true; } // not shaped like a report: the reader rejects it with its own code
+/** @param {ParsedWorkfile} file */
+function migratedState(file) {
+  const { source, target, alignments, translation_state: state, paragraph_protection: entries } = file;
+  let doc = decodeState(state, source, target);
+  const version = doc ? /** @type {{version: number}} */ (state).version : null;
+  if (!doc) {
+    // Only completed reviews of the actual text can confirm an explicit pair.
+    /** @type {[number, number][]} */
+    const approved = [];
+    if (alignments?.length && file.progress?.completed.length) {
+      const from = scalarView(source), to = scalarView(target);
+      for (const i of file.progress.completed) {
+        const r = file.segments?.[i];
+        if (r && r.direction === file.direction && sha256Hex(from.slice(r.source_start, r.source_end)) === r.source_hash
+          && sha256Hex(to.slice(r.target_start, r.target_end)) === r.target_hash) {
+          approved.push([r.target_start, r.target_end]);
+        }
+      }
+    }
+    doc = Document.reopen(source, target, alignments, approved);
+  }
+  if (entries?.length) doc = doc.change({ op: 'restore_protection', entries, version });
+  return encodeState(doc, false);
 }
-// A segment record that does not fit v3 is not decided here: the writer's own shape checks fail it as workfile_segment_invalid.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function segmentsFitV3(payload) {
-  try {
-    return (payload.segments ?? []).every((/** @type {any} */ r) => r.choices.length <= MAX_CHOICES
-      && (r.result === null || (r.result.findings.length <= MAX_CHOICES && r.result.findings.every((/** @type {any} */ f) => !Object.hasOwn(f, 'reason')))));
-  } catch { return true; }
-}
+
 /** @param {readonly string[]} a @param {readonly string[]} b @returns {boolean} */
 const sameTokens = (a, b) => a.length === b.length && a.every((x, i) => x === b[i]);
 /**
@@ -1126,62 +1100,10 @@ function withFileFeatures(payload) {
     r?.status === 'done' && !sameTokens([...featuresOf(r)].sort(), features) ? { ...r, status: 'stale' } : r));
   return { ...payload, segments, review_features: features };
 }
-// Whether the payload needs v5: recorded review features (which an ambiguous_mention finding always brings) or gap-tolerant records.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function needsV5(payload) {
-  try {
-    return payload.review_features.length > 0 || (payload.segments ?? []).some((/** @type {any} */ r) => r.segmentation_version !== 'segmentation-v1');
-  } catch { return false; }
-}
-// A v1/v2 file holds the whole manuscript within 1 MiB, and its texts are written verbatim (JSON escapes only grow them), so a payload
-// whose texts are already larger cannot become one. Writing its pretty form first - up to 44 MiB, and again per dropped snapshot - only
-// to discard it is most of the cost of saving a long manuscript as v3.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function tooLargeForV1V2(payload) {
-  return typeof payload.source === 'string' && typeof payload.target === 'string'
-    && payload.source.length + payload.target.length > MAX_WORKFILE_BYTES;
-}
-// Whether the payload needs v6: a format envelope or at least one protected paragraph. Empty ones keep the lower format.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function needsV6(payload) {
-  return (payload.format_envelope ?? null) !== null || (payload.paragraph_protection?.length ?? 0) > 0;
-}
-// Whether the payload needs v7: at least one entity profile. An empty list keeps v6 or lower; any other value than
-// `undefined`, an array or `[]` is rejected here, before version selection, instead of being dropped silently.
-/** @param {Record<string, any>} payload @returns {boolean} */
-function needsV7(payload) {
-  const profiles = payload.entity_profiles;
-  if (profiles === undefined) return false;
-  if (!Array.isArray(profiles)) throw fail('workfile_invalid_content');
-  return profiles.length > 0;
-}
-// v8 for a payload with a translation state (contracts/manuscript-v8/SPEC.md). Else the lowest format that holds it
-// (SPEC "Writing", contracts/manuscript-v4/SPEC.md, -v5 and -v7): v7 when it carries
-// entity profiles, else v6 when it carries a format envelope or protected paragraphs, else v5 when it records review features or
-// gap-tolerant records; else the v1/v2 bytes when there is no segment state, nothing over the v1-v3 limits and they fit 1 MiB;
-// else v3 when nothing is over the v1-v3 limits; else v4.
-/** @param {Record<string, any>} input @returns {{value: Record<string, any>, content: string, capExceeded: boolean}} */
-function writeWorkfile(input) {
-  const payload = withFileFeatures(input);
-  if ((payload.translation_state ?? null) !== null) return writeSegmentFile(payload, WORKFILE_FORMAT_V8);
-  if (needsV7(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V7);
-  if (needsV6(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V6);
-  if (needsV5(payload)) return writeSegmentFile(payload, WORKFILE_FORMAT_V5);
-  const fitsV3 = documentFitsV3(payload) && segmentsFitV3(payload);
-  if (fitsV3 && (payload.segments?.length ?? 0) === 0 && (payload.segment_choice_history?.length ?? 0) === 0
-    && !tooLargeForV1V2(payload)) {
-    const written = writeV1V2(payload);
-    if (!bytesOver(written.content, MAX_WORKFILE_BYTES)) return written;
-  }
-  return writeSegmentFile(payload, fitsV3 ? WORKFILE_FORMAT_V3 : WORKFILE_FORMAT_V4);
-}
-/** The manuscript file for a payload: v1/v2 fields plus optional `segments`, `segment_choice_history` and `progress`. Throws workfile_too_large over the cap. @param {Record<string, any>} payload @returns {string} */
-export function serializeWorkfile(payload) {
-  const written = writeWorkfile(payload);
-  // What parseWorkfile(content) does, on the value `content` was just written from: the reader's own checks without its JSON.parse.
-  if (written.capExceeded) throw fail('workfile_too_large');
-  readWrittenWorkfile(written, true);
-  return written.content;
+/** Only a live editor or its worker has an already verified kernel snapshot.
+ * @param {Record<string, any>} payload @param {{fromEditor?: boolean}} [options] @returns {string} */
+export function serializeWorkfile(payload, { fromEditor = false } = {}) {
+  return writeWorkfile(payload, true, fromEditor);
 }
 
 /**
@@ -1272,12 +1194,11 @@ export function sanitizeDuplicateChoices({ source, direction, choices = [], sema
 }
 
 /** The string serializeWorkfile writes for a valid manuscript. Save still rejects a string over the size cap;
- *  this returns that string so an imported file can stay the restore baseline. @param {Record<string, any>} payload @returns {string | null} */
-export function canonicalManuscript(payload) {
+ *  this returns that string so an imported file can stay the restore baseline.
+ * @param {Record<string, any>} payload @param {{fromEditor?: boolean}} [options] @returns {string | null} */
+export function canonicalManuscript(payload, { fromEditor = false } = {}) {
   try {
-    const written = writeWorkfile(payload);
-    readWrittenWorkfile(written, false);
-    return written.content;
+    return writeWorkfile(payload, false, fromEditor);
   } catch { return null; }
 }
 

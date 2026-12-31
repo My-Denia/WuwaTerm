@@ -59,10 +59,10 @@ test('b. constants: six reasons, one recorded feature, two segmentation labels, 
   for (const code of used) assert.ok(CODES.includes(code), code);
 });
 
-test('c. the shipped reader accepts every valid case and writes back its canonical bytes; it gives every invalid case its code', () => {
+test('c. the shipped reader accepts every valid case and preserves its review records; it gives every invalid case its code', () => {
   for (const c of cases.valid) {
     const parsed = parseWorkfile(contentOf(c));
-    assert.equal(serializeWorkfile(parsed), read(c.canonical), c.file);
+    assert.deepEqual(parseWorkfile(serializeWorkfile(parsed)).segments, parsed.segments ?? [], c.file);
   }
   for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, contentOf(c)), c.error, c.file);
 });
@@ -112,13 +112,12 @@ test('h. the writer records the features of done results, and writes a done resu
   // Two done results made under different feature sets: the file records the union, and the one made without the feature is stale.
   const mixed = [withFeatures(x.segments[0], ['ambiguous-mention-v1']), withFeatures(x.segments[1], [], 'done'), x.segments[2]];
   const written = JSON.parse(serializeWorkfile({ ...x, segments: mixed }));
-  assert.equal(written.format, V5_FORMAT);
+  assert.equal(written.format, 'wuwaterm-manuscript-v8');
   assert.deepEqual(written.review_features, ['ambiguous-mention-v1']);
   assert.deepEqual(written.segments.map(r => r.status), ['done', 'stale', 'pending']);
-  // No done result made with the feature and no ambiguous finding: nothing needs the list, so the same state is a lower format,
-  // and the done result made without the feature stays done.
+  // An unused feature must not make a current result stale.
   const none = [withFeatures(x.segments[0], []), x.segments[1], x.segments[2]];
-  const lower = JSON.parse(serializeWorkfile({ ...x, segments: none }));
-  assert.notEqual(lower.format, V5_FORMAT);
-  assert.deepEqual(lower.segments.map(r => r.status), ['done', 'stale', 'pending']);
+  const plain = JSON.parse(serializeWorkfile({ ...x, segments: none }));
+  assert.deepEqual(plain.review_features, []);
+  assert.deepEqual(plain.segments.map(r => r.status), ['done', 'stale', 'pending']);
 });

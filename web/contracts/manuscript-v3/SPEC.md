@@ -743,7 +743,7 @@ localize by code.
 | `workfile_not_json` | not UTF-8, or not JSON | 无法读取 JSON 稿件文件。 |
 | `workfile_too_large` | over 44 MiB, or a non-v3 input over 1 MiB | 稿件文件超过大小上限（v1/v2 为 1 MiB，v3 为 44 MiB）；请把稿件拆成较小的几份。 |
 | `workfile_too_deep` | depth over 16 | 稿件文件嵌套过深。 |
-| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；v6 兼容副本最多保存 512 个受保护的段落，超过时请拆成几份另存；选择历史过多时请先移除部分记录。 |
+| `workfile_too_many_entries` | an array over its cap, or a v3 count over its limit | 稿件文件条目过多；选择历史过多时请先移除部分记录。 |
 | `workfile_too_many_fields` | an object over 32 fields | 稿件文件字段过多。 |
 | `workfile_forbidden_field` | a `__proto__`, `constructor` or `prototype` key | 稿件文件含不支持的字段。 |
 | `workfile_unsupported_format` | an unknown `format`, or wrong top-level keys | 不支持此稿件格式或版本。请导入“保存稿件”生成的文件。 |

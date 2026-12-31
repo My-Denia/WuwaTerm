@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { MAX_WORKFILE_BYTES, canonicalDigest, canonicalDigestAsync, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
+import { canonicalDigest, canonicalDigestAsync, canonicalManuscript, leaveGuardActive, makeChoice, manuscriptSaveView, parseWorkfile, recoverableWorkPresent, serializeWorkfile } from '../lib/manuscript.js';
 import { sha256Hex, sha256HexAsync } from '../lib/sha256.js';
-import { createWorkbenchController } from '../lib/workbench-controller.ts';
+import { canonicalOf, createWorkbenchController } from '../lib/workbench-controller.ts';
 import { candidate, fixture, freshApiReport } from './fixtures/manuscript.mjs';
 
 const blank = { source: '', target: '', direction: 'en', alignments: null, choices: [], history: [] };
@@ -49,7 +50,7 @@ test('download match stays guarded because the write was not observed', () => {
 });
 
 test('full manuscript leaves import match when the choice or the report changes, and returns when restored', () => {
-  const payload = fullPayload();
+  const payload = parseWorkfile(serializeWorkfile(fullPayload()));
   const imported = canonicalManuscript(payload);
   const matched = () => manuscriptSaveView({ holdsWork: true, canonical: canonicalManuscript(payload), importedCanonical: imported });
   assert.equal(matched(), 'matches-import');
@@ -73,62 +74,32 @@ test('a reference that no longer matches is diverged', () => {
   assert.equal(manuscriptSaveView({ holdsWork: true, canonical: edited, importedCanonical: imported }), 'diverged');
 });
 
-test('a compact import under 1 MiB whose indented form would exceed it saves as v3 and stays the baseline', () => {
-  const hash = value => createHash('sha256').update(value).digest('hex');
-  const source = '今汐。'.repeat(32);
-  const target = 'Jinhsi.'.repeat(32);
-  const dictionary = { schema_version: '2', source_commit: 'synthetic-fixture', term_count: 1, revision: hash('dictionary-v1') };
-  const payloadFor = pad => {
-    const sources = Array.from({ length: 8 }, (_, index) => ({ source_file: 'f'.repeat(pad), source_id: `s${index}` }));
-    const cand = { zh: '今汐', en: 'Jinhsi', category: 'character', sources, candidate_id: hash('candidate-jinhsi') };
-    const findings = Array.from({ length: 32 }, (_, index) => {
-      const start = index * 3;
-      const targetStart = index * 7;
-      const text = '今汐';
-      return {
-        id: `${start}:${start + 2}:${text}`, rule_id: 'review.term_pair', verdict: 'verified_constraint',
-        source_span: { start, end: start + 2, text },
-        target_span: { start: targetStart, end: targetStart + 6, text: 'Jinhsi' },
-        candidates: Array.from({ length: 8 }, () => cand), candidates_truncated: false,
-      };
-    });
-    const report = {
-      request_id: 'size-window', source_revision: hash(source), target_revision: hash(target),
-      rule_version: 'review-v2', dictionary,
-      coverage: { evaluated: findings.length, not_evaluated: 0, rules: ['review.term_pair'] },
-      findings, truncated: false,
-    };
-    const snapshot = { source, target, direction: 'en', alignments: null, report, resolutions: [] };
-    return { source, target, direction: 'en', alignments: null, choices: [], history: [snapshot, snapshot] };
-  };
-  const bytes = value => new TextEncoder().encode(value).length;
-  let low = 1;
-  let high = 4096;
-  let pad = 0;
-  while (low <= high) {
-    const mid = Math.floor((low + high) / 2);
-    const compact = bytes(JSON.stringify({ format: 'wuwaterm-manuscript-v1', ...payloadFor(mid) }));
-    if (compact <= MAX_WORKFILE_BYTES) { pad = mid; low = mid + 1; }
-    else high = mid - 1;
+test('opening v1–v7 stays clean through the first save and migrates without changing the text', async () => {
+  for (const [dir, name] of [
+    [3, 'valid-v1'], [2, 'valid-all-parts'], [3, 'valid-v3-explicit-alignments'],
+    [4, 'valid-v4-document-dense'], [5, 'valid-v5-segments-ambiguous'],
+    [6, 'valid-v6-protected'], [7, 'valid-v7-one-profile'],
+  ]) {
+    const bytes = readFileSync(new URL(`../contracts/manuscript-v${dir}/${name}.json`, import.meta.url));
+    const original = parseWorkfile(bytes.toString());
+    const doc = createWorkbenchController({ initialMode: 'manuscript' });
+    assert.equal((await doc.importFile(new File([bytes], 'old.json'))).status, 'imported', name);
+    const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles, importedCanonical } = doc.getSnapshot();
+    const canonical = canonicalOf(draft, choices, reports, semantic, basis, { formatEnvelope, entityProfiles });
+    const view = manuscriptSaveView({ holdsWork: true, canonical: canonicalDigest(canonical), importedCanonical });
+    assert.equal(view, 'matches-import', name);
+    assert.equal(leaveGuardActive({ view }), false, name);
+    assert.equal(doc.replacementNeedsConfirm(), false, name);
+    const { content } = doc.save();
+    assert.equal(content, canonical, name);
+    const saved = parseWorkfile(content);
+    assert.equal(saved.format, 'wuwaterm-manuscript-v8');
+    assert.equal(saved.translation_state.version, 3);
+    assert.equal(saved.alignments, null);
+    assert.deepEqual([saved.source, saved.target], [original.source, original.target], name);
+    assert.equal(doc.replacementNeedsConfirm(), false, name);
+    doc.dispose();
   }
-  const payload = payloadFor(pad);
-  const compact = JSON.stringify({ format: 'wuwaterm-manuscript-v1', ...payload });
-  assert.ok(bytes(compact) <= MAX_WORKFILE_BYTES);
-  const parsed = parseWorkfile(compact);
-  // manuscript-v3 SPEC "Writing", rule 2: the indented v1 form would exceed 1 MiB, so the save writes v3 instead of failing.
-  assert.ok(bytes(JSON.stringify({ format: 'wuwaterm-manuscript-v1', ...payload }, null, 2)) > MAX_WORKFILE_BYTES);
-  const saved = serializeWorkfile(parsed);
-  assert.equal(JSON.parse(saved).format, 'wuwaterm-manuscript-v3');
-  assert.deepEqual(parseWorkfile(saved).history, parsed.history);
-  const canonical = canonicalManuscript(parsed);
-  assert.equal(canonical, saved);
-  const view = manuscriptSaveView({ holdsWork: true, canonical, importedCanonical: canonical });
-  assert.equal(view, 'matches-import');
-  assert.equal(leaveGuardActive({ view }), false);
-  const edited = canonicalManuscript({ ...parsed, target: `${parsed.target}啊` });
-  assert.notEqual(edited, canonical);
-  assert.equal(manuscriptSaveView({ holdsWork: true, canonical: edited, importedCanonical: canonical }), 'diverged');
-  assert.equal(leaveGuardActive({ view: 'diverged' }), true);
 });
 
 test('unserializable work is guarded and is not described as a download match', () => {

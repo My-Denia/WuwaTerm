@@ -287,7 +287,7 @@ test('confirmation snapshots a report that finished while the decision was open'
   const restored = await workfile(page);
   expect(restored.history).toHaveLength(2);
   expect(restored.choices).toHaveLength(1);
-  expect(restored.alignments).toHaveLength(1);
+  expect(restored.translation_state.units.filter(unit => unit.t)).toHaveLength(1);
   expect((await workfile(page, '导出当前结果')).report_is_current).toBe(false);
   expect(reviews).toHaveLength(2);
 });

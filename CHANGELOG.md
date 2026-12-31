@@ -5,6 +5,12 @@ does not distribute generated game data or generated SQLite databases.
 
 Web workbench changes are listed in [Web release notes](web/releases/).
 
+## Unreleased
+
+- Web opens v1–v7 manuscripts for migration and saves only v8. Keep the
+  original file for older clients. The two older-format export actions
+  have been removed because they discarded translation progress and hand-edit markers.
+
 ## 1.0.22 - 2026-12-31
 
 - **Upgrading from 1.0.21 requires a knowledge database rebuild.** Changes

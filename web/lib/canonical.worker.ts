@@ -1,5 +1,5 @@
 // Dedicated Web Worker for off-main-thread canonical manuscript serialization.
-// Keeps keystroke latency flat on large manuscripts (up to 44 MiB v5 workfiles).
+// Keeps keystroke latency flat on large manuscripts (up to 44 MiB v8 workfiles).
 import type { CanonicalInput } from './canonical-worker-client.ts';
 import { canonicalDigestAsync } from './manuscript.js';
 import { installEditorModule } from './structure-worker-client.ts';

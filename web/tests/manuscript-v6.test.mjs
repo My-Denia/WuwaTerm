@@ -15,7 +15,7 @@ import { parseCsv, parseSrt } from '../lib/structured-formats.ts';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
 // contracts/manuscript-v6/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
-// and the unchanged v1-v5 canonicals.
+// and migration to the current container.
 
 const dir = new URL('../contracts/manuscript-v6/', import.meta.url);
 const root = new URL('../', import.meta.url);
@@ -54,25 +54,14 @@ test('b. constants: four kinds, two origins, two language pairs and 1 MiB / 512 
   }
 });
 
-test('c. the shipped reader accepts every valid case and writes back its canonical bytes', () => {
+test('c. every v6 envelope and protection entry survives migration to v8', () => {
   for (const c of cases.valid) {
     const parsed = parseWorkfile(read(c.file));
-    assert.equal(serializeWorkfile(parsed), read(c.canonical), c.file);
-    if (c.file === 'valid-v6-fits-v5.json') {
-      assert.equal(JSON.parse(read(c.canonical)).format, 'wuwaterm-manuscript-v5', 'empty v6 fields are written back as v5');
-    }
+    const saved = parseWorkfile(serializeWorkfile(parsed));
+    assert.equal(saved.format, 'wuwaterm-manuscript-v8');
+    assert.deepEqual(saved.format_envelope, parsed.format_envelope, c.file);
+    assert.deepEqual(saved.paragraph_protection, parsed.paragraph_protection, c.file);
   }
-});
-
-test('d. a v6 file keeps its format envelope and protection through a read/write round trip', () => {
-  const parsed = parseWorkfile(read('valid-v6-protected.json'));
-  assert.equal(parsed.format, WORKFILE_FORMAT_V6);
-  assert.equal(parsed.format_envelope.kind, 'csv');
-  assert.deepEqual(parsed.paragraph_protection.map(e => [e.target_index, e.origin]), [[0, 'manual'], [2, 'confirmed']]);
-  assert.equal(serializeWorkfile(parsed), read('valid-v6-protected.json'));
-  // A payload that needs neither field keeps its lower format, byte for byte.
-  const without = { ...parsed, format_envelope: null, paragraph_protection: [] };
-  assert.equal(JSON.parse(serializeWorkfile(without)).format, 'wuwaterm-manuscript-v5');
 });
 
 test('f. every invalid case gets its code; a tampered digest still parses so its manuscript can open', async () => {
@@ -103,19 +92,6 @@ test('g. the v1-v6 and standalone v6 schemas accept every valid case; the v5 sch
   }
   // The standalone schema is exactly the ManuscriptV6 part of the v1-v6 schema.
   for (const [key, value] of Object.entries(v6Schema.$defs)) assert.deepEqual(value, fullSchema.$defs[key], key);
-});
-
-test('h. every v1-v5 canonical fixture is still read and written byte for byte', () => {
-  for (const versionDir of ['manuscript-v2', 'manuscript-v3', 'manuscript-v4', 'manuscript-v5']) {
-    const base = new URL(`contracts/${versionDir}/`, root);
-    const indexed = JSON.parse(readFileSync(new URL('cases.json', base), 'utf8'));
-    for (const c of indexed.valid) {
-      if (c.pad_to_bytes || !c.canonical) continue;
-      const content = readFileSync(new URL(c.file, base), 'utf8');
-      const canonical = readFileSync(new URL(c.canonical, base), 'utf8');
-      assert.equal(serializeWorkfile(parseWorkfile(content)), canonical, `${versionDir}/${c.file}`);
-    }
-  }
 });
 
 test('i. duplicate keys in a v6 text are rejected before JSON.parse can hide one, and dangerous keys stay rejected', () => {

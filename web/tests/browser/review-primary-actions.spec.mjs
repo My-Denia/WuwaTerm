@@ -12,7 +12,6 @@ const ZH = {
   submit: '检查译文', check: '检查术语', fresh: '仅获取新依据', undo: '撤销修订',
   clear: '清空稿件', save: '保存稿件', import: '导入稿件',
   exportTxt: '导出译文', exportResult: '导出当前结果', exportMarkdown: '导出 Markdown 报告',
-  saveCompatible: '另存兼容副本',
   importFile: '选择稿件文件',
 };
 const EN = {
@@ -142,7 +141,7 @@ test('the input form and its check action precede every manuscript file tool', a
   expect(new Set(order.controlTags)).toEqual(new Set(['BUTTON']));
   // Three buttons on the block itself; the export menu after them may gain entries.
   expect(order.labels.slice(0, 3)).toEqual([ZH.clear, ZH.save, ZH.import]);
-  expect(order.labels.slice(3)).toEqual(expect.arrayContaining([ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown, ZH.saveCompatible]));
+  expect(order.labels.slice(3)).toEqual(expect.arrayContaining([ZH.exportTxt, ZH.exportResult, ZH.exportMarkdown]));
   // DOM hierarchy: the block follows the form with only the hidden file input and the save-state line between them.
   expect(order.between).toEqual(['INPUT[file]', 'P']);
   expect(order.draftAfterForm).toBe(true);
@@ -271,12 +270,11 @@ test('with no report yet, save/import/export really work and send no review requ
   await expectEditorValue(page, '#review-source', SOURCE);
   await expectEditorValue(page, '#review-target', TARGET);
 
-  // Saved again it is a v8 manuscript; the compatible copy is the file as it was.
   const downloaded = await downloadFrom(page, ZH.save);
   expect(downloaded.name).toBe('wuwaterm-manuscript.json');
   const resaved = JSON.parse(downloaded.text);
   expect([resaved.format, resaved.source, resaved.target]).toEqual(['wuwaterm-manuscript-v8', SOURCE, TARGET]);
-  expect((await downloadFrom(page, ZH.saveCompatible)).text).toBe(file);
+  expect(downloaded.text).toBe(file);
 
   expect(reviews).toHaveLength(0);
 });

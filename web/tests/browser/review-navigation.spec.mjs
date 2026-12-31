@@ -294,7 +294,7 @@ for (const viewport of [
       const historical = await invariantPhase(page, info, reviews, 'historical', () => preservationSequence(page));
       expect(JSON.parse(historical.result).report_is_current).toBe(false);
       expect(JSON.parse(historical.manuscript).history).toHaveLength(2);
-      expect(JSON.parse(historical.manuscript).alignments).toHaveLength(1);
+      expect(JSON.parse(historical.manuscript).translation_state.units.filter(unit => unit.t)).toHaveLength(1);
       await expect(page.locator('.review-current')).toHaveCount(0);
       expect(reviews).toHaveLength(2);
     });

@@ -95,7 +95,7 @@ import {
   type AutoPropagateResult,
 } from './workbench-long-ops.ts';
 import type {
-  Candidate, CompatibleCopyTarget, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
+  Candidate, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
   ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
   ParagraphCut, PendingStructuredImport, PendingWorkfile, PromptReferenceCall, PromptReferenceEntryKind,
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
@@ -163,7 +163,6 @@ import {
   exportTxt as ioExportTxt,
   importFile as ioImportFile,
   runSubtitleQa as ioRunSubtitleQa,
-  saveCompatibleCopy as ioSaveCompatibleCopy,
   saveWorkfile as ioSaveWorkfile,
   shouldConfirmImport as ioShouldConfirmImport,
   type ExportProofsheetControllerOptions,
@@ -1000,7 +999,6 @@ export class WorkbenchController {
   replacementNeedsConfirm(cachedCanonicalHash?: string | null): boolean { return ioShouldConfirmImport(this.host, cachedCanonicalHash); }
   importFile(file?: ImportFileLike, options?: { localDraft?: boolean; cachedCanonicalHash?: string | null }): Promise<ImportOutcome> { return ioImportFile(this.host, file, options); }
   save(options?: Parameters<typeof ioSaveWorkfile>[1]): ExportArtifact | null { return ioSaveWorkfile(this.host, options); }
-  saveCompatibleCopy(options?: { target?: CompatibleCopyTarget }): ExportArtifact | null { return ioSaveCompatibleCopy(this.host, options); }
   recordConfirmedTargetProtection(rows: Parameters<typeof longRecordConfirmedTargetProtection>[1]): void {
     longRecordConfirmedTargetProtection(this.host, rows);
   }

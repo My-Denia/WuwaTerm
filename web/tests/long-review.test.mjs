@@ -883,10 +883,8 @@ test('every save says so when it leaves check results out', () => {
     doc['setState']({ semantic: { ...semantic, long: { ...semantic.long, records } } });
     assert.ok(doc.save());
     assert.equal(doc.getSnapshot().notice, `saved${more}`);
-    assert.ok(doc.saveCompatibleCopy());
-    assert.equal(doc.getSnapshot().notice, `savedCompatibleCopy${more}`);
   }
-  const { savedCompatibleCopy, someChecks } = msg('zh').notices;
+  const { saved, someChecks } = msg('zh').notices;
   const { noticeText } = formatWorkspaceStatus({ lang: 'zh', saveView: 'page-only', notice: doc.getSnapshot().notice, error: null, sourceLength: 0 });
-  assert.equal(noticeText, `${savedCompatibleCopy} ${someChecks}`);
+  assert.equal(noticeText, `${saved} ${someChecks}`);
 });

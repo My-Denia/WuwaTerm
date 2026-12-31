@@ -17,7 +17,10 @@ export function requireWindowsRoot() {
   const actual = git('rev-parse', '--verify', 'HEAD^{commit}').toString('utf8').trim();
   assert.equal(actual, pin, 'Windows checkout does not match contracts/windows-ref.txt');
   // Every module the contract tests load: the manuscript reader and writer, and the v3 segment runtime with its imports.
-  const modules = ['strings.py', 'manuscript.py', 'semantic.py', 'segment_records.py', 'segmentation.py', 'semantic_session.py'];
+  const modules = [
+    'strings.py', 'manuscript.py', 'semantic.py', 'segment_records.py', 'segmentation.py', 'semantic_session.py',
+    'document/edit_store.py', 'document/ownership.py', 'document/state.py', 'document_edits.py', 'markdown_report.py',
+  ];
   for (const path of modules.map(name => `src/wuwaterm_client/${name}`)) {
     assert.deepEqual(readFileSync(join(root, path)), git('show', `${pin}:${path}`), `Windows source differs from pinned commit: ${path}`);
   }

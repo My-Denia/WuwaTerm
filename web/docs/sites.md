@@ -131,17 +131,11 @@ after a request that spends it or an explicit refresh. Pool and capability respo
 
 ## Resumable bilingual manuscripts
 
-The review workbench saves a user-initiated JSON file in the lowest manuscript
-format that holds the work: `wuwaterm-manuscript-v1`, `wuwaterm-manuscript-v2`
-once it holds semantic decisions or history, `wuwaterm-manuscript-v3` once it
-holds long-manuscript segment state (below), `wuwaterm-manuscript-v4` once a
-list is over 32 items or a finding carries a `reason` (below), or
-`wuwaterm-manuscript-v5` once it records results made with a review feature or
-gap-tolerant segment records (below). It reads all five.
-It contains source, target, direction, up to 32 occurrence-specific decisions (128
-in v4 and v5), their dictionary/rule/candidate basis, explicit scalar correspondences and
-the last two reports. Import is local and bounded to 1 MiB (44 MiB for v3, v4 and
-v5); it never sends a request.
+The review workbench opens v1–v8 locally without a request. Saving always
+writes [v8](../contracts/manuscript-v8/SPEC.md), including the source,
+translation, language direction, translation state, up to 128 occurrence-specific
+decisions with their evidence and the last two reports. Keep the original
+file for clients that cannot open v8. Opening an older file leaves it unchanged.
 Undoing an import restores the prior manuscript and its historical reports; it still requires an explicit fresh check.
 There are no accounts, cloud manuscripts or automatic uploads. By default,
 manuscripts stay in the current page and the user downloads and later imports a
@@ -177,25 +171,22 @@ sharing from the next segment. [Privacy details](privacy-and-llm.md).
 
 The 2,000-character review request limit does not restrict manuscript storage:
 long translations can be saved and reopened intact within the file size cap
-(1 MiB for v1 and v2, 44 MiB for v3, v4 and v5).
+(1 MiB for v1 and v2, 44 MiB for v3 through v8).
 A manuscript with either side over 2,000 scalars is in long mode: it is paired
 into segments with `segmentation-v1` (Core's rules and fixtures; at most 1,800
 scalars per side) and checked one segment at a time. The user's term choices are
-kept per segment (see "Long manuscripts in v3"). Both replacement
+kept per segment (see "Long manuscripts"). Both replacement
 actions refuse edits that would exceed the review limit without changing the
 draft.
 
-### Long manuscripts in v3
+### Long manuscripts
 
-A long manuscript saves as v3 ([specification](../contracts/manuscript-v3/SPEC.md)).
-Per segment, the file holds a compact term result, the inputs and basis it was
-computed under, and the user's term choices in that segment; it also holds a
-history of choices whose segment no longer exists, the finished segments and the
-current position. v3 files are minified JSON of up to 44 MiB. A manuscript without
-segment state or choice history still saves as v1 or v2, byte for byte as before,
-when that fits in 1 MiB.
+The file keeps the [segment records introduced in v3](../contracts/manuscript-v3/SPEC.md).
+Each holds a compact term result, the inputs and basis it was computed under,
+and the user's term choices. The file also holds the choice history for
+removed segments, finished segments and the current position.
 
-Opening a v3 file sends no request. A saved segment result is reused only when
+A saved segment result is reused only when
 the content hashes of the segment's source and target, the request inputs
 (direction and alignment input) and the basis (rule version, dictionary schema
 version, revision, source commit and term count, and matcher revision) all equal
@@ -209,9 +200,8 @@ finished mark survives a basis change. Document mode keeps the earlier rule: v1
 choices and history and v2 semantic data are history until a fresh check.
 
 A result JSON or Markdown export is not a resumable manuscript and not a backup.
-Web 0.2.0 and Windows 0.4.2 reject v3 files with an explicit error.
 
-### Dense reviews in v4
+### Dense reviews
 
 v1 to v3 cap every list of findings, choices and resolutions at 32. A client can ask
 for more with the request header `X-WuwaTerm-Review-Features`: `dense-128` raises
@@ -226,12 +216,7 @@ route below) and keeps 32
 findings, 32 resolutions and seven keys for a client that did not ask. A service
 that does not know the features answers in the old shape, which is still read.
 
-A manuscript that holds more than that, or a reason, is written as
-`wuwaterm-manuscript-v4` ([specification](../contracts/manuscript-v4/SPEC.md)); one
-that does not keeps v1, v2 or v3. Web 0.3.1 and Windows 0.5.1 reject v4 files with
-an explicit error and keep the manuscript they already have open.
-
-### Layered review and v5
+### Layered review
 
 The manuscript review pane has three layers. Layer 1, deterministic structure checks,
 runs when the user starts it (`/api/structure-checks`, above): empty translations,
@@ -253,15 +238,10 @@ resonator name it could not settle as `not_evaluated` with the reason
 does not count them as conflicts or problems; the user adopts a candidate pair (the
 next check judges it) or ignores it as an ordinary word.
 
-A manuscript whose results were made with that feature saves as
-`wuwaterm-manuscript-v5` ([specification](../contracts/manuscript-v5/SPEC.md)), which
-records the feature in `review_features`, so a result is reused only under the same
-features. v5 also holds gap-tolerant segment records: when explicit alignments leave
-text outside every span (an edit invalidated one alignment of many), the aligned
-segments keep their results and only the gap becomes a segment that needs a manual
-split, instead of the whole manuscript. Web 0.4.5 and Windows 0.6.6 reject v5 files
-with an explicit error and keep the manuscript they already have open. The Windows
-client pinned in `contracts/windows-ref.txt` reads and writes v5.
+The manuscript records the feature in `review_features` so the workbench
+reuses results only under the same features. The [gap-tolerant records
+introduced in v5](../contracts/manuscript-v5/SPEC.md) preserve results in
+aligned segments when an edit leaves a gap. Only the gap needs a manual split.
 
 ### Term groups
 
@@ -348,8 +328,8 @@ segment as occurrence-scoped precedents (Core ADR 0019); the user can turn
 precedents off. A request over 32 KiB drops the furthest precedent first, then
 shortens the context. Untranslated segments, and a blank translation of a long
 source, can be translated segment by segment with the same context.
-Semantic decisions are saved in manuscript v2 ([format](manuscript-v2.md));
-exports list each issue with its handling status and keep
+Manuscripts preserve the [semantic decisions introduced in v2](manuscript-v2.md).
+Exports list each issue with its handling status and keep
 `sentence_meaning_evaluated: false`.
 
 Import selection ownership follows a strict latest-selection policy: the latest chosen
@@ -498,8 +478,7 @@ off) workbench state is not written to browser storage; the client-secret scan
 also enforces a source-file allowlist for browser storage access alongside
 checking emitted artifacts.
 
-Downloads remain local: the manuscript JSON (`wuwaterm-manuscript-v1`, `-v2`, `-v3`, `-v4` or `-v5`,
-the lowest that holds the work), the result JSON (`wuwaterm-result-v2`), the translation TXT, and a readable
+Downloads stay local. They include the v8 manuscript JSON, the result JSON (`wuwaterm-result-v2`), the translation TXT, and a readable
 Markdown snapshot of the full report (`wuwaterm-report.md`). The Markdown is
 generated from the current workbench state without requests and without
 state changes; it lists every finding unfiltered with spans, excerpts,

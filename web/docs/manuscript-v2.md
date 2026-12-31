@@ -10,21 +10,14 @@ issues (Core ADR 0018/0019). Cross-repository fixtures: `contracts/manuscript-v2
 (`cases.json` indexes them; regenerate with `node scripts/build-manuscript-v2-fixtures.mjs --write`,
 default mode only checks). The Windows client ports against these.
 
-## When v2 is written
+## Opening historical manuscripts
 
-`serializeWorkfile` writes v2 only when there is at least one semantic decision or
-history snapshot; otherwise it writes exactly the v1 bytes. A manuscript with
-long-manuscript segment state or segment choice history is written as v3 instead,
-whatever else it holds. A v2 file cannot be
-opened by Web 0.1.x or Windows 0.3.x (they reject the format); v1 files stay readable
-everywhere. `parseWorkfile` accepts both and returns the object as stored; its
-`format` field tells the caller which one. `semanticPartsOf(parsed)` returns the three
-semantic arrays (empty for v1).
-
-The web review workbench reads and writes v2. Opening a v2 file restores its decisions,
-stored old texts and history snapshots; saving writes them back, so no semantic state is
-lost between sessions. Without a Core that offers `semantic-review-v1`, the semantic
-features are hidden and the decisions in an opened file are kept as they are.
+`parseWorkfile` reads v1 and v2 as stored. `semanticPartsOf(parsed)`
+returns the three semantic arrays, empty for v1. The workbench restores
+decisions, stored old texts and history snapshots. Saving upgrades the file
+to [v8](../contracts/manuscript-v8/SPEC.md). Without a Core that offers
+`semantic-review-v1`, the workbench hides the semantic features and keeps
+the decisions in the file.
 
 ## Fields
 
@@ -49,16 +42,16 @@ Top level (exact keys): the v1 keys (`format`, `source`, `target`, `direction`,
   segments}`; each segment carries the scalar ranges of the cores sent to Core and a
   `semantic-review-v1` report valid for those slices.
 
-Writing keeps the last 2 history snapshots. Over 1 MiB the oldest snapshots are dropped
-first; a payload still over 1 MiB is written as v3 instead, where snapshots are dropped only
-over 44 MiB and the write fails with `workfile_too_large` above that. Decisions are never
-dropped.
+The 1 MiB limit applies to v1 and v2 input. A save keeps the last two
+history snapshots, dropping the oldest first only if needed to fit 44 MiB.
+If it still cannot fit, the save fails with `workfile_too_large`.
+Decisions are never dropped.
 
 ## What the web writer stores
 
 - `semantic_texts` holds only revisions that an `ignored` decision references and that
   differ from the current text, newest first, at most 16; the oldest are dropped only
-  while the file would exceed 44 MiB (such a file is v3). An `ignored` decision whose text was dropped gets
+  while the file would exceed 44 MiB. An `ignored` decision whose text was dropped gets
   `old_text_unavailable` at the next re-review and returns to needing reconfirmation; the
   decision itself is kept.
 - A `semantic_history` snapshot includes only segments whose current slice still equals the

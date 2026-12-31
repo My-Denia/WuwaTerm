@@ -87,13 +87,18 @@ export class Document {
   // A dispatch ticket changes the request that can write, not the document
   // seen by a proofreader, a draft save or an undo step.
   readonly revision: object;
-  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, revision = {}) {
-    this.revision = revision;
+  // Only legacy protection restored outside linked units needs a separate file field.
+  readonly restoredProtection: boolean;
+  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, previous?: Document, op?: string) {
+    this.revision = op === 'mark' && previous ? previous.revision : {};
     this.source = texts.source;
     this.target = texts.target;
     this.snapshot = snapshot;
     this.info = info;
     this.request = request;
+    const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
+    this.restoredProtection = restored && (!info.linked || (op !== 'restore_protection' && op !== 'align')
+      || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
   }
   get inferred() { return this.info.inferred; }
   get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
@@ -129,7 +134,7 @@ export class Document {
   }
   change<T extends { op: string }>(action: T, texts: Texts = this, token = this.request) {
     const [snapshot, [info]] = this.run<null>(action);
-    return new Document(texts, snapshot!, info!, token, action.op === 'mark' ? this.revision : undefined);
+    return new Document(texts, snapshot!, info!, token, this, action.op);
   }
 }
 
@@ -156,7 +161,7 @@ export function edit(doc: Document, side: Side | readonly Splice[], value?: numb
   for (const field of new Set(edits.map(e => e.side))) {
     texts[field] = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: field })[1][1];
   }
-  return new Document(texts, snapshot!, info!, doc.request);
+  return new Document(texts, snapshot!, info!, doc.request, doc);
 }
 
 export function plan(doc: Document, { split = false } = {}): Plan {
@@ -194,7 +199,7 @@ export function reuse(doc: Document, matches: Reuse[]) {
   }
   chunks.push(doc.target.slice(cursor));
   const target = chunks.join('');
-  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!) };
+  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!, undefined, doc) };
 }
 
 export function land_over(
@@ -209,7 +214,7 @@ export function land_over(
   });
   if (!snapshot || !value) return null;
   const target = replace(doc.target, value.at, value.over?.[1] ?? value.at, value.written);
-  return { ...value, document: new Document({ source: doc.source, target }, snapshot, info!, request) };
+  return { ...value, document: new Document({ source: doc.source, target }, snapshot, info!, request, doc) };
 }
 
 export function land(

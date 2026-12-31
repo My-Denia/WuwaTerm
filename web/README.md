@@ -26,7 +26,8 @@ side and choose **Pair as one**. **Unlink** preserves the text.
 **Queue for translation** marks work for later. **Skip selection** keeps
 the passage out of the queue. These choices survive a save and reopen in
 clients that read [v8 state version 3](contracts/manuscript-v8/SPEC.md).
-Keep a copy before editing in an older client.
+The workbench opens v1–v7 files for migration and saves only v8. Keep
+the original file if you need to open it with an older client.
 
 The workbench cannot confirm the download reached disk. By default no manuscript
 data is written to browser storage, so refreshing or closing discards the page;

@@ -14,9 +14,8 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { protectedParagraphs } from '../../../lib/workbench-protection';
 import { quickReplies, userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
-import type { CompatibleCopyTarget, ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
+import type { ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
   type EditorEdit,
@@ -57,9 +56,6 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   targetRevision: s.targetRevision,
   editorWrite: s.editorWrite,
   documentPromptReference: s.documentPromptReference,
-  formatEnvelope: s.formatEnvelope,
-  entityProfiles: s.entityProfiles,
-  /** Confirming protects a line without changing the draft. */
 });
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
@@ -137,7 +133,6 @@ type Props = {
   onImportFile: (file?: File) => void;
   onClearDraft: () => void;
   onSave: (resolveConflicts: boolean) => void;
-  onSaveCompatible: (target?: CompatibleCopyTarget) => void;
   onExportProseTxt: () => void;
   onExportTxt: () => void;
   onExportStructured: (bilingual?: boolean) => void;
@@ -450,7 +445,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   onImportFile,
   onClearDraft,
   onSave,
-  onSaveCompatible,
   onExportProseTxt,
   onExportTxt,
   onExportStructured,
@@ -1036,10 +1030,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             <button type="button" className="secondary-button" onClick={() => onExportStructured(true)}>{m.structured.exportBilingualSrt}</button>
           )}
           {structuredFormat && <button type="button" className="secondary-button" data-testid="export-proofsheet-csv" onClick={() => onExportProofsheet(',')}>{m.structured.exportProofsheetCsv}</button>}
-          {snapshot.entityProfiles.length > 0 && (snapshot.formatEnvelope || protectedParagraphs(snapshot.draft) > 0) && (
-            <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v6')} title={m.review.saveCompatibleV6Hint}>{m.review.saveCompatibleV6}</button>
-          )}
-          <button type="button" className="secondary-button" onClick={() => onSaveCompatible('v5')} title={m.review.saveCompatibleHint}>{m.review.saveCompatible}</button>
         </MoreActions>}
       </div>
       <LocalDraftBar lang={lang} localDraft={localDraft} />

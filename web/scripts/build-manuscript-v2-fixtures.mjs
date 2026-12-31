@@ -3,7 +3,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { serializeWorkfile } from '../lib/manuscript.js';
 import { revisionOf } from '../lib/review-report.js';
 import { makeSemanticDecision } from '../lib/semantic-decisions.js';
 import { semanticIssueId } from '../lib/semantic-review.js';
@@ -56,7 +55,7 @@ async function validFile() {
 
 export async function buildFixtures() {
   const payload = await validFile();
-  const valid = serializeWorkfile(payload);
+  const valid = JSON.stringify({ format: 'wuwaterm-manuscript-v2', ...payload }, null, 2);
   const base = JSON.parse(valid);
   const mutate = fn => { const x = structuredClone(base); fn(x); return JSON.stringify(x, null, 2); };
   const files = new Map();

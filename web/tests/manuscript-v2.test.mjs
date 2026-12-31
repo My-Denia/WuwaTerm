@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { MAX_WORKFILE_BYTES, WORKFILE_FORMAT, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, makeChoice, parseWorkfile, semanticPartsOf, serializeWorkfile } from '../lib/manuscript.js';
+import { WORKFILE_FORMAT_V2, parseWorkfile, semanticPartsOf, serializeWorkfile } from '../lib/manuscript.js';
 import { buildSemanticTexts, makeSemanticDecision, reconcileSemanticDecisions, toDocumentIssue } from '../lib/semantic-decisions.js';
 import { revisionOf } from '../lib/review-report.js';
 import { buildFixtures } from '../scripts/build-manuscript-v2-fixtures.mjs';
-import { fixture } from './fixtures/manuscript.mjs';
 
 const dir = new URL('../contracts/manuscript-v2/', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
@@ -23,21 +22,10 @@ const decide = (oldSource, oldTarget, spans, kind = 'ignored', fingerprint = 'f'
     termBasis: TB, decision: kind, appliedText: kind === 'ignored' ? null : 'x' });
 const status = async (args) => (await reconcileSemanticDecisions(args)).results.map(r => [r.status, r.code]);
 
-test('without semantic data the writer still emits the exact v1 bytes', () => {
-  const s = fixture(); const { report, trusted, resolutions, ...rest } = s; void report; void trusted; void resolutions;
-  const payload = { ...rest, choices: [makeChoice({ ...s, finding: s.report.findings[0], candidate: s.report.findings[0].candidates[0] })], history: [] };
-  const v1 = serializeWorkfile(payload);
-  assert.equal(JSON.parse(v1).format, WORKFILE_FORMAT);
-  assert.equal(v1, JSON.stringify({ format: WORKFILE_FORMAT, ...payload }, null, 2));
-  assert.equal(serializeWorkfile({ ...payload, semantic_decisions: [], semantic_texts: [], semantic_history: [] }), v1);
-  assert.deepEqual(semanticPartsOf(parseWorkfile(v1)), { semantic_decisions: [], semantic_texts: [], semantic_history: [] });
-});
-
-test('v2 round trips byte for byte and parse keeps the full object', () => {
+test('v2 semantic decisions, texts and history survive migration', () => {
   assert.equal(valid.format, WORKFILE_FORMAT_V2);
-  const again = serializeWorkfile(valid);
-  assert.equal(again, read(cases.valid[0].file));
-  assert.deepEqual(parseWorkfile(again), valid);
+  const again = parseWorkfile(serializeWorkfile(valid));
+  assert.deepEqual(semanticPartsOf(again), semanticPartsOf(valid));
   const parts = semanticPartsOf(valid);
   assert.equal(parts.semantic_decisions.length, 3); assert.equal(parts.semantic_texts.length, 1); assert.equal(parts.semantic_history.length, 1);
 });
@@ -54,21 +42,15 @@ test('the fixture generator output equals the committed bytes', async () => {
   for (const [name, content] of files) assert.equal(read(name), content, name);
 });
 
-test('history is trimmed oldest-first over 1 MiB while decisions survive; a v2 payload still over 1 MiB is saved as v3', () => {
+test('history above the old 1 MiB cap survives alongside decisions', () => {
   const snapshot = (text) => ({ ...valid.semantic_history[0], source: text + valid.source, segments: valid.semantic_history[0].segments.map(s => ({ ...s, source_start: Array.from(text).length, source_end: Array.from(text).length + 5 })) });
   const first = snapshot('一'.repeat(400_000)); const second = snapshot('二'.repeat(10));
   assert.ok(new TextEncoder().encode(JSON.stringify(first)).length > 1_100_000);
   // Rebuild the second snapshot's report for its own slice: the slice text is unchanged ('第三天到了。').
   const out = serializeWorkfile({ ...valid, semantic_history: [first, second] });
   const parsed = parseWorkfile(out);
-  assert.equal(parsed.semantic_history.length, 1);
-  assert.equal(parsed.semantic_history[0].source.startsWith('二'), true);
-  assert.equal(parsed.semantic_decisions.length, 3);
-  // manuscript-v3 SPEC "Writing", rule 2: when the v2 writer's output (after its trimming) still exceeds 1 MiB, the file is v3
-  // and keeps every decision; nothing is truncated to stay under 1 MiB.
-  const large = parseWorkfile(serializeWorkfile({ ...valid, source: 'a'.repeat(MAX_WORKFILE_BYTES) }));
-  assert.equal(large.format, WORKFILE_FORMAT_V3);
-  assert.equal(large.semantic_decisions.length, valid.semantic_decisions.length);
+  assert.deepEqual(parsed.semantic_history, [first, second]);
+  assert.deepEqual(parsed.semantic_decisions, valid.semantic_decisions);
 });
 
 test('an unreferenced semantic text is dropped by the writer', () => {

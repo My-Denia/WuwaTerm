@@ -47,70 +47,21 @@ test('lib: parseWorkfile reads every case of the v4 contract with its code and t
   assert.equal(Object.keys(specMessages).length, 13);
 });
 
-test('lib: serializeWorkfile and canonicalManuscript write every valid case\'s canonical bytes, whatever the input key order', () => {
+test('lib: v8 rewrites preserve canonical record order and discard runtime fields', () => {
   for (const c of cases.valid) {
     const parsed = parseWorkfile(contentOf(c));
-    const canonical = read(c.canonical);
-    assert.equal(serializeWorkfile(parsed), canonical, c.file);
-    assert.equal(canonicalManuscript(parsed), canonical, `${c.file} canonicalManuscript`);
-    if (parsed.format !== WORKFILE_FORMAT_V4) continue;
+    const canonical = serializeWorkfile(parsed);
+    const upgraded = parseWorkfile(canonical);
+    assert.equal(upgraded.format, 'wuwaterm-manuscript-v8', c.file);
+    assert.equal(canonicalManuscript(upgraded), canonical, c.file);
+    if (!parsed.segments) continue;
     // Record parts are rebuilt in the SPEC order: reversed input keys, and fields the SPEC does not know, change nothing.
     const extra = r => ({ ...r, report: { runtime: true }, sent: 'x', prior: null });
     const shuffled = Object.fromEntries(Object.entries({
-      ...parsed, segments: reverseKeys(parsed.segments.map(extra)), segment_choice_history: reverseKeys(parsed.segment_choice_history), progress: reverseKeys(parsed.progress),
+      ...upgraded, segments: reverseKeys(parsed.segments.map(extra)), segment_choice_history: reverseKeys(parsed.segment_choice_history), progress: reverseKeys(parsed.progress),
     }).reverse());
     assert.equal(serializeWorkfile(shuffled), canonical, `${c.file} (reversed key order)`);
   }
-});
-
-test('lib: the writer picks the lowest format that holds the payload (v1/v2, then v3, then v4)', () => {
-  const dense = parseWorkfile(read('valid-v4-document-dense.json'));
-  const format = payload => JSON.parse(serializeWorkfile(payload)).format;
-  const plain = { source: '示例', target: 'Sample', direction: 'en', alignments: null, choices: [], history: [] };
-  assert.equal(format(plain), 'wuwaterm-manuscript-v1');
-  // 32 choices fit v1, 33 need v4 (document mode, no segment state).
-  const choices = dense.choices;
-  assert.equal(format({ ...dense, choices: choices.slice(0, 32), history: [] }), 'wuwaterm-manuscript-v1');
-  assert.equal(format({ ...dense, choices: choices.slice(0, 33), history: [] }), WORKFILE_FORMAT_V4);
-  // A history report: 32 findings and 32 resolutions stay v1; 33 findings, or 33 resolutions, or any reason, are v4.
-  const snap = dense.history[0];
-  const without = f => { const { reason, ...rest } = f; void reason; return rest; };
-  const report = n => ({ ...snap.report, findings: snap.report.findings.filter(f => !hasReason(f)).slice(0, n).map(without) });
-  const at = (n, resolutions = n) => ({ ...dense, choices: [], history: [{ ...snap, report: report(n), resolutions: snap.resolutions.slice(0, resolutions) }] });
-  assert.equal(format(at(32)), 'wuwaterm-manuscript-v1');
-  assert.equal(format(at(33)), WORKFILE_FORMAT_V4);
-  assert.equal(format(at(32, 33)), WORKFILE_FORMAT_V4);
-  assert.equal(format({ ...dense, choices: [], history: [{ ...snap, report: { ...snap.report, findings: snap.report.findings.slice(30) } }] }), WORKFILE_FORMAT_V4, 'a reason alone');
-  // Only the last two history entries are written, so only they count.
-  const heavy = { ...snap, report: report(40), resolutions: snap.resolutions };
-  const light = { ...snap, report: report(2), resolutions: snap.resolutions.slice(0, 2) };
-  assert.equal(format({ ...dense, choices: [], history: [heavy, light, light] }), 'wuwaterm-manuscript-v1');
-  // Segment state: v3 while every record is within 32 and without a reason, v4 once one is not.
-  const v3 = parseWorkfile(read('valid-v3-from-v4.json'));
-  assert.equal(v3.format, WORKFILE_FORMAT_V3);
-  assert.equal(format(v3), WORKFILE_FORMAT_V3);
-  const segments = parseWorkfile(read('valid-v4-segments-dense.json'));
-  assert.equal(format(segments), WORKFILE_FORMAT_V4);
-  // Only the choices of a record are over 32: 32 findings without a reason, 33 choices (the last one unconfirmed).
-  const choicesOnly = structuredClone(segments);
-  for (const record of choicesOnly.segments) {
-    if (record.result) record.result.findings = record.result.findings.filter(f => !hasReason(f)).slice(0, 32);
-    record.choices = record.choices.slice(0, record.status === 'done' ? 33 : 32);
-    if (record.status === 'done') record.choices[32].confirmed = false;
-  }
-  choicesOnly.segments[1].choices = choicesOnly.segments[1].choices.slice(0, 33);
-  assert.equal(choicesOnly.segments[1].choices.length, 33);
-  assert.equal(format(choicesOnly), WORKFILE_FORMAT_V4);
-  choicesOnly.segments[1].choices.pop();
-  assert.equal(format(choicesOnly), WORKFILE_FORMAT_V3);
-  const reasoned = structuredClone(v3);
-  Object.assign(reasoned.segments[1].result.findings[2], { verdict: 'not_evaluated', target: null, reason: 'ambiguous_repeat' });
-  assert.equal(format(reasoned), WORKFILE_FORMAT_V4);
-  // A file over 1 MiB that fits v3 is v3; one that does not is v4.
-  const bigSource = 'a'.repeat(MAX_V3_WORKFILE_BYTES / 40);
-  assert.equal(format({ ...plain, source: 'a'.repeat(1_048_576) }), WORKFILE_FORMAT_V3);
-  assert.equal(format({ ...dense, source: dense.source, choices: choices.slice(0, 33), history: [] }), WORKFILE_FORMAT_V4);
-  void bigSource;
 });
 
 test('lib: v1, v2 and v3 keep their 32-item limits and refuse a reason, whatever the content', () => {

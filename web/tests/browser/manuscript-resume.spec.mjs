@@ -96,7 +96,7 @@ test('Chinese UI: disk-save -> close session -> fresh context -> reopen from fil
   expect(parsedFile1.source).toBe(unicodeSource);
   expect(parsedFile1.target).toBe(unicodeTarget);
   expect(parsedFile1.direction).toBe('en');
-  expect(parsedFile1.alignments).toHaveLength(1);
+  expect(parsedFile1.translation_state.units.filter(unit => unit.t)).toHaveLength(1);
   expect(parsedFile1.choices).toHaveLength(1);
   expect(parsedFile1.history).toHaveLength(2);
 
