@@ -5,7 +5,7 @@ validation contract for the versioned metadata keys the builder writes
 and the sentence translator and the review engine both read. It must stay
 importable by every layer that consumes exclusion metadata without dragging
 translator, provider, lookup, storage, Telegram or builder dependencies —
-standard-library modules plus ``constants`` only.
+standard-library modules plus ``constants`` and ``normalize`` only.
 
 The parse contract of the two exclusion parsers is frozen: signatures, return
 values, validation predicates and error messages are byte-stable. ``sentence``

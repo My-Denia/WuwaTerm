@@ -22,7 +22,7 @@ Three properties are decisions, not accidents:
   constants here before it can reach a prompt line, and error-free selection
   never echoes entry content.
 
-Pure: standard library only, no storage, no matcher, no transport.
+Pure: standard library and ``normalize`` only, no storage, no matcher, no transport.
 """
 
 from __future__ import annotations
