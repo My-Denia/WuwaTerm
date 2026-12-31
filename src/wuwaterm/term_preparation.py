@@ -47,7 +47,6 @@ from .term_matching import (
 # Names can be ordinary words in English; the model needs context to choose.
 # In the other direction every term is a reference so English can inflect it.
 CONTEXTUAL_REFERENCE_CATEGORIES = NAME_CATEGORIES
-NON_AUTHORIZING_REFERENCE_CATEGORIES = frozenset({"speaker", "skill", "item"})
 
 Lockable = tuple[tuple[str, tuple[str, str]], ...]
 Lock = tuple[str, str, str]
@@ -999,7 +998,7 @@ def _soft_casing_evidence_paragraphs(
     a paragraph qualifies through one of two signals:
 
     - it already holds an authorizing official dictionary span
-      (``official_paragraphs``), the gate derived references already use;
+      (``official_paragraphs``), the stronger subset of derived evidence;
     - it carries an explicit Wuthering Waves domain marker
       (``domain_knowledge.has_wuwa_domain_marker``): ``resonator``, ``tacet``,
       ``Jinzhou``, ``Wuthering Waves`` and the other curated markers name the
@@ -1156,6 +1155,12 @@ def _span_matches_surface_set(span: TermSpan, surfaces: frozenset[str]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class _OfficialParagraphs:
+    derived: frozenset[int] = frozenset()
+    dictionary_soft_casing: frozenset[int] = frozenset()
+
+
 def _paragraphs_with_official_terms(
     context_text: str,
     para_spans: Sequence[tuple[int, int]],
@@ -1169,11 +1174,11 @@ def _paragraphs_with_official_terms(
     preselected: Sequence[TermSpan] | None = None,
     preselected_offset: int = 0,
     matcher: TermSpanMatcher | None = None,
-) -> frozenset[int]:
-    """Return paragraph indices containing >=1 non-derived official dictionary hit.
+) -> _OfficialParagraphs:
+    """Collect both kinds of paragraph evidence in one pass.
 
-    Dialogue labels and incidental dictionary matches cannot turn ordinary
-    prose into a game paragraph.
+    A primary item or core term can support a derived base spelling. Relaxing
+    casing across the entire dictionary needs stronger independent evidence.
     """
     if preselected is not None and preselected_offset == 0:
         primary_spans = list(preselected)
@@ -1193,21 +1198,24 @@ def _paragraphs_with_official_terms(
             if reference_span_admitted(span, context_text, 0)
         ]
 
-    qualifying: set[int] = set()
+    derived: set[int] = set()
+    dictionary: set[int] = set()
     for span in primary_spans:
         if _span_matches_surface_set(span, reference_only):
             continue
         zh, en = span.official
         category = categories.get(span.source) or categories.get(en) or categories.get(zh)
-        if category in NON_AUTHORIZING_REFERENCE_CATEGORIES:
+        if category in ("speaker", "skill", "exploration_tool"):
+            continue
+        paragraph = _paragraph_index(para_spans, span.start)
+        derived.add(paragraph)
+        if category == "item" or paragraph in dictionary:
             continue
         surface = context_text[span.start:span.end]
-        if category == "core_term" and not (
-            is_distinctive_core_term(surface) or has_wuwa_domain_marker(surface, prompt_only=True)
-        ):
+        if category == "core_term" and not is_distinctive_core_term(surface):
             continue
         if is_prompt_authorizing_surface(surface):
-            qualifying.add(_paragraph_index(para_spans, span.start))
+            dictionary.add(paragraph)
     for source, _official in (
         _single_char_sources(lockable)
         if single_char_sources is None
@@ -1222,9 +1230,11 @@ def _paragraphs_with_official_terms(
                 classify_single_character_mention(context_text, start, end)
                 == SINGLE_CHAR_NAME_MENTION
             ):
-                qualifying.add(_paragraph_index(para_spans, start))
+                paragraph = _paragraph_index(para_spans, start)
+                derived.add(paragraph)
+                dictionary.add(paragraph)
             start = context_text.find(source, start + 1)
-    return frozenset(qualifying)
+    return _OfficialParagraphs(frozenset(derived), frozenset(dictionary))
 
 
 def _span_decision(
@@ -1723,7 +1733,7 @@ def prepare_term_segment(
     reference_candidates: ReferenceCandidates | None = None,
     soft_sources: frozenset[str] | None = None,
     context_gated_reference_only: frozenset[str] = frozenset(),
-    official_context_paragraphs: frozenset[int] | None = None,
+    official_context_paragraphs: _OfficialParagraphs | None = None,
     paragraph_spans: tuple[tuple[int, int], ...] | None = None,
     single_newline_paragraphs: bool = False,
     skill_refs: tuple[SkillReference, ...] = (),
@@ -1797,7 +1807,7 @@ def prepare_term_segment(
     # soft-casing hints (soft_sources). Isolated ordinary paragraphs such as
     # "我们学校的教学楼很旧。" or "The energy core of a star." stay free of
     # game hints even inside a multi-paragraph request containing game terms
-    # in other paragraphs. Case-relaxed spellings obey the same gate.
+    # in other paragraphs. Dictionary casing hints use the stricter subset.
     needs_para_gate = to_chinese is not None and (
         (bool(soft_sources) and any(key in text for key in soft_sources))
         or (
@@ -1810,7 +1820,7 @@ def prepare_term_segment(
         or bool(soft_matches)
     )
     para_spans: tuple[tuple[int, int], ...] = ()
-    official_paragraphs: frozenset[int] = frozenset()
+    official_paragraphs = _OfficialParagraphs()
     if needs_para_gate:
         para_spans = (
             paragraph_spans
@@ -1842,7 +1852,7 @@ def prepare_term_segment(
     if (
         to_chinese is not None
         and soft_sources
-        and official_paragraphs
+        and official_paragraphs.derived
         and any(key in text for key in soft_sources)
     ):
         if preselected_extended_spans is not None:
@@ -1864,7 +1874,7 @@ def prepare_term_segment(
             and (
                 span.source not in soft_sources
                 or _paragraph_index(para_spans, context_offset + span.start)
-                in official_paragraphs
+                in official_paragraphs.derived
             )
         ]
 
@@ -1935,7 +1945,7 @@ def prepare_term_segment(
                 decision == "reference"
                 and _span_matches_surface_set(span, context_gated_reference_only)
                 and _paragraph_index(para_spans, context_offset + span.start)
-                not in official_paragraphs
+                not in official_paragraphs.derived
             )
             if decision == "reference" and not suppressed_derived:
                 is_single_char_name = len(span.source) == 1 and is_cjk_character(
@@ -2030,7 +2040,7 @@ def prepare_term_segment(
             evidence=_soft_casing_evidence_paragraphs(
                 context_text,
                 para_spans,
-                official_paragraphs,
+                official_paragraphs.dictionary_soft_casing,
                 soft_matches,
                 context_offset,
             ),
@@ -2120,7 +2130,7 @@ def prepare_protected_terms(
     )
     resolved_soft_sources: frozenset[str] = frozenset()
     para_spans: tuple[tuple[int, int], ...] | None = None
-    official_paragraphs: frozenset[int] | None = None
+    official_paragraphs: _OfficialParagraphs | None = None
     # The case-relaxed channel needs the same one-per-request precomputation:
     # without it every visible segment re-derives the paragraph spans and the
     # official paragraphs for the whole context on its own.
@@ -2189,7 +2199,8 @@ def prepare_protected_terms(
     if (
         to_chinese is not None
         and resolved_soft_sources
-        and official_paragraphs
+        and official_paragraphs is not None
+        and official_paragraphs.derived
     ):
         soft_indices = []
         for idx, (segment, start) in enumerate(segment_pairs):

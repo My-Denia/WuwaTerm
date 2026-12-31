@@ -78,7 +78,6 @@ from .structural_checks import (
     paragraph_line_counts as paragraph_line_counts,
 )
 from .term_preparation import (
-    NON_AUTHORIZING_REFERENCE_CATEGORIES,
     TermReference,
     format_scoped_reference_lines,
     partition_references,
@@ -1581,7 +1580,7 @@ def _reference_can_establish_domain_context(reference: TermReference) -> bool:
         return reference.reason in ("contextual", "soft_reference", "") and (
             is_distinctive_core_term(reference.source)
         )
-    if category in NON_AUTHORIZING_REFERENCE_CATEGORIES:
+    if category in ("speaker", "skill", "item"):
         return False
     if reference.reason in ("contextual", ""):
         return True
