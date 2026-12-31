@@ -212,7 +212,10 @@ def test_whole_document_stream_normal_drop_truncation_disconnect_misalign_and_li
 
         def h_ok(req):
             calls.append(json.loads(req.content)["messages"][-1]["content"])
-            s = _Stream(_chunks_for(tgt_groups, [0, 1, 2, 3, 4]))
+            # Split inside a line and span group boundaries in the same delta.
+            text = "\n\n".join(tgt_groups)
+            pieces = [text[i : i + 73] for i in range(0, len(text), 73)]
+            s = _Stream([*map(_sse_chunk, pieces), _sse_chunk("", finish="stop"), b"data: [DONE]\n\n"])
             streams.append(s)
             return httpx.Response(200, headers={"content-type": "text/event-stream"}, stream=s)
 

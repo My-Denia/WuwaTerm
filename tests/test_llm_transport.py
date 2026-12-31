@@ -734,6 +734,15 @@ def _streamed(body):
     )
 
 
+def test_streaming_deltas_preserve_piece_boundaries_at_normal_eof():
+    pieces = ["一", "。\n", "第二", "段。"]
+    seen = []
+    body = _Body([_sse(pieces, done=False)])
+    answer = _post(lambda req: _streamed(body), purpose="t", on_delta=seen.append)
+    assert seen == pieces
+    assert answer == "".join(pieces)
+
+
 @pytest.mark.parametrize("seed", range(5))
 def test_streamed_answer_equals_the_plain_one(seed, caplog):
     rng = random.Random(seed)
