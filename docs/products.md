@@ -20,8 +20,8 @@
 - **只更新本地网页** 在独立 Core 目录运行 `./wuwaterm-core web update`，或在 Windows 便携包目录用 PowerShell 运行 `.\core\wuwaterm-core.exe web update`。下次启动本地网页生效。用同一命令把 `update` 换成 `status` 查看实际选择，换成 `restore` 恢复内置版。此操作不更新桌面编辑器、词库或公共站。
 - **自托管 API 和 Web** 在当前源码目录运行 `./deploy/setup.sh --with-web --web-origin https://wuwaterm.example`，替换为自己的 HTTPS 地址并配置认证反向代理。首次安装默认使用 Web 1.1.17。重装时会优先沿用匹配的本地包。详见[自托管指南](self-hosting.md)和[网页安装说明](../web/docs/self-hosting.md)。
 - **Telegram** 准备自己的 bot token，在当前源码目录运行 `./deploy/setup.sh --with-telegram`，默认使用 Telegram 0.20.10。单独安装时按[机器人指南](https://github.com/My-Denia/WuwaTerm-Telegram#readme)设置可访问的 Core API 地址及具有 `meta` 和 `translate` 权限的设备令牌。
-- **已有词库** 无需删除。升级到 Core 1.0.22 后，即使用的是 4.0.0 数据，也请在本地网页点「更新数据」或在 Windows 点「更新本地词库」，以应用新的知识召回规则。
-- **自托管升级** 从 1.0.21 升级前先备份双库。可沿用验证通过的 4.0.0 `terms.db`，须用 1.0.22 构建器重建 `knowledge.db`。从更早版本升级请按[升级步骤](self-hosting.md#upgrade)先备份再完整重建词库和知识库。
+- **已有词库** 无需删除。从 Core 1.0.21 或更早版本升级到 1.0.22 及以上时，即使用的是 4.0.0 数据，也请在本地网页点「更新数据」或在 Windows 点「更新本地词库」。已用 1.0.22 更新过的 4.0.0 双库可直接沿用，升级到 1.0.23 只需更新运行时。
+- **自托管升级** 从 1.0.22 升至 1.0.23 无需重建已更新的 4.0.0 双库。从 1.0.21 升级到 1.0.22 及以上时，先备份双库，可沿用验证通过的 4.0.0 `terms.db`，须用目标版本构建器重建 `knowledge.db`。从更早版本升级请按[升级步骤](self-hosting.md#upgrade)先备份再完整重建词库和知识库。
 - **换设备或回退前** 保存可继续编辑的稿件。导出的 Markdown 报告不能用于续作。
 
 ## 查找旧版本
