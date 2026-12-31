@@ -1,7 +1,7 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { alignmentsForCopy, hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
+import { hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -10,7 +10,7 @@ import {
   PROMPT_REFERENCES_SHAPE,
   validPromptReferences,
 } from './knowledge-query.js';
-import { isLong, reviewAlignments, sameAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
+import { reviewAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
   canonicalManuscript,
@@ -494,7 +494,7 @@ function sameResolutions(a: readonly Resolution[] | null, b: readonly Resolution
 export function reviewSelection({ draft, choices, imported, reports, phase }:
   Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'reports' | 'phase'>) {
   const latest = reports.at(-1) ?? null;
-  const submitted = { ...draft, alignments: isLong(draft) ? alignmentsForCopy(draft) : reviewAlignments(draft) };
+  const submitted = { ...draft, alignments: reviewAlignments(draft) };
   const reconciled = reconcileChoices(choices, submitted, latest, imported);
   const ready = reconciled.flatMap(item => item.resolution ? [item.resolution] : []);
   const current = !!latest?.trusted && phase === 'success' && snapshotMatchesDocument(latest, submitted, ready);
@@ -514,7 +514,7 @@ export function snapshotMatchesDocument(
   return snapshot.direction === directionOf(draft)
     && snapshot.source === draft.source
     && snapshot.target === draft.target
-    && sameAlignments(snapshot.alignments, draft.alignments)
+    && JSON.stringify(snapshot.alignments) === JSON.stringify(draft.alignments)
     && sameResolutions(snapshot.resolutions, resolutions);
 }
 

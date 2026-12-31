@@ -8,7 +8,7 @@ import {
   segmentInputs,
   segmentRequest,
   termPlan,
-  reviewIndex,
+  reviewOrigins, resolveReviewWindow,
 } from './long-review.ts';
 import { REPORT_V4, REPORT_V5, REVIEW_FEATURE_AMBIGUOUS_MENTION, recoverSpan, validReport } from './manuscript.js';
 import { revisionOf } from './review-report.js';
@@ -101,7 +101,11 @@ export function startBatch(host: WorkbenchHost, kind: RunKind, items: { key: str
   host.rt.runAbort = null;
   host.rt.inflight = null;
   const nextRun = runReducer(host.getState().run, { type: 'start', kind, items }) as RunState;
-  if (kind !== 'translate') nextRun.review = { draft: host.getState().draft, whole };
+  if (kind !== 'translate') {
+    const { draft } = host.getState();
+    reviewOrigins(draft);
+    nextRun.review = { draft, whole };
+  }
   host.setState({ run: nextRun, contextTrimmed: false });
   syncWaitTimer(host);
   pumpRun(host);
@@ -195,7 +199,7 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
   const sentBasis = state.basis;
   const live = () => !host.rt.disposed && host.rt.runGeneration === generation && host.rt.documentEpoch === epoch && !signal.aborted;
   const { draft: d, pairs: list, items } = host.viewsFor();
-  const index = state.run.review && reviewIndex(state.run.review.draft, item.index, d);
+  const index = state.run.review && resolveReviewWindow(state.run.review.draft, item.index, d);
   const found = index == null ? null : items[index];
   if (!found) { dispatchRun(host, { type: 'skip', key: item.key }); return; }
   const precedents = state.usePrecedents
@@ -212,6 +216,7 @@ export async function sendSemantic(host: WorkbenchHost, item: RunItem, signal: A
     failRun(host, { type: 'failed', key: item.key, code: 'bodyTooLarge', classification: { action: 'segment_failed' }, now: host.clock.now() });
     return;
   }
+  reviewOrigins(d);
   if (fitted.contextTrimmed) host.setState({ contextTrimmed: true });
   try {
     const { response, value } = await host.post('/api/semantic-reviews', fitted.body, { signal, allowInvalidJson: true });
@@ -262,7 +267,7 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
   let sent = 0;
   for (;;) {
     const ctx = host.longCtx();
-    const at = reviewIndex(scope.draft, item.index, ctx.draft);
+    const at = resolveReviewWindow(scope.draft, item.index, ctx.draft);
     if (at === null) { skip(); return; }
     const long = host.getState().semantic.long;
     const view = recordView(long, at, ctx);
@@ -283,7 +288,7 @@ export async function sendTerm(host: WorkbenchHost, item: RunItem, signal: Abort
       if (!live()) return;
       host.onPoolRefresh();
       const curState = host.getState();
-      const current = reviewIndex(scope.draft, item.index, curState.draft);
+      const current = resolveReviewWindow(scope.draft, item.index, curState.draft);
       if (current === null) { skip(); return; }
       if (!response.ok) {
         const failure = runFailure(response, body);

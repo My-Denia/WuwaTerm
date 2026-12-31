@@ -6,10 +6,11 @@
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
 import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
-import { reviewPositions } from './ownership.ts';
+import { bisectRight } from './ownership.ts';
+import { changesOf, documentOf, followDraft, hasDocument } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
-import { emptyLong, reconcileLong, recordView, reviewIndex, segmentInputs } from './long-review.ts';
+import { emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
 import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
@@ -50,11 +51,12 @@ export function currentResults(draft, results) {
   for (const r of results) {
     if (!r.invalid && r.direction === direction) byStart.set(r.region.source.start, r);
   }
-  for (const { pair, range, sourceCore, targetCore } of segmentInputs(draft).items) {
+  for (const item of segmentInputs(draft).items) {
+    const { pair, range } = item;
     const r = byStart.get(range.source_start);
     if (pair.status === 'ready' && r && r.region.source.end === range.source_end
       && r.region.target.start === range.target_start && r.region.target.end === range.target_end
-      && r.sentSource === sourceCore && r.sentTarget === targetCore) live.set(pair.index, r);
+      && r.sentSource === item.sourceCore && r.sentTarget === item.targetCore) live.set(pair.index, r);
   }
   return live;
 }
@@ -96,26 +98,20 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
     const prefixMaxEnd = sorted.map(row => row.region[side].end);
     for (let i = 1; i < prefixMaxEnd.length; i++) prefixMaxEnd[i] = Math.max(prefixMaxEnd[i - 1], prefixMaxEnd[i]);
     return region => {
-      let lo = 0;
-      let hi = starts.length - 1;
-      let at = -1;
-      while (lo <= hi) {
-        const mid = (lo + hi) >> 1;
-        if (starts[mid] < region.end) { at = mid; lo = mid + 1; } else hi = mid - 1;
-      }
+      const at = bisectRight(starts, region.end - 1) - 1;
       return at >= 0 && prefixMaxEnd[at] > region.start;
     };
   };
   const sourceOverlaps = overlapIndex('source');
   const targetOverlaps = overlapIndex('target');
   const items = inputs.items.map((item, index) => {
-    const { pair, sourceCore: sCore, targetCore: tCore } = item;
+    const { pair } = item;
     const sourceRegion = { start: pair.source.core_start, end: pair.source.core_end };
     const targetRegion = { start: pair.target.core_start, end: pair.target.core_end };
     const result = current.get(index) ?? null;
-    const edited = !result && hasResults && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
+    const edited = !result && (sourceOverlaps(sourceRegion) || targetOverlaps(targetRegion));
     return {
-      pair, sCore, tCore,
+      pair, get sCore() { return item.sourceCore; }, get tCore() { return item.targetCore; },
       result, edited, record: inputs.long ? recordView(state.long, index, context) : null,
       ...(item.manualReason ? { manualReason: item.manualReason } : {}),
     };
@@ -125,7 +121,7 @@ export function semanticSegmentViews(draft, state, basis, features = []) {
 
 /** Place a returned segment on the current draft, preserving unrelated edits. */
 export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, sentTarget, report, doc, imported = false }) {
-  const index = reviewIndex(sentDoc, pair.index, current);
+  const index = resolveReviewWindow(sentDoc, pair.index, current);
   if (index === null) return null;
   const { range } = segmentInputs(current).items[index];
   const region = {
@@ -153,7 +149,7 @@ export function placeSemanticResult({ id, sentDoc, current, pair, sentSource, se
  * Follow one edit (the drafts before and after it) with every live span and
  * region. Nothing is guessed: a span the edit touched becomes stale. The long
  * state is reconciled on every edit, including a direction or alignment change
- * that leaves both texts as they were (lib/long-review.ts reconcileLong).
+ * that leaves both texts as they were (lib/long-review.ts applyReviewEdit).
  * @param {any} state
  * @param {any} before
  * @param {any} after
@@ -164,8 +160,13 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
+  if (splices && full(before) && full(after) && !hasDocument(after)) {
+    followDraft(before, after, () => ({
+      source: changesOf(splices.source, after.source), target: changesOf(splices.target, after.target),
+    }));
+  }
   const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
-    ? reconcileLong(state.long, before, after, splices) : state.long;
+    ? applyReviewEdit(state.long, before, after, splices) : state.long;
   if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
   const s = reviewEdits(before.source, after.source, splices?.source);
   const t = reviewEdits(before.target, after.target, splices?.target);
@@ -179,7 +180,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
       const retained = pairing === 'confirm'
         ? new Set([...currentResults(after, state.results).values()].map(r => r.id))
         : new Set([...currentResults(before, state.results)]
-          .filter(([index]) => reviewIndex(before, index, after) !== null).map(([, r]) => r.id));
+          .filter(([index]) => resolveReviewWindow(before, index, after) !== null).map(([, r]) => r.id));
       if (retained.size !== state.results.length) return {
         ...state, long,
         results: state.results.map(r => retained.has(r.id) ? r : { ...r, invalid: true }),
@@ -192,7 +193,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing) {
     if (!edits.length) return null;
     const spans = state.results.map(r => r.region[side]);
     for (const p of state.placed) for (const key of keys) if (p.live[key]) spans.push(p.live[key]);
-    const moved = reviewPositions(edits, spans.map(span => [span.start, span.end]));
+    const moved = documentOf(after).query({ op: 'review_positions', edits, ranges: spans.map(span => [span.start, span.end]) });
     return new Map(spans.map((span, i) => [span, moved[i]]));
   };
   const source = project('source', s, ['source_span']);

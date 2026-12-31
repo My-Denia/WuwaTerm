@@ -1,6 +1,6 @@
 // The same 19 editor transactions and three history traces run through the Qt client.
-import { documentOf, planOf } from '../lib/draft-ownership.ts';
-import { land, mark } from '../lib/ownership.ts';
+import { hasDocument, documentOf, planOf, setDocument } from '../lib/draft-ownership.ts';
+import { Document, land, mark } from '../lib/ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -72,6 +72,7 @@ test('editor transactions keep only proven relationships and undo restores the o
   for (const { id, draft, transaction: tx, expect } of fixture.cases) {
     const { doc } = loaded(draft);
     const original = documentOf(draft);
+    const priorUnits = units(draft);
     let after;
     if (tx.kind === 'fill') {
       const { start, end } = tx.pair_source;
@@ -95,7 +96,7 @@ test('editor transactions keep only proven relationships and undo restores the o
     assert.equal(live.length, expect.trusted, id);
     for (const i of expect.kept) {
       const row = draft.alignments[i];
-      const prior = units(draft).find(r => r.source[0] === row.source.start);
+      const prior = priorUnits.find(r => r.source[0] === row.source.start);
       const kept = live.find(r => r.id === prior.id);
       assert.ok(kept, id);
       assert.equal(Array.from(after.source).slice(...kept.source).join(''), row.source.text, id);
@@ -223,7 +224,7 @@ test('long mode: the aligned draft pairs into four ready segments, all current a
 test('long mode R2: an edit inside one aligned paragraph leaves the other three segments current and finished', () => {
   const before = checkedLong(LONG_DRAFT);
   const out = applied(LONG_DRAFT, { kind: 'splice', side: 'source', start: 1303 + 10, end: 1303 + 10, replacement: '戊' });
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished', 'current+finished']);
 });
 
@@ -231,7 +232,7 @@ test('long mode R1/R5: whitespace typed between aligned paragraphs keeps every s
   const before = checkedLong(LONG_DRAFT);
   const out = applied(LONG_DRAFT, { kind: 'splice', side: 'target', start: 1302, end: 1302, replacement: ' ' });
   assert.equal(units(out).filter(r => r.trusted).length, 4);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), Array(4).fill('current+finished'));
 });
 
@@ -242,7 +243,7 @@ test('long mode R4: deleting one paragraph\'s translation keeps its source ancho
   assert.equal(units(out)[2].target, null);
   const { items } = L.segmentInputs(out);
   assert.deepEqual(items.map(x => x.pair.status), ['ready', 'ready', 'untranslated', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'current+finished', 'pending', 'current+finished']);
 });
 
@@ -258,7 +259,7 @@ test('long mode R3 with covering alignments: the kept list leaves a gap, and onl
   const inputs = L.segmentInputs(out);
   assert.equal(inputs.version, 'segmentation-v1-gaps');
   assert.deepEqual(inputs.items.map(x => x.pair.status), ['ready', 'needs_manual_split', 'ready']);
-  const after = L.reconcileLong(before, LONG_DRAFT, out);
+  const after = L.applyReviewEdit(before, LONG_DRAFT, out);
   assert.deepEqual(states(after, out), ['current+finished', 'pending', 'current+finished']);
 });
 
@@ -495,4 +496,64 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
     check();
     doc.dispose();
   }
+});
+
+test('52 typed characters use one native step and pending imports release their own session', async () => {
+  const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
+  const current = () => documentOf(doc.getSnapshot().draft);
+  const handle = current().session;
+  const start = handle.saveStateJson(true);
+  for (let i = 0; i < MAX_UNDO + 2; i++) {
+    const base = current().source;
+    doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
+  }
+  const end = current().session.saveStateJson(true);
+  assert.equal(current().step, 1);
+  assert.equal(current().stats.source_chars, MAX_UNDO + 4);
+  doc.undo();
+  assert.equal(current().session, handle);
+  assert.equal(current().session.saveStateJson(true), start);
+  assert.equal(doc.redo(), true);
+  assert.equal(current().session.saveStateJson(true), end);
+  assert.equal(current().session, handle);
+  const bytes = new TextEncoder().encode(serializeWorkfile({
+    source: 'Other', target: '另一段', direction: 'en', alignments: null, choices: [], history: [],
+  }));
+  const pending = await doc.importFile({ name: 'pending.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(pending.status, 'needs_confirm_workfile');
+  assert.equal(hasDocument(pending.pendingWorkfile.draft), false);
+  assert.equal(current().session, handle);
+  assert.equal(handle.saveStateJson(true), end);
+  const prior = current().session;
+  load(doc, { source: 'Other', target: '', direction: null, alignments: null });
+  assert.throws(() => prior.unitStats(), /freed/);
+  doc.undo();
+  assert.equal(current().session.saveStateJson(true), end);
+  const restored = current().session;
+  doc.dispose();
+  assert.throws(() => restored.unitStats(), /freed/);
+});
+
+test('typing at the end of a packed unit invalidates its window without reading the other pages', t => {
+  const units = Array.from({ length: 3200 }, (_, i) => ({
+    start: 3 * i, end: 3 * i + 2, left: 3 * i, right: 3 * i + 2, drafted: true,
+  }));
+  const draft = { source: units.map(() => '甲乙').join('\n'), target: units.map(() => 'AB').join('\n'), direction: 'en', alignments: null };
+  setDocument(draft, Document.seed(draft.source, draft.target, units));
+  const long = checkedLong(draft);
+  const { doc } = loaded(draft);
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
+  const session = documentOf(draft).session;
+  const request = t.mock.method(session, 'request');
+  spliceIn(doc, { side: 'target', start: 302, end: 302, replacement: 'x' });
+  const after = doc.getSnapshot();
+  assert.deepEqual(documentOf(after.draft).review.changed_windows, [1]);
+  assert.equal(after.semantic.long.records[1].status, 'pending');
+  assert.equal(after.semantic.long.records[32], long.records[32]);
+  for (const { arguments: [action] } of request.mock.calls) {
+    assert.ok(!['undo', 'undo_to', 'redo', 'review_map', 'review_positions'].includes(action.op));
+    if (action.op === 'review_slice') assert.ok(action.to <= 32);
+    if (action.op === 'review_keys') assert.ok(action.ranges?.length <= 32);
+  }
+  doc.dispose();
 });

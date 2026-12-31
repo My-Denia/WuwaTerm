@@ -1,7 +1,6 @@
-// Both editors own their native text and selection. Only a transaction's
-// scalar delta crosses the WASM boundary. History retains snapshot references.
-import { editorKernel, openManuscript } from './editor-kernel.js';
-import type { ManuscriptSnapshot } from './wasm/index.mjs';
+// Native history owns the units. A document view names one journal position.
+import { manuscriptKernel } from './editor-kernel.js';
+import type { ManuscriptInfo, ManuscriptSessionHandle, ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
 import { offsets } from './editor-coords.ts';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
 export { offsets };
@@ -12,21 +11,14 @@ type Span = [number, number];
 // Python's `str.isspace()`, which is not JavaScript's `\s`: it has U+001C–U+001F and U+0085, and not U+FEFF.
 const OTHER = '\\t\\v\\f\\x1c-\\x20\\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
 const WHITE = `${OTHER}\\r\\n`;
-export const SPACE = new RegExp(`[${WHITE}]`);
-
-export function lstrip(text: string): string {
-  let at = 0;
-  while (at < text.length && SPACE.test(text[at]!)) at += 1;
-  return text.slice(at);
+const SPACE = new RegExp(`[${WHITE}]`);
+export function strip(text: string): string {
+  let a = 0, b = text.length;
+  while (a < b && SPACE.test(text[a]!)) a++;
+  while (b > a && SPACE.test(text[b - 1]!)) b--;
+  return text.slice(a, b);
 }
 
-export function rstrip(text: string): string {
-  let at = text.length;
-  while (at && SPACE.test(text[at - 1]!)) at -= 1;
-  return text.slice(0, at);
-}
-
-export const strip = (text: string) => rstrip(lstrip(text));
 export function bisectRight(list: readonly number[], value: number): number {
   let low = 0;
   let high = list.length;
@@ -63,52 +55,77 @@ export type Plan = {
   pending: Slot[]; notices: Notice[]; done: DoneRow[];
   unresolved: Span[]; proposed: AlignmentRow[]; omitted: Span[];
 };
-type DeliveryCheck = { id: string; index: number; source: Span; target: Span; focus?: Span };
-type Info = Readonly<{
-  id: string; count: number; linked: boolean; inferred: boolean; pending: boolean; resumable: boolean; segmented: boolean;
-  unchanged?: DeliveryCheck;
-  repeated?: DeliveryCheck;
-}>;
 type Overview = Readonly<{
   notices: Notice[]; proposed: number; omitted: number; unresolved: number; insert: boolean; replace: boolean;
 }>;
 type Texts = { source: string; target: string };
 
+type Command = Parameters<ManuscriptSessionHandle['request']>[0];
+type Session = { handle: ManuscriptSessionHandle | null; step: number };
+
 export class Document {
   readonly source: string;
   readonly target: string;
-  readonly snapshot: ManuscriptSnapshot;
-  readonly info: Info;
+  readonly info: ManuscriptInfo;
+  readonly stats: ManuscriptStats;
   readonly request: unknown;
-  // A dispatch ticket changes the request that can write, not the document
-  // seen by a proofreader, a draft save or an undo step.
   readonly revision: object;
-  // Only legacy protection restored outside linked units needs a separate file field.
   readonly restoredProtection: boolean;
-  constructor(texts: Texts, snapshot: ManuscriptSnapshot, info: Info, request?: unknown, previous?: Document, op?: string) {
-    this.revision = op === 'mark' && previous ? previous.revision : {};
+  readonly review?: ManuscriptStep['review'];
+  readonly step: number;
+  readonly owner: Session;
+
+  private constructor(texts: Texts, owner: Session, previous?: Document, op?: string, step?: ManuscriptStep, token?: unknown) {
     this.source = texts.source;
     this.target = texts.target;
-    this.snapshot = snapshot;
-    this.info = info;
-    this.request = request;
+    this.request = token;
+    this.owner = owner;
+    this.step = owner.step = step?.step_id ?? owner.step;
+    this.review = step?.review;
+    this.revision = op === 'mark' && previous ? previous.revision : {};
+    this.stats = this.session.unitStats();
+    this.info = this.session.info();
     const restored = op === 'restore_protection' || (op !== 'replace_target' && !!previous?.restoredProtection);
-    this.restoredProtection = restored && (!info.linked || (op !== 'restore_protection' && op !== 'align')
+    this.restoredProtection = restored && (!this.info.linked || (op !== 'restore_protection' && op !== 'align')
       || this.query<[AlignmentCell[], AlignmentCell[]]>({ op: 'layout' })[1].some(c => c.kind === 'loose' || c.kind === 'proposal'));
   }
-  get inferred() { return this.info.inferred; }
-  get deliveryCheck() { return this.info.unchanged ?? this.info.repeated; }
-  // These views live only as long as the immutable revision they describe.
-  // Showing progress must not retain every completed translation on undo.
+  get session() {
+    if (!this.owner.handle) throw new Error('Closed manuscript');
+    return this.owner.handle;
+  }
+  free() {
+    this.owner.handle?.free();
+    this.owner.handle = null;
+  }
+  get inferred() { return this.stats.inferred; }
+  get deliveryCheck() {
+    const hint = this.info.unchanged ?? this.info.repeated;
+    return hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: this.info.repeated?.focus } : undefined;
+  }
   #overview?: Overview;
   #plan?: Plan;
-  get overview() { return this.#overview ??= this.query<Overview>({ op: 'overview' }); }
-  get planned() { return this.#plan ??= this.query<Plan>({ op: 'plan' }); }
-  static open(source: string, target: string, fields: object) {
-    // Each editing session needs a fresh namespace for future insertions.
+  get overview() { return this.#overview ??= this.session.overview() as Overview; }
+  get planned() { return this.#plan ??= this.session.plan() as Plan; }
+
+  // Only explicit history navigation and IME replacement move the cursor.
+  // A read of a deferred view never undoes an edit.
+  restore() {
+    const { owner, step } = this;
+    if (owner.step > step) {
+      owner.step = (owner.step === step + 1 ? this.session.undo() : this.session.undoTo(step)).step_id;
+    }
+    while (owner.step < step) owner.step = this.session.redo().step_id;
+  }
+
+  static open(source: string, target: string, fields: { state?: object; [key: string]: unknown }) {
     const key = Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)), n => n.toString(16).padStart(2, '0')).join('');
-    const [snapshot, info] = openManuscript<Info>(source, target, fields, key);
-    return new Document({ source, target }, snapshot, info);
+    const handle = manuscriptKernel().openManuscriptSession({ source, target, ...fields, key });
+    try {
+      return new Document({ source, target }, { handle, step: 0 });
+    } catch (error) {
+      handle.free();
+      throw error;
+    }
   }
   static reopen(
     source: string, target: string, alignments: readonly AlignmentRow[] | null = null,
@@ -119,27 +136,20 @@ export class Document {
   static seed(source: string, target = '', units: readonly SeedUnit[] = []) {
     return Document.open(source, target, { units });
   }
-  run<T>(action: object) {
-    return this.snapshot.kernel.manuscript<Info, T>(this.snapshot, action);
+  query<T>(action: Command): T {
+    return this.session.request(action) as T;
   }
-  query<T>(action: object): T {
-    return this.run<T>(action)[1][1];
-  }
-  /** Nearest trusted pair, in reading order from this side. It can be outside a gap. */
   reading(side: Side, at: number) {
-    return this.info.linked ? this.query<[Span, Span] | null>({ op: 'reading', side, at }) : null;
+    return this.info.linked ? this.session.reading(side, at) : null;
   }
-  change<T extends { op: string }>(action: T, texts: Texts = this, token = this.request) {
-    const [snapshot, [info]] = this.run<null>(action);
-    return new Document(texts, snapshot!, info!, token, this, action.op);
+  change(action: Command, texts: Texts = this, token = this.request) {
+    this.restore();
+    const step = this.query<ManuscriptStep | undefined>(action);
+    return this.advance(action, step, texts, token);
   }
-}
-
-/** Scalar coordinates in the original text, never the intermediate drafts. */
-export function reviewPositions(edits: readonly number[][], ranges: readonly number[][]): [number, number, boolean][] {
-  if (!ranges.length) return [];
-  return editorKernel().manuscript<Info, [number, number, boolean][]>(null,
-    { op: 'review_positions', edits, ranges })[1][1];
+  advance(action: Command, step: ManuscriptStep | undefined, texts: Texts, token: unknown) {
+    return new Document(texts, this.owner, this, action.op, step, token);
+  }
 }
 
 function replace(before: string, a: number, b: number, text: string) {
@@ -148,21 +158,24 @@ function replace(before: string, a: number, b: number, text: string) {
 }
 
 export function edit(doc: Document, side: Side, start: number, end: number, text: string): Document;
-export function edit(doc: Document, splices: readonly Splice[], texts?: Texts): Document;
-export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end = 0, text = '') {
-  const edits = typeof side === 'string' ? [{ side, start: value as number, end, text }] : side;
+export function edit(doc: Document, splices: readonly Splice[], texts?: Texts, coalesce?: boolean): Document;
+export function edit(doc: Document, side: Side | readonly Splice[], value?: number | Texts, end: number | boolean = 0, text = '') {
+  const edits = typeof side === 'string' ? [{ side, start: value as number, end: end as number, text }] : side;
+  doc.restore();
   if (!edits.length) return doc;
-  if (typeof value === 'object') return doc.change({ op: 'edit', edits }, value);
-  const [snapshot, [info]] = doc.run<null>({ op: 'edit', edits });
-  const texts = { source: doc.source, target: doc.target };
-  for (const field of new Set(edits.map(e => e.side))) {
-    texts[field] = snapshot!.kernel.manuscript<Info, string>(snapshot, { op: 'text', side: field })[1][1];
+  const session = doc.session;
+  const e = edits[0]!;
+  const step = edits.length === 1 && !e.transfer && !e.inferred && !e.pasted
+    ? session.editText(e.side, e.start, e.end, e.text, end === true) : session.editBatch([...edits], end === true);
+  const texts = typeof value === 'object' ? value : { source: doc.source, target: doc.target };
+  if (typeof value !== 'object') for (const field of new Set(edits.map(e => e.side))) {
+    texts[field] = session.request({ op: 'text', side: field }) as string;
   }
-  return new Document(texts, snapshot!, info!, doc.request, doc);
+  return doc.advance({ op: 'edit', edits }, step, texts, doc.request);
 }
 
 export function plan(doc: Document, { split = false } = {}): Plan {
-  return split ? doc.query<Plan>({ op: 'plan', split }) : doc.planned;
+  return split ? doc.session.plan(true) as Plan : doc.planned;
 }
 
 export function translation_of(doc: Document, a: number, b: number): Span | [] | null {
@@ -182,21 +195,14 @@ type Landing = {
 };
 export type Reuse = readonly [Span, Span | null, string];
 export function reuse(doc: Document, matches: Reuse[]) {
-  const [snapshot, [info, changes]] = doc.run<[number, number, string][]>({ op: 'reuse', matches });
-  const at = offsets(doc.target);
-  const chunks: string[] = [];
-  const splices: ReviewEdit[] = [];
-  let cursor = 0;
-  for (const [start, end, text] of changes) {
-    chunks.push(doc.target.slice(cursor, at.unit(start)), text);
-    cursor = at.unit(end);
-    splices.push({
-      start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
-    });
-  }
-  chunks.push(doc.target.slice(cursor));
-  const target = chunks.join('');
-  return { splices, document: new Document({ source: doc.source, target }, snapshot!, info!, undefined, doc) };
+  const command = { op: 'reuse', matches };
+  doc.restore();
+  const step = doc.query<ManuscriptStep>(command);
+  const target = doc.query<string>({ op: 'text', side: 'target' });
+  const splices: ReviewEdit[] = step.splices.reverse().map(({ start, end, text }) => ({
+    start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
+  }));
+  return { splices, document: doc.advance(command, step, { source: doc.source, target }, undefined) };
 }
 
 export function land_over(
@@ -206,12 +212,13 @@ export function land_over(
   if (request == null || request !== doc.request) return null;
   const from = typeof sent === 'string' ? offsets(sent) : sent;
   if (!(0 <= start && start < end && end <= from.length)) return null;
-  const [snapshot, [info, value]] = doc.run<Omit<Landing, 'document'> | null>({
-    op: 'land', range: [start, end], sent: from.text.slice(from.unit(start), from.unit(end)), text, refs, human,
-  });
-  if (!snapshot || !value) return null;
+  const reply = { range: [start, end] as Span, sent: from.text.slice(from.unit(start), from.unit(end)), text, refs: [...refs], human };
+  doc.restore();
+  const result = doc.session.land(reply);
+  if (!result) return null;
+  const value = result.landing as Omit<Landing, 'document'>;
   const target = replace(doc.target, value.at, value.over?.[1] ?? value.at, value.written);
-  return { ...value, document: new Document({ source: doc.source, target }, snapshot, info!, request, doc) };
+  return { ...value, document: doc.advance({ op: 'land', ...reply }, result.step, { source: doc.source, target }, request) };
 }
 
 export function land(

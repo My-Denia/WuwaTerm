@@ -1,5 +1,3 @@
-// An editor history step retains the exact native snapshot for that draft.
-// Neither undo nor a cross-tab restore replays text matching.
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
 import {
   Document, edit, offsets, plan, strip, translation_of,
@@ -19,27 +17,70 @@ export type TextChange = {
 /** Where an edit wrote, for the callers that know. A side left out is read from the two texts. */
 export type DraftChanges = { source?: readonly TextChange[]; target?: readonly TextChange[] };
 
-// Null: not worked out yet; the draft is read from its own texts when something needs it.
-const documents = new WeakMap<DraftLike, Document | null>();
-export function documentOf(draft: DraftLike): Document {
-  let doc = documents.get(draft);
-  if (!doc) {
-    doc = Document.reopen(draft.source, draft.target, draft.alignments);
-    documents.set(draft, doc);
+// A non-enumerable cursor stays local to this realm. Draft spreads must
+// neither inherit it nor include the native editor in a worker message.
+const cursor = Symbol('manuscript');
+type Saved = { json: string; protection?: object[] };
+type LocalDraft = DraftLike & { [cursor]?: Document | Saved | null };
+export function documentOf(draft: LocalDraft): Document {
+  const saved = draft[cursor];
+  if (saved instanceof Document && saved.owner.handle) return saved;
+  const file = saved instanceof Document ? null : saved;
+  const opened = file ? Document.open(draft.source, draft.target, { state: JSON.parse(file.json) })
+    : Document.reopen(draft.source, draft.target, draft.alignments);
+  try {
+    const doc = file?.protection?.length
+      ? opened.change({ op: 'restore_protection', entries: file.protection, version: 3 }) : opened;
+    setDocument(draft, doc);
+    return doc;
+  } catch (error) {
+    opened.free();
+    throw error;
   }
-  return doc;
 }
 
-/** Whether `draft` already has an ownership Document attached in this realm (false for a structuredClone in a worker). */
-export const hasDocument = (draft: DraftLike): boolean => !!documents.get(draft);
+export const hasDocument = (draft: LocalDraft): boolean => draft[cursor] instanceof Document && !!draft[cursor].owner.handle;
 
-export function setDocument(draft: DraftLike, doc: Document): void {
-  documents.set(draft, doc);
+export function sameSession(a: LocalDraft, b: LocalDraft) {
+  return a[cursor] instanceof Document && b[cursor] instanceof Document && a[cursor].owner === b[cursor].owner;
 }
 
-/** A manuscript put in place of another is read from its own texts, unless this page has had that state before. */
-export function startDocument(draft: DraftLike): void {
-  if (!documents.has(draft)) documents.set(draft, null);
+export function setDocument(draft: LocalDraft, doc: Document): void {
+  Object.defineProperty(draft, cursor, { configurable: true, value: doc });
+}
+
+export function startDocument(draft: LocalDraft): void {
+  if (!(cursor in draft)) Object.defineProperty(draft, cursor, { configurable: true, value: null });
+}
+
+export function releaseDocument(draft: LocalDraft): void {
+  const doc = draft[cursor];
+  if (doc instanceof Document) doc.free();
+  delete draft[cursor];
+}
+
+// Crossing a file boundary destroys its native undo stack. Preserve only
+// distinct steps still reachable from the bounded editor history.
+export function closeFile(draft: LocalDraft, history: readonly { draft: LocalDraft }[]): void {
+  const current = draft[cursor];
+  if (!(current instanceof Document) || !current.owner.handle) return;
+  const saved = new Map<number, Saved>();
+  try {
+    for (const entry of [{ draft }, ...history.slice().reverse()]) {
+      const doc = entry.draft[cursor];
+      if (!(doc instanceof Document) || doc.owner !== current.owner) continue;
+      if (!saved.has(doc.step)) {
+        doc.restore();
+        saved.set(doc.step, {
+          json: doc.session.saveStateJson(true),
+          protection: doc.restoredProtection ? doc.session.protection(null, false, true) as object[] : undefined,
+        });
+      }
+      Object.defineProperty(entry.draft, cursor, { configurable: true, value: saved.get(doc.step) });
+    }
+  } finally {
+    current.free();
+  }
 }
 
 export const planOf = (draft: Draft) => plan(documentOf(draft));
@@ -87,8 +128,7 @@ function exact(before: string, after: string, changes: readonly TextChange[]) {
   return after.length - b === before.length - a && after.startsWith(before.slice(a), b);
 }
 
-export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
-  if (documents.has(after)) return;
+export function prepareEdit(before: Draft, after: Draft, known?: () => DraftChanges) {
   const changes = known?.();
   const edits: Splice[] = [];
   const accepted: { source?: RangeEdit[]; target?: RangeEdit[] } = {};
@@ -109,8 +149,16 @@ export function followDraft(before: Draft, after: Draft, known?: () => DraftChan
       }
     }
   }
-  setDocument(after, edit(documentOf(before), edits, after));
-  return accepted;
+  return { accepted, apply(coalesce = false) {
+    setDocument(after, edit(documentOf(before), edits, after, coalesce));
+  } };
+}
+
+export function followDraft(before: Draft, after: Draft, known?: () => DraftChanges): DraftEditSplices | undefined {
+  if (cursor in after) return;
+  const transaction = prepareEdit(before, after, known);
+  transaction.apply();
+  return transaction.accepted;
 }
 
 /** Read disjoint replacements from the result using their original offsets. */
@@ -144,10 +192,8 @@ export function translationPart(item: PairView | TranslationPart): TranslationPa
 
 /** Same document, occurrences, original wording and relative links, even after a shift or a save. */
 export function translationKeys(draft: Draft, parts: readonly TranslationPart[]): (string | null)[] {
-  return documentOf(draft).query({
-    op: 'review_keys',
-    ranges: parts.map(({ sourceSpan: s, targetSpan: t }) => [[s.start, s.end], t ? [t.start, t.end] : [0, 0]]),
-  });
+  return documentOf(draft).session.reviewKeysForRanges(parts.map(({ sourceSpan: s, targetSpan: t }) =>
+    [[s.start, s.end], t ? [t.start, t.end] : [0, 0]]));
 }
 
 /** A translation that replaced the whole box: the translation of `units`. */
@@ -161,11 +207,6 @@ export function noteReplaced(before: Draft, draft: Draft, units: readonly SeedUn
     op: 'replace_target', target: draft.target, units: paired ? units : [],
   }, draft, null);
   setDocument(draft, doc);
-}
-
-/** v1-v7 compatibility projection. Never drives an edit, resume or structured export. */
-export function alignmentsForCopy(draft: Draft): Draft['alignments'] {
-  return documentOf(draft).query({ op: 'legacy' });
 }
 
 export const pairingKnown = (draft: Draft) => documentOf(draft).info.linked;
@@ -183,7 +224,7 @@ export function sameOwnershipForPairing(before: Draft, after: Draft) {
 
 export const noticesToSay = (draft: Draft): readonly Notice[] => documentOf(draft).overview.notices;
 
-/** Save on demand. Undo already retains the native snapshot for each revision. */
+/** Serialize the selected step only when requested. */
 export function translationStateFor(draft: Draft): TranslationState {
   return encodeState(documentOf(draft), false);
 }

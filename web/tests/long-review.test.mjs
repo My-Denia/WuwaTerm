@@ -56,7 +56,7 @@ test('shared workbench cases derive segment state and the next review plan', () 
       const { side, find, replace, direction, alignments } = scenario.edit;
       draft = side ? { ...original, [side]: original[side].replace(find, replace) }
         : direction ? { ...original, direction } : { ...original, alignments };
-      long = L.reconcileLong(originalLong, original, draft);
+      long = L.applyReviewEdit(originalLong, original, draft);
     }
     const basis = scenario.basis === 'unknown' ? null : scenario.basis === 'matching' ? matching
       : { ...matching, matcher_revision: 'a'.repeat(64) };
@@ -164,7 +164,7 @@ test('Runtime step 2: after re-segmentation a record with both hashes equal move
   assert.equal(long.records.length, 4);
   assert.deepEqual(long.records.map(r => r.status), ['pending', 'pending', 'done', 'stale']);
   assert.deepEqual(long.records[2].choices, ALL.segments[1].choices);
-  assert.equal(long.records[2].source_start, ALL.segments[1].source_start + 7);
+  assert.equal(L.workfileParts(long, draftOf(parsed), { basis: B }).segments[2].source_start, ALL.segments[1].source_start + 7);
   assert.deepEqual(long.progress, { current: 1, completed: [2, 3] });
   assert.equal(L.recordView(long, 2, ctx(draftOf(parsed), B)).state, 'current');
   assert.deepEqual(long.history, ALL.segment_choice_history);
@@ -251,7 +251,7 @@ test('Runtime step 4: reopening an unchanged manuscript under an unchanged basis
 
 test('Runtime step 6: a target-only edit in the session is one request with the confirmed choices as resolutions', () => {
   const after = edit(DRAFT, 'target', 'returned to', 'went back to');
-  const long = L.reconcileLong(L.longFromWorkfile(ALL), DRAFT, after);
+  const long = L.applyReviewEdit(L.longFromWorkfile(ALL), DRAFT, after);
   const r = long.records[1];
   assert.deepEqual([r.status, r.result], ['pending', null]);
   assert.deepEqual(r.prior, { source_hash: ALL.segments[1].source_hash, direction: 'en', basis: B });
@@ -277,7 +277,7 @@ test('Runtime step 6: after a target-only edit the re-check never confirms a cho
   const choices = base.records[1].choices.map((c, i) => (i === 0 ? { ...c, confirmed: false } : c));
   const opened = { ...base, records: base.records.map((r, i) => (i === 1 ? { ...r, choices } : r)) };
   const after = edit(DRAFT, 'target', 'returned to', 'went back to');
-  const long = L.reconcileLong(opened, DRAFT, after);
+  const long = L.applyReviewEdit(opened, DRAFT, after);
   assert.deepEqual(long.records[1].choices.map(c => c.confirmed), [false, true, false]);
   const { long: checked, sent } = check(long, 1, ctx(after, B));
   assert.equal(sent.length, 1);
@@ -289,7 +289,7 @@ test('Runtime step 6: after a target-only edit the re-check never confirms a cho
 
 test('Runtime step 6: after save and reopen the same record is checked without resolutions, then once more with the kept choices', () => {
   const after = edit(DRAFT, 'target', 'returned to', 'went back to');
-  const file = save(ALL, L.reconcileLong(L.longFromWorkfile(ALL), DRAFT, after), after, B);
+  const file = save(ALL, L.applyReviewEdit(L.longFromWorkfile(ALL), DRAFT, after), after, B);
   const reopened = L.longFromWorkfile(JSON.parse(file));
   assert.deepEqual([reopened.records[1].status, reopened.records[1].prior], ['pending', null]);
   assert.equal(L.recheckPlan(reopened, 1, ctx(after, B)), 'without_resolutions');
@@ -358,7 +358,7 @@ test('Runtime step 7: any other choice becomes unconfirmed, needs reconfirmation
 
 test('Writing: a content change makes the record pending, recomputes its hashes, unconfirms its choices and leaves completed', () => {
   const after = edit(DRAFT, 'source', '又回到', '又一次回到');
-  const long = L.reconcileLong(L.longFromWorkfile(ALL), DRAFT, after);
+  const long = L.applyReviewEdit(L.longFromWorkfile(ALL), DRAFT, after);
   const { segments, progress } = L.workfileParts(long, after, { basis: B });
   assert.deepEqual([segments[1].status, segments[1].source_hash], ['pending', sha('示例名遇见了示例物，示例名又一次回到示例城。')]);
   assert.deepEqual(segments[1].choices.map(c => [c.source_span.start, c.source_span.text, c.confirmed]), [[0, '示例名', false], [6, '示例物', false], [18, '示例城', false]]);
@@ -367,7 +367,7 @@ test('Writing: a content change makes the record pending, recomputes its hashes,
 
 test('Writing: a direction change makes every record pending', () => {
   const after = { ...DRAFT, direction: 'zh' };
-  const long = L.reconcileLong(L.longFromWorkfile(ALL), DRAFT, after);
+  const long = L.applyReviewEdit(L.longFromWorkfile(ALL), DRAFT, after);
   const { segments, progress } = L.workfileParts(long, after, { basis: B });
   assert.deepEqual(segments.map(r => r.status), ['pending', 'pending', 'pending']);
   assert.ok(segments.every(r => r.choices.every(c => !c.confirmed)));
@@ -378,13 +378,13 @@ test('Writing: a direction change makes every record pending', () => {
 test('Writing: a changed alignment input or a different known basis writes the record stale, not pending', () => {
   const long = L.longFromWorkfile(ALL);
   const after = { ...DRAFT, alignments: [] };
-  const aligned = L.reconcileLong(long, DRAFT, after);
+  const aligned = L.applyReviewEdit(long, DRAFT, after);
   assert.deepEqual([aligned.records[1].status, aligned.records[1].result], ['done', ALL.segments[1].result]);
   assert.equal(L.recordView(aligned, 1, ctx(after, B)).state, 'stale');
   assert.deepEqual(L.workfileParts(aligned, after, { basis: B }).segments.map(r => r.status), ['pending', 'stale', 'stale']);
   assert.deepEqual(L.workfileParts(long, DRAFT, { basis: B_OLD }).segments.map(r => r.status), ['pending', 'stale', 'stale']);
   // Back to automatic correspondence: the stored inputs are current again.
-  assert.equal(L.recordView(L.reconcileLong(aligned, after, DRAFT), 1, ctx(DRAFT, B)).state, 'current');
+  assert.equal(L.recordView(L.applyReviewEdit(aligned, after, DRAFT), 1, ctx(DRAFT, B)).state, 'current');
 });
 
 test('Writing: adding, changing or confirming a choice in a done record makes it stale', () => {
@@ -416,7 +416,7 @@ test('Writing: adding, changing or confirming a choice in a done record makes it
 
 test('Writing: leaving long mode moves every choice to history with its record\'s source hash', () => {
   const after = { ...DRAFT, target: 'Short.' };
-  const long = L.reconcileLong(L.longFromWorkfile(ALL), DRAFT, after);
+  const long = L.applyReviewEdit(L.longFromWorkfile(ALL), DRAFT, after);
   assert.deepEqual(long.records, []);
   assert.deepEqual(long.history.slice(1).map(e => [e.source_span.text, e.source_hash]),
     ALL.segments.flatMap(r => r.choices.map(c => [c.source_span.text, r.source_hash])));
@@ -428,10 +428,10 @@ test('Writing: a choice whose occurrence was edited moves to history; nothing is
   const start = L.longFromWorkfile(ALL);
   assert.deepEqual(L.restorableHistory(start, ctx(DRAFT, B)), [null]);
   const after = edit(DRAFT, 'source', '示例城', '示例镇');
-  const edited = L.reconcileLong(start, DRAFT, after);
+  const edited = L.applyReviewEdit(start, DRAFT, after);
   assert.equal(count(edited), count(start));
   assert.deepEqual(edited.history.at(-1), { source_hash: ALL.segments[1].source_hash, source_span: { start: 16, end: 19, text: '示例城' }, choice: 'official_pair', candidate: ALL.segments[1].choices[2].candidate, offered: [] });
-  const back = L.reconcileLong(edited, after, DRAFT);
+  const back = L.applyReviewEdit(edited, after, DRAFT);
   assert.deepEqual(L.restorableHistory(back, ctx(DRAFT, B)), [null, 1]);
   assert.equal(L.restoreHistoryEntry(back, 1, 0, ctx(DRAFT, B)).error, 'not_restorable');
   const restored = L.restoreHistoryEntry(back, 1, 1, ctx(DRAFT, B));
@@ -448,7 +448,7 @@ test('Segment request: null alignments omit the key, a list is clipped and rebas
   assert.deepEqual(Object.keys(automatic.body), ['source', 'target', 'direction', 'review_version']);
   assert.deepEqual([automatic.alignmentInput, automatic.sentKey], ['automatic', '[]']);
   const empty = { ...DRAFT, alignments: [] };
-  const sentEmpty = L.segmentRequest(L.reconcileLong(long, DRAFT, empty), 1, ctx(empty, null));
+  const sentEmpty = L.segmentRequest(L.applyReviewEdit(long, DRAFT, empty), 1, ctx(empty, null));
   assert.deepEqual([sentEmpty.body.alignments, sentEmpty.alignmentInput], [[], sha('[]')]);
   const x = fixture('valid-v3-explicit-alignments.json');
   const listed = L.segmentRequest(L.longFromWorkfile(x), 1, ctx(draftOf(x), null));
@@ -493,7 +493,7 @@ test('Runtime step 9: a response for changed text, without a v3 basis or with an
   const request = L.segmentRequest(long, 1, ctx(DRAFT, null));
   const report = respond(DRAFT, 1, RESULTS[1], B_MATCHER);
   const after = edit(DRAFT, 'target', 'returned to', 'went back to');
-  const moved = L.reconcileLong(long, DRAFT, after);
+  const moved = L.applyReviewEdit(long, DRAFT, after);
   assert.deepEqual(L.applyResult(moved, ctx(after, null), request, report), { long: moved, basis: B_MATCHER, secondRequest: false, error: 'segment_changed' });
   assert.deepEqual(L.applyResult(long, ctx(DRAFT, null), request, respond(DRAFT, 0, RESULTS[0], B_MATCHER)), { long, basis: null, secondRequest: false, error: 'response_invalid' });
   assert.deepEqual(L.applyResult(long, ctx(DRAFT, null), request, without(report, 'matcher_revision')), { long, basis: false, secondRequest: false, error: 'no_basis' });
@@ -533,14 +533,14 @@ test('Progress: only a record with a result can be finished; current follows a c
   assert.deepEqual(L.setFinished(L.setFinished(long, 1, false), 1, true).progress.completed, [1, 2]);
   const onMiddle = L.setCurrent(long, 1);
   const after = edit(DRAFT, 'source', '又回到', '又一次回到');
-  assert.equal(L.reconcileLong(onMiddle, DRAFT, after).progress.current, 1);
-  assert.equal(L.reconcileLong(onMiddle, DRAFT, DRAFT), onMiddle);
+  assert.equal(L.applyReviewEdit(onMiddle, DRAFT, after).progress.current, 1);
+  assert.equal(L.applyReviewEdit(onMiddle, DRAFT, DRAFT), onMiddle);
 });
 
 test('Long mode boundary: entering long mode gives a pending record per segment; the 645k-scalar fixture opens and saves in time', () => {
   const short = { ...DRAFT, target: 'Short.' };
   assert.equal(L.isLong(short), false);
-  const entered = L.reconcileLong(L.emptyLong(), short, DRAFT);
+  const entered = L.applyReviewEdit(L.emptyLong(), short, DRAFT);
   assert.deepEqual(entered.records.map(r => [r.status, r.source_hash]), ALL.segments.map(r => ['pending', r.source_hash]));
   const x = fixture('valid-v3-over-1mib.json');
   const started = performance.now();
@@ -622,7 +622,7 @@ test('Runtime step 2 in a session: an edit that makes one segment equal another 
   long = L.chooseTerm(long, { index: 1, finding: { source: [0, 2] }, candidate: null }, context).long;
   for (const index of [0, 1]) ({ long } = check(long, index, context, result));
   const after = { ...draft, target: `${T2}\n\n${T2}` };
-  const edited = L.reconcileLong(long, draft, after);
+  const edited = L.applyReviewEdit(long, draft, after);
   assert.deepEqual(edited.records.map(r => r.choices.map(c => [c.choice, c.confirmed])), [[['official_pair', true]], [['not_a_term', true]]]);
   assert.deepEqual(edited.records.map(r => [r.status, r.result !== null, r.prior !== null]), [['pending', false, true], ['done', true, false]]);
   const { segments } = L.workfileParts(edited, after, { basis: B });
@@ -660,7 +660,7 @@ test('Runtime step 2: shared duplicate-attribution contract cases preserve each 
           next.alignments = ed.alignments;
         }
       }
-      long = L.reconcileLong(long, draft, next);
+      long = L.applyReviewEdit(long, draft, next);
       draft = next;
     }
     const { segments, segment_choice_history, progress } = L.workfileParts(long, draft, { basis: suite.basis });
@@ -685,7 +685,7 @@ test('Pasting an identical review window preserves only the original decisions',
     after[side] = copy + before[side];
     splices[side] = [{ start: 0, oldEnd: 0, newEnd: copy.length }];
   }
-  const edited = L.reconcileLong(opened, before, after, splices);
+  const edited = L.applyReviewEdit(opened, before, after, splices);
   assert.deepEqual(edited.progress.completed, [1, 2]);
   assert.deepEqual(edited.records.map(r => r.choices), [[], ...opened.records.map(r => r.choices)]);
 
@@ -730,7 +730,7 @@ test('Explicit edit splices disambiguate deleting the first of two identical par
   const after = { ...draft, source: `${dup}\n\n${tail}`, target: `${tdup}\n\n${ttail}` };
   const sEnd = Array.from(dup).length + 2;
   const tEnd = Array.from(tdup).length + 2;
-  const reconciled = L.reconcileLong(long, draft, after, {
+  const reconciled = L.applyReviewEdit(long, draft, after, {
     source: [{ start: 0, oldEnd: sEnd, newEnd: 0 }],
     target: [{ start: 0, oldEnd: tEnd, newEnd: 0 }],
   });
@@ -739,7 +739,7 @@ test('Explicit edit splices disambiguate deleting the first of two identical par
   assert.deepEqual(reconciled.history.map(h => h.choice), ['official_pair']);
 });
 
-test('reconcileLong and semanticSegmentViews handle a 500-segment single-character edit cleanly and fast', async () => {
+test('applyReviewEdit and semanticSegmentViews handle a 500-segment single-character edit cleanly and fast', async () => {
   const { emptySemantic, mapSemanticEdit, semanticSegmentViews } = await import('../lib/semantic-state.js');
   const segCount = 500;
   const pad = 'a'.repeat(950);
@@ -754,7 +754,7 @@ test('reconcileLong and semanticSegmentViews handle a 500-segment single-charact
   assert.equal(beforeInputs.long, true);
   assert.equal(beforeInputs.items.length, segCount);
   const emptyResult = L.compactResult({ truncated: false, evaluated: 1, not_evaluated: 0, findings: [] });
-  let long = L.reconcileLong(L.emptyLong(), { ...before, source: '', target: '' }, before);
+  let long = L.applyReviewEdit(L.emptyLong(), { ...before, source: '', target: '' }, before);
   long = {
     ...long,
     records: long.records.map((rec, index) => {

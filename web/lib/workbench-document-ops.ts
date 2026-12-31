@@ -17,10 +17,10 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { carryChecks, isLong, reviewAlignments, sameAlignments } from './long-review.ts';
+import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
@@ -132,9 +132,10 @@ export function editText(
   // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const applied = followDraft(from, next, () => ({
+  const transaction = prepareEdit(from, next, () => ({
     [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
   }));
+  const applied = transaction.accepted;
   if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
   const edits = applied?.[side];
   const splice = edits?.length === 1 ? edits[0] : undefined;
@@ -157,6 +158,7 @@ export function editText(
     && top !== undefined
     && top.serial === typing.serial
     && !top.replacedDocument;
+  transaction.apply(canCoalesce);
   let history = state.history;
   let serial = typing?.serial ?? 0;
   if (!open && !canCoalesce) {
@@ -408,7 +410,7 @@ export function isRevisionEligible(host: WorkbenchHost, finding: Finding, candid
   const latest = reports.at(-1) ?? null;
   return !!latest?.trusted && latest.report.rule_version === 'review-v2' && !latest.report.truncated
     && latest.source === draft.source && latest.target === draft.target && latest.direction === directionOf(draft)
-    && sameAlignments(latest.alignments, reviewAlignments(draft))
+    && JSON.stringify(latest.alignments) === JSON.stringify(reviewAlignments(draft))
     && finding.target_span === null && validSpan(finding.source_span, draft.source)
     && latest.report.findings.includes(finding) && finding.candidates.includes(candidate);
 }
@@ -463,6 +465,7 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 }
 
 function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
+  // Restore the native journal before subscribers see the reinstated text.
   if (step.replacedDocument) {
     host.replaceDocumentState(patch, step.semantic);
     return;
@@ -472,7 +475,11 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
   const state = host.getState();
-  const long = carryChecks(state.semantic.long, state.draft, step.semantic.long, step.draft);
+  if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
+    reviewOrigins(state.draft);
+  }
+  documentOf(step.draft).restore();
+  const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
     phase: 'idle',

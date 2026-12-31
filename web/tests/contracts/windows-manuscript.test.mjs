@@ -734,7 +734,7 @@ function webBuiltV3({ source, target, candidate, extra, basis: responseBasis, ta
   check(0, ['extra']);
   // A target-only edit of segment 0, then its re-check under the same basis.
   const edited = { ...draft, target: draft.target.replace(old, replacement) };
-  long = L.reconcileLong(long, draft, edited);
+  long = L.applyReviewEdit(long, draft, edited);
   draft = edited;
   const requests = check(0);
   long = L.setFinished(L.setFinished(L.setCurrent(long, 1), 0, true), 1, true);
@@ -789,7 +789,7 @@ test('MY-350 duplicate attribution: Web and Windows produce equivalent v8 files 
           next.alignments = ed.alignments;
         }
       }
-      long = L.reconcileLong(long, draft, next);
+      long = L.applyReviewEdit(long, draft, next);
       draft = next;
     }
     const webBytes = serializeWorkfile({ ...parsed, ...draft, ...L.workfileParts(long, draft, { basis: duplicateCases.basis }) });
@@ -910,7 +910,7 @@ function webBuiltLayered({ source, target, alignments, features, basis: response
   long = L.setCurrent(L.setFinished(L.setFinished(picked.long, 0, true), 2, true), 2);
   const content = serializeWorkfile({ ...draft, choices: [], history: [], semantic_decisions: [], semantic_texts: [], semantic_history: [],
     ...L.workfileParts(long, draft, { basis }) });
-  return { content, pairs: L.labelledPairs(draft).pairs.map(pair => pair.status) };
+  return { content, pairs: L.segmentInputs(draft).items.map(item => item.pair.status) };
 }
 
 /** The Web workbench opening a long manuscript: the same steps as reopen_layered in the bridge. */

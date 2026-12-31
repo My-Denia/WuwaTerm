@@ -2,7 +2,8 @@
 // turning a live structured skeleton into a persisted format envelope, verifying
 // one when a file is reopened, and which lines of the translation are protected.
 // Zero React imports.
-import { documentOf, setDocument } from './draft-ownership.ts';
+import { segmentInputs } from './long-review.ts';
+import { documentOf, releaseDocument, setDocument } from './draft-ownership.ts';
 import { validFormatEnvelope } from './manuscript.js';
 import { Document } from './ownership.ts';
 import { sha256Hex } from './sha256.js';
@@ -126,9 +127,10 @@ export function openProtection(
 ) {
   const approved: [number, number][] = [];
   if (!version && long) for (const i of long.progress.completed) {
-    const row = long.records[i]!;
+    const row = segmentInputs(draft).items[i]!.range;
     approved.push([row.target_start, row.target_end]);
   }
+  if (approved.length) releaseDocument(draft);
   const doc = approved.length
     ? Document.reopen(draft.source, draft.target, draft.alignments, approved) : documentOf(draft);
   if (entries.length || approved.length) {

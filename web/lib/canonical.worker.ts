@@ -1,6 +1,7 @@
 // Dedicated Web Worker for off-main-thread canonical manuscript serialization.
 // Keeps keystroke latency flat on large manuscripts (up to 44 MiB v8 workfiles).
 import type { CanonicalInput } from './canonical-worker-client.ts';
+import { releaseDocument } from './draft-ownership.ts';
 import { canonicalDigestAsync } from './manuscript.js';
 import { installEditorModule } from './structure-worker-client.ts';
 import { canonicalOf, type WorkfileExtras } from './workbench-store.ts';
@@ -13,7 +14,12 @@ self.addEventListener('message', async (event: MessageEvent<WebAssembly.Module |
     return;
   }
   const { id, draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = event.data;
-  const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+  let canonical;
+  try {
+    canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
+  } finally {
+    releaseDocument(draft);
+  }
   const digest = await canonicalDigestAsync(canonical);
   self.postMessage({ id, canonical: includeCanonical ? canonical : null, digest });
 });

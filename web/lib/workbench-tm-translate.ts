@@ -10,7 +10,7 @@ import { draftSlot, StreamCutError, translateDocument } from './document-stream.
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow } from './ownership.ts';
+import { Document, asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow } from './ownership.ts';
 import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -509,7 +509,8 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
 
 function emptyTranslation(draft: Draft): Draft {
   const blank = { ...draft, target: '', alignments: null };
-  setDocument(blank, documentOf(draft).change({ op: 'replace_target', target: '', units: [] }, blank, null));
+  const copy = Document.open(draft.source, draft.target, { state: JSON.parse(documentOf(draft).session.saveStateJson(true)) });
+  setDocument(blank, copy.change({ op: 'replace_target', target: '', units: [] }, blank, null));
   return blank;
 }
 
@@ -893,12 +894,12 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
   if (!source.text.trim() || source.end - source.start > SEGMENT_LIMIT) return;
   const epoch = host.rt.documentEpoch;
   const range = { start: source.start, end: source.end };
-  if (!canTranslatePart(d, part)) {
-    host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
-    return;
-  }
   if (directionOf(state.draft) !== directionOf(d) || !sameOwnershipForPairing(state.draft, d)) {
     host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
+    return;
+  }
+  if (!canTranslatePart(d, part)) {
+    host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
     return;
   }
   const abort = new AbortController();

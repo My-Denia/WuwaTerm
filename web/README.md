@@ -62,6 +62,11 @@ per segment to the connected backend and model. This site remembers the choice
 in browser local storage. Turning it off takes effect on the next request.
 Document anchors follow the manuscript context setting independently.
 
+In manuscript mode the bar below the editors shows file and local draft
+status together. When highlights are present, open the four-colour key in
+the toolbar for their meanings. The editor keeps a live Rust manuscript
+session and releases it when switching files or leaving the workspace.
+
 ## Development and verification
 
 Verification runs on CI. Push a branch and open a pull request (a draft is

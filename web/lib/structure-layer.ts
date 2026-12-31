@@ -3,7 +3,7 @@
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
 import { documentOf } from './draft-ownership.ts';
-import { extractPairCores, labelledPairs, segmentInputs, isAmbiguousMention } from './long-review.ts';
+import { segmentInputs, isAmbiguousMention } from './long-review.ts';
 import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
 import { STRUCTURE_LIMITS, structureCheckBatches, structureFindingCovers } from './structure-check.js';
@@ -52,31 +52,14 @@ type StructureUnit = {
 const unitCache = new WeakMap<object, WeakRef<readonly StructureUnit[]>>();
 
 /**
- * Layer 1 units of a draft, derived from the single pairing source (`labelledPairs` / `segmentInputs`).
+ * Layer 1 units of a draft, derived from the single pairing source (`segmentInputs`).
  * When complete explicit alignments exist (> 1 entry, no uncovered gaps), pairs are read unmerged at Core's
  * per-side structure limit so short TM-reused segments keep per-segment keys and findings.
  */
 function computeStructureUnits(draft: Draft): StructureUnit[] {
-  const labelled = labelledPairs(draft, { limit: STRUCTURE_LIMITS.side, merge: false });
-  if (labelled.version === SEGMENTATION_VERSION && labelled.pairs.length > 0) {
-    const cores = extractPairCores(draft, labelled.pairs);
-    return labelled.pairs.map((pair, index) => {
-      const { range, sourceCore, targetCore, sourceHash, targetHash } = cores[index]!;
-      return {
-        index,
-        key: keyOf(sourceHash, targetHash),
-        source: sourceCore,
-        target: targetCore,
-        sourceStart: range.source_start,
-        sourceEnd: range.source_end,
-        targetStart: range.target_start,
-        targetEnd: range.target_end,
-        checkable: CHECKED.includes(pair.status) && !!sourceCore.trim(),
-        hardCut: pair.hard_cut,
-      };
-    });
-  }
-  return segmentInputs(draft).items.map((item, index) => ({
+  const raw = segmentInputs(draft, STRUCTURE_LIMITS.side, false);
+  const { items } = raw.version === SEGMENTATION_VERSION && raw.items.length ? raw : segmentInputs(draft);
+  return items.map((item, index) => ({
     index,
     key: keyOf(item.sourceHash, item.targetHash),
     source: item.sourceCore,

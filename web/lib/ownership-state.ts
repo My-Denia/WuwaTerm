@@ -22,7 +22,7 @@ export type TranslationState = {
 };
 
 export function encodeState(doc: Document, draft = true) {
-  return doc.query<TranslationState>({ op: 'save', draft });
+  return JSON.parse(doc.session.saveStateJson(draft)) as TranslationState;
 }
 
 export function decodeState(value: unknown, source: string, target: string) {

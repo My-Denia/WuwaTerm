@@ -11,7 +11,7 @@ import {
   itemDisplayState, runProgress,
 } from '../../lib/semantic-run.js';
 import {
-  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, reviewIndex, sessionReviewFeatures, splitAmbiguousSegments,
+  TERM_GROUP_FILTERS, filterTermGroups, groupTermOccurrences, isLong, restorableHistory, resolveReviewWindow, sessionReviewFeatures, splitAmbiguousSegments,
   summarizeTermCandidates, termGroupCounts, termPlan, termSegments, uncheckedTermSegments,
 } from '../../lib/long-review.ts';
 import { layerTwoCounts, layerTwoRows, structureViews } from '../../lib/structure-layer';
@@ -544,7 +544,7 @@ export function SemanticWorkbench(props: Props) {
     if (!run.review) return null;
     const map = new Map<number, RunItem>();
     for (const item of run.items) {
-      const index = reviewIndex(run.review.draft, item.index, deferredDraft);
+      const index = resolveReviewWindow(run.review.draft, item.index, deferredDraft);
       if (index !== null) map.set(index, item);
     }
     return map;
