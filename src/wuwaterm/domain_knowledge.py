@@ -767,7 +767,7 @@ def _is_domain_supporting_official_surface(surface: str) -> bool:
     return True
 
 
-def _is_prompt_authorizing_surface(surface: str) -> bool:
+def is_prompt_authorizing_surface(surface: str) -> bool:
     """Whether an official surface may authorize other prompt KB candidates.
 
     Shared across locks, confirmed references, and KB pairs so cross-game or
@@ -780,7 +780,12 @@ def _is_prompt_authorizing_surface(surface: str) -> bool:
     )
 
 
-def _text_has_wuwa_domain_marker(
+def is_shared_combat_phrase(surface: str) -> bool:
+    """Generic action-RPG phrases cannot identify a particular game."""
+    return _GAME_COMBAT_LATIN_PHRASE_RE.fullmatch(surface.strip()) is not None
+
+
+def has_wuwa_domain_marker(
     text: str, *, prompt_only: bool = False
 ) -> bool:
     if not text:
@@ -838,7 +843,7 @@ def has_query_domain_context(
     3. A non-homograph, non-out-of-KB official term in ``locked_surfaces`` or
        ``reference_surfaces``.
     """
-    if _text_has_wuwa_domain_marker(text):
+    if has_wuwa_domain_marker(text):
         return True
     for surface in (*locked_surfaces, *reference_surfaces):
         if _is_domain_supporting_official_surface(surface):
@@ -1013,10 +1018,10 @@ def _prompt_candidate_has_domain_context(
             if (
                 marked
                 and (
-                    _text_has_wuwa_domain_marker(masked, prompt_only=True)
+                    has_wuwa_domain_marker(masked, prompt_only=True)
                     or (
                         is_canonical_official_surface(candidate)
-                        and _text_has_wuwa_domain_marker(
+                        and has_wuwa_domain_marker(
                             candidate.source_surface, prompt_only=True
                         )
                     )
@@ -1463,7 +1468,7 @@ def _can_authorize_prompt_context(
         and candidate.entity_type not in _PROMPT_NON_AUTHORIZING_ENTITY_TYPES
         and not candidate_needs_domain_context(candidate)
         and is_canonical_official_surface(candidate)
-        and _is_prompt_authorizing_surface(candidate.source_surface)
+        and is_prompt_authorizing_surface(candidate.source_surface)
     )
 
 
@@ -1807,6 +1812,7 @@ def evaluate_knowledge_admission(
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
+    phrase_reference_spans: Collection[tuple[int, int]] = (),
     single_newline_paragraphs: bool = False,
     categories: Collection[str] | None = None,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
@@ -2083,17 +2089,24 @@ def evaluate_knowledge_admission(
                 text, norm_index, (surface, *plural_forms(surface))
             )
             locked_cover_parts.extend(spans_for_surface)
-            if _is_prompt_authorizing_surface(surface):
+            if is_prompt_authorizing_surface(surface):
                 known_span_parts.extend(spans_for_surface)
         if confirmed_reference_spans:
             for span in confirmed_reference_spans:
                 start, end = span
                 if not _span_has_full_boundaries(text, (start, end)):
                     continue
-                if not _is_prompt_authorizing_surface(text[start:end]):
+                if not is_prompt_authorizing_surface(text[start:end]):
                     continue
                 known_span_parts.append((start, end))
         known_evidence_spans = tuple(dict.fromkeys(known_span_parts))
+        # Distinctive core mechanics support mined phrases only. Keep their
+        # spans out of the general context and coverage for other KB hits.
+        phrase_evidence = known_evidence_spans + tuple(
+            (start, end) for start, end in phrase_reference_spans
+            if _span_has_full_boundaries(text, (start, end))
+            and is_prompt_authorizing_surface(text[start:end])
+        )
         confirmed_cover_spans = list(
             dict.fromkeys((*locked_cover_parts, *known_evidence_spans))
         )
@@ -2138,10 +2151,10 @@ def evaluate_knowledge_admission(
         segment_has_prompt_context = bool(
             known_evidence_spans
             or reliable_evidence
-            or _text_has_wuwa_domain_marker(text, prompt_only=True)
+            or has_wuwa_domain_marker(text, prompt_only=True)
         )
         marked_paragraphs = [
-            _text_has_wuwa_domain_marker(text[start:end], prompt_only=True)
+            has_wuwa_domain_marker(text[start:end], prompt_only=True)
             for start, end in paragraph_spans_local
         ]
         names_game = _WUWA_GAME_TITLE_RE.search(text) is not None
@@ -2171,7 +2184,10 @@ def evaluate_knowledge_admission(
                     names_game=names_game,
                     norm_index=norm_index,
                     confirmed_cover_spans=confirmed_cover_spans,
-                    known_evidence_spans=known_evidence_spans,
+                    known_evidence_spans=(
+                        phrase_evidence if candidate.entity_type == "official_phrase"
+                        else known_evidence_spans
+                    ),
                     reliable_evidence=reliable_evidence,
                 )
             ):
@@ -2248,7 +2264,7 @@ def evaluate_knowledge_admission(
                 or candidate.trust_tier != "official_authoritative"
                 or not unambiguous(candidate)
                 or surface not in (candidate.en, candidate.zh)
-                or not _is_prompt_authorizing_surface(surface)
+                or not is_prompt_authorizing_surface(surface)
                 or not candidate.zh
                 or not candidate.en
                 or any(_covered_by_longer_span(span, candidate_spans) for span in aliases)
@@ -2507,6 +2523,7 @@ def prepare_prompt_domain_knowledge_candidates(
     locked_surfaces: Collection[str] = (),
     reference_surfaces: Collection[str] = (),
     confirmed_reference_spans: Collection[tuple[int, int]] | None = None,
+    phrase_reference_spans: Collection[tuple[int, int]] = (),
     single_newline_paragraphs: bool = False,
     max_candidates: int = DEFAULT_MAX_CANDIDATES,
     max_scalars: int = DEFAULT_MAX_SCALARS,
@@ -2529,6 +2546,7 @@ def prepare_prompt_domain_knowledge_candidates(
         locked_surfaces=locked_surfaces,
         reference_surfaces=reference_surfaces,
         confirmed_reference_spans=confirmed_reference_spans,
+        phrase_reference_spans=phrase_reference_spans,
         single_newline_paragraphs=single_newline_paragraphs,
         max_candidates=max_candidates,
         max_scalars=max_scalars,

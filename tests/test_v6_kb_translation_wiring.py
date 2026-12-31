@@ -50,6 +50,7 @@ def v6_artifact(tmp_path: Path) -> tuple[Path, Path]:
         records=(
             TermRecord("resonator", "fixture", "1", "1", "清风", "Qingfeng"),
             TermRecord("skill", "fixture", "2", "2", "风刃", "Gale Edge"),
+            TermRecord("core_term", "fixture", "3", "3", "谐度破坏", "Tune Break"),
         ),
     )
     root = _write_structured_wutheringdata(tmp_path / "structured")
@@ -190,6 +191,39 @@ def test_official_phrase_requires_domain_context(v6_artifact) -> None:
     finally:
         runtime.close()
         service.close()
+
+
+def test_distinctive_mechanic_supports_only_local_nonordinary_phrases(v6_artifact) -> None:
+    kb_path, terms_db = v6_artifact
+    with closing(sqlite3.connect(kb_path)) as conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO kb_phrases(phrase_zh, phrase_en, support, dice, pmi) "
+            "VALUES (?, ?, 120, 0.98, 11.3)",
+            [
+                ("谐度干涉", "Tune Interference"),
+                ("偏谐值", "Off-Tune Buildup"),
+                ("闪避", "Dodge"),
+                ("技能", "Skill"),
+            ],
+        )
+        conn.commit()
+
+    translator = _translator(terms_db, kb_path)
+    try:
+        for source, to_chinese, expected in (
+            ("谐度破坏触发谐度干涉，增加偏谐值。闪避技能。", False, {"谐度干涉", "偏谐值"}),
+            ("谐度破坏。\n\n谐度干涉增加偏谐值。", False, set()),
+            ("闪避技能，谐度干涉增加偏谐值。", False, set()),
+            ("Tune Break triggers Tune Interference.", True, {"谐度干涉"}),
+        ):
+            _, plan = translator.plan_translation(source, to_chinese=to_chinese)
+            assert plan is not None and plan.domain_knowledge_render is not None
+            assert {
+                c.zh for c in plan.domain_knowledge_render.selected_candidates
+                if c.entity_type == "official_phrase"
+            } == expected
+    finally:
+        translator.close_knowledge_reader()
 
 
 def test_dictionary_covered_long_phrases_do_not_crowd_out_reliable_short_phrases(
