@@ -11,11 +11,12 @@ const summaries = new WeakMap<Texts, ReturnType<typeof summarize>>();
 function summarize(session: ManuscriptSessionHandle, step?: ManuscriptStep, restoredProtection = false) {
   const info = step?.info ?? session.info();
   const stats = step?.stats ?? session.unitStats();
+  const windows: import('./long-review.ts').ReviewCache = {};
   const hint = info.unchanged ?? info.repeated;
   let plan: Plan | undefined;
   let overview: ReturnType<ManuscriptSessionHandle['overview']> | undefined;
   return {
-    session, info, stats, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
+    session, info, stats, windows, step: step?.step_id ?? 0, review: step?.review, restoredProtection,
     deliveryCheck: hint?.source && hint.target ? { ...hint, source: hint.source, target: hint.target, focus: info.repeated?.focus } : undefined,
     get overview() { return overview ??= session.overview(); },
     get planned() { return plan ??= session.plan() as Plan; },

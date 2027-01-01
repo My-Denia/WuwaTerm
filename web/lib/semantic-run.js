@@ -5,10 +5,8 @@
 import { serializeWorkfile, MAX_SEMANTIC_TEXTS } from './manuscript.js';
 import { validPrecedent } from './semantic-review.js';
 import { toDocumentIssue } from './semantic-decisions.js';
-import { offsets } from './text-offsets.js';
+import { offsets, scalarLength, scalarSlice } from './text-offsets.js';
 import { textSpans } from './segmentation.ts';
-
-const scalars = text => Array.from(text);
 
 /** Compare snapshots without editor identity. The longest equal prefix
  * wins a tie; a real editor transaction instead uses its reported range.
@@ -37,12 +35,6 @@ export function reviewEdits(before, after, changes) {
     changes = change ? [change] : [];
   }
   return changes.map(({ start, oldEnd, newEnd }) => [start, oldEnd, newEnd - start]);
-}
-
-export function sliceEquals(text, span) {
-  const at = offsets(text);
-  return span.start >= 0 && span.end <= at.length
-    && text.slice(at.unit(span.start), at.unit(span.end)) === span.text;
 }
 
 // ---- precedents and context ----
@@ -85,7 +77,7 @@ function snippetOf(chars, sentences, span, limit) {
 export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 12 }) {
   const current = pairs[segmentIndex];
   if (!current || !items.length) return [];
-  const chars = scalars(source);
+  const chars = Array.from(source);
   const coreStart = current.source.core_start;
   const currentCore = chars.slice(coreStart, current.source.core_end).join('');
   const found = new Map();
@@ -100,7 +92,7 @@ export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 1
     if (item.choice === 'not_a_term') { if (rendering !== null) continue; }
     else {
       if (typeof rendering !== 'string') continue;
-      const n = scalars(rendering).length;
+      const n = scalarLength(rendering);
       if (n < 1 || n > 48) continue;
     }
     const pair = pairs.find(p => span.start >= p.source.core_start && span.end <= p.source.core_end);
@@ -129,7 +121,7 @@ export function selectPrecedents({ items, source, pairs, segmentIndex, limit = 1
 export function contextBefore({ pairs, segmentIndex, source, target }) {
   const prev = segmentIndex > 0 ? pairs[segmentIndex - 1] : undefined;
   if (!prev) return null;
-  const tail = (text, region) => scalars(text).slice(region.core_start, region.core_end).slice(-400).join('');
+  const tail = (text, region) => scalarSlice(offsets(text), Math.max(region.core_start, region.core_end - 400), region.core_end);
   const before = { source: tail(source, prev.source), target: tail(target, prev.target) };
   return before.source === '' && before.target === '' ? null : before;
 }
@@ -138,7 +130,10 @@ export function contextBefore({ pairs, segmentIndex, source, target }) {
 
 const byteLength = body => new TextEncoder().encode(JSON.stringify(body)).length;
 
-function halve(text) { const chars = scalars(text); return chars.slice(chars.length - Math.floor(chars.length / 2)).join(''); }
+function halve(text) {
+  const at = offsets(text);
+  return scalarSlice(at, Math.ceil(at.length / 2), at.length);
+}
 
 /**
  * Trim a review request to the byte limit without touching the input or the

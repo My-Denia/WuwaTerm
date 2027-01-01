@@ -1372,16 +1372,13 @@ test('workfile import guard protects unsaved edits, coalesces typing undo, keeps
 
 test('local edits remap the source identities and clearing their targets leaves them pending', () => {
   const doc = createWorkbenchController({});
-  doc.editText('source', 'Alpha Beta');
-  doc.editText('target', '甲 乙');
-  assert.equal(doc.recordAlignment(
-    { start: 0, end: 5, text: 'Alpha' },
-    { start: 0, end: 1, text: '甲' },
-  ), true);
-  assert.equal(doc.recordAlignment(
-    { start: 6, end: 10, text: 'Beta' },
-    { start: 2, end: 3, text: '乙' },
-  ), true);
+  function pairBoth() {
+    doc.editText('source', 'Alpha Beta');
+    doc.editText('target', '甲 乙');
+    pairText(doc, 'Alpha', '甲');
+    pairText(doc, 'Beta', '乙');
+  }
+  pairBoth();
 
   const units = () => memorySlots(doc.getSnapshot().draft);
   const ids = units().map(u => u.id);
@@ -1396,10 +1393,7 @@ test('local edits remap the source identities and clearing their targets leaves 
   // R4: clearing a single-span confirmed translation keeps the source anchor.
   doc.editText('source', '今汐。');
   doc.editText('target', 'Jinhsi.');
-  assert.equal(doc.recordAlignment(
-    { start: 0, end: 3, text: '今汐。' },
-    { start: 0, end: 7, text: 'Jinhsi.' },
-  ), true);
+  pairText(doc, '今汐。', 'Jinhsi.');
   doc.editText('target', '');
   assert.deepEqual(units().map(u => [u.sourceText, u.targetSpan]), [['今汐。', null]]);
 
@@ -1407,16 +1401,7 @@ test('local edits remap the source identities and clearing their targets leaves 
   doc.editText('source', '');
   assert.deepEqual(units(), []);
 
-  doc.editText('source', 'Alpha Beta');
-  doc.editText('target', '甲 乙');
-  assert.equal(doc.recordAlignment(
-    { start: 0, end: 5, text: 'Alpha' },
-    { start: 0, end: 1, text: '甲' },
-  ), true);
-  assert.equal(doc.recordAlignment(
-    { start: 6, end: 10, text: 'Beta' },
-    { start: 2, end: 3, text: '乙' },
-  ), true);
+  pairBoth();
   // R4: deleting the first target span in full keeps it as untranslated and shifts the second.
   doc.editText('target', ' 乙');
   assert.deepEqual(units().map(u => [u.sourceText, u.targetText]), [['Alpha', ''], ['Beta', '乙']]);
@@ -1742,13 +1727,11 @@ function browserStorage(t) {
   return stored;
 }
 
-test('an interrupted retranslation follows only the same saved occurrence after other edits', async t => {
-  const stored = browserStorage(t);
-  const pool = await manuscript();
+function loseFirstDelivery(pool, options) {
   const runs = [];
   const open = () => createWorkbenchController({
     initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
-    onPoolRefresh() {},
+    ...options,
     streamPost: async (_path, input, { run }) => {
       runs.push(run);
       pool.DB.advance(60);
@@ -1758,6 +1741,13 @@ test('an interrupted retranslation follows only the same saved occurrence after 
       throw new TypeError('lost after settlement');
     },
   });
+  return { runs, open };
+}
+
+test('an interrupted retranslation follows only the same saved occurrence after other edits', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const { runs, open } = loseFirstDelivery(pool, { onPoolRefresh() {} });
   let doc = open();
   t.after(() => { doc.dispose(); pool.doc.dispose(); pool.DB.close(); });
   const slots = () => memorySlots(doc.getSnapshot().draft);
@@ -1838,18 +1828,7 @@ test('a translation that did not arrive is not charged again by a page opened la
 test('a different manuscript with identical text cannot collect or retire a lost delivery', async t => {
   const stored = browserStorage(t);
   const pool = await manuscript();
-  const runs = [];
-  const open = () => createWorkbenchController({
-    initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
-    streamPost: async (_path, input, { run }) => {
-      runs.push(run);
-      pool.DB.advance(60);
-      const response = await proxyDocumentTranslationRequest({ ...pool, input, run });
-      if (runs.length !== 1) return response;
-      assert.match(await response.text(), /event: segment/u);
-      throw new TypeError('lost after settlement');
-    },
-  });
+  const { runs, open } = loseFirstDelivery(pool);
   let doc = open();
   t.after(() => { doc.dispose(); pool.doc.dispose(); pool.DB.close(); });
   const source = '今汐';
@@ -1900,16 +1879,12 @@ test('new and cleared editors get independent native identities, undo restores t
   assert.equal(id(doc), last);
 });
 
-test('translating again over a translation is charged, also on a page that finds the number of an earlier one', async t => {
-  const stored = browserStorage(t);
-  const pool = await manuscript();
-  const used = () => pool.DB.row().character_used;
-  // Everything asked for is charged; `arrives` is how many units reach the page before the connection is lost.
-  let arrives;
-  const site = async (_path, input, options) => {
+function partialDelivery(pool, deliveredCount) {
+  return async (_path, input, options) => {
     pool.DB.advance(60);
     const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
     const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
+    const arrives = deliveredCount();
     if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
     const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
     return new Response(new ReadableStream({
@@ -1919,6 +1894,15 @@ test('translating again over a translation is charged, also on a page that finds
       },
     }), { headers: SSE_HEADERS });
   };
+}
+
+test('translating again over a translation is charged, also on a page that finds the number of an earlier one', async t => {
+  const stored = browserStorage(t);
+  const pool = await manuscript();
+  const used = () => pool.DB.row().character_used;
+  // Everything asked for is charged; `arrives` is how many units reach the page before the connection is lost.
+  let arrives;
+  const site = partialDelivery(pool, () => arrives);
   const open = async (source, target = '') => {
     const { doc } = await manuscript({ site });
     doc.editText('source', source);
@@ -1969,19 +1953,7 @@ test('continuing translation after restoring a local draft reuses the unfinished
   const pool = await manuscript();
   const used = () => pool.DB.row().character_used;
   let arrives = 1;
-  const site = async (_path, input, options) => {
-    pool.DB.advance(60);
-    const events = (await (await proxyDocumentTranslationRequest({ ...pool, input, run: options.run })).text()).split(/(?<=\n\n)/u);
-    const ends = events.flatMap((event, at) => (event.startsWith('event: segment') ? [at + 1] : []));
-    if (arrives >= ends.length) return new Response(events.join(''), { headers: SSE_HEADERS });
-    const seen = [events.slice(0, arrives ? ends[arrives - 1] : 1).join('')];
-    return new Response(new ReadableStream({
-      pull(controller) {
-        if (seen.length) controller.enqueue(new TextEncoder().encode(seen.pop()));
-        else controller.error(new TypeError('terminated'));
-      },
-    }), { headers: SSE_HEADERS });
-  };
+  const site = partialDelivery(pool, () => arrives);
   const both = Array.from(PIECES.join('')).length;
 
   const first = (await manuscript({ site })).doc;

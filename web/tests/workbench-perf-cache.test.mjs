@@ -28,7 +28,7 @@ const POOL = {
   reset_at: '2099-01-01T00:00:00Z',
 };
 
-test('structurePlan and structureViews reuse contentHash and cache structureUnits per draft object', () => {
+test('structure checks reuse a projection and preserve per-window results', () => {
   const s1 = '获得 3 个声骸。';
   const t1 = 'Obtain 3 Echoes.';
   const s2a = '甲'.repeat(1100);
@@ -72,9 +72,7 @@ test('structurePlan and structureViews reuse contentHash and cache structureUnit
   assert.equal(plan.items[1].key, `${contentHash(s2a)}:${contentHash(t2a)}`);
   assert.equal(plan.items[2].key, `${contentHash(s2b)}:${contentHash(t2b)}`);
 
-  // Repeated structurePlan / structureViews on the same draft hit the WeakMap cache.
-  const plan2 = structurePlan(draft);
-  assert.deepEqual(plan2, plan);
+  assert.deepEqual(structurePlan(draft), plan);
   assert.equal(alignmentReads, 1);
 
   const structure = {
@@ -94,9 +92,10 @@ test('structurePlan and structureViews reuse contentHash and cache structureUnit
   assert.equal(alignmentReads, 1);
   assert.equal(views[0].result?.findings.length, 1);
 
-  // A distinct draft object misses the WeakMap cache and recomputes while keeping matching keys.
-  const cloned = { source, target, direction: 'en', alignments };
-  assert.deepEqual(structurePlan(cloned).items, plan.items);
+  const updated = { source, target: target.replace('3', '4'), direction: 'en', alignments: structuredClone(alignments) };
+  updated.alignments[0].target.text = t1.replace('3', '4');
+  assert.notEqual(structurePlan(updated).items[0].key, plan.items[0].key);
+  assert.deepEqual(structurePlan(updated).items.slice(1), plan.items.slice(1));
 });
 
 test('schedulePoolRefresh coalesces rapid post-lookup refreshes and yields to immediate refreshPool', async () => {
@@ -303,22 +302,7 @@ test('snapshotMatchesDocument detects every draft and resolution change by direc
   const baseSnapshot = { ...baseDraft, resolutions: baseRes };
 
   // Distinct objects and freshly materialized strings with identical content match.
-  const clonedDraft = {
-    source: ['今汐', '巡查', '声骸'].join(''),
-    target: ['Jinhsi', ' patrols'].join(''),
-    direction: 'en',
-    alignments: [
-      {
-        source: { start: scalarOffset(0), end: scalarOffset(4), text: ['今汐', '巡查'].join('') },
-        target: { start: scalarOffset(0), end: scalarOffset(14), text: ['Jinhsi', ' patrols'].join('') },
-      },
-      {
-        source: { start: scalarOffset(4), end: scalarOffset(6), text: '声骸' },
-        target: null,
-      },
-    ],
-  };
-  assert.equal(snapshotMatchesDocument(baseSnapshot, clonedDraft, [{ mention_id: '0:2:今汐', choice: 'official_pair', candidate_id: 'c1' }]), true);
+  assert.equal(snapshotMatchesDocument(baseSnapshot, structuredClone(baseDraft), structuredClone(baseRes)), true);
   assert.equal(snapshotMatchesDocument(null, baseDraft, baseRes), false);
   assert.equal(snapshotMatchesDocument({ ...baseDraft, resolutions: null }, baseDraft, []), false);
 
@@ -337,11 +321,12 @@ test('snapshotMatchesDocument detects every draft and resolution change by direc
   assert.equal(snapshotMatchesDocument(baseSnapshot, baseDraft, [{ mention_id: '0:2:今汐', choice: 'official_pair', candidate_id: 'c2' }]), false);
 
   // Exact UTF-16 equality distinguishes CRLF vs LF, trailing NUL, astral emoji, and lone surrogates.
-  assert.equal(snapshotMatchesDocument({ source: 'a\nb', target: '', direction: 'en', alignments: null, resolutions: [] }, { source: 'a\r\nb', target: '', direction: 'en', alignments: null }, []), false);
-  assert.equal(snapshotMatchesDocument({ source: 'abc', target: '', direction: 'en', alignments: null, resolutions: [] }, { source: 'abc\0', target: '', direction: 'en', alignments: null }, []), false);
-  assert.equal(snapshotMatchesDocument({ source: '\uD800', target: '', direction: 'en', alignments: null, resolutions: [] }, { source: '\uD801', target: '', direction: 'en', alignments: null }, []), false);
-  assert.equal(snapshotMatchesDocument({ source: '\uD800', target: '', direction: 'en', alignments: null, resolutions: [] }, { source: '\uFFFD', target: '', direction: 'en', alignments: null }, []), false);
-  assert.equal(snapshotMatchesDocument({ source: '😀', target: '', direction: 'en', alignments: null, resolutions: [] }, { source: '😁', target: '', direction: 'en', alignments: null }, []), false);
+  for (const [source, edited] of [
+    ['a\nb', 'a\r\nb'], ['abc', 'abc\0'], ['\uD800', '\uD801'], ['\uD800', '\uFFFD'], ['😀', '😁'],
+  ]) {
+    const draft = { source, target: '', direction: 'en', alignments: null };
+    assert.equal(snapshotMatchesDocument({ ...draft, resolutions: [] }, { ...draft, source: edited }, []), false);
+  }
 
   // 2,000-paragraph long manuscript: exact match on clones and immediate invalidation on a 1-char mid-edit.
   const paragraphs = Array.from({ length: 2000 }, (_, i) => `第${i}段：今汐与声骸共同守望今州城。`);
@@ -376,29 +361,17 @@ test('deferred-view live identity guards reject stale drafts, shifted absolute o
   const segARecord = { choices: [choiceOnSegA] };
   const segBRecord = { choices: [choiceOnSegB] };
   const records = [segARecord, segBRecord];
-  const liveBefore = { draft: beforeDraft, semantic: { long: { records } } };
+  const live = (draft, records) => ({ draft, semantic: { long: { records } } });
+  const view = { draft: beforeDraft, index: 1, sCore: segB.s, tCore: segB.t, record: segBRecord };
+  const choice = { source_span: choiceOnSegB.source_span, choice: 'official_pair', candidate_id: 'c2' };
   // Second `Echo` in paragraph 2 starts at absolute target offset 1107 (`1100 + 2 + 5`).
   assert.equal(beforeDraft.target.indexOf('Echo', 1105), 1107);
-  assert.equal(liveSegmentMatchesView(liveBefore, {
-    draft: beforeDraft,
-    index: 1,
-    sCore: segB.s,
-    tCore: segB.t,
-    record: segBRecord,
-    choice: { source_span: choiceOnSegB.source_span, choice: 'official_pair', candidate_id: 'c2' },
-  }), true);
+  assert.equal(liveSegmentMatchesView(live(beforeDraft, records), { ...view, choice }), true);
 
   // Removing a choice on segment 0 allocates a new `long.records` array while keeping segment 1's record
   // and the draft untouched: an open revision or action targeting segment 1 must still be allowed.
   const otherSegmentUpdatedRecords = [{ choices: [] }, segBRecord];
-  assert.equal(liveSegmentMatchesView({ draft: beforeDraft, semantic: { long: { records: otherSegmentUpdatedRecords } } }, {
-    draft: beforeDraft,
-    index: 1,
-    sCore: segB.s,
-    tCore: segB.t,
-    record: segBRecord,
-    choice: { source_span: choiceOnSegB.source_span, choice: 'official_pair', candidate_id: 'c2' },
-  }), true);
+  assert.equal(liveSegmentMatchesView(live(beforeDraft, otherSegmentUpdatedRecords), { ...view, choice }), true);
 
   // Inserting 5 characters into paragraph 1 leaves segment 1's index and core texts unchanged,
   // but shifts the second `Echo` from absolute offset 1107 to 1112: stale draft reference must be rejected.
@@ -409,27 +382,15 @@ test('deferred-view live identity guards reject stale drafts, shifted absolute o
     alignments: null,
   };
   assert.equal(shiftedOffsetDraft.target.indexOf('Echo', 1110), 1112);
-  assert.equal(liveSegmentMatchesView({ draft: shiftedOffsetDraft, semantic: { long: { records } } }, {
-    draft: beforeDraft,
-    index: 1,
-    sCore: segB.s,
-    tCore: segB.t,
-    record: segBRecord,
-  }), false);
+  assert.equal(liveSegmentMatchesView(live(shiftedOffsetDraft, records), view), false);
 
   // Replacing the target segment's own record (even with the same Draft reference) must reject stale actions.
   const targetRecordReplaced = [segARecord, { choices: [] }];
-  assert.equal(liveSegmentMatchesView({ draft: beforeDraft, semantic: { long: { records: targetRecordReplaced } } }, {
+  assert.equal(liveSegmentMatchesView(live(beforeDraft, targetRecordReplaced), view), false);
+  assert.equal(liveSegmentMatchesView(live(beforeDraft, targetRecordReplaced), {
     draft: beforeDraft,
     index: 1,
-    sCore: segB.s,
-    tCore: segB.t,
-    record: segBRecord,
-  }), false);
-  assert.equal(liveSegmentMatchesView({ draft: beforeDraft, semantic: { long: { records: targetRecordReplaced } } }, {
-    draft: beforeDraft,
-    index: 1,
-    choice: { source_span: choiceOnSegB.source_span, choice: 'official_pair', candidate_id: 'c2' },
+    choice,
   }), false);
 
   // History [A, B, C]: removing A shifts B to position 0, so a stale position-0 action for A must be rejected.
