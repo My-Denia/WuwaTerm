@@ -2034,7 +2034,7 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
     await waitUntil(() => doc.getSnapshot().run.items[0].status === 'queued', 500);
     const { run, draft, segmentDraft } = doc.getSnapshot();
     assert.deepEqual([run.phase, run.stopCode, run.progress.done, draft.target, segmentDraft], ['paused', stopCode, 1, 'EN 第一段\n\n', null]);
-    const session = projection(draft).session;
+    const session = doc.session;
     session.beginGroup();
     session.endGroup();
     doc.resumeRun();
@@ -2724,7 +2724,7 @@ test('a stream longer than native history can be undone, redone and switched out
   });
   const source = Array.from({ length: MAX_UNDO + 2 }, (_, i) => '段' + i + '甲'.repeat(990) + '。').join('\n\n');
   doc.editText('source', source);
-  const state = () => projection(doc.getSnapshot().draft).session.saveStateJson(true);
+  const state = () => doc.session.saveStateJson(true);
   const start = state();
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
@@ -2751,7 +2751,7 @@ test('55 streamed units keep all 49 previous edits in the same native journal', 
     streamPost: async (_, body) => documentResponse(body, (_, unit, i) => 'Answer ' + i),
   });
   const current = () => projection(doc.getSnapshot().draft);
-  const handle = current().session;
+  const handle = doc.session;
   const save = t.mock.method(handle, 'saveStateJson');
   const source = Array.from({ length: 55 }, (_, i) => '段' + i + '甲'.repeat(990) + '。').join('\n\n');
   for (let i = 0; i < MAX_UNDO - 1; i++) doc.editText('source', i === MAX_UNDO - 2 ? source : String(i), { coalesce: false });
@@ -2761,7 +2761,7 @@ test('55 streamed units keep all 49 previous edits in the same native journal', 
   assert.equal(current().step, MAX_UNDO);
   for (let i = MAX_UNDO - 1; i >= 0; i--) {
     doc.undo();
-    assert.equal(current().session, handle);
+    assert.equal(doc.session, handle);
     assert.equal(current().step, i);
     assert.equal(doc.getSnapshot().draft.target, '');
   }

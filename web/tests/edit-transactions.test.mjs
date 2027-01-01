@@ -496,7 +496,7 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
 test('52 typed characters use one native step and pending imports release their own session', async t => {
   const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
   const current = () => projection(doc.getSnapshot().draft);
-  const handle = current().session;
+  const handle = doc.session;
   const start = handle.saveStateJson(true);
   const request = t.mock.method(handle, 'request');
   for (let i = 0; i < MAX_UNDO + 2; i++) {
@@ -505,31 +505,29 @@ test('52 typed characters use one native step and pending imports release their 
   }
   const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
   assert.deepEqual(operations, Array(MAX_UNDO + 2).fill('edit'));
-  const end = current().session.saveStateJson(true);
+  const end = doc.session.saveStateJson(true);
   assert.equal(current().step, 1);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);
   doc.undo();
-  assert.equal(current().session, handle);
-  assert.equal(current().session.saveStateJson(true), start);
+  assert.equal(doc.session, handle);
+  assert.equal(doc.session.saveStateJson(true), start);
   assert.equal(doc.redo(), true);
-  assert.equal(current().session.saveStateJson(true), end);
-  assert.equal(current().session, handle);
+  assert.equal(doc.session.saveStateJson(true), end);
+  assert.equal(doc.session, handle);
   const bytes = new TextEncoder().encode(serializeWorkfile({
     source: 'Other', target: '另一段', direction: 'en', alignments: null, choices: [], history: [],
   }));
   const pending = await doc.importFile({ name: 'pending.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
   assert.equal(pending.status, 'needs_confirm_workfile');
   assert.equal(summary(pending.pendingWorkfile.draft), undefined);
-  assert.equal(current().session, handle);
+  assert.equal(doc.session, handle);
   assert.equal(handle.saveStateJson(true), end);
-  const prior = current().session;
   load(doc, { source: 'Other', target: '', direction: null, alignments: null });
   doc.undo();
-  assert.equal(doc.session, prior);
-  assert.equal(current().session.saveStateJson(true), end);
-  const restored = current().session;
+  assert.equal(doc.session, handle);
+  assert.equal(doc.session.saveStateJson(true), end);
   doc.dispose();
-  assert.throws(() => restored.unitStats(), /freed/);
+  assert.throws(() => handle.unitStats(), /freed/);
 });
 
 test('switching files keeps a full journal without replaying it and restores the exact protected revision', async t => {
@@ -539,8 +537,7 @@ test('switching files keeps a full journal without replaying it and restores the
     name: 'protected.json', size: file.length, arrayBuffer: async () => Uint8Array.from(file).buffer,
   })).status, 'imported');
   const base = doc.getSnapshot().draft.source;
-  const current = () => projection(doc.getSnapshot().draft);
-  const first = current().session;
+  const first = doc.session;
   for (let i = 1; i <= MAX_UNDO; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
   const saved = doc.save().content;
   assert.ok(JSON.parse(saved).paragraph_protection.length);
@@ -550,14 +547,14 @@ test('switching files keeps a full journal without replaying it and restores the
   assert.equal(doc.getSnapshot().history.length, MAX_UNDO);
   assert.equal(save.mock.callCount(), 0);
   assert.equal(undo.mock.callCount(), 0);
-  const other = current().session;
+  const other = doc.session;
   doc.undo();
-  assert.equal(current().session, first);
+  assert.equal(doc.session, first);
   assert.equal(doc.save().content, saved);
   assert.throws(() => other.unitStats(), /freed/);
   for (let i = MAX_UNDO - 1; i > 0; i--) {
     doc.undo();
-    assert.equal(current().query({ op: 'text', side: 'source' }), base + '!'.repeat(i));
+    assert.equal(text(doc.session, 'source'), base + '!'.repeat(i));
   }
   for (let i = 1; i < MAX_UNDO; i++) assert.equal(doc.redo(), true);
   assert.equal(doc.save().content, saved);
@@ -571,7 +568,7 @@ test('multiple replacements restore their own edits and discarding redo releases
   const { doc } = loaded({ source: 'A', target: '', direction: null, alignments: null });
   const edit = (base, count) => {
     for (let i = 1; i <= count; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
-    return projection(doc.getSnapshot().draft).session;
+    return doc.session;
   };
   const a = edit('A', 2);
   const saved = doc.save().content;
@@ -579,7 +576,7 @@ test('multiple replacements restore their own edits and discarding redo releases
   const b = edit('B', 3);
   load(doc, { source: 'C', target: '', direction: null, alignments: null });
   doc.undo();
-  assert.equal(projection(doc.getSnapshot().draft).session, b);
+  assert.equal(doc.session, b);
   for (let i = 0; i < 4; i++) doc.undo();
   assert.equal(doc.save().content, saved);
   assert.equal(doc.session, a);

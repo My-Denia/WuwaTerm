@@ -371,6 +371,7 @@ export type TranslateRunPlan = {
    * Keep the previous translation visible until its replacement is complete.
    */
   staged?: {
+    session: ManuscriptSessionHandle;
     draft: Draft;
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;

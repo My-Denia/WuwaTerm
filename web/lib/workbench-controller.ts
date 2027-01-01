@@ -589,7 +589,8 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun?.group.end?.();
-    if (this.rt.translateRun?.staged) releaseSession(this.rt.translateRun.staged.draft);
+    const staged = this.rt.translateRun?.staged;
+    if (staged) releaseSession(staged.draft, staged.session);
     this.rt.translateRun = null;
   }
 

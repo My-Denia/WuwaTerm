@@ -274,7 +274,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (!runCanWrite(plan, host.getState().draft)) return targetChanged();
   const working = () => plan.staged?.draft ?? host.getState().draft;
   const sentDraft = working();
-  const session = plan.staged ? projection(sentDraft).session : host.session;
+  const session = plan.staged?.session ?? host.session;
   const planned = host.getState().structuredFormat || host.getState().formatEnvelope ? session.plan(true) as Plan : planOf(sentDraft);
   const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
@@ -550,7 +550,7 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   try {
     const built = buildTranslatePlan(host, blank, group);
     if (!built) return;
-    built.plan.staged = { draft: blank, base: draft };
+    built.plan.staged = { session: projection(blank).session, draft: blank, base: draft };
     built.plan.expectedTarget = draft.target;
     installPlan(host, built.plan);
     beginTranslateBatch(host, built);
@@ -862,6 +862,7 @@ async function startIncrementalTmTranslateRun(
         updatedDraft,
       );
       built.plan.staged = {
+        session: projection(updatedDraft).session,
         draft: updatedDraft,
         structure: nextStructure,
         tmReceipt,
@@ -913,7 +914,7 @@ async function startIncrementalTmTranslateRun(
     if (host.rt.translateRun?.group !== group || !isRunActive(host.getState().run)) group.end?.();
     const staged = host.rt.translateRun?.staged;
     if (preview && summary(preview)?.session !== summary(host.getState().draft)?.session
-      && (!staged || summary(preview)?.session !== summary(staged.draft)?.session)) releaseSession(preview);
+      && summary(preview)?.session !== staged?.session) releaseSession(preview);
     if (host.rt.tmPrepareAbort === abort) host.rt.tmPrepareAbort = null;
     if (!host.rt.disposed && host.rt.tmPrepareGeneration === prepGen && host.getState().tmPreparing) {
       host.setState({ tmPreparing: false });
