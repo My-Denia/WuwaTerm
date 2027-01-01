@@ -717,3 +717,7 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 ## 2027-01-01 Web 1.1.21 发布
 
 [Web 1.1.21](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.21)（`67e823d0`）从[候选构建](https://github.com/My-Denia/WuwaTerm/actions/runs/53136508046)直接[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/53136762557)。已下载并核对全部 9 个资产的大小和 SHA-256。发布时公共站仍运行 Web 1.1.20（Sites 第 85 版），GitHub 最新版仍为 Core 1.0.26。
+
+## 2027-01-01 Web 1.1.22 发布
+
+[Web 1.1.22](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.22)（`3118d5c6`）从[候选构建](https://github.com/My-Denia/WuwaTerm/actions/runs/53160782931)直接[发布](https://github.com/My-Denia/WuwaTerm/actions/runs/53161224912)。已下载并核对全部 9 个资产的大小和 SHA-256。发布时公共站仍运行 Web 1.1.20（Sites 第 85 版），VPS 生产 API 仍运行 Core 1.0.26，GitHub 最新版仍为 Core 1.0.27。

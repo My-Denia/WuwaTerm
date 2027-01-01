@@ -7,6 +7,17 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.28 - 2027-01-01
+
+- The shared Rust kernel (native wheel 0.4.31) automatically pairs new
+  translations only with verified empty slots in CSV, TSV, SRT and JSON
+  imports. In free-form manuscripts, pair new paragraphs manually to keep
+  unrelated text out of your personal translation memory (#1124, #1126).
+- Removed unused term locks for protected text and made model requests
+  report cancellation causes consistently (#1125).
+- Standalone Core bundles Web 1.1.22 (`3118d5c6`), also the self-host
+  installer default (#1127).
+
 ## 1.0.27 - 2027-01-01
 
 - Sentence and document translation now offer category-labelled glossary
