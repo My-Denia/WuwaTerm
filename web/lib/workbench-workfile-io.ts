@@ -219,14 +219,13 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
       translation_state = null;
     }
   }
-  const paragraph_protection = raw.paragraph_protection?.length ? (() => {
+  const rawProtection = raw.paragraph_protection;
+  const paragraph_protection = rawProtection && rawProtection.length ? (() => {
     const rawTgtSegs = segmentParagraphs(raw.target);
     const rawTgtUnique = new Map<string, (typeof rawTgtSegs)[number] | null>();
-    const lfTgtSet = new Set<string>();
     for (const seg of rawTgtSegs) {
-      const rh = sha256Hex(seg.text), lfh = sha256Hex(toLf(seg.text));
+      const rh = sha256Hex(seg.text);
       rawTgtUnique.set(rh, rawTgtUnique.has(rh) ? null : seg);
-      if (seg.text.includes('\r')) lfTgtSet.add(lfh);
     }
     const rawSrcToLf = new Map<string, string>();
     const lfSrcOnly = new Set<string>();
@@ -235,10 +234,15 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
       rawSrcToLf.set(rh, lfh);
       if (t.includes('\r')) lfSrcOnly.add(lfh);
     }
-    return raw.paragraph_protection.map(e => {
+    const byIndex = new Map<number, (typeof rawProtection)[number]>();
+    for (const e of rawProtection) {
       const atPos = rawTgtSegs[e.target_index];
       let matchedSeg: (typeof rawTgtSegs)[number] | null = null;
+      let target_index = e.target_index;
       let target_hash = e.target_hash;
+      let origin = e.origin;
+      let source_hash = e.source_hash;
+      let direction = e.direction;
       if (atPos !== undefined && sha256Hex(atPos.text) === e.target_hash) {
         matchedSeg = atPos;
         target_hash = sha256Hex(toLf(atPos.text));
@@ -246,25 +250,32 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
         const relocated = rawTgtUnique.get(e.target_hash) ?? null;
         if (relocated) {
           matchedSeg = relocated;
+          target_index = relocated.index;
           target_hash = sha256Hex(toLf(relocated.text));
-        } else if (lfTgtSet.has(e.target_hash)) {
-          target_hash = flipHexHash(e.target_hash);
+        } else if (atPos !== undefined) {
+          target_hash = sha256Hex(toLf(atPos.text));
+          origin = 'manual';
+          source_hash = null;
+          direction = null;
+        } else {
+          continue;
         }
       }
-      let source_hash = e.source_hash;
       if (source_hash !== null) {
         const seg = matchedSeg;
         const paired = seg && raw.alignments?.find(a => a.target && a.target.start === seg.coreStart && a.target.end === seg.coreEnd);
         if (paired) {
-          const coreSrc = paired.source.text.trim();
-          source_hash = remapVerifiedHash(source_hash, coreSrc);
+          source_hash = remapVerifiedHash(source_hash, paired.source.text.trim());
         } else {
           source_hash = rawSrcToLf.get(source_hash) ?? (lfSrcOnly.has(source_hash) ? flipHexHash(source_hash) : source_hash);
         }
       }
-      return { ...e, target_hash, source_hash };
-    });
-  })() : raw.paragraph_protection;
+      const next = { target_index, target_hash, origin, source_hash, direction };
+      const prev = byIndex.get(target_index);
+      if (!prev || next.origin === 'confirmed') byIndex.set(target_index, next);
+    }
+    return [...byIndex.values()].sort((a, b) => a.target_index - b.target_index);
+  })() : rawProtection;
   const choices = raw.choices.map(c => {
     const cSrc = c.source === raw.source ? src : buildLfMap(c.source);
     let scope = c.scope;
@@ -400,18 +411,6 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
   const rawDecisions = raw.semantic_decisions;
   const semantic_decisions = rawDecisions ? (() => {
     const usedKeys = new Set<string>();
-    const disambiguate = (d: (typeof rawDecisions)[number]) => {
-      let sRev = d.source_revision, tRev = d.target_revision;
-      if (raw.source.includes('\r') && sRev === lfSrcRev) sRev = flipHexHash(sRev);
-      else if (raw.target.includes('\r') && tRev === lfTgtRev) tRev = flipHexHash(tRev);
-      else sRev = flipHexHash(sRev);
-      let next = { ...d, source_revision: sRev, target_revision: tRev };
-      while (usedKeys.has(decisionOccurrenceKey(next)) || liveReportKeys.has(decisionOccurrenceKey(next))) {
-        sRev = flipHexHash(sRev);
-        next = { ...next, source_revision: sRev };
-      }
-      return next;
-    };
     const plans = rawDecisions.map((d, index) => {
       const sm = revMap.get(d.source_revision), tm = revMap.get(d.target_revision);
       const origKey = decisionOccurrenceKey(d);
@@ -426,26 +425,25 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
       } : d;
       return { index, orig: d, origKey, candidate, candKey: decisionOccurrenceKey(candidate), changeable: Boolean(sm || tm), live };
     });
-    const out = plans.map(p => p.orig);
+    const out: Array<(typeof rawDecisions)[number] | null> = plans.map(() => null);
     // 1) Decisions bound to the live document take priority for the normalized LF occurrence key.
     for (const p of plans.filter(x => x.live)) {
       if (!usedKeys.has(p.candKey)) {
         out[p.index] = p.candidate;
         usedKeys.add(p.candKey);
-      } else {
+      } else if (!usedKeys.has(p.origKey)) {
+        out[p.index] = p.orig;
         usedKeys.add(p.origKey);
         if (revMap.has(p.orig.source_revision)) keepOriginalRevs.add(p.orig.source_revision);
         if (revMap.has(p.orig.target_revision)) keepOriginalRevs.add(p.orig.target_revision);
       }
     }
-    // 2) Historical non-remapped decisions keep their key unless it collides with a live decision or live report.
+    // 2) Historical non-remapped decisions stay intact unless they collide with a live decision or live report.
+    //    Never forge synthetic revision hashes: drop a historical entry superseded by the migrated live occurrence.
     for (const p of plans.filter(x => !x.live && !x.changeable)) {
       if (!usedKeys.has(p.origKey) && !liveReportKeys.has(p.origKey)) {
+        out[p.index] = p.orig;
         usedKeys.add(p.origKey);
-      } else {
-        const moved = disambiguate(p.orig);
-        out[p.index] = moved;
-        usedKeys.add(decisionOccurrenceKey(moved));
       }
     }
     // 3) Remaining historical decisions remap only when collision-free, else keep original revision/raw text.
@@ -457,16 +455,13 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
         out[p.index] = p.candidate;
         usedKeys.add(p.candKey);
       } else if (!usedKeys.has(p.origKey) && !liveReportKeys.has(p.origKey)) {
+        out[p.index] = p.orig;
         usedKeys.add(p.origKey);
         if (revMap.has(p.orig.source_revision)) keepOriginalRevs.add(p.orig.source_revision);
         if (revMap.has(p.orig.target_revision)) keepOriginalRevs.add(p.orig.target_revision);
-      } else {
-        const moved = disambiguate(p.orig);
-        out[p.index] = moved;
-        usedKeys.add(decisionOccurrenceKey(moved));
       }
     }
-    return out;
+    return out.filter((d): d is (typeof rawDecisions)[number] => d !== null);
   })() : undefined;
   const rawTexts = raw.semantic_texts;
   const semantic_texts = rawTexts !== undefined ? (() => {
