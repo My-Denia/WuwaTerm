@@ -497,6 +497,29 @@ fn merged_tail_typing_and_history_follow_the_active_partition() {
 }
 
 #[test]
+fn filling_a_gap_invalidates_the_review_and_keeps_order_pairing_idempotent() {
+    let (mut doc, mut s) = opened(
+        json!({"op":"open","key":KEY,"source":"甲\n\n乙","target":"B",
+        "alignments":[{"source":{"start":0,"end":1},"target":null},
+                      {"source":{"start":3,"end":4},"target":{"start":0,"end":1}}]}),
+    );
+    s.review_slice(0, 2).unwrap();
+    for (at, text) in [(0, "A"), (1, "\n"), (2, "\n")] {
+        run(
+            &mut doc,
+            &mut s,
+            json!({"op":"edit","edits":[
+                {"side":"target","start":at,"end":at,"text":text}
+            ]}),
+        );
+    }
+    let before = s.save_state_json(false).unwrap();
+    s.split_unit([0, 4], [0, 4]).unwrap();
+    assert_eq!(s.save_state_json(false).unwrap(), before);
+    assert_eq!(s.unit_stats().linked, 2);
+}
+
+#[test]
 fn insertion_on_a_shared_edge_extends_the_left_window() {
     let (doc, mut s) = opened(json!({"op":"open","key":KEY,"source":"甲乙","target":"AB",
         "units":[{"start":0,"end":1,"left":0,"right":1},{"start":1,"end":2,"left":1,"right":2}]}));

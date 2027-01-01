@@ -6,7 +6,8 @@ fn encode(value: impl Serialize) -> Result<String> {
 }
 
 impl ManuscriptSession {
-    fn structural(&mut self, doc: Document, splices: Vec<Splice>) -> Step {
+    fn structural(&mut self, mut doc: Document, splices: Vec<Splice>) -> Step {
+        doc.insertion = None;
         let delta = edit::structural_delta(&self.doc.units, &doc.units, &HashSet::new());
         let entry = UndoEntry::Snapshot(Box::new(doc), OnceLock::new());
         let mut step = self.commit(entry, splices.clone(), delta, None, false);

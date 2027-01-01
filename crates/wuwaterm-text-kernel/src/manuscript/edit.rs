@@ -125,7 +125,131 @@ impl Cut {
     }
 }
 
+// Only the continuous insertion at the caret can become a new paragraph.
+// Keep the original right neighbour, including any approval, until the
+// author either separates the prefix or edits somewhere else.
+#[derive(Clone)]
+pub(super) struct Insertion {
+    range: Span,
+    suffix: Option<Arc<Record>>,
+}
+
+// A run of pending source paragraphs between consecutive, trusted target
+// neighbours. The editor shows no placeholder for these paragraphs.
+struct Vacancy {
+    pending: std::ops::Range<usize>,
+    target: Span,
+    suffix: Option<Unit>,
+}
+
 impl Document {
+    // A paragraph count can change on Enter or the first ink after a
+    // separator. Subsequent letters in loose text stay on the local path.
+    pub(super) fn may_separate(&self, at: usize, insert: &str, loose: bool) -> bool {
+        insert.contains(['\r', '\n'])
+            || loose
+                && (at == 0 || space(self.target.char(at - 1)))
+                && insert.chars().any(|c| !space(c))
+    }
+
+    fn vacancy(&self, at: usize, n: usize) -> Option<Vacancy> {
+        let run = self.insertion.as_ref()?;
+        let from = run.range[0];
+        let index = self.target_index();
+        if index.order.is_empty()
+            || !index.ranks.is_empty()
+            || !self.orphans.is_empty()
+            || !self.detached.is_empty()
+        {
+            return None;
+        }
+        let rank = self.partition(Target, |t| t[1] <= at);
+        let first = if rank == 0 {
+            0
+        } else {
+            index.order[rank - 1] + 1
+        };
+        let end = index.order.get(rank).copied().unwrap_or(self.units.len());
+        if first >= end
+            || self.units[first..end]
+                .iter()
+                .any(|u| u.record.origin != Pending)
+        {
+            return None;
+        }
+        let left = first
+            .checked_sub(1)
+            .map_or(0, |i| self.units[i].t.unwrap()[1]);
+        let mut right = self.target.len_chars();
+        let mut suffix = None;
+        if let Some(next) = self.units.get(end) {
+            let [start, stop] = next.t?;
+            right = start;
+            if at > start {
+                let record = run.suffix.as_ref()?;
+                if record.id != next.record.id {
+                    return None;
+                }
+                suffix = Some(Unit {
+                    s: next.s,
+                    t: Some([at + n, stop + n]),
+                    record: record.clone(),
+                });
+            }
+        }
+        // Never adopt pre-existing loose text or an inline fragment.
+        let neighbours = &self.units[first.saturating_sub(1)..(end + 1).min(self.units.len())];
+        if from < left
+            || from > right
+            || ink(&self.target, [left, from])
+            || ink(&self.target, [at, right])
+            || neighbours.iter().any(|u| u.t.is_some() && !u.trust())
+            || neighbours
+                .windows(2)
+                .any(|w| self.source.slice(w[0].s[1]..w[1].s[0]).len_lines() < 3)
+        {
+            return None;
+        }
+        Some(Vacancy {
+            pending: first..end,
+            target: [left, right.max(at) + n],
+            suffix,
+        })
+    }
+
+    fn fill_vacancy(&mut self, gap: Vacancy) -> bool {
+        let [a, b] = gap.target;
+        let Some([x, y]) = core(&self.target, gap.target) else {
+            return false;
+        };
+        if a > 0 && self.target.slice(a..x).len_lines() < 3
+            || b < self.target.len_chars() && self.target.slice(y..b).len_lines() < 3
+        {
+            return false;
+        }
+        let units = Arc::make_mut(&mut self.units);
+        let separated = gap.suffix.is_some();
+        if let Some(original) = gap.suffix {
+            units[gap.pending.end] = original;
+        }
+        // Single line breaks belong to the cell. When there are fewer
+        // paragraphs than vacancies, leave the new text for explicit pairing.
+        let body: Cow<'_, str> = self.target.slice(x..y).into();
+        let spans = crate::text_spans::paragraph_ranges(&body)
+            .into_iter()
+            .filter_map(|(start, end)| core(&self.target, [x + start, x + end]))
+            .collect::<Vec<_>>();
+        if spans.len() != gap.pending.len() {
+            return separated;
+        }
+        for (unit, span) in units[gap.pending].iter_mut().zip(spans) {
+            unit.reset(Hand);
+            unit.t = Some(span);
+        }
+        self.insertion = None;
+        true
+    }
+
     // Pending work can be split around an edit. A replacement must keep
     // its entire source *and* destination, even when the letters repeat.
     fn move_request(&mut self, side: Side, r: Span, n: usize) {
@@ -202,6 +326,7 @@ impl Document {
                     self.source = Rope::from_str(&text);
                     self.units = Arc::default();
                     self.cut = None;
+                    self.insertion = None;
                     self.tickets = Arc::default();
                     self.orphans = Arc::default();
                     self.inferred = ink(&self.target, whole(&self.target));
@@ -418,6 +543,27 @@ impl Document {
                 }
             }
         }
+
+        let prior_run = self.insertion.take();
+        if side == Target && !program && !moving && lo == hi && transfer.is_none() {
+            self.insertion = prior_run.filter(|run| run.range[1] == lo).or_else(|| {
+                (owner.is_none() || owner == right).then(|| Insertion {
+                    range: after,
+                    suffix: right.map(|i| self.units[i].record.clone()),
+                })
+            });
+            if let Some(run) = &mut self.insertion {
+                run.range[1] = after[1];
+            }
+        }
+        let vacancy = if local_linked.is_none()
+            && self.insertion.is_some()
+            && self.may_separate(lo, insert, owner.is_none())
+        {
+            self.vacancy(lo, n)
+        } else {
+            None
+        };
 
         if !self.tickets.is_empty() {
             // Extending a word at the end of a requested unit changes that
@@ -751,7 +897,8 @@ impl Document {
             }
         }
 
-        let structural = removed_any
+        let structural = vacancy.is_some_and(|gap| self.fill_vacancy(gap))
+            || removed_any
             || target_link_changed
             || moving
             || fill

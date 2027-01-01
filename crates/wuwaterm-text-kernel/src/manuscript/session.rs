@@ -56,6 +56,7 @@ enum UndoEntry {
         unit: Option<(usize, Unit)>,
         tickets: Arc<Vec<Ticket>>,
         cut: Option<Arc<Cut>>,
+        insertion: Option<edit::Insertion>,
     },
     Snapshot(Box<Document>, OnceLock<Vec<usize>>),
 }
@@ -190,7 +191,15 @@ impl ManuscriptSession {
         }
         let start = self.doc.partition(e.side, |r| r[1] < e.start);
         let end = self.doc.partition(e.side, |r| r[0] <= e.end);
-        if end - start > 3 {
+        // A newly separated paragraph can also change the pending source
+        // next to this target. The local projection cannot see that unit.
+        if end - start > 3
+            || e.side == Target
+                && e.start == e.end
+                && self.stats.pending != 0
+                && self.stats.linked != 0
+                && self.doc.may_separate(e.start, &e.text, start == end)
+        {
             return None;
         }
         let mut doc = self.doc.clone();
@@ -221,6 +230,7 @@ impl ManuscriptSession {
                 unit,
                 tickets: doc.tickets,
                 cut: doc.cut,
+                insertion: doc.insertion,
             },
             delta,
         ))
@@ -247,11 +257,13 @@ impl ManuscriptSession {
                 unit,
                 tickets,
                 cut,
+                insertion,
             } = entry
             {
                 let doc = &mut self.doc;
                 swap(tickets, &mut doc.tickets);
                 swap(cut, &mut doc.cut);
+                swap(insertion, &mut doc.insertion);
                 doc.move_gap(e.side, *gap);
                 doc.gaps[e.side as usize].1 += n as isize - (e.end - e.start) as isize;
                 if let Some((i, other)) = unit {
