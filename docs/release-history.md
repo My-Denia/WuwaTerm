@@ -676,3 +676,12 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - [Core 1.0.23](https://github.com/My-Denia/WuwaTerm/releases/tag/v1.0.23)（`3ef57531`）已在生产 API 上线。沿用 1.0.22 的 4.0.0 词库和知识库，未重建双库。回退只需切回 1.0.22 镜像。Telegram 0.20.10（`92342aa4`）继续通过 HTTP 连接生产 API。
 - [Windows 1.1.14](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.14)（`1a215729`）的未签名便携包内置 Core 1.0.23、本地 Web 1.1.17（`69f73106`）和原生编辑内核 0.4.27。编辑、审校、撤销和重做共用 `ManuscriptSession` 增量会话。两条底栏合为一条。旧稿仍可读取，稿件和崩溃恢复草稿统一写入 v8。
 - Windows 导出翻译记忆或恢复备份时会跳过含不支持的控制字符的旧记录，可在「查看跳过的记录」中核对原文。同一秒保存的记录按原顺序导出。按 `Ctrl+N` 新建稿件会清空上一份稿件的状态提示。
+
+## 2027-01-01 Web 1.1.18
+
+- [Web 1.1.18](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.18) 于 `2027-01-01T03:11:45Z` 发布，标签指向 `63c4959c`。已从 GitHub 发布记录同步 9 个资产的 SHA-256。连续翻译超过 50 段也可一步撤销，每次按键与 WASM 的往返从 3 次减至 1 次（[#1081](https://github.com/My-Denia/WuwaTerm/pull/1081)、[#1082](https://github.com/My-Denia/WuwaTerm/pull/1082)）。
+
+## 2027-01-01 Core 1.0.24 发布准备
+
+- 独立包内置 Web 1.1.18。原生内核 0.4.28 移除无状态稿件绑定，编辑、撤销和审校共用一份有序稿件（[#1077](https://github.com/My-Denia/WuwaTerm/pull/1077)、[#1079](https://github.com/My-Denia/WuwaTerm/pull/1079)）。
+- [#1080](https://github.com/My-Denia/WuwaTerm/pull/1080) 修复了窗口边界空白、跨窗口替换和相邻段落拆分合并时的审校增量更新。从 1.0.22 或 1.0.23 升级无需重建已验证的 4.0.0 双库。
