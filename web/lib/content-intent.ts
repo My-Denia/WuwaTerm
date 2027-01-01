@@ -2,7 +2,7 @@
 // and safe previewed replacement helpers for contextual knowledge inspection.
 
 import type { TextChange } from './draft-ownership.ts';
-import { offsets, scalarLength } from './editor-coords.ts';
+import { offsets, scalarLength } from './text-offsets.js';
 import type { TermbaseEntry } from './termbase.ts';
 import { scalarOffset, type ScalarOffset, type Span } from './workbench-model.ts';
 

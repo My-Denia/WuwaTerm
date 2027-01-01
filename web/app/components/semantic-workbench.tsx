@@ -5,7 +5,7 @@ import { isTranslated, pairingKnown } from '../../lib/draft-ownership';
 // Semantic review, segmented runs and manual splitting for the review workbench (W2).
 // Thin React view layer over lib/workbench-controller.ts.
 import { memo, useCallback, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type ReactNode } from 'react';
-import { isBmpText, offsets, scalarLength, scalarToRawUtf16 } from '../../lib/editor-coords';
+import { isBmpText, offsets, scalarLength } from '../../lib/text-offsets.js';
 import { SEGMENT_LIMIT } from '../../lib/segmentation.ts';
 import {
   itemDisplayState, runProgress,
@@ -25,7 +25,7 @@ import { RunActions, RunProgress } from './run-status';
 import { checkedThisSession, isHandled, issueStatus, semanticSegmentViews } from '../../lib/semantic-state.js';
 import { pairShape, singleBreaks, splitLayout } from '../../lib/manual-split.ts';
 import { categoryLabel, categoryList, labelJoiner } from '../../lib/dictionary-labels';
-import { highlightSegments } from '../../lib/review-report.js';
+import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
 import { compactScalarContext } from '../../lib/review-navigation.js';
 import { fill, msg } from '../../lib/messages';
 import { semanticMsg, type SemanticMessages } from '../../lib/semantic-messages';
@@ -125,8 +125,8 @@ function useUnfoldOnGrowth(count: number, judge: boolean, key: number): [boolean
 function sliceScalarRange(text: string, start: number, end: number): string {
   if (start >= end) return '';
   if (isBmpText(text)) return text.slice(start, end);
-  const from = scalarToRawUtf16(text, start);
-  const to = scalarToRawUtf16(text, end);
+  const from = scalarToUtf16(text, start);
+  const to = scalarToUtf16(text, end);
   return text.slice(from ?? text.length, to ?? text.length);
 }
 

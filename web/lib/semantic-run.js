@@ -5,7 +5,7 @@
 import { serializeWorkfile, MAX_SEMANTIC_TEXTS } from './manuscript.js';
 import { validPrecedent } from './semantic-review.js';
 import { toDocumentIssue } from './semantic-decisions.js';
-import { offsets } from './editor-coords.ts';
+import { offsets } from './text-offsets.js';
 import { textSpans } from './segmentation.ts';
 
 const scalars = text => Array.from(text);

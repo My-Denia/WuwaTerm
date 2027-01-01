@@ -4,7 +4,7 @@
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
 import { documentOf, isTranslated, noticesToSay } from '../../../lib/draft-ownership.ts';
-import { scalarLength } from '../../../lib/editor-coords';
+import { scalarLength } from '../../../lib/text-offsets.js';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
 import { type Notice, type NoticeKind } from '../../../lib/ownership.ts';

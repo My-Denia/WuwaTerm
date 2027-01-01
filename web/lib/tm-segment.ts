@@ -5,7 +5,7 @@ import { documentOf, setDocument } from './draft-ownership.ts';
 import { offsets, reuse, strip, type HistoryGroup, type Reuse } from './ownership.ts';
 import { WHITESPACE, textSpans } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
-import { spanAt as span } from './editor-coords.ts';
+import { spanAt as span } from './text-offsets.js';
 import { scalarOffset, type Draft, type PromptReferenceRecord, type ScalarOffset, type Span } from './workbench-model.ts';
 
 export type TmSegment = {

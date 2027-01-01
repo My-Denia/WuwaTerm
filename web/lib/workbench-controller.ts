@@ -12,10 +12,10 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editorSplices, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
-import { scalarLength, type TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './text-offsets.js';
 import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
@@ -470,7 +470,7 @@ export class WorkbenchController {
     if (update.draft && update.draft !== prev.draft) {
       carryDirection(prev.draft, update.draft);
       followDraft(prev.draft, update.draft);
-      patch.editorWrite = update.editorWrite;
+      patch.editorSplices = update.editorSplices;
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
@@ -721,7 +721,6 @@ export class WorkbenchController {
         target: changesOf(splices?.target, next.target),
       }));
       splices = applied ?? splices;
-      if (push && splices) history[history.length - 1].splices = splices;
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
       contextTrimmed = false;
@@ -733,7 +732,7 @@ export class WorkbenchController {
     this.setState({
       history,
       draft: nextDraft,
-      editorWrite: splices && { base: before.draft, edits: splices },
+      editorSplices: splices && editorSplices(before.draft, nextDraft, splices),
       semantic: nextSemantic,
       contextTrimmed,
       phase,

@@ -1,10 +1,10 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { cutText, cutType, offsets, pastedArticle, scalarToRawUtf16, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/editor-coords';
-import { highlightSegments } from '../../lib/review-report.js';
-import type { Document as Manuscript } from '../../lib/ownership';
-import { scalarOffset, type LineEnding, type ScalarOffset, type Span, type Splice } from '../../lib/workbench-model';
+import { cutText, cutType, offsets, pastedArticle, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/text-offsets.js';
+import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
+import type { Document as Manuscript, Splice } from '../../lib/ownership';
+import { scalarOffset, type LineEnding, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
@@ -70,11 +70,12 @@ export type EditorHighlightClickInfo = {
   anchorRect: EditorAnchorRect;
 };
 
-export type EditorWrite = { base: string; edits: readonly Splice[]; undo?: boolean };
+export type EditorSplices = { base: string; edits: readonly Splice[] };
 
-type Props = {
+export type EditorSurfaceProps = {
   id: string;
-  write?: EditorWrite;
+  splices?: EditorSplices;
+  resetSignal?: number;
   value: string;
   placeholder?: string;
   rows?: number;
@@ -281,8 +282,8 @@ function TextareaPane({
     const handoff = consumeRef.current();
     if (handoff) {
       if (handoff.selection) {
-        const anchor = scalarToRawUtf16(latestRef.current, handoff.selection.anchor);
-        const head = scalarToRawUtf16(latestRef.current, handoff.selection.head);
+        const anchor = scalarToUtf16(latestRef.current, handoff.selection.anchor);
+        const head = scalarToUtf16(latestRef.current, handoff.selection.head);
         if (anchor !== null && head !== null) {
           const backward = anchor > head;
           el.setSelectionRange(Math.min(anchor, head), Math.max(anchor, head), backward ? 'backward' : 'forward');
@@ -382,7 +383,7 @@ function TextareaPane({
   );
 }
 
-export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(function EditorSurfaceAdapter(props, ref) {
+export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, EditorSurfaceProps>(function EditorSurfaceAdapter(props, ref) {
   const box = useRef<HTMLTextAreaElement>(null);
   const cm6Ref = useRef<Cm6EditorHandle>(null);
   const previewBox = useRef<HTMLDivElement>(null);
@@ -399,7 +400,6 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
   const submitted = useRef(props.value);
   const onScrollRatioRef = useRef(props.onScrollRatio);
   const onCursorChangeRef = useRef(props.onCursorChange);
-  const onHighlightClickRef = useRef(props.onHighlightClick);
   const useCm6 = Boolean(props.enhanced && Cm6Comp);
   const useCm6Ref = useRef(useCm6);
 
@@ -410,7 +410,6 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     submitted.current = props.value;
     onScrollRatioRef.current = props.onScrollRatio;
     onCursorChangeRef.current = props.onCursorChange;
-    onHighlightClickRef.current = props.onHighlightClick;
     useCm6Ref.current = useCm6;
   });
 
@@ -498,7 +497,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       return;
     }
     pendingTextareaCaretRef.current = null;
-    const domPos = scalarToRawUtf16(props.value, pending.offset);
+    const domPos = scalarToUtf16(props.value, pending.offset);
     if (domPos === null) return;
     element.focus({ preventScroll: true });
     element.setSelectionRange(domPos, domPos);
@@ -521,8 +520,8 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       const text = latest.current;
       if (!element) return false;
       const located = highlightSegments(text, span);
-      const domStart = scalarToRawUtf16(text, span.start);
-      const domEnd = scalarToRawUtf16(text, span.end);
+      const domStart = scalarToUtf16(text, span.start);
+      const domEnd = scalarToUtf16(text, span.end);
       if (!located || domStart === null || domEnd === null) return false;
       suppressScrollBriefly();
       element.focus({ preventScroll: true });
@@ -550,7 +549,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
       const text = latest.current;
       if (element && (expectedText === undefined || text === expectedText)) {
         pendingTextareaCaretRef.current = null;
-        const domPos = scalarToRawUtf16(text, offset);
+        const domPos = scalarToUtf16(text, offset);
         if (domPos === null) return;
         element.focus({ preventScroll: true });
         element.setSelectionRange(domPos, domPos);
@@ -608,32 +607,11 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
     {useCm6 && Cm6Comp ? (
       <Cm6Comp
         ref={cm6Ref}
-        id={props.id}
-        value={props.value}
-        write={props.write}
-        placeholder={props.placeholder}
-        disabled={props.disabled}
-        describedBy={props.describedBy}
-        labelledBy={props.labelledBy}
+        {...props}
         hidden={!!props.preview}
-        highlights={props.highlights}
-        draft={props.draft}
-        draftLabel={props.draftLabel}
-        following={props.following}
         consumeInitialHandoff={consumeInitialHandoff}
         onStateSnapshot={handleStateSnapshot}
-        onScrollRatio={ratio => {
-          onScrollRatioRef.current?.(ratio);
-        }}
-        onCursorChange={offset => {
-          onCursorChangeRef.current?.(offset);
-        }}
-        onHighlightClick={info => {
-          onHighlightClickRef.current?.(info);
-        }}
         onEdit={onEdit}
-        onUndo={props.onUndo}
-        onRedo={props.onRedo}
       />
     ) : (
       <TextareaPane
