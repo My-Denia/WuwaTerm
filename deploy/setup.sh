@@ -1062,9 +1062,9 @@ windows_product_repo=https://github.com/My-Denia/WuwaTerm-Windows
 # snapshot and docs/products.md points readers at it, so when that file can be
 # read its release tags ARE the default: a release bump then lands in one place
 # instead of three. The constants stay for a checkout or a host without python3.
-DEFAULT_TELEGRAM_VERSION=v0.20.12
-DEFAULT_WEB_VERSION=web-v1.1.22
-DEFAULT_WINDOWS_VERSION=v1.1.17
+DEFAULT_TELEGRAM_VERSION=v0.21.0
+DEFAULT_WEB_VERSION=web-v1.1.23
+DEFAULT_WINDOWS_VERSION=v1.1.18
 
 recorded_product_query() {
     [ -f "$code_root/contracts/products.json" ] || return 1
@@ -1314,7 +1314,7 @@ preflight_telegram_containers() {
         fi
     done
     [ -z "$tg_unmoved" ] \
-        || fail "old bot state is still under $code_root: $tg_unmoved. The bot no longer reads data/. Copy each file to $code_root/state-telegram/state/ with mode 0600 and run setup again, or move the old files out of data/ to start empty"
+        || fail "old bot state is still under $code_root: $tg_unmoved. Stop the bot and back up data/ and state-telegram/state/. Check each file against the current database and migration archives. Move verified imported copies out of data/ without copying them back. For unmigrated state, follow https://github.com/My-Denia/WuwaTerm/blob/main/docs/self-hosting.md#telegram-state-migration before retrying"
 }
 
 resolve_telegram_package() {
