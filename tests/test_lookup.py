@@ -2,7 +2,10 @@ from __future__ import annotations
 
 from contextlib import closing
 
+import pytest
+
 from tests.conftest import make_terms_db
+from tests._product_test_helpers import add_terms
 from wuwaterm.db import connect, insert_records
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
@@ -61,72 +64,29 @@ def test_exact_hit_prefers_sorted_top_candidate_on_db_conflict(sample_db):
     assert service.term_text("守岸人") == "Shorekeeper"
 
 
-def test_exact_lookup_does_not_truncate_high_priority_zh_candidate(sample_db):
+@pytest.mark.parametrize("query,zh,en", [
+    ("重复测试词", "重复测试词", "Priority Official"),
+    ("Shared Exact Term", "高优先候选但是长度更长", "Shared Exact Term"),
+])
+def test_exact_lookup_ranks_before_limiting(sample_db, query, zh, en):
+    # Generic files sort first, and on reverse lookup so do shorter names.
     records = [
         TermRecord(
-            category="resonator",
-            source_file=f"A_Generic_{idx:02d}.json",
-            source_id=str(idx),
-            text_key=f"Generic_{idx:02d}_Name",
-            zh="重复测试词",
-            en=f"Generic {idx:02d}",
+            "resonator", f"A_Generic_{idx:02d}.json", str(idx), f"Generic_{idx:02d}_Name",
+            zh if query == zh else f"普通候选{idx:02d}",
+            en if query == en else f"Generic {idx:02d}",
         )
         for idx in range(25)
     ]
-    records.append(
-        TermRecord(
-            category="resonator",
-            source_file="RoleInfo.json",
-            source_id="9999",
-            text_key="RoleInfo_9999_Name",
-            zh="重复测试词",
-            en="Priority Official",
-        )
-    )
-    with connect(sample_db) as conn:
-        insert_records(conn, records)
-        conn.commit()
+    records.append(TermRecord("resonator", "RoleInfo.json", "9999", "RoleInfo_9999_Name", zh, en))
+    add_terms(sample_db, records)
+    with closing(TermService(sample_db)) as service:
+        result = service.lookup(query, limit=5)
+        assert result.exact is True
+        assert result.best is not None
+        best = result.best.entry
+        assert (best.zh, best.en, best.source_file) == (zh, en, "RoleInfo.json")
 
-    result = TermService(sample_db).lookup("重复测试词", limit=5)
-
-    assert result.exact is True
-    assert result.best is not None
-    assert result.best.entry.en == "Priority Official"
-    assert result.best.entry.source_file == "RoleInfo.json"
-
-
-def test_exact_lookup_does_not_truncate_high_priority_en_candidate(sample_db):
-    records = [
-        TermRecord(
-            category="resonator",
-            source_file=f"A_Generic_{idx:02d}.json",
-            source_id=str(idx),
-            text_key=f"Generic_{idx:02d}_Name",
-            zh=f"普通候选{idx:02d}",
-            en="Shared Exact Term",
-        )
-        for idx in range(25)
-    ]
-    records.append(
-        TermRecord(
-            category="resonator",
-            source_file="RoleInfo.json",
-            source_id="9999",
-            text_key="RoleInfo_9999_Name",
-            zh="高优先候选但是长度更长",
-            en="Shared Exact Term",
-        )
-    )
-    with connect(sample_db) as conn:
-        insert_records(conn, records)
-        conn.commit()
-
-    result = TermService(sample_db).lookup("Shared Exact Term", limit=5)
-
-    assert result.exact is True
-    assert result.best is not None
-    assert result.best.entry.zh == "高优先候选但是长度更长"
-    assert result.best.entry.source_file == "RoleInfo.json"
 
 def test_reverse_lookup_is_same_table_only(sample_db):
     service = TermService(sample_db)
@@ -205,7 +165,7 @@ def test_exact_index_orders_and_deduplicates_both_languages(tmp_path):
 
 
 def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_path):
-    """A committed external write must reload the index; a held snapshot must not."""
+    """External writes update the live index while a held snapshot stays pinned."""
     db_path = tmp_path / "exact-index-reload.db"
     make_terms_db(db_path, records=[TermRecord("item", "Item.json", "ext1", "Ext1", "外部更新词", "External Term")])
     with closing(TermService(db_path)) as service:
@@ -239,7 +199,6 @@ def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_
         assert service.snapshot() is not inflight
         assert inflight.exact_index["外部更新词"][0].en == "External Term"
         assert "外部新增词" not in inflight.exact_index
-
 
 
 def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):

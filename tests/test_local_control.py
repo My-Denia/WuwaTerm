@@ -256,6 +256,11 @@ def test_managed_token_guards_public_and_local_routes(tmp_path: Path, dictionary
     assert get(app, "/v1/local/data/status").status_code == 401
 
 
+def _configure_llm(app):
+    config = {"base_url": "https://example.invalid/v1", "model": "test-model", "api_key": "secret-key-material"}
+    return post(app, "/v1/local/llm-config", config, token=AUTH)
+
+
 def test_first_run_starts_unready_then_import_activates(tmp_path: Path, dictionary_db: Path):
     data = tmp_path / "data"
     _runtime, app = _managed_app(tmp_path, data_dir=data)
@@ -287,16 +292,7 @@ def test_first_run_starts_unready_then_import_activates(tmp_path: Path, dictiona
     # A model may already be configured on a first run, but nothing that reads
     # the dictionary can work yet, so the probe advertises only what answers
     # from memory.
-    configured = post(
-        app,
-        "/v1/local/llm-config",
-        {
-            "base_url": "https://example.invalid/v1",
-            "model": "test-model",
-            "api_key": "secret-key-material",
-        },
-        token=AUTH,
-    )
+    configured = _configure_llm(app)
     assert configured.status_code == 200, configured.text
     assert get(app, "/v1/capabilities", token=AUTH).json()["capabilities"] == [
         "structure-check-v1"
@@ -351,16 +347,7 @@ def test_llm_config_hot_update_is_visible_and_never_echoes_the_key(
 
     assert get(app, "/v1/meta", token=AUTH).json()["llm_configured"] is False
 
-    updated = post(
-        app,
-        "/v1/local/llm-config",
-        {
-            "base_url": "https://example.invalid/v1",
-            "model": "test-model",
-            "api_key": "secret-key-material",
-        },
-        token=AUTH,
-    )
+    updated = _configure_llm(app)
     assert updated.status_code == 200, updated.text
     assert "secret-key-material" not in updated.text
     assert updated.json()["api_key_configured"] is True
@@ -401,9 +388,7 @@ def test_data_update_runs_in_background_and_cancels(
     cancelled = post(app, "/v1/local/data/cancel", {}, token=AUTH)
     assert cancelled.status_code == 200
     assert cancelled.json()["cancelled"] is True
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(5.0)
-    assert not runtime.is_updating()
+    _join_update(runtime, 5)
     status = get(app, "/v1/local/data/status", token=AUTH).json()
     assert status["state"] == "cancelled"
     assert status["error"] is None
@@ -448,9 +433,7 @@ def test_update_failure_reports_safe_error_and_keeps_live_revision(
 
     monkeypatch.setattr("wuwaterm_api.local.update_revision", fail_update)
     assert post(app, "/v1/local/data/update", {}, token=AUTH).status_code == 202
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(10.0)
-    assert not runtime.is_updating()
+    _join_update(runtime, 10)
 
     status = get(app, "/v1/local/data/status", token=AUTH).json()
     assert status["state"] == "error"
@@ -1100,12 +1083,7 @@ def _publish_drifted_complete_revision(
     """
     layout.revision_dir(name).mkdir(parents=True)
     terms = layout.terms_db_path(name)
-    create_database(
-        terms,
-        records=RECORDS,
-        source_profile=profile,
-        source_provenance=provenance(commit=profile.pinned_commit),
-    )
+    _write_dictionary_db(terms, RECORDS, profile=profile)
     make_knowledge_db(
         layout.knowledge_db_path(name),
         terms_db_revision=compute_terms_db_revision(terms),
@@ -1170,102 +1148,44 @@ def _publish_localized_complete_revision(
     return terms
 
 
-def _stub_dictionary_upgrade(
-    monkeypatch: pytest.MonkeyPatch, profile, *, fail_first: bool = False
-) -> list[tuple[Path, Path]]:
-    """Rebuild both databases from the reused source with current localizations."""
-    built: list[tuple[Path, Path]] = []
-    failures_left = [1 if fail_first else 0]
-    monkeypatch.setattr(
-        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
-    )
+def _stub_rebuild(monkeypatch, profile, *, terms=False, fail_first=False):
+    """Record the rebuilt stage and reject fetching or rebuilding a reusable input."""
+    built = []
+    monkeypatch.setattr("wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None)
 
     def must_not_download(*args, **kwargs):
         raise AssertionError("the pinned source tree must be reused")
 
-    monkeypatch.setattr(
-        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
-    )
+    def record(source, destination):
+        built.append((Path(source), Path(destination)))
+        if fail_first and len(built) == 1:
+            raise RuntimeError("synthetic build failure")
 
-    def fake_build_terms(source, db_path, *, profile_name, check_cancelled=None):
-        built.append((Path(source), Path(db_path)))
-        if failures_left[0]:
-            failures_left[0] -= 1
-            raise RuntimeError("synthetic terms build failure")
-        _write_dictionary_db(
-            Path(db_path),
-            _localized_records(zh_hant=True),
-            profile=profile,
-        )
+    def build_terms(source, db_path, *, profile_name, check_cancelled=None):
+        if not terms:
+            raise AssertionError("the validated dictionary must be reused")
+        record(source, db_path)
+        _write_dictionary_db(Path(db_path), _localized_records(zh_hant=True), profile=profile)
         return len(RECORDS)
 
-    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", fake_build_terms)
-
-    def fake_build_knowledge(
-        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
-    ):
+    def build_knowledge(source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None):
+        if not terms:
+            record(source, knowledge_db)
         make_knowledge_db(
-            knowledge_db,
-            terms_db_revision=compute_terms_db_revision(terms_db_path),
-            entities=KNOWLEDGE_ENTITIES,
-            commit=profile.pinned_commit,
+            knowledge_db, terms_db_revision=compute_terms_db_revision(terms_db_path),
+            entities=KNOWLEDGE_ENTITIES, commit=profile.pinned_commit,
         )
 
-    monkeypatch.setattr(
-        "wuwaterm.knowledge_builder.build_knowledge_database",
-        fake_build_knowledge,
-    )
+    monkeypatch.setattr("wuwaterm.data_source.fetch_pinned_source_http", must_not_download)
+    monkeypatch.setattr("wuwaterm.builder.build_database_atomic", build_terms)
+    monkeypatch.setattr("wuwaterm.knowledge_builder.build_knowledge_database", build_knowledge)
     return built
 
 
-def _stub_knowledge_rebuild(
-    monkeypatch: pytest.MonkeyPatch, profile, *, fail_first: bool = False
-) -> list[Path]:
-    """Rebuild only the knowledge base, reusing source and dictionary.
-
-    Returns the knowledge paths the fake builder was asked for, in order.
-    With ``fail_first`` the first build raises, so a test can prove the
-    failed attempt leaves the old revision active and serving.
-    """
-    built: list[Path] = []
-    failures_left = [1 if fail_first else 0]
-    monkeypatch.setattr(
-        "wuwaterm.data_source.inspect_data_source", lambda *args, **kwargs: None
-    )
-
-    def must_not_download(*args, **kwargs):
-        raise AssertionError("the pinned source tree must be reused")
-
-    monkeypatch.setattr(
-        "wuwaterm.data_source.fetch_pinned_source_http", must_not_download
-    )
-
-    def must_not_rebuild_terms(*args, **kwargs):
-        raise AssertionError("the validated dictionary must be reused")
-
-    monkeypatch.setattr(
-        "wuwaterm.builder.build_database_atomic", must_not_rebuild_terms
-    )
-
-    def fake_build_knowledge(
-        source, knowledge_db, *, terms_db_path, profile_name, check_cancelled=None
-    ):
-        built.append(Path(knowledge_db))
-        if failures_left[0]:
-            failures_left[0] -= 1
-            raise RuntimeError("synthetic knowledge build failure")
-        make_knowledge_db(
-            knowledge_db,
-            terms_db_revision=compute_terms_db_revision(terms_db_path),
-            entities=KNOWLEDGE_ENTITIES,
-            commit=profile.pinned_commit,
-        )
-
-    monkeypatch.setattr(
-        "wuwaterm.knowledge_builder.build_knowledge_database",
-        fake_build_knowledge,
-    )
-    return built
+def _join_update(runtime, timeout=20):
+    assert runtime._update_thread is not None
+    runtime._update_thread.join(timeout)
+    assert not runtime.is_updating()
 
 
 @pytest.mark.parametrize("cancel_during", ["terms", "knowledge"])
@@ -1351,9 +1271,7 @@ def test_update_adopts_a_complete_revision_another_instance_published(
     monkeypatch.setattr("wuwaterm_api.local.update_revision", must_not_rebuild)
 
     assert runtime.request_update(force=False) is True
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(10.0)
-    assert not runtime.is_updating()
+    _join_update(runtime, 10)
     assert runtime.generation.revision == "rev-two"
     assert runtime.generation.terms_builder_current is True
     assert runtime.generation.knowledge_ready is True
@@ -1394,16 +1312,11 @@ def test_plain_update_rebuilds_an_old_localization_dictionary(
         "ready" if with_knowledge else "ready_terms_only"
     )
 
-    built = _stub_dictionary_upgrade(monkeypatch, profile, fail_first=True)
-
-    def join_update() -> None:
-        assert runtime._update_thread is not None
-        runtime._update_thread.join(20.0)
-        assert not runtime.is_updating()
+    built = _stub_rebuild(monkeypatch, profile, terms=True, fail_first=True)
 
     # A failed rebuild leaves the old generation serving and the pointer on it.
     assert runtime.request_update(force=False) is True
-    join_update()
+    _join_update(runtime)
     failed = runtime.status()
     assert failed["state"] == "error"
     assert failed["revision"] == "rev-old"
@@ -1418,7 +1331,7 @@ def test_plain_update_rebuilds_an_old_localization_dictionary(
 
     # The retry rebuilds from the reused source and publishes the new build.
     assert runtime.request_update(force=False) is True
-    join_update()
+    _join_update(runtime)
     assert len(built) == 2
     assert all(source == layout.source_dir("rev-old") for source, _ in built)
     status = runtime.status()
@@ -1455,12 +1368,10 @@ def test_plain_update_rebuilds_an_old_terms_revision_another_instance_published(
         with_knowledge=True,
         legacy_schema=True,
     )
-    built = _stub_dictionary_upgrade(monkeypatch, profile)
+    built = _stub_rebuild(monkeypatch, profile, terms=True)
 
     assert runtime.request_update(force=False) is True
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(20.0)
-    assert not runtime.is_updating()
+    _join_update(runtime)
 
     # Adopting the published old-schema revision is not enough: it is readable
     # but stale, so the update rebuilds it instead of reporting ready.
@@ -1651,12 +1562,7 @@ def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
     revision = "terms-only"
     layout.revision_dir(revision).mkdir(parents=True)
     terms = layout.terms_db_path(revision)
-    create_database(
-        terms,
-        records=RECORDS,
-        source_profile=profile,
-        source_provenance=provenance(commit=profile.pinned_commit),
-    )
+    _write_dictionary_db(terms, RECORDS, profile=profile)
     layout.source_dir(revision).mkdir()
     layout.write_active(
         revision,
@@ -1669,12 +1575,10 @@ def test_update_reuses_the_dictionary_when_only_knowledge_is_missing(
     runtime, _app = _managed_app(tmp_path, data_dir=data, db_path=terms)
     assert runtime.status()["state"] == "ready_terms_only"
 
-    built = _stub_knowledge_rebuild(monkeypatch, profile)
+    built = _stub_rebuild(monkeypatch, profile)
 
     assert runtime.request_update(force=False) is True
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(20.0)
-    assert not runtime.is_updating()
+    _join_update(runtime)
     assert built
     status = runtime.status()
     assert status["state"] == "ready"
@@ -1703,18 +1607,13 @@ def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
     assert runtime.generation.knowledge_ready is True
     assert runtime.status()["state"] == "ready"
 
-    built = _stub_knowledge_rebuild(monkeypatch, profile, fail_first=True)
-
-    def join_update() -> None:
-        assert runtime._update_thread is not None
-        runtime._update_thread.join(20.0)
-        assert not runtime.is_updating()
+    built = _stub_rebuild(monkeypatch, profile, fail_first=True)
 
     # A plain update must not report the drifted artifact as current. The
     # first rebuild fails, and the failure loses nothing: the pointer and
     # the live generation still serve the old, readable revision.
     assert runtime.request_update(force=False) is True
-    join_update()
+    _join_update(runtime)
     failed = runtime.status()
     assert failed["state"] == "error"
     assert failed["revision"] == "rev-drifted"
@@ -1726,7 +1625,7 @@ def test_plain_update_rebuilds_a_same_pin_revision_with_a_stale_kb_builder(
     # The retry rebuilds the knowledge base with the current builder,
     # reusing the validated dictionary (same terms revision).
     assert runtime.request_update(force=False) is True
-    join_update()
+    _join_update(runtime)
     assert len(built) == 2
     status = runtime.status()
     assert status["state"] == "ready"
@@ -1755,12 +1654,10 @@ def test_plain_update_rebuilds_a_drifted_revision_another_instance_published(
     runtime, _app = _managed_app(tmp_path, db_path=dictionary_db)
     layout = runtime.layout
     terms = _publish_drifted_complete_revision(layout, "rev-two", profile=profile)
-    built = _stub_knowledge_rebuild(monkeypatch, profile)
+    built = _stub_rebuild(monkeypatch, profile)
 
     assert runtime.request_update(force=False) is True
-    assert runtime._update_thread is not None
-    runtime._update_thread.join(20.0)
-    assert not runtime.is_updating()
+    _join_update(runtime)
 
     # Adopting the published revision is not enough: it is readable but
     # stale, so the update rebuilds it instead of reporting ready.

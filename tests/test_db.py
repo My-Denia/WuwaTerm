@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import hashlib
-import json
 import os
 import shutil
 import sqlite3
@@ -20,6 +19,7 @@ from wuwaterm.name_boundary import load_name_boundary_table
 
 from scripts import verify_db as verify_db_module
 from tests.conftest import provenance
+from tests._product_test_helpers import exclusion_metadata_json as _exclusions
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -202,13 +202,6 @@ def test_strong_verifier_rejects_corrupt_database(verified_db, tmp_path):
 def _add_exclusions(db: Path, key: str, value: str) -> None:
     with sqlite3.connect(db) as conn:
         conn.execute("INSERT INTO metadata(key, value) VALUES (?, ?)", (key, value))
-
-
-def _exclusions(surfaces, **overrides) -> str:
-    return json.dumps({
-        "version": 1, "min_occurrences": 10, "max_aligned_ratio": [1, 5],
-        "surfaces": surfaces, **overrides,
-    }, ensure_ascii=False)
 
 
 EN_KEY = "free_text_lock_exclusions"

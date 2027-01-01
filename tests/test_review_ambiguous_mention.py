@@ -11,7 +11,7 @@ import pytest
 
 from tests._product_test_helpers import clear_llm_env, resolution_context_for
 from tests.test_api import (
-    _synthetic_finding, _synthetic_report, bearer, build_client_app, call, issue_device, run,
+    _client_app, _review_call, _synthetic_finding, _synthetic_report, bearer, call, run,
 )
 from wuwaterm.application import (
     REVIEW_FEATURE_AMBIGUOUS_MENTION,
@@ -116,8 +116,7 @@ def _review_snapshot(tmp_path: Path, sample_db: Path) -> dict[str, object]:
         )
     )
 
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, token = issue_device(store, "snapshot reviewer")
+    app, _, token = _client_app(tmp_path, sample_db, name="snapshot reviewer", max_body_bytes=64 * 1024)
     http: dict[str, object] = {}
     for name, source, target, direction in REVIEW_CASES:
         for basis in (False, True):
@@ -293,39 +292,30 @@ def test_byte_budget_trims_evidence_before_losing_the_only_finding():
         assert len(_projection_bytes(body)) <= REVIEW_MAX_JSON_BYTES
 
 
-def _http_review(app, token, source, target, *, features, direction="en", extra=None):
-    headers = {"X-WuwaTerm-Matcher-Basis": "1"}
-    if features is not None:
-        headers["X-WuwaTerm-Review-Features"] = features
-    return _post_review(app, token, {"review_version": "review-v2", "source": source, "target": target, "direction": direction, **(extra or {})}, headers)
-
-
 @pytest.mark.parametrize("features", ("ambiguous-mention-v1", "dense-128,ambiguous-mention-v1"))
 def test_http_ambiguous_mention_requires_reason_v1(tmp_path, sample_db, features):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     source, target, _ = _case("enumeration")
-    response = _http_review(app, token, source, target, features=features)
+    response = _review_call(app, token, source, target, features=features)
     assert response.status_code == 400 and response.json()["error"]["code"] == "invalid_request"
     assert "X-WuwaTerm-Review-Features" not in response.headers
 
 
 def test_http_ambiguous_mention_on_review_v1_full_page_and_resolution(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
     r_v1 = _post_review(app, token, {"review_version": "review-v1", "source": "今汐。", "target": "Jinhsi.", "direction": "en"}, {"X-WuwaTerm-Review-Features": "ambiguous-mention-v1,reason-v1"})
     assert r_v1.status_code == 400
 
     source, target, _ = _case("page_overflow")
-    without = _http_review(app, token, source, target, features="reason-v1")
-    page = _http_review(app, token, source, target, features="ambiguous-mention-v1,reason-v1")
+    without = _review_call(app, token, source, target, features="reason-v1")
+    page = _review_call(app, token, source, target, features="ambiguous-mention-v1,reason-v1")
     assert page.status_code == 200 and page.headers["X-WuwaTerm-Review-Features"] == "ambiguous-mention-v1,reason-v1"
     body = page.json()
     assert [item["id"] for item in body["findings"]] == [item["id"] for item in without.json()["findings"]]
     assert body["truncated"] is True and body["coverage"]["evaluated"] == without.json()["coverage"]["evaluated"] == 36
     assert body["coverage"]["not_evaluated"] == without.json()["coverage"]["not_evaluated"] + 5
 
-    dense = _http_review(app, token, source, target, features="dense-128,reason-v1,ambiguous-mention-v1")
+    dense = _review_call(app, token, source, target, features="dense-128,reason-v1,ambiguous-mention-v1")
     assert dense.status_code == 200 and dense.headers["X-WuwaTerm-Review-Features"] == "ambiguous-mention-v1,dense-128,reason-v1"
     findings = dense.json()["findings"]
     assert len(findings) == 41 and [i.get("reason") for i in findings[36:]] == [REASON_AMBIGUOUS_MENTION] * 5
@@ -334,9 +324,9 @@ def test_http_ambiguous_mention_on_review_v1_full_page_and_resolution(tmp_path, 
 
     s_mis, t_mis, _ = _case("mismatch")
     features = "ambiguous-mention-v1,reason-v1"
-    first = _http_review(app, token, s_mis, t_mis, features=features).json()
+    first = _review_call(app, token, s_mis, t_mis, features=features).json()
     [finding] = [f for f in first["findings"] if f.get("reason") == REASON_AMBIGUOUS_MENTION]
-    resolved = _http_review(
+    resolved = _review_call(
         app, token, s_mis, t_mis, features=features,
         extra={
             "resolutions": [{"mention_id": finding["id"], "choice": "official_pair", "candidate_id": finding["candidates"][0]["candidate_id"]}],
@@ -363,8 +353,7 @@ def test_capabilities_always_list_ambiguous_mention(tmp_path, sample_db, monkeyp
         "targeted-review-v1",
     ]
     assert list(service_capabilities()) == expected
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     response = run(call(app, "GET", "/v1/capabilities", headers=bearer(token)))
     assert response.status_code == 200 and response.json()["capabilities"] == expected
 

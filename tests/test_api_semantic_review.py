@@ -11,11 +11,10 @@ import httpx
 import pytest
 
 from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_env, llm_json_response
-from tests.test_api import bearer, build_client_app, build_settings, call, issue_device, run
+from tests.test_api import _client_app, assert_error, bearer, build_client_app, call, issue_device, run
 from wuwaterm.semantic_review_contract import PRECEDENT_WORDING
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE, DeviceStore
+from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE
 from wuwaterm_api.schemas import SemanticReviewResponseBody
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,15 +82,11 @@ def model_issue(**overrides) -> dict:
 
 def semantic_app(tmp_path, sample_db, model: ScriptedLlm | None = None, **overrides):
     overrides.setdefault("max_body_bytes", PRODUCTION_BODY_LIMIT)
-    if model is None:
-        app, store = build_client_app(tmp_path, sample_db, **overrides)
-    else:
-        settings = build_settings(tmp_path, sample_db, **overrides)
-        store = DeviceStore(settings.device_db_path)
-        store.initialize()
-        app = create_app(settings, device_store=store, translator=SentenceTranslator(sample_db, llm_transport=model.transport))
-    _, token = issue_device(store, "reviewer", [SCOPE_META, SCOPE_TRANSLATE])
-    return app, store, token
+    translator = None if model is None else SentenceTranslator(sample_db, llm_transport=model.transport)
+    return _client_app(
+        tmp_path, sample_db, name="reviewer", scopes=[SCOPE_META, SCOPE_TRANSLATE],
+        translator=translator, **overrides,
+    )
 
 
 def post_raw(app, token: str, data: bytes, path: str = "/v1/semantic-reviews"):
@@ -116,11 +111,6 @@ def valid_request(**overrides) -> dict:
 
 def precedent(**overrides) -> dict:
     return {"surface": "甲乙", "choice": "official_pair", "rendering": "Jia and Yi", "snippet": "甲乙不会出发。", "anchor": {"segment_index": 0, "source_start": 0, "source_end": 2}, "scope": "occurrence", **overrides}
-
-
-def assert_error(response, status: int, code: str) -> None:
-    assert response.status_code == status, response.text
-    assert response.json()["error"]["code"] == code
 
 
 def read_capabilities(app, token):
