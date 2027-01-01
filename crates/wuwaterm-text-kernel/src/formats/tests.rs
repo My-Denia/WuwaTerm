@@ -32,37 +32,6 @@ fn assert_expected_fields(case_name: &str, actual: &Value, expected: &Value) {
     }
 }
 
-fn run_case_suite(cases: &[Value], handler: fn(&str) -> String, suite: &str) {
-    for case in cases {
-        let name = case["name"].as_str().expect("case name");
-        let req_str = serde_json::to_string(&case["request"]).expect("serialize request");
-        let raw_out = handler(&req_str);
-        let resp: Value = serde_json::from_str(&raw_out)
-            .unwrap_or_else(|e| panic!("{suite}/{name}: invalid json response {e}: {raw_out}"));
-
-        if let Some(exp_err) = case.get("expect_error") {
-            assert_eq!(
-                resp["ok"], false,
-                "{suite}/{name}: expected error {exp_err}, got {resp}"
-            );
-            assert_expected_fields(name, &resp["error"], exp_err);
-        } else {
-            assert_eq!(
-                resp["ok"], true,
-                "{suite}/{name}: expected ok, got {resp}"
-            );
-            assert_eq!(
-                resp["data"]["format_version"], STRUCTURED_FORMATS_VERSION,
-                "{suite}/{name}: format_version mismatch"
-            );
-            assert_expected_fields(name, &resp["data"], &case["expect"]);
-        }
-    }
-}
-
-/// Same golden-vector runner for the endpoints that carry their own contract
-/// version field (`qa_version`, `proofsheet_version`).
-#[cfg(feature = "structure-check")]
 fn run_versioned_suite(
     cases: &[Value],
     handler: fn(&str) -> String,
@@ -102,97 +71,57 @@ fn golden_structured_formats_contract_fixtures() {
     let fixture: Value = serde_json::from_str(CASES_JSON).expect("valid cases.json");
     assert_eq!(fixture["version"], STRUCTURED_FORMATS_VERSION);
 
-    run_case_suite(
-        fixture["parse_cases"].as_array().expect("parse_cases"),
-        formats_parse_v1_json,
-        "parse",
-    );
-    run_case_suite(
-        fixture["export_cases"].as_array().expect("export_cases"),
-        formats_export_v1_json,
-        "export",
-    );
-    run_case_suite(
-        fixture["validate_cases"].as_array().expect("validate_cases"),
-        formats_validate_slots_v1_json,
-        "validate",
-    );
-    run_case_suite(
-        fixture["rfc4180_parse_cases"]
-            .as_array()
-            .expect("rfc4180_parse_cases"),
-        rfc4180_parse_rows_v1_json,
-        "rfc4180_parse",
-    );
-    run_case_suite(
-        fixture["rfc4180_format_cases"]
-            .as_array()
-            .expect("rfc4180_format_cases"),
-        rfc4180_format_rows_v1_json,
-        "rfc4180_format",
-    );
+    let suites: [(&str, fn(&str) -> String); 5] = [
+        ("parse", formats_parse_v1_json),
+        ("export", formats_export_v1_json),
+        ("validate", formats_validate_slots_v1_json),
+        ("rfc4180_parse", rfc4180_parse_rows_v1_json),
+        ("rfc4180_format", rfc4180_format_rows_v1_json),
+    ];
+    for (suite, handler) in suites {
+        run_versioned_suite(
+            fixture[format!("{suite}_cases")].as_array().expect(suite),
+            handler,
+            suite,
+            "format_version",
+            STRUCTURED_FORMATS_VERSION,
+        );
+    }
 }
 
 #[test]
 fn ceiling_limits_deep_nesting_and_error_redaction() {
-    // 1. 1 MiB file size ceiling
+    let parse = |kind: &str, raw: &str| -> Value {
+        let request = serde_json::json!({ "raw": raw, "kind": kind });
+        serde_json::from_str(&formats_parse_v1_json(&request.to_string())).unwrap()
+    };
+    let reject = |kind: &str, raw: &str, code: &str| {
+        let response = parse(kind, raw);
+        assert_eq!(response["ok"], false);
+        assert_eq!(response["error"]["code"], code);
+    };
     let huge = format!(
         "1\n00:00:01,000 --> 00:00:02,000\n{}\n",
         "a".repeat(MAX_STRUCTURED_FILE_BYTES + 16)
     );
-    let huge_resp: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({ "raw": huge, "kind": "srt" }).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(huge_resp["ok"], false);
-    assert_eq!(huge_resp["error"]["code"], "structured_too_large");
+    reject("srt", &huge, "structured_too_large");
 
-    // 2. 512 segments ceiling
     let mut many_rows = String::from("source\n");
     for i in 0..=MAX_STRUCTURED_SEGMENTS {
         many_rows.push_str(&format!("row-{i}\n"));
     }
-    let many_resp: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({ "raw": many_rows, "kind": "csv" }).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(many_resp["ok"], false);
-    assert_eq!(many_resp["error"]["code"], "structured_too_many_segments");
-
-    // 3. 400-deep JSON nesting must fail closed iteratively without stack overflow
+    reject("csv", &many_rows, "structured_too_many_segments");
     let deep = format!("{}\"a\"{}", "[".repeat(400), "]".repeat(400));
-    let deep_resp: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({ "raw": deep, "kind": "json" }).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(deep_resp["ok"], false);
-    assert_eq!(deep_resp["error"]["code"], "structured_too_deep");
+    reject("json", &deep, "structured_too_deep");
 
-    // 4. Half-filled CSV alignment ceilings (> 64 rows, > 2000-scalar span)
+    // Only partial columns need explicit alignments (64 rows, 2000 scalars).
     let long_row = "x".repeat(2001);
-    let long_partial: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({
-            "raw": format!("source,target\n{long_row},A\ny,\n"),
-            "kind": "csv"
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(long_partial["ok"], false);
-    assert_eq!(
-        long_partial["error"]["code"],
-        "structured_alignments_unrepresentable"
+    reject(
+        "csv",
+        &format!("source,target\n{long_row},A\ny,\n"),
+        "structured_alignments_unrepresentable",
     );
-
-    // Complete target column with > 2000-scalar row does NOT need explicit alignments and succeeds.
-    let long_complete: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({
-            "raw": format!("source,target\n{long_row},A\n"),
-            "kind": "csv"
-        })
-        .to_string(),
-    ))
-    .unwrap();
+    let long_complete = parse("csv", &format!("source,target\n{long_row},A\n"));
     assert_eq!(long_complete["ok"], true);
     assert_eq!(long_complete["data"]["target"], "A");
     assert!(long_complete["data"]["alignments"].is_null());
@@ -205,22 +134,10 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
         rows_65.push_str(&format!("r{i},t{i}\n"));
     }
     rows_65.push_str("r64,\n");
-    let partial_65: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({ "raw": rows_65, "kind": "csv" }).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(partial_65["ok"], false);
-    assert_eq!(
-        partial_65["error"]["code"],
-        "structured_alignments_unrepresentable"
-    );
+    reject("csv", &rows_65, "structured_alignments_unrepresentable");
 
-    // 5. Digest verification round-trip
     let sample = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n";
-    let parsed: Value = serde_json::from_str(&formats_parse_v1_json(
-        &serde_json::json!({ "raw": sample, "kind": "srt" }).to_string(),
-    ))
-    .unwrap();
+    let parsed = parse("srt", sample);
     assert_eq!(parsed["ok"], true);
     let raw_sha = parsed["data"]["raw_sha256"].as_str().unwrap();
     let slots_sha = parsed["data"]["source_slots_sha256"].as_str().unwrap();
@@ -242,7 +159,7 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
     assert_eq!(validated["ok"], true);
     assert_eq!(validated["data"]["valid"], true);
 
-    // 6. Error responses must never echo user raw text
+    // Error responses must never echo user raw text
     let sentinel = "SECRET_USER_RAW_SENTINEL_94827";
     for resp_str in [
         formats_parse_v1_json(&format!(r#"{{"raw":"{sentinel}","kind":"srt"}}"#)),
@@ -534,71 +451,24 @@ fn cached_srt_qa_and_proofsheet_match_stateless_calls() {
 fn proofsheet_reviewer_note_ceilings_fail_closed() {
     let raw = "1\n00:00:01,000 --> 00:00:02,000\n今汐\n";
 
-    let oversized = "x".repeat(MAX_SEGMENT_NOTE_BYTES + 1);
-    let too_long: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": { "0": oversized },
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(too_long["error"]["code"], "structured_invalid_request");
-
-    // The coordinated slot index is bounded by the document, not by the map.
-    let orphan: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": { "3": "x" },
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(orphan["error"]["code"], "structured_invalid_request");
-
-    // TAB, CR and LF stay legal inside a note; NUL and other C0 characters are
-    // a request error, not binary source content.
-    let multiline: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": { "0": "line one\r\nline two\tend" },
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(multiline["ok"], true);
-
-    let control: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": { "0": "bad\u{0}note" },
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(control["error"]["code"], "structured_invalid_request");
-
-    let at_ceiling = "x".repeat(MAX_SEGMENT_NOTE_BYTES);
-    let accepted: Value = serde_json::from_str(&formats_export_proofsheet_v1_json(
-        &serde_json::json!({
-            "raw": raw,
-            "filename": "ep01.srt",
-            "target": "Jinhsi",
-            "segment_notes": { "0": at_ceiling },
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(accepted["ok"], true);
-    assert_eq!(accepted["data"]["row_count"], 1);
+    let export = |notes: Value| -> Value {
+        let request = serde_json::json!({
+            "raw": raw, "filename": "ep01.srt", "target": "Jinhsi", "segment_notes": notes,
+        });
+        serde_json::from_str(&formats_export_proofsheet_v1_json(&request.to_string())).unwrap()
+    };
+    for notes in [
+        serde_json::json!({ "0": "x".repeat(MAX_SEGMENT_NOTE_BYTES + 1) }),
+        serde_json::json!({ "3": "x" }), // Outside the document's slot range.
+        serde_json::json!({ "0": "bad\u{0}note" }),
+    ] {
+        assert_eq!(export(notes)["error"]["code"], "structured_invalid_request");
+    }
+    for note in ["line one\r\nline two\tend".to_owned(), "x".repeat(MAX_SEGMENT_NOTE_BYTES)] {
+        let accepted = export(serde_json::json!({ "0": note }));
+        assert_eq!(accepted["ok"], true);
+        assert_eq!(accepted["data"]["row_count"], 1);
+    }
 }
 
 #[test]

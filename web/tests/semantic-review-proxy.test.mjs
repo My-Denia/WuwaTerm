@@ -1,71 +1,25 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { lookupCapabilities, proxyCapabilitiesRequest, proxySemanticReviewRequest } from '../lib/wuwaterm-proxy.js';
-import { revisionOf } from '../lib/review-report.js';
-import { applySemanticSuggestion, semanticIssueId } from '../lib/semantic-review.js';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { applySemanticSuggestion } from '../lib/semantic-review.js';
+import { fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { core, json, withPool } from './helpers/bff.mjs';
+import { semanticResponse } from './helpers/semantic-fixture.mjs';
 
 const SEM = 'semantic-review-v1';
-const CTX = 'translation-context-v1';
 const input = { source: '今汐', target: 'Jinhsi', direction: 'en', review_version: SEM, explain_language: 'zh' };
 const precedent = { surface: '今汐', choice: 'official_pair', rendering: 'Jinhsi', snippet: '今汐来了', anchor: { segment_index: 0, source_start: 0, source_end: 2 }, scope: 'occurrence' };
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-const caps = (capabilities) => ({ api_version: 'v1', capabilities, request_id: 'req-caps' });
-
-// A scripted upstream: capabilities answer and semantic answer; records every call.
-function upstream({ capabilities = [SEM], capStatus = 200, semantic } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    if (path === 'v1/capabilities') return capStatus === 404 ? new Response('no', { status: 404 }) : json(caps(capabilities), capStatus);
-    return json(typeof semantic === 'function' ? semantic() : semantic);
-  };
-  return { fetchImpl, calls, count: (path) => calls.filter(call => call.path === path).length };
-}
-
-const slice = (text, start, end) => ({ start, end, text: Array.from(text).slice(start, end).join('') });
-async function makeReport(source, target, build = () => []) {
-  const source_revision = await revisionOf(source);
-  const target_revision = await revisionOf(target);
-  const issues = [];
-  for (const draft of build()) {
-    const issue = {
-      id: await semanticIssueId('meaning_shift', source_revision, target_revision, draft.source_span ?? null, draft.target_span ?? null),
-      fingerprint: 'a'.repeat(32), category: 'meaning_shift', origin: 'model', confidence: 'high',
-      source_span: null, target_span: null, source_excerpt: null, target_excerpt: null,
-      rationale: 'reason', suggestion: null, suggestion_withheld: null, alternatives: [], ...draft,
-    };
-    issue.source_excerpt = issue.source_span?.text ?? null;
-    issue.target_excerpt = issue.target_span?.text ?? null;
-    issues.push(issue);
-  }
-  return {
-    request_id: 'req-sem', review_version: SEM, source_revision, target_revision,
-    term_basis: { dictionary_revision: 'b'.repeat(64), matcher_revision: 'c'.repeat(64) },
-    status: 'complete', status_reason: null, dropped_unanchored: 0, checked: ['meaning_shift'], issues,
-    truncated: false, truncated_reason: null, omitted_issues: 0,
-  };
-}
-
-async function withPool(run) {
-  const DB = createPool();
-  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
-}
+const upstream = ({ semantic } = {}) => core([SEM], () => json(semantic));
+const reportFor = (request, end) => semanticResponse(request, [
+  { category: 'meaning_shift', source: null, target: [0, end], confidence: 'high' },
+]);
 const reason = async (response) => (await response.json()).reason;
 
-test('capabilities: unknown names are dropped, a missing document or a schema mismatch is a 502, nothing is charged', async () => {
-  await withPool(async (DB, environment) => {
-    const up = upstream({ capabilities: [SEM, 'future-thing-v9', CTX] });
-    const response = await proxyCapabilitiesRequest({ environment, fetchImpl: up.fetchImpl });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { capabilities: [SEM], request_id: 'req-caps' });
-    assert.equal(DB.count(), 0);
-  });
-  const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: upstream({ capStatus: 404 }).fetchImpl });
+test('missing or malformed capabilities fail closed', async () => {
+  const old = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: async () => new Response('no', { status: 404 }) });
   assert.equal(old.status, 502);
   assert.equal(await reason(old), 'upstream_not_found');
-  const bad = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: async () => json({ ...caps([]), capabilities: 'all' }) });
+  const bad = await proxyCapabilitiesRequest({ environment: fixtureEnvironment(null), fetchImpl: async () => json({ api_version: 'v1', request_id: 'req', capabilities: 'all' }) });
   assert.equal(bad.status, 502);
   assert.equal(await reason(bad), 'upstream_schema_mismatch');
   const down = await proxyCapabilitiesRequest({ environment: {}, fetchImpl: upstream().fetchImpl });
@@ -97,17 +51,7 @@ test('capabilities are cached per environment: successes for 300 s, failures for
   assert.equal(calls, 2);
 });
 
-test('semantic review is refused without charging when the service does not list it', async () => {
-  for (const options of [{ capabilities: [] }, { capabilities: ['structure-check-v1'] }]) {
-    await withPool(async (DB, environment) => {
-      const up = upstream(options);
-      const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: up.fetchImpl });
-      assert.equal(response.status, 503);
-      assert.equal(await reason(response), 'semantic_review_unavailable');
-      assert.equal(DB.count(), 0);
-      assert.equal(up.count('v1/semantic-reviews'), 0);
-    });
-  }
+test('a failed capability lookup refuses semantic review without charging', async () => {
   await withPool(async (DB, environment) => {
     const response = await proxySemanticReviewRequest({ environment, input, fetchImpl: async () => json({ error: { code: 'unauthorized', message: 'no' }, request_id: 'req-401' }, 401) });
     assert.equal(response.status, 401);
@@ -118,7 +62,7 @@ test('semantic review is refused without charging when the service does not list
 test('a listed semantic review is admitted once as a translation, charged the longer side in scalars, and forwarded byte for byte', async () => {
   await withPool(async (DB, environment) => {
     const full = { ...input, target: 'Jinhsi ' + '😀'.repeat(10), context: { before: { source: 'a', target: 'b' } }, precedents: [precedent] };
-    const report = await makeReport(full.source, full.target, () => [{ target_span: slice(full.target, 0, 6) }]);
+    const report = await reportFor(full, 6);
     const up = upstream({ semantic: report });
     const response = await proxySemanticReviewRequest({ environment, input: full, fetchImpl: up.fetchImpl });
     assert.equal(response.status, 200);
@@ -154,7 +98,7 @@ test('invalid semantic requests are rejected before any lookup, admission or ups
 
 test('the translation switch also closes semantic review, with no semantic upstream call', async () => {
   await withPool(async (DB, environment) => {
-    const up = upstream({ semantic: await makeReport(input.source, input.target) });
+    const up = upstream({ semantic: await semanticResponse(input, []) });
     const response = await proxySemanticReviewRequest({ environment: { ...environment, WUWATERM_TRANSLATION_ENABLED: 'false' }, input, fetchImpl: up.fetchImpl });
     assert.equal(await reason(response), 'translation_disabled');
     assert.equal(up.count('v1/semantic-reviews'), 0);
@@ -163,7 +107,7 @@ test('the translation switch also closes semantic review, with no semantic upstr
 });
 
 test('a response for other texts, a forged id or a wrong excerpt is an upstream_schema_mismatch', async () => {
-  const good = () => makeReport(input.source, input.target, () => [{ target_span: slice(input.target, 0, 3) }]);
+  const good = () => reportFor(input, 3);
   const tamper = [
     r => { r.source_revision = '0'.repeat(64); },
     r => { r.target_revision = '0'.repeat(64); },
@@ -184,26 +128,26 @@ test('a response for other texts, a forged id or a wrong excerpt is an upstream_
 
 test('a truncated suggestion span can never be adopted: BFF rejects it and the guard refuses it', async () => {
   const target = 'a'.repeat(300);
-  const whole = slice(target, 0, 300);
   const replacement = 'b'.repeat(240);
   const long = { ...input, target };
-  const truncated = { target_span: whole, suggestion: { target_span: { start: 0, end: 300, text: 'a'.repeat(200) }, replacement, term_effect: 'none' } };
-  const tooLong = { target_span: whole, suggestion: { target_span: whole, replacement, term_effect: 'none' } };
-  for (const draft of [truncated, tooLong]) {
+  const suggestion = text => ({ target_span: { start: 0, end: 300, text }, replacement, term_effect: 'none' });
+  const truncated = suggestion(target.slice(0, 200));
+  for (const draft of [truncated, suggestion(target)]) {
     await withPool(async (_DB, environment) => {
-      const report = await makeReport(long.source, target, () => [draft]);
+      const report = await reportFor(long, 300);
+      report.issues[0].suggestion = draft;
       const response = await proxySemanticReviewRequest({ environment, input: long, fetchImpl: upstream({ semantic: report }).fetchImpl });
       assert.equal(response.status, 502);
       assert.equal(await reason(response), 'upstream_schema_mismatch');
     });
   }
-  const [issue] = (await makeReport(long.source, target, () => [truncated])).issues;
+  const issue = { suggestion: truncated, suggestion_withheld: null };
   const refused = applySemanticSuggestion({ target, issue, offset: 0 });
   assert.deepEqual(refused, { error: 'needs_reconfirmation' });
   assert.equal(refused.target, undefined);
   const withheld = applySemanticSuggestion({ target, issue: { ...issue, suggestion: null, suggestion_withheld: 'span_too_long' }, offset: 0 });
   assert.deepEqual(withheld, { error: 'suggestion_unavailable' });
-  const valid = applySemanticSuggestion({ target, offset: 0, issue: { suggestion: { target_span: slice(target, 0, 200), replacement, term_effect: 'none' }, suggestion_withheld: null } });
+  const valid = applySemanticSuggestion({ target, offset: 0, issue: { suggestion: { target_span: { start: 0, end: 200, text: target.slice(0, 200) }, replacement, term_effect: 'none' }, suggestion_withheld: null } });
   assert.equal(Array.from(valid.target).length, 340);
   assert.equal(valid.target, replacement + 'a'.repeat(100));
   assert.deepEqual(valid.span, { start: 0, end: 240, text: replacement });

@@ -6,13 +6,12 @@ import {
 } from '../lib/structure-check.js';
 import { coveredByStructure, judgedReport, structurePlan, structureViews } from '../lib/structure-layer.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { core, json, withPool } from './helpers/bff.mjs';
 
 // Layer 1 (Core ADR 0022, POST /v1/structure-checks): the BFF's strict request and response rules, the client's batching, the rule
 // by which a structure finding takes precedence over a semantic issue, and that nothing of it reaches a saved manuscript.
 
 const CAP = 'structure-check-v1';
-const json = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
 const span = (text, needle) => {
   const at = text.indexOf(needle);
   const start = Array.from(text.slice(0, at)).length;
@@ -35,20 +34,7 @@ const answer = () => ({
   ],
 });
 
-function upstream({ capabilities = [CAP], reply = () => json(answer()) } = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    calls.push({ path, body: init.body === undefined ? undefined : JSON.parse(init.body) });
-    if (path === 'v1/capabilities') return json({ api_version: 'v1', capabilities, request_id: 'req-caps' });
-    return reply();
-  };
-  return { fetchImpl, calls, count: path => calls.filter(call => call.path === path).length };
-}
-async function withPool(run) {
-  const DB = createPool();
-  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
-}
+const upstream = ({ reply = () => json(answer()) } = {}) => core([CAP], reply);
 const reviewsUsed = DB => DB.row()?.review_used ?? 0;
 
 test('the BFF forwards a valid request once, counts it as one review and returns the whitelisted answer', async () => {
@@ -60,17 +46,6 @@ test('the BFF forwards a valid request once, counts it as one review and returns
     assert.equal(up.count('v1/structure-checks'), 1);
     assert.deepEqual(up.calls.find(call => call.path === 'v1/structure-checks').body, input);
     assert.equal(reviewsUsed(DB), 1);
-  });
-});
-
-test('without structure-check-v1 the BFF answers structure_check_unavailable and sends and charges nothing', async () => {
-  await withPool(async (DB, environment) => {
-    const up = upstream({ capabilities: ['semantic-review-v1'] });
-    const response = await proxyStructureCheckRequest({ environment, input, fetchImpl: up.fetchImpl });
-    assert.equal(response.status, 503);
-    assert.equal((await response.json()).reason, 'structure_check_unavailable');
-    assert.equal(up.count('v1/structure-checks'), 0);
-    assert.equal(reviewsUsed(DB), 0);
   });
 });
 

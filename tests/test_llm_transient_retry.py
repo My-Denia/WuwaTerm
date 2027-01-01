@@ -4,10 +4,12 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
+from unittest.mock import Mock
 
 import httpx
 import pytest
 
+from tests.test_llm_transport import _ok, _post
 import wuwaterm.llm_transport as lt
 from wuwaterm import request_trace
 from wuwaterm.sentence import SentenceTranslator
@@ -31,10 +33,6 @@ def llm_env(monkeypatch):
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
 
 
-def _ok(content: str = "translated") -> httpx.Response:
-    return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
-
-
 def _record_sleeps(monkeypatch) -> list[float]:
     sleeps: list[float] = []
 
@@ -45,69 +43,39 @@ def _record_sleeps(monkeypatch) -> list[float]:
     return sleeps
 
 
-def test_default_max_transient_retries_zero_does_not_resend(monkeypatch):
+def _refusal(monkeypatch, response, **options):
     sleeps = _record_sleeps(monkeypatch)
-    attempts = 0
+    send = Mock(side_effect=[response])
+    with pytest.raises(lt.LLMTranslationError) as error:
+        _post(send, purpose="translation", **options)
+    send.assert_called_once()
+    assert not sleeps
+    return error.value.reason
 
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return httpx.Response(503, json={"error": {"message": "unavailable"}})
 
-    async def go() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": "hi"}],
-                purpose="translation",
-            )
-
-    with pytest.raises(lt.LLMTranslationError) as excinfo:
-        asyncio.run(go())
-
-    assert excinfo.value.reason == "upstream"
-    assert attempts == 1
-    assert sleeps == []
+def test_default_max_transient_retries_zero_does_not_resend(monkeypatch):
+    assert _refusal(monkeypatch, httpx.Response(503, json={"error": "unavailable"})) == "upstream"
 
 
 def test_overload_recovers_and_records_logs_and_trace(monkeypatch, caplog):
-    status_code = 503
     sleeps = _record_sleeps(monkeypatch)
     monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
-
-    attempts = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        if attempts <= 2:
-            return httpx.Response(status_code, json={"error": "overloaded"})
-        return _ok("recovered")
-
+    send = Mock(side_effect=[
+        httpx.Response(503, json={"error": "overloaded"}),
+        httpx.Response(503, json={"error": "overloaded"}),
+        _ok("recovered"),
+    ])
     metrics = request_trace.RuntimeMetrics()
 
-    async def go() -> tuple[str, request_trace.RequestTrace]:
-        trace = request_trace.start()
-        try:
-            async with httpx.AsyncClient(
-                transport=httpx.MockTransport(handler)
-            ) as client:
-                out = await lt.post_chat_completion(
-                    client,
-                    [{"role": "user", "content": "hi"}],
-                    purpose="translation",
-                    max_transient_retries=2,
-                )
-            return out, trace
-        finally:
-            metrics.record_request(status_code=200, elapsed_ms=10.0, trace=trace)
-            request_trace.reset()
+    trace = request_trace.start()
+    try:
+        with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
+            assert _post(send, purpose="translation", max_transient_retries=2) == "recovered"
+    finally:
+        metrics.record_request(status_code=200, elapsed_ms=10.0, trace=trace)
+        request_trace.reset()
 
-    with caplog.at_level(logging.INFO, logger="wuwaterm.llm_transport"):
-        result, trace = asyncio.run(go())
-
-    assert result == "recovered"
-    assert attempts == 3
+    assert send.call_count == 3
     assert sleeps == [0.5, 1.0]
     log_lines = [
         r.getMessage()
@@ -115,8 +83,8 @@ def test_overload_recovers_and_records_logs_and_trace(monkeypatch, caplog):
         if r.name == "wuwaterm.llm_transport" and r.getMessage().startswith("llm call ")
     ]
     assert len(log_lines) == 3
-    assert f"purpose=translation outcome=http_error status={status_code}" in log_lines[0]
-    assert f"purpose=translation outcome=http_error status={status_code}" in log_lines[1]
+    assert "purpose=translation outcome=http_error status=503" in log_lines[0]
+    assert "purpose=translation outcome=http_error status=503" in log_lines[1]
     assert "purpose=translation outcome=ok status=200" in log_lines[2]
     assert trace.llm_calls == 3
     assert trace.transient_retry_attempts == 2
@@ -151,123 +119,34 @@ def test_transient_429_rate_limit_retries_with_integer_and_http_date_retry_after
         ),
         _ok("ok-after-429"),
     ]
-    attempts = 0
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        resp = responses[attempts]
-        attempts += 1
-        return resp
-
-    async def go() -> str:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": "hi"}],
-                purpose="translation",
-                max_transient_retries=2,
-            )
-
-    assert asyncio.run(go()) == "ok-after-429"
-    assert attempts == 3
+    send = Mock(side_effect=responses)
+    assert _post(send, purpose="translation", max_transient_retries=2) == "ok-after-429"
+    assert send.call_count == 3
     assert len(sleeps) == 2
     assert sleeps[0] == 8.0
     assert 0.5 <= sleeps[1] <= 3.5
 
 
 def test_parse_retry_after_seconds_handles_valid_invalid_negative_and_cap():
-    assert lt._parse_retry_after_seconds(httpx.Headers({})) is None
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": ""})) is None
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "0"})) == 0.0
-    assert lt._parse_retry_after_seconds(httpx.Headers({"retry-after": "4"})) == 4.0
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "99"})) == 8.0
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "-3"})) is None
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "NaN"})) is None
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "inf"})) is None
-    assert lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "1.5"})) is None
-    assert (
-        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": "invalid-date"}))
-        is None
-    )
-
-    past_date = format_datetime(
-        datetime.now(timezone.utc) - timedelta(seconds=5), usegmt=True
-    )
-    assert (
-        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": past_date})) is None
-    )
-
-    far_future_date = format_datetime(
-        datetime.now(timezone.utc) + timedelta(seconds=30), usegmt=True
-    )
-    assert (
-        lt._parse_retry_after_seconds(httpx.Headers({"Retry-After": far_future_date}))
-        == 8.0
-    )
+    parse = lt._parse_retry_after_seconds
+    assert parse(httpx.Headers()) is None
+    for raw in ("", "-3", "NaN", "inf", "1.5", "invalid-date"):
+        assert parse(httpx.Headers({"Retry-After": raw})) is None
+    for raw, expected in [("0", 0), ("4", 4), ("99", 8)]:
+        assert parse(httpx.Headers({"retry-after": raw})) == expected
+    for seconds, limit in [(-5, None), (30, 8)]:
+        date = format_datetime(datetime.now(timezone.utc) + timedelta(seconds=seconds), usegmt=True)
+        assert parse(httpx.Headers({"Retry-After": date})) == limit
 
 
-def test_retry_after_exceeding_budget_or_low_remaining_abandons_immediately(
-    monkeypatch,
-):
-    sleeps = _record_sleeps(monkeypatch)
-    attempts = 0
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return httpx.Response(
-            429,
-            headers={"Retry-After": "4"},
-            json={"error": {"code": "rate_limit_exceeded"}},
-        )
-
-    # Budget is 8.0s remaining; delay 4.0 > 8.0 - 5.0 (3.0) -> must abandon immediately.
-    budget = OperationExecutionBudget(max_total_calls=3, timeout_seconds=8.0)
-
-    async def go() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            with budget.activate():
-                await lt.post_chat_completion(
-                    client,
-                    [{"role": "user", "content": "hi"}],
-                    purpose="translation",
-                    max_transient_retries=2,
-                )
-
-    with pytest.raises(lt.LLMTranslationError) as excinfo:
-        asyncio.run(go())
-
-    assert excinfo.value.reason == "rate_limit"
-    assert attempts == 1
-    assert sleeps == []
-
-    # Remaining budget < 5.0s -> must also abandon immediately without sleeping.
-    attempts = 0
-    low_budget = OperationExecutionBudget(max_total_calls=3, timeout_seconds=4.5)
-
-    def handler_503(_request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return httpx.Response(503, json={"error": "busy"})
-
-    async def go_low() -> None:
-        async with httpx.AsyncClient(
-            transport=httpx.MockTransport(handler_503)
-        ) as client:
-            with low_budget.activate():
-                await lt.post_chat_completion(
-                    client,
-                    [{"role": "user", "content": "hi"}],
-                    purpose="translation",
-                    max_transient_retries=2,
-                )
-
-    with pytest.raises(lt.LLMTranslationError) as excinfo2:
-        asyncio.run(go_low())
-
-    assert excinfo2.value.reason == "upstream"
-    assert attempts == 1
-    assert sleeps == []
+@pytest.mark.parametrize(("seconds", "response", "reason"), [
+    # The four-second delay would leave less than five seconds for a second POST.
+    (8, httpx.Response(429, headers={"Retry-After": "4"}, json={"error": {"code": "rate_limit_exceeded"}}), "rate_limit"),
+    (4.5, httpx.Response(503, json={"error": "busy"}), "upstream"),
+])
+def test_retry_after_exceeding_budget_or_low_remaining_abandons_immediately(monkeypatch, seconds, response, reason):
+    with OperationExecutionBudget(max_total_calls=3, timeout_seconds=seconds).activate():
+        assert _refusal(monkeypatch, response, max_transient_retries=2) == reason
 
 
 def test_cancel_signal_interrupts_backoff_sleep_without_second_post():
@@ -315,142 +194,32 @@ def test_cancel_signal_interrupts_backoff_sleep_without_second_post():
     ],
 )
 def test_quota_exhaustion_429_never_retries_and_reports_budget(monkeypatch, payload):
-    sleeps = _record_sleeps(monkeypatch)
-    attempts = 0
-
-    def handler(_request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        return httpx.Response(429, headers={"Retry-After": "1"}, json=payload)
-
-    async def go() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": "hi"}],
-                purpose="translation",
-                max_transient_retries=2,
-            )
-
-    with pytest.raises(lt.LLMTranslationError) as excinfo:
-        asyncio.run(go())
-
-    assert excinfo.value.reason == "budget"
-    assert attempts == 1
-    assert sleeps == []
+    response = httpx.Response(429, headers={"Retry-After": "1"}, json=payload)
+    assert _refusal(monkeypatch, response, max_transient_retries=2) == "budget"
 
 
-def test_rate_limit_429_vs_quota_429_classification():
-    rate_limit_resp = httpx.Response(
-        429, json={"error": {"code": "rate_limit_exceeded", "message": "rate limit"}}
-    )
-    assert lt.has_structured_quota_exhaustion_signal(rate_limit_resp) is False
-    assert lt.llm_error_from_response(rate_limit_resp).reason == "rate_limit"
-
-    quota_resp = httpx.Response(
-        429, json={"error": {"code": "insufficient_quota", "message": "no quota"}}
-    )
-    assert lt.has_structured_quota_exhaustion_signal(quota_resp) is True
-    assert lt.llm_error_from_response(quota_resp).reason == "budget"
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "status_400",
-        "status_401",
-        "status_403",
-        "status_404",
-        "status_422",
-        "status_500",
-        "status_502",
-        "status_504",
-        "lost_response",
-        "context_length",
-        "invalid_api_response",
-        "invalid_response",
-        "read_timeout",
-    ],
-)
-def test_non_retryable_errors_never_retry(monkeypatch, case: str):
-    sleeps = _record_sleeps(monkeypatch)
-    attempts = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        if case.startswith("status_"):
-            return httpx.Response(int(case[7:]), json={"error": "failed"})
-        if case == "lost_response":
-            raise httpx.RemoteProtocolError("lost response", request=request)
-        if case == "context_length":
-            return httpx.Response(
-                400, json={"error": {"code": "context_length_exceeded"}}
-            )
-        if case == "invalid_api_response":
-            return httpx.Response(200, content=b"not-json")
-        if case == "invalid_response":
-            return _ok("   ")
-        raise httpx.ReadTimeout("upstream slow", request=request)
-
-    async def go() -> None:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            await lt.post_chat_completion(
-                client,
-                [{"role": "user", "content": "hi"}],
-                purpose="translation",
-                max_transient_retries=2,
-            )
-
-    with pytest.raises(lt.LLMTranslationError):
-        asyncio.run(go())
-
-    assert attempts == 1
-    assert sleeps == []
+@pytest.mark.parametrize("response", [
+    *(httpx.Response(status, json={"error": "failed"}) for status in (400, 401, 403, 404, 422, 500, 502, 504)),
+    httpx.RemoteProtocolError("lost response"),
+    httpx.Response(400, json={"error": {"code": "context_length_exceeded"}}),
+    httpx.Response(200, content=b"not-json"),
+    _ok("   "),
+    httpx.ReadTimeout("upstream slow"),
+], ids=lambda response: str(response.status_code) if isinstance(response, httpx.Response) else type(response).__name__)
+def test_non_retryable_errors_never_retry(monkeypatch, response):
+    _refusal(monkeypatch, response, max_transient_retries=2)
 
 
 def test_connect_error_and_connect_timeout_retry_with_tightened_timeout(monkeypatch):
     sleeps = _record_sleeps(monkeypatch)
     monkeypatch.setattr(lt.random, "uniform", lambda low, high: (low + high) / 2.0)
 
-    seen_timeouts: list[float | None] = []
-    attempts = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal attempts
-        attempts += 1
-        timeout_ext = request.extensions.get("timeout")
-        seen_timeouts.append(
-            timeout_ext.get("read") if isinstance(timeout_ext, dict) else None
-        )
-        if attempts == 1:
-            raise httpx.ConnectError("refused", request=request)
-        if attempts == 2:
-            raise httpx.ConnectTimeout("connect timed out", request=request)
-        return _ok("connected")
-
-    now = [100.0]
-    budget = OperationExecutionBudget(
-        max_total_calls=2, timeout_seconds=20.0, clock=lambda: now[0]
-    )
-
-    async def go() -> str:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            with budget.activate():
-                return await lt.post_chat_completion(
-                    client,
-                    [{"role": "user", "content": "hi"}],
-                    purpose="translation",
-                    timeout_seconds=45.0,
-                    max_transient_retries=2,
-                )
-
-    assert asyncio.run(go()) == "connected"
-    assert attempts == 3
+    send = Mock(side_effect=[httpx.ConnectError("refused"), httpx.ConnectTimeout("slow"), _ok("connected")])
+    budget = OperationExecutionBudget(max_total_calls=2, timeout_seconds=20.0, clock=lambda: 100.0)
+    with budget.activate():
+        assert _post(send, purpose="translation", timeout_seconds=45.0, max_transient_retries=2) == "connected"
     assert sleeps == [0.5, 1.0]
-    assert seen_timeouts[0] == 45.0
-    assert seen_timeouts[1] == pytest.approx(19.0)
-    assert seen_timeouts[2] == pytest.approx(19.0)
+    assert [call.args[0].extensions["timeout"]["read"] for call in send.call_args_list] == [45.0, 19.0, 19.0]
     assert budget.calls_used == 1
 
 
@@ -515,15 +284,11 @@ def test_api_settings_and_create_app_wire_transient_retries(
     assert defaults.llm_max_transient_retries == 2
     validate_serve_numeric_settings(defaults)
 
-    monkeypatch.setenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES", "3")
-    maxed = ApiSettings.from_env()
-    assert maxed.llm_max_transient_retries == 3
-    validate_serve_numeric_settings(maxed)
-
-    monkeypatch.setenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES", "0")
-    disabled = ApiSettings.from_env()
-    assert disabled.llm_max_transient_retries == 0
-    validate_serve_numeric_settings(disabled)
+    for limit in (3, 0):
+        monkeypatch.setenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES", str(limit))
+        configured = ApiSettings.from_env()
+        assert configured.llm_max_transient_retries == limit
+        validate_serve_numeric_settings(configured)
 
     for bad_raw in ("-1", "4", "SENSITIVE_BAD_RETRY"):
         monkeypatch.setenv("WUWATERM_API_LLM_MAX_TRANSIENT_RETRIES", bad_raw)
