@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -20,17 +19,7 @@ from wuwaterm.text_spans import sentence_ranges_v2
 
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "contracts" / "segmentation-v1.json"
-SCRIPT = ROOT / "scripts" / "build_segmentation_fixtures.py"
 L = SEGMENT_LIMIT
-
-
-def _load_builder():
-    spec = importlib.util.spec_from_file_location("build_segmentation_fixtures", SCRIPT)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
 
 DOC = json.loads(FIXTURES.read_text(encoding="utf-8"))
 SEGMENT_CASES = {c["name"]: c for c in DOC["segment_cases"]}
@@ -71,15 +60,17 @@ def _check_partition(regions, length):
 # --- fixture file integrity -------------------------------------------------
 
 
-def test_fixture_file_is_byte_identical_to_render():
-    assert _load_builder().render() == FIXTURES.read_text(encoding="utf-8")
+def test_frozen_v1_fixture_bytes():
+    assert hashlib.sha256(FIXTURES.read_bytes()).hexdigest() == (
+        "23886d22236e69ac44c2d824ac95d0c0d24a137596015fa3715b9567a425ab8a"
+    )
 
 
 def test_fixture_header_matches_constants():
     assert DOC["version"] == "segmentation-v1"
     assert DOC["limit"] == 1800 == SEGMENT_LIMIT
     assert DOC["hard_cut_window"] == seg.HARD_CUT_WINDOW == 200
-    assert DOC["boundary_punctuation"] == "，、；：,;:"
+    assert DOC["boundary_punctuation"] == seg.BOUNDARY_PUNCTUATION == "，、；：,;:"
     expected_ws = (
         [0x9, 0xA, 0xB, 0xC, 0xD, 0x20, 0xA0, 0x1680]
         + list(range(0x2000, 0x200B))
@@ -106,6 +97,7 @@ def test_fixture_texts_have_no_stray_control_characters():
 def test_segment_invariants(case):
     text = case["text"]
     segments = segment_text(text, L)
+    assert [s.to_dict() for s in segments] == case["segments"]
     if not text:
         assert segments == []
         return
@@ -123,6 +115,7 @@ def test_segment_invariants(case):
 def test_pair_invariants(case):
     source, target = case["source"], case["target"]
     pairs = pair_segments(source, target, L, case["alignments"])
+    assert [p.to_dict() for p in pairs] == case["pairs"]
     if not pairs:
         assert not any(c not in WHITESPACE for c in source + target)
         return

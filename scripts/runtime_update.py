@@ -16,6 +16,7 @@ import signal
 import sqlite3
 import sys
 import traceback
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,20 +28,20 @@ sys.dont_write_bytecode = True
 
 from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
+    API_SERVICE,
     COMMIT_RE,
     SETTLE_RESULT_PREFIX,
-    SHA256_RE,
     DataIdentity,
+    DeploymentCommands,
     ManifestError,
     backup_sqlite,
     build_manifest,
     compute_tool_hash,
     docker_runtime_env,
-    docker_surface_state,
-    execute_with_fd9,
     file_stat_identity,
     has_sqlite_sidecars,
     human_log,
+    is_sha256,
     is_valid_stat_dict,
     load_json_dict,
     normalize_kb_env_path,
@@ -51,8 +52,6 @@ from scripts.deployment_manifest import (  # noqa: E402
     require_held_lock,
     require_image_id,
     resolve_env_kb_setting,
-    run_output_with_fd9,
-    run_with_fd9,
     validate_kb_relpath,
     verify_commit_pointer,
     verify_manifest,
@@ -60,7 +59,7 @@ from scripts.deployment_manifest import (  # noqa: E402
     write_manifest,
 )
 from scripts.full_update import full_journal_exists  # noqa: E402
-from wuwaterm.db import LEGACY_SCHEMA_VERSIONS, SCHEMA_VERSION  # noqa: E402
+from scripts.verify_db import schema_errors, schema_version_consistency_errors  # noqa: E402
 from wuwaterm.knowledge_db import (  # noqa: E402
     EXPECTED_KB_TABLE_SHAPES,
     KB_BUILDER_VERSION,
@@ -74,9 +73,6 @@ ROOT = deployment_admission.state_root(CODE_ROOT)
 JOURNAL_NAME = ".runtime-transaction.json"
 JOURNAL_SCHEMA_VERSION = 1
 RUNTIME_BACKUP_SENTINEL = "none"
-SERVICES = ("wuwaterm-api",)
-CONTAINERS = {"wuwaterm-api": "wuwaterm-api"}
-_SURFACE_RUNNING_KEYS = {"wuwaterm-api": "old_api_running"}
 JOURNAL_KEYS = {
     "schema_version",
     "mode",
@@ -148,10 +144,8 @@ if any(
     for suffix in ("-wal", "-shm", "-journal")
 ):
     raise SystemExit(5)
-digest = hashlib.sha256()
 with expected_path.open("rb") as stream:
-    for chunk in iter(lambda: stream.read(1024 * 1024), b""):
-        digest.update(chunk)
+    digest = hashlib.file_digest(stream, "sha256")
 if digest.hexdigest() != expected_sha:
     raise SystemExit(6)
 uri = f"{expected_path.resolve().as_uri()}?mode=ro&immutable=1"
@@ -191,55 +185,10 @@ with KnowledgeBaseReader(expected_path, expected_terms_db_revision=expected_rev)
            if validate_kb_table_set(shape, {"kb_builder_version": version}) is None)
     for version in ("5", KB_BUILDER_VERSION)
 ]))
-EXPECTED_DB_SCHEMA = {
-    "metadata": (("key", "TEXT", 0, 1), ("value", "TEXT", 1, 0)),
-    "terms": (
-        ("id", "INTEGER", 0, 1),
-        ("category", "TEXT", 1, 0),
-        ("source_file", "TEXT", 1, 0),
-        ("source_id", "TEXT", 1, 0),
-        ("text_key", "TEXT", 1, 0),
-        ("zh", "TEXT", 1, 0),
-        ("en", "TEXT", 1, 0),
-        ("zh_norm", "TEXT", 1, 0),
-        ("en_norm", "TEXT", 1, 0),
-        ("pinyin", "TEXT", 1, 0),
-        ("pinyin_abbrev", "TEXT", 1, 0),
-        ("priority", "INTEGER", 1, 0),
-    ),
-}
-EXPECTED_DB_INDEXES = {
-    "metadata": {"sqlite_autoindex_metadata_1": (1, "pk")},
-    "terms": {
-        "idx_terms_category": (0, "c"),
-        "idx_terms_pinyin": (0, "c"),
-        "idx_terms_en_norm": (0, "c"),
-        "idx_terms_zh_norm": (0, "c"),
-        "sqlite_autoindex_terms_1": (1, "u"),
-    },
-}
-# Schema 3 adds the localized side table. A runtime update may be asked to keep
-# serving a schema-2 database (the Chinese/English dictionary is complete
-# there), so the table is validated when present and never required.
-LOCALIZED_DB_SCHEMA = {
-    "term_localizations": (
-        ("term_id", "INTEGER", 1, 1),
-        ("lang", "TEXT", 1, 2),
-        ("surface", "TEXT", 1, 0),
-        ("normalized", "TEXT", 1, 0),
-    ),
-}
-LOCALIZED_DB_INDEXES = {
-    "term_localizations": {
-        "idx_localizations_lookup": (0, "c"),
-        "sqlite_autoindex_term_localizations_1": (1, "pk"),
-    },
-}
 
 _settle_result = False
 _termination_requested = False
 _in_rollback = False
-_termination_signal: int | None = None
 
 
 class RuntimeUpdateError(RuntimeError):
@@ -251,11 +200,10 @@ class RuntimeUpdateError(RuntimeError):
 
 
 def _on_termination(signum: int, _frame: object) -> None:
-    global _termination_requested, _termination_signal
+    global _termination_requested
     if _in_rollback:
         return
     _termination_requested = True
-    _termination_signal = signum
 
 
 def _is_interrupted() -> bool:
@@ -267,53 +215,10 @@ def _check_termination() -> None:
         raise RuntimeUpdateError("interrupted")
 
 
-def _execute(
-    command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0
-) -> tuple[int, str, str]:
-    return execute_with_fd9(
-        command,
-        cwd=CODE_ROOT,
-        env=env,
-        timeout=timeout,
-        is_interrupted=_is_interrupted,
-        error_factory=RuntimeUpdateError,
-    )
-
-
-def _run(command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0) -> str:
-    return run_with_fd9(
-        command,
-        cwd=CODE_ROOT,
-        env=env,
-        timeout=timeout,
-        is_interrupted=_is_interrupted,
-        error_factory=RuntimeUpdateError,
-    )
-
-
-def _run_quiet(command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0) -> bool:
-    try:
-        returncode, _stdout, _stderr = _execute(command, env=env, timeout=timeout)
-    except (OSError, RuntimeUpdateError):
-        return False
-    if returncode != 0:
-        return False
-    _check_termination()
-    return True
-
-
-def _run_output(
-    command: list[str], *, env: dict[str, str] | None = None, allow_empty: bool = False
-) -> str:
-    return run_output_with_fd9(
-        command,
-        cwd=CODE_ROOT,
-        env=env,
-        timeout=60.0,
-        allow_empty=allow_empty,
-        is_interrupted=_is_interrupted,
-        error_factory=RuntimeUpdateError,
-    )
+_commands = DeploymentCommands(
+    CODE_ROOT, _is_interrupted, RuntimeUpdateError,
+    fail_code="inspect_failed", bad_output_code="invalid_command_output",
+)
 
 
 def _commit(value: object) -> str:
@@ -337,10 +242,6 @@ def _set_journal(journal: dict[str, Any], *, phase: str, status: str | None = No
     if status is not None:
         journal["status"] = status
     write_json_atomic(_journal_path(), journal, mode=0o600)
-
-
-def _is_sha256(value: object) -> bool:
-    return type(value) is str and SHA256_RE.fullmatch(value) is not None
 
 
 def _load_journal(path: Path | None = None) -> dict[str, Any]:
@@ -393,7 +294,7 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["target_image_digest"]) is not str or not payload["target_image_digest"]:
         raise RuntimeUpdateError("invalid_journal")
-    if not _is_sha256(payload["db_sha256"]) or not is_valid_stat_dict(payload["db_stat"]):
+    if not is_sha256(payload["db_sha256"]) or not is_valid_stat_dict(payload["db_stat"]):
         raise RuntimeUpdateError("invalid_journal")
     if type(payload["old_image_ref"]) is not str or type(payload["target_image_ref"]) is not str:
         raise RuntimeUpdateError("invalid_journal")
@@ -401,7 +302,7 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         r"wuwaterm-runtime:rollback-runtime-[0-9a-f]{12}-[0-9]+", payload["rollback_image_ref"]
     ):
         raise RuntimeUpdateError("invalid_journal")
-    if not _is_sha256(payload["tool_hash"]):
+    if not is_sha256(payload["tool_hash"]):
         raise RuntimeUpdateError("invalid_journal")
     if "knowledge_db" in payload:
         kb = payload["knowledge_db"]
@@ -412,9 +313,9 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
         except ManifestError:
             raise RuntimeUpdateError("invalid_journal") from None
         if (
-            not _is_sha256(kb["sha256"])
+            not is_sha256(kb["sha256"])
             or not is_valid_stat_dict(kb["stat"])
-            or not _is_sha256(kb["terms_db_revision"])
+            or not is_sha256(kb["terms_db_revision"])
             or type(kb["active"]) is not bool
         ):
             raise RuntimeUpdateError("invalid_journal")
@@ -422,7 +323,9 @@ def _load_journal(path: Path | None = None) -> dict[str, Any]:
 
 
 def _tool_hash() -> str:
-    return compute_tool_hash(CODE_ROOT, "scripts/runtime_update.py", RuntimeUpdateError)
+    return compute_tool_hash(
+        CODE_ROOT, "scripts/runtime_update.py", RuntimeUpdateError, "scripts/verify_db.py"
+    )
 
 
 def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
@@ -443,47 +346,14 @@ def _database_snapshot(*, kb_relpath: str | None = None) -> DataIdentity:
             path, immutable=True, allow_legacy_schema=True
         )
         database_uri = f"{path.resolve().as_uri()}?mode=ro&immutable=1"
-        connection = sqlite3.connect(database_uri, uri=True)
-        try:
-            integrity = tuple(str(row[0]) for row in connection.execute("PRAGMA integrity_check"))
-            tables = tuple(
-                str(row[0])
-                for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
-            )
-            schema_errors = []
-            expected_schema = dict(EXPECTED_DB_SCHEMA)
-            expected_indexes = dict(EXPECTED_DB_INDEXES)
-            if "term_localizations" in tables:
-                expected_schema.update(LOCALIZED_DB_SCHEMA)
-                expected_indexes.update(LOCALIZED_DB_INDEXES)
-            for table, expected_columns in expected_schema.items():
-                actual_columns = tuple(
-                    (str(row[1]), str(row[2]), int(row[3]), int(row[5]))
-                    for row in connection.execute(f"PRAGMA table_info({table})")
-                )
-                if actual_columns != expected_columns:
-                    schema_errors.append(table)
-                actual_indexes = {
-                    str(row[1]): (int(row[2]), str(row[3]))
-                    for row in connection.execute(f"PRAGMA index_list({table})")
-                }
-                if actual_indexes != expected_indexes[table]:
-                    schema_errors.append(f"{table}:indexes")
-        finally:
-            connection.close()
+        with closing(sqlite3.connect(database_uri, uri=True)) as conn:
+            conn.row_factory = sqlite3.Row
+            if [row[0] for row in conn.execute("PRAGMA integrity_check")] != ["ok"]:
+                raise RuntimeUpdateError("invalid_database")
+            if schema_errors(conn, allow_legacy_schema=True) or schema_version_consistency_errors(conn, provenance):
+                raise RuntimeUpdateError("invalid_database")
     except (OSError, sqlite3.Error, ManifestError):
         raise RuntimeUpdateError("invalid_database") from None
-    if integrity != ("ok",) or tables not in (
-        ("metadata", "terms"),
-        ("metadata", "term_localizations", "terms"),
-    ) or schema_errors:
-        raise RuntimeUpdateError("invalid_database")
-    recorded_schema = provenance.get("schema_version")
-    if "term_localizations" in tables:
-        if recorded_schema != SCHEMA_VERSION:
-            raise RuntimeUpdateError("invalid_database")
-    elif recorded_schema not in LEGACY_SCHEMA_VERSIONS:
-        raise RuntimeUpdateError("invalid_database")
     try:
         identity = read_data_identity(
             ROOT, kb_relpath=kb_relpath, allow_legacy_schema=True
@@ -527,32 +397,35 @@ def _verify_journal_db_snapshot(journal: dict[str, Any]) -> DataIdentity:
 
 
 def _git_preflight() -> str:
-    if _run_output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
+    if _commands.output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
         raise RuntimeUpdateError("dirty_checkout")
-    _run(["git", "fetch", "--quiet", "origin", "main:refs/remotes/origin/main"])
-    head = _commit(_run_output(["git", "rev-parse", "HEAD"]))
-    remote = _commit(_run_output(["git", "rev-parse", "refs/remotes/origin/main"]))
+    _commands.run(["git", "fetch", "--quiet", "origin", "main:refs/remotes/origin/main"])
+    head = _commit(_commands.output(["git", "rev-parse", "HEAD"]))
+    remote = _commit(_commands.output(["git", "rev-parse", "refs/remotes/origin/main"]))
     if head != remote:
         raise RuntimeUpdateError("head_mismatch")
     return head
 
 
-def _docker_inspect(fmt: str, container: str) -> str:
-    return _run_output(["docker", "inspect", "--format", fmt, container])
-
-
-def _image_inspect(fmt: str, reference: str) -> str:
-    return _run_output(["docker", "image", "inspect", "--format", fmt, reference])
-
-
-def _container_image_binding(
-    service: str, *, expected_ref: str, expected_image_id: str, expected_revision: str
+def _assert_api_binding(
+    journal: dict[str, Any] | None = None, *,
+    expected_ref: str, expected_image_id: str, expected_revision: str,
 ) -> None:
-    actual_id = _image_id(_docker_inspect("{{.Image}}", service))
-    actual_ref = _docker_inspect("{{.Config.Image}}", service)
+    state = _commands.api_state()
+    if state is None:
+        raise RuntimeUpdateError("service_not_running")
+    running, image_id, reference = state
+    if image_id != expected_image_id or reference != expected_ref:
+        raise RuntimeUpdateError("service_binding_mismatch")
+    if journal is not None and running != journal["old_api_running"]:
+        raise RuntimeUpdateError("service_state_mismatch")
+    if not running or _commands.api_inspect("{{.State.Running}}") != "true":
+        raise RuntimeUpdateError("service_not_running")
+    actual_id = _image_id(_commands.api_inspect("{{.Image}}"))
+    actual_ref = _commands.api_inspect("{{.Config.Image}}")
     if actual_id != expected_image_id or actual_ref != expected_ref:
         raise RuntimeUpdateError("service_binding_mismatch")
-    mounts_raw = _docker_inspect("{{json .Mounts}}", service)
+    mounts_raw = _commands.api_inspect("{{json .Mounts}}")
     try:
         mounts = json.loads(mounts_raw)
     except (TypeError, json.JSONDecodeError):
@@ -572,16 +445,16 @@ def _container_image_binding(
         and mount.get("Mode") == "ro"
     ):
         raise RuntimeUpdateError("mount_mismatch")
-    revision = _image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', expected_ref)
+    revision = _commands.image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', expected_ref)
     if revision != expected_revision:
         raise RuntimeUpdateError("image_revision_mismatch")
 
 
 def _image_binding(reference: str) -> tuple[str, str, str]:
-    image_id = _image_id(_image_inspect("{{.Id}}", reference))
-    revision = _commit(_image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', reference))
+    image_id = _image_id(_commands.image_inspect("{{.Id}}", reference))
+    revision = _commit(_commands.image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', reference))
     try:
-        digest = _image_inspect("{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}", reference)
+        digest = _commands.image_inspect("{{if .RepoDigests}}{{index .RepoDigests 0}}{{else}}{{.Id}}{{end}}", reference)
     except RuntimeUpdateError:
         digest = image_id
     return image_id, digest or image_id, revision
@@ -607,13 +480,13 @@ def _prepare_prebuilt_image(
         if exc.code == "interrupted":
             raise
     if revision != source_commit:
-        _run(["docker", "pull", reference], timeout=1800.0)
+        _commands.run(["docker", "pull", reference], timeout=1800.0)
         image_id, _digest, revision = _image_binding(reference)
         if revision != source_commit:
             raise RuntimeUpdateError("image_revision_mismatch")
     if expected_image_id is not None and image_id != expected_image_id:
         raise RuntimeUpdateError("manifest_binding_mismatch")
-    kernel_commit = _run_output(
+    kernel_commit = _commands.output(
         [
             "docker", "run", "--rm", "--entrypoint", "python", image_id, "-c",
             "import _wuwaterm_text_kernel; print(_wuwaterm_text_kernel.SOURCE_COMMIT)",
@@ -621,108 +494,8 @@ def _prepare_prebuilt_image(
     )
     if kernel_commit != source_commit:
         raise RuntimeUpdateError("native_kernel_mismatch")
-    _run(["docker", "image", "tag", image_id, target_ref])
+    _commands.run(["docker", "image", "tag", image_id, target_ref])
     return _image_binding(target_ref)
-
-
-def _surface_state(container: str) -> tuple[bool, str, str] | None:
-    return docker_surface_state(
-        container,
-        cwd=CODE_ROOT,
-        fail_code="inspect_failed",
-        bad_output_code="invalid_command_output",
-        is_interrupted=_is_interrupted,
-        error_factory=RuntimeUpdateError,
-    )
-
-
-def _observed_surfaces() -> dict[str, tuple[bool, str, str] | None]:
-    return {service: _surface_state(CONTAINERS[service]) for service in SERVICES}
-
-
-def _present_surfaces() -> dict[str, bool]:
-    return {service: _surface_state(CONTAINERS[service]) is not None for service in SERVICES}
-
-
-def _surface_flags(journal: dict[str, Any]) -> dict[str, bool]:
-    return {service: journal[_SURFACE_RUNNING_KEYS[service]] for service in SERVICES}
-
-
-def _assert_bound_surface(
-    service: str, running: bool, *, expected_ref: str, expected_image_id: str, expected_revision: str
-) -> None:
-    if running and _docker_inspect("{{.State.Running}}", CONTAINERS[service]) != "true":
-        raise RuntimeUpdateError("service_not_running")
-    _container_image_binding(
-        CONTAINERS[service],
-        expected_ref=expected_ref,
-        expected_image_id=expected_image_id,
-        expected_revision=expected_revision,
-    )
-
-
-def _assert_surfaces(
-    journal: dict[str, Any], *, expected_ref: str, expected_image_id: str, expected_revision: str
-) -> None:
-    present = {"wuwaterm-api": True}
-    flags = _surface_flags(journal)
-    observed = _observed_surfaces()
-    for service in SERVICES:
-        state = observed[service]
-        if state is None:
-            if present[service]:
-                raise RuntimeUpdateError("service_not_running")
-            continue
-        if not present[service]:
-            raise RuntimeUpdateError("service_state_mismatch")
-        if state[1] != expected_image_id or state[2] != expected_ref:
-            raise RuntimeUpdateError("service_binding_mismatch")
-        if state[0] != flags[service]:
-            raise RuntimeUpdateError("service_state_mismatch")
-        if not state[0] and service == "wuwaterm-api":
-            raise RuntimeUpdateError("service_not_running")
-        _assert_bound_surface(
-            service, state[0], expected_ref=expected_ref,
-            expected_image_id=expected_image_id, expected_revision=expected_revision,
-        )
-
-
-def _assert_published_surfaces(
-    *, expected_ref: str, expected_image_id: str, expected_revision: str
-) -> dict[str, bool]:
-    observed = _observed_surfaces()
-    flags: dict[str, bool] = {}
-    for service in SERVICES:
-        state = observed[service]
-        if state is None:
-            if service == "wuwaterm-api":
-                raise RuntimeUpdateError("service_not_running")
-            flags[service] = False
-            continue
-        if state[1] != expected_image_id or state[2] != expected_ref:
-            raise RuntimeUpdateError("service_binding_mismatch")
-        _assert_bound_surface(
-            service, state[0], expected_ref=expected_ref,
-            expected_image_id=expected_image_id, expected_revision=expected_revision,
-        )
-        flags[service] = state[0]
-    if not flags["wuwaterm-api"]:
-        raise RuntimeUpdateError("service_not_running")
-    return flags
-
-
-def _observed_service_ref(allowed_refs: set[str]) -> tuple[str, dict[str, bool]]:
-    observed = _observed_surfaces()
-    refs = {state[2] for state in observed.values() if state is not None}
-    running = {service: bool(state and state[0]) for service, state in observed.items()}
-    if not any(running.values()):
-        raise RuntimeUpdateError("service_not_running")
-    if not refs or refs - allowed_refs:
-        raise RuntimeUpdateError("service_binding_mismatch")
-    serving = {state[2] for state in observed.values() if state is not None and state[0]}
-    if len(serving) != 1:
-        raise RuntimeUpdateError("service_binding_mismatch")
-    return serving.pop(), running
 
 
 def _assert_directories() -> None:
@@ -813,8 +586,8 @@ def _assert_env_kb_binding_unchanged(old_manifest: dict[str, Any], journal: dict
         raise RuntimeUpdateError("knowledge_database_env_mismatch")
 
 
-def _assert_container_kb_env_binding(service: str, journal: dict[str, Any]) -> None:
-    raw_env = _docker_inspect("{{json .Config.Env}}", CONTAINERS[service])
+def _assert_container_kb_env_binding(journal: dict[str, Any]) -> None:
+    raw_env = _commands.api_inspect("{{json .Config.Env}}")
     try:
         entries = json.loads(raw_env)
     except (TypeError, json.JSONDecodeError):
@@ -853,7 +626,6 @@ def _journal_from_preflight(
     old_manifest: dict[str, Any],
     db_snapshot: DataIdentity,
     kb_active: bool,
-    old_api_running: bool,
     target_manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     image = old_manifest.get("image")
@@ -892,7 +664,7 @@ def _journal_from_preflight(
         "old_manifest_path": f".deployments/{old_pointer}.json",
         "old_image_ref": old_ref,
         "old_image_id": old_image_id,
-        "old_api_running": old_api_running,
+        "old_api_running": True,
         "rollback_image_ref": f"wuwaterm-runtime:rollback-runtime-{transaction_id}",
         "db_sha256": db_snapshot.terms_sha256,
         "db_stat": db_snapshot.terms_stat,
@@ -909,14 +681,6 @@ def _journal_from_preflight(
     return journal
 
 
-def _compose(*args: str, env: dict[str, str] | None = None, timeout: float = 300.0) -> None:
-    _run(["docker", "compose", "-f", "deploy/docker-compose.yml", *args], env=env, timeout=timeout)
-
-
-def _compose_ok(*args: str, env: dict[str, str] | None = None, timeout: float = 300.0) -> bool:
-    return _run_quiet(["docker", "compose", "-f", "deploy/docker-compose.yml", *args], env=env, timeout=timeout)
-
-
 def _runtime_env(reference: str, *, source_commit: str | None = None) -> dict[str, str]:
     commit = reference.rsplit(":", 1)[-1] if source_commit is None else source_commit
     return docker_runtime_env(reference, source_commit=_commit(commit))
@@ -924,7 +688,7 @@ def _runtime_env(reference: str, *, source_commit: str | None = None) -> dict[st
 
 def _ensure_rollback_alias(journal: dict[str, Any], *, phase: str) -> None:
     try:
-        returncode, _stdout, _stderr = _execute(
+        returncode, _stdout, _stderr = _commands.execute(
             ["docker", "image", "inspect", "--format", "{{.Id}}", journal["rollback_image_ref"]],
         )
     except (OSError, RuntimeUpdateError):
@@ -932,41 +696,47 @@ def _ensure_rollback_alias(journal: dict[str, Any], *, phase: str) -> None:
     _check_termination()
     if returncode != 0:
         _set_journal(journal, phase=phase, status="unresolved")
-        _run(["docker", "image", "tag", journal["old_image_id"], journal["rollback_image_ref"]])
+        _commands.run(["docker", "image", "tag", journal["old_image_id"], journal["rollback_image_ref"]])
     rollback_id, _digest, rollback_revision = _image_binding(journal["rollback_image_ref"])
     if rollback_id != journal["old_image_id"] or rollback_revision != journal["old_pointer"]:
         raise RuntimeUpdateError("rollback_image_mismatch")
 
 
 def _local_health(
-    *, db_service: str, knowledge_db: dict[str, Any] | None = None, check_container_kb: bool = False
+    *, knowledge_db: dict[str, Any] | None = None, check_container_kb: bool = False
 ) -> None:
-    _compose(
-        "exec", "-T", "wuwaterm-api", "python", "-c",
+    _commands.compose(
+        "exec", "-T", API_SERVICE, "python", "-c",
         "import os, time, urllib.error, urllib.request; port=os.environ.get('WUWATERM_API_PORT', '8788'); valid=port.isdigit() and len(port) <= 5 and 1 <= int(port) <= 65535; deadline=time.monotonic() + 60; ok=False\nif valid:\n    while time.monotonic() < deadline:\n        try:\n            r=urllib.request.urlopen('http://127.0.0.1:' + port + '/readyz', timeout=5); ok=(r.status == 200); break\n        except (OSError, urllib.error.URLError):\n            time.sleep(1)\nraise SystemExit(0 if ok else 1)",
     )
-    _compose(
-        "exec", "-T", db_service, "python", "-c",
+    _commands.compose(
+        "exec", "-T", API_SERVICE, "python", "-c",
         "import os; raise SystemExit(0 if os.path.isfile('/app/data/terms.db') else 1)",
     )
     if check_container_kb and knowledge_db is not None:
-        _compose(
-            "exec", "-T", db_service, "python", "-c",
+        _commands.compose(
+            "exec", "-T", API_SERVICE, "python", "-c",
             _CONTAINER_KB_PROBE_SCRIPT, "/app/" + knowledge_db["path"],
             knowledge_db["sha256"], knowledge_db["terms_db_revision"],
             KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
         )
 
 
-def _start_surfaces(
-    flags: dict[str, bool], present: dict[str, bool], reference: str, *, source_commit: str
-) -> None:
-    env = _runtime_env(reference, source_commit=source_commit)
-    for service in SERVICES:
-        if flags[service]:
-            _compose("up", "-d", "--no-build", "--force-recreate", service, env=env)
-        elif present[service]:
-            _compose("create", "--no-build", "--force-recreate", "--pull", "never", service, env=env)
+def _restore_api(journal: dict[str, Any], *, old_manifest_has_kb: bool) -> None:
+    _commands.recreate_api(
+        running=journal["old_api_running"],
+        env=_runtime_env(journal["rollback_image_ref"], source_commit=journal["old_pointer"]),
+    )
+    _assert_api_binding(
+        journal, expected_ref=journal["rollback_image_ref"],
+        expected_image_id=journal["old_image_id"], expected_revision=journal["old_pointer"],
+    )
+    _assert_container_kb_env_binding(journal)
+    kb_info = journal.get("knowledge_db")
+    _local_health(
+        knowledge_db=kb_info,
+        check_container_kb=old_manifest_has_kb and bool(kb_info and kb_info["active"]),
+    )
 
 
 def _pointer(path: Path) -> str:
@@ -980,7 +750,7 @@ def _pointer(path: Path) -> str:
 
 
 def _publish_pointer(commit: str) -> None:
-    _run(
+    _commands.run(
         [
             os.environ.get("WUWATERM_DEPLOY_PYTHON") or "python3",
             "scripts/deployment_manifest.py",
@@ -1011,7 +781,7 @@ def _prune_device_backups(deployment_id: str) -> None:
         print("warning: device backup retention did not finish; older snapshots were left in place", file=sys.stderr)
         return
     try:
-        returncode, _stdout, _stderr = _execute(
+        returncode, _stdout, _stderr = _commands.execute(
             ["sh", "-c", '. "$1"; backup_retention_prune "$2" 5 "$3"', "sh", str(retention_script), backup_dir, deployment_id],
             timeout=60.0,
         )
@@ -1094,11 +864,19 @@ def _create_manifest(journal: dict[str, Any], db_path: Path) -> None:
     )
 
 
-def _attempt_quiesce() -> bool:
+def _stop_api() -> bool:
     try:
-        return _compose_ok("stop", *SERVICES, timeout=60.0)
-    except Exception:
+        _commands.compose("stop", API_SERVICE, timeout=60.0)
+    except RuntimeUpdateError:
         return False
+    return True
+
+
+def _attempt_quiesce() -> None:
+    try:
+        _stop_api()
+    except Exception:
+        pass
 
 
 def _handle_pre_activation_failure(
@@ -1118,7 +896,7 @@ def _handle_pre_activation_failure(
         )
         if current_manifest != old_manifest:
             raise RuntimeUpdateError("manifest_changed")
-        _assert_surfaces(
+        _assert_api_binding(
             journal, expected_ref=current_old_ref,
             expected_image_id=journal["old_image_id"], expected_revision=journal["old_pointer"],
         )
@@ -1143,25 +921,12 @@ def _restore_old(
     _termination_requested = False
     try:
         _set_journal(journal, phase="rollback_quiesce", status="unresolved")
-        if stop_first and not _compose_ok("stop", *SERVICES, timeout=60.0):
+        if stop_first and not _stop_api():
             raise RuntimeUpdateError("rollback_stop_failed")
         _assert_database_unchanged(db_snapshot)
         _set_journal(journal, phase="rollback_restore")
         _ensure_rollback_alias(journal, phase="rollback_tag")
-        _start_surfaces(
-            _surface_flags(journal), {"wuwaterm-api": True},
-            journal["rollback_image_ref"], source_commit=journal["old_pointer"],
-        )
-        _assert_surfaces(
-            journal, expected_ref=journal["rollback_image_ref"],
-            expected_image_id=journal["old_image_id"], expected_revision=journal["old_pointer"],
-        )
-        _assert_container_kb_env_binding("wuwaterm-api", journal)
-        kb_info = journal.get("knowledge_db")
-        _local_health(
-            db_service="wuwaterm-api", knowledge_db=kb_info,
-            check_container_kb=old_manifest_has_kb and bool(kb_info and kb_info["active"]),
-        )
+        _restore_api(journal, old_manifest_has_kb=old_manifest_has_kb)
         _assert_database_unchanged(db_snapshot)
         if _pointer(ROOT / ".deploy_commit") != journal["old_pointer"]:
             _set_journal(journal, phase="rollback_pointer")
@@ -1201,10 +966,10 @@ def _idempotent_target(
                 kb_revision=kb_info["terms_db_revision"],
             )
         image = payload["image"]
-        _assert_published_surfaces(
+        _assert_api_binding(
             expected_ref=image["ref"], expected_image_id=_image_id(image["id"]), expected_revision=source_commit
         )
-        _assert_container_kb_env_binding("wuwaterm-api", committed_journal)
+        _assert_container_kb_env_binding(committed_journal)
         _assert_database_unchanged(db_snapshot)
         return True
 
@@ -1244,7 +1009,7 @@ def _idempotent_target(
             raise RuntimeUpdateError("knowledge_database_drift")
 
     image = payload["image"]
-    _assert_published_surfaces(
+    _assert_api_binding(
         expected_ref=image["ref"], expected_image_id=_image_id(image["id"]), expected_revision=source_commit
     )
     _assert_database_unchanged(verify_snapshot)
@@ -1329,20 +1094,21 @@ def _new_deployment(prebuilt_image: str | None = None) -> int:
         and existing["old_image_ref"] == old_manifest["image"]["ref"]
     ):
         allowed_old_refs.add(existing["rollback_image_ref"])
-    current_old_ref, running = _observed_service_ref(allowed_old_refs)
-    if not running["wuwaterm-api"]:
+    state = _commands.api_state()
+    if state is None or not state[0]:
         raise RuntimeUpdateError("service_not_running")
-    _assert_published_surfaces(
+    current_old_ref = state[2]
+    if current_old_ref not in allowed_old_refs:
+        raise RuntimeUpdateError("service_binding_mismatch")
+    _assert_api_binding(
         expected_ref=current_old_ref, expected_image_id=_image_id(old_manifest["image"]["id"]), expected_revision=pointer
     )
-    present = _present_surfaces()
     journal = _journal_from_preflight(
         source_commit=source_commit,
         old_pointer=pointer,
         old_manifest=old_manifest,
         db_snapshot=db_snapshot,
         kb_active=kb_active,
-        old_api_running=running["wuwaterm-api"],
         target_manifest=target_manifest,
     )
     _set_journal(journal, phase="prepared", status="active")
@@ -1367,7 +1133,7 @@ def _new_deployment(prebuilt_image: str | None = None) -> int:
             target = _image_binding(journal["target_image_ref"])
         else:
             _set_journal(journal, phase="image_build")
-            _compose("build", "wuwaterm-api", env=_runtime_env(journal["target_image_ref"]), timeout=1800.0)
+            _commands.compose("build", API_SERVICE, env=_runtime_env(journal["target_image_ref"]), timeout=1800.0)
             target = _image_binding(journal["target_image_ref"])
         target_id, target_digest, target_revision = target
         if target_revision != source_commit:
@@ -1381,20 +1147,22 @@ def _new_deployment(prebuilt_image: str | None = None) -> int:
         _backup_device_db(device_backup_id)
         _set_journal(journal, phase="stopping")
         activation_attempted = True
-        _compose("stop", *SERVICES)
+        _commands.compose("stop", API_SERVICE)
         stop_completed = True
         _assert_database_unchanged(db_snapshot)
         _set_journal(journal, phase="starting")
         new_started = True
-        _start_surfaces(_surface_flags(journal), present, journal["target_image_ref"], source_commit=source_commit)
-        _assert_surfaces(
+        _commands.recreate_api(
+            running=True, env=_runtime_env(journal["target_image_ref"], source_commit=source_commit),
+        )
+        _assert_api_binding(
             journal, expected_ref=journal["target_image_ref"],
             expected_image_id=journal["target_image_id"], expected_revision=source_commit,
         )
-        _assert_container_kb_env_binding("wuwaterm-api", journal)
+        _assert_container_kb_env_binding(journal)
         _set_journal(journal, phase="health")
         kb_info = journal.get("knowledge_db")
-        _local_health(db_service="wuwaterm-api", knowledge_db=kb_info, check_container_kb=bool(kb_info and kb_info["active"]))
+        _local_health(knowledge_db=kb_info, check_container_kb=bool(kb_info and kb_info["active"]))
         _assert_database_unchanged(db_snapshot)
         _set_journal(journal, phase="manifest")
         _create_manifest(journal, db_path)
@@ -1442,9 +1210,9 @@ def _recovery() -> str:
         raise RuntimeUpdateError("no_recovery_needed")
     if journal.get("old_bot_running"):
         raise RuntimeUpdateError("recovery_tool_mismatch")
-    if _run_output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
+    if _commands.output(["git", "status", "--porcelain", "--untracked-files=all"], allow_empty=True):
         raise RuntimeUpdateError("dirty_checkout")
-    if _commit(_run_output(["git", "rev-parse", "HEAD"])) != journal["source_commit"]:
+    if _commit(_commands.output(["git", "rev-parse", "HEAD"])) != journal["source_commit"]:
         raise RuntimeUpdateError("recovery_tool_mismatch")
     if _tool_hash() != journal["tool_hash"]:
         raise RuntimeUpdateError("recovery_tool_mismatch")
@@ -1477,23 +1245,10 @@ def _recovery() -> str:
             raise RuntimeUpdateError("invalid_journal")
         _ensure_rollback_alias(journal, phase="recovery_rollback_tag")
         _set_journal(journal, phase="recovery_quiesce", status="unresolved")
-        if not _compose_ok("stop", *SERVICES, timeout=60.0):
+        if not _stop_api():
             raise RuntimeUpdateError("recovery_stop_failed")
         _set_journal(journal, phase="recovery_restore")
-        _start_surfaces(
-            _surface_flags(journal), {"wuwaterm-api": True},
-            journal["rollback_image_ref"], source_commit=journal["old_pointer"],
-        )
-        _assert_surfaces(
-            journal, expected_ref=journal["rollback_image_ref"],
-            expected_image_id=journal["old_image_id"], expected_revision=journal["old_pointer"],
-        )
-        _assert_container_kb_env_binding("wuwaterm-api", journal)
-        kb_info = journal.get("knowledge_db")
-        _local_health(
-            db_service="wuwaterm-api", knowledge_db=kb_info,
-            check_container_kb=("knowledge_database" in old_manifest and bool(kb_info and kb_info["active"])),
-        )
+        _restore_api(journal, old_manifest_has_kb="knowledge_database" in old_manifest)
         pointer = _pointer(ROOT / ".deploy_commit")
         if pointer != journal["old_pointer"]:
             if pointer != journal["source_commit"]:
