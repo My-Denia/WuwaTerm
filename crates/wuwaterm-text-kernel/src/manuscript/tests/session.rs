@@ -1,4 +1,4 @@
-//! Compare the indexed session with a separate flat document and ID generator.
+//! Compare live editing with a separate flat document and ID generator.
 use super::{Document, Edit, ManuscriptSession, Side, read, trace};
 use serde_json::{Value, json};
 
@@ -53,11 +53,6 @@ fn check(doc: &Document, s: &mut ManuscriptSession) {
     }
     let stats = read(doc, json!({"op":"unit_stats"}));
     for side in [Side::Source, Side::Target] {
-        let name = if side == Side::Source {
-            "source"
-        } else {
-            "target"
-        };
         let body = read(doc, json!({"op":"text","side":side}));
         let len = body.as_str().unwrap().chars().count();
         for at in [0, len / 2, len, len + 1] {
@@ -561,4 +556,77 @@ fn split_units_keep_untouched_fragments_and_report_repacking() {
     assert!(!step.delta.structural_change);
     assert!(r.window_structural_change);
     assert_eq!(r.window_count, 2);
+}
+
+#[test]
+fn streamed_replacements_keep_the_previous_49_actions() {
+    let (_, mut s) = opened(repeated(60));
+    let initial = s.save_state_json(true).unwrap();
+    for _ in 0..49 {
+        s.edit(Edit::text(Side::Target, 178, 178, "!".into()), false)
+            .unwrap();
+    }
+    let before = s.save_state_json(true).unwrap();
+    s.begin_group().unwrap();
+    assert!(s.begin_group().is_err());
+    for i in 0..55 {
+        let range = [3 * i, 3 * i + 2];
+        s.mark(Some(vec![range]), Some(range)).unwrap();
+        let step = s.land(range, "甲乙", "CD", false).unwrap().unwrap();
+        assert_eq!(step.step_id, 50);
+        assert_eq!(step.stats, s.unit_stats());
+        assert_eq!(json!(step.info), json!(s.info()));
+    }
+    assert!(s.undo().is_err());
+    s.end_group().unwrap();
+    let after = s.save_state_json(true).unwrap();
+    assert_ne!(before, after);
+    let mut fork = s.fork();
+    let undone = s.undo().unwrap();
+    assert_eq!(undone.splices.len(), 55);
+    assert_eq!(undone.step_id, 49);
+    assert_eq!(s.save_state_json(true).unwrap(), before);
+    assert_eq!(fork.save_state_json(true).unwrap(), after);
+    fork.undo_to(0).unwrap();
+    assert_eq!(fork.save_state_json(true).unwrap(), initial);
+    fork.redo_to(50).unwrap();
+    assert_eq!(fork.save_state_json(true).unwrap(), after);
+    s.undo_to(0).unwrap();
+    assert_eq!(s.save_state_json(true).unwrap(), initial);
+}
+
+#[test]
+fn navigation_uses_each_sides_order_across_moving_gaps() {
+    let (mut doc, mut s) = opened(
+        json!({"op":"open","key":KEY,"source":"甲乙丙","target":"ABC",
+        "alignments":[{"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
+                      {"source":{"start":1,"end":2},"target":{"start":1,"end":2}},
+                      {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}]}),
+    );
+    assert_eq!(s.step_unit(Side::Target, 0, 0).unwrap().source_start, 2);
+    assert_eq!(
+        s.step_unit(Side::Source, 1, 1).unwrap().target_start,
+        Some(0)
+    );
+    assert!(s.step_unit(Side::Target, 0, -1).is_none());
+    assert!(
+        s.edit(Edit::text(Side::Target, 3, 3, "abcdef".into()), false)
+            .unwrap()
+            .review
+            .is_none()
+    );
+    s.undo().unwrap();
+    for (side, at) in [
+        ("target", 3),
+        ("target", 0),
+        ("source", 3),
+        ("source", 0),
+        ("target", 7),
+    ] {
+        run(
+            &mut doc,
+            &mut s,
+            json!({"op":"edit","edits":[{"side":side,"start":at,"end":at,"text":"🌙abcdef"}]}),
+        );
+    }
 }

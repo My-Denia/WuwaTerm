@@ -486,7 +486,7 @@ impl ManuscriptSession {
                 ..Default::default()
             }
         };
-        self.finish(delta, review, splices)
+        Ok(self.finish(delta, review, splices))
     }
 }
 
