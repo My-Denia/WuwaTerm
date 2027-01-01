@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, prepareEdit, changesFromEditor, editorSplices, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changeOf, changesFromEditor, editorSplices, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -140,13 +140,21 @@ export function editText(
   const { draft: before, reports } = state;
   const latest = reports.at(-1) ?? null;
   const next: Draft = { ...before, [side]: value, alignments: null };
-  // Validate the actual ranges once. Without an exact edit, followDraft
-  // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const transaction = prepareEdit(from, next, () => ({
-    [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
-  }));
+  const transaction = prepareEdit(from, next, () => {
+    if (options.changes) return { [side]: options.changes };
+    if (typed?.base === from[side]) return { [side]: changesFromEditor(typed) };
+    // Later IME updates replace the candidate. Keep the original occurrence
+    // even if the committed character matches its neighbours. prepareEdit
+    // verifies the resulting text before accepting this range.
+    if (open?.range && from === open.base && typed?.base === before[side]) {
+      const { start, oldEnd } = open.range;
+      const newEnd = oldEnd + scalarLength(value) - scalarLength(from[side]);
+      return { [side]: [changeOf({ start, oldEnd, newEnd }, value)] };
+    }
+    return {};
+  });
   const applied = transaction.accepted;
   if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
   const edits = applied?.[side];
@@ -200,7 +208,7 @@ export function editText(
   const splices = semanticBefore === from ? applied : undefined;
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
-    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
+    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, range: splice, semantic: state.semantic, mapped: nextSemantic })
     : null;
   const nextStreamState: TranslationStreamState | null = side === 'source'
     ? null

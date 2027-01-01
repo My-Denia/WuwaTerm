@@ -391,6 +391,7 @@ export type TranslateRunPlan = {
 export type CompositionState = {
   side: 'source' | 'target';
   base: Draft;
+  range?: { start: number; oldEnd: number };
   semantic: SemanticState;
   mapped: SemanticState | null;
 };
