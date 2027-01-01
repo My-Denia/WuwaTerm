@@ -250,17 +250,19 @@ def test_unicode_scalar_predicates_and_latin_boundaries() -> None:
     for non_digit in ("A", "a", "½", "¼", "一", " ", "\u3000"):
         assert mod.is_py_isdigit(non_digit) is False, repr(non_digit)
 
-    # Built-in Latin word-boundary gating blocks matches glued to extended Latin
-    # letters (e.g. é, ß, Ł) while admitting punctuation and non-Latin neighbors.
+    # Built-in Latin word-boundary gating (applied to non-official surfaces)
+    # blocks matches glued to extended Latin letters (e.g. é, ß, Ł, Ḁ) while
+    # admitting punctuation and non-Latin neighbors.
     matcher = TermSpanMatcher.build(
-        (("Echo", ("声骸", "Echo")),), uninflected=frozenset()
+        (("echo", ("声骸", "Echo")),), uninflected=frozenset()
     )
-    assert matcher.select_spans("Echo", "Echo", 0) != []
-    assert matcher.select_spans("Echo", "Echo。", 0) != []
-    assert matcher.select_spans("Echo", "αEcho", 1) != []
-    assert matcher.select_spans("Echo", "éEcho", 1) == []
-    assert matcher.select_spans("Echo", "Echoß", 0) == []
-    assert matcher.select_spans("Echo", "ŁEcho", 1) == []
+    assert matcher.select_spans("echo", "echo", 0) != []
+    assert matcher.select_spans("echo", "echo。", 0) != []
+    assert matcher.select_spans("echo", "αecho", 1) != []
+    assert matcher.select_spans("echo", "éecho", 1) == []
+    assert matcher.select_spans("echo", "echoß", 0) == []
+    assert matcher.select_spans("echo", "Łecho", 1) == []
+    assert matcher.select_spans("echo", "echo\u1e00", 0) == []
 
 
 def test_segmentation_contracts_and_gap_pairing_native() -> None:

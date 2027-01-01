@@ -343,6 +343,15 @@ mod tests {
         assert_eq!(gates.classify_single_character_mention("欢迎椿来到", 2, 3), MENTION_NAME);
         assert_eq!(gates.classify_single_character_mention("香椿", 1, 2), MENTION_ORDINARY);
         assert_eq!(gates.classify_single_character_mention("心很重要", 0, 1), MENTION_AMBIGUOUS);
+        assert!(gates.is_latin_word_char('a'));
+        assert!(gates.is_latin_word_char('7'));
+        assert!(gates.is_latin_word_char('é'));
+        assert!(gates.is_latin_word_char('ß'));
+        assert!(gates.is_latin_word_char('Ł'));
+        assert!(gates.is_latin_word_char('\u{1E00}'));
+        assert!(!gates.is_latin_word_char('α'));
+        assert!(!gates.is_latin_word_char('声'));
+        assert!(!gates.is_latin_word_char('。'));
         // Out-of-bounds scalar spans fail closed without panicking on UTF-8 boundaries.
         assert!(!gates.crosses_cjk_word_boundary("椿", 0, 99));
         assert_eq!(gates.classify_single_character_mention("椿", 5, 6), MENTION_ORDINARY);

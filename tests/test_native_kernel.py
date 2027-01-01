@@ -135,7 +135,12 @@ def test_single_source_markup_pyo3_contract() -> None:
     assert native_kernel.same_tag_repair_body(
         "<b>甲</b>", "<b>A</b> <Traveler>", "A <Guide>"
     ) is False
-    assert len(native_kernel.hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}")) == 4
+    assert native_kernel.hidden_markup_ranges(
+        "a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}"
+    ) == [(2, 12), (13, 22), (23, 36), (37, 40)]
+    assert native_kernel.hidden_markup_ranges(
+        "x {Cus:Sap,S=stack P=stacks SapTag=0} {0}"
+    ) == [(2, 37), (38, 41)]
 
 
 def test_anchor_harvest_bridge_sends_one_segment_request(

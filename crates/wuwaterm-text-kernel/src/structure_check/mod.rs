@@ -242,13 +242,15 @@ pub fn check_segments_batch(segments: &[(&str, &str)]) -> Vec<SegmentStructureRe
 }
 
 /// Scalar `(start, end)` ranges of markup tokens, `{Cus:...}` templates, and
-/// `<SapTag>` wrappers hidden from numeric/slot reading.
+/// `<SapTag>` wrappers hidden from numeric/slot reading, sorted and deduplicated.
 pub fn hidden_markup_ranges(text: &str) -> Vec<(usize, usize)> {
     let mut ranges: Vec<(usize, usize)> = markup::markup_tokens(text)
         .into_iter()
         .map(|token| (token.span.start, token.span.end))
         .collect();
     ranges.extend(numbers::template_and_sap_scalar_ranges(text));
+    ranges.sort_unstable();
+    ranges.dedup();
     ranges
 }
 
@@ -375,8 +377,14 @@ mod tests {
             &retry.replace("<Traveler>", "")
         ));
 
-        let hidden = hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}");
-        assert_eq!(hidden.len(), 4);
+        assert_eq!(
+            hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}"),
+            vec![(2, 12), (13, 22), (23, 36), (37, 40)]
+        );
+        assert_eq!(
+            hidden_markup_ranges("x {Cus:Sap,S=stack P=stacks SapTag=0} {0}"),
+            vec![(2, 37), (38, 41)]
+        );
     }
 
     #[test]
