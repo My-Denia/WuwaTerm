@@ -1,21 +1,19 @@
-import { changesOf, documentOf } from '../lib/draft-ownership.ts';
+import { documentOf } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { flushCm6Observer } from '../lib/cm6-observer-adapter.ts';
+import { EditorState } from '@codemirror/state';
 import { buildWorkspaceHighlights } from '../app/components/workspace/workspace-highlights.ts';
 import {
-  createCompositionTracker,
-  offsets,
+  editorChanges,
   pastedArticle,
   scalarLength,
-  scalarToRawUtf16,
   utf16Span,
   utf16ToScalar,
-} from '../lib/editor-coords.ts';
+} from '../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../lib/review-report.js';
 import {
   createCanonicalComputer,
@@ -1181,207 +1179,6 @@ test('source and target revisions move exactly with their own text through edit,
   doc.dispose();
 });
 
-test('Android next-frame compositionend commit (ni -> 你), cancelled composition, and non-compose interruption each close cleanly in one undo step', async () => {
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  doc.editText('source', 'Alpha');
-
-  let currentText = 'Alpha';
-  let scheduledFallback = null;
-  let cancelledCount = 0;
-  const tracker = createCompositionTracker({
-    scheduleFallback(onFire) {
-      scheduledFallback = onFire;
-      return () => {
-        if (scheduledFallback === onFire) scheduledFallback = null;
-        cancelledCount += 1;
-      };
-    },
-    onFinalize() {
-      doc.editText('source', currentText, { composing: false });
-    },
-  });
-
-  const emitDocChange = (nextText, viewComposing, isComposeEvent = false) => {
-    currentText = nextText;
-    const composing = tracker.onLocalDocChange(viewComposing, isComposeEvent);
-    doc.editText('source', nextText, { composing });
-  };
-
-  // 1) Android Chrome flow: compositionstart -> n -> ni -> compositionend -> microtasks drain ->
-  //    next-frame flushSoon() commits ni -> 你. Must stay open across microtasks and fold into ONE undo step.
-  tracker.begin();
-  emitDocChange('Alphan', true, true);
-  emitDocChange('Alphani', true, true);
-  tracker.onCompositionEnd();
-  assert.equal(tracker.isPendingEnd(), true);
-
-  // Drain multiple microtasks (simulating the window before Android's next rAF flushSoon).
-  await Promise.resolve();
-  await Promise.resolve();
-  await Promise.resolve();
-  assert.equal(tracker.isPendingEnd(), true);
-  assert.equal(tracker.isComposing(), true);
-
-  // Next frame: CM6 flushSoon() runs with view.composing === false and commits 'Alpha你'.
-  emitDocChange('Alpha你', false, false);
-  assert.equal(tracker.isPendingEnd(), false);
-  assert.equal(tracker.isComposing(), false);
-  assert.equal(scheduledFallback, null);
-  assert.equal(cancelledCount, 1);
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你');
-
-  // Single undo must restore 'Alpha' directly (never stop at 'Alphani').
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha');
-
-  // 2) Cross-line selection deletion -> composition -> Android next-frame commit -> single undo.
-  doc.editText('source', 'Line1\nLine2');
-  currentText = 'Line1\nLine2';
-  tracker.begin();
-  emitDocChange('', false, false); // CM6 multi-line selection delete before view.composing flips
-  emitDocChange('n', true, true);
-  emitDocChange('ni', true, true);
-  tracker.onCompositionEnd();
-  await Promise.resolve();
-  emitDocChange('你', false, false);
-  assert.equal(doc.getSnapshot().draft.source, '你');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Line1\nLine2');
-
-  // 3) Composition cancelled/unchanged with no trailing docChanged: cross-frame fallback closes cleanly.
-  tracker.begin();
-  emitDocChange('Line1\nLine2a', true, true);
-  emitDocChange('Line1\nLine2', true, true);
-  tracker.onCompositionEnd();
-  assert.equal(tracker.isPendingEnd(), true);
-  assert.notEqual(scheduledFallback, null);
-  scheduledFallback();
-  assert.equal(tracker.isPendingEnd(), false);
-  assert.equal(tracker.isComposing(), false);
-
-  // 4) Interleaved Android `compositionend -> blur -> next-frame flush`:
-  //    In CM6, observer.flush() returns false while `delayedFlush >= 0`. Blur must NOT
-  //    prematurely close the composition; when the next frame actually commits `Alpha你`,
-  //    it folds into the same composition step so one undo directly restores `Alpha`.
-  doc.editText('source', 'Alpha');
-  currentText = 'Alpha';
-  let delayedFlush = -1;
-  let queuedNextFrameCommit = null;
-  const mockObserver = {
-    flush() {
-      if (delayedFlush >= 0) return false;
-      return false;
-    },
-  };
-  const blurTracker = createCompositionTracker({
-    scheduleFallback(onFire) {
-      scheduledFallback = onFire;
-      return () => {
-        if (scheduledFallback === onFire) scheduledFallback = null;
-      };
-    },
-    flushPendingObserver() {
-      if (delayedFlush >= 0) return true;
-      return mockObserver.flush() === false && delayedFlush >= 0;
-    },
-    onFinalize() {
-      doc.editText('source', currentText, { composing: false });
-    },
-  });
-  const emitBlurDocChange = (nextText, viewComposing, isComposeEvent = false) => {
-    currentText = nextText;
-    const composing = blurTracker.onLocalDocChange(viewComposing, isComposeEvent);
-    doc.editText('source', nextText, { composing });
-  };
-  blurTracker.begin();
-  emitBlurDocChange('Alphan', true, true);
-  emitBlurDocChange('Alphani', true, true);
-  blurTracker.onCompositionEnd();
-  // Android flushSoon() scheduled a rAF (`delayedFlush >= 0`), so flush() returns false.
-  delayedFlush = 42;
-  queuedNextFrameCommit = () => {
-    delayedFlush = -1;
-    emitBlurDocChange('Alpha你', false, false);
-  };
-  // Blur fires before next frame -> must keep transaction open instead of closing early.
-  assert.equal(mockObserver.flush(), false);
-  blurTracker.onNonComposeEvent();
-  assert.equal(blurTracker.isPendingEnd(), true);
-  assert.equal(blurTracker.isComposing(), true);
-  // Next animation frame lands `Alpha你` -> closes inside the exact same IME step.
-  queuedNextFrameCommit();
-  assert.equal(blurTracker.isPendingEnd(), false);
-  assert.equal(blurTracker.isComposing(), false);
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha');
-  blurTracker.dispose();
-
-  // 5) Chromium EditContext: (a) explicit `compositionend` then `!`, AND (b) missed
-  //    `compositionend` where CM6 already mutated `view.state.doc` to `Alpha你!` before
-  //    entering updateListener — closing via `closeBeforeNewEdit()` must use pre-change
-  //    text (`Alpha你`), never double-applying `!` into `Alpha你!!`.
-  doc.editText('source', 'Alpha');
-  let docText = 'Alpha';
-  let liveViewDoc = 'Alpha';
-  const ecTracker = createCompositionTracker({
-    scheduleFallback(onFire) {
-      scheduledFallback = onFire;
-      return () => {
-        if (scheduledFallback === onFire) scheduledFallback = null;
-      };
-    },
-    onFinalize(syncFromView) {
-      if (syncFromView && docText !== liveViewDoc) {
-        docText = liveViewDoc;
-      }
-      doc.editText('source', docText, { composing: false });
-    },
-  });
-  const simulateEcUpdate = (domChange, nextViewDoc, viewComposing, isComposeEvent) => {
-    liveViewDoc = nextViewDoc;
-    if (ecTracker.isComposing() && !ecTracker.isPendingEnd() && !viewComposing && !isComposeEvent) {
-      ecTracker.closeBeforeNewEdit();
-    }
-    const nextText = docText.slice(0, domChange.fromA) + domChange.inserted + docText.slice(domChange.toA);
-    docText = nextText;
-    const composing = ecTracker.onLocalDocChange(viewComposing, isComposeEvent);
-    doc.editText('source', nextText, { composing });
-  };
-  // (a) Explicit EditContext compositionend then `!`.
-  ecTracker.begin();
-  simulateEcUpdate({ fromA: 5, toA: 5, inserted: 'n' }, 'Alphan', true, true);
-  simulateEcUpdate({ fromA: 5, toA: 6, inserted: 'ni' }, 'Alphani', true, true);
-  simulateEcUpdate({ fromA: 5, toA: 7, inserted: '你' }, 'Alpha你', true, true);
-  ecTracker.finalizeNow();
-  simulateEcUpdate({ fromA: 6, toA: 6, inserted: '!' }, 'Alpha你!', false, false);
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你!');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha');
-
-  // (b) Missed EditContext compositionend: `!` arrives while liveViewDoc is ALREADY 'Alpha你!'.
-  docText = 'Alpha';
-  liveViewDoc = 'Alpha';
-  ecTracker.begin();
-  simulateEcUpdate({ fromA: 5, toA: 5, inserted: 'n' }, 'Alphan', true, true);
-  simulateEcUpdate({ fromA: 5, toA: 6, inserted: 'ni' }, 'Alphani', true, true);
-  simulateEcUpdate({ fromA: 5, toA: 7, inserted: '你' }, 'Alpha你', true, true);
-  // No compositionend event fired; CM6 internally cleared view.composing and dispatched '!'.
-  simulateEcUpdate({ fromA: 6, toA: 6, inserted: '!' }, 'Alpha你!', false, false);
-  assert.equal(docText, 'Alpha你!');
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你!');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha你');
-  doc.undo();
-  assert.equal(doc.getSnapshot().draft.source, 'Alpha');
-  ecTracker.dispose();
-
-  tracker.dispose();
-  doc.dispose();
-});
-
 test('idle checks skip proven text changes but verify possible matches and review conflicts', () => {
   const input = {
     draft: { ...EMPTY_DRAFT, source: '今汐。', target: 'Jinhsi.' },
@@ -1619,8 +1416,7 @@ test('workbench controller, model, editor and worker modules have zero React imp
     '../lib/workbench-batch-runner.ts',
     '../lib/workbench-tm-translate.ts',
     '../lib/workbench-workfile-io.ts',
-    '../lib/editor-coords.ts',
-    '../lib/cm6-observer-adapter.ts',
+    '../lib/text-offsets.js',
     '../lib/canonical.worker.ts',
     '../lib/canonical-worker-client.ts',
     '../lib/structure-kernel.worker.ts',
@@ -1632,121 +1428,6 @@ test('workbench controller, model, editor and worker modules have zero React imp
     assert.equal(/\bfrom\s+['"]react['"]/u.test(src), false, `${rel} must not import react`);
     assert.equal(/\brequire\(\s*['"]react['"]\s*\)/u.test(src), false, `${rel} must not require react`);
   }
-});
-
-test('flushCm6Observer centralizes private CM6 observer access, preserves call order, and fails closed on missing/mismatched fields', () => {
-  // Missing view or observer fails closed.
-  assert.equal(flushCm6Observer(null), false);
-  assert.equal(flushCm6Observer(undefined), false);
-  assert.equal(flushCm6Observer({}), false);
-  assert.equal(flushCm6Observer({ observer: null }), false);
-  assert.equal(flushCm6Observer({ observer: 'not-an-object' }), false);
-
-  // Missing or mismatched private fields must return false without invoking flush().
-  let badFlushCalls = 0;
-  const badObservers = [
-    { delayedFlush: -1, delayedAndroidKey: null }, // missing flush
-    { flush: 'not-a-fn', delayedFlush: -1, delayedAndroidKey: null },
-    { flush: () => { badFlushCalls += 1; return true; }, delayedAndroidKey: null }, // missing delayedFlush
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: -1 }, // missing delayedAndroidKey
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: '0', delayedAndroidKey: null },
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: Number.NaN, delayedAndroidKey: null },
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: Number.POSITIVE_INFINITY, delayedAndroidKey: null },
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: -1, delayedAndroidKey: 123 },
-    { flush: () => { badFlushCalls += 1; return true; }, delayedFlush: -1, delayedAndroidKey: true },
-  ];
-  for (const observer of badObservers) {
-    assert.equal(flushCm6Observer({ observer }), false);
-  }
-  assert.equal(badFlushCalls, 0);
-
-  // Active delayedFlush (>= 0, including 0) returns true without calling flush().
-  let deferredFlushCalls = 0;
-  assert.equal(
-    flushCm6Observer({
-      observer: {
-        delayedFlush: 0,
-        delayedAndroidKey: null,
-        flush() { deferredFlushCalls += 1; return false; },
-      },
-    }),
-    true,
-  );
-  assert.equal(
-    flushCm6Observer({
-      observer: {
-        delayedFlush: 42,
-        delayedAndroidKey: null,
-        flush() { deferredFlushCalls += 1; return false; },
-      },
-    }),
-    true,
-  );
-  // Active delayedAndroidKey returns true without calling flush().
-  assert.equal(
-    flushCm6Observer({
-      observer: {
-        delayedFlush: -1,
-        delayedAndroidKey: { key: 'Enter', keyCode: 13, force: true },
-        flush() { deferredFlushCalls += 1; return false; },
-      },
-    }),
-    true,
-  );
-  assert.equal(deferredFlushCalls, 0);
-
-  // Idle observer calls flush() bound to observer; returns false when flushed or still idle.
-  let boundCorrectly = false;
-  let flushCalls = 0;
-  const idleObserver = {
-    delayedFlush: -1,
-    delayedAndroidKey: null,
-    flush() {
-      boundCorrectly = this === idleObserver;
-      flushCalls += 1;
-      return true;
-    },
-  };
-  assert.equal(flushCm6Observer({ observer: idleObserver }), false);
-  assert.equal(boundCorrectly, true);
-  assert.equal(flushCalls, 1);
-
-  // flush() returning false while still idle returns false.
-  const idleFalseObserver = {
-    delayedFlush: -1,
-    delayedAndroidKey: null,
-    flush() { return false; },
-  };
-  assert.equal(flushCm6Observer({ observer: idleFalseObserver }), false);
-
-  // flush() returning false after scheduling delayedFlush or delayedAndroidKey returns true.
-  const schedulesDelayed = {
-    delayedFlush: -1,
-    delayedAndroidKey: null,
-    flush() {
-      this.delayedFlush = 9;
-      return false;
-    },
-  };
-  assert.equal(flushCm6Observer({ observer: schedulesDelayed }), true);
-
-  const schedulesAndroidKey = {
-    delayedFlush: -1,
-    delayedAndroidKey: null,
-    flush() {
-      this.delayedAndroidKey = { key: 'Backspace', keyCode: 8, force: false };
-      return false;
-    },
-  };
-  assert.equal(flushCm6Observer({ observer: schedulesAndroidKey }), true);
-
-  // Verify the locked @codemirror/view release still exposes the expected DOMObserver contract.
-  const cm6Pkg = JSON.parse(readFileSync(fileURLToPath(new URL('../node_modules/@codemirror/view/package.json', import.meta.url)), 'utf8'));
-  const cm6Bundle = readFileSync(fileURLToPath(new URL('../node_modules/@codemirror/view/dist/index.js', import.meta.url)), 'utf8');
-  assert.match(cm6Pkg.version, /^6\./u);
-  assert.match(cm6Bundle, /this\.delayedFlush\s*=\s*-1\b/u);
-  assert.match(cm6Bundle, /this\.delayedAndroidKey\s*=\s*null\b/u);
-  assert.match(cm6Bundle, /flush\(readSelection\s*=\s*true\)\s*\{[\s\S]{0,400}if\s*\(this\.delayedFlush\s*>=\s*0\s*\|\|\s*this\.delayedAndroidKey\)\s*return\s+false;/u);
 });
 
 test('buildWorkspaceHighlights distinguishes null (deferred stale/out-of-order) from [] (quick mode or genuinely empty)', () => {
@@ -1818,11 +1499,10 @@ test('scalar/UTF-16 helpers round-trip astral emoji, lone surrogates, and >256-s
     for (let s = 0; s <= scalars.length; s += 1) {
       const refUtf16 = scalars.slice(0, s).join('').length;
       assert.equal(scalarToUtf16(text, s), refUtf16);
-      assert.equal(scalarToRawUtf16(text, s), refUtf16);
       assert.equal(utf16ToScalar(text, refUtf16), s);
     }
-    assert.equal(scalarToRawUtf16(text, -1), null);
-    assert.equal(scalarToRawUtf16(text, scalars.length + 1), null);
+    assert.equal(scalarToUtf16(text, -1), null);
+    assert.equal(scalarToUtf16(text, scalars.length + 1), null);
     assert.equal(utf16ToScalar(text, -1), null);
     assert.equal(utf16ToScalar(text, text.length + 1), null);
     assert.equal(utf16Span(text, 0, 0), null);
@@ -1832,77 +1512,34 @@ test('scalar/UTF-16 helpers round-trip astral emoji, lone surrogates, and >256-s
   }
 });
 
-test('blank SSE translation runs emit incremental target splices that project cleanly onto CodeMirror from an empty document', async () => {
-  const source = '🌙今汐出发。\n\n长离应战。\n\n声骸共鸣。';
-  const seg1Start = 0;
-  const seg1End = Array.from('🌙今汐出发。').length;
-  const seg2Start = Array.from('🌙今汐出发。\n\n').length;
-  const seg2End = seg2Start + Array.from('长离应战。').length;
-  const seg3Start = Array.from('🌙今汐出发。\n\n长离应战。\n\n').length;
-  const seg3End = Array.from(source).length;
-
-  const events = [
-    `event: start\ndata: ${JSON.stringify({ request_id: 'req-blank-1', direction: 'en', units: 3, remaining: 3 })}\n\n`,
-    `event: segment\ndata: ${JSON.stringify({ start: seg1Start, end: seg1End, core_start: seg1Start, core_end: seg1End, text: '🌙Jinhsi departs.', kind: 'llm', dictionary_miss: false })}\n\n`,
-    `event: segment\ndata: ${JSON.stringify({ start: seg2Start, end: seg2End, core_start: seg2Start, core_end: seg2End, text: 'Changli answers.', kind: 'llm', dictionary_miss: false })}\n\n`,
-    `event: segment\ndata: ${JSON.stringify({ start: seg3Start, end: seg3End, core_start: seg3Start, core_end: seg3End, text: 'Echo resonates.', kind: 'llm', dictionary_miss: false })}\n\n`,
-    `event: complete\ndata: ${JSON.stringify({ status: 'done', usage: { model_calls: 1 } })}\n\n`,
-  ];
-
-  const encoder = new TextEncoder();
-  const doc = createWorkbenchController({
-    initialMode: 'manuscript',
-    initialCapabilities: ['document-translation-v1'],
-    streamPost: async () => new Response(new ReadableStream({
-      start(controller) {
-        for (const frame of events) controller.enqueue(encoder.encode(frame));
-        controller.close();
-      },
-    }), { status: 200, headers: { 'content-type': 'text/event-stream' } }),
-  });
-
-  doc.editText('source', source);
-  const writes = [];
-  let domDoc = '';
-  let priorText = '';
-  const unsubscribe = doc.subscribe(() => {
-    const snap = doc.getSnapshot();
-    if (snap.draft.target === priorText) return;
-    const write = snap.editorWrite;
-    assert.ok(write?.edits.target?.length, 'blank SSE segment must emit incremental target splices');
-    assert.equal(write.base.target, priorText);
-    const at = offsets(write.base.target);
-    const changes = [];
-    for (const { start, oldEnd, inserted } of changesOf(write.edits.target, snap.draft.target) ?? []) {
-      changes.push({ from: at.unit(start), to: at.unit(oldEnd), insert: inserted });
-    }
-    assert.equal(changes.length, 1);
-    const { from, to, insert } = changes[0];
-    assert.ok(from >= 0 && to >= from && to <= domDoc.length);
-    const prevLen = domDoc.length;
-    domDoc = domDoc.slice(0, from) + insert + domDoc.slice(to);
-    assert.equal(domDoc, snap.draft.target);
-    writes.push({ from, to, prevLen, inserted: insert });
-    priorText = snap.draft.target;
-  });
-
-  await doc.startTranslateRun();
-  for (let i = 0; i < 40 && doc.getSnapshot().run.phase !== 'done'; i += 1) {
-    await new Promise(resolve => setTimeout(resolve, 10));
-  }
-  unsubscribe();
-
-  assert.equal(doc.getSnapshot().run.phase, 'done');
-  assert.equal(writes.length, 3);
-  assert.deepEqual(writes[0], { from: 0, to: 0, prevLen: 0, inserted: '🌙Jinhsi departs.' });
-  // Segments 2 and 3 append incrementally at the previous end instead of replacing [0, prevLen].
-  assert.equal(writes[1].from, writes[1].prevLen);
-  assert.equal(writes[1].to, writes[1].prevLen);
-  assert.equal(writes[1].inserted, '\n\nChangli answers.');
-  assert.equal(writes[2].from, writes[2].prevLen);
-  assert.equal(writes[2].to, writes[2].prevLen);
-  assert.equal(writes[2].inserted, '\n\nEcho resonates.');
-  assert.equal(domDoc, '🌙Jinhsi departs.\n\nChangli answers.\n\nEcho resonates.');
+test('native undo and redo replay the typed occurrence and grouped scalar ranges in CodeMirror', () => {
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const base = '🌙aaaa🌙b';
+  doc.editText('source', base);
+  const replay = (expected, ranges) => {
+    const { editorSplices: { base, edits }, draft } = doc.getSnapshot();
+    assert.ok(edits.every(e => e.side === 'source'));
+    const state = EditorState.create({ doc: base.source });
+    const changes = state.changes(editorChanges(base.source, edits));
+    const actual = [];
+    changes.iterChanges((from, to, _a, _b, text) => actual.push([from, to, text.toString()]));
+    assert.deepEqual(actual, ranges);
+    assert.equal(changes.apply(state.doc).toString(), expected);
+    assert.equal(draft.source, expected);
+  };
+  doc.editText('source', '🌙aaaaa🌙b', { typed: { base, ranges: [{ from: 2, to: 2, insert: 'a' }] } });
+  doc.undo();
+  replay(base, [[2, 3, '']]);
+  doc.redo();
+  replay('🌙aaaaa🌙b', [[2, 2, 'a']]);
+  doc.undo();
+  doc.editText('source', '🌙🌙aa🌙!', { typed: { base, ranges: [
+    { from: 2, to: 4, insert: '🌙' }, { from: 8, to: 9, insert: '!' },
+  ] } });
+  doc.undo();
+  replay(base, [[2, 4, 'aa'], [8, 9, 'b']]);
+  doc.redo();
+  replay('🌙🌙aa🌙!', [[2, 4, '🌙'], [8, 9, '!']]);
   doc.dispose();
 });
 

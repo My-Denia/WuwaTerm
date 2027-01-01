@@ -2,7 +2,7 @@
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
 import { hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
-import type { HistoryGroup } from './ownership.ts';
+import type { HistoryGroup, Splice } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -142,7 +142,7 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
  * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint; splices?: DraftEditSplices };
+export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
 export function undoEntry(state: WorkbenchSnapshot, serial: number | undefined, replacedDocument = false): UndoEntry {
   const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = state;
   return {
@@ -297,7 +297,7 @@ export type WorkbenchSnapshot = {
   sourceRevision: number;
   targetRevision: number;
   /** Only for projecting a command into a still-mounted editor. Never saved. */
-  editorWrite?: { base: Draft; edits: DraftEditSplices; undo?: boolean };
+  editorSplices?: { base: Draft; edits: readonly Splice[] };
   resetSignal: number;
   documentEpoch: number;
   generation: number;

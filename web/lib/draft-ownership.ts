@@ -1,4 +1,4 @@
-import { scalarLength, type TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './text-offsets.js';
 import {
   Document, edit, offsets, plan, strip, translation_of,
   type HistoryGroup, type Notice, type Splice, type SeedUnit,
@@ -129,6 +129,12 @@ export function changeOf(splice: { start: number; oldEnd: number; newEnd: number
 function splices(side: Side, changes: readonly TextChange[]): Splice[] {
   return Array.from(changes, ({ start, oldEnd, inserted, transfer, pasted, inferred }) =>
     ({ side, start, end: oldEnd, text: inserted, transfer, pasted, inferred })).reverse();
+}
+
+/** Forward writers report simultaneous ranges. The journal replays sequential edits. */
+export function editorSplices(base: Draft, after: Draft, changes: DraftEditSplices) {
+  return { base, edits: (['source', 'target'] as const).flatMap(side =>
+    splices(side, changesOf(changes[side], after[side]) ?? [])) };
 }
 
 export function edited(doc: Document, side: Side, changes: readonly TextChange[]) {

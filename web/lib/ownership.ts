@@ -1,7 +1,7 @@
 // Native history owns the units. A document view names one journal position.
 import { manuscriptKernel } from './editor-kernel.js';
 import type { ManuscriptInfo, ManuscriptSessionHandle, ManuscriptStats, ManuscriptStep } from './wasm/index.mjs';
-import { offsets } from './editor-coords.ts';
+import { offsets } from './text-offsets.js';
 import { scalarOffset, type Splice as ReviewEdit } from './workbench-model.ts';
 export { offsets };
 
@@ -119,8 +119,8 @@ export class Document {
     if (!handle) throw new Error('Closed manuscript');
     if (owner.step === step && !this.current) throw new Error('Stale manuscript revision');
     if (owner.group !== group || owner.step !== step) owner.group?.end?.();
-    if (owner.step > step) owner.step = handle.undoTo(step).step_id;
-    if (owner.step < step) owner.step = handle.redoTo(step).step_id;
+    const restored = owner.step > step ? handle.undoTo(step) : owner.step < step ? handle.redoTo(step) : undefined;
+    if (restored) owner.step = restored.step_id;
     if (owner.step !== step) throw new Error('Unreachable manuscript revision');
     owner.revision = this.revision;
     // A user edit interrupts a stream. Its next delivery starts another step.
@@ -134,6 +134,7 @@ export class Document {
         handle.endGroup();
       };
     }
+    return restored?.splices ?? [];
   }
 
   static open(source: string, target: string, fields: { state?: object; [key: string]: unknown }) {
