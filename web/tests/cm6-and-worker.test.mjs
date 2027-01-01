@@ -24,11 +24,11 @@ import {
   WORKER_OFFLOAD_CHAR_THRESHOLD,
 } from '../lib/canonical-worker-client.ts';
 import { canonicalOf, createWorkbenchController, EMPTY_DRAFT } from '../lib/workbench-controller.ts';
-import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
+import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
 import { sha256Hex } from '../lib/review-report.js';
 import { reconcileSemanticDecisions } from '../lib/semantic-decisions.js';
 import { semanticIssueId } from '../lib/semantic-review.js';
-import { emptySemantic } from '../lib/semantic-state.js';
+import { emptySemantic, issueStatus } from '../lib/semantic-state.js';
 import { paragraphProtectionOf, protectedParagraphs } from '../lib/workbench-protection.ts';
 import { fixture as manuscriptFixture } from './fixtures/manuscript.mjs';
 
@@ -444,7 +444,55 @@ test('corrupted v8 CRLF translation_state failing original decode is discarded i
   doc.dispose();
 });
 
-test('v2 CRLF+LF dual semantic_decisions differing only by line endings do not collide on save() and retain both decisions', async () => {
+test('v7 mixed CRLF+LF workfile preserves confirmed paragraph protection on an LF paragraph sharing normalized text with an earlier CRLF paragraph', async () => {
+  const s1 = '甲一。\r\n甲二。', s2 = '乙一。\n乙二。';
+  const t1 = 'A\r\nB', t2 = 'A\nB';
+  const rawSource = `${s1}\n\n${s2}`;
+  const rawTarget = `${t1}\n\n${t2}`;
+  const v7 = JSON.stringify({
+    format: WORKFILE_FORMAT_V7,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: [
+      { source: { start: 0, end: s1.length, text: s1 }, target: { start: 0, end: t1.length, text: t1 } },
+      { source: { start: s1.length + 2, end: rawSource.length, text: s2 }, target: { start: t1.length + 2, end: rawTarget.length, text: t2 } },
+    ],
+    choices: [],
+    history: [],
+    semantic_decisions: [],
+    semantic_texts: [],
+    semantic_history: [],
+    segments: [],
+    segment_choice_history: [],
+    progress: { current: null, completed: [] },
+    review_features: [],
+    format_envelope: null,
+    paragraph_protection: [{
+      target_index: 1,
+      target_hash: sha256Hex(t2),
+      origin: 'confirmed',
+      source_hash: sha256Hex(s2),
+      direction: 'zh-en',
+    }],
+    entity_profiles: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'v7-mixed-eol-protection.json',
+    size: Buffer.byteLength(v7),
+    arrayBuffer: async () => Buffer.from(v7),
+  });
+  assert.equal(outcome.status, 'imported');
+  const saved = JSON.parse(doc.save().content);
+  assert.equal(saved.translation_state.units.length, 2);
+  assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
+  assert.equal(saved.translation_state.units[1].record.confirmed, 'zh-en');
+  doc.dispose();
+});
+
+test('v2 CRLF+LF dual semantic_decisions with live semantic_history preserve live ignored status across migration, save, and reopen', async () => {
   const rawSource = '甲一。\r\n\r\n甲二。';
   const rawTarget = 'One.\r\n\r\nTwo.';
   const lfSource = '甲一。\n\n甲二。';
@@ -503,7 +551,47 @@ test('v2 CRLF+LF dual semantic_decisions differing only by line endings do not c
       { revision: lfSrcRev, text: lfSource },
       { revision: lfTgtRev, text: lfTarget },
     ],
-    semantic_history: [],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-dual-eol',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfIssueId,
+            fingerprint,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfSpanS,
+            target_span: crlfSpanT,
+            source_excerpt: crlfSpanS.text,
+            target_excerpt: crlfSpanT.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
   });
 
   const doc = createWorkbenchController({ onPoolRefresh: () => {} });
@@ -513,15 +601,28 @@ test('v2 CRLF+LF dual semantic_decisions differing only by line endings do not c
     arrayBuffer: async () => Buffer.from(v2),
   });
   assert.equal(outcome.status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.semantic.placed.length, 1);
+  // Live CRLF `ignored` decision must own the migrated report, never hijacked by the historical LF `accepted` decision.
+  assert.equal(issueStatus(snap.semantic, snap.semantic.placed[0]).status, 'ignored');
   const savedArtifact = doc.save();
   assert.notEqual(savedArtifact, null, 'save() must not fail with workfile_duplicate_choices');
   assert.equal(doc.getSnapshot().error, null);
   const saved = JSON.parse(savedArtifact.content);
   assert.equal(saved.semantic_decisions.length, 2);
   assert.deepEqual(saved.semantic_decisions.map(d => d.decision).sort(), ['accepted', 'ignored']);
-  // Original raw CRLF texts remain backed in semantic_texts for the non-merged ignored decision.
-  assert.ok(saved.semantic_texts.some(t => t.revision === rawSrcRev && t.text === rawSource));
-  assert.ok(saved.semantic_texts.some(t => t.revision === rawTgtRev && t.text === rawTarget));
+  // Reopening the saved file must still report `ignored` for the live issue and retain both decisions.
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'reopened-dual-eol.json',
+    size: Buffer.byteLength(savedArtifact.content),
+    arrayBuffer: async () => Buffer.from(savedArtifact.content),
+  })).status, 'imported');
+  const reopenedSnap = reopened.getSnapshot();
+  assert.equal(reopenedSnap.semantic.placed.length, 1);
+  assert.equal(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, 'ignored');
+  assert.equal(reopenedSnap.semantic.decisions.length, 2);
+  reopened.dispose();
   doc.dispose();
 });
 
