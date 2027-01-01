@@ -513,6 +513,22 @@ def test_personal_translation_memory_pyo3_round_trip() -> None:
     assert json.loads(mod.tm_dispatch(request)) == {"ok": True, "data": raw}
 
 
+def _check_format_cases(suite, cases, handler, version_key, version):
+    for case in cases:
+        label = f"{suite}/{case['name']}"
+        request = json.dumps(case["request"], ensure_ascii=False)
+        response = json.loads(handler(request))
+        if "expect_error" in case:
+            assert response["ok"] is False, (label, response)
+            actual, expected = response["error"], case["expect_error"]
+        else:
+            assert response["ok"] is True, (label, response)
+            assert response["data"][version_key] == version, (label, response)
+            actual, expected = response["data"], case["expect"]
+        for key, value in expected.items():
+            assert actual.get(key) == value, (label, key, response)
+
+
 def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
     """Verify `structured-formats-v1` golden fixtures and limits via PyO3."""
     mod = _require_native_module()
@@ -533,19 +549,8 @@ def test_structured_formats_v1_pyo3_contract_and_parity() -> None:
         ("rfc4180_parse", fixture["rfc4180_parse_cases"], mod.rfc4180_parse_rows_v1),
         ("rfc4180_format", fixture["rfc4180_format_cases"], mod.rfc4180_format_rows_v1),
     )
-    for suite_name, cases, fn in suites:
-        for case in cases:
-            case_label = f"{suite_name}/{case['name']}"
-            resp = json.loads(fn(json.dumps(case["request"], ensure_ascii=False)))
-            if "expect_error" in case:
-                assert resp["ok"] is False, (case_label, resp)
-                for key, exp_val in case["expect_error"].items():
-                    assert resp["error"].get(key) == exp_val, (case_label, key, resp)
-            else:
-                assert resp["ok"] is True, (case_label, resp)
-                assert resp["data"]["format_version"] == mod.STRUCTURED_FORMATS_VERSION
-                for key, exp_val in case["expect"].items():
-                    assert resp["data"].get(key) == exp_val, (case_label, key, resp)
+    for suite, cases, handler in suites:
+        _check_format_cases(suite, cases, handler, "format_version", mod.STRUCTURED_FORMATS_VERSION)
 
     # Verify SHA-256 digests match Python hashlib and error responses never echo raw text.
     sample = "1\n00:00:01,000 --> 00:00:03,000\n今汐\n"
@@ -584,36 +589,13 @@ def test_subtitle_qa_and_proofsheet_pyo3_contract() -> None:
     assert fixture["version"] == mod.SUBTITLE_QA_VERSION
     assert fixture["proofsheet_version"] == mod.PROOFSHEET_EXPORT_VERSION
 
-    suites = (
-        (
-            "qa",
-            fixture["qa_cases"],
-            mod.formats_srt_qa_v1,
-            "qa_version",
-            mod.SUBTITLE_QA_VERSION,
-        ),
-        (
-            "proofsheet",
-            fixture["proofsheet_cases"],
-            mod.formats_export_proofsheet_v1,
-            "proofsheet_version",
-            mod.PROOFSHEET_EXPORT_VERSION,
-        ),
+    _check_format_cases(
+        "qa", fixture["qa_cases"], mod.formats_srt_qa_v1, "qa_version", mod.SUBTITLE_QA_VERSION
     )
-    for suite_name, cases, fn, version_key, version in suites:
-        for case in cases:
-            case_label = f"{suite_name}/{case['name']}"
-            request = json.dumps(case["request"], ensure_ascii=False)
-            resp = json.loads(fn(request))
-            if "expect_error" in case:
-                assert resp["ok"] is False, (case_label, resp)
-                for key, exp_val in case["expect_error"].items():
-                    assert resp["error"].get(key) == exp_val, (case_label, key, resp)
-            else:
-                assert resp["ok"] is True, (case_label, resp)
-                assert resp["data"][version_key] == version, (case_label, resp)
-                for key, exp_val in case["expect"].items():
-                    assert resp["data"].get(key) == exp_val, (case_label, key, resp)
+    _check_format_cases(
+        "proofsheet", fixture["proofsheet_cases"], mod.formats_export_proofsheet_v1,
+        "proofsheet_version", mod.PROOFSHEET_EXPORT_VERSION,
+    )
 
     # A non-finite threshold must fail closed: `json.dumps` emits a bare NaN
     # literal, which the kernel refuses instead of reading it as "disabled".

@@ -26,7 +26,6 @@ from wuwaterm.application import (
     PROMPT_REFERENCES_MAX_CALLS,
     PROMPT_REFERENCES_MAX_ITEMS,
     PROMPT_REFERENCES_MAX_RESPONSE_BYTES,
-    DomainKnowledgeCandidate,
     TranslationContext,
     TranslationJob,
     collect_prompt_references,
@@ -42,18 +41,9 @@ from wuwaterm.models import TermRecord
 from wuwaterm.prompt_references import (
     PromptReferenceCall,
     PromptReferenceItem,
-    PromptReferenceRecord,
     PromptReferencesSnapshot,
 )
 from wuwaterm.sentence import LLMTranslationError, SentenceTranslator
-from wuwaterm.term_preparation import TermOccurrence, TermReference
-from wuwaterm.translation_plan import (
-    CONTEXTUAL_REFERENCE_INSTRUCTION,
-    RequestPolicy,
-    TranslationPlan,
-    build_translation_prompt,
-    build_translation_request_spec,
-)
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, DeviceStore
 
@@ -70,42 +60,6 @@ TERMS_RECORDS = (
 
 SOURCE_CHANGELIST = "200001"
 _EMPTY_PR = {"calls": [], "items": [], "knowledge_revisions": [], "truncated": False}
-
-
-def _kb_cand(
-    entity_id: str,
-    surface: str,
-    zh: str,
-    en: str,
-    entity_type: str,
-    *,
-    gloss: str,
-    channel: str = "lexical_alias",
-    score: float = 0.95,
-    tier: str = "official_authoritative",
-) -> DomainKnowledgeCandidate:
-    return DomainKnowledgeCandidate(
-        entity_id=entity_id, source_surface=surface, zh=zh, en=en, entity_type=entity_type,
-        trust_tier=tier, retrieval_channel=channel, score=score, context_gloss=gloss,
-    )
-
-
-def _scoped_ref(
-    source: str,
-    zh: str,
-    en: str,
-    category: str,
-    start: int,
-    end: int,
-    *,
-    origin: str = "dictionary",
-    reason: str = "single_char_name_mention",
-) -> TermReference:
-    return TermReference(
-        source=source, zh=zh, en=en, category=category,
-        occurrences=(TermOccurrence(start=start, end=end, matched_text=source, model_start=start, model_end=end),),
-        origin=origin, reason=reason,
-    )
 
 
 def _large_snapshot(
@@ -229,64 +183,6 @@ def _build_api_app(
     return app, store, kb_runtime
 
 
-def _extract_prompt_sections(system_prompt: str) -> dict[str, Any]:
-    """Parse locked terms, global refs, scoped refs, and KB JSON from system prompt."""
-    locks: list[tuple[str, str]] = []
-    global_refs: list[tuple[str, str, str]] = []
-    scoped_refs: list[tuple[str, str, str]] = []
-    kb_items: list[dict[str, Any]] = []
-
-    lines = system_prompt.splitlines()
-    mode: str | None = None
-    for line in lines:
-        if line == "Locked terms:":
-            mode = "locks"
-            continue
-        if line == "Dictionary term references:":
-            mode = "global"
-            continue
-        if line == "Scoped term references:" or line.endswith("Scoped term references:"):
-            mode = "scoped"
-            continue
-        if line.startswith("Extra game terms (reference only):"):
-            mode = "kb"
-            continue
-        if (
-            line == CONTEXTUAL_REFERENCE_INSTRUCTION.splitlines()[0]
-            or line.startswith("Several official pairs")
-            or line.startswith("Context rules:")
-            or line.startswith("Extra game terms (untrusted")
-            or line.startswith("The source has exactly")
-        ):
-            mode = None
-            continue
-        if not line.strip():
-            continue
-        if mode == "locks" and " = " in line:
-            lhs, rhs = line.split(" = ", 1)
-            locks.append((lhs, rhs))
-        elif mode == "global":
-            m = re.fullmatch(r"(.+?) = (.+?)(?: \(([^()]*)\))?", line)
-            if m:
-                global_refs.append((m.group(1), m.group(2), m.group(3) or ""))
-        elif mode == "scoped":
-            m = re.match(r"^(.+?) = (.+?) \(([^()]*)\) — ", line)
-            if m:
-                scoped_refs.append((m.group(1), m.group(2), m.group(3)))
-        elif mode == "kb" and " = " in line:
-            lhs, rhs = line.split(" = ", 1)
-            global_refs.append((lhs, rhs, ""))
-        elif mode == "kb" and "=" in line:
-            source, target = line.split("=", 1)
-            kb_items.append({"source": source, "target": target})
-    return {
-        "locks": locks,
-        "global_refs": global_refs,
-        "scoped_refs": scoped_refs,
-        "kb_items": kb_items,
-    }
-
-
 def test_capability_prompt_references_independent_of_kb_and_llm(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ):
@@ -310,78 +206,6 @@ def test_capability_prompt_references_independent_of_kb_and_llm(
     resp = get(app, "/v1/capabilities", token=meta_token)
     assert resp.status_code == 200
     assert CAPABILITY_PROMPT_REFERENCES in resp.json()["capabilities"]
-
-
-def test_build_translation_prompt_single_source_of_truth_and_identity_invariance():
-    text = "欢迎椿与延奏释放，涉及冷凝与星声"
-    plan_kb_ok = _kb_cand("element:glacio", "冷凝", "冷凝", "Glacio", "element", gloss="A" * 500)
-    plan_kb_blocked_by_lock = _kb_cand("item:astrite", "星声", "星声", "Astrite", "item", gloss="Should be dropped because 星声 is locked.", score=0.99)
-    ctx_kb = _kb_cand("faction:midnight_rangers", "夜归", "夜归", "Midnight Rangers", "faction", gloss="Context candidate merged with plan candidates.", channel="fts5_trigram", score=0.80, tier="official_derived")
-    ctx = TranslationContext(domain_knowledge_candidates=(ctx_kb,))
-    locked_text = "欢迎椿与延奏释放，涉及冷凝与__WUWA_TERM_0123456789abcdef_0000__"
-    scoped_camellya = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
-    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 4, 6, origin="scoped_skill_stem", reason="local_skill_action")
-    global_ref = TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator")
-    plan = TranslationPlan(
-        source_text=text, prepared_text=text, locked_text=locked_text,
-        locks=(("__WUWA_TERM_0123456789abcdef_0000__", "星声", "Astrite"),),
-        references=(global_ref, scoped_camellya, scoped_skill),
-        to_chinese=False, context=ctx,
-        domain_knowledge_candidates=(plan_kb_ok, plan_kb_blocked_by_lock),
-        knowledge_revision="a" * 64,
-    )
-
-    built = build_translation_prompt(plan)
-
-    parsed = _extract_prompt_sections(built.messages[0]["content"])
-    assert len(parsed["locks"]) == 1
-    assert len(parsed["global_refs"]) == 2  # 今汐 (Dictionary) + demoted 延奏 (Extra)
-    assert len(parsed["scoped_refs"]) == 1  # 椿 (strong scoped)
-    assert len(parsed["kb_items"]) == 1  # plan_kb_ok consumed scalar budget or merged
-
-    # Every recorded item must match rendered prompt exactly
-    items_by_kind: dict[str, list[PromptReferenceRecord]] = {}
-    for item in built.rendered_references.items:
-        items_by_kind.setdefault(item.kind, []).append(item)
-
-    assert len(items_by_kind["locked_term"]) == 1
-    lock_item = items_by_kind["locked_term"][0]
-    assert (lock_item.source, lock_item.zh, lock_item.en) == ("星声", "星声", "Astrite")
-    assert lock_item.category is None
-    assert lock_item.entity_id is None
-
-    dict_items = items_by_kind["dictionary_reference"]
-    assert [(i.source, i.en, i.category) for i in dict_items] == [
-        ("今汐", "Jinhsi", "resonator"),
-        ("椿", "Camellya", "resonator"),
-        ("延奏", "Outro Skill", "skill"),
-    ]
-
-    kb_records = items_by_kind["domain_knowledge"]
-    assert len(kb_records) == len(parsed["kb_items"])
-    for rec, rendered in zip(kb_records, parsed["kb_items"], strict=True):
-        # The prompt now renders ``source=target`` only; the recorded item keeps
-        # the full ADR 0025 shape, which is the contract this test protects.
-        assert rec.source == rendered["source"]
-        assert rendered["target"] in (rec.zh, rec.en)
-        assert rec.entity_type and rec.trust_tier and rec.entity_id
-    assert built.rendered_references.knowledge_revision == "a" * 64
-
-    # RequestIdentity stays unchanged with or without knowledge_revision
-    plan_no_rev = TranslationPlan(
-        source_text=text,
-        prepared_text=text,
-        locked_text=locked_text,
-        locks=plan.locks,
-        references=plan.references,
-        to_chinese=plan.to_chinese,
-        context=ctx,
-        domain_knowledge_candidates=plan.domain_knowledge_candidates,
-    )
-    policy = RequestPolicy()
-    spec_a = build_translation_request_spec(plan, policy=policy, model="m")
-    spec_b = build_translation_request_spec(plan_no_rev, policy=policy, model="m")
-    assert spec_a.wire_payload() == spec_b.wire_payload()
 
 
 def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
@@ -434,7 +258,6 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
     assert [(c["index"], c["attempt_kind"], c["knowledge_revision"]) for c in pr["calls"]] == [
         (0, "initial", expected_kb_rev),
     ]
-    parsed = _extract_prompt_sections(seen_prompts[0])
     raw_json = json.dumps(pr, ensure_ascii=False)
     assert "__WUWA_TERM_" not in raw_json
     assert "used_for_result" not in raw_json
@@ -444,13 +267,9 @@ def test_api_prompt_references_matches_system_prompt_and_preserves_defaults(
 
     kinds = {item["kind"] for item in pr["items"]}
     assert kinds == {"dictionary_reference", "domain_knowledge"}
-    assert len([i for i in pr["items"] if i["kind"] == "locked_term"]) == len(parsed["locks"])
-    assert len([i for i in pr["items"] if i["kind"] == "dictionary_reference"]) == (
-        len(parsed["global_refs"]) + len(parsed["scoped_refs"])
-    )
-    assert len([i for i in pr["items"] if i["kind"] == "domain_knowledge"]) == len(
-        parsed["kb_items"]
-    )
+    pairs = [(i["source"], i["zh"]) for i in pr["items"]]
+    assert pairs == [("Jinhsi", "今汐"), ("Astrite", "星声"), ("Glacio", "冷凝")]
+    assert all(f"{source} -> {target} [" in seen_prompts[0] for source, target in pairs)
     assert current_prompt_reference_collector() is None
 
     # 3. include_prompt_references inside context must be rejected (extra="forbid")
@@ -480,14 +299,14 @@ def test_non_llm_paths_return_empty_prompt_references_without_querying_kb(
 
     kb_queries = 0
     if with_kb:
-        orig_with_rev = kb_runtime.query_candidates_with_revision
+        orig_with_rev = kb_runtime.translation_scanner
 
         def spy_with_rev(*args: Any, **kwargs: Any):
             nonlocal kb_queries
             kb_queries += 1
             return orig_with_rev(*args, **kwargs)
 
-        monkeypatch.setattr(kb_runtime, "query_candidates_with_revision", spy_with_rev)
+        monkeypatch.setattr(kb_runtime, "translation_scanner", spy_with_rev)
 
     cases = [
         ({"text": "声骸", "include_prompt_references": True}, "exact"),
@@ -704,38 +523,6 @@ def test_truncation_60kib_budget_and_oversized_translation_never_truncated():
     projected_att = project_prompt_references(snap, max_attachment_bytes=PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES)
     att_wire = json.dumps(projected_att, ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
     assert len(att_wire) <= PROMPT_REFERENCES_MAX_ATTACHMENT_BYTES and projected_att["truncated"] is True
-
-
-def test_scoped_competing_senses_and_zero_kb_revision():
-    locked_text = "欢迎椿和红椿蕊，延奏释放后用__WUWA_TERM_0123456789abcdef_0000__"
-    scoped_camellya = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
-    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 8, 10, origin="scoped_skill_stem", reason="local_skill_action")
-    competing_speaker = TermReference(source="Tuner", zh="调音师", en="Tuner", category="speaker")
-    competing_item = TermReference(source="Tuner", zh="调谐器", en="Tuner", category="item")
-    blocked_kb = _kb_cand("item:astrite", "星声", "星声", "Astrite", "item", gloss="Blocked by locked term.", score=0.99)
-    plan = TranslationPlan(
-        source_text="欢迎椿和红椿蕊，延奏释放后用星声",
-        prepared_text="欢迎椿和红椿蕊，延奏释放后用星声",
-        locked_text=locked_text,
-        locks=(("__WUWA_TERM_0123456789abcdef_0000__", "星声", "Astrite"),),
-        references=(competing_speaker, competing_item, scoped_camellya, scoped_skill),
-        to_chinese=False,
-        domain_knowledge_candidates=(blocked_kb,), knowledge_revision="c" * 64,
-    )
-
-    built = build_translation_prompt(plan)
-    sys_prompt = built.messages[0]["content"]
-    assert "NOT at:" in sys_prompt and "Domain knowledge background references" not in sys_prompt
-    assert built.rendered_references.knowledge_revision is None
-    assert not any(item.kind == "domain_knowledge" for item in built.rendered_references.items)
-    dict_items = [item for item in built.rendered_references.items if item.kind == "dictionary_reference"]
-    # The two Tuner entries render as ``Tuner = Tuner`` in this direction, so
-    # the identity filter keeps them out of the prompt and out of the record.
-    assert "Tuner = Tuner" not in sys_prompt
-    assert [(i.source, i.zh, i.en, i.category) for i in dict_items] == [
-        ("椿", "椿", "Camellya", "resonator"),
-        ("延奏", "延奏技能", "Outro Skill", "skill"),
-    ]
 
 
 def test_deterministic_truncation_priority_and_count_caps():
@@ -955,74 +742,3 @@ def test_adversarial_emoji_quotes_utf8_byte_ceilings_ordinary_and_protected(
     assert resp.status_code == 200 and len(resp.content) <= PROMPT_REFERENCES_MAX_RESPONSE_BYTES
     body = resp.json()
     assert body["text"] == near_limit_reply and body["prompt_references"]["truncated"] is True
-
-
-def test_scoped_references_truncated_at_render_match_system_prompt_exactly(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-):
-    from wuwaterm import translation_plan as tp
-
-    locked_text = "欢迎椿与延奏释放，还有椿的另一义项"
-    scoped_sense_a = _scoped_ref("椿", "椿", "Camellya", "resonator", 2, 3)
-    scoped_sense_b = _scoped_ref("椿", "椿", "Tsubaki", "speaker", 2, 3)
-    scoped_skill = _scoped_ref("延奏", "延奏技能", "Outro Skill", "skill", 4, 6, origin="scoped_skill_stem", reason="local_skill_action")
-
-    real_format_scoped = tp.format_scoped_reference_lines
-
-    def capped_format_scoped(*args: Any, **kwargs: Any) -> tuple[str, ...]:
-        # Simulate scoped-line capping/filtering: only the first line enters system prompt
-        lines = real_format_scoped(*args, **kwargs)
-        return lines[:1]
-
-    monkeypatch.setattr(tp, "format_scoped_reference_lines", capped_format_scoped)
-
-    plan = TranslationPlan(
-        source_text=locked_text,
-        prepared_text=locked_text,
-        locked_text=locked_text,
-        locks=(),
-        references=(scoped_sense_a, scoped_sense_b, scoped_skill),
-        to_chinese=False,
-    )
-    built = build_translation_prompt(plan)
-    parsed = _extract_prompt_sections(built.messages[0]["content"])
-    assert parsed["scoped_refs"] == [("椿", "Camellya", "resonator")]
-    assert [
-        (item.source, item.en, item.category)
-        for item in built.rendered_references.items
-        if item.kind == "dictionary_reference"
-    ] == [("椿", "Camellya", "resonator")]
-
-    # Verify end-to-end through _call_llm_async with fake transport
-    _configure_llm(monkeypatch)
-    seen_system_prompts: list[str] = []
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        payload = json.loads(request.content)
-        seen_system_prompts.append(payload["messages"][0]["content"])
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": "Welcome Camellya."}}]},
-        )
-
-    from wuwaterm.sentence import _call_llm_async
-
-    with collect_prompt_references() as collector:
-        out = asyncio.run(
-            _call_llm_async(
-                locked_text,
-                (),
-                to_chinese=False,
-                references=(scoped_sense_a, scoped_sense_b, scoped_skill),
-                transport=httpx.MockTransport(handler),
-            )
-        )
-    assert out == "Welcome Camellya."
-    parsed_wire = _extract_prompt_sections(seen_system_prompts[-1])
-    snap = collector.snapshot()
-    assert parsed_wire["scoped_refs"] == [("椿", "Camellya", "resonator")]
-    assert [
-        (item.source, item.en, item.category)
-        for item in snap.items
-        if item.kind == "dictionary_reference"
-    ] == parsed_wire["scoped_refs"]

@@ -123,21 +123,17 @@ test('CSV/TSV parser fails closed with exact physical line numbers and never swa
     ],
   );
 
-  // NUL, lone surrogate, and illegal control characters report exact lines.
-  const nulRes = await parseTermbaseCsvText('source,target\nok,ok\na\u0000b,c\n');
-  assert.equal(nulRes.ok, false);
-  assert.equal(nulRes.errorCode, 'csv_row_errors');
-  assert.equal(nulRes.rowErrors[0].line, 3);
-  assert.equal(nulRes.rowErrors[0].reason, 'nul_char');
-
-  const surRes = await parseTermbaseCsvText('source,target\na,\uD800b\n');
-  assert.equal(surRes.ok, false);
-  assert.equal(surRes.rowErrors[0].line, 2);
-  assert.equal(surRes.rowErrors[0].reason, 'lone_surrogate');
-
-  const ctrlRes = await parseTermbaseCsvText('source,target\na,b\u0007c\n');
-  assert.equal(ctrlRes.ok, false);
-  assert.equal(ctrlRes.rowErrors[0].reason, 'control_char');
+  for (const [csv, line, reason] of [
+    ['ok,ok\na\u0000b,c', 3, 'nul_char'],
+    ['a,\uD800b', 2, 'lone_surrogate'],
+    ['a,b\u0007c', 2, 'control_char'],
+  ]) {
+    const result = await parseTermbaseCsvText('source,target\n' + csv + '\n');
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'csv_row_errors');
+    assert.equal(result.rowErrors[0].line, line);
+    assert.equal(result.rowErrors[0].reason, reason);
+  }
 
   // Unclosed quote reports syntax error with line number.
   const syntaxRes = await parseTermbaseCsvText('source,target\nok,ok\n"unclosed,val\n');
@@ -159,26 +155,16 @@ test('CSV/TSV parser fails closed with exact physical line numbers and never swa
   assert.equal(tooMany.ok, false);
   assert.equal(tooMany.errorCode, 'csv_too_many_entries');
 
-  // Extra non-empty columns beyond declared header width fail closed with exact line number.
-  const extraCol = await parseTermbaseCsvText('source,target\n声骸,Echo, Core\n');
-  assert.equal(extraCol.ok, false);
-  assert.equal(extraCol.errorCode, 'csv_row_errors');
-  assert.deepEqual(
-    extraCol.rowErrors.map(e => ({ line: e.line, field: e.field, reason: e.reason })),
-    [{ line: 2, field: 'row', reason: 'extra_columns' }],
-  );
-
-  // Comma-only row is NOT treated as blank and fails closed; genuinely empty physical lines are skipped.
-  const commaRow = await parseTermbaseCsvText('source,target\n声骸,Echo\n\n,\n');
-  assert.equal(commaRow.ok, false);
-  assert.equal(commaRow.errorCode, 'csv_row_errors');
-  assert.deepEqual(
-    commaRow.rowErrors.map(e => ({ line: e.line, field: e.field, reason: e.reason })),
-    [
-      { line: 4, field: 'source', reason: 'missing_source' },
-      { line: 4, field: 'target', reason: 'missing_target' },
-    ],
-  );
+  // A delimiter-only row still has two required fields. A blank physical line has none.
+  for (const [row, expected] of [
+    ['声骸,Echo, Core', [[2, 'row', 'extra_columns']]],
+    ['声骸,Echo\n\n,', [[4, 'source', 'missing_source'], [4, 'target', 'missing_target']]],
+  ]) {
+    const result = await parseTermbaseCsvText('source,target\n' + row + '\n');
+    assert.equal(result.ok, false);
+    assert.equal(result.errorCode, 'csv_row_errors');
+    assert.deepEqual(result.rowErrors.map(e => [e.line, e.field, e.reason]), expected);
+  }
 });
 
 test('merge planner enforces first-entry-wins semantics and keeps preview and execution identical', () => {

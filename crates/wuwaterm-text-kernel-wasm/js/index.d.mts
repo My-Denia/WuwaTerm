@@ -626,6 +626,11 @@ export interface ManuscriptOverview {
 }
 export interface ManuscriptStep {
   step_id: number;
+  tx_id: number;
+  evicted_tx_ids: number[];
+  truncated_tx_ids: number[];
+  can_undo: boolean;
+  can_redo: boolean;
   stats: ManuscriptStats;
   info: ManuscriptInfo;
   delta: {
@@ -670,6 +675,7 @@ export class ManuscriptSessionHandle {
   reviewKeysForRanges(ranges: readonly (readonly [ManuscriptSpan, ManuscriptSpan])[]): (string | null)[];
   undo(): ManuscriptStep;
   redo(): ManuscriptStep;
+  markStep(): ManuscriptStep;
   beginGroup(): null;
   endGroup(): null;
   stepUnit(side: ManuscriptSide, at: number, delta: number): null | {

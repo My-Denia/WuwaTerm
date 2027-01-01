@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import re
 
+from tests._product_test_helpers import translation_source
 import pytest
 
 from tests._product_test_helpers import ScriptedLlm, enable_llm_env
@@ -388,8 +389,9 @@ def test_a_retry_repeats_the_whole_request_and_keeps_names(tmp_path, short, html
     )
 
     def answer(_request, body, index):
-        user = body["messages"][-1]["content"]
-        (name,) = re.findall(r"__WUWA_TERM_[0-9a-f]+_[0-9]{4}__", user)
+        user = translation_source(body["messages"][-1]["content"])
+        assert "__WUWA_TERM_" not in user and "心" in user
+        name = "Hsin"
         edges = re.findall(r"__WUWA_HTML_[0-9a-f]+_[0-9]{4}__", user) or ["", ""]
         text = (
             "At dusk, <te href=1>the old lighthouse</te> is lit.\n\n"
@@ -423,10 +425,8 @@ def test_a_retry_repeats_the_whole_request_and_keeps_names(tmp_path, short, html
     assert "Tideheart" in first["messages"][0]["content"]
     assert second["messages"][0]["content"].startswith(first["messages"][0]["content"])
     assert second["messages"][1:] == first["messages"][1:]
-    # The draft is shown as the model wrote it, token included, or the model
-    # copies the restored name and the token goes missing.
     draft = second["messages"][0]["content"].rpartition("\nDraft: ")[2]
-    assert "__WUWA_TERM_" in draft
+    assert "Hsin" in draft and "__WUWA_TERM_" not in draft
     assert ("exactly 2 paragraphs" in draft) is short
 
 
@@ -553,7 +553,7 @@ def test_protected_structural_placeholders_are_not_body_tags(
 
 def test_protected_zh_en_tag_repair_keeps_word_spacing_for_names(tmp_path):
     def responder(_request, body, index):
-        user = body["messages"][-1]["content"]
+        user = translation_source(body["messages"][-1]["content"])
         token = re.search(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4}__", user).group(0)
         if index == 0:
             return f"At dusk, Meet {token}Jinhsi, the old lighthouse is lit."

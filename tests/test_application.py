@@ -431,9 +431,7 @@ def test_probe_database_rate_limiter_translator_budgets_and_error_codes(tmp_path
 def test_build_translator_uses_the_g4_translation_policy(sample_db):
     translator = build_translator(sample_db)
     try:
-        locked = translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        )
+        locked = translator._prepare_unit("Echo joins the team.", to_chinese=True).locked
     finally:
         translator.close_knowledge_reader()
     # All-soft guidance: an official en->zh term is a reference, not a lock.
@@ -453,9 +451,7 @@ def test_build_translator_with_explicit_llm_config_keeps_soft_en_zh(sample_db):
         ),
     )
     try:
-        assert translator._lock_terms_with_references(
-            "Echo joins the team.", to_chinese=True
-        ).locks == ()
+        assert translator._prepare_unit("Echo joins the team.", to_chinese=True).locked.locks == ()
     finally:
         translator.close_knowledge_reader()
 
@@ -465,14 +461,14 @@ def test_error_codes_are_lowercase_snake_case(code: str):
     assert code == code.lower() and code.replace("_", "").isalpha()
 
 
-def test_lowercase_resonator_name_reaches_the_pipeline_as_a_reference(monkeypatch, sample_db):
+def test_mixed_script_source_keeps_opposite_direction_names_visible(monkeypatch, sample_db):
     add_terms(sample_db, [TermRecord("resonator", "fixture", "1", "1", "维米拉", "Velmira")])
     service, translator = build_pair(sample_db)
     calls: list[tuple[str, object]] = []
     enable_mock_llm(monkeypatch, calls, lambda lt, _locks: lt)
     outcome = _run_job(service, translator, "我把velmira练满了")
     assert outcome.kind == KIND_LLM and "velmira" in calls[0][0] and calls[0][1] == ()
-    assert outcome.text == "我把Velmira练满了" and outcome.dictionary_miss is False
+    assert outcome.text == "我把velmira练满了" and outcome.dictionary_miss is True
 
 
 @pytest.mark.parametrize("excluded", [True, False])
@@ -490,7 +486,7 @@ def test_excluded_surfaces_count_as_dictionary_miss(monkeypatch, sample_db, excl
 
 @pytest.mark.parametrize(
     ("forced_to_chinese", "expected_locks", "expected_text", "expected_miss"),
-    [(True, [], "共鸣者s", False), (False, [], "Resonators", True)],
+    [(True, [], "共鸣者", False), (False, [], "Resonators", True)],
 )
 def test_plural_reference_and_dictionary_miss_direction_contract(monkeypatch, sample_db, forced_to_chinese, expected_locks, expected_text, expected_miss):
     add_terms(sample_db, [TermRecord("core_term", "fixture", "3", "3", "共鸣者", "Resonator")])

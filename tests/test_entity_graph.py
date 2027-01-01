@@ -8,14 +8,12 @@ import logging
 import tracemalloc
 from contextlib import closing
 from pathlib import Path
-from types import SimpleNamespace
 
 import httpx
 import pytest
 
 from tests.test_api_semantic_review import configure_llm
 from wuwaterm.application import (
-    ContextBefore,
     DocumentAnchor,
     TranslationContext,
     build_translator,
@@ -24,7 +22,6 @@ from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
-    prepare_prompt_domain_knowledge_candidates,
 )
 from wuwaterm.entity_graph import EntityGraph, EntityNode
 from wuwaterm.knowledge_builder import (
@@ -36,14 +33,9 @@ from wuwaterm.knowledge_builder import (
 from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import TermReference
 from wuwaterm.translation_plan import (
-    DOMAIN_KNOWLEDGE_HEADER,
-    DOMAIN_KNOWLEDGE_INSTRUCTION,
-    RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
-    build_translation_request_spec,
 )
 
 
@@ -216,94 +208,6 @@ def test_entity_graph_resident_memory_stays_under_3_mib():
     assert alloc_mib < 3.0, f"EntityGraph allocated {alloc_mib:.3f} MiB (>= 3.0 MiB)"
 
 
-def test_default_empty_domain_knowledge_keeps_the_request_byte_identical():
-    policy = RequestPolicy()
-    text = "今汐使用冷凝攻击。"
-    before = TranslationContext(before=ContextBefore(source="前文", target="Previous"))
-    shared = dict(
-        source_text=text,
-        prepared_text=text,
-        locked_text=text,
-        locks=(),
-        references=(TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator"),),
-        to_chinese=False,
-    )
-    base_plan = TranslationPlan(context=before, **shared)
-    explicit_empty_plan = TranslationPlan(
-        context=TranslationContext(
-            before=ContextBefore(source="前文", target="Previous"),
-            domain_knowledge_candidates=(),
-        ),
-        domain_knowledge_candidates=(),
-        **shared,
-    )
-
-    spec_base = build_translation_request_spec(base_plan, policy=policy, model="m")
-    spec_empty = build_translation_request_spec(
-        explicit_empty_plan, policy=policy, model="m"
-    )
-    assert spec_base.messages == spec_empty.messages
-    assert spec_base.wire_payload() == spec_empty.wire_payload()
-    assert DOMAIN_KNOWLEDGE_HEADER not in spec_base.system_prompt
-    assert DOMAIN_KNOWLEDGE_INSTRUCTION not in spec_base.system_prompt
-
-
-def test_domain_knowledge_prompt_injection_enforces_secondary_gate_and_lock_isolation():
-    glacio = _cand("element:1", "冷凝", "Glacio", "element", score=0.05, channel="short_ngram",
-                   gloss="冷凝属性")
-    locked_collision = _cand("resonator:1", "今汐", "Jinhsi", "resonator", score=0.09)
-    ordinary_chun = _cand("resonator:1603", "椿", "Camellya", "resonator", score=0.08,
-                          channel="short_ngram")
-    spoofed = SimpleNamespace(
-        entity_id="fake:1",
-        source_surface="冷凝",
-        zh="冷凝",
-        en="Fake",
-        entity_type="element",
-        trust_tier="official_authoritative",
-        retrieval_channel="short_ngram",
-        score=9.9,
-        context_gloss="",
-        lock_eligible=True,
-    )
-
-    plan = TranslationPlan(
-        source_text="今汐吃香椿并释放冷凝攻击。",
-        prepared_text="今汐吃香椿并释放冷凝攻击。",
-        locked_text="__WUWA_TERM_1111111111111111_0000__吃香椿并释放冷凝攻击。",
-        locks=(("__WUWA_TERM_1111111111111111_0000__", "今汐", "Jinhsi"),),
-        references=(),
-        to_chinese=False,
-        context=TranslationContext(
-            domain_knowledge_candidates=(
-                glacio,
-                locked_collision,
-                ordinary_chun,
-                spoofed,  # type: ignore[arg-type]
-            ),
-        ),
-    )
-
-    messages = build_translation_prompt(plan).messages
-    sys_prompt = messages[0]["content"]
-    user_prompt = messages[1]["content"]
-
-    # Locks stay untouched; no candidate ever becomes a placeholder lock.
-    assert len(plan.locks) == 1
-    assert user_prompt == "__WUWA_TERM_1111111111111111_0000__吃香椿并释放冷凝攻击。"
-    assert DOMAIN_KNOWLEDGE_INSTRUCTION in sys_prompt
-    assert DOMAIN_KNOWLEDGE_HEADER in sys_prompt
-    assert "冷凝=Glacio" in sys_prompt
-    # Locked collision, ordinary-word 椿 in 香椿, and spoofed lock_eligible=True are all dropped.
-    kb_section = sys_prompt.split(DOMAIN_KNOWLEDGE_HEADER, 1)[1]
-    assert "今汐" not in kb_section
-    assert "椿=" not in kb_section
-    assert "Fake" not in kb_section
-
-    # prepare_prompt_domain_knowledge_candidates rejects foreign objects cleanly.
-    assert prepare_prompt_domain_knowledge_candidates("冷凝", [spoofed]) == ()
-
-
 def test_sentence_translator_optional_kb_mount_and_safe_degradation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -343,14 +247,11 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
             "夜归释放了冷凝技能。", to_chinese=False
         )
         assert default_plan is not None and kb_plan is not None
-        assert default_plan.domain_knowledge_candidates == ()
-        assert default_plan.locks == kb_plan.locks
-        assert len(kb_plan.domain_knowledge_candidates) >= 2
-        assert all(
-            c.lock_eligible is False for c in kb_plan.domain_knowledge_candidates
-        )
+        assert default_plan.knowledge_revision is None
+        assert default_plan.locks == kb_plan.locks == ()
+        assert sum(ref.entity_id is not None for ref in kb_plan.references) >= 2
         kb_spec = kb_tr.build_request_spec(kb_plan)
-        assert DOMAIN_KNOWLEDGE_HEADER in kb_spec.system_prompt
+        assert "<wuwa_glossary>\n" in kb_spec.system_prompt
         assert "Glacio" in kb_spec.system_prompt
         assert "Midnight Rangers" in kb_spec.system_prompt
 
@@ -369,7 +270,7 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
         assert out == "Translated output."
         assert len(captured) == 1
         wire_sys = captured[0]["messages"][0]["content"]
-        assert DOMAIN_KNOWLEDGE_HEADER in wire_sys
+        assert "<wuwa_glossary>\n" in wire_sys
         assert "Camellya" in wire_sys
         assert "[1-hop:" not in wire_sys
     finally:
@@ -390,7 +291,7 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
                 "夜归释放了冷凝技能。", to_chinese=False
             )
             assert plan_missing is not None
-            assert plan_missing.domain_knowledge_candidates == ()
+            assert plan_missing.knowledge_revision is None
             out_missing = asyncio.run(
                 missing_tr.translate_async("夜归释放了冷凝技能。", to_chinese=False)
             )
@@ -416,7 +317,7 @@ def test_sentence_translator_optional_kb_mount_and_safe_degradation(
                 "夜归释放了冷凝技能。", to_chinese=False
             )
             assert plan_bad is not None
-            assert plan_bad.domain_knowledge_candidates == ()
+            assert plan_bad.knowledge_revision is None
         finally:
             asyncio.run(mismatch_tr.aclose())
     assert any("terms_db_revision mismatch" in rec.message for rec in caplog.records)
@@ -479,29 +380,6 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         assert any(c.entity_id == "resonator:1203" for c in pos_cands), pos_cands
         assert all(c.lock_eligible is False for c in pos_cands)
 
-    # 3. End-to-end SentenceTranslator plan_translation stays clean on lowercase encore.
-    translator = SentenceTranslator(terms_path, knowledge_db_path=kb_path)
-    try:
-        _exact, neg_plan = translator.plan_translation(
-            "The audience applauded loudly and asked for an encore.",
-            to_chinese=True,
-        )
-        assert neg_plan is not None
-        assert neg_plan.domain_knowledge_candidates == ()
-        neg_msgs = build_translation_prompt(neg_plan).messages
-        assert DOMAIN_KNOWLEDGE_HEADER not in neg_msgs[0]["content"]
-
-        groups = ("Wuthering Waves: Echo returns.", "We heard an echo.")
-        _, ordinary = translator.plan_translation(groups[1], to_chinese=True)
-        assert ordinary is not None and ordinary.domain_knowledge_candidates == ()
-        batch = translator.prepare_batch_request(groups, "\n".join(groups), to_chinese=True)
-        assert [
-            any(item.entity_id == "term:850082" for item in refs.items)
-            for refs in batch.group_prompt_references
-        ] == [True, False]
-    finally:
-        translator.close_knowledge_reader()
-
     # 4. Secondary render gate blocks forged low-confidence lowercase encore candidates.
     def forged(surface: str) -> DomainKnowledgeCandidate:
         return _cand("resonator:1203", surface, "Encore", "resonator", zh="安可", score=0.5,
@@ -521,7 +399,7 @@ def test_lowercase_ordinary_english_words_blocked_in_retrieval_graph_and_render_
         ),
     )
     sys_prompt = build_translation_prompt(plan_forged).messages[0]["content"]
-    assert DOMAIN_KNOWLEDGE_HEADER not in sys_prompt
+    assert "<wuwa_glossary>\n" not in sys_prompt
     assert "黑海岸成员安可" not in sys_prompt
 
 

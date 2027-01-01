@@ -10,12 +10,10 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_env, llm_json_response
-from tests.test_api import bearer, build_client_app, build_settings, call, issue_device, run
-from wuwaterm.semantic_review_contract import PRECEDENT_WORDING
+from tests._product_test_helpers import ScriptedLlm, clear_llm_env, enable_llm_env, llm_json_response, translation_source
+from tests.test_api import _client_app, assert_error, bearer, build_client_app, call, issue_device, run
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE, DeviceStore
+from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE
 from wuwaterm_api.schemas import SemanticReviewResponseBody
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,15 +81,11 @@ def model_issue(**overrides) -> dict:
 
 def semantic_app(tmp_path, sample_db, model: ScriptedLlm | None = None, **overrides):
     overrides.setdefault("max_body_bytes", PRODUCTION_BODY_LIMIT)
-    if model is None:
-        app, store = build_client_app(tmp_path, sample_db, **overrides)
-    else:
-        settings = build_settings(tmp_path, sample_db, **overrides)
-        store = DeviceStore(settings.device_db_path)
-        store.initialize()
-        app = create_app(settings, device_store=store, translator=SentenceTranslator(sample_db, llm_transport=model.transport))
-    _, token = issue_device(store, "reviewer", [SCOPE_META, SCOPE_TRANSLATE])
-    return app, store, token
+    translator = None if model is None else SentenceTranslator(sample_db, llm_transport=model.transport)
+    return _client_app(
+        tmp_path, sample_db, name="reviewer", scopes=[SCOPE_META, SCOPE_TRANSLATE],
+        translator=translator, **overrides,
+    )
 
 
 def post_raw(app, token: str, data: bytes, path: str = "/v1/semantic-reviews"):
@@ -116,11 +110,6 @@ def valid_request(**overrides) -> dict:
 
 def precedent(**overrides) -> dict:
     return {"surface": "甲乙", "choice": "official_pair", "rendering": "Jia and Yi", "snippet": "甲乙不会出发。", "anchor": {"segment_index": 0, "source_start": 0, "source_end": 2}, "scope": "occurrence", **overrides}
-
-
-def assert_error(response, status: int, code: str) -> None:
-    assert response.status_code == status, response.text
-    assert response.json()["error"]["code"] == code
 
 
 def read_capabilities(app, token):
@@ -401,13 +390,14 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     assert plain.status_code == explicit_null.status_code == 200
     assert model.requests[0].content == model.requests[1].content
     sent_plain = model.body(0)
-    assert set(sent_plain) == {"model", "messages", "temperature"} and "Context rules" not in sent_plain["messages"][0]["content"] and sent_plain["messages"][1]["content"] == TRANSLATE_TEXT
+    assert set(sent_plain) == {"model", "messages", "temperature"}
+    assert translation_source(sent_plain["messages"][1]["content"]) == TRANSLATE_TEXT
 
     assert translate(app, token, context={}).status_code == 200
     with_ctx = model.body(-1)
     base, sys_ctx = sent_plain["messages"][0]["content"], with_ctx["messages"][0]["content"]
-    assert sys_ctx.startswith(base) and sys_ctx[len(base) :].lstrip("\n").startswith("Context rules")
-    assert "Previous segment" not in sys_ctx and "Human precedents" not in sys_ctx
+    assert sys_ctx == base
+    assert "<previous_segment>" not in sys_ctx and "<document_context>" not in sys_ctx
     assert with_ctx["messages"][1] == sent_plain["messages"][1]
     assert {k: v for k, v in with_ctx.items() if k != "messages"} == {k: v for k, v in sent_plain.items() if k != "messages"}
 
@@ -417,9 +407,9 @@ def test_translation_context_body_prompt_validation_and_response_shape(tmp_path,
     assert set(plain.json()) == set(with_prev.json()) == TRANSLATION_KEYS
     sys_prev = model.system()
     assert json.dumps({"source": PREVIOUS["source"], "translation": PREVIOUS["target"]}, ensure_ascii=False) in sys_prev
-    assert PRECEDENT_WORDING in sys_prev
+    assert "<previous_segment>" in sys_prev and "<document_context>" in sys_prev
     assert json.dumps([{k: item[k] for k in ("surface", "choice", "rendering", "snippet")}], ensure_ascii=False) in sys_prev
-    assert model.user() == TRANSLATE_TEXT
+    assert translation_source(model.user()) == TRANSLATE_TEXT
 
     calls_before = model.calls
     assert_error(translate(app, token, context={"unknown": 1}), 400, "invalid_request")
@@ -546,4 +536,5 @@ def test_semantic_review_feature_switch_and_capabilities(tmp_path, sample_db, mo
     else:
         assert_error(review(app, token), 503, "llm_unavailable")
         assert model.calls == 0
-        assert translate(app, token, context={}).status_code == 200 and model.calls == 1 and "Context rules" in model.system()
+        assert translate(app, token, context={}).status_code == 200 and model.calls == 1
+        assert translation_source(model.user()) == TRANSLATE_TEXT

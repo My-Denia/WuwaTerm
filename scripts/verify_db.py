@@ -113,7 +113,7 @@ def _connect_read_only(path: Path) -> sqlite3.Connection:
     return conn
 
 
-def _schema_errors(
+def schema_errors(
     conn: sqlite3.Connection, *, allow_legacy_schema: bool = False
 ) -> list[str]:
     errors: list[str] = []
@@ -221,73 +221,38 @@ def _exact_hit_errors(
 
 
 def _free_text_exclusion_errors(
-    conn: sqlite3.Connection, metadata: dict[str, str], *, required: bool
+    conn: sqlite3.Connection, metadata: dict[str, str], *, require_en: bool, require_zh: bool
 ) -> list[str]:
-    """Check the builder-written free-text lock exclusions, if present.
-
-    A missing key passes unless ``required``: databases built before the key
-    existed, or without the official corpus, keep every surface lockable.
-    A present key must parse under the current version and parameters, and
-    every excluded surface must be an English surface of a term row.
-    """
-    value = metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY)
-    if value is None:
-        if required:
-            return [f"metadata {FREE_TEXT_LOCK_EXCLUSIONS_KEY} is missing"]
-        return []
-    try:
-        rows = parse_free_text_lock_exclusions(value)
-    except (TypeError, ValueError) as exc:
-        return [f"metadata {FREE_TEXT_LOCK_EXCLUSIONS_KEY} is invalid: {exc}"]
-    missing = [
-        surface
-        for surface, _occurrences, _aligned in rows
-        if conn.execute("SELECT 1 FROM terms WHERE en = ? LIMIT 1", (surface,)).fetchone()
-        is None
-    ]
-    if missing:
-        return [
-            f"metadata {FREE_TEXT_LOCK_EXCLUSIONS_KEY} names {len(missing)} "
-            f"surface(s) with no term row, first {missing[0]!r}"
+    """Older builds may omit either key. Every listed surface must exist verbatim."""
+    errors = []
+    for key, parse, query, required in (
+        (FREE_TEXT_LOCK_EXCLUSIONS_KEY, parse_free_text_lock_exclusions,
+         "SELECT 1 FROM terms WHERE en = ? LIMIT 1", require_en),
+        (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, parse_free_text_zh_lock_exclusions,
+         "SELECT 1 FROM terms WHERE zh = ? LIMIT 1", require_zh),
+    ):
+        value = metadata.get(key)
+        if value is None:
+            if required:
+                errors.append(f"metadata {key} is missing")
+            continue
+        try:
+            rows = parse(value)
+        except (TypeError, ValueError) as exc:
+            errors.append(f"metadata {key} is invalid: {exc}")
+            continue
+        missing = [
+            surface for surface, _, _ in rows
+            if conn.execute(query, (surface,)).fetchone() is None
         ]
-    return []
+        if missing:
+            errors.append(
+                f"metadata {key} names {len(missing)} surface(s) with no term row, first {missing[0]!r}"
+            )
+    return errors
 
 
-def _free_text_zh_exclusion_errors(
-    conn: sqlite3.Connection, metadata: dict[str, str], *, required: bool
-) -> list[str]:
-    """Check the builder-written Chinese-surface exclusions, if present.
-
-    Same contract as the English key, mirrored: a missing key passes unless
-    ``required`` (databases built before the key existed, or without the
-    official corpus, keep every surface lockable). A present key must parse
-    under the current zh version and parameters, and every excluded surface
-    must be a Chinese surface of a term row.
-    """
-    value = metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY)
-    if value is None:
-        if required:
-            return [f"metadata {FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY} is missing"]
-        return []
-    try:
-        rows = parse_free_text_zh_lock_exclusions(value)
-    except (TypeError, ValueError) as exc:
-        return [f"metadata {FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY} is invalid: {exc}"]
-    missing = [
-        surface
-        for surface, _occurrences, _aligned in rows
-        if conn.execute("SELECT 1 FROM terms WHERE zh = ? LIMIT 1", (surface,)).fetchone()
-        is None
-    ]
-    if missing:
-        return [
-            f"metadata {FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY} names {len(missing)} "
-            f"surface(s) with no term row, first {missing[0]!r}"
-        ]
-    return []
-
-
-def _schema_version_consistency_errors(
+def schema_version_consistency_errors(
     conn: sqlite3.Connection, metadata: dict[str, str]
 ) -> list[str]:
     """Reject a schema version that the actual table set contradicts.
@@ -445,7 +410,7 @@ def verify_database(
             raise VerificationError(f"integrity check failed to run: {exc}") from exc
         if integrity != ["ok"]:
             errors.append(f"integrity check failed: {integrity!r}")
-        errors.extend(_schema_errors(conn, allow_legacy_schema=allow_legacy_schema))
+        errors.extend(schema_errors(conn, allow_legacy_schema=allow_legacy_schema))
         if errors:
             raise VerificationError("; ".join(errors))
 
@@ -471,12 +436,8 @@ def verify_database(
         errors.extend(_exact_hit_errors(conn, checks))
         errors.extend(
             _free_text_exclusion_errors(
-                conn, metadata, required=require_free_text_exclusions
-            )
-        )
-        errors.extend(
-            _free_text_zh_exclusion_errors(
-                conn, metadata, required=require_free_text_zh_exclusions
+                conn, metadata, require_en=require_free_text_exclusions,
+                require_zh=require_free_text_zh_exclusions,
             )
         )
         if LOWERCASE_ENGLISH_PAIRS_KEY in metadata:
@@ -492,7 +453,7 @@ def verify_database(
                     f"expected {TERMS_BUILDER_VERSION!r}, got {actual_builder!r}"
                 )
         if allow_legacy_schema:
-            errors.extend(_schema_version_consistency_errors(conn, metadata))
+            errors.extend(schema_version_consistency_errors(conn, metadata))
         errors.extend(
             _localized_term_errors(
                 conn,
@@ -610,24 +571,14 @@ def main() -> int:
         "source_changelist",
     ):
         print(f"{key}\t{metadata[key]}")
-    exclusions = metadata.get(FREE_TEXT_LOCK_EXCLUSIONS_KEY)
-    if exclusions is None:
-        print(f"{FREE_TEXT_LOCK_EXCLUSIONS_KEY}\tabsent")
-    else:
-        count = len(parse_free_text_lock_exclusions(exclusions))
-        print(f"{FREE_TEXT_LOCK_EXCLUSIONS_KEY}\t{count} surfaces")
-    zh_exclusions = metadata.get(FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY)
-    if zh_exclusions is None:
-        print(f"{FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY}\tabsent")
-    else:
-        zh_count = len(parse_free_text_zh_lock_exclusions(zh_exclusions))
-        print(f"{FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY}\t{zh_count} surfaces")
-    lowercase = metadata.get(LOWERCASE_ENGLISH_PAIRS_KEY)
-    if lowercase is None:
-        print(f"{LOWERCASE_ENGLISH_PAIRS_KEY}\tabsent")
-    else:
-        lowercase_count = len(parse_lowercase_english_pairs(lowercase))
-        print(f"{LOWERCASE_ENGLISH_PAIRS_KEY}\t{lowercase_count} pairs")
+    for key, parse, unit in (
+        (FREE_TEXT_LOCK_EXCLUSIONS_KEY, parse_free_text_lock_exclusions, "surfaces"),
+        (FREE_TEXT_LOCK_ZH_EXCLUSIONS_KEY, parse_free_text_zh_lock_exclusions, "surfaces"),
+        (LOWERCASE_ENGLISH_PAIRS_KEY, parse_lowercase_english_pairs, "pairs"),
+    ):
+        value = metadata.get(key)
+        summary = "absent" if value is None else f"{len(parse(value))} {unit}"
+        print(f"{key}\t{summary}")
     with closing(_connect_read_only(Path(args.db))) as conn:
         tables = {
             str(row["name"])

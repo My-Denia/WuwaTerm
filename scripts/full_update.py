@@ -22,22 +22,22 @@ sys.dont_write_bytecode = True
 
 from scripts import deployment_admission  # noqa: E402
 from scripts.deployment_manifest import (  # noqa: E402
+    API_SERVICE,
     ABSENT_DOCKER_RE,
     COMMIT_RE,
     SETTLE_RESULT_PREFIX,
-    SHA256_RE,
+    DeploymentCommands,
     ManifestError,
     compute_tool_hash,
     confine_kb_path,
     confine_relpath,
     discard_sqlite_sidecars,
     docker_runtime_env,
-    docker_surface_state,
     durable_remove,
     durable_replace,
-    execute_with_fd9,
     has_sqlite_sidecars,
     human_log,
+    is_sha256,
     live_file_state,
     load_json_dict,
     publish_commit_pointer,
@@ -49,8 +49,6 @@ from scripts.deployment_manifest import (  # noqa: E402
     require_image_id,
     resolve_env_kb_setting,
     resolve_knowledge_db_relpath as _resolve_knowledge_db_relpath,
-    run_output_with_fd9,
-    run_with_fd9,
     sha256_file,
     validate_kb_relpath,
     verify_commit_pointer,
@@ -71,11 +69,6 @@ ROLLBACK_API_REF_RE = re.compile(r"^wuwaterm-runtime:rollback-api-([0-9]{8}T[0-9
 JOURNAL_NAME = ".full-transaction.json"
 JOURNAL_SCHEMA_VERSION = 2
 PHASES = ("armed", "promoted", "started", "published", "committed")
-SERVICES = ("wuwaterm-api",)
-CONTAINERS = {"wuwaterm-api": "wuwaterm-api"}
-SURFACE_KEYS = {
-    "wuwaterm-api": ("old_api_image_id", "old_api_ref", "old_api_running", "rollback_api_image_ref"),
-}
 JOURNAL_KEYS = {
     "schema_version", "transaction_id", "source_commit", "phase",
     "old_pointer_present", "old_pointer", "old_manifest_path",
@@ -114,27 +107,10 @@ def _check_termination() -> None:
         raise FullUpdateError("interrupted")
 
 
-def _execute(
-    command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0
-) -> tuple[int, str, str]:
-    return execute_with_fd9(
-        command, cwd=CODE_ROOT, env=env, timeout=timeout,
-        is_interrupted=_is_interrupted, error_factory=FullUpdateError,
-    )
-
-
-def _run(command: list[str], *, env: dict[str, str] | None = None, timeout: float = 300.0) -> str:
-    return run_with_fd9(
-        command, cwd=CODE_ROOT, env=env, timeout=timeout,
-        is_interrupted=_is_interrupted, error_factory=FullUpdateError,
-    )
-
-
-def _run_output(command: list[str], *, timeout: float = 60.0) -> str:
-    return run_output_with_fd9(
-        command, cwd=CODE_ROOT, timeout=timeout,
-        is_interrupted=_is_interrupted, error_factory=FullUpdateError,
-    )
+_commands = DeploymentCommands(
+    CODE_ROOT, _is_interrupted, FullUpdateError,
+    fail_code="full_recovery_unobservable", bad_output_code="full_recovery_unobservable",
+)
 
 
 def _require_held_lock() -> None:
@@ -180,10 +156,6 @@ def _surface_ref(value: object) -> str | None:
     if type(value) is not str or not value or len(value) > 200 or any(ch.isspace() for ch in value):
         raise FullUpdateError("invalid_full_journal")
     return value
-
-
-def _is_sha256(value: object) -> bool:
-    return type(value) is str and SHA256_RE.fullmatch(value) is not None
 
 
 def _validate_kb_relpath(value: object, *, error_code: str = "invalid_full_journal") -> str:
@@ -237,7 +209,7 @@ def _check_old_manifest_kb_consistency(
     except ManifestError:
         _kb_drift_refusal("previous manifest has invalid knowledge_database path")
     recorded_sha, recorded_rev = old_kb.get("sha256"), old_kb.get("terms_db_revision")
-    if not _is_sha256(recorded_sha) or not _is_sha256(recorded_rev):
+    if not is_sha256(recorded_sha) or not is_sha256(recorded_rev):
         _kb_drift_refusal("previous manifest has invalid knowledge_database digest or revision")
     try:
         env_state, env_relpath = resolve_env_kb_setting(ROOT)
@@ -279,12 +251,12 @@ def _validate_backup_and_candidate(
         if old_sha is not None:
             raise FullUpdateError("invalid_full_journal")
     else:
-        if not _is_sha256(old_sha):
+        if not is_sha256(old_sha):
             raise FullUpdateError("invalid_full_journal")
         match = backup_re.fullmatch(backup_val)
         if match is None or match.group(2) != old_sha or (transaction_id is not None and match.group(1) != transaction_id):
             raise FullUpdateError("invalid_full_journal")
-    if require_new_sha and not _is_sha256(new_sha):
+    if require_new_sha and not is_sha256(new_sha):
         raise FullUpdateError("invalid_full_journal")
     if type(candidate_val) is not str:
         raise FullUpdateError("invalid_full_journal")
@@ -332,7 +304,7 @@ def _validate_journal(payload: object) -> dict[str, Any]:
     _image_id(payload["target_image_id"])
     if type(payload["target_image_digest"]) is not str or not payload["target_image_digest"]:
         raise FullUpdateError("invalid_full_journal")
-    if payload["target_image_revision"] != source_commit or not _is_sha256(payload["tool_hash"]):
+    if payload["target_image_revision"] != source_commit or not is_sha256(payload["tool_hash"]):
         raise FullUpdateError("invalid_full_journal")
     updated_utc = payload["updated_utc"]
     if type(updated_utc) is not str:
@@ -352,7 +324,7 @@ def _validate_journal(payload: object) -> dict[str, Any]:
             kb["backup_path"], kb["old_sha256"], kb["new_sha256"], kb["candidate_path"],
             backup_re=KB_BACKUP_RE, candidate_re=KB_CANDIDATE_RE, transaction_id=transaction_id,
         )
-        if not _is_sha256(kb["terms_db_revision"]):
+        if not is_sha256(kb["terms_db_revision"]):
             raise FullUpdateError("invalid_full_journal")
     return payload
 
@@ -380,13 +352,9 @@ def _require_tool_match(journal: dict[str, Any]) -> None:
         raise FullUpdateError("full_recovery_tool_mismatch")
 
 
-def _image_inspect(fmt: str, reference: str) -> str:
-    return _run_output(["docker", "image", "inspect", "--format", fmt, reference])
-
-
 def _image_ref_id(reference: str) -> str:
     try:
-        returncode, stdout, stderr = _execute(["docker", "image", "inspect", "--format", "{{.Id}}", reference], timeout=60.0)
+        returncode, stdout, stderr = _commands.execute(["docker", "image", "inspect", "--format", "{{.Id}}", reference], timeout=60.0)
     except OSError:
         raise FullUpdateError("full_recovery_unobservable") from None
     if returncode != 0:
@@ -397,21 +365,6 @@ def _image_ref_id(reference: str) -> str:
     if not value or "\n" in value:
         raise FullUpdateError("full_recovery_unobservable")
     return value
-
-
-def _container_state(container: str) -> tuple[bool, str, str] | None:
-    return docker_surface_state(
-        container,
-        cwd=CODE_ROOT,
-        fail_code="full_recovery_unobservable",
-        bad_output_code="full_recovery_unobservable",
-        is_interrupted=_is_interrupted,
-        error_factory=FullUpdateError,
-    )
-
-
-def _compose(*args: str, env: dict[str, str] | None = None, timeout: float = 300.0) -> None:
-    _run(["docker", "compose", "-f", "deploy/docker-compose.yml", *args], env=env, timeout=timeout)
 
 
 def _live_db_state(journal: dict[str, Any]) -> str:
@@ -490,24 +443,14 @@ def _verify_new_binding(journal: dict[str, Any]) -> None:
         )
     except ManifestError:
         raise FullUpdateError("full_recovery_unresolved") from None
-    for service in SERVICES:
-        image_key, _ref_key, running_key, _rollback_key = SURFACE_KEYS[service]
-        state = _container_state(CONTAINERS[service])
-        if journal["old_pointer_present"]:
-            if journal[image_key] is None:
-                if state is not None:
-                    raise FullUpdateError("full_recovery_unresolved")
-                continue
-            if state is None or state[0] != journal[running_key] or state[1] != journal["target_image_id"] or state[2] != journal["target_image_ref"]:
-                raise FullUpdateError("full_recovery_unresolved")
-            continue
-        if service == "wuwaterm-api":
-            if state is None or not state[0] or state[1] != journal["target_image_id"] or state[2] != journal["target_image_ref"]:
-                raise FullUpdateError("full_recovery_unresolved")
-            continue
-        if state is not None and (state[1] != journal["target_image_id"] or state[2] != journal["target_image_ref"]):
-            raise FullUpdateError("full_recovery_unresolved")
-    revision = _image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', journal["target_image_ref"])
+    # First install must serve. On an update preserve recorded absence or stop.
+    expected = None
+    if not journal["old_pointer_present"] or journal["old_api_image_id"] is not None:
+        running = not journal["old_pointer_present"] or journal["old_api_running"]
+        expected = (running, journal["target_image_id"], journal["target_image_ref"])
+    if _commands.api_state() != expected:
+        raise FullUpdateError("full_recovery_unresolved")
+    revision = _commands.image_inspect('{{index .Config.Labels "org.opencontainers.image.revision"}}', journal["target_image_ref"])
     if revision != journal["source_commit"]:
         raise FullUpdateError("full_recovery_unresolved")
 
@@ -550,18 +493,18 @@ def _verify_old_binding(journal: dict[str, Any]) -> None:
             verify_commit_pointer(ROOT / ".deploy_commit", journal["old_pointer"])
         except (ManifestError, OSError, ValueError, KeyError, TypeError):
             raise FullUpdateError("full_recovery_unresolved") from None
-    for service in SERVICES:
-        image_key, ref_key, running_key, rollback_key = SURFACE_KEYS[service]
-        state = _container_state(CONTAINERS[service])
-        if journal[image_key] is None:
-            if state is not None:
-                raise FullUpdateError("full_recovery_unresolved")
-            continue
-        if (
-            state is None or state[0] != journal[running_key]
-            or state[1] != journal[image_key] or state[2] not in (journal[ref_key], journal[rollback_key])
-        ):
+    state = _commands.api_state()
+    if journal["old_api_image_id"] is None:
+        if state is not None:
             raise FullUpdateError("full_recovery_unresolved")
+    elif state is None or state[0] != journal["old_api_running"] or not _is_old_api(journal, state):
+        raise FullUpdateError("full_recovery_unresolved")
+
+
+def _is_old_api(journal: dict[str, Any], state: tuple[bool, str, str]) -> bool:
+    return state[1] == journal["old_api_image_id"] and state[2] in (
+        journal["old_api_ref"], journal["rollback_api_image_ref"],
+    )
 
 
 def _certify_published_binding() -> str:
@@ -587,18 +530,12 @@ def _certify_published_binding() -> str:
         )
     except (OSError, ValueError, KeyError, TypeError, ManifestError):
         raise FullUpdateError("full_recovery_unresolved") from None
-    serving = 0
-    for service in SERVICES:
-        state = _container_state(CONTAINERS[service])
-        if state is None:
-            continue
-        if state[1] != image_id:
-            raise FullUpdateError("full_recovery_unresolved")
-        if state[2] != reference and _image_ref_id(state[2]) != image_id:
-            raise FullUpdateError("full_recovery_unresolved")
-        if state[0]:
-            serving += 1
-    if not serving:
+    state = _commands.api_state()
+    if state is None or state[1] != image_id:
+        raise FullUpdateError("full_recovery_unresolved")
+    if state[2] != reference and _image_ref_id(state[2]) != image_id:
+        raise FullUpdateError("full_recovery_unresolved")
+    if not state[0]:
         raise FullUpdateError("full_recovery_unresolved")
     return value
 
@@ -652,17 +589,12 @@ def _preflight_old_manifest(journal: dict[str, Any], path: Path) -> str:
     return _image_id(image["id"])
 
 
-def _assert_admissible_surface(journal: dict[str, Any], service: str, state: tuple[bool, str, str] | None) -> None:
-    if state is None:
-        return
-    image_key, ref_key, _running_key, rollback_key = SURFACE_KEYS[service]
-    image_id, reference = state[1], state[2]
-    known = (
-        (journal[image_key] is not None and image_id == journal[image_key] and reference in (journal[ref_key], journal[rollback_key])),
-        (image_id == journal["target_image_id"] and reference == journal["target_image_ref"]),
-    )
-    if not any(known):
-        raise FullUpdateError("full_recovery_unresolved")
+def _admissible_api_state(journal: dict[str, Any]) -> tuple[bool, str, str] | None:
+    state = _commands.api_state()
+    if state is not None and not _is_old_api(journal, state):
+        if state[1:] != (journal["target_image_id"], journal["target_image_ref"]):
+            raise FullUpdateError("full_recovery_unresolved")
+    return state
 
 
 def _preflight_old_side(journal: dict[str, Any]) -> None:
@@ -671,11 +603,9 @@ def _preflight_old_side(journal: dict[str, Any]) -> None:
         raise FullUpdateError("full_recovery_unresolved")
     if "knowledge_db" in journal and _live_kb_state(journal) not in ("old", "new", "both", "absent"):
         raise FullUpdateError("full_recovery_unresolved")
-    for service in SERVICES:
-        _assert_admissible_surface(journal, service, _container_state(CONTAINERS[service]))
-        image_key, _ref_key, _running_key, rollback_key = SURFACE_KEYS[service]
-        if journal[image_key] and _image_ref_id(journal[rollback_key]) != journal[image_key]:
-            raise FullUpdateError("full_recovery_unresolved")
+    _admissible_api_state(journal)
+    if journal["old_api_image_id"] and _image_ref_id(journal["rollback_api_image_ref"]) != journal["old_api_image_id"]:
+        raise FullUpdateError("full_recovery_unresolved")
 
 
 def _restore_single_file(
@@ -769,39 +699,43 @@ def _discard_orphan_sidecars(journal: dict[str, Any]) -> None:
         discard_sqlite_sidecars(path, FullUpdateError, "full_recovery_unresolved")
 
 
-def _restore_nonrunning_surface(journal: dict[str, Any], service: str) -> None:
-    image_key, ref_key, _running_key, rollback_key = SURFACE_KEYS[service]
-    state = _container_state(CONTAINERS[service])
-    _assert_admissible_surface(journal, service, state)
-    if state is not None and state[0]:
-        raise FullUpdateError("full_recovery_stop_failed")
-    if journal[image_key] is None:
-        if state is not None:
-            _run(["docker", "rm", CONTAINERS[service]])
-            if _container_state(CONTAINERS[service]) is not None:
-                raise FullUpdateError("full_recovery_restore_failed")
-        return
-    if state is not None and state[1] == journal[image_key] and state[2] in (journal[ref_key], journal[rollback_key]):
-        return
-    if _image_ref_id(journal[rollback_key]) != journal[image_key]:
+def _restore_api(journal: dict[str, Any]) -> None:
+    image_id = journal["old_api_image_id"]
+    rollback = journal["rollback_api_image_ref"]
+    running = journal["old_api_running"]
+    if not running:
+        state = _admissible_api_state(journal)
+        if state is not None and state[0]:
+            raise FullUpdateError("full_recovery_stop_failed")
+        if image_id is None:
+            if state is not None:
+                _commands.run(["docker", "rm", API_SERVICE])
+                if _commands.api_state() is not None:
+                    raise FullUpdateError("full_recovery_restore_failed")
+            return
+        if state is not None and _is_old_api(journal, state):
+            return
+    if _image_ref_id(rollback) != image_id:
         raise FullUpdateError("full_recovery_unresolved")
-    _compose(
-        "create", "--no-build", "--force-recreate", "--pull", "never", service,
-        env=docker_runtime_env(journal[rollback_key], source_commit=journal["old_pointer"]),
-    )
-    state = _container_state(CONTAINERS[service])
-    if state is None or state[0] or state[1] != journal[image_key] or state[2] != journal[rollback_key]:
+    env = docker_runtime_env(rollback, source_commit=journal["old_pointer"])
+    _commands.recreate_api(running=running, env=env)
+    if not running and _commands.api_state() != (False, image_id, rollback):
         raise FullUpdateError("full_recovery_restore_failed")
+
+
+def _api_running() -> bool:
+    state = _commands.api_state()
+    return state is not None and state[0]
 
 
 def _restore_old_binding(journal: dict[str, Any]) -> None:
     _preflight_old_side(journal)
-    if any((st := _container_state(CONTAINERS[s])) is not None and st[0] for s in SERVICES):
+    if _api_running():
         try:
-            _compose("stop", *SERVICES, timeout=120.0)
+            _commands.compose("stop", API_SERVICE, timeout=120.0)
         except FullUpdateError:
             raise FullUpdateError("full_recovery_stop_failed") from None
-        if any((st := _container_state(CONTAINERS[s])) is not None and st[0] for s in SERVICES):
+        if _api_running():
             raise FullUpdateError("full_recovery_stop_failed")
     _check_termination()
     _discard_orphan_sidecars(journal)
@@ -829,17 +763,7 @@ def _restore_old_binding(journal: dict[str, Any]) -> None:
         raise FullUpdateError("full_recovery_unresolved")
     _check_termination()
 
-    for service in SERVICES:
-        image_key, _ref_key, running_key, rollback_key = SURFACE_KEYS[service]
-        if journal[running_key] and journal[image_key]:
-            if _image_ref_id(journal[rollback_key]) != journal[image_key]:
-                raise FullUpdateError("full_recovery_unresolved")
-            _compose(
-                "up", "-d", "--no-build", "--force-recreate", service,
-                env=docker_runtime_env(journal[rollback_key], source_commit=journal["old_pointer"]),
-            )
-        else:
-            _restore_nonrunning_surface(journal, service)
+    _restore_api(journal)
     _check_termination()
     _verify_old_binding(journal)
 
@@ -1188,22 +1112,6 @@ def _recovery_side(journal: dict[str, Any]) -> str:
     return side
 
 
-def _stops_a_surface_the_record_left_stopped(journal: dict[str, Any]) -> bool:
-    """True when a surface this record recorded stopped is running anyway.
-
-    Falling back from the target pointer stops whatever serves it. A surface
-    that was recorded stopped was started by something outside this transaction,
-    so stopping it would take out a service this record never owned.
-    """
-    for service in SERVICES:
-        if journal[SURFACE_KEYS[service][2]]:
-            continue
-        state = _container_state(CONTAINERS[service])
-        if state is not None and state[0]:
-            return True
-    return False
-
-
 def cmd_recover(_args: argparse.Namespace) -> int:
     _require_held_lock()
     if not full_journal_exists():
@@ -1219,20 +1127,9 @@ def cmd_recover(_args: argparse.Namespace) -> int:
         except FullUpdateError as exc:
             if exc.code != "full_recovery_unresolved":
                 raise
-            # The observed new binding is incomplete: its surface is not serving
-            # the target image, or the database/manifest under the published
-            # pointer is not the one this transaction promoted. While the record
-            # still owns a previous binding, the deterministic outcome is to
-            # return to it. Leaving the services down on a journal nothing can
-            # clear is the deadlock.
-            #
-            # Two states have no previous binding to return to and keep the
-            # record instead: a first deployment (nothing is recorded), and one
-            # where falling back would stop a surface this record recorded
-            # stopped - that service is not this transaction's to take down.
-            if not journal["old_pointer_present"] or _stops_a_surface_the_record_left_stopped(
-                journal
-            ):
+            # Fall back only if there is a previous binding and doing so
+            # will not stop an API that someone else brought up.
+            if not journal["old_pointer_present"] or (not journal["old_api_running"] and _api_running()):
                 raise
             _human(
                 f"new binding does not verify at phase {phase}: "

@@ -21,12 +21,17 @@ from pathlib import Path
 import httpx
 import pytest
 
-from tests._product_test_helpers import pin_version_fields
+from tests._product_test_helpers import add_terms, clear_llm_env as disable_llm, enable_llm_env, pin_version_fields
 from wuwaterm.application import ERROR_INPUT_TOO_LONG, SlidingWindowRateLimiter
 from wuwaterm.constants import SOURCE_PROFILES
 from wuwaterm.db import connect, insert_records
 from wuwaterm.models import TermRecord
-from wuwaterm.review import MAX_SIDE_SCALARS
+from wuwaterm.cjk_span import MATCHER_REVISION
+from wuwaterm.review import (
+    MAX_SIDE_SCALARS, RULE_TERM_PAIR, VERDICT_NOT_EVALUATED, VERDICT_VERIFIED,
+    ReviewCandidate, ReviewCoverage, ReviewDictionary, ReviewFinding, ReviewReport,
+    ReviewSource, ReviewSpan,
+)
 from wuwaterm.translation_policy import LLM_INPUT_CHAR_LIMIT
 from wuwaterm_api import TERM_QUERY_MAX_LENGTH
 from wuwaterm_api.app import create_app
@@ -80,9 +85,7 @@ def issue_device(store, name: str, scopes=None, secret: str | None = None):
 
 
 def enable_mock_llm(monkeypatch, calls, response_factory) -> None:
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
+    enable_llm_env(monkeypatch)
 
     async def fake_call(
         locked_text,
@@ -98,20 +101,9 @@ def enable_mock_llm(monkeypatch, calls, response_factory) -> None:
     monkeypatch.setattr("wuwaterm.sentence._call_llm_async", fake_call)
 
 
-def disable_llm(monkeypatch) -> None:
-    for name in (
-        "WUWATERM_OPENAI_BASE_URL",
-        "WUWATERM_OPENAI_API_KEY",
-        "WUWATERM_OPENAI_MODEL",
-        "OPENAI_BASE_URL",
-        "OPENAI_API_KEY",
-    ):
-        monkeypatch.delenv(name, raising=False)
-
-
-# --------------------------------------------------------------------------
-# Health
-# --------------------------------------------------------------------------
+def assert_error(response, status, code):
+    assert response.status_code == status, response.text
+    assert response.json()["error"]["code"] == code
 
 
 def _client_app(tmp_path: Path, db_path: Path, *, name: str = "owner desktop", scopes=None, **overrides):
@@ -144,8 +136,7 @@ def test_readyz_reports_dictionary_readability(tmp_path, sample_db):
 
     assert ok.status_code == 200
     assert ok.json()["status"] == "ready"
-    assert bad.status_code == 503
-    assert bad.json()["error"]["code"] == "internal"
+    assert_error(bad, 503, "internal")
 
 
 def test_readyz_requires_the_credential_store_to_be_readable(tmp_path, sample_db):
@@ -179,8 +170,7 @@ def test_readyz_requires_the_credential_store_to_be_readable(tmp_path, sample_db
 
     not_ready = get(broken_app, "/readyz")
 
-    assert not_ready.status_code == 503
-    assert not_ready.json()["error"]["code"] == "internal"
+    assert_error(not_ready, 503, "internal")
     # No path, no SQL and no SQLite text in a body any caller can read.
     assert str(broken_store.path) not in not_ready.text
     assert "select" not in not_ready.text.lower()
@@ -218,8 +208,7 @@ def test_bad_credentials_are_indistinguishable(tmp_path, sample_db, header):
 
     response = post(app, "/v1/translations", {"text": "声骸"}, headers=header)
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
 
 
 def test_revoked_device_is_rejected(tmp_path, sample_db):
@@ -231,21 +220,18 @@ def test_revoked_device_is_rejected(tmp_path, sample_db):
     after = post(app, "/v1/translations", {"text": "声骸"}, token=token)
 
     assert before.status_code == 200
-    assert after.status_code == 401
-    assert after.json()["error"]["code"] == "unauthorized"
+    assert_error(after, 401, "unauthorized")
 
 
 def test_scope_is_enforced(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, meta_only = issue_device(store, "reader", [SCOPE_META])
+    app, store, meta_only = _client_app(tmp_path, sample_db, name="reader", scopes=[SCOPE_META])
     _, translate_only = issue_device(store, "translator", [SCOPE_TRANSLATE])
 
     forbidden = post(app, "/v1/translations", {"text": "声骸"}, token=meta_only)
     also_forbidden = get(app, "/v1/meta", token=translate_only)
     allowed = get(app, "/v1/meta", token=meta_only)
 
-    assert forbidden.status_code == 403
-    assert forbidden.json()["error"]["code"] == "forbidden"
+    assert_error(forbidden, 403, "forbidden")
     assert also_forbidden.status_code == 403
     assert allowed.status_code == 200
 
@@ -430,18 +416,6 @@ def test_rate_limit_returns_the_stable_code(tmp_path, sample_db):
     assert statuses[-1].json()["error"]["code"] == "rate_limited"
 
 
-def test_rate_limit_is_per_device(tmp_path, sample_db):
-    app, store, first = _client_app(tmp_path, sample_db, name="device one", rate_limit_per_minute=1)
-    _, second = issue_device(store, "device two")
-
-    post(app, "/v1/translations", {"text": "声骸"}, token=first)
-    blocked = post(app, "/v1/translations", {"text": "声骸"}, token=first)
-    other = post(app, "/v1/translations", {"text": "声骸"}, token=second)
-
-    assert blocked.status_code == 429
-    assert other.status_code == 200
-
-
 def test_device_window_refusal_carries_retry_after_and_names_its_cause(
     tmp_path, sample_db
 ):
@@ -462,8 +436,7 @@ def test_device_window_refusal_carries_retry_after_and_names_its_cause(
 
     blocked = post(app, "/v1/translations", {"text": "声骸"}, token=first)
 
-    assert blocked.status_code == 429
-    assert blocked.json()["error"]["code"] == "rate_limited"
+    assert_error(blocked, 429, "rate_limited")
     assert blocked.headers["x-wuwaterm-rate-limit-cause"] == "device-window"
     # Delta-seconds inside the 60 s window, and never "0": a client that reads
     # zero would retry against a window that has not reopened.
@@ -481,31 +454,9 @@ def test_device_window_refusal_carries_retry_after_and_names_its_cause(
     assert limiter.retry_after("never-seen", now=2.0) == 0.0
 
 
-def test_saturated_credential_path_names_the_other_cause(tmp_path, sample_db):
-    """The second 429 says it is the admission bound, and invents no interval.
-
-    That bound counts in-flight credential verifications, not seconds, so there
-    is no honest Retry-After to send; the cause header is what tells the client
-    this is not its own window.
-    """
-    app, store, token = _client_app(
-        tmp_path, sample_db, name="device one", auth_max_concurrency=1
-    )
-    app.state.auth_slots.acquire()
-    try:
-        shed = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    finally:
-        app.state.auth_slots.release()
-
-    assert shed.status_code == 429
-    assert shed.headers["x-wuwaterm-rate-limit-cause"] == "auth-capacity"
-    assert "retry-after" not in shed.headers
-
-
 def assert_status_error(response, status, code):
-    assert response.status_code == status
+    assert_error(response, status, code)
     assert response.headers["cache-control"] == "no-store"
-    assert response.json()["error"]["code"] == code
     assert set(response.json()) == {"error", "request_id"}
     assert response.headers["x-request-id"] == response.json()["request_id"]
 
@@ -586,8 +537,7 @@ def test_auth_status_and_business_quotas_are_independent_at_defaults(tmp_path, s
 
 @pytest.mark.parametrize("fail_read", [1, 2])
 def test_auth_status_store_failure_is_503(tmp_path, sample_db, monkeypatch, fail_read):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner")
+    app, store, token = _client_app(tmp_path, sample_db, name="owner")
     real_connect = store._connect_readonly
     reads = 0
 
@@ -638,8 +588,7 @@ def test_auth_status_rechecks_revocation_during_real_verification(tmp_path, samp
 def test_auth_status_shares_verifier_slots_and_recovers_from_cancellation(tmp_path, sample_db, monkeypatch):
     import wuwaterm_api.auth as authmod
 
-    app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=2)
-    _, token = issue_device(store, "owner")
+    app, _, token = _client_app(tmp_path, sample_db, name="owner", auth_max_concurrency=2)
     real_derive = authmod._derive
     lock = threading.Lock()
     two_started = threading.Event()
@@ -706,8 +655,7 @@ def test_auth_status_shares_verifier_slots_and_recovers_from_cancellation(tmp_pa
 
 
 def test_auth_status_errors_from_outer_layers_are_not_cacheable(tmp_path, sample_db, monkeypatch):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=8)
-    _, token = issue_device(store, "owner")
+    app, store, token = _client_app(tmp_path, sample_db, name="owner", max_body_bytes=8)
     too_large = get(app, "/v1/auth/status", content=b"x" * 9)
     assert_status_error(too_large, 413, "payload_too_large")
 
@@ -724,8 +672,7 @@ def test_auth_status_errors_from_outer_layers_are_not_cacheable(tmp_path, sample
 def test_oversized_body_is_refused_before_parsing(tmp_path, sample_db):
     app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=256)
     response = post(app, "/v1/translations", {"text": "x" * 4000}, token=token)
-    assert response.status_code == 413
-    assert response.json()["error"]["code"] == "payload_too_large"
+    assert_error(response, 413, "payload_too_large")
 
 
 def test_translation_limit_keeps_stable_input_too_long_error(monkeypatch, tmp_path, sample_db):
@@ -740,10 +687,9 @@ def test_translation_limit_keeps_stable_input_too_long_error(monkeypatch, tmp_pa
 
 
 def test_request_timeout_returns_the_envelope(monkeypatch, tmp_path, sample_db):
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path, sample_db, request_timeout_seconds=0.05, llm_max_concurrency=1
     )
-    _, token = issue_device(store, "owner desktop")
     calls: list[tuple[str, object]] = []
 
     async def slow(locked_text, locks):
@@ -754,21 +700,17 @@ def test_request_timeout_returns_the_envelope(monkeypatch, tmp_path, sample_db):
 
     response = post(app, "/v1/translations", {"text": "需要翻译的一个句子"}, token=token)
 
-    assert response.status_code == 504
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 504, "internal")
 
 
 def test_invalid_payload_returns_invalid_request(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     missing_text = post(app, "/v1/translations", {}, token=token)
     bad_direction = post(app, "/v1/translations", {"text": "声骸", "to": "fr"}, token=token)
 
-    assert missing_text.status_code == 400
-    assert missing_text.json()["error"]["code"] == "invalid_request"
-    assert bad_direction.status_code == 400
-    assert bad_direction.json()["error"]["code"] == "invalid_request"
+    assert_error(missing_text, 400, "invalid_request")
+    assert_error(bad_direction, 400, "invalid_request")
     # the rejected text is never echoed back
     assert "声骸" not in bad_direction.text
 
@@ -779,8 +721,7 @@ def test_invalid_payload_returns_invalid_request(tmp_path, sample_db):
 
 
 def test_exact_dictionary_hit_uses_no_model_call(monkeypatch, tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     calls: list[tuple[str, object]] = []
 
     async def unused(locked_text, locks):  # pragma: no cover - must not run
@@ -801,8 +742,7 @@ def test_exact_dictionary_hit_uses_no_model_call(monkeypatch, tmp_path, sample_d
 
 
 def test_forced_direction_is_honored(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = post(app, "/v1/translations", {"text": "Echo", "to": "zh"}, token=token)
 
@@ -812,8 +752,7 @@ def test_forced_direction_is_honored(tmp_path, sample_db):
 
 
 def test_fuzzy_hit_is_reported_as_fuzzy(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = post(app, "/v1/translations", {"text": "shenghai"}, token=token)
 
@@ -821,8 +760,7 @@ def test_fuzzy_hit_is_reported_as_fuzzy(tmp_path, sample_db):
 
 
 def test_model_path_reports_kind_and_dictionary_miss(monkeypatch, tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     calls: list[tuple[str, object]] = []
 
     async def answer(locked_text, locks):
@@ -845,8 +783,7 @@ def test_model_failure_maps_to_llm_unavailable(monkeypatch, tmp_path, sample_db)
         LLMTranslationError,
     )
 
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     calls: list[tuple[str, object]] = []
 
     async def boom(locked_text, locks):
@@ -894,15 +831,8 @@ def test_declared_truncation_is_refused_not_returned_as_a_translation(
             },
         )
 
-    settings = build_settings(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    translator = SentenceTranslator(
-        sample_db, llm_transport=httpx.MockTransport(model)
-    )
-    app = create_app(settings, device_store=store, translator=translator)
-    _, token = issue_device(store, "owner desktop")
-
+    translator = SentenceTranslator(sample_db, llm_transport=httpx.MockTransport(model))
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=64 * 1024, translator=translator)
     response = post(app, "/v1/translations", {"text": "今汐装备了声骸。"}, token=token)
 
     assert len(model_calls) == 1
@@ -926,8 +856,7 @@ def test_request_id_is_always_server_generated(tmp_path, sample_db, caplog):
     log and the error envelope. AC16 forbids a raw credential reaching logs or
     telemetry, so nothing the caller sends may become the id.
     """
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     generated = post(app, "/v1/translations", {"text": "声骸"}, token=token)
     # Shaped exactly like a device token, and matched the old accept charset.
@@ -955,8 +884,7 @@ def test_request_id_is_always_server_generated(tmp_path, sample_db, caplog):
 
 
 def test_terms_returns_official_strings(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     hit = get(app, "/v1/terms", token=token, params={"q": "声骸"})
     miss = get(app, "/v1/terms", token=token, params={"q": "not-a-term"})
@@ -965,13 +893,11 @@ def test_terms_returns_official_strings(tmp_path, sample_db):
     assert hit.status_code == 200
     assert hit.json()["matches"][0]["en"] == "Echo"
     assert miss.json()["matches"] == []
-    assert empty.status_code == 400
-    assert empty.json()["error"]["code"] == "invalid_request"
+    assert_error(empty, 400, "invalid_request")
 
 
 def test_terms_returns_backend_ranked_pinyin_match(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = get(app, "/v1/terms", token=token, params={"q": "jinxi"})
 
@@ -990,8 +916,7 @@ def test_terms_returns_backend_ranked_pinyin_match(tmp_path, sample_db):
 
 
 def test_term_query_limit_keeps_stable_invalid_request_error(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = get(app, "/v1/terms", token=token, params={"q": "x" * (TERM_QUERY_MAX_LENGTH + 1)})
 
@@ -1008,17 +933,14 @@ def test_schema_only_limits_do_not_preempt_authentication(tmp_path, sample_db):
     translation = post(app, "/v1/translations", {"text": "中" * (LLM_INPUT_CHAR_LIMIT + 1)})
     terms = get(app, "/v1/terms", params={"q": "x" * (TERM_QUERY_MAX_LENGTH + 1)})
 
-    assert translation.status_code == 401
-    assert translation.json()["error"]["code"] == "unauthorized"
-    assert terms.status_code == 401
-    assert terms.json()["error"]["code"] == "unauthorized"
+    assert_error(translation, 401, "unauthorized")
+    assert_error(terms, 401, "unauthorized")
 
 
 def test_schema_only_limits_preserve_preparation_and_strip_order(
     tmp_path, sample_db
 ):
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, translate_token = issue_device(store, "owner translate")
+    app, store, translate_token = _client_app(tmp_path, sample_db, name="owner translate", max_body_bytes=64 * 1024)
     _, meta_token = issue_device(store, "owner meta", [SCOPE_META])
     source = "   \n" * (LLM_INPUT_CHAR_LIMIT // len("   \n") + 1) + "声骸"
     padded_query = f"  {'x' * TERM_QUERY_MAX_LENGTH}  "
@@ -1084,24 +1006,11 @@ def test_terms_preserves_backend_category_order_and_limit(tmp_path, sample_db):
         ("item", "Item Official"),
         ("speaker", "Speaker Official"),
     ]
-    with connect(sample_db) as conn:
-        insert_records(
-            conn,
-            [
-                TermRecord(
-                    category=category,
-                    source_file=f"{category}.json",
-                    source_id=str(index),
-                    text_key=f"Ambiguous_{index}",
-                    zh="多义测试词",
-                    en=english,
-                )
-                for index, (category, english) in enumerate(rows)
-            ],
-        )
-        conn.commit()
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    add_terms(sample_db, [
+        TermRecord(category, f"{category}.json", str(i), f"Ambiguous_{i}", "多义测试词", en)
+        for i, (category, en) in enumerate(rows)
+    ])
+    app, _, token = _client_app(tmp_path, sample_db)
 
     response = get(app, "/v1/terms", token=token, params={"q": "多义测试词"})
 
@@ -1122,8 +1031,7 @@ def test_terms_preserves_backend_category_order_and_limit(tmp_path, sample_db):
 def test_meta_exposes_provenance_without_paths_or_secrets(
     monkeypatch, tmp_path, sample_db
 ):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     disable_llm(monkeypatch)
 
     response = get(app, "/v1/meta", token=token)
@@ -1323,7 +1231,7 @@ def test_model_concurrency_never_exceeds_the_configured_cap(
     monkeypatch, tmp_path, sample_db
 ):
     cap = 2
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path,
         sample_db,
         llm_max_concurrency=cap,
@@ -1336,7 +1244,6 @@ def test_model_concurrency_never_exceeds_the_configured_cap(
         # before they reach the model cap being measured here.
         auth_max_concurrency=8,
     )
-    _, token = issue_device(store, "owner desktop")
     calls: list[tuple[str, object]] = []
     state = {"in_flight": 0, "peak": 0}
 
@@ -1378,13 +1285,12 @@ def test_per_minute_model_budget_overflow_returns_the_stable_code(
     monkeypatch, tmp_path, sample_db
 ):
     budget = 3
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path,
         sample_db,
         llm_calls_per_minute=budget,
         rate_limit_per_minute=100,
     )
-    _, token = issue_device(store, "owner desktop")
     calls: list[tuple[str, object]] = []
 
     async def answer(locked_text, locks):
@@ -1739,8 +1645,7 @@ def test_settings_defaults_bind_to_loopback(monkeypatch):
 
 def test_body_cap_holds_without_a_content_length_header(tmp_path, sample_db):
     """A chunked caller must not be able to make the process buffer freely."""
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=256)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=256)
 
     async def chunked():
         yield b'{"text": "'
@@ -1755,8 +1660,7 @@ def test_body_cap_holds_without_a_content_length_header(tmp_path, sample_db):
         headers={**bearer(token), "Content-Type": "application/json"},
     )
 
-    assert response.status_code == 413
-    assert response.json()["error"]["code"] == "payload_too_large"
+    assert_error(response, 413, "payload_too_large")
 
 
 def test_negative_content_length_is_an_invalid_request(tmp_path, sample_db):
@@ -1767,8 +1671,7 @@ def test_negative_content_length_is_an_invalid_request(tmp_path, sample_db):
         content=b'{"text": "hi"}',
         headers={**bearer(token), "Content-Type": "application/json", "Content-Length": "-1"},
     )
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
 
 
 @pytest.mark.parametrize(
@@ -1808,8 +1711,7 @@ def test_fresh_credential_store_answers_401_not_an_error(tmp_path, sample_db):
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token="wtd1.deadbeef.secret")
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
 
 
 def test_rate_limited_requests_do_not_write_to_the_credential_store(
@@ -1844,16 +1746,14 @@ def test_model_path_is_refused_when_no_model_is_configured(
     monkeypatch, tmp_path, sample_db
 ):
     """Without a model the pipeline returns source text; HTTP must not lie."""
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     disable_llm(monkeypatch)
 
     refused = post(app, "/v1/translations", {"text": "需要翻译的一个句子"}, token=token)
     # A dictionary hit still answers, because it needs no model at all.
     dictionary = post(app, "/v1/translations", {"text": "声骸"}, token=token)
 
-    assert refused.status_code == 503
-    assert refused.json()["error"]["code"] == "llm_unavailable"
+    assert_error(refused, 503, "llm_unavailable")
     assert dictionary.status_code == 200
     assert dictionary.json()["kind"] == "exact"
 
@@ -1876,10 +1776,9 @@ def test_openapi_declares_the_credential_scheme_and_every_failure_shape():
 
 def test_a_slow_body_is_bounded_by_the_request_time_budget(tmp_path, sample_db):
     """The time budget wraps the body read, not the other way round."""
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path, sample_db, request_timeout_seconds=0.2, max_body_bytes=4096
     )
-    _, token = issue_device(store, "owner desktop")
 
     async def drip():
         yield b'{"text": "'
@@ -1895,8 +1794,7 @@ def test_a_slow_body_is_bounded_by_the_request_time_budget(tmp_path, sample_db):
         headers={**bearer(token), "Content-Type": "application/json"},
     )
 
-    assert response.status_code == 504
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 504, "internal")
 
 
 def test_stored_verifier_is_salted_and_slow_to_search(tmp_path):
@@ -2073,8 +1971,7 @@ def test_an_unusable_store_is_one_more_uniform_rejection(tmp_path, sample_db):
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token="wtd1.deadbeef.%s" % ("x" * 40))
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
     # The operator still gets the real reason where it has an audience.
     with pytest.raises(DeviceStoreError):
         DeviceStore(settings.device_db_path).initialize()
@@ -2116,8 +2013,7 @@ def test_a_corrupt_store_is_a_service_unavailable_not_a_rejection(tmp_path, samp
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token="wtd1.deadbeef.%s" % ("x" * 40))
 
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 503, "internal")
 
 
 def test_a_cancelled_request_does_not_leak_a_verification_slot(
@@ -2134,8 +2030,7 @@ def test_a_cancelled_request_does_not_leak_a_verification_slot(
 
     from wuwaterm_api import dependencies as guard_module
 
-    app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=1)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db, auth_max_concurrency=1)
     real = DeviceStore.authenticate
     real_in_pool = guard_module.in_credential_pool
     verify_entered = threading.Event()
@@ -2225,8 +2120,7 @@ def test_admission_slot_is_released_if_verification_is_cancelled_before_it_runs(
 
     from wuwaterm_api import dependencies as guard_module
 
-    app, store = build_client_app(tmp_path, sample_db, auth_max_concurrency=1)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db, auth_max_concurrency=1)
 
     class _Url:
         path = "/v1/translations"
@@ -2369,10 +2263,9 @@ def test_auth_admission_sheds_load_when_the_verifier_is_full(tmp_path, sample_db
     the semaphore and the request only ended at the time budget (504); the fix
     admits without queuing and returns the back-off code straight away.
     """
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path, sample_db, auth_max_concurrency=1, request_timeout_seconds=2.0
     )
-    _, token = issue_device(store, "owner desktop")
 
     # Occupy the single verification slot so the executor is full.
     assert app.state.auth_slots.acquire(blocking=False)
@@ -2381,8 +2274,9 @@ def test_auth_admission_sheds_load_when_the_verifier_is_full(tmp_path, sample_db
     finally:
         app.state.auth_slots.release()
 
-    assert shed.status_code == 429
-    assert shed.json()["error"]["code"] == "rate_limited"
+    assert_error(shed, 429, "rate_limited")
+    assert shed.headers["x-wuwaterm-rate-limit-cause"] == "auth-capacity"
+    assert "retry-after" not in shed.headers
 
     # With the slot free again the same credential is admitted normally.
     admitted = post(app, "/v1/translations", {"text": "声骸"}, token=token)
@@ -2459,8 +2353,7 @@ def test_a_device_revoked_during_verification_is_refused(tmp_path, sample_db):
     finally:
         DeviceStore.authenticate = real
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
 
 
 def test_a_device_revoked_after_admission_is_refused_before_serving(
@@ -2485,8 +2378,7 @@ def test_a_device_revoked_after_admission_is_refused_before_serving(
     finally:
         DeviceStore.record_use = real_record
 
-    assert response.status_code == 401
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
 
 
 def test_is_active_propagates_a_transient_store_error(tmp_path):
@@ -2524,16 +2416,14 @@ def test_transient_store_error_returns_503_not_401_or_500(tmp_path, sample_db, m
 
     monkeypatch.setattr(DeviceStore, method_name, boom)
     response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 503, "internal")
 
     if method_name == "_verify":
         monkeypatch.undo()
         device2, _ = issue_device(store, "another")
         wrong = "wtd1.%s.%s" % (device2.device_id, "z" * 40)
         rejected = post(app, "/v1/translations", {"text": "声骸"}, token=wrong)
-        assert rejected.status_code == 401
-        assert rejected.json()["error"]["code"] == "unauthorized"
+        assert_error(rejected, 401, "unauthorized")
 
 
 def test_a_post_model_store_hiccup_still_serves_the_paid_translation(
@@ -2549,8 +2439,7 @@ def test_a_post_model_store_hiccup_still_serves_the_paid_translation(
     """
     import sqlite3
 
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     model_calls: list[tuple[str, object]] = []
 
     async def answer(locked_text, locks):
@@ -2611,8 +2500,7 @@ def test_a_missing_credential_store_is_never_created_by_a_request(tmp_path, samp
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token="wtd1.deadbeef.%s" % ("x" * 40))
 
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 503, "internal")
     # Nothing was created: not the directory tree, not the database.
     assert not (tmp_path / "deep").exists()
 
@@ -2632,8 +2520,7 @@ def test_deleting_the_store_is_a_revocation_the_request_path_cannot_undo(
     unauthenticated caller. Now every later request answers 503 and the file
     stays gone.
     """
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, store, token = _client_app(tmp_path, sample_db)
 
     served = post(app, "/v1/translations", {"text": "声骸"}, token=token)
     assert served.status_code == 200
@@ -2644,8 +2531,7 @@ def test_deleting_the_store_is_a_revocation_the_request_path_cannot_undo(
 
     for _ in range(3):
         refused = post(app, "/v1/translations", {"text": "声骸"}, token=token)
-        assert refused.status_code == 503
-        assert refused.json()["error"]["code"] == "internal"
+        assert_error(refused, 503, "internal")
         assert not store.path.exists(), "the request path recreated the store"
 
 
@@ -2666,13 +2552,12 @@ def test_unauthenticated_probes_cannot_shed_a_valid_credential(tmp_path, sample_
     """
     from wuwaterm_api.routes import system as system_routes
 
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path,
         sample_db,
         auth_max_concurrency=2,
         request_timeout_seconds=60.0,
     )
-    _, token = issue_device(store, "owner desktop")
 
     hold = threading.Event()
     running = []
@@ -2762,10 +2647,9 @@ def test_the_verification_bound_holds_under_a_flood_of_cancellations(
     """
     import contextlib
 
-    app, store = build_client_app(
+    app, _, token = _client_app(
         tmp_path, sample_db, auth_max_concurrency=1, request_timeout_seconds=60.0
     )
-    _, token = issue_device(store, "owner desktop")
     state = {"in_flight": 0, "peak": 0}
     guard = threading.Lock()
     real = DeviceStore.authenticate
@@ -2869,8 +2753,7 @@ def test_the_credential_pool_is_shut_down_with_the_app(tmp_path, sample_db):
     they hold) alive until the interpreter's own atexit hook runs. Shutdown
     drops anything still queued and joins what already started.
     """
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     async def scenario():
         async with app.router.lifespan_context(app):
@@ -2904,8 +2787,7 @@ def test_a_second_lifespan_cycle_gets_a_live_credential_pool(tmp_path, sample_db
     credentialed request with `RuntimeError: cannot schedule new futures after
     shutdown` (a 500). Each cycle gets its own pool.
     """
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     async def cycle():
         async with app.router.lifespan_context(app):
@@ -3001,8 +2883,7 @@ def test_an_old_shape_store_with_wrong_typed_columns_is_a_rejection_not_a_500(
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token="wtd1.cafebabe.%s" % ("x" * 40))
 
-    assert response.status_code == 401, response.text
-    assert response.json()["error"]["code"] == "unauthorized"
+    assert_error(response, 401, "unauthorized")
 
 
 def test_the_credential_pool_is_shut_down_even_when_the_translator_raises(
@@ -3020,10 +2901,7 @@ def test_the_credential_pool_is_shut_down_even_when_the_translator_raises(
         async def aclose(self):
             raise RuntimeError("translator close failed")
 
-    settings = build_settings(tmp_path, sample_db)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    app = create_app(settings, device_store=store, translator=_AngryTranslator())
+    app, _ = build_client_app(tmp_path, sample_db, translator=_AngryTranslator())
 
     async def scenario():
         with pytest.raises(RuntimeError, match="translator close failed"):
@@ -3044,15 +2922,13 @@ def test_a_request_after_teardown_is_503_not_an_unhandled_500(tmp_path, sample_d
     teardown became an unhandled 500: an infrastructure fault dressed as a bug,
     which is the one thing this whole change is removing.
     """
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     app.state.auth_pool.shutdown(wait=True)
 
     response = post(app, "/v1/translations", {"text": "声骸"}, token=token)
 
-    assert response.status_code == 503, response.text
-    assert response.json()["error"]["code"] == "internal"
+    assert_error(response, 503, "internal")
 
 
 # --------------------------------------------------------------------------
@@ -3071,6 +2947,11 @@ REVIEW_TOP_KEYS = {
 }
 
 
+REVIEW_FINDING_KEYS = {
+    "candidates", "candidates_truncated", "id", "rule_id", "source_span", "target_span", "verdict",
+}
+
+
 def _assert_review_exact_keys(body: dict) -> None:
     assert set(body) == REVIEW_TOP_KEYS
     assert set(body["dictionary"]) == {"schema_version", "source_commit", "term_count"}
@@ -3078,15 +2959,7 @@ def _assert_review_exact_keys(body: dict) -> None:
     assert isinstance(body["truncated"], bool)
     assert isinstance(body["findings"], list)
     for finding in body["findings"]:
-        assert set(finding) == {
-            "candidates",
-            "candidates_truncated",
-            "id",
-            "rule_id",
-            "source_span",
-            "target_span",
-            "verdict",
-        }
+        assert set(finding) == REVIEW_FINDING_KEYS
         assert finding["verdict"] in {
             "verified_constraint",
             "confirmed_conflict",
@@ -3106,24 +2979,26 @@ def _assert_review_exact_keys(body: dict) -> None:
                 assert set(source) == {"source_file", "source_id"}
 
 
-def test_review_success_exact_keys(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+@pytest.mark.parametrize("source,target", [
+    ("今汐拿到了声骸。", "Jinhsi got an Echo."),
+    ("今汐拿到了声骸。", "Jinhsi got a phantom."),
+    ("今汐", "Jinhsi"),
+])
+def test_review_success_exact_keys(tmp_path, sample_db, monkeypatch, source, target):
+    def boom(*_args, **_kwargs):
+        raise AssertionError("POST /v1/reviews must not translate")
 
-    response = post(
-        app,
-        "/v1/reviews",
-        {"source": "今汐拿到了声骸。", "target": "Jinhsi got an Echo.", "direction": "en"},
-        token=token,
-    )
-
+    monkeypatch.setattr("wuwaterm.application.translate_request_async", boom)
+    app, _, token = _client_app(tmp_path, sample_db)
+    response = post(app, "/v1/reviews", {"source": source, "target": target, "direction": "en"}, token=token)
     assert response.status_code == 200, response.text
     body = response.json()
     _assert_review_exact_keys(body)
     assert body["rule_version"] == "review-v1"
     assert body["truncated"] is False
     assert all(item["verdict"] != "confirmed_conflict" for item in body["findings"])
-    assert body["coverage"]["not_evaluated"] > 0
+    if target == "Jinhsi got an Echo.":
+        assert body["coverage"]["not_evaluated"] > 0
 
 
 @pytest.mark.parametrize(
@@ -3143,34 +3018,6 @@ def test_review_rejects_invalid_sides(tmp_path, sample_db, source, target, expec
     assert set(body) == {"error", "request_id"}
     assert body["error"]["code"] == expected_code
     assert "findings" not in body
-
-
-def test_review_without_resolutions_never_emits_confirmed_conflict(tmp_path, sample_db):
-    app, _, token = _client_app(tmp_path, sample_db)
-    response = post(
-        app,
-        "/v1/reviews",
-        {"source": "今汐拿到了声骸。", "target": "Jinhsi got a phantom.", "direction": "en"},
-        token=token,
-    )
-    assert response.status_code == 200, response.text
-    body = response.json()
-    _assert_review_exact_keys(body)
-    assert all(item["verdict"] != "confirmed_conflict" for item in body["findings"])
-
-
-def test_review_does_not_call_translate_request(tmp_path, sample_db, monkeypatch):
-    import wuwaterm.application as application
-
-    def boom(*_args, **_kwargs):
-        raise AssertionError("POST /v1/reviews must not call translate_request_async")
-
-    monkeypatch.setattr(application, "translate_request_async", boom)
-    app, _, token = _client_app(tmp_path, sample_db)
-
-    response = post(app, "/v1/reviews", {"source": "今汐", "target": "Jinhsi", "direction": "en"}, token=token)
-    assert response.status_code == 200, response.text
-    _assert_review_exact_keys(response.json())
 
 
 def _seed_extra_jinhsi(db_path: Path, prefix: str) -> None:
@@ -3227,110 +3074,57 @@ def test_review_v2_matcher_opt_in_adds_matcher_to_wire(tmp_path, sample_db):
             assert len(candidate["candidate_id"]) == 64
 
 
-def test_review_v2_current_candidate_resolution_round_trip(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
-    headers = {**bearer(token), "X-WuwaTerm-Matcher-Basis": "1"}
-    request = {
-        "review_version": "review-v2",
-        "source": "今汐拿到了声骸。",
-        "target": "Jinhsi got something.",
-        "direction": "en",
-    }
-    baseline = post(app, "/v1/reviews", request, headers=headers)
-    assert baseline.status_code == 200, baseline.text
-    body = baseline.json()
-    echo = next(
-        item for item in body["findings"] if item["source_span"]["text"] == "声骸"
-    )
-    official = next(
-        item
-        for item in echo["candidates"]
-        if item["zh"] == "声骸" and item["en"] == "Echo"
-    )
-    request["resolutions"] = [
-        {
-            "mention_id": echo["id"],
-            "choice": "official_pair",
-            "candidate_id": official["candidate_id"],
-        }
-    ]
-    request["resolution_context"] = {
-        "source_revision": body["source_revision"],
-        "rule_version": body["rule_version"],
-        "dictionary_revision": body["dictionary"]["revision"],
-    }
-    stale = post(app, "/v1/reviews", request, headers=headers)
-    assert stale.status_code == 400, stale.text
-    assert stale.json()["error"]["code"] == "invalid_request"
-    assert "stale" in stale.json()["error"]["message"]
-    request["resolution_context"]["matcher_revision"] = body["matcher_revision"]
-
-    resolved = post(app, "/v1/reviews", request, headers=headers)
-    assert resolved.status_code == 200, resolved.text
-    resolved_echo = next(
-        item
-        for item in resolved.json()["findings"]
-        if item["source_span"]["text"] == "声骸"
-    )
-    assert resolved_echo["verdict"] == "confirmed_conflict"
-
-
-@pytest.mark.parametrize("opt_in", [False, True])
-def test_review_v2_rollout_resolution_compatibility(tmp_path, sample_db, opt_in):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "synthetic desktop")
+@pytest.mark.parametrize("opt_in,choice", [
+    (False, "not_a_term"), (True, "not_a_term"), (True, "official_pair"),
+])
+def test_review_v2_rollout_resolution_compatibility(tmp_path, sample_db, opt_in, choice):
+    app, _, token = _client_app(tmp_path, sample_db)
     headers = bearer(token)
     if opt_in:
         headers["X-WuwaTerm-Matcher-Basis"] = "1"
     request = {
-        "review_version": "review-v2",
-        "source": "今汐拿到了声骸。",
-        "target": "Jinhsi got something.",
-        "direction": "en",
+        "review_version": "review-v2", "direction": "en",
+        "source": "今汐拿到了声骸。", "target": "Jinhsi got something.",
     }
     baseline = post(app, "/v1/reviews", request, headers=headers)
     assert baseline.status_code == 200, baseline.text
     report = baseline.json()
     assert set(report) == REVIEW_TOP_KEYS | ({"matcher_revision"} if opt_in else set())
     finding = next(x for x in report["findings"] if x["source_span"]["text"] == "声骸")
-    request["resolutions"] = [{"mention_id": finding["id"], "choice": "not_a_term"}]
-    request["resolution_context"] = {
-        "source_revision": report["source_revision"],
-        "rule_version": report["rule_version"],
+    resolution = {"mention_id": finding["id"], "choice": choice}
+    if choice == "official_pair":
+        pair = next(c for c in finding["candidates"] if (c["zh"], c["en"]) == ("声骸", "Echo"))
+        resolution["candidate_id"] = pair["candidate_id"]
+    context = {
+        "source_revision": report["source_revision"], "rule_version": report["rule_version"],
         "dictionary_revision": report["dictionary"]["revision"],
     }
-    # The intermediate deploy and rollback state is the new API with old Site.
-    legacy = post(app, "/v1/reviews", request, headers=headers)
+
+    def resolve(**extra):
+        payload = {**request, "resolutions": [resolution], "resolution_context": {**context, **extra}}
+        return post(app, "/v1/reviews", payload, headers=headers)
+
+    def assert_stale(response):
+        assert_error(response, 400, "invalid_request")
+        assert "stale" in response.json()["error"]["message"]
+
+    legacy = resolve()
     if opt_in:
-        assert legacy.status_code == 400, legacy.text
-        assert legacy.json()["error"]["code"] == "invalid_request"
-        assert "stale" in legacy.json()["error"]["message"]
+        assert_stale(legacy)
     else:
         assert legacy.status_code == 200, legacy.text
         assert "matcher_revision" not in legacy.json()
-        assert (
-            next(x for x in legacy.json()["findings"] if x["id"] == finding["id"])[
-                "verdict"
-            ]
-            == "not_evaluated"
-        )
+        judged = next(x for x in legacy.json()["findings"] if x["id"] == finding["id"])
+        assert judged["verdict"] == "not_evaluated"
 
-    # Explicit matcher values are authoritative even for a legacy request.
-    request["resolution_context"]["matcher_revision"] = "0" * 64
-    stale = post(app, "/v1/reviews", request, headers=headers)
-    assert stale.status_code == 400, stale.text
-    assert stale.json()["error"]["code"] == "invalid_request"
-    assert "stale" in stale.json()["error"]["message"]
-    current = post(
-        app,
-        "/v1/reviews",
-        {k: v for k, v in request.items() if k not in ("resolutions", "resolution_context")},
-        headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": "1"},
-    ).json()
-    request["resolution_context"]["matcher_revision"] = current["matcher_revision"]
-    accepted = post(app, "/v1/reviews", request, headers=headers)
+    # Explicit matcher values are authoritative even for legacy clients.
+    assert_stale(resolve(matcher_revision="0" * 64))
+    current = report if opt_in else _review_call(app, token, request["source"], request["target"]).json()
+    accepted = resolve(matcher_revision=current["matcher_revision"])
     assert accepted.status_code == 200, accepted.text
+    if choice == "official_pair":
+        echo = next(x for x in accepted.json()["findings"] if x["source_span"]["text"] == "声骸")
+        assert echo["verdict"] == "confirmed_conflict"
 
 
 @pytest.mark.parametrize("value", ["", "0", "2", "true", " 1", "1, 1"])
@@ -3342,8 +3136,7 @@ def test_review_v2_rejects_unknown_matcher_capability(tmp_path, sample_db, value
         {"review_version": "review-v2", "source": "今汐。", "target": "Jinhsi.", "direction": "en"},
         headers={**bearer(token), "X-WuwaTerm-Matcher-Basis": value},
     )
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
 
 
 @pytest.mark.parametrize("value", ["1", "unknown"])
@@ -3383,14 +3176,12 @@ def test_review_v1_ignores_matcher_capability(tmp_path, sample_db, value):
     ),
 )
 def test_review_rejects_cross_version_request_shapes(tmp_path, sample_db, extra):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
     body = {"source": "今汐", "target": "Jinhsi", "direction": "en"}
     body.update(extra)
 
     response = post(app, "/v1/reviews", body, token=token)
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
 
 
 def test_review_v2_proxy_rejects_malformed_alignment_before_core(
@@ -3415,8 +3206,7 @@ def test_review_v2_proxy_rejects_malformed_alignment_before_core(
         },
         token=token,
     )
-    assert response.status_code == 400, response.text
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
 
 
 def test_review_v2_semantic_term_cut_and_stale_context_are_invalid_request(
@@ -3560,7 +3350,7 @@ def _many_mentions(count: int) -> tuple[str, str]:
     return "今汐，" * count, "Jinhsi, " * count
 
 
-def _review_call(app, token, source, target, *, version="review-v2", features=None):
+def _review_call(app, token, source, target, *, version="review-v2", features=None, extra=None):
     headers: list[tuple[str, str]] = [("Authorization", f"Bearer {token}")]
     if version == "review-v2":
         headers.append(("X-WuwaTerm-Matcher-Basis", "1"))
@@ -3571,15 +3361,14 @@ def _review_call(app, token, source, target, *, version="review-v2", features=No
     return post(
         app,
         "/v1/reviews",
-        {"review_version": version, "source": source, "target": target, "direction": "en"},
+        {"review_version": version, "source": source, "target": target, "direction": "en", **(extra or {})},
         headers=headers,
     )
 
 
 def test_review_dense_128_page_is_opt_in(tmp_path, sample_db):
     source, target = _many_mentions(40)
-    app, store = build_client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db, max_body_bytes=64 * 1024)
 
     default = _review_call(app, token, source, target)
     assert default.status_code == 200, default.text
@@ -3596,8 +3385,7 @@ def test_review_dense_128_page_is_opt_in(tmp_path, sample_db):
 
 
 def test_review_reason_v1_adds_reason_only_to_unassessed_findings(tmp_path, sample_db):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "owner desktop")
+    app, _, token = _client_app(tmp_path, sample_db)
 
     ambiguous = _review_call(
         app, token, "今汐与今汐。", "Jinhsi.", features="reason-v1"
@@ -3611,15 +3399,7 @@ def test_review_reason_v1_adds_reason_only_to_unassessed_findings(tmp_path, samp
     assert verified.status_code == 200, verified.text
     finding = verified.json()["findings"][0]
     assert finding["verdict"] == "verified_constraint"
-    assert set(finding) == {
-        "candidates",
-        "candidates_truncated",
-        "id",
-        "rule_id",
-        "source_span",
-        "target_span",
-        "verdict",
-    }
+    assert set(finding) == REVIEW_FINDING_KEYS
 
 
 @pytest.mark.parametrize(
@@ -3663,8 +3443,40 @@ def test_review_feature_header_negotiation(tmp_path, sample_db, features, expect
 def test_review_invalid_feature_headers(tmp_path, sample_db, version, features):
     app, _, token = _client_app(tmp_path, sample_db)
     response = _review_call(app, token, "今汐。", "Jinhsi.", version=version, features=features)
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
+
+
+def _synthetic_finding(index: int, verdict: str, reason: str | None, *, sources: int = 1, pad: int = 0):
+    start = index * 2
+    candidate = ReviewCandidate(
+        zh="今汐", en="Jinhsi", category="resonator",
+        sources=tuple(ReviewSource(source_file=f"RoleInfo.json/{'N' * pad}{n}", source_id=f"Role_{index}_{n}") for n in range(sources)),
+        candidate_id="ab" * 32,
+    )
+    return ReviewFinding(id=f"{start}:{start + 1}:x{index}", verdict=verdict, rule_id=RULE_TERM_PAIR, source_span=ReviewSpan(start=start, end=start + 1, text="x"), target_span=None, candidates=(candidate,), reason=reason)
+
+
+def _synthetic_report(findings) -> ReviewReport:
+    evaluated = sum(1 for f in findings if f.verdict != VERDICT_NOT_EVALUATED)
+    return ReviewReport(
+        source_revision="0" * 64, target_revision="1" * 64, rule_version="review-v2", matcher_revision=MATCHER_REVISION,
+        dictionary=ReviewDictionary(schema_version="2", source_commit="fixture", term_count=1, revision="2" * 64),
+        coverage=ReviewCoverage(evaluated=evaluated, not_evaluated=1 + len(findings) - evaluated, rules=("review.term_pair", "review.sentence_meaning")),
+        findings=tuple(findings),
+    )
+
+
+@pytest.mark.parametrize("count, truncated", [(128, False), (129, True)])
+def test_dense_review_count_boundary(tmp_path, sample_db, monkeypatch, count, truncated):
+    app, _, token = _client_app(tmp_path, sample_db)
+    report = _synthetic_report([_synthetic_finding(i, VERDICT_VERIFIED, None) for i in range(count)])
+    monkeypatch.setattr("wuwaterm_api.routes.review.review_pair", lambda *a, **kw: report)
+
+    response = _review_call(app, token, "今汐", "Jinhsi", features="dense-128")
+    assert response.status_code == 200, response.text
+    assert len(response.content) < 64 * 1024 - 512  # Room for a 129th short finding.
+    assert len(response.json()["findings"]) == 128
+    assert response.json()["truncated"] is truncated
 
 
 def test_review_dense_page_stays_within_the_json_ceiling(tmp_path, sample_db):
@@ -3709,27 +3521,17 @@ _TRANSLATION_EXACT_5_KEYS = {
 def _transport_app(tmp_path, sample_db, monkeypatch, handler, **overrides):
     from wuwaterm.sentence import SentenceTranslator
 
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "http://127.0.0.1:4000/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "test-key-do-not-log")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "test-model")
+    enable_llm_env(monkeypatch, api_key="test-key-do-not-log")
     overrides.setdefault("max_body_bytes", 64 * 1024)
-    settings = build_settings(tmp_path, sample_db, **overrides)
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    translator = SentenceTranslator(
-        sample_db,
-        llm_transport=httpx.MockTransport(handler),
-    )
-    app = create_app(settings, device_store=store, translator=translator)
-    return app, store
+    translator = SentenceTranslator(sample_db, llm_transport=httpx.MockTransport(handler))
+    return build_client_app(tmp_path, sample_db, translator=translator, **overrides)
 
 
 def test_meta_and_capabilities_headers_and_opt_in_negotiation(
     monkeypatch, tmp_path, sample_db
 ):
     disable_llm(monkeypatch)
-    app, store = build_client_app(tmp_path, sample_db)
-    _, meta_token = issue_device(store, "meta client", [SCOPE_META])
+    app, _, meta_token = _client_app(tmp_path, sample_db, name="meta client", scopes=[SCOPE_META])
 
     # Default /v1/meta keeps exact 11 keys + protocol header.
     default_meta = get(app, "/v1/meta", token=meta_token)
@@ -3786,28 +3588,24 @@ def test_meta_and_capabilities_headers_and_opt_in_negotiation(
 def test_meta_features_header_fails_closed_on_invalid_values(
     tmp_path, sample_db, header_values
 ):
-    app, store = build_client_app(tmp_path, sample_db)
-    _, meta_token = issue_device(store, "meta client", [SCOPE_META])
+    app, _, meta_token = _client_app(tmp_path, sample_db, name="meta client", scopes=[SCOPE_META])
     headers = [("Authorization", f"Bearer {meta_token}")]
     for value in header_values:
         headers.append(("X-WuwaTerm-Meta-Features", value))
 
     response = get(app, "/v1/meta", headers=headers)
-    assert response.status_code == 400
-    assert response.json()["error"]["code"] == "invalid_request"
+    assert_error(response, 400, "invalid_request")
 
 
 def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
     monkeypatch, tmp_path, sample_db
 ):
     disable_llm(monkeypatch)
-    app, store = build_client_app(tmp_path, sample_db)
-    _, token = issue_device(store, "telegram client")
+    app, _, token = _client_app(tmp_path, sample_db, name="telegram client")
 
     # Default request without LLM still refuses with 503.
     default_refused = post(app, "/v1/translations", {"text": "今天使用声骸"}, token=token)
-    assert default_refused.status_code == 503
-    assert default_refused.json()["error"]["code"] == "llm_unavailable"
+    assert_error(default_refused, 503, "llm_unavailable")
 
     # Opt-in fallback="dictionary" returns exact 5 keys.
     resp = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "dictionary"}, token=token)
@@ -3819,8 +3617,7 @@ def test_translations_dictionary_fallback_opt_in_and_default_compatibility(
 
     # Explicit fallback="error" still fails with 503.
     explicit_err = post(app, "/v1/translations", {"text": "今天使用声骸", "fallback": "error"}, token=token)
-    assert explicit_err.status_code == 503
-    assert explicit_err.json()["error"]["code"] == "llm_unavailable"
+    assert_error(explicit_err, 503, "llm_unavailable")
 
 
 def test_translations_protected_mode_preserves_default_5_keys(
@@ -3874,8 +3671,7 @@ def test_translations_protected_mode_preserves_default_5_keys(
     }
     forced_responses.append("broken output missing placeholder")
     fail_resp = post(app, "/v1/translations", prot_payload, token=token)
-    assert fail_resp.status_code == 503
-    assert fail_resp.json()["error"]["code"] == "llm_unavailable"
+    assert_error(fail_resp, 503, "llm_unavailable")
 
     prot_payload["protected"]["fallback_to_plain"] = True
     forced_responses.extend(["broken output missing placeholder", "Recovered plain text."])
@@ -3905,8 +3701,7 @@ def test_translations_reject_long_text_and_invalid_combinations(
     assert len(long_text) > LLM_INPUT_CHAR_LIMIT
     for extra in ({}, {"allow_long_text": True}):
         rejected = post(app, "/v1/translations", {"text": long_text, **extra}, token=token)
-        assert rejected.status_code == 422
-        assert rejected.json()["error"]["code"] == "input_too_long"
+        assert_error(rejected, 422, "input_too_long")
 
     # Fail-closed 400 invalid_request cases.
     bad_requests = [
@@ -3943,17 +3738,11 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
         transport_calls += 1
         return httpx.Response(500)
 
-    settings = build_settings(
-        tmp_path, sample_db, llm_calls_per_minute=1, max_body_bytes=64 * 1024
+    translator = SentenceTranslator(sample_db, llm_transport=httpx.MockTransport(handler))
+    app, _, token = _client_app(
+        tmp_path, sample_db, name="telegram client", translator=translator,
+        llm_calls_per_minute=1, max_body_bytes=64 * 1024,
     )
-    store = DeviceStore(settings.device_db_path)
-    store.initialize()
-    translator = SentenceTranslator(
-        sample_db,
-        llm_transport=httpx.MockTransport(handler),
-    )
-    app = create_app(settings, device_store=store, translator=translator)
-    _, token = issue_device(store, "telegram client")
 
     response = post(
         app,
@@ -3967,8 +3756,7 @@ def test_protected_translation_without_llm_spares_budget_and_transport(
         },
         token=token,
     )
-    assert response.status_code == 503
-    assert response.json()["error"]["code"] == "llm_unavailable"
+    assert_error(response, 503, "llm_unavailable")
     assert transport_calls == 0
     assert app.state.llm_budget.in_window() == 0
 

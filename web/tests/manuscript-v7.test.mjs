@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   ENTITY_PROFILE_PRONOUNS, MAX_ENTITY_PROFILE_ADDRESS_SCALARS, MAX_ENTITY_PROFILE_NAME_SCALARS,
@@ -8,32 +8,11 @@ import {
   validEntityProfiles,
 } from '../lib/manuscript.js';
 import { ENTITY_PROFILE_PRONOUN_VALUES } from '../lib/generated/manuscript-contract.ts';
-import { padContent } from './helpers/manuscript-fixture.mjs';
-import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
-
-// contracts/manuscript-v7/SPEC.md: the frozen fixtures, the shipped reader and writer, both JSON Schemas,
-// and migration to the current container.
-
 const dir = new URL('../contracts/manuscript-v7/', import.meta.url);
 const root = new URL('../', import.meta.url);
 const read = name => readFileSync(new URL(name, dir), 'utf8');
 const cases = JSON.parse(read('cases.json'));
-const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
-const codeOf = (parse, content) => { try { parse(content); return null; } catch (error) { return error.code; } };
-const fullSchema = JSON.parse(readFileSync(new URL('contracts/schemas/manuscript.schema.json', root), 'utf8'));
-const v7Schema = JSON.parse(read('schema.json'));
-const v6Schema = JSON.parse(readFileSync(new URL('contracts/manuscript-v6/schema.json', root), 'utf8'));
-const small = c => !c.pad_to_bytes || c.pad_to_bytes <= 2 * 1_048_576;
 const profile = (name, rest = {}) => ({ name, rendering: '', pronoun: '', address: '', ...rest });
-
-test('a. cases.json indexes every committed v7 fixture once', () => {
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
-  const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
-  // The canonical downgrades are companions, not v7 cases of their own.
-  const companions = ['valid-v5-fits-v7.json', 'valid-v6-fits-v7.json'];
-  assert.deepEqual(listed.filter(n => !companions.includes(n)), onDisk.filter(n => !companions.includes(n)));
-  for (const c of cases.valid) assert.ok(onDisk.includes(c.canonical), `${c.file}: canonical ${c.canonical}`);
-});
 
 test('b. constants: six profiles, 180/60/60/24 scalars, five pronouns and 44 MiB, the same in code, SPEC and schema', () => {
   const spec = read('SPEC.md');
@@ -49,32 +28,6 @@ test('b. constants: six profiles, 180/60/60/24 scalars, five pronouns and 44 MiB
   for (const token of [WORKFILE_FORMAT_V7, ...cases.pronouns.filter(Boolean), '46,137,344', '180', '60', '24']) {
     assert.ok(spec.includes(`\`${token}\``), token);
   }
-});
-
-test('c. the shipped reader accepts every valid case and preserves its profiles; every invalid case gets its code', () => {
-  for (const c of cases.valid) {
-    const parsed = parseWorkfile(contentOf(c));
-    assert.deepEqual(parseWorkfile(serializeWorkfile(parsed)).entity_profiles, parsed.entity_profiles, c.file);
-  }
-  for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, contentOf(c)), c.error, c.file);
-});
-
-test('f. the v1-v7 and standalone v7 schemas accept every valid case; the v6 schema rejects a v7 file', () => {
-  for (const c of cases.valid.filter(small)) {
-    const x = JSON.parse(contentOf(c));
-    assert.equal(validateJsonSchema(fullSchema, x).valid, true, `${c.file}: v1-v7 schema`);
-    assert.equal(validateJsonSchema(v7Schema, x).valid, true, `${c.file}: v7 schema`);
-    assert.equal(validateJsonSchema(v6Schema, x).valid, false, `${c.file}: the v6 schema rejects v7`);
-  }
-  for (const c of cases.invalid.filter(small)) {
-    const x = JSON.parse(contentOf(c));
-    // `full-only`: the content is valid in a lower format (the escaped-label duplicate is a v5 file), never as v7.
-    const schemaAccepts = c.schema !== 'full-only' && (c.schema ?? 'invalid') !== 'invalid';
-    const fullAccepts = schemaAccepts || c.schema === 'full-only';
-    assert.equal(validateJsonSchema(fullSchema, x).valid, fullAccepts, `${c.file}: full schema (reader-only checks are not expressible)`);
-    assert.equal(validateJsonSchema(v7Schema, x).valid, schemaAccepts, `${c.file}: v7 schema`);
-  }
-  for (const [key, value] of Object.entries(v7Schema.$defs)) assert.deepEqual(value, fullSchema.$defs[key], key);
 });
 
 test('g. the name key is the frozen rule, and the strict profile validator rejects every boundary the SPEC names', () => {

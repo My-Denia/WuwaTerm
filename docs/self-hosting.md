@@ -496,8 +496,8 @@ resonator name; set `WUWATERM_TRANSLATION_THINKING_ZH_EN=omit` to restore the
 previous behaviour.
 See [privacy-and-llm](privacy-and-llm.md#llm-configuration).
 
-All-soft `en->zh` term guidance (the `G4` decision) and the single corrective
-call for incomplete answers are fixed policy; they have no switches.
+Both translation directions use [contextual term references](translation-reference-admission.md).
+Core can make one corrective call for structural defects. These policies have no switches.
 
 The parallel corpus is opt-in at build time: `build-kb` omits its tables
 unless it runs with `--with-corpus` (the builder entrypoint forwards it:

@@ -15,10 +15,23 @@ import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentResponse, documentRoute } from './helpers/document-fake.mjs';
 
 const restoreParagraphProtection = (entries, target) => paragraphProtectionOf(opened(target, entries));
-const fileOf = (name, text) => {
-  const bytes = new TextEncoder().encode(text);
-  return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
-};
+const csv = 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n';
+const csvCrlf = csv.replaceAll('\n', '\r\n');
+const srt = '\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
+const json = '{"count":9007199254740993,"name":"今汐"}';
+
+async function importedFile(text, name = 'wuwaterm-manuscript.json', options) {
+  const doc = createWorkbenchController(options);
+  assert.equal((await doc.importFile(new File([text], name))).status, 'imported', name);
+  return doc;
+}
+
+async function editedTable(raw = csv) {
+  const doc = await importedFile(raw, 'table.csv');
+  doc.editText('target', 'Jinhsi edited\n\nEcho edited');
+  return doc;
+}
+
 const span = (doc, field, text) => {
   const start = doc.getSnapshot().draft[field].indexOf(text);
   return { start, end: start + text.length, text };
@@ -48,21 +61,18 @@ const rowsOf = doc => buildSegmentStatusRows({ draft: doc.getSnapshot().draft })
 const protection = doc => paragraphProtectionOf(doc.getSnapshot().draft, false);
 /** A saved manuscript opened again: from its file, and from the draft the browser kept, over other work. */
 const openedAgain = async content => {
-  const [file, kept] = [createWorkbenchController({ onPoolRefresh() {} }), createWorkbenchController({ onPoolRefresh() {} })];
-  assert.equal((await file.importFile(fileOf('many.json', content))).status, 'imported');
+  const file = await importedFile(content, 'many.json', { onPoolRefresh() {} });
+  const kept = createWorkbenchController({ onPoolRefresh() {} });
   kept.replaceWithText('别的内容。');
   kept.replaceWithWorkfile((await kept.importFile(makeDraftFile(content), { localDraft: true })).pendingWorkfile);
   return [file, kept];
 };
 
 test('a format envelope round-trips each structured kind and rejects a tampered digest or slot list', async () => {
-  const srtRaw = '\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
-  const csvRaw = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
-  const jsonRaw = '{"count":9007199254740993,"name":"今汐"}';
   const cases = [
-    [(await parseSrt(srtRaw)).envelope, srtRaw],
-    [(await parseCsv(csvRaw, 'table.csv', { sourceColIndex: 1, targetColIndex: 2 })).envelope, csvRaw],
-    [(await parseStructuredJson(jsonRaw)).envelope, jsonRaw],
+    [(await parseSrt(srt)).envelope, srt],
+    [(await parseCsv(csvCrlf, 'table.csv', { sourceColIndex: 1, targetColIndex: 2 })).envelope, csvCrlf],
+    [(await parseStructuredJson(json)).envelope, json],
   ];
   for (const [structured, raw] of cases) {
     const stored = formatEnvelopeOf(structured, raw);
@@ -82,7 +92,7 @@ test('a format envelope round-trips each structured kind and rejects a tampered 
     }
   }
   assert.equal((await restoreFormatEnvelope(null)).status, 'absent');
-  assert.equal((await restoreFormatEnvelope({ ...formatEnvelopeOf(cases[0][0], srtRaw), kind: 'csv' })).status, 'rejected');
+  assert.equal((await restoreFormatEnvelope({ ...formatEnvelopeOf(cases[0][0], srt), kind: 'csv' })).status, 'rejected');
 });
 
 test('protection restores exact indices, relocates a unique hash, keeps an unresolvable index, and drops out-of-range entries', () => {
@@ -101,12 +111,7 @@ test('protection restores exact indices, relocates a unique hash, keeps an unres
   // never silently unprotected and never still labelled confirmed).
   const kept = restoreParagraphProtection([entry(1, second.text, 'confirmed', { source: '声骸出现。', direction: 'en' })],
     target.replace(second.text, '改过的译文。'));
-  assert.equal(kept.length, 1);
-  assert.equal(kept[0].target_index, 1);
-  assert.equal(kept[0].target_hash, sha256Hex('改过的译文。'));
-  assert.equal(kept[0].origin, 'manual');
-  assert.equal(kept[0].source_hash, null);
-  assert.equal(kept[0].direction, null);
+  assert.deepEqual(kept, [entry(1, '改过的译文。')]);
   assert.deepEqual(restoreParagraphProtection([entry(9, 'nowhere at all')], target), []);
   // Entries that resolve to one index keep the strongest origin.
   const merged = restoreParagraphProtection([entry(0, first.text), entry(0, first.text, 'confirmed', { source: '今汐出发。', direction: 'en' })], target);
@@ -143,19 +148,12 @@ test('protection matching resolves unreachable, moved, duplicate and out-of-rang
     [entry(3, '同。', 'confirmed', { source: '同源。', direction: 'en' }), entry(9, '同。'), entry(9, '独一。')],
     target,
   );
-  assert.deepEqual(restored.map(e => [e.target_index, e.origin, e.target_hash]), [
-    [1, 'manual', sha256Hex('独一。')],
-    [3, 'manual', sha256Hex('末。')],
-  ]);
-  assert.equal(restored[1].source_hash, null);
-  assert.equal(restored[1].direction, null);
+  assert.deepEqual(restored, [entry(1, '独一。'), entry(3, '末。')]);
   const moved = restoreParagraphProtection(
     [entry(0, '独一。', 'confirmed', { source: '独一源。', direction: 'en' })],
     target,
   );
-  assert.equal(moved[0].target_index, 1);
-  assert.equal(moved[0].origin, 'confirmed');
-  assert.equal(moved[0].source_hash, sha256Hex('独一源。'));
+  assert.deepEqual(moved, [entry(1, '独一。', 'confirmed', { source: '独一源。', direction: 'en' })]);
   assert.equal(moved[0].direction, 'zh-en');
 });
 
@@ -171,13 +169,12 @@ test('protection tells paragraphs of the same text apart', () => {
 
 test('a saved v8 manuscript reopens with its skeleton and protection, keeps switching columns, and exports the same bytes', async () => {
   const scenarios = [
-    { name: 'pv-ep01.srt', raw: '\uFEFF1\r\n00:00:01,000 --> 00:00:03,500\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n', target: 'Jinhsi\n\nEcho' },
-    { name: 'table.csv', raw: 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n', target: 'Jinhsi the Resonator\n\nEcho the resonator', columns: { source: 1, target: 2 } },
-    { name: 'strings.json', raw: '{"count":9007199254740993,"name":"今汐"}', target: 'Jinhsi' },
+    { name: 'pv-ep01.srt', raw: srt, target: 'Jinhsi\n\nEcho' },
+    { name: 'table.csv', raw: csvCrlf, target: 'Jinhsi the Resonator\n\nEcho the resonator', columns: { source: 1, target: 2 } },
+    { name: 'strings.json', raw: json, target: 'Jinhsi' },
   ];
   for (const scenario of scenarios) {
-    const doc = createWorkbenchController();
-    assert.equal((await doc.importFile(fileOf(scenario.name, scenario.raw))).status, 'imported', scenario.name);
+    const doc = await importedFile(scenario.raw, scenario.name);
     const imported = doc.getSnapshot();
     assert.equal(imported.formatEnvelope.raw, scenario.raw, scenario.name);
     if (scenario.columns) assert.deepEqual(imported.formatEnvelope.columns, scenario.columns, scenario.name);
@@ -196,8 +193,7 @@ test('a saved v8 manuscript reopens with its skeleton and protection, keeps swit
     const exported = await doc.exportStructured();
     assert.ok(exported, scenario.name);
 
-    const reopened = createWorkbenchController();
-    assert.equal((await reopened.importFile(fileOf('wuwaterm-manuscript.json', saved.content))).status, 'imported', scenario.name);
+    const reopened = await importedFile(saved.content);
     const snapshot = reopened.getSnapshot();
     assert.equal(snapshot.structuredFormat.kind, imported.structuredFormat.kind, scenario.name);
     assert.deepEqual(snapshot.formatEnvelope, v6.format_envelope, scenario.name);
@@ -209,36 +205,27 @@ test('a saved v8 manuscript reopens with its skeleton and protection, keeps swit
   }
 
   // A column change after reopening is part of the document (dirty) and updates the saved envelope columns.
-  const doc = createWorkbenchController();
-  const csv = scenarios[1].raw;
-  await doc.importFile(fileOf('table.csv', csv));
+  const doc = await importedFile(csvCrlf, 'table.csv');
   doc.editText('target', 'Jinhsi\n\nEcho');
-  const saved = doc.save();
-  const reopened = createWorkbenchController();
-  await reopened.importFile(fileOf('wuwaterm-manuscript.json', saved.content));
+  const reopened = await importedFile(doc.save().content);
   const switched = await reopened.setStructuredCsvColumns(0, 2, { force: true });
   assert.equal(switched.status, 'updated');
   const afterSwitch = reopened.getSnapshot();
   assert.deepEqual(afterSwitch.formatEnvelope.columns, { source: 0, target: 2 });
-  assert.equal(afterSwitch.formatEnvelope.raw, csv);
+  assert.equal(afterSwitch.formatEnvelope.raw, csvCrlf);
   const resaved = JSON.parse(reopened.save().content);
   assert.deepEqual(resaved.format_envelope.columns, { source: 0, target: 2 });
 });
 
 test('a tampered v6 file opens the bilingual manuscript but not the skeleton', async () => {
-  const doc = createWorkbenchController();
-  const csv = 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n';
-  await doc.importFile(fileOf('table.csv', csv));
-  doc.editText('target', 'Jinhsi edited\n\nEcho edited');
+  const doc = await editedTable();
   const saved = JSON.parse(doc.save().content);
   saved.format = 'wuwaterm-manuscript-v6';
   delete saved.entity_profiles;
   delete saved.translation_state;
   saved.paragraph_protection = protection(doc);
   saved.format_envelope.raw_sha256 = '0'.repeat(64);
-  const tampered = JSON.stringify(saved);
-  const reopened = createWorkbenchController();
-  assert.equal((await reopened.importFile(fileOf('wuwaterm-manuscript.json', tampered))).status, 'imported');
+  const reopened = await importedFile(JSON.stringify(saved));
   const snapshot = reopened.getSnapshot();
   assert.equal(snapshot.structuredFormat, null, 'the skeleton is rejected');
   assert.equal(snapshot.formatEnvelope, null);
@@ -256,8 +243,7 @@ test('a tampered v6 file opens the bilingual manuscript but not the skeleton', a
 });
 
 test('a confirmed segment is held as confirmed protection with its source hash and language pair', async () => {
-  const doc = createWorkbenchController();
-  await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
+  const doc = await importedFile('id,zh,en\n1,今汐,Jinhsi\n', 'table.csv');
   const [row] = rowsOf(doc);
   // The memory panel gives the whole box when there is only one paragraph.
   doc.recordConfirmedTargetProtection([{ ...row, targetText: `${row.targetText}\n` }]);
@@ -291,21 +277,25 @@ test('unpaired typed content is protected without making it known', async () => 
   for (const again of await openedAgain(doc.save().content)) assert.deepEqual(protection(again), [entry(0, 'Jinhsi.'), entry(1, 'Echo.')]);
   assert.equal(planOf(snapshot.draft).done.length, 0);
   // In an imported table what is changed is protected, and the translation it came with is not.
-  const structured = createWorkbenchController();
-  await structured.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
+  const structured = await importedFile(csv, 'table.csv');
   assert.deepEqual(protection(structured), []);
   structured.editText('target', 'Jinhsi edited\n\nEcho');
   assert.deepEqual(protection(structured), [entry(0, 'Jinhsi edited')]);
 });
 
-test('more hand edits than a file lists are saved, and all are protected when it is opened again', async () => {
-  const numbers = Array.from({ length: 520 }, (_, i) => i + 1);
+async function translatedLines(source) {
   const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
   const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
-  doc.editText('source', numbers.map(n => `第${n}句。`).join('\n\n'));
+  doc.editText('source', source);
   await doc.startTranslateRun();
-  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(setImmediate);
   assert.equal(doc.getSnapshot().run.phase, 'done');
+  return doc;
+}
+
+test('more hand edits than a file lists are saved, and all are protected when it is opened again', async () => {
+  const numbers = Array.from({ length: 520 }, (_, i) => i + 1);
+  const doc = await translatedLines(numbers.map(n => `第${n}句。`).join('\n\n'));
   const edited = numbers.map(n => (n === 2 ? 'Line 2.' : `Line ${n}, mine.`));
   doc.editText('target', edited.join('\n\n'));
   doc.editText('target', [...edited, 'My own note.'].join('\n\n'));
@@ -322,18 +312,12 @@ test('more hand edits than a file lists are saved, and all are protected when it
 });
 
 test('hundreds of own paragraphs beside one a machine wrote are saved and stay protected', async () => {
-  const route = documentRoute(text => text.replace(/第(\d+)句。/g, 'Line $1.'));
-  const doc = createWorkbenchController({ onPoolRefresh() {}, streamPost: route.streamPost });
-  doc.editText('source', '第1句。');
-  await doc.startTranslateRun();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(doc.getSnapshot().run.phase, 'done');
+  const doc = await translatedLines('第1句。');
   const numbers = Array.from({ length: 600 }, (_, i) => i + 2);
   doc.editText('source', ['第1句。', ...numbers.map(n => `第${n}句。`)].join('\n\n'));
   doc.editText('target', ['Line 1.', ...numbers.map(n => `Mine ${n}.`)].join('\n\n'));
   assert.equal(protection(doc).length, 600);
-  const reopened = createWorkbenchController({ onPoolRefresh() {} });
-  await reopened.importFile(fileOf('many.json', doc.save().content));
+  const reopened = await importedFile(doc.save().content, 'many.json', { onPoolRefresh() {} });
   assert.deepEqual(protection(reopened), protection(doc));
 });
 
@@ -345,8 +329,7 @@ test('legacy import preserves approved origin at the relocated target, not at th
   file.format = 'wuwaterm-manuscript-v7';
   delete file.translation_state;
   file.paragraph_protection = [entry(0, 'B.😀', 'confirmed', { source: '乙。', direction: 'en' })];
-  const reopened = createWorkbenchController();
-  assert.equal((await reopened.importFile(fileOf('older.json', JSON.stringify(file)))).status, 'imported');
+  const reopened = await importedFile(JSON.stringify(file), 'older.json');
   const rows = planOf(reopened.getSnapshot().draft).done;
   assert.deepEqual(rows, []);
   const relocated = [entry(1, 'B.😀', 'confirmed', { source: '乙。', direction: 'en' })];
@@ -368,8 +351,7 @@ test('an older file that lists 512 paragraphs says nothing of its others', async
   delete file.translation_state;
   file.paragraph_protection = paragraphProtectionOf(doc.getSnapshot().draft);
   assert.equal(file.paragraph_protection.length, 512);
-  const reopened = createWorkbenchController({ onPoolRefresh() {} });
-  assert.equal((await reopened.importFile(fileOf('older.json', JSON.stringify(file)))).status, 'imported');
+  const reopened = await importedFile(JSON.stringify(file), 'older.json', { onPoolRefresh() {} });
   assert.equal(protection(reopened).length, 512);
 });
 
@@ -425,16 +407,13 @@ test('recording an alignment and taking it away again changes no protection', as
 });
 
 test('whole-document machine translation replaces the target and clears old protection', async () => {
-  const maker = createWorkbenchController();
-  await maker.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
-  maker.editText('target', 'Jinhsi edited\n\nEcho edited');
+  const maker = await editedTable();
   const v6 = maker.save().content;
   assert.equal(protection(maker).length, 2);
 
-  const doc = createWorkbenchController({
+  const doc = await importedFile(v6, 'wuwaterm-manuscript.json', {
     streamPost: async (_path, body) => documentResponse(body, text => text === '今汐' ? 'First.' : 'Second.'),
   });
-  await doc.importFile(fileOf('wuwaterm-manuscript.json', v6));
   assert.equal(protection(doc).length, 2);
   await doc.retranslate();
   await new Promise(resolve => setImmediate(resolve));
@@ -446,10 +425,7 @@ test('whole-document machine translation replaces the target and clears old prot
 });
 
 test('reopening a valid v6 file while the local WASM kernel is unavailable preserves formatEnvelope for saving and disables export cleanly', async () => {
-  const maker = createWorkbenchController();
-  const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
-  await maker.importFile(fileOf('table.csv', csv));
-  maker.editText('target', 'Jinhsi edited\n\nEcho edited');
+  const maker = await editedTable(csvCrlf);
   const savedText = maker.save().content;
   const savedV6 = JSON.parse(savedText);
 
@@ -462,8 +438,7 @@ test('reopening a valid v6 file while the local WASM kernel is unavailable prese
       { status: 'kernel_unavailable', envelope: savedV6.format_envelope },
     );
 
-    const reopened = createWorkbenchController();
-    assert.equal((await reopened.importFile(fileOf('wuwaterm-manuscript.json', savedText))).status, 'imported');
+    const reopened = await importedFile(savedText);
     const snap = reopened.getSnapshot();
     assert.equal(snap.structuredFormat, null, 'original-format export skeleton is disabled while kernel is unavailable');
     assert.deepEqual(snap.formatEnvelope, savedV6.format_envelope, 'valid formatEnvelope must be preserved, never discarded');
@@ -485,4 +460,6 @@ test('a restored loose paragraph stays protected when the other paragraph change
   assert.deepEqual(fileProtection(draft), [loose]);
   const revised = typed(draft, 'Revised\n\nKeep');
   assert.deepEqual(fileProtection(revised), [entry(0, 'Revised'), loose]);
+  // Removing the loose paragraph leaves only the edited, linked translation.
+  assert.deepEqual(fileProtection(typed(revised, 'Revised')), [entry(0, 'Revised')]);
 });

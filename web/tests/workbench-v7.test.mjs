@@ -18,21 +18,21 @@ import { limitsMsg } from '../app/limits/messages.ts';
 import { canonicalOf, createWorkbenchController, workPresent } from '../lib/workbench-controller.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
-const fileOf = (name, text) => {
-  const bytes = new TextEncoder().encode(text);
-  return { name, size: bytes.byteLength, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
-};
+const fileOf = (name, text) => new File([text], name);
+const readFixture = (v, name) => readFileSync(new URL(`../contracts/manuscript-v${v}/${name}`, import.meta.url), 'utf8');
+const jinhsi = Object.freeze({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
+const changli = Object.freeze({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' });
+const manuscript = () => createWorkbenchController({ initialMode: 'manuscript' });
 
-const readV7Fixture = name => readFileSync(new URL(`../contracts/manuscript-v7/${name}`, import.meta.url), 'utf8');
-const readV6Fixture = name => readFileSync(new URL(`../contracts/manuscript-v6/${name}`, import.meta.url), 'utf8');
-const readV2Fixture = name => readFileSync(new URL(`../contracts/manuscript-v2/${name}`, import.meta.url), 'utf8');
+async function open(text, name = 'wuwaterm-manuscript.json') {
+  const doc = manuscript();
+  assert.equal((await doc.importFile(fileOf(name, text))).status, 'imported', name);
+  return doc;
+}
 
 function saveViewOf(ctrl) {
   const s = ctrl.getSnapshot();
-  const canonical = canonicalOf(s.draft, s.choices, s.reports, s.semantic, s.basis, {
-    formatEnvelope: s.formatEnvelope,
-    entityProfiles: s.entityProfiles,
-  });
+  const canonical = canonicalOf(s.draft, s.choices, s.reports, s.semantic, s.basis, s);
   const holdsWork = workPresent(s.draft, s.choices, s.reports, s.semantic, s.formatEnvelope, s.entityProfiles);
   return manuscriptSaveView({
     holdsWork,
@@ -43,60 +43,49 @@ function saveViewOf(ctrl) {
 }
 
 test('v8 round-trip keeps a cleared CSV translation empty on export', async () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  const csv = 'id,zh,en\n1,今汐,Old\n';
-  assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
+  const doc = await open('id,zh,en\n1,今汐,Old\n', 'table.csv');
   assert.equal(doc.getSnapshot().draft.target, 'Old');
   doc.editText('target', '');
 
   const saved = doc.save();
   assert.equal(JSON.parse(saved.content).format, WORKFILE_FORMAT_V8);
-  const reopened = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal((await reopened.importFile(fileOf(saved.filename, saved.content))).status, 'imported');
+  const reopened = await open(saved.content, saved.filename);
   assert.equal((await reopened.exportStructured())?.content, 'id,zh,en\n1,今汐,\n');
+  doc.dispose();
+  reopened.dispose();
 });
 
 test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state, and entity profiles with lossless export', async () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  const csv = 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n';
-  assert.equal((await doc.importFile(fileOf('table.csv', csv))).status, 'imported');
+  const doc = await open('id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n', 'table.csv');
   // Edit each known CSV cell. A whole-side paste would discard the file's mapping.
   doc.editText('target', 'Jinhsi the Magistrate\n\nEcho');
   doc.editText('target', 'Jinhsi the Magistrate\n\nEcho the construct');
   doc.recordConfirmedTargetProtection([{ index: 0, sourceText: '今汐', targetText: 'Jinhsi the Magistrate' }]);
-  assert.equal(
-    doc.upsertEntityProfile({ name: ' \u0085今汐 ', rendering: ' Jinhsi\u001c', pronoun: 'she', address: ' 令尹 ' }).ok,
-    true,
-  );
-  assert.equal(
-    doc.upsertEntityProfile({ name: '漂泊者', rendering: 'Rover', pronoun: 'they', address: '' }).ok,
-    true,
-  );
+  assert.equal(doc.upsertEntityProfile({ name: ' \u0085今汐 ', rendering: ' Jinhsi\u001c', pronoun: 'she', address: ' 令尹 ' }).ok, true);
+  assert.equal(doc.upsertEntityProfile({ name: '漂泊者', rendering: 'Rover', pronoun: 'they', address: '' }).ok, true);
 
-  // Also inject a valid semantic decision + history from the v2 fixture into a v7 save to prove semantic state survives v7 import.
   const saved = doc.save();
   assert.ok(saved);
-  const v7 = JSON.parse(saved.content);
-  assert.equal(v7.format, WORKFILE_FORMAT_V8);
-  assert.equal(Object.keys(v7).length, 18);
-  assert.deepEqual(v7.entity_profiles, [
+  const file = JSON.parse(saved.content);
+  assert.equal(file.format, WORKFILE_FORMAT_V8);
+  assert.equal(Object.keys(file).length, 18);
+  assert.deepEqual(file.entity_profiles, [
     { name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '令尹' },
     { name: '漂泊者', rendering: 'Rover', pronoun: 'they', address: '' },
   ]);
-  assert.equal(v7.format_envelope.kind, 'csv');
-  assert.deepEqual(v7.paragraph_protection, []);
-  assert.equal(v7.translation_state.units[0].record.confirmed, 'zh-en');
+  assert.equal(file.format_envelope.kind, 'csv');
+  assert.deepEqual(file.paragraph_protection, []);
+  assert.equal(file.translation_state.units[0].record.confirmed, 'zh-en');
 
   const exportedCsv = await doc.exportStructured();
   assert.ok(exportedCsv);
   assert.equal(exportedCsv.content.includes('entity_profiles'), false);
   assert.equal(exportedCsv.content.includes('令尹'), false);
 
-  const reopened = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal((await reopened.importFile(fileOf('wuwaterm-manuscript.json', saved.content))).status, 'imported');
+  const reopened = await open(saved.content);
   const snap = reopened.getSnapshot();
-  assert.deepEqual(snap.entityProfiles, v7.entity_profiles);
-  assert.deepEqual(snap.formatEnvelope, v7.format_envelope);
+  assert.deepEqual(snap.entityProfiles, file.entity_profiles);
+  assert.deepEqual(snap.formatEnvelope, file.format_envelope);
   assert.equal(snap.structuredFormat?.kind, 'csv');
   assert.equal(saveViewOf(reopened), 'matches-import');
   assert.equal(reopened.replacementNeedsConfirm(), false);
@@ -106,25 +95,17 @@ test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state
   assert.equal(reopened.exportProseTxt().content.includes('令尹'), false);
 
   // Verify semantic decisions and history also survive v7 import (withSemantic covers WORKFILE_FORMAT_V7).
-  const v2 = JSON.parse(readV2Fixture('valid-all-parts.json'));
+  const v2 = JSON.parse(readFixture(2, 'valid-all-parts.json'));
   const v7WithSemantic = JSON.stringify({
-    ...parseWorkfile(readV7Fixture('valid-v7-one-profile.json')),
-    source: v2.source,
-    target: v2.target,
-    direction: v2.direction,
-    alignments: v2.alignments,
-    choices: v2.choices,
-    history: v2.history,
-    semantic_decisions: v2.semantic_decisions,
-    semantic_texts: v2.semantic_texts,
-    semantic_history: v2.semantic_history,
+    ...parseWorkfile(readFixture(7, 'valid-v7-one-profile.json')),
+    ...v2,
+    format: 'wuwaterm-manuscript-v7',
     segments: [],
     segment_choice_history: [],
     progress: { current: null, completed: [] },
     review_features: [],
   });
-  const semCtrl = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal((await semCtrl.importFile(fileOf('wuwaterm-manuscript.json', v7WithSemantic))).status, 'imported');
+  const semCtrl = await open(v7WithSemantic);
   assert.equal(semCtrl.getSnapshot().semantic.decisions.length, v2.semantic_decisions.length);
   assert.equal(semCtrl.getSnapshot().entityProfiles.length, 1);
   assert.equal(saveViewOf(semCtrl), 'matches-import');
@@ -134,25 +115,23 @@ test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state
 });
 
 test('editing only entityProfiles marks the manuscript dirty, participates in undo/redo and checkpoints, and updates canonical worker', async () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  const fixture = readV7Fixture('valid-v7-one-profile.json');
-  assert.equal((await doc.importFile(fileOf('wuwaterm-manuscript.json', fixture))).status, 'imported');
+  const doc = await open(readFixture(7, 'valid-v7-one-profile.json'));
   assert.equal(saveViewOf(doc), 'matches-import');
   assert.equal(doc.replacementNeedsConfirm(), false);
 
   // Add a profile -> dirty, undoable, redoable.
-  assert.equal(doc.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' }).ok, true);
+  assert.equal(doc.upsertEntityProfile(changli).ok, true);
   assert.equal(saveViewOf(doc), 'diverged');
   assert.equal(doc.replacementNeedsConfirm(), true);
   assert.equal(doc.getSnapshot().entityProfiles.length, 2);
 
   // No-op edit with identical values must not push a redundant undo entry.
   const historyBeforeNoop = doc.getSnapshot().history.length;
-  assert.equal(doc.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' }, 1).ok, true);
+  assert.equal(doc.upsertEntityProfile(changli, 1).ok, true);
   assert.equal(doc.getSnapshot().history.length, historyBeforeNoop);
 
   // Edit profile -> undo -> redo.
-  assert.equal(doc.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '师父' }, 1).ok, true);
+  assert.equal(doc.upsertEntityProfile({ ...changli, address: '师父' }, 1).ok, true);
   assert.equal(doc.getSnapshot().entityProfiles[1].address, '师父');
   doc.undo();
   assert.equal(doc.getSnapshot().entityProfiles[1].address, '');
@@ -177,16 +156,8 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
 
   // Canonical computer synchronous fallback path (`disableWorker: true`) includes entityProfiles in compute() and computeSync().
   const computer = createCanonicalComputer({ disableWorker: true });
-  const snap = doc.getSnapshot();
-  const input = {
-    draft: snap.draft,
-    choices: snap.choices,
-    reports: snap.reports,
-    semantic: snap.semantic,
-    basis: snap.basis,
-    formatEnvelope: snap.formatEnvelope,
-    entityProfiles: snap.entityProfiles,
-  };
+  const { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles } = doc.getSnapshot();
+  const input = { draft, choices, reports, semantic, basis, formatEnvelope, entityProfiles };
   const fallbackCanonical = (await computer.computeResult(input)).canonical;
   assert.equal(fallbackCanonical, computer.computeSync(input).canonical);
   assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V8);
@@ -204,12 +175,8 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
         postMessage(payload) {
           if (payload instanceof WebAssembly.Module) return;
           postedToWorker.push(payload);
-          const canonical = canonicalOf(payload.draft, payload.choices, payload.reports, payload.semantic, payload.basis, {
-            formatEnvelope: payload.formatEnvelope,
-            paragraphProtection: payload.paragraphProtection,
-            translationState: payload.translationState,
-            entityProfiles: payload.entityProfiles,
-          });
+          const { draft, choices, reports, semantic, basis } = payload;
+          const canonical = canonicalOf(draft, choices, reports, semantic, basis, payload);
           listeners.get('message')?.({ data: { id: payload.id, canonical } });
         },
         terminate() {},
@@ -218,14 +185,14 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
   });
   const workerCanonical = (await offloadComputer.computeResult(input)).canonical;
   assert.equal(postedToWorker.length, 1);
-  assert.deepEqual(postedToWorker[0].entityProfiles, snap.entityProfiles);
+  assert.deepEqual(postedToWorker[0].entityProfiles, input.entityProfiles);
   assert.equal(workerCanonical, fallbackCanonical);
   offloadComputer.dispose();
 
   // A blank document with ONLY entityProfiles still counts as workPresent and supports clear + checkpoint restore.
-  const profileOnly = createWorkbenchController({ initialMode: 'manuscript' });
+  const profileOnly = manuscript();
   assert.equal(profileOnly.replacementNeedsConfirm(), false);
-  assert.equal(profileOnly.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
+  assert.equal(profileOnly.upsertEntityProfile(jinhsi).ok, true);
   assert.equal(saveViewOf(profileOnly), 'page-only');
   assert.equal(profileOnly.replacementNeedsConfirm(), true);
   assert.equal(profileOnly.clearDraft(), true);
@@ -233,16 +200,14 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
   assert.equal(saveViewOf(profileOnly), 'empty');
   assert.equal(profileOnly.replacementNeedsConfirm(), false);
   assert.equal(profileOnly.restoreDocumentCheckpoint(), true);
-  assert.deepEqual(profileOnly.getSnapshot().entityProfiles, [
-    { name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' },
-  ]);
+  assert.deepEqual(profileOnly.getSnapshot().entityProfiles, [jinhsi]);
 
   doc.dispose();
   profileOnly.dispose();
 });
 
 test('entity profile edit target relocates by identity across undo/redo and refuses stale overwrite when card disappears or mutates', () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const doc = manuscript();
   assert.equal(doc.upsertEntityProfile({ name: 'Alice', rendering: 'A', pronoun: 'she', address: '' }).ok, true);
   assert.equal(doc.upsertEntityProfile({ name: 'Bob', rendering: 'B', pronoun: 'he', address: '' }).ok, true);
 
@@ -283,7 +248,7 @@ test('entity profile edit target relocates by identity across undo/redo and refu
 });
 
 test('profile edits and history preserve the changed unit without relinking it by position', () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  const doc = manuscript();
   doc.replaceWithText('今汐出发。');
   doc.editText('target', 'Jinhsi departs.');
   assert.equal(doc.confirmOrder(doc.getSnapshot().draft), true);
@@ -291,7 +256,7 @@ test('profile edits and history preserve the changed unit without relinking it b
   assert.equal(cell(), 'linked');
   doc.editText('source', '今汐立即出发。');
   assert.equal(cell(), 'changed');
-  assert.equal(doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
+  assert.equal(doc.upsertEntityProfile(jinhsi).ok, true);
   doc.undo();
   assert.deepEqual(doc.getSnapshot().entityProfiles, []);
   assert.equal(cell(), 'changed');
@@ -305,87 +270,53 @@ test('profile edits and history preserve the changed unit without relinking it b
 });
 
 test('clearing the last profile on an imported or saved profile-only v8 manuscript still triggers dirty confirmation while a brand-new blank page stays empty', async () => {
-  // Brand-new blank workbench: empty, no guard.
-  const blank = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal(saveViewOf(blank), 'empty');
-  assert.equal(leaveGuardActive({ view: saveViewOf(blank) }), false);
-  assert.equal(blank.replacementNeedsConfirm(), false);
+  function checkGuard(doc, view, guarded) {
+    const actual = saveViewOf(doc);
+    assert.equal(actual, view);
+    assert.equal(leaveGuardActive({ view: actual }), guarded);
+    assert.equal(doc.replacementNeedsConfirm(), guarded);
+  }
 
-  // Build a valid profile-only v8 manuscript (empty source and target, one entity profile).
-  const maker = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal(maker.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }).ok, true);
-  const savedProfileOnly = maker.save();
-  assert.ok(savedProfileOnly);
-  assert.equal(JSON.parse(savedProfileOnly.content).format, WORKFILE_FORMAT_V8);
-
-  // Saving then clearing the last profile diverges from downloadedCanonical and stays guarded.
+  const maker = manuscript();
+  checkGuard(maker, 'empty', false);
+  assert.equal(maker.upsertEntityProfile(jinhsi).ok, true);
+  const saved = maker.save();
+  assert.ok(saved);
+  assert.equal(JSON.parse(saved.content).format, WORKFILE_FORMAT_V8);
   maker.clearEntityProfiles();
-  assert.equal(saveViewOf(maker), 'diverged');
-  assert.equal(leaveGuardActive({ view: saveViewOf(maker) }), true);
-  assert.equal(maker.replacementNeedsConfirm(), true);
+  checkGuard(maker, 'diverged', true);
 
-  // Importing the profile-only v8 file starts clean, then removing/clearing the last profile diverges and triggers confirmation.
-  const opened = createWorkbenchController({ initialMode: 'manuscript' });
-  assert.equal((await opened.importFile(fileOf('profiles-only.json', savedProfileOnly.content))).status, 'imported');
-  assert.equal(saveViewOf(opened), 'matches-import');
-  assert.equal(opened.replacementNeedsConfirm(), false);
-
+  const opened = await open(saved.content, 'profiles-only.json');
+  checkGuard(opened, 'matches-import', false);
   assert.equal(opened.removeEntityProfile(0), true);
   assert.deepEqual(opened.getSnapshot().entityProfiles, []);
-  assert.equal(saveViewOf(opened), 'diverged');
-  assert.equal(leaveGuardActive({ view: saveViewOf(opened) }), true);
-  assert.equal(opened.replacementNeedsConfirm(), true);
-
-  // Undo restores the imported profile -> back to clean matches-import.
-  opened.undo();
-  assert.equal(saveViewOf(opened), 'matches-import');
-  assert.equal(opened.replacementNeedsConfirm(), false);
-
-  // Path 1: undo import -> redo import preserves importedCanonical so deleting the last profile still diverges.
-  opened.undo();
-  assert.equal(saveViewOf(opened), 'empty');
-  assert.equal(opened.replacementNeedsConfirm(), false);
-  assert.equal(opened.redo(), true);
-  assert.equal(saveViewOf(opened), 'matches-import');
-  assert.equal(opened.removeEntityProfile(0), true);
-  assert.equal(saveViewOf(opened), 'diverged');
-  assert.equal(opened.replacementNeedsConfirm(), true);
-  opened.undo();
-  assert.equal(saveViewOf(opened), 'matches-import');
-
-  // Path 2: explicit clearDraft -> undo clear restores importedCanonical so deleting the last profile still diverges.
-  assert.equal(opened.clearDraft(), true);
-  assert.equal(saveViewOf(opened), 'empty');
-  assert.equal(opened.replacementNeedsConfirm(), false);
-  opened.undo();
-  assert.equal(saveViewOf(opened), 'matches-import');
-  assert.equal(opened.removeEntityProfile(0), true);
-  assert.equal(saveViewOf(opened), 'diverged');
-  assert.equal(opened.replacementNeedsConfirm(), true);
-  opened.undo();
-  assert.equal(saveViewOf(opened), 'matches-import');
-
-  // Path 3: explicit clearDraft -> restoreDocumentCheckpoint restores importedCanonical so deleting the last profile still diverges.
-  assert.equal(opened.clearDraft(), true);
-  assert.equal(saveViewOf(opened), 'empty');
-  assert.equal(opened.replacementNeedsConfirm(), false);
-  assert.equal(opened.restoreDocumentCheckpoint(), true);
-  assert.equal(saveViewOf(opened), 'matches-import');
-  assert.equal(opened.removeEntityProfile(0), true);
-  assert.equal(saveViewOf(opened), 'diverged');
-  assert.equal(opened.replacementNeedsConfirm(), true);
-
-  blank.dispose();
+  checkGuard(opened, 'diverged', true);
+  // Each route must restore the import baseline, even after the last card is deleted again.
+  const clear = () => assert.equal(opened.clearDraft(), true);
+  const undo = () => opened.undo();
+  for (const [leave, restore] of [
+    [undo, () => assert.equal(opened.redo(), true)],
+    [clear, undo],
+    [clear, () => assert.equal(opened.restoreDocumentCheckpoint(), true)],
+  ]) {
+    opened.undo();
+    checkGuard(opened, 'matches-import', false);
+    leave();
+    checkGuard(opened, 'empty', false);
+    restore();
+    checkGuard(opened, 'matches-import', false);
+    assert.equal(opened.removeEntityProfile(0), true);
+    checkGuard(opened, 'diverged', true);
+  }
   maker.dispose();
   opened.dispose();
 });
 
 test('cleared entityProfiles leave the saved file, and switching/clearing/opening v1-v6 resets profiles', async () => {
   // CSV skeleton + protection -> clear profiles -> the save has no profiles.
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n'));
+  const doc = await open('id,zh,en\n1,今汐,Jinhsi\n', 'table.csv');
   doc.editText('target', 'Jinhsi edited');
-  doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
+  doc.upsertEntityProfile(jinhsi);
   assert.equal(JSON.parse(doc.save().content).entity_profiles.length, 1);
   doc.clearEntityProfiles();
   const cleared = JSON.parse(doc.save().content);
@@ -395,24 +326,22 @@ test('cleared entityProfiles leave the saved file, and switching/clearing/openin
   assert.deepEqual(cleared.paragraph_protection, []);
 
   // Plain manuscript with profiles -> clear profiles.
-  const plain = createWorkbenchController({ initialMode: 'manuscript' });
+  const plain = manuscript();
   plain.replaceWithText('今汐出发。');
   plain.editText('target', 'Jinhsi departs.');
-  plain.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
+  plain.upsertEntityProfile(jinhsi);
   assert.equal(JSON.parse(plain.save().content).entity_profiles.length, 1);
   plain.clearEntityProfiles();
   assert.deepEqual(JSON.parse(plain.save().content).entity_profiles, []);
 
   // Opening a v6 workfile resets entityProfiles to [], and undoing restores them.
-  plain.upsertEntityProfile({ name: '长离', rendering: 'Changli', pronoun: 'she', address: '' });
-  const outcome = await plain.importFile(fileOf('v6.json', readV6Fixture('valid-v6-protected.json')));
+  plain.upsertEntityProfile(changli);
+  const outcome = await plain.importFile(fileOf('v6.json', readFixture(6, 'valid-v6-protected.json')));
   assert.equal(outcome.status, 'needs_confirm_workfile');
   plain.replaceWithWorkfile(outcome.pendingWorkfile);
   assert.deepEqual(plain.getSnapshot().entityProfiles, []);
   plain.undo();
-  assert.deepEqual(plain.getSnapshot().entityProfiles, [
-    { name: '长离', rendering: 'Changli', pronoun: 'she', address: '' },
-  ]);
+  assert.deepEqual(plain.getSnapshot().entityProfiles, [changli]);
 
   // replaceWithText and clearDraft reset entityProfiles to [].
   plain.replaceWithText('换一篇新稿');
@@ -435,11 +364,20 @@ test('before the Worker replies an over-cap snapshot guards even a matching impo
   assert.equal(shouldGuard({ canonical, capExceeded: true }, saved), true);
 });
 
+function profileWorkfile(doc, source, target, extra) {
+  return {
+    draft: { source, target, direction: 'en', alignments: null },
+    choices: [], reports: [], semantic: doc.getSnapshot().semantic,
+    importedBody: null, structuredFormat: null, formatEnvelope: null, notice: null,
+    entityProfiles: [{ ...jinhsi }],
+    ...extra,
+  };
+}
+
 test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, and over-44-MiB save fails closed', async () => {
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  await doc.importFile(fileOf('table.csv', 'id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n'));
+  const doc = await open('id,zh,en\n1,今汐,Jinhsi\n2,声骸,Echo\n', 'table.csv');
   doc.editText('target', 'Jinhsi edited\n\nEcho edited');
-  doc.upsertEntityProfile({ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' });
+  doc.upsertEntityProfile(jinhsi);
   const before = doc.getSnapshot();
   const beforeSave = doc.save().content;
 
@@ -450,7 +388,7 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
     ['invalid-v7-budget-181.json', 'workfile_invalid_content'],
     ['invalid-v7-unknown-top-level.json', 'workfile_unsupported_format'],
   ]) {
-    const outcome = await doc.importFile(fileOf('bad-v7.json', readV7Fixture(fixture)));
+    const outcome = await doc.importFile(fileOf('bad-v7.json', readFixture(7, fixture)));
     assert.equal(outcome.status, 'error', fixture);
     const after = doc.getSnapshot();
     assert.equal(after.error?.code, expectedCode, fixture);
@@ -461,18 +399,8 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
   }
 
   // Over 44 MiB save fails closed without dropping entityProfiles or formatEnvelope.
-  const huge = createWorkbenchController({ initialMode: 'manuscript' });
-  huge.replaceWithWorkfile({
-    draft: { source: 'a'.repeat(MAX_V7_WORKFILE_BYTES), target: 'b', direction: 'en', alignments: null },
-    choices: [],
-    reports: [],
-    semantic: huge.getSnapshot().semantic,
-    importedBody: null,
-    structuredFormat: null,
-    formatEnvelope: before.formatEnvelope,
-    entityProfiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
-    notice: null,
-  });
+  const huge = manuscript();
+  huge.replaceWithWorkfile(profileWorkfile(huge, 'a'.repeat(MAX_V7_WORKFILE_BYTES), 'b', { formatEnvelope: before.formatEnvelope }));
   const savedHuge = huge.save();
   assert.equal(savedHuge, null);
   const afterHuge = huge.getSnapshot();
@@ -508,18 +436,10 @@ test('conflict-resolution save preserves entityProfiles in the saved v8 workfile
     candidate: null,
     basis,
   });
-  const doc = createWorkbenchController({ initialMode: 'manuscript' });
-  doc.replaceWithWorkfile({
-    draft: { source: '今汐出发。', target: 'Jinhsi leaves.', direction: 'en', alignments: null },
+  const doc = manuscript();
+  doc.replaceWithWorkfile(profileWorkfile(doc, '今汐出发。', 'Jinhsi leaves.', {
     choices: [collidingChoice('今汐出发。'), collidingChoice('今汐出发。\n旧段')],
-    reports: [],
-    semantic: doc.getSnapshot().semantic,
-    importedBody: null,
-    structuredFormat: null,
-    formatEnvelope: null,
-    entityProfiles: [{ name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' }],
-    notice: null,
-  });
+  }));
 
   // Normal save fails with workfile_duplicate_choices.
   assert.equal(doc.save(), null);
@@ -531,9 +451,7 @@ test('conflict-resolution save preserves entityProfiles in the saved v8 workfile
   assert.ok(resolved);
   const parsed = JSON.parse(resolved.content);
   assert.equal(parsed.format, WORKFILE_FORMAT_V8);
-  assert.deepEqual(parsed.entity_profiles, [
-    { name: '今汐', rendering: 'Jinhsi', pronoun: 'she', address: '' },
-  ]);
+  assert.deepEqual(parsed.entity_profiles, [jinhsi]);
   assert.equal(saveViewOf(doc), 'matches-download');
   doc.dispose();
 });
@@ -546,14 +464,7 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
     streamPost: route.streamPost,
   });
 
-  // Frozen file key: inner blank runs + ASCII A-Z collide, non-ASCII case pairs stay distinct.
-  assert.equal(doc.upsertEntityProfile({ name: 'Alice  Smith', rendering: 'Alice', pronoun: 'she', address: '' }).ok, true);
-  assert.equal(doc.upsertEntityProfile({ name: 'alice\u3000smith', rendering: 'Dup' }).code, 'duplicate_name');
-  assert.equal(doc.upsertEntityProfile({ name: 'Straße', rendering: 'Strasse-1', pronoun: '', address: '' }).ok, true);
-  assert.equal(doc.upsertEntityProfile({ name: 'STRASSE', rendering: 'Strasse-2', pronoun: '', address: '' }).ok, true);
-  assert.equal(doc.upsertEntityProfile({ name: 'Σ', rendering: 'Sigma-Upper', pronoun: '', address: '' }).ok, true);
-  assert.equal(doc.upsertEntityProfile({ name: 'σ', rendering: 'Sigma-Lower', pronoun: '', address: '' }).ok, true);
-
+  // Inner blanks and ASCII case fold together. Non-ASCII case pairs stay distinct.
   const expectedProfiles = [
     { name: 'Alice  Smith', rendering: 'Alice', pronoun: 'she', address: '' },
     { name: 'Straße', rendering: 'Strasse-1', pronoun: '', address: '' },
@@ -561,6 +472,8 @@ test('SPEC name identity validation and projection isolation keep Straße/STRASS
     { name: 'Σ', rendering: 'Sigma-Upper', pronoun: '', address: '' },
     { name: 'σ', rendering: 'Sigma-Lower', pronoun: '', address: '' },
   ];
+  for (const profile of expectedProfiles) assert.equal(doc.upsertEntityProfile({ ...profile }).ok, true);
+  assert.equal(doc.upsertEntityProfile({ name: 'alice\u3000smith', rendering: 'Dup' }).code, 'duplicate_name');
   assert.deepEqual(doc.getSnapshot().entityProfiles, expectedProfiles);
 
   // Translate: the request drops names that collide under toLowerCase() (Σ and σ, keeping Σ), yet the profiles in

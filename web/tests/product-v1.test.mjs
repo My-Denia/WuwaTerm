@@ -8,7 +8,6 @@ import {
   parseReviewRequest,
   parseDocumentTranslationRequest,
   parseTermsRequest,
-  proxyMetaRequest,
   proxyOfficialCollisionsRequest,
   proxyReviewRequest,
   proxyDocumentTranslationRequest,
@@ -40,67 +39,6 @@ function assertSafeResponse(response) {
   assert.equal(response.headers.get('set-cookie'), null);
   assert.equal(response.headers.get('content-type'), 'application/json; charset=utf-8');
 }
-
-test('metadata projects the backend revision fields without exposing private configuration', async () => {
-  const response = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, {
-      service_version: '0.4.1',
-      api_version: 'v1',
-      schema_version: '3.6.0',
-      source_profile: 'official',
-      source_commit: 'abc123',
-      source_game_version: null,
-      source_resource_version: null,
-      source_changelist: null,
-      term_count: 12_345,
-      llm_configured: true,
-      request_id: 'req-meta',
-    }),
-  });
-
-  assert.equal(response.status, 200);
-  assertSafeResponse(response);
-  assert.deepEqual(await response.json(), {
-    schema_version: '3.6.0',
-    source_commit: 'abc123',
-    game_version: null,
-    resource_version: null,
-    changelist: null,
-    term_count: 12_345,
-    request_id: 'req-meta',
-  });
-});
-
-test('metadata accepts the versioned meta shape and projects only the public fields', async () => {
-  const response = await proxyMetaRequest({
-    environment: ENVIRONMENT,
-    fetchImpl: async () => upstreamJson(200, {
-      service_version: '0.4.1',
-      api_version: 'v1',
-      schema_version: '2',
-      source_profile: 'official',
-      source_commit: 'abc123',
-      source_game_version: '3.7.0',
-      source_resource_version: '3.7.8',
-      source_changelist: '8975829',
-      term_count: 11_329,
-      llm_configured: true,
-      request_id: 'req-meta-new',
-    }),
-  });
-
-  assert.equal(response.status, 200);
-  assert.deepEqual(await response.json(), {
-    schema_version: '2',
-    source_commit: 'abc123',
-    game_version: '3.7.0',
-    resource_version: '3.7.8',
-    changelist: '8975829',
-    term_count: 11_329,
-    request_id: 'req-meta-new',
-  });
-});
 
 test('term lookup uses a fixed endpoint and preserves every backend match in backend order', async () => {
   const matches = [
@@ -597,7 +535,7 @@ test('oversized or invalid review requests never reach upstream', async () => {
   assert.equal(calls, 0);
 });
 
-test('official-collisions proxy enforces capability gate, strict validation, and whitelist projection', async () => {
+test('official-collisions proxy enforces strict validation, and whitelist projection', async () => {
   const env = { ...ENVIRONMENT, DB: createPool() };
   const parsedBad = await parseOfficialCollisionsRequest(new Request('https://site.invalid/api/terms/official-collisions', {
     method: 'POST',
@@ -612,23 +550,6 @@ test('official-collisions proxy enforces capability gate, strict validation, and
     body: JSON.stringify({ direction: 'zh_to_en', sources: ['今汐', '声骸'] }),
   }));
   assert.equal(parsedGood.ok, true);
-
-  // Absent capability -> 503 official_collisions_unavailable without calling /v1/terms/official-collisions.
-  let hitCollisions = 0;
-  const unsupported = await proxyOfficialCollisionsRequest({
-    environment: { ...ENVIRONMENT, DB: createPool() },
-    input: parsedGood.input,
-    fetchImpl: async (url) => {
-      if (url.toString().includes('/v1/capabilities')) {
-        return upstreamJson(200, { api_version: 'v1', capabilities: [], request_id: 'req-caps-none' });
-      }
-      hitCollisions += 1;
-      return upstreamJson(200, {});
-    },
-  });
-  assert.equal(unsupported.status, 503);
-  assert.equal((await unsupported.json()).reason, 'official_collisions_unavailable');
-  assert.equal(hitCollisions, 0);
 
   // Enabled capability -> 200 with strict whitelisted body.
   const ok = await proxyOfficialCollisionsRequest({

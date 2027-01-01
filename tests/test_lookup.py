@@ -1,10 +1,14 @@
 from __future__ import annotations
 
-from wuwaterm.constants import CATEGORY_ORDER
-from wuwaterm.db import connect, initialize, insert_records, row_to_entry
-from wuwaterm.fuzzy_index import source_priority
+from contextlib import closing
+
+import pytest
+
+from tests.conftest import make_terms_db
+from tests._product_test_helpers import add_terms
+from wuwaterm.db import connect, insert_records
 from wuwaterm.lookup import TermService
-from wuwaterm.models import TermEntry, TermRecord
+from wuwaterm.models import TermRecord
 from wuwaterm.normalize import normalize_text
 
 
@@ -60,72 +64,29 @@ def test_exact_hit_prefers_sorted_top_candidate_on_db_conflict(sample_db):
     assert service.term_text("守岸人") == "Shorekeeper"
 
 
-def test_exact_lookup_does_not_truncate_high_priority_zh_candidate(sample_db):
+@pytest.mark.parametrize("query,zh,en", [
+    ("重复测试词", "重复测试词", "Priority Official"),
+    ("Shared Exact Term", "高优先候选但是长度更长", "Shared Exact Term"),
+])
+def test_exact_lookup_ranks_before_limiting(sample_db, query, zh, en):
+    # Generic files sort first, and on reverse lookup so do shorter names.
     records = [
         TermRecord(
-            category="resonator",
-            source_file=f"A_Generic_{idx:02d}.json",
-            source_id=str(idx),
-            text_key=f"Generic_{idx:02d}_Name",
-            zh="重复测试词",
-            en=f"Generic {idx:02d}",
+            "resonator", f"A_Generic_{idx:02d}.json", str(idx), f"Generic_{idx:02d}_Name",
+            zh if query == zh else f"普通候选{idx:02d}",
+            en if query == en else f"Generic {idx:02d}",
         )
         for idx in range(25)
     ]
-    records.append(
-        TermRecord(
-            category="resonator",
-            source_file="RoleInfo.json",
-            source_id="9999",
-            text_key="RoleInfo_9999_Name",
-            zh="重复测试词",
-            en="Priority Official",
-        )
-    )
-    with connect(sample_db) as conn:
-        insert_records(conn, records)
-        conn.commit()
+    records.append(TermRecord("resonator", "RoleInfo.json", "9999", "RoleInfo_9999_Name", zh, en))
+    add_terms(sample_db, records)
+    with closing(TermService(sample_db)) as service:
+        result = service.lookup(query, limit=5)
+        assert result.exact is True
+        assert result.best is not None
+        best = result.best.entry
+        assert (best.zh, best.en, best.source_file) == (zh, en, "RoleInfo.json")
 
-    result = TermService(sample_db).lookup("重复测试词", limit=5)
-
-    assert result.exact is True
-    assert result.best is not None
-    assert result.best.entry.en == "Priority Official"
-    assert result.best.entry.source_file == "RoleInfo.json"
-
-
-def test_exact_lookup_does_not_truncate_high_priority_en_candidate(sample_db):
-    records = [
-        TermRecord(
-            category="resonator",
-            source_file=f"A_Generic_{idx:02d}.json",
-            source_id=str(idx),
-            text_key=f"Generic_{idx:02d}_Name",
-            zh=f"普通候选{idx:02d}",
-            en="Shared Exact Term",
-        )
-        for idx in range(25)
-    ]
-    records.append(
-        TermRecord(
-            category="resonator",
-            source_file="RoleInfo.json",
-            source_id="9999",
-            text_key="RoleInfo_9999_Name",
-            zh="高优先候选但是长度更长",
-            en="Shared Exact Term",
-        )
-    )
-    with connect(sample_db) as conn:
-        insert_records(conn, records)
-        conn.commit()
-
-    result = TermService(sample_db).lookup("Shared Exact Term", limit=5)
-
-    assert result.exact is True
-    assert result.best is not None
-    assert result.best.entry.zh == "高优先候选但是长度更长"
-    assert result.best.entry.source_file == "RoleInfo.json"
 
 def test_reverse_lookup_is_same_table_only(sample_db):
     service = TermService(sample_db)
@@ -161,41 +122,8 @@ def test_pinyin_fuzzy_returns_top_candidate(sample_db):
         assert result.best.reason == "pinyin"
 
 
-_EXPECTED_EXACT_SQL = """
-SELECT id, category, source_file, source_id, text_key, zh, en, pinyin, pinyin_abbrev
-FROM terms
-WHERE zh_norm = ? OR en_norm = ?
-ORDER BY priority, length(zh), category, source_file, source_id
-"""
-
-
-def _expected_exact_order(db_path, surface: str) -> list[tuple[str, str, str, str]]:
-    """Replay the retired exact-lookup statement plus its documented post-steps."""
-    with connect(db_path) as conn:
-        rows = conn.execute(_EXPECTED_EXACT_SQL, (surface, surface)).fetchall()
-    candidates: list[TermEntry] = []
-    seen: set[tuple[str, str, str]] = set()
-    for row in rows:
-        entry = row_to_entry(row)
-        key = (entry.zh, entry.en, entry.category)
-        if key in seen:
-            continue
-        seen.add(key)
-        candidates.append(entry)
-    if len(candidates) > 1:
-        candidates.sort(
-            key=lambda entry: (
-                CATEGORY_ORDER.get(entry.category, 999),
-                source_priority(entry),
-                len(entry.zh),
-                entry.en,
-                entry.source_id,
-            )
-        )
-    return [(e.zh, e.en, e.category, e.source_id) for e in candidates]
-
-
-def _build_exact_index_fixture(db_path) -> None:
+def test_exact_index_orders_and_deduplicates_both_languages(tmp_path):
+    db_path = tmp_path / "exact-index.db"
     records = [
         # One English surface across categories and Chinese lengths.
         TermRecord("resonator", "RoleInfo.json", "1304", "RoleInfo_1304_Name", "今汐", "Shared Hero"),
@@ -212,71 +140,41 @@ def _build_exact_index_fixture(db_path) -> None:
         TermRecord("item", "Item.json", "e1", "E1", "回声", "Echo"),
         TermRecord("speaker", "Talk.json", "s1", "S1", "伊尔萨", "Irsa"),
     ]
-    with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(conn, records)
-        conn.commit()
-
-
-def test_exact_index_matches_retired_sql_semantics_on_every_surface(tmp_path):
-    """The snapshot hash index must return exactly what the exact SQL returned."""
-    db_path = tmp_path / "exact-index.db"
-    _build_exact_index_fixture(db_path)
-
-    # The index derives priority from the category instead of carrying the
-    # column, so the fixture must prove the two agree.
-    with connect(db_path) as conn:
-        stored = conn.execute("SELECT category, priority FROM terms").fetchall()
-    assert stored
-    assert all(
-        row["priority"] == CATEGORY_ORDER.get(row["category"], 999) for row in stored
-    )
-
-    service = TermService(db_path)
-    try:
-        surfaces = {"ECHO", " abc核心 ", "今汐", "不存在的查询词"}
-        for entry in service.entries():
-            surfaces.add(normalize_text(entry.zh))
-            surfaces.add(normalize_text(entry.en))
-
-        multi = 0
-        for surface in sorted(surfaces):
-            expected = _expected_exact_order(db_path, normalize_text(surface))
-            result = service.lookup_exact(surface, limit=10**9)
-            assert result.exact is bool(expected), surface
-            assert all(candidate.reason == "exact" for candidate in result.candidates), surface
-            assert [
-                (
-                    candidate.entry.zh,
-                    candidate.entry.en,
-                    candidate.entry.category,
-                    candidate.entry.source_id,
-                )
-                for candidate in result.candidates
-            ] == expected, surface
-            multi += len(expected) > 1
-        assert multi, "fixture must exercise at least one multi-candidate surface"
-    finally:
-        service.close()
+    make_terms_db(db_path, records=records)
+    # The snapshot ranks by category, while the database also exposes a stored priority.
+    with closing(connect(db_path)) as conn:
+        priorities = conn.execute("SELECT DISTINCT category, priority FROM terms")
+        assert {tuple(row) for row in priorities} == {
+            ("core_term", 0), ("resonator", 10), ("item", 70), ("speaker", 80),
+        }
+    by_id = {row.source_id: row for row in records}
+    cases = [
+        (["Shared Hero", "sharedhero"], ["1205", "1304", "long1"]),
+        (["今汐"], ["1304"]), (["长离"], ["1205"]), (["回响声骸测试词"], ["long1"]),
+        (["ＡＢＣ核心", " abc核心 ", "ABC Core", "abc core"], ["nfkc1", "nfkc2"]),
+        (["重复候选", "Duplicate Surface", "duplicatesurface"], ["dup1"]),
+        (["ECHO", "回声"], ["c1", "e1"]),
+        (["伊尔萨", "Irsa"], ["s1"]),
+        (["不存在的查询词"], []),
+    ]
+    with closing(TermService(db_path)) as service:
+        for surfaces, ids in cases:
+            for surface in surfaces:
+                result = service.lookup_exact(surface)
+                assert result.exact is bool(ids), surface
+                assert all(c.reason == "exact" for c in result.candidates), surface
+                assert [c.entry.source_id for c in result.candidates] == ids, surface
+                for candidate in result.candidates:
+                    entry = candidate.entry
+                    row = by_id[entry.source_id]
+                    assert (entry.zh, entry.en, entry.category) == (row.zh, row.en, row.category)
 
 
 def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_path):
-    """A committed external write must reload the index; a held snapshot must not."""
+    """External writes update the live index while a held snapshot stays pinned."""
     db_path = tmp_path / "exact-index-reload.db"
-    with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(
-            conn,
-            [
-                TermRecord(
-                    "item", "Item.json", "ext1", "Ext1", "外部更新词", "External Term"
-                )
-            ],
-        )
-        conn.commit()
-
-    service = TermService(db_path)
-    try:
+    make_terms_db(db_path, records=[TermRecord("item", "Item.json", "ext1", "Ext1", "外部更新词", "External Term")])
+    with closing(TermService(db_path)) as service:
         assert service.lookup_exact("外部更新词").best.entry.en == "External Term"
         inflight = service.snapshot()
 
@@ -307,42 +205,19 @@ def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_
         assert service.snapshot() is not inflight
         assert inflight.exact_index["外部更新词"][0].en == "External Term"
         assert "外部新增词" not in inflight.exact_index
-    finally:
-        service.close()
 
 
 def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
-    """The pre-indexed one-character subset equals the scan and never leaks."""
     db_path = tmp_path / "single-char-index.db"
-    with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(
-            conn,
-            [
-                TermRecord("resonator", "RoleInfo.json", "1", "R1", "椿", "Camellya"),
-                TermRecord("resonator", "RoleInfo.json", "2", "R2", "心", "Hsin"),
-                TermRecord("item", "Item.json", "3", "I3", "声骸", "Echo"),
-            ],
-        )
-        conn.commit()
-
-    def expected(lockable):
-        return tuple(
-            (source, official)
-            for source, official in lockable
-            if len(source) == 1 and "\u3400" <= source <= "\u9fff"
-        )
-
-    service = TermService(db_path)
-    try:
+    make_terms_db(db_path, records=[
+        TermRecord("resonator", "RoleInfo.json", "1", "R1", "椿", "Camellya"),
+        TermRecord("resonator", "RoleInfo.json", "2", "R2", "心", "Hsin"),
+        TermRecord("item", "Item.json", "3", "I3", "声骸", "Echo"),
+    ])
+    original = (("心", ("心", "Hsin")), ("椿", ("椿", "Camellya")))
+    with closing(TermService(db_path)) as service:
         inflight = service.snapshot()
-        first = inflight.lockable_snapshot().eligible_lockable
-        assert first.single_char_sources == expected(first)
-        assert {source for source, _official in first.single_char_sources} == {
-            "椿",
-            "心",
-        }
-
+        assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original
         with connect(db_path) as writer:
             insert_records(
                 writer,
@@ -356,13 +231,7 @@ def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
 
         updated = service.snapshot()
         assert updated is not inflight
-        second = updated.lockable_snapshot().eligible_lockable
-        assert second.single_char_sources == expected(second)
-        assert "守" in {source for source, _official in second.single_char_sources}
-        # The held snapshot keeps the index of its own dictionary revision.
-        assert (
-            inflight.lockable_snapshot().eligible_lockable.single_char_sources
-            == first.single_char_sources
+        assert updated.lockable_snapshot().eligible_lockable.single_char_sources == (
+            ("守", ("守", "Shorekeeper")), *original,
         )
-    finally:
-        service.close()
+        assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original

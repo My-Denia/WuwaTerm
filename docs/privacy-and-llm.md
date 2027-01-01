@@ -141,7 +141,7 @@ bounded, and read-only prompt background for that one request:
   scalars), a target (at most 160), a direction (`en` or `zh`), a kind
   (`community_term`, `preferred_term` or `do_not_translate`) and an
   optional note (at most 160), sent as non-binding preferences. An entry
-  whose source collides with an official term lock or reference already
+  whose source collides with an official term reference already
   carried by the current segment is dropped before the prompt is built,
   so official data always wins for that segment.
 - `memory_references`: at most 3 confirmed translation-memory pairs
@@ -287,23 +287,18 @@ unchanged.
 This is a prompt-level guard. The stronger protection is structural: in HTML
 mode every tag, attribute, link, custom emoji id, and entity is replaced before
 the model sees only visible text, and restore rejects raw or unknown structure.
-Hard-locked name/term placeholders must also be copied exactly once.
 
 ## Placeholder Integrity
 
-Placeholders use per-request nonce shapes: `__WUWA_TERM_...__` for terms that are
-still hard-locked (a one-character Chinese name beside the same character in
-another word when translating into English, and the no-model path) and
-`__WUWA_HTML_...__` for structure. User literal placeholders such as `__TERM_0__`
-and strings that only look like internal placeholders are not restored unless
-they were generated for that request.
+Protected structure uses per-request nonce placeholders such as
+`__WUWA_HTML_...__`. Restore rejects missing, reordered, duplicated or
+unknown structure. User literals are never substituted for generated tokens.
 
-After the LLM returns, restore performs integrity checks. Missing, duplicated,
-or malformed hard-locked term placeholders fail closed instead of producing a
-translation that silently corrupts an official name; structural placeholders
-fail closed on any drift. A contextual term reference has no placeholder to
-restore, so the model's sentence is returned as written and a review check is
-what reports the official term it used.
+In both translation directions, the model sees the original words and a
+separate [glossary of candidates](translation-reference-admission.md).
+The dictionary fallback can use internal term placeholders locally. Those
+placeholders never replace names in a model request. A skipped candidate
+does not trigger another call.
 
 ## Settings And Authorization
 

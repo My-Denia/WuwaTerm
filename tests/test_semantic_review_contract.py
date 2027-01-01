@@ -1,10 +1,9 @@
-"""semantic-review-v1 serializer and the contract fixtures it generates."""
+"""semantic-review-v1 serializer and frozen wire fixtures."""
 
 from __future__ import annotations
 
-import importlib.util
+import hashlib
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -17,6 +16,7 @@ from wuwaterm.semantic_review_contract import (
     MAX_REPLACEMENT_SCALARS,
     MAX_SUGGESTION_SPAN_SCALARS,
     REQUEST_BYTE_LIMIT,
+    REVIEW_VERSION,
     SEMANTIC_RESPONSE_BYTE_BUDGET,
     Alternative,
     AnchoredIssue,
@@ -38,16 +38,6 @@ FIXTURES = ROOT / "contracts" / "semantic-review-v1"
 BASIS = {"dictionary_revision": "a" * 64, "matcher_revision": "b" * 64}
 
 
-def _load_generator():
-    path = ROOT / "scripts" / "build_semantic_review_fixtures.py"
-    spec = importlib.util.spec_from_file_location("build_semantic_review_fixtures", path)
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-GENERATOR = _load_generator()
 MANIFEST = json.loads((FIXTURES / "cases.json").read_text(encoding="utf-8"))
 RESPONSE_CASES = [case for case in MANIFEST["cases"] if case["response"]]
 
@@ -73,11 +63,92 @@ def _issue(**overrides) -> AnchoredIssue:
 # --------------------------------------------------------------------------
 
 
-def test_committed_fixtures_equal_the_generator_output():
-    files = GENERATOR.render_files()
-    assert sorted(files) == sorted(path.name for path in FIXTURES.glob("*.json"))
-    for name, data in files.items():
-        assert _fixture(name) == data, name
+def test_frozen_v1_fixture_inventory():
+    assert MANIFEST["version"] == REVIEW_VERSION
+    assert MANIFEST["request_byte_limit"] == REQUEST_BYTE_LIMIT
+    assert MANIFEST["response_byte_budget"] == SEMANTIC_RESPONSE_BYTE_BUDGET
+    files = {"cases.json"} | {case["request"] for case in MANIFEST["cases"]}
+    files.update(case["response"] for case in RESPONSE_CASES)
+    assert files == {path.name for path in FIXTURES.glob("*.json")}
+    digest = hashlib.sha256()
+    for name in sorted(files):
+        digest.update(_fixture(name))
+    assert digest.hexdigest() == "94c150b0ad9ae51ebf15f8fc0700992b183e3e1f768f7ef13bd30d69e8723a48"
+
+
+def _model_issues(name, source, target):
+    """Replay the original inputs, including issues absent from the frozen wire output."""
+    def quote(text, part):
+        start = text.index(part)
+        return Span(start, start + len(part))
+
+    if name == "minimal":
+        return [
+            AnchoredIssue(
+                "quantity_change", "high", quote(source, "第三天"), quote(target, "second day"),
+                "原文是第三天，译文写成了第二天。", Suggestion(quote(target, "second"), "third", "none"),
+                (Alternative("3rd", "none"),),
+            ),
+            AnchoredIssue(
+                "negation_change", "medium", quote(source, "不会出发"), quote(target, "will leave"),
+                "原文是否定，译文丢了否定。", Suggestion(quote(target, "will leave"), "will not leave", "none"),
+            ),
+            AnchoredIssue(
+                "omission", "low", quote(source, "随后"), None,
+                "Only the source side is anchored; there is nothing to replace.",
+            ),
+        ]
+    if name == "dropped-unanchored":
+        return [AnchoredIssue(
+            "meaning_shift", "medium", quote(source, "到达"), quote(target, "arrive"), "示例理由。",
+        )]
+    if name == "issue-limit":
+        return [
+            AnchoredIssue(
+                "quantity_change", ("low", "medium", "high")[i % 3],
+                quote(source, f"第{i}项"), quote(target, f"Item {i:02d}"), f"示例 {i}。",
+            )
+            for i in range(1, 21)
+        ]
+    if name == "suggestion-span-too-long":
+        return [AnchoredIssue(
+            "meaning_shift", "high", Span(10, 40), Span(50, 350),
+            "可执行范围有 300 个标量，超过 200，建议整体移除。",
+            Suggestion(Span(50, 350), "short replacement", "none"), (Alternative("other", "none"),),
+        )]
+    if name == "suggestion-replacement-too-long":
+        return [AnchoredIssue(
+            "unsupported_addition", "medium", Span(5, 25), Span(20, 70),
+            "替换文本有 241 个标量，超过 240，建议整体移除。",
+            Suggestion(Span(20, 70), ("uvwxyz " * 35)[:241], "not_checked"),
+        )]
+    if name == "suggestion-boundary":
+        return [AnchoredIssue(
+            "term_sense", "high", Span(0, 12), Span(100, 300), "边界通过例：范围恰好 200，替换恰好 240。",
+            Suggestion(Span(100, 300), "replace " * 30, "alters_official_match"),
+            (Alternative("other " * 40, "introduces_official_form"),),
+        )]
+    if name == "byte-limit":
+        return [
+            AnchoredIssue(category, "high", Span(0, 2000), Span(0, 2000), '理由\x01"' * 60)
+            for category in ("omission", "meaning_shift", "reference_inconsistency", "term_sense")
+        ]
+    assert name == "max"
+    large = [
+        AnchoredIssue(
+            "meaning_shift", "high", Span(start, end), Span(start + i, end - i),
+            '大段理由"' * 48, Suggestion(Span(start, start + 200), "替换\\" * 80, "none"),
+            (Alternative("备选\t" * 80, "not_checked"),),
+        )
+        for i, (start, end) in enumerate(((0, 1990), (5, 1500), (10, 1900), (15, 600)))
+    ]
+    return large + [
+        AnchoredIssue(
+            "reference_inconsistency", "medium", Span(start, start + 12), Span(start + 3, start + 15),
+            "小段理由" * 15, Suggestion(Span(start + 3, start + 9), "改" * 20, "none"),
+        )
+        for start in range(100, 1540, 60)
+    ]
 
 
 @pytest.mark.parametrize("case", RESPONSE_CASES, ids=lambda case: case["name"])
@@ -87,6 +158,26 @@ def test_response_fixture_is_a_valid_response_to_its_request(case):
     request = json.loads(request_data)
     response = json.loads(response_data)
 
+    name = case["name"]
+    args = dict(
+        request_id=f"fixture-{name}", source=request["source"], target=request["target"],
+        term_basis=response["term_basis"],
+    )
+    if name == "not-reviewed":
+        fitted = build_not_reviewed(**args)
+    else:
+        fitted = build_response(
+            **args, issues=_model_issues(name, request["source"], request["target"]),
+            dropped_unanchored=3 if name == "dropped-unanchored" else 0,
+        )
+    assert fitted.data == response_data
+    assert fitted.kept == case["issues"] == len(response["issues"])
+    assert fitted.total - fitted.kept == case["omitted_issues"] == response["omitted_issues"]
+    assert response["truncated_reason"] == case["truncated_reason"]
+    assert response["status"] == case["status"]
+    if name in ("max", "byte-limit"):
+        assert fitted.next_size > SEMANTIC_RESPONSE_BYTE_BUDGET
+    assert serialize(request) == request_data
     assert len(request_data) == case["request_bytes"] <= REQUEST_BYTE_LIMIT
     assert len(response_data) == case["response_bytes"] <= SEMANTIC_RESPONSE_BYTE_BUDGET
     # Exactly what Starlette's JSONResponse would put on the wire.
@@ -121,28 +212,23 @@ def test_response_fixture_is_a_valid_response_to_its_request(case):
 
 
 def test_max_response_sits_within_one_kib_below_the_budget():
-    case = GENERATOR.case_max()
     data = _fixture("max-response.json")
     body = json.loads(data)
 
-    assert case.response.data == data
     assert SEMANTIC_RESPONSE_BYTE_BUDGET - 1024 <= len(data) <= SEMANTIC_RESPONSE_BYTE_BUDGET
     assert body["truncated_reason"] == "byte_limit"
     assert body["omitted_issues"] >= 10
-    # The next issue, with the counters it would carry, does not fit.
-    assert case.response.next_size > SEMANTIC_RESPONSE_BYTE_BUDGET
 
 
 def test_byte_limit_fixture_drops_whole_issues_without_shortening_spans():
-    case = GENERATOR.case_byte_limit()
+    request = json.loads(_fixture("byte-limit-request.json"))
     body = json.loads(_fixture("byte-limit-response.json"))
 
     assert body["truncated_reason"] == "byte_limit"
-    assert body["omitted_issues"] == case.response.total - case.response.kept >= 1
-    assert case.response.next_size > SEMANTIC_RESPONSE_BYTE_BUDGET
+    assert body["omitted_issues"] == 1
     for issue in body["issues"]:
-        assert issue["source_span"]["text"] == case.request["source"]
-        assert issue["target_span"]["text"] == case.request["target"]
+        assert issue["source_span"]["text"] == request["source"]
+        assert issue["target_span"]["text"] == request["target"]
 
 
 def test_suggestion_withheld_fixtures():

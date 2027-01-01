@@ -10,6 +10,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,7 @@ from _deploy_harness import (
     OLD_COMMIT,
     OLD_IMAGE as OLD_RUNTIME_IMAGE_ID,
     deployment_db,
+    file_digest,
     make_runtime_checkout,
     run_locked_script,
     run_script,
@@ -247,11 +249,20 @@ def test_deployment_lock_and_metadata_symlink_rejected_before_docker(runtime_har
     assert _snapshot_database(root) == before and not (root / "docker.log").exists() and not (ext / ".deployment.lock").exists()
 
 
-def test_runtime_only_success_has_no_data_commands_or_db_writes(runtime_harness):
-    root, env, old_hash, _new_hash = runtime_harness
+@pytest.mark.parametrize(("condition", "tag"), [
+    (None, None),  # An unmanifested tag with the right revision still needs rebuilding.
+    ("TARGET_IMAGE_MISSING", None),
+    ("PREBUILT_MISSING", NEW_COMMIT),
+    ("PREBUILT_STALE", "0.22"),
+])
+def test_runtime_only_image_selection_preserves_data(runtime_harness, condition, tag):
+    root, env, old_hash, _ = runtime_harness
+    if condition:
+        env[f"RUNTIME_FAKE_{condition}"] = "1"
     before = _snapshot_database(root)
-
-    result = _run_runtime(root, env)
+    image_ref = f"ghcr.io/my-denia/wuwaterm:{tag}"
+    args = ["--prebuilt-image", image_ref] if tag else []
+    result = run_script(root, env, "--runtime-only", *args)
 
     assert result.returncode == 0, result.stdout + result.stderr
     assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
@@ -265,32 +276,18 @@ def test_runtime_only_success_has_no_data_commands_or_db_writes(runtime_harness)
     )
     assert manifest["backup_path"] == "none"
     assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
-
-
-def test_runtime_only_prebuilt_image_skips_build_and_pulls_when_missing(runtime_harness):
-    root, env, old_hash, _new_hash = runtime_harness
-    env["RUNTIME_FAKE_PREBUILT_MISSING"] = "1"
-    before = _snapshot_database(root)
-    image_ref = f"ghcr.io/my-denia/wuwaterm:{NEW_COMMIT}"
-
-    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
-    assert _snapshot_database(root) == before
-    actions = (root / "actions.log").read_text(encoding="utf-8")
-    assert " build wuwaterm-api" not in actions
-    assert f"pull {image_ref}" in actions
-    assert f"image tag {NEW_RUNTIME_IMAGE_ID} wuwaterm-runtime:{NEW_COMMIT}" in actions
-    assert "_wuwaterm_text_kernel" in actions
-    assert f"run --rm --entrypoint python {NEW_RUNTIME_IMAGE_ID}" in actions
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-    manifest = json.loads(
-        (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
-    )
-    assert manifest["image"]["ref"] == f"wuwaterm-runtime:{NEW_COMMIT}"
-    assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
-    assert (root / "api-running").read_text(encoding="ascii").strip() == "true"
+    if tag:
+        assert " build wuwaterm-api" not in actions
+        assert f"pull {image_ref}" in actions
+        assert f"image tag {NEW_RUNTIME_IMAGE_ID} wuwaterm-runtime:{NEW_COMMIT}" in actions
+        assert "_wuwaterm_text_kernel" in actions
+        assert f"run --rm --entrypoint python {NEW_RUNTIME_IMAGE_ID}" in actions
+        assert manifest["image"]["ref"] == f"wuwaterm-runtime:{NEW_COMMIT}"
+        assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
+    else:
+        assert " build wuwaterm-api" in actions
+        assert "wuwaterm-builder" not in actions
+        assert (root / "target-image-created").exists()
 
 
 def test_runtime_only_prebuilt_image_revision_mismatch_refused_before_activation(runtime_harness):
@@ -312,28 +309,6 @@ def test_runtime_only_prebuilt_image_revision_mismatch_refused_before_activation
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
     journal = json.loads((root / ".deployments/.runtime-transaction.json").read_text())
     assert journal["status"] == "rolled_back"
-
-
-def test_runtime_only_prebuilt_image_stale_cached_tag_pulls_current(runtime_harness):
-    root, env, old_hash, _new_hash = runtime_harness
-    env["RUNTIME_FAKE_PREBUILT_STALE"] = "1"
-    before = _snapshot_database(root)
-    image_ref = "ghcr.io/my-denia/wuwaterm:0.22"
-
-    result = run_script(root, env, "--runtime-only", "--prebuilt-image", image_ref)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert hashlib.sha256((root / "data" / "terms.db").read_bytes()).hexdigest() == old_hash
-    assert _snapshot_database(root) == before
-    actions = (root / "actions.log").read_text(encoding="utf-8")
-    assert f"pull {image_ref}" in actions
-    assert " build wuwaterm-api" not in actions
-    assert f"run --rm --entrypoint python {NEW_RUNTIME_IMAGE_ID}" in actions
-    assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{NEW_COMMIT}\n"
-    manifest = json.loads(
-        (root / ".deployments" / f"{NEW_COMMIT}.json").read_text(encoding="utf-8")
-    )
-    assert manifest["image"]["id"] == NEW_RUNTIME_IMAGE_ID
 
 
 def test_runtime_only_prebuilt_image_conflicting_target_manifest_leaves_canonical_tag(runtime_harness):
@@ -367,32 +342,6 @@ def test_runtime_only_prebuilt_image_conflicting_target_manifest_leaves_canonica
     assert {p: _snapshot_file(root / p) for p in serving} == serving
     assert _snapshot_database(root) == before_db
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
-
-
-def test_runtime_only_builds_cached_runtime_target_when_missing(runtime_harness):
-    root, env, _old_hash, _new_hash = runtime_harness
-    env["RUNTIME_FAKE_TARGET_IMAGE_MISSING"] = "1"
-    before = _snapshot_database(root)
-
-    result = _run_runtime(root, env)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert _snapshot_database(root) == before
-    actions = (root / "actions.log").read_text(encoding="utf-8")
-    assert " build wuwaterm-api" in actions
-    assert "wuwaterm-builder" not in actions
-    assert (root / "target-image-created").exists()
-
-
-def test_review_unmanifested_target_tag_is_rebuilt(runtime_harness):
-    root, env, _old_hash, _new_hash = runtime_harness
-    before = _snapshot_database(root)
-    # The fake daemon reports an existing tag with the expected revision label,
-    # but there is deliberately no immutable manifest binding it to a build.
-    result = _run_runtime(root, env)
-    assert result.returncode == 0, result.stderr
-    assert " build wuwaterm-api" in (root / "actions.log").read_text()
-    assert _snapshot_database(root) == before
 
 
 @pytest.mark.parametrize("failure", ["TAG", "BUILD", "LABEL"])
@@ -604,6 +553,22 @@ def test_runtime_only_recovery_does_not_require_fresh_main(runtime_harness):
     recovered = _run_runtime(root, env, recover=True)
     assert recovered.returncode == 0, recovered.stdout + recovered.stderr
     _assert_old_runtime(root, before)
+
+
+def test_runtime_recovery_rejects_changed_schema_verifier_before_docker(runtime_harness):
+    root, env, *_ = runtime_harness
+    failed = _run_runtime(root, {**env, "RUNTIME_FAKE_START": "api", "RUNTIME_FAKE_ROLLBACK_READINESS_FAIL": "1"})
+    assert failed.returncode != 0
+    journal = root / ".deployments/.runtime-transaction.json"
+    before = journal.read_bytes()
+    assert json.loads(before)["status"] == "unresolved"
+    docker = (root / "docker.log").read_bytes()
+    with (root / "scripts/verify_db.py").open("a") as verifier:
+        verifier.write("\n# changed after interruption\n")
+    result = _run_runtime(root, env, recover=True)
+    assert result.returncode != 0 and "recovery_tool_mismatch" in result.stderr
+    assert journal.read_bytes() == before
+    assert (root / "docker.log").read_bytes() == docker
 
 
 def test_runtime_only_recovery_failure_attempts_final_quiesce(runtime_harness):
@@ -902,16 +867,7 @@ def test_deployment_manifest_exports_data_identity_and_env_parser(tmp_path: Path
         _parse_env_var,
         read_data_identity,
     )
-    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-    from wuwaterm.knowledge_builder import build_knowledge_database
-
-    root = tmp_path / "host"
-    (root / "data").mkdir(parents=True)
-    terms_db = root / "data" / "terms.db"
-    deployment_db(terms_db, "id")
-    synth = _build_synthetic_wutheringdata(tmp_path / "synth")
-    kb_db = root / "data" / "knowledge.db"
-    build_knowledge_database(synth, kb_db, terms_db_path=terms_db, source_provenance=_provenance())
+    root, kb_db, _ = _host_kb(tmp_path)
     env_file = root / ".env"
     env_file.write_text('export WUWATERM_API_KNOWLEDGE_DB_PATH="/app/data/knowledge.db" # cmt\n')
     assert _parse_env_var(env_file, "WUWATERM_API_KNOWLEDGE_DB_PATH") == "/app/data/knowledge.db"
@@ -1010,12 +966,9 @@ def test_runtime_only_rejects_defective_kb_before_stop(runtime_harness, tmp_path
 
     if defect == "missing":
         kb_path.unlink()
-    elif defect == "sidecar_wal":
-        kb_path.with_name(kb_path.name + "-wal").write_bytes(b"wal")
-    elif defect == "sidecar_shm":
-        kb_path.with_name(kb_path.name + "-shm").write_bytes(b"shm")
-    elif defect == "sidecar_journal":
-        kb_path.with_name(kb_path.name + "-journal").write_bytes(b"journal")
+    elif defect.startswith("sidecar_"):
+        suffix = defect.removeprefix("sidecar_")
+        kb_path.with_name(f"{kb_path.name}-{suffix}").write_bytes(suffix.encode())
     elif defect == "symlink_file":
         outside = tmp_path / "outside-kb.db"
         kb_path.rename(outside)
@@ -1025,13 +978,9 @@ def test_runtime_only_rejects_defective_kb_before_stop(runtime_harness, tmp_path
         kb_path.parent.rename(outside_dir)
         kb_path.parent.symlink_to(outside_dir, target_is_directory=True)
     elif defect == "schema_version_mismatch":
-        with sqlite3.connect(kb_path) as conn:
-            conn.execute("UPDATE kb_metadata SET value = '99' WHERE key = 'kb_schema_version'")
-            conn.commit()
+        _change_kb(kb_path, "UPDATE kb_metadata SET value = '99' WHERE key = 'kb_schema_version'")
     elif defect == "schema_missing_table":
-        with sqlite3.connect(kb_path) as conn:
-            conn.execute("DROP TABLE kb_relations")
-            conn.commit()
+        _change_kb(kb_path, "DROP TABLE kb_relations")
 
     before_terms = _snapshot_database(root)
     result = _run_runtime(root, env)
@@ -1050,11 +999,7 @@ def test_runtime_only_same_commit_historical_manifest_without_kb_is_accepted_and
 ):
     root, env, _old_hash, _new_hash = runtime_harness
     # Historical same-commit deployment without knowledge_database section.
-    _seed_runtime_kb(
-        root, tmp_path,
-        env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db",
-        bind_old_manifest=False,
-    )
+    _seed_runtime_kb(root, tmp_path, bind_old_manifest=False)
     env["RUNTIME_FAKE_HEAD_COMMIT"] = OLD_COMMIT
     env["RUNTIME_FAKE_REMOTE_COMMIT"] = OLD_COMMIT
     old_manifest_path = root / ".deployments" / f"{OLD_COMMIT}.json"
@@ -1075,11 +1020,7 @@ def test_runtime_only_same_commit_kb_drift_refuses_without_touching_service(
     runtime_harness, tmp_path: Path, drift_kind: str
 ):
     root, env, _old_hash, _new_hash = runtime_harness
-    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(
-        root, tmp_path,
-        env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db",
-        bind_old_manifest=True,
-    )
+    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(root, tmp_path)
     env["RUNTIME_FAKE_HEAD_COMMIT"] = OLD_COMMIT
     env["RUNTIME_FAKE_REMOTE_COMMIT"] = OLD_COMMIT
 
@@ -1118,11 +1059,7 @@ def test_runtime_only_detects_mid_transaction_kb_mutation_and_quiesces(
     runtime_harness, tmp_path: Path, stage: str
 ):
     root, env, _old_hash, _new_hash = runtime_harness
-    _seed_runtime_kb(
-        root, tmp_path,
-        env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db",
-        bind_old_manifest=True,
-    )
+    _seed_runtime_kb(root, tmp_path)
     if stage == "build":
         env.update(RUNTIME_FAKE_TARGET_IMAGE_MISSING="1", RUNTIME_FAKE_BUILD_FAIL="1", RUNTIME_FAKE_BUILD_CHANGE_KB="1")
     else:
@@ -1136,7 +1073,6 @@ def test_runtime_only_detects_mid_transaction_kb_mutation_and_quiesces(
     assert journal["status"] == "unresolved"
 
 
-@pytest.mark.parametrize("old_has_kb", [True, False])
 def _assert_runtime_rolled_back(root: Path, before: dict, *, phase: str | None = None) -> None:
     assert _snapshot_dual_db(root) == before
     assert (root / ".deploy_commit").read_text(encoding="ascii") == f"{OLD_COMMIT}\n"
@@ -1153,7 +1089,7 @@ def test_runtime_only_rollback_runs_container_kb_probe_only_when_old_manifest_bo
     runtime_harness, tmp_path: Path, old_has_kb: bool
 ):
     root, env, _old_hash, _new_hash = runtime_harness
-    _seed_runtime_kb(root, tmp_path, env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db", bind_old_manifest=old_has_kb)
+    _seed_runtime_kb(root, tmp_path, bind_old_manifest=old_has_kb)
     env["RUNTIME_FAKE_KB_PROBE_FAIL"] = "1"
     before = _snapshot_dual_db(root)
     assert _run_runtime(root, env).returncode != 0
@@ -1168,7 +1104,7 @@ def test_runtime_only_dual_db_forced_interruption_and_recovery_all_phases(
     runtime_harness, tmp_path: Path, phase: str
 ):
     root, env, _old_hash, _new_hash = runtime_harness
-    _seed_runtime_kb(root, tmp_path, env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db", bind_old_manifest=True)
+    _seed_runtime_kb(root, tmp_path)
     before = _snapshot_dual_db(root)
     fake_python = root.parent / "bin" / "python3"
     original_python_text = fake_python.read_text(encoding="utf-8")
@@ -1240,7 +1176,7 @@ def test_runtime_only_dual_db_forced_interruption_and_recovery_all_phases(
 
 def test_runtime_only_recovery_refuses_when_kb_mutated_after_crash(runtime_harness, tmp_path: Path):
     root, env, _old_hash, _new_hash = runtime_harness
-    kb_path, _, _ = _seed_runtime_kb(root, tmp_path, env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db", bind_old_manifest=True)
+    kb_path, _, _ = _seed_runtime_kb(root, tmp_path)
     env.update({
         "RUNTIME_FAKE_BLOCK_PHASE": "health",
         "RUNTIME_FAKE_BLOCK_FILE": str(root / "crash-ready"),
@@ -1265,7 +1201,7 @@ def test_runtime_only_recovery_refuses_when_kb_mutated_after_crash(runtime_harne
 
 def test_runtime_only_target_manifest_retry_requires_exact_kb_binding(runtime_harness, tmp_path: Path):
     root, env, _old_hash, _new_hash = runtime_harness
-    _, kb_sha, _ = _seed_runtime_kb(root, tmp_path, env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db", bind_old_manifest=True)
+    _, kb_sha, _ = _seed_runtime_kb(root, tmp_path)
     env["FAKE_POINTER_DURABILITY_FAILURE"] = "1"
     assert _run_runtime(root, env).returncode != 0
     target_manifest = root / ".deployments" / f"{NEW_COMMIT}.json"
@@ -1288,140 +1224,83 @@ def test_runtime_only_target_manifest_retry_requires_exact_kb_binding(runtime_ha
     assert (root / "actions.log").read_text(encoding="utf-8").count(" build ") == before_builds
 
 
-def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revision(tmp_path: Path):
-    from scripts.runtime_update import _CONTAINER_KB_PROBE_SCRIPT
+def _host_kb(tmp_path, *, corpus=False):
     from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
     from wuwaterm.knowledge_builder import build_knowledge_database
     from wuwaterm.knowledge_db import compute_terms_db_revision
 
-    terms_db = tmp_path / "terms.db"
-    deployment_db(terms_db, "probe")
-    kb_db = tmp_path / "knowledge.db"
-    build_knowledge_database(_build_synthetic_wutheringdata(tmp_path / "synth"), kb_db, terms_db_path=terms_db, source_provenance=_provenance())
-    kb_sha = hashlib.sha256(kb_db.read_bytes()).hexdigest()
+    root = tmp_path / "host"
+    (root / "data").mkdir(parents=True)
+    terms_db = root / "data" / "terms.db"
+    deployment_db(terms_db, "id")
+    kb_db = root / "data" / "knowledge.db"
+    build_knowledge_database(
+        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
+        terms_db_path=terms_db, source_provenance=_provenance(),
+        include_parallel_corpus=corpus,
+    )
     terms_rev = compute_terms_db_revision(terms_db, immutable=True)
-    probe_env = {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(kb_db)}
+    return root, kb_db, terms_rev
 
-    def _run_probe(sha_arg: str, rev_arg: str, env_override: dict[str, str] | None = None):
-        return subprocess.run(
-            [sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(kb_db), sha_arg, rev_arg],
-            env=env_override or probe_env, capture_output=True, text=True, check=False,
-        )
 
-    assert _run_probe(kb_sha, terms_rev).returncode == 0
-    assert _run_probe("0" * 64, terms_rev).returncode != 0
-    assert _run_probe(kb_sha, "f" * 64).returncode != 0
-    assert _run_probe(kb_sha, terms_rev, {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tmp_path / "other.db")}).returncode != 0
+def _change_kb(path, sql):
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript(sql)
 
-    # Builder identity: a tampered copy carrying its own (matching) file hash
-    # must still fail on the fingerprint, and the explicit caller-passed
-    # builder identity the health check sends must pass on the good copy.
+
+_DROP_PARTIAL = "DROP TABLE kb_senses; DROP TABLE kb_phrases;"
+_DROP_ALL = _DROP_PARTIAL + " DROP TABLE kb_dossiers; DROP TABLE kb_surface_prior;"
+
+
+def _stale_fingerprint(path):
+    stale = "0" * 64
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'", (stale,))
+    return stale
+
+
+def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revision(tmp_path: Path):
+    from scripts.runtime_update import _CONTAINER_KB_PROBE_SCRIPT
     from wuwaterm.knowledge_db import KB_BUILDER_VERSION, compute_kb_feature_fingerprint
 
-    tampered_db = tmp_path / "knowledge-tampered.db"
-    tampered_db.write_bytes(kb_db.read_bytes())
-    conn = sqlite3.connect(tampered_db)
-    try:
-        conn.execute(
-            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
-            ("0" * 64,),
-        )
-        conn.commit()
-    finally:
-        conn.close()
-    tampered_sha = hashlib.sha256(tampered_db.read_bytes()).hexdigest()
-    tampered_env = {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(tampered_db)}
-    tampered = subprocess.run(
-        [sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(tampered_db), tampered_sha, terms_rev],
-        env=tampered_env, capture_output=True, text=True, check=False,
-    )
-    assert tampered.returncode != 0
-    explicit = subprocess.run(
-        [
-            sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(kb_db), kb_sha, terms_rev,
-            KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
-        ],
-        env=probe_env, capture_output=True, text=True, check=False,
-    )
-    assert explicit.returncode == 0
+    _, kb, revision = _host_kb(tmp_path)
+    # The rollback image predates builder identity and structured tables.
+    legacy = """
+import wuwaterm.knowledge_db as kb
+del kb.KB_BUILDER_VERSION, kb.compute_kb_feature_fingerprint
+kb.EXPECTED_KB_ALL_TABLES = frozenset(kb.EXPECTED_KB_ALL_TABLES).difference(
+    {'kb_dossiers', 'kb_surface_prior', 'kb_senses', 'kb_phrases'}
+)
+"""
 
-    # A v6 artifact missing all structured tables is rejected, while a real
-    # v5 artifact (builder version 5) still reaches the builder-drift report.
-    no_structured_db = tmp_path / "knowledge-no-structured.db"
-    no_structured_db.write_bytes(kb_db.read_bytes())
-    conn = sqlite3.connect(no_structured_db)
-    try:
-        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
-            conn.execute(f"DROP TABLE {table}")
-        conn.commit()
-    finally:
-        conn.close()
-    no_structured_sha = hashlib.sha256(no_structured_db.read_bytes()).hexdigest()
-    no_structured_env = {
-        **os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(no_structured_db)
-    }
-    no_structured = subprocess.run(
-        [
-            sys.executable, "-c", _CONTAINER_KB_PROBE_SCRIPT, str(no_structured_db),
-            no_structured_sha, terms_rev, KB_BUILDER_VERSION,
-            compute_kb_feature_fingerprint(),
-        ],
-        env=no_structured_env, capture_output=True, text=True, check=False,
-    )
-    assert no_structured.returncode == 8
-
-    # Rollback into an older image whose knowledge_db module predates
-    # KB_BUILDER_VERSION/compute_kb_feature_fingerprint: with the host-passed
-    # identity the probe must not import those names at all, so it still
-    # verifies the bound artifact instead of dying with ImportError.
-    def _old_container_probe(argv: list[str], env: dict[str, str]):
-        wrapper = (
-            "import sys\n"
-            "import wuwaterm.knowledge_db as kb_module\n"
-            "kb_module.__dict__.pop('KB_BUILDER_VERSION', None)\n"
-            "kb_module.__dict__.pop('compute_kb_feature_fingerprint', None)\n"
-            # An older module also predates the structured tables in its
-            # EXPECTED_KB_ALL_TABLES; the probe must still accept the bound v6
-            # artifact by normalizing the optional tables away on both sides.
-            "kb_module.__dict__['EXPECTED_KB_ALL_TABLES'] = frozenset(\n"
-            "    name for name in kb_module.__dict__['EXPECTED_KB_ALL_TABLES']\n"
-            "    if name not in {'kb_dossiers', 'kb_surface_prior', 'kb_senses', 'kb_phrases'}\n"
-            ")\n"
-            f"sys.argv = {argv!r}\n"
-            f"exec(compile({_CONTAINER_KB_PROBE_SCRIPT!r}, '<probe>', 'exec'))\n"
-        )
+    def probe(path=kb, *, sha=None, rev=revision, configured=None, explicit=False, old=False):
+        identity = [KB_BUILDER_VERSION, compute_kb_feature_fingerprint()] if explicit else []
+        script = _CONTAINER_KB_PROBE_SCRIPT
+        if old:
+            script = legacy + f"exec(compile({script!r}, '<probe>', 'exec'))"
         return subprocess.run(
-            [sys.executable, "-c", wrapper],
-            env=env, capture_output=True, text=True, check=False,
+            [sys.executable, "-c", script, str(path), sha or file_digest(path), rev, *identity],
+            env={**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(configured or path)},
+            capture_output=True, text=True, check=False,
         )
 
-    probe_argv = [
-        "-c", str(kb_db), kb_sha, terms_rev,
-        KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
-    ]
-    old_module = _old_container_probe(probe_argv, probe_env)
-    assert old_module.returncode == 0, old_module.stderr
+    assert probe().returncode == 0
+    assert probe(sha="0" * 64).returncode == 6
+    assert probe(rev="f" * 64).returncode == 10
+    assert probe(configured=tmp_path / "other.db").returncode == 4
+    assert probe(explicit=True).returncode == 0
+    rollback = probe(explicit=True, old=True)
+    assert rollback.returncode == 0, rollback.stderr
 
-    # A partially structured artifact is rejected even on the old-container
-    # rollback path, where the expected table set predates the new tables.
-    partial_db = tmp_path / "knowledge-partial.db"
-    partial_db.write_bytes(kb_db.read_bytes())
-    conn = sqlite3.connect(partial_db)
-    try:
-        conn.execute("DROP TABLE kb_senses")
-        conn.execute("DROP TABLE kb_phrases")
-        conn.commit()
-    finally:
-        conn.close()
-    partial_sha = hashlib.sha256(partial_db.read_bytes()).hexdigest()
-    partial = _old_container_probe(
-        [
-            "-c", str(partial_db), partial_sha, terms_rev,
-            KB_BUILDER_VERSION, compute_kb_feature_fingerprint(),
-        ],
-        {**os.environ, "WUWATERM_API_KNOWLEDGE_DB_PATH": str(partial_db)},
-    )
-    assert partial.returncode == 8
+    # Use each damaged copy's own digest so a hash mismatch cannot mask a bad probe.
+    damaged = tmp_path / "damaged.db"
+    damaged.write_bytes(kb.read_bytes())
+    _stale_fingerprint(damaged)
+    assert probe(damaged).returncode == 12
+    for sql, old in [(_DROP_ALL, False), (_DROP_PARTIAL, True)]:
+        damaged.write_bytes(kb.read_bytes())
+        _change_kb(damaged, sql)
+        assert probe(damaged, explicit=True, old=old).returncode == 8
 
 
 @pytest.mark.parametrize(
@@ -1436,25 +1315,9 @@ def test_runtime_only_container_kb_probe_script_validates_hash_schema_and_revisi
 )
 def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, defect: str, value: str | None):
     import scripts.deployment_manifest as dm
-    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-    from wuwaterm.knowledge_builder import build_knowledge_database
-    from wuwaterm.knowledge_db import (
-        KB_BUILDER_VERSION,
-        compute_kb_feature_fingerprint,
-        compute_terms_db_revision,
-    )
+    from wuwaterm.knowledge_db import KB_BUILDER_VERSION, compute_kb_feature_fingerprint
 
-    root = tmp_path / "host"
-    (root / "data").mkdir(parents=True)
-    terms_db = root / "data" / "terms.db"
-    deployment_db(terms_db, "id")
-    kb_db = root / "data" / "knowledge.db"
-    build_knowledge_database(
-        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
-        terms_db_path=terms_db, source_provenance=_provenance(),
-        include_parallel_corpus=True,
-    )
-    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
+    root, kb_db, terms_rev = _host_kb(tmp_path, corpus=True)
 
     # Same terms_db_revision + current builder identity: admitted, and the
     # identity carries the builder fields the caller bound the artifact by.
@@ -1497,92 +1360,27 @@ def test_read_knowledge_identity_rejects_stale_builder_identity(tmp_path: Path, 
         assert value in message
 
 
-def test_read_knowledge_identity_rejects_missing_structured_tables(tmp_path: Path):
+@pytest.mark.parametrize(("sql", "detail"), [
+    (_DROP_ALL, "structured tables"),
+    ("UPDATE kb_metadata SET value = 'included' WHERE key = 'parallel_corpus'", "parallel_corpus"),
+])
+def test_read_knowledge_identity_rejects_inconsistent_schema(tmp_path, sql, detail):
     import scripts.deployment_manifest as dm
-    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-    from wuwaterm.knowledge_builder import build_knowledge_database
-    from wuwaterm.knowledge_db import compute_terms_db_revision
 
-    root = tmp_path / "host"
-    (root / "data").mkdir(parents=True)
-    terms_db = root / "data" / "terms.db"
-    deployment_db(terms_db, "id")
-    kb_db = root / "data" / "knowledge.db"
-    build_knowledge_database(
-        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
-        terms_db_path=terms_db, source_provenance=_provenance(),
-    )
-    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
-    conn = sqlite3.connect(kb_db)
-    try:
-        for table in ("kb_dossiers", "kb_surface_prior", "kb_senses", "kb_phrases"):
-            conn.execute(f"DROP TABLE {table}")
-        conn.commit()
-    finally:
-        conn.close()
-
+    root, kb_db, terms_rev = _host_kb(tmp_path)
+    _change_kb(kb_db, sql)
     with pytest.raises(dm.ManifestError) as excinfo:
-        dm.read_knowledge_identity(
-            root, "data/knowledge.db", expected_terms_revision=terms_rev
-        )
+        dm.read_knowledge_identity(root, "data/knowledge.db", expected_terms_revision=terms_rev)
     assert excinfo.value.code == "knowledge_database_schema_mismatch"
-    assert "structured tables" in str(excinfo.value)
-
-
-def test_read_knowledge_identity_rejects_parallel_corpus_marker_conflict(tmp_path: Path):
-    import scripts.deployment_manifest as dm
-    from test_knowledge_base import _build_synthetic_wutheringdata, _provenance
-    from wuwaterm.knowledge_builder import build_knowledge_database
-    from wuwaterm.knowledge_db import compute_terms_db_revision
-
-    root = tmp_path / "host"
-    (root / "data").mkdir(parents=True)
-    terms_db = root / "data" / "terms.db"
-    deployment_db(terms_db, "id")
-    kb_db = root / "data" / "knowledge.db"
-    build_knowledge_database(
-        _build_synthetic_wutheringdata(tmp_path / "synth"), kb_db,
-        terms_db_path=terms_db, source_provenance=_provenance(),
-    )
-    terms_rev = compute_terms_db_revision(terms_db, immutable=True)
-
-    conn = sqlite3.connect(kb_db)
-    try:
-        # A corpus-free artifact that claims it carries the corpus.
-        conn.execute(
-            "UPDATE kb_metadata SET value = 'included' WHERE key = 'parallel_corpus'"
-        )
-        conn.commit()
-    finally:
-        conn.close()
-
-    with pytest.raises(dm.ManifestError) as excinfo:
-        dm.read_knowledge_identity(
-            root, "data/knowledge.db", expected_terms_revision=terms_rev
-        )
-    assert excinfo.value.code == "knowledge_database_schema_mismatch"
-    assert "parallel_corpus" in str(excinfo.value)
+    assert detail in str(excinfo.value)
 
 
 def test_runtime_only_rejects_knowledge_db_with_stale_builder_fingerprint(runtime_harness, tmp_path: Path):
     from wuwaterm.knowledge_db import compute_kb_feature_fingerprint
 
     root, env, _old_hash, _new_hash = runtime_harness
-    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(
-        root, tmp_path,
-        env_line="WUWATERM_API_KNOWLEDGE_DB_PATH=/app/data/knowledge.db",
-        bind_old_manifest=True,
-    )
-    stale_fingerprint = "0" * 64
-    conn = sqlite3.connect(kb_path)
-    try:
-        conn.execute(
-            "UPDATE kb_metadata SET value = ? WHERE key = 'kb_feature_fingerprint'",
-            (stale_fingerprint,),
-        )
-        conn.commit()
-    finally:
-        conn.close()
+    kb_path, _kb_sha, _terms_rev = _seed_runtime_kb(root, tmp_path)
+    stale_fingerprint = _stale_fingerprint(kb_path)
 
     result = _run_runtime(root, env)
     combined = result.stdout + result.stderr
@@ -1696,32 +1494,6 @@ def _open_wal_devices_db(devices_db: Path) -> sqlite3.Connection:
     writer.execute("INSERT INTO devices (id, status) VALUES (?, ?)", ("dev-rt-2", "revoked"))
     writer.commit()
     return writer
-
-
-def test_runtime_only_hot_backups_devices_db_and_prunes_to_five(runtime_harness):
-    from contextlib import closing
-
-    root, env, _old_hash, _new_hash = runtime_harness
-    backup_dir = root / "state-api" / "backups"
-    backup_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    sha, old_ids = "a" * 64, [f"2026010{day}T120000Z-{day}" for day in range(1, 7)]
-    for snap_id in old_ids:
-        (backup_dir / f"devices.{snap_id}.{sha}.db").write_text(snap_id, encoding="ascii")
-
-    with closing(_open_wal_devices_db(root / "state-api" / "devices.db")):
-        result = _run_runtime(root, env)
-
-    assert result.returncode == 0, result.stdout + result.stderr
-    assert not list((root / "data" / "deployment-backups").glob("devices.*.db"))
-    kept = sorted(backup_dir.iterdir())
-    assert len(kept) == 5 and (backup_dir.stat().st_mode & 0o777) == 0o700
-    old_names = {f"devices.{snap_id}.{sha}.db" for snap_id in old_ids}
-    new_files = [p for p in kept if p.name not in old_names]
-    assert len(new_files) == 1 and (new_files[0].stat().st_mode & 0o777) == 0o600
-    assert {p.name for p in kept} == {f"devices.{snap_id}.{sha}.db" for snap_id in old_ids[2:]} | {new_files[0].name}
-    with closing(sqlite3.connect(f"{new_files[0].resolve().as_uri()}?mode=ro&immutable=1", uri=True)) as conn:
-        assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
-        assert conn.execute("SELECT id, status FROM devices ORDER BY id").fetchall() == [("dev-rt-1", "active"), ("dev-rt-2", "revoked")]
 
 
 def test_runtime_only_rollback_preserves_live_devices_db(runtime_harness):

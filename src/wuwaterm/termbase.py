@@ -97,7 +97,7 @@ def official_collision_keys(surfaces: Iterable[str]) -> frozenset[str]:
 
     One definition for every prompt gate that must let an official pair win:
     the user termbase below and the document-anchor renderings rendered by
-    :mod:`wuwaterm.translation_plan`. ``official_source_surfaces`` already
+    :mod:`wuwaterm.translation_plan`. The caller already
     includes every matched spelling (such as ``Resonators`` beside
     ``Resonator``), so exact normalized comparison avoids conflating distinct
     names (``Eri`` vs ``Eris``). Empty surfaces claim nothing.

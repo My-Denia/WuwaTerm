@@ -1395,6 +1395,7 @@ async def translate_protected_request_async(
             try:
                 translated_protected = await translator.translate_protected_async(
                     protected,
+                    offload=offload,
                     to_chinese=to_chinese,
                     context=request.context,
                     before_llm_call=before_llm_call,

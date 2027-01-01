@@ -60,80 +60,31 @@ def test_real_repository_release_manifest_converges() -> None:
     assert gate.main(["--root", str(ROOT)]) == 0
 
 
-def test_core_version_bump_ahead_of_snapshot_is_allowed_when_openapi_matches(
-    tmp_path: Path,
-) -> None:
-    """Release prep bumps pyproject.toml + openapi.json before products.json is tagged."""
+@pytest.mark.parametrize("case,expected", [
+    ("bump", None),
+    ("regression", "core version regression"),
+    ("package-only", "core/openapi version mismatch"),
+])
+def test_core_version_relative_to_snapshot(tmp_path, case, expected):
     root = _copy_manifest_inputs(tmp_path)
-
-    pyproject_path = root / "pyproject.toml"
-    pyproject_text = pyproject_path.read_text(encoding="utf-8")
-    current_pkg_ver = tomllib.loads(pyproject_text)["project"]["version"]
-    next_version = _bump_patch(current_pkg_ver, 1)
-    pyproject_path.write_text(
-        pyproject_text.replace(
-            f'version = "{current_pkg_ver}"', f'version = "{next_version}"', 1
-        ),
-        encoding="utf-8",
-    )
-
-    openapi_path = root / "docs" / "api" / "openapi.json"
-    openapi = json.loads(openapi_path.read_text(encoding="utf-8"))
-    openapi["info"]["version"] = next_version
-    openapi_path.write_text(
-        json.dumps(openapi, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-
-    assert gate.check_manifest(root) == []
-    assert gate.main(["--root", str(root)]) == 0
-
-
-def test_core_version_regression_below_snapshot_is_rejected(tmp_path: Path) -> None:
-    root = _copy_manifest_inputs(tmp_path)
-    recorded = _recorded_core_version(root)
-    older_version = _older_version(recorded)
-
-    pyproject_path = root / "pyproject.toml"
-    pyproject_text = pyproject_path.read_text(encoding="utf-8")
-    current_pkg_ver = tomllib.loads(pyproject_text)["project"]["version"]
-    pyproject_path.write_text(
-        pyproject_text.replace(
-            f'version = "{current_pkg_ver}"', f'version = "{older_version}"', 1
-        ),
-        encoding="utf-8",
-    )
-
-    openapi_path = root / "docs" / "api" / "openapi.json"
-    openapi = json.loads(openapi_path.read_text(encoding="utf-8"))
-    openapi["info"]["version"] = older_version
-    openapi_path.write_text(
-        json.dumps(openapi, indent=2, sort_keys=True, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
+    package = root / "pyproject.toml"
+    text = package.read_text(encoding="utf-8")
+    current = tomllib.loads(text)["project"]["version"]
+    version = (_older_version(_recorded_core_version(root)) if case == "regression"
+               else _bump_patch(current, 1))
+    package.write_text(text.replace(f'version = "{current}"', f'version = "{version}"', 1), encoding="utf-8")
+    if case != "package-only":
+        path = root / "docs" / "api" / "openapi.json"
+        openapi = json.loads(path.read_text(encoding="utf-8"))
+        openapi["info"]["version"] = version
+        path.write_text(json.dumps(openapi, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
 
     errors = gate.check_manifest(root)
-    assert any("core version regression" in err for err in errors), errors
-    assert gate.main(["--root", str(root)]) == 1
-
-
-def test_pyproject_and_openapi_mismatch_is_rejected(tmp_path: Path) -> None:
-    root = _copy_manifest_inputs(tmp_path)
-
-    pyproject_path = root / "pyproject.toml"
-    pyproject_text = pyproject_path.read_text(encoding="utf-8")
-    current_pkg_ver = tomllib.loads(pyproject_text)["project"]["version"]
-    next_version = _bump_patch(current_pkg_ver, 1)
-    pyproject_path.write_text(
-        pyproject_text.replace(
-            f'version = "{current_pkg_ver}"', f'version = "{next_version}"', 1
-        ),
-        encoding="utf-8",
-    )
-
-    errors = gate.check_manifest(root)
-    assert any("core/openapi version mismatch" in err for err in errors), errors
-    assert gate.main(["--root", str(root)]) == 1
+    if expected:
+        assert any(expected in error for error in errors), errors
+    else:
+        assert errors == []
+    assert gate.main(["--root", str(root)]) == (1 if expected else 0)
 
 
 def test_release_manifest_gate_rejects_mismatched_markdown_link_target(
@@ -418,26 +369,15 @@ def test_release_manifest_document_v2_rejects_a_missing_selfhost() -> None:
     assert any("selfhost" in err for err in errors), errors
 
 
-def test_release_manifest_document_v2_rejects_asset_count_drift_with_the_workflow() -> None:
+@pytest.mark.parametrize("before,after,message", [
+    ("-ne 10 ]", "-ne 7 ]", "draft asset count"),
+    ("sha256sum *.whl *.tar.gz *.zip > SHA256SUMS", "sha256sum *.whl *.tar.gz > SHA256SUMS", "SHA256SUMS globs"),
+])
+def test_release_manifest_rejects_workflow_drift(before, after, message):
     workflow = _release_workflow()
-    assert '-ne 10 ]' in workflow
-    errors = gate.check_release_manifest_document(
-        _release_manifest(), workflow.replace('-ne 10 ]', '-ne 7 ]')
-    )
-    assert any("draft asset count" in err for err in errors), errors
-
-
-def test_release_manifest_document_v2_rejects_checksum_glob_drift_with_the_workflow() -> None:
-    workflow = _release_workflow()
-    assert "sha256sum *.whl *.tar.gz *.zip > SHA256SUMS" in workflow
-    errors = gate.check_release_manifest_document(
-        _release_manifest(),
-        workflow.replace(
-            "sha256sum *.whl *.tar.gz *.zip > SHA256SUMS",
-            "sha256sum *.whl *.tar.gz > SHA256SUMS",
-        ),
-    )
-    assert any("SHA256SUMS globs" in err for err in errors), errors
+    assert before in workflow
+    errors = gate.check_release_manifest_document(_release_manifest(), workflow.replace(before, after))
+    assert any(message in error for error in errors), errors
 
 
 def test_release_manifest_document_cli_fails_closed(tmp_path: Path) -> None:

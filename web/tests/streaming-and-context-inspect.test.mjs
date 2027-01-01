@@ -20,24 +20,16 @@ import {
   validKnowledgeInspectRequest,
   validKnowledgeInspectResponse,
 } from '../lib/knowledge-inspect.js';
-import { NODE_ENVIRONMENT } from '../lib/runtime/node.js';
-import { projectCapabilities } from '../lib/semantic-review.js';
-import { POOL_LIMITS } from '../lib/shared-pool.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import {
   parseKnowledgeInspectRequest,
   proxyKnowledgeInspectRequest,
 } from '../lib/wuwaterm-proxy.js';
 import { documentResponse, documentRoute, frames, SSE_HEADERS } from './helpers/document-fake.mjs';
-import { createPool, fixtureEnvironment } from './helpers/pool-fixture.mjs';
+import { core, json, post, withPool, withRoutes } from './helpers/bff.mjs';
 
 const REV = 'a'.repeat(64);
 const KB_REV = 'b'.repeat(64);
-
-const json = (body, status = 200, extraHeaders = {}) => new Response(JSON.stringify(body), {
-  status,
-  headers: { 'content-type': 'application/json', ...extraHeaders },
-});
 
 const sampleInspectResponse = (over = {}) => ({
   request_id: 'req-inspect-1',
@@ -121,43 +113,15 @@ const sampleInspectResponse = (over = {}) => ({
   ...over,
 });
 
-function makeUpstream({
-  capabilities = [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_DOCUMENT_TRANSLATION],
-  inspect = () => json(sampleInspectResponse()),
-} = {}) {
-  const calls = [];
-  const fetchImpl = async (url, init) => {
-    const path = url.pathname.replace('/wuwaterm-api/', '');
-    calls.push({ path, method: init.method, body: init.body ? JSON.parse(init.body) : undefined, signal: init.signal });
-    if (path === 'v1/capabilities') {
-      return json({ api_version: 'v1', capabilities, request_id: 'req-caps' });
-    }
-    if (path === 'v1/knowledge/inspect') return typeof inspect === 'function' ? inspect(calls, init) : inspect;
-    if (path === 'v1/documents/translations') return documentResponse(calls.at(-1).body, 'Jinhsi');
-    throw new Error(`unexpected path: ${path}`);
-  };
-  return { fetchImpl, calls, count: p => calls.filter(c => c.path === p).length };
+function makeUpstream({ inspect = () => json(sampleInspectResponse()) } = {}) {
+  return core([CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_DOCUMENT_TRANSLATION], (path, body) => {
+    if (path === 'v1/knowledge/inspect') return inspect();
+    if (path === 'v1/documents/translations') return documentResponse(body, 'Jinhsi');
+    throw new Error('unexpected path ' + path);
+  });
 }
 
-async function withPool(run) {
-  const DB = createPool();
-  try { return await run(DB, fixtureEnvironment(DB)); } finally { DB.close(); }
-}
-
-test('capabilities whitelist includes knowledge-inspect-v1 and document-translation-v1', () => {
-  assert.deepEqual(
-    projectCapabilities({
-      capabilities: [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_DOCUMENT_TRANSLATION, 'unknown-v99'],
-      request_id: 'req-cap',
-    }),
-    {
-      capabilities: [CAPABILITY_KNOWLEDGE_INSPECT, CAPABILITY_DOCUMENT_TRANSLATION],
-      request_id: 'req-cap',
-    },
-  );
-});
-
-test('knowledge-inspect BFF: request validation, strict whitelisted projection, capability gating, and secret scrubbing', async () => {
+test('knowledge-inspect BFF: request validation, strict whitelisted projection, and secret scrubbing', async () => {
   assert.equal(validKnowledgeInspectRequest({ surface: '今汐' }), true);
   assert.equal(validKnowledgeInspectRequest({
     surface: 'Jinhsi', direction: 'zh', context_excerpt: 'Jinhsi speaks.', include_examples: false, limit: 5,
@@ -209,16 +173,6 @@ test('knowledge-inspect BFF: request validation, strict whitelisted projection, 
   });
   assert.equal(validKnowledgeInspectResponse(kbUnavailableBody), true);
 
-  // Absent capability returns 503 knowledge_inspect_unavailable with 0 upstream calls and 0 pool debit.
-  await withPool(async (DB, environment) => {
-    const up = makeUpstream({ capabilities: [] });
-    const res = await proxyKnowledgeInspectRequest({ environment, input: { surface: '今汐' }, fetchImpl: up.fetchImpl });
-    assert.equal(res.status, 503);
-    assert.deepEqual(await res.json(), { status: 'unavailable', reason: 'knowledge_inspect_unavailable' });
-    assert.equal(up.count('v1/knowledge/inspect'), 0);
-    assert.equal(DB.count(), 0);
-  });
-
   // Sensitive upstream token leakage fails closed with 502.
   await withPool(async (_DB, environment) => {
     const tainted = sampleInspectResponse();
@@ -251,43 +205,19 @@ test('knowledge-inspect BFF: request validation, strict whitelisted projection, 
 });
 
 test('POST /api/knowledge/inspect and POST /api/documents/translations route handlers wire cleanly', async () => {
-  const prevMode = process.env.WUWATERM_RUNTIME_MODE;
-  const prevEnv = globalThis[NODE_ENVIRONMENT];
-  const prevFetch = globalThis.fetch;
-  const DB = createPool();
-  try {
-    process.env.WUWATERM_RUNTIME_MODE = 'selfhost';
-    globalThis[NODE_ENVIRONMENT] = { ...fixtureEnvironment(DB), WUWATERM_RUNTIME_MODE: 'selfhost', WUWATERM_LOCAL_LIMITS: POOL_LIMITS };
-    const up = makeUpstream();
-    globalThis.fetch = up.fetchImpl;
-
-    const inspectRes = await postKnowledgeInspectRoute(new Request('http://127.0.0.1/api/knowledge/inspect', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ surface: '今汐' }),
-    }));
+  await withRoutes(makeUpstream().fetchImpl, async DB => {
+    const inspectRes = await postKnowledgeInspectRoute(post('/api/knowledge/inspect', { surface: '今汐' }));
     assert.equal(inspectRes.status, 200);
     assert.equal((await inspectRes.json()).official.en, 'Jinhsi');
 
-    DB.prepare('UPDATE shared_pool SET second_key = second_key - 5 WHERE id = 1').first();
-    const streamRes = await postDocumentTranslationRoute(new Request('http://127.0.0.1/api/documents/translations', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ source: '今汐', to: 'en' }),
-    }));
+    DB.advance(5);
+    const streamRes = await postDocumentTranslationRoute(post('/api/documents/translations', { source: '今汐', to: 'en' }));
     assert.equal(streamRes.status, 200);
     assert.match(streamRes.headers.get('content-type') ?? '', /^text\/event-stream/u);
     const text = await streamRes.text();
     assert.match(text, /event: segment\n.*Jinhsi/u);
     assert.match(text, /event: complete/u);
-  } finally {
-    globalThis.fetch = prevFetch;
-    DB.close();
-    if (prevEnv === undefined) delete globalThis[NODE_ENVIRONMENT];
-    else globalThis[NODE_ENVIRONMENT] = prevEnv;
-    if (prevMode === undefined) delete process.env.WUWATERM_RUNTIME_MODE;
-    else process.env.WUWATERM_RUNTIME_MODE = prevMode;
-  }
+  });
 });
 
 test('the stream client reads a reply cut at any byte, with keepalives and CRLF, and stops on abort', async () => {

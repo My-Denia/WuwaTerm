@@ -237,6 +237,7 @@ export class ManuscriptSessionHandle {
   reviewKeys() { return this.request({ op: "review_keys" }); }
   undo() { return this.request({ op: "undo" }); }
   redo() { return this.request({ op: "redo" }); }
+  markStep() { return this.request({ op: "mark_step" }); }
   beginGroup() { return this.request({ op: "begin_group" }); }
   endGroup() { return this.request({ op: "end_group" }); }
   stepUnit(side, at, delta) { return this.request({ op: "step_unit", side, at, delta }); }

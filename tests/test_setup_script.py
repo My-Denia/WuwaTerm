@@ -59,29 +59,13 @@ case "$*" in
       fi
     fi ;;
   *"scripts/verify_db.py"*)
-    case "$*" in
-      *"wuwaterm-api"*)
-        api_terms_fail="${STUB_API_TERMS_VERIFY_FAIL:-${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}}"
-        if [ "$api_terms_fail" = 1 ]; then
-          printf 'Error: simulated api verify_db failure\\n' >&2
-          exit 1
-        fi ;;
-      *"wuwaterm-builder"*)
-        if [ "${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then
-          printf 'Error: simulated builder verify_db failure\\n' >&2
-          exit 1
-        fi ;;
-    esac ;;
+    if [ "${STUB_TERMS_EXISTING_VERIFY_FAIL:-0}" = 1 ]; then exit 1; fi ;;
   *"verify-db"*)
     if [ "${STUB_TERMS_CANDIDATE_VERIFY_FAIL:-0}" = 1 ]; then
       printf 'Error: simulated candidate verify-db failure\\n' >&2
       exit 1
     fi ;;
   *"build-kb"*)
-    if [ "${STUB_KB_BUILD_FAIL:-0}" = 1 ]; then
-      printf 'Error: simulated build-kb failure\\n' >&2
-      exit 1
-    fi
     if [ "${STUB_KB_BUILD_SYMLINK:-0}" = 1 ]; then
       ln -sf /etc/passwd "$STUB_ROOT/data/knowledge.candidate.db"
     else
@@ -135,22 +119,9 @@ case "$*" in
       exit 1
     fi ;;
   "load -i "*)
-    if [ "${STUB_TELEGRAM_LOAD_FAIL:-0}" = 1 ]; then
-      printf 'Error: simulated load failure\\n' >&2
-      exit 1
-    fi
     printf '%s\\n' "${STUB_TELEGRAM_LOAD_OUTPUT:-Loaded image: wuwaterm-telegram:v0.7.0}" ;;
   "image inspect "*)
-    if [ "${STUB_TELEGRAM_IMAGE_PRESENT:-1}" = 1 ]; then
-      printf 'sha256:0000000000000000000000000000000000000000000000000000000000000000\\n'
-      exit 0
-    fi
-    exit 1 ;;
-  "exec wuwaterm-telegram python -B -m wuwaterm_telegram.operations health")
-    if [ "${STUB_TELEGRAM_HEALTH_FAIL:-0}" = 1 ]; then
-      exit 1
-    fi
-    exit 0 ;;
+    printf 'sha256:0000000000000000000000000000000000000000000000000000000000000000\\n' ;;
   "inspect -f {{.State.Status}} wuwaterm-telegram") printf '%s\\n' "${STUB_PRODUCT_STATE:-}" ;;
   *'org.wuwaterm.managed-by'*'wuwaterm-telegram')
     printf '%s\\n' "${STUB_PRODUCT_MANAGED_BY:-}" ;;
@@ -249,15 +220,18 @@ def write_env(root: pathlib.Path, *, telegram_token: str | None = None) -> None:
     (root / ".env").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def run_setup(root: pathlib.Path, *args: str, env: dict[str, str] | None = None):
-    base = {
+def _setup_env(root):
+    return {
         "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
         "STUB_ROOT": str(root),
         "STUB_DOCKER_LOG": str(root / "docker.log"),
         "STUB_CURL_LOG": str(root / "curl.log"),
         "HOME": str(root),
     }
-    base.update(env or {})
+
+
+def run_setup(root: pathlib.Path, *args: str, env: dict[str, str] | None = None):
+    base = {**_setup_env(root), **(env or {})}
     return subprocess.run(
         [str(root / "deploy" / "setup.sh"), *args],
         cwd=root,
@@ -334,23 +308,9 @@ def write_web_package(root: pathlib.Path, manifest_name: str, manifest: dict) ->
     bundle.mkdir(exist_ok=True)
     (bundle / "start.mjs").write_text(START_MJS, encoding="utf-8")
     (bundle / "server.js").write_text("// fixture server\n", encoding="utf-8")
+    keys = ("format", "tag", "version", "source_sha", "source_tree", "build_node", "platform", "base_path", "ci")
     (bundle / "BUILD-INFO.json").write_text(
-        json.dumps(
-            {
-                "format": manifest["format"],
-                "tag": manifest["tag"],
-                "version": manifest["version"],
-                "source_sha": manifest["source_sha"],
-                "source_tree": manifest["source_tree"],
-                "build_node": manifest["build_node"],
-                "platform": manifest["platform"],
-                "base_path": manifest["base_path"],
-                "ci": manifest["ci"],
-            },
-            indent=2,
-        )
-        + "\n",
-        encoding="utf-8",
+        json.dumps({key: manifest[key] for key in keys}, indent=2) + "\n", encoding="utf-8"
     )
     return root
 
@@ -374,8 +334,7 @@ def write_web_release(release_dir: pathlib.Path, root: pathlib.Path, variant: st
     manifest["archive"]["name"] = archive_name
     package = write_web_package(root / f"release-{variant}-{tag}", f"manifest-{variant}.json", manifest)
     release_dir.mkdir(parents=True, exist_ok=True)
-    archive = release_dir / archive_name
-    subprocess.run(["tar", "-czf", str(archive), "-C", str(package), "bundle"], check=True)
+    archive = web_archive(release_dir, package, archive_name)
     digest = hashlib.sha256(archive.read_bytes()).hexdigest()
     manifest["archive"]["sha256"] = digest
     manifest_path = release_dir / f"manifest-{variant}.json"
@@ -411,11 +370,30 @@ def file_tree(root: pathlib.Path) -> dict[str, bytes]:
 
 
 def web_env_values(root: pathlib.Path) -> dict[str, str]:
-    return dict(
-        line.split("=", 1)
-        for line in (root / "state-web" / "web.env").read_text(encoding="utf-8").splitlines()
-        if "=" in line
-    )
+    return env_values(root / "state-web" / "web.env")
+
+
+def _web(root, *args, env=None):
+    return run_setup(root, "--with-web", *args, "--web-origin", "https://wuwaterm.example", env=env)
+
+
+def _install_archive(root, variant="root", manifest=None):
+    write_env(root)
+    if manifest is None:
+        manifest = WEB_ROOT_MANIFEST if variant == "root" else WEB_PREFIX_MANIFEST
+    package = write_web_package(root / "web-start", f"manifest-{variant}.json", manifest)
+    extra = ["--web-prefix", "/private"] if variant == "prefix" else []
+    first = _web(root, "--web-package", str(web_archive(root, package, "start.tar.gz")), *extra)
+    assert first.returncode == 0, first.stderr
+    return package
+
+
+def _assert_offline_reuse(root, version=None):
+    (root / "curl.log").unlink()
+    reused = _web(root, env={"WUWATERM_WEB_VERSION": version} if version else None)
+    assert reused.returncode == 0, reused.stderr
+    assert "reusing the installed Web package" in reused.stdout
+    assert "releases/" not in (root / "curl.log").read_text(encoding="utf-8")
 
 
 def test_help_lists_the_three_surfaces_and_changes_nothing(install_root):
@@ -467,10 +445,7 @@ def test_default_install_builds_data_and_never_starts_the_bot(install_root):
     assert "$(cat state-api/first-device.token)" in result.stdout
     assert "setup: done." in result.stdout
 
-
-def test_reinstall_keeps_data_and_the_issued_device(install_root):
-    write_env(install_root)
-    assert run_setup(install_root).returncode == 0
+    # Reinstallation must keep both the data and the issued device.
     (install_root / "docker.log").unlink()
 
     second = run_setup(install_root)
@@ -517,13 +492,7 @@ def test_non_interactive_flag_keeps_missing_model_fail_closed(install_root):
 def _drive_wizard(root: pathlib.Path, steps: list[tuple[bytes, bytes]], *args: str) -> tuple[int, str]:
     """Run setup.sh with stdin/stdout on a pty and answer each wizard prompt."""
     master, slave = pty.openpty()
-    env = {
-        "PATH": f"{root / 'bin'}:{os.environ['PATH']}",
-        "STUB_ROOT": str(root),
-        "STUB_DOCKER_LOG": str(root / "docker.log"),
-        "STUB_CURL_LOG": str(root / "curl.log"),
-        "HOME": str(root),
-    }
+    env = _setup_env(root)
     proc = subprocess.Popen(
         [str(root / "deploy" / "setup.sh"), *args],
         cwd=root,
@@ -867,23 +836,11 @@ def test_with_telegram_and_with_all_fail_closed_on_older_v061(install_root):
 
 
 def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_version_change(install_root):
-    import hashlib
-
     write_env(install_root, telegram_token="123456:stub-v070-secret")
-    archive_sha = hashlib.sha256(b"fake-v070-oci-archive\n").hexdigest()
-    (install_root / "bin" / "curl").write_text(
-        "#!/bin/sh\nprintf '%s\\n' \"curl $*\" >> \"$STUB_CURL_LOG\"\n"
-        'if [ "${STUB_CURL_FAIL:-0}" = 1 ]; then exit 7; fi\n'
-        'out=\nprev=\nfor arg in "$@"; do\n  if [ "$prev" = "-o" ]; then out=$arg; prev=; continue; fi\n  prev=$arg\ndone\n'
-        'case "$*" in\n'
-        f"  *SHA256SUMS*) [ -n \"$out\" ] && printf '%s  image.oci.tar\\n' \"{archive_sha}\" >\"$out\" ;;\n"
-        "  *image.oci.tar*) [ -n \"$out\" ] && printf 'fake-v070-oci-archive\\n' >\"$out\" ;;\nesac\nexit 0\n",
-        encoding="utf-8",
-    )
-    (install_root / "bin" / "curl").chmod(0o755)
+    release = write_telegram_package(install_root / "telegram-release")
     result = run_setup(
         install_root, "--with-telegram",
-        env={"WUWATERM_TELEGRAM_VERSION": "v0.7.0", "STUB_TELEGRAM_LOAD_OUTPUT": "Loaded image: wuwaterm-telegram:v0.7.0"},
+        env={"WUWATERM_TELEGRAM_VERSION": "v0.7.0", "STUB_CURL_DIR": str(release)},
     )
     assert result.returncode == 0, result.stderr
     curl_text = (install_root / "curl.log").read_text(encoding="utf-8")
@@ -912,7 +869,7 @@ def test_with_telegram_v070_release_orchestrates_and_invalidates_cache_on_versio
         (install_root / name).unlink()
     upgraded = run_setup(
         install_root, "--with-telegram",
-        env={"WUWATERM_TELEGRAM_VERSION": "v0.8.0", "STUB_PRODUCT_STATE": "running",
+        env={"WUWATERM_TELEGRAM_VERSION": "v0.8.0", "STUB_PRODUCT_STATE": "running", "STUB_CURL_DIR": str(release),
              "STUB_PRODUCT_MANAGED_BY": "setup.sh", "STUB_TELEGRAM_LOAD_OUTPUT": "Loaded image: wuwaterm-telegram:v0.8.0"},
     )
     assert upgraded.returncode == 0
@@ -1064,10 +1021,7 @@ def test_telegram_dir_is_rejected_as_retired(install_root):
 def test_with_web_without_a_package_stops_before_building_data(install_root):
     write_env(install_root)
 
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_FAIL_MATCH": "manifest-root.json"},
-    )
+    result = _web(install_root, env={"STUB_CURL_FAIL_MATCH": "manifest-root.json"})
     assert result.returncode == 1 and "no published WuwaTerm-Web package" in result.stderr
     assert not (install_root / "data" / "terms.db").exists()
     log = docker_log(install_root)
@@ -1085,7 +1039,7 @@ def test_with_web_needs_the_external_origin(install_root):
 def test_with_web_local_package_writes_private_credentials(install_root):
     write_env(install_root)
     package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    result = run_setup(install_root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example")
+    result = _web(install_root, "--web-package", str(package))
     assert result.returncode == 0, result.stderr
     assert mode_of(install_root / "state-web" / "web.env") == 0o600
     values = web_env_values(install_root)
@@ -1127,7 +1081,7 @@ def test_web_env_with_the_old_app_data_path_gets_its_mountpoint(install_root):
         "WUWATERM_TRANSLATION_ENABLED=true\nWUWATERM_LOCAL_DB_PATH=/app/data/pool.sqlite3\n",
         encoding="utf-8",
     )
-    result = run_setup(install_root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example")
+    result = _web(install_root, "--web-package", str(package))
     assert result.returncode == 0, result.stderr
     log = docker_log(install_root)
     assert f"-v {package / 'bundle'}:/app:ro" in log and f"-v {install_root / 'state-web' / 'data'}:/app/data:rw" in log
@@ -1144,7 +1098,7 @@ def test_web_env_with_a_relative_database_path_is_refused(install_root):
         "WUWATERM_WEB_BASE_PATH=\nWUWATERM_LOCAL_DB_PATH=pool.sqlite3\n",
         encoding="utf-8",
     )
-    result = run_setup(install_root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example")
+    result = _web(install_root, "--web-package", str(package))
     assert result.returncode == 1 and "WUWATERM_LOCAL_DB_PATH" in result.stderr and "must be an absolute path" in result.stderr
     assert "run -d --name wuwaterm-web" not in docker_log(install_root)
 
@@ -1166,58 +1120,28 @@ def test_web_package_archive_with_the_published_layout(install_root):
     assert "releases/latest" not in (install_root / "curl.log").read_text(encoding="utf-8")
 
 
-def test_broken_web_archive_keeps_the_installed_package(install_root):
-    write_env(install_root)
-    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
-    installed = install_root / "state-web" / "package"
-    before = file_tree(installed)
+@pytest.mark.parametrize(("damage", "message"), [
+    ("broken", "could not extract"), ("prefix", "built for base path /private"),
+])
+def test_invalid_web_archive_keeps_the_installed_package(install_root, damage, message):
+    _install_archive(install_root)
+    state = install_root / "state-web"
+    before = file_tree(state / "package")
+    if damage == "broken":
+        archive = install_root / "broken.tar.gz"
+        archive.write_bytes(b"not a tar archive")
+    else:
+        prefix = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
+        archive = web_archive(install_root, prefix, "prefix.tar.gz")
 
-    broken = install_root / "broken.tar.gz"
-    broken.write_bytes(b"not a tar archive")
-    second = run_setup(
-        install_root, "--with-web", "--web-package", str(broken), "--web-origin", "https://wuwaterm.example"
-    )
-
-    assert second.returncode == 1 and "could not extract" in second.stderr
-    assert file_tree(installed) == before
-    assert list((install_root / "state-web").glob(".package-*")) == []
-
-
-def test_web_archive_for_another_prefix_keeps_the_installed_package(install_root):
-    write_env(install_root)
-    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
-    installed = install_root / "state-web" / "package"
-    before = file_tree(installed)
-
-    prefix = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
-    second = run_setup(
-        install_root, "--with-web", "--web-package", str(web_archive(install_root, prefix, "prefix.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-
-    assert second.returncode == 1 and "built for base path /private" in second.stderr
-    assert file_tree(installed) == before
-    assert list((install_root / "state-web").glob(".package-*")) == []
+    failed = _web(install_root, "--web-package", str(archive))
+    assert failed.returncode == 1 and message in failed.stderr
+    assert file_tree(state / "package") == before
+    assert list(state.glob(".package-*")) == []
 
 
 def test_valid_web_archive_replaces_the_installed_package(install_root):
-    write_env(install_root)
-    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    package = _install_archive(install_root)
     installed = install_root / "state-web" / "package"
 
     (package / "bundle" / "server.js").write_text("// replacement server\n", encoding="utf-8")
@@ -1225,10 +1149,7 @@ def test_valid_web_archive_replaces_the_installed_package(install_root):
     # The archive sits inside the package it replaces, so the old directory
     # may only be moved away after the extraction succeeded.
     shutil.copy2(update, installed / "update.tar.gz")
-    second = run_setup(
-        install_root, "--with-web", "--web-package", str(installed / "update.tar.gz"),
-        "--web-origin", "https://wuwaterm.example",
-    )
+    second = _web(install_root, "--web-package", str(installed / "update.tar.gz"))
 
     assert second.returncode == 0, second.stderr
     assert (installed / "bundle" / "server.js").read_text(encoding="utf-8") == "// replacement server\n"
@@ -1261,7 +1182,6 @@ def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_r
     )
     env_path.write_text(before, encoding="utf-8")
     env_path.chmod(0o640)
-    old_values = web_env_values(install_root)
     old_device = (state / "device.token").read_text(encoding="utf-8")
 
     # A root package cannot satisfy the /private prefix, and the refusal must
@@ -1276,86 +1196,32 @@ def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_r
 
     prefix_package = write_web_package(install_root / "web-prefix-pkg", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
     prefix_archive = web_archive(install_root, prefix_package, "prefix.tar.gz")
-    second = run_setup(
-        install_root, "--with-web", "--web-package", str(prefix_archive),
-        "--web-prefix", "/private", "--web-origin", "https://new.example",
-    )
-    assert second.returncode == 0, second.stderr
-    assert mode_of(env_path) == 0o640
-    expected_prefix = before.replace(
-        "WUWATERM_WEB_ORIGIN=https://old.example\n",
-        "WUWATERM_WEB_ORIGIN=https://new.example\n",
-    ).replace(
-        "WUWATERM_WEB_BASE_PATH=\n",
-        "WUWATERM_WEB_BASE_PATH=/private\n",
-    )
-    assert env_path.read_text(encoding="utf-8") == expected_prefix
-    values = web_env_values(install_root)
-    assert values["WUWATERM_WEB_EDGE_SECRET"] == old_values["WUWATERM_WEB_EDGE_SECRET"]
-    assert values["WUWATERM_SITE_DEVICE_TOKEN"] == old_values["WUWATERM_SITE_DEVICE_TOKEN"]
-    assert values["WUWATERM_WEB_AUTH_SECRET"] == "existing-auth-secret-value"
-    assert values["WUWATERM_WEB_PASSWORD_HASH"] == "$2b$12$existing-hash-value"
-    assert values["WUWATERM_OPERATOR_SETTING"] == "keep-me"
-    assert (state / "device.token").read_text(encoding="utf-8") == old_device
-    assert list(state.glob("web.env.*")) == []
-    assert list(state.glob(".package-*")) == []
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "http://127.0.0.1:3000/private/" in curl_log
-    assert "http://127.0.0.1:3000/private/api/pool" in curl_log
-
-    # Re-running without --web-prefix inherits /private from web.env and keeps
-    # the installed prefix package, so an origin-only change stays prefixed.
-    (install_root / "curl.log").unlink()
-    origin_only = run_setup(
-        install_root, "--with-web", "--web-origin", "https://origin.example",
-    )
-    assert origin_only.returncode == 0, origin_only.stderr
-    origin_expected = expected_prefix.replace(
-        "WUWATERM_WEB_ORIGIN=https://new.example\n",
-        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
-    )
-    assert env_path.read_text(encoding="utf-8") == origin_expected
-    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "http://127.0.0.1:3000/private/" in curl_log
-    assert "http://127.0.0.1:3000/private/api/pool" in curl_log
-
-    # Switching back from /private to the root path requires an explicit
-    # --web-prefix / (or "") with a matching root package.
-    third = run_setup(
-        install_root, "--with-web", "--web-package", str(root_archive),
-        "--web-prefix", "/", "--web-origin", "https://final.example",
-    )
-    assert third.returncode == 0, third.stderr
-    final_expected = origin_expected.replace(
-        "WUWATERM_WEB_ORIGIN=https://origin.example\n",
-        "WUWATERM_WEB_ORIGIN=https://final.example\n",
-    ).replace(
-        "WUWATERM_WEB_BASE_PATH=/private\n",
-        "WUWATERM_WEB_BASE_PATH=\n",
-    )
-    assert env_path.read_text(encoding="utf-8") == final_expected
-    assert mode_of(env_path) == 0o640
-    final_values = web_env_values(install_root)
-    assert final_values["WUWATERM_WEB_EDGE_SECRET"] == old_values["WUWATERM_WEB_EDGE_SECRET"]
-    assert final_values["WUWATERM_WEB_AUTH_SECRET"] == "existing-auth-secret-value"
-    assert list(state.glob(".package-*")) == []
-
-    # The empty-string spelling also clears the prefix explicitly.
-    fourth = run_setup(
-        install_root, "--with-web", "--web-package", str(prefix_archive),
-        "--web-prefix", "/private", "--web-origin", "https://final.example",
-    )
-    assert fourth.returncode == 0, fourth.stderr
-    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
-    fifth = run_setup(
-        install_root, "--with-web", "--web-package", str(root_archive),
-        "--web-prefix", "", "--web-origin", "https://final.example",
-    )
-    assert fifth.returncode == 0, fifth.stderr
-    assert env_path.read_text(encoding="utf-8") == final_expected
-    assert mode_of(env_path) == 0o640
-    assert list(state.glob(".package-*")) == []
+    # Omitting the prefix inherits /private. Either explicit root spelling clears it.
+    for archive, prefix, origin, expected_path in [
+        (prefix_archive, "/private", "https://new.example", "/private"),
+        (None, None, "https://origin.example", "/private"),
+        (root_archive, "/", "https://final.example", ""),
+        (prefix_archive, "/private", "https://final.example", "/private"),
+        (root_archive, "", "https://final.example", ""),
+    ]:
+        args = ["--with-web", "--web-origin", origin]
+        if archive is not None:
+            args.extend(["--web-package", str(archive)])
+        if prefix is not None:
+            args.extend(["--web-prefix", prefix])
+        (install_root / "curl.log").unlink()
+        result = run_setup(install_root, *args)
+        assert result.returncode == 0, result.stderr
+        expected = before.replace("https://old.example", origin).replace(
+            "WUWATERM_WEB_BASE_PATH=\n", f"WUWATERM_WEB_BASE_PATH={expected_path}\n"
+        )
+        assert env_path.read_text(encoding="utf-8") == expected
+        assert mode_of(env_path) == 0o640
+        assert (state / "device.token").read_text(encoding="utf-8") == old_device
+        assert not list(state.glob("web.env.*")) and not list(state.glob(".package-*"))
+        curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
+        assert f"http://127.0.0.1:3000{expected_path}/" in curl_log
+        assert f"http://127.0.0.1:3000{expected_path}/api/pool" in curl_log
 
 
 @pytest.mark.parametrize(
@@ -1365,28 +1231,13 @@ def test_web_reinstall_updates_origin_and_prefix_and_keeps_credentials(install_r
 def test_web_variant_switch_without_package_fetches_matching_release(
     install_root, start_variant, target_variant, target_prefix
 ):
-    write_env(install_root)
-    start_manifest = WEB_ROOT_MANIFEST if start_variant == "root" else WEB_PREFIX_MANIFEST
-    start_package = write_web_package(install_root / "web-start", f"manifest-{start_variant}.json", start_manifest)
-    start_args = [
-        "--with-web", "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    ]
-    if start_variant == "prefix":
-        start_args += ["--web-prefix", "/private"]
-    first = run_setup(install_root, *start_args)
-    assert first.returncode == 0, first.stderr
-
+    _install_archive(install_root, start_variant)
     release_tag = _recorded_tags()["web"]
     release_dir = install_root / "web-release"
     write_web_release(release_dir, install_root / "web-release-src", target_variant, release_tag)
     (install_root / "curl.log").unlink()
 
-    second = run_setup(
-        install_root, "--with-web", "--web-prefix", target_prefix,
-        "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(release_dir)},
-    )
+    second = _web(install_root, "--web-prefix", target_prefix, env={"STUB_CURL_DIR": str(release_dir)})
     assert second.returncode == 0, second.stderr
     expected_prefix = "" if target_variant == "root" else "/private"
     assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == expected_prefix
@@ -1403,14 +1254,7 @@ def test_web_variant_switch_without_package_fetches_matching_release(
 
 
 def test_web_failed_upgrade_keeps_previous_package_backup(install_root):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    _install_archive(install_root)
     state = install_root / "state-web"
     before = file_tree(state / "package")
 
@@ -1420,9 +1264,8 @@ def test_web_failed_upgrade_keeps_previous_package_backup(install_root):
     sleep_stub = install_root / "bin" / "sleep"
     sleep_stub.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
     sleep_stub.chmod(0o755)
-    failed = run_setup(
-        install_root, "--with-web", "--web-prefix", "/private",
-        "--web-origin", "https://wuwaterm.example",
+    failed = _web(
+        install_root, "--web-prefix", "/private",
         env={"STUB_CURL_DIR": str(release_dir), "STUB_CURL_FAIL_MATCH": "127.0.0.1:3000"},
     )
     assert failed.returncode == 1 and "did not serve an authenticated page" in failed.stderr
@@ -1438,14 +1281,7 @@ def test_web_failed_upgrade_keeps_previous_package_backup(install_root):
 def test_web_variant_switch_failure_keeps_installed_package(install_root, failure):
     import hashlib
 
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    _install_archive(install_root)
     state = install_root / "state-web"
     before_package = file_tree(state / "package")
     before_env = (state / "web.env").read_text(encoding="utf-8")
@@ -1473,10 +1309,7 @@ def test_web_variant_switch_failure_keeps_installed_package(install_root, failur
             f"{manifest['archive']['sha256']}  {archive.name}\n",
             encoding="utf-8",
         )
-    failed = run_setup(
-        install_root, "--with-web", "--web-prefix", "/private",
-        "--web-origin", "https://wuwaterm.example", env=env,
-    )
+    failed = _web(install_root, "--web-prefix", "/private", env=env)
     assert failed.returncode == 1
     if failure == "network":
         assert "no published WuwaTerm-Web package was found" in failed.stderr
@@ -1490,14 +1323,7 @@ def test_web_variant_switch_failure_keeps_installed_package(install_root, failur
 
 
 def test_explicit_web_version_upgrade_replaces_installed_and_same_tag_reuses(install_root):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    _install_archive(install_root)
     state = install_root / "state-web"
     installed = state / "package"
     def installed_tag():
@@ -1507,33 +1333,20 @@ def test_explicit_web_version_upgrade_replaces_installed_and_same_tag_reuses(ins
     release_dir = install_root / "web-release-v0.2.0"
     write_web_release(release_dir, install_root / "web-release-src", "root", "v0.2.0")
     (install_root / "curl.log").unlink()
-    upgraded = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "v0.2.0", "STUB_CURL_DIR": str(release_dir)},
-    )
+    upgraded = _web(install_root, env={"WUWATERM_WEB_VERSION": "v0.2.0", "STUB_CURL_DIR": str(release_dir)})
     assert upgraded.returncode == 0, upgraded.stderr
     assert installed_tag() == "v0.2.0"
     curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
     assert "/releases/download/v0.2.0/manifest-root.json" in curl_log
     assert list(state.glob(".package-*")) == []
 
-    (install_root / "curl.log").unlink()
-    reused = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "v0.2.0"},
-    )
-    assert reused.returncode == 0, reused.stderr
-    assert "reusing the installed Web package" in reused.stdout
-    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+    _assert_offline_reuse(install_root, "v0.2.0")
 
     latest_dir = install_root / "web-release-latest"
     write_web_release(latest_dir, install_root / "web-release-latest-src", "root", "v0.18.0")
     write_releases_api(latest_dir, [release_entry("web-v0.18.0")])
     (install_root / "curl.log").unlink()
-    latest = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(latest_dir)},
-    )
+    latest = _web(install_root, env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(latest_dir)})
     assert latest.returncode == 0, latest.stderr
     assert installed_tag() == "v0.18.0"
     latest_log = (install_root / "curl.log").read_text(encoding="utf-8")
@@ -1551,10 +1364,7 @@ def test_failed_web_manifest_checksum_keeps_installed_manifest_and_offline_reuse
         first_release, install_root / "web-release-first-src", "root", release_tag,
         start="node start.mjs --original", port="3100",
     )
-    first = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(first_release)},
-    )
+    first = _web(install_root, env={"STUB_CURL_DIR": str(first_release)})
     assert first.returncode == 0, first.stderr
     assert "PORT=3100" in docker_log(install_root) and "sh -c node start.mjs --original" in docker_log(install_root)
     original_manifest = (state / "manifest-root.json").read_bytes()
@@ -1572,10 +1382,7 @@ def test_failed_web_manifest_checksum_keeps_installed_manifest_and_offline_reuse
         json.dumps(tampered, indent=2) + "\n", encoding="utf-8"
     )
 
-    failed = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "v0.2.0", "STUB_CURL_DIR": str(tampered_release)},
-    )
+    failed = _web(install_root, env={"WUWATERM_WEB_VERSION": "v0.2.0", "STUB_CURL_DIR": str(tampered_release)})
     assert failed.returncode == 1 and "manifest checksum does not match" in failed.stderr
     assert (state / "manifest-root.json").read_bytes() == original_manifest
     assert file_tree(state / "package") == original_package
@@ -1583,7 +1390,7 @@ def test_failed_web_manifest_checksum_keeps_installed_manifest_and_offline_reuse
 
     for name in ("curl.log", "docker.log"):
         (install_root / name).unlink()
-    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
+    reused = _web(install_root)
     assert reused.returncode == 0, reused.stderr
     assert "reusing the installed Web package" in reused.stdout
     log = docker_log(install_root)
@@ -1594,14 +1401,7 @@ def test_failed_web_manifest_checksum_keeps_installed_manifest_and_offline_reuse
 
 @pytest.mark.parametrize("damage", ["invalid-json", "missing-base-path", "dangling-symlink"])
 def test_web_unreadable_build_info_refetches_release(install_root, damage):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    _install_archive(install_root)
     state = install_root / "state-web"
     build_info = state / "package" / "bundle" / "BUILD-INFO.json"
     if damage == "invalid-json":
@@ -1616,10 +1416,7 @@ def test_web_unreadable_build_info_refetches_release(install_root, damage):
     release_dir = install_root / "web-release"
     write_web_release(release_dir, install_root / "web-release-src", "root", release_tag)
     (install_root / "curl.log").unlink()
-    refetched = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(release_dir)},
-    )
+    refetched = _web(install_root, env={"STUB_CURL_DIR": str(release_dir)})
     assert refetched.returncode == 0, refetched.stderr
     assert f"/releases/download/{release_tag}/manifest-root.json" in (install_root / "curl.log").read_text(encoding="utf-8")
     installed = json.loads(build_info.read_text(encoding="utf-8"))
@@ -1627,35 +1424,25 @@ def test_web_unreadable_build_info_refetches_release(install_root, damage):
     assert sorted(state.glob(".package-*")) == []
 
 
-def test_web_missing_build_info_falls_back_to_web_env_prefix(install_root):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+@pytest.mark.parametrize("fallback", ["env", "manifest"])
+def test_web_missing_build_info_uses_installed_variant(install_root, fallback):
+    _install_archive(install_root)
     state = install_root / "state-web"
     (state / "package" / "bundle" / "BUILD-INFO.json").unlink()
-    before_root_package = file_tree(state / "package")
+    if fallback == "manifest":
+        env_path = state / "web.env"
+        env_path.write_text(env_path.read_text(encoding="utf-8").replace("WUWATERM_WEB_BASE_PATH=\n", ""), encoding="utf-8")
+        (state / "manifest-root.json").write_text(json.dumps(WEB_ROOT_MANIFEST), encoding="utf-8")
 
-    (install_root / "curl.log").unlink()
-    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
-    assert reused.returncode == 0, reused.stderr
-    assert "reusing the installed Web package" in reused.stdout
-    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
-    assert file_tree(state / "package") == before_root_package
+    before = file_tree(state / "package")
+    _assert_offline_reuse(install_root)
+    assert file_tree(state / "package") == before
 
     release_tag = _recorded_tags()["web"]
     release_dir = install_root / "web-release"
     write_web_release(release_dir, install_root / "web-release-src", "prefix", release_tag)
     (install_root / "curl.log").unlink()
-    switched = run_setup(
-        install_root, "--with-web", "--web-prefix", "/private",
-        "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(release_dir)},
-    )
+    switched = _web(install_root, "--web-prefix", "/private", env={"STUB_CURL_DIR": str(release_dir)})
     assert switched.returncode == 0, switched.stderr
     assert f"/releases/download/{release_tag}/manifest-prefix.json" in (install_root / "curl.log").read_text(encoding="utf-8")
     assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
@@ -1663,67 +1450,15 @@ def test_web_missing_build_info_falls_back_to_web_env_prefix(install_root):
     assert installed["base_path"] == "/private"
 
 
-def test_web_missing_build_info_falls_back_to_sole_manifest_variant(install_root):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
-    state = install_root / "state-web"
-    (state / "package" / "bundle" / "BUILD-INFO.json").unlink()
-    env_path = state / "web.env"
-    env_path.write_text(
-        env_path.read_text(encoding="utf-8").replace("WUWATERM_WEB_BASE_PATH=\n", ""),
-        encoding="utf-8",
-    )
-    (state / "manifest-root.json").write_text(json.dumps(WEB_ROOT_MANIFEST, indent=2) + "\n", encoding="utf-8")
-
-    (install_root / "curl.log").unlink()
-    reused = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example")
-    assert reused.returncode == 0, reused.stderr
-    assert "reusing the installed Web package" in reused.stdout
-    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
-
-    release_tag = _recorded_tags()["web"]
-    release_dir = install_root / "web-release"
-    write_web_release(release_dir, install_root / "web-release-src", "prefix", release_tag)
-    (install_root / "curl.log").unlink()
-    switched = run_setup(
-        install_root, "--with-web", "--web-prefix", "/private",
-        "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(release_dir)},
-    )
-    assert switched.returncode == 0, switched.stderr
-    assert f"/releases/download/{release_tag}/manifest-prefix.json" in (install_root / "curl.log").read_text(encoding="utf-8")
-    assert web_env_values(install_root)["WUWATERM_WEB_BASE_PATH"] == "/private"
-
-
 def test_installed_web_empty_tag_falls_back_to_version(install_root):
-    write_env(install_root)
-    start_package = write_web_package(install_root / "web-start", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, start_package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    _install_archive(install_root)
     build_info = install_root / "state-web" / "package" / "bundle" / "BUILD-INFO.json"
     data = json.loads(build_info.read_text(encoding="utf-8"))
     data["tag"] = ""
     data["version"] = "0.1.0"
     build_info.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
 
-    (install_root / "curl.log").unlink()
-    reused = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "v0.1.0"},
-    )
-    assert reused.returncode == 0, reused.stderr
-    assert "reusing the installed Web package" in reused.stdout
-    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+    _assert_offline_reuse(install_root, "v0.1.0")
 
 
 def test_symlinked_web_env_is_refused_without_rewriting(install_root):
@@ -1755,13 +1490,7 @@ def test_symlinked_web_env_is_refused_without_rewriting(install_root):
 
 
 def test_web_upgrade_never_deletes_an_existing_recovery_backup(install_root):
-    write_env(install_root)
-    package = write_web_package(install_root / "web-package", "manifest-root.json", WEB_ROOT_MANIFEST)
-    first = run_setup(
-        install_root, "--with-web", "--web-package", str(web_archive(install_root, package, "web.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
+    package = _install_archive(install_root)
     state = install_root / "state-web"
 
     # Launch the upgrade from a wrapper that announces its PID and waits, so a
@@ -1779,11 +1508,7 @@ def test_web_upgrade_never_deletes_an_existing_recovery_backup(install_root):
     )
     wrapper.chmod(0o755)
     env = {
-        "PATH": f"{install_root / 'bin'}:{os.environ['PATH']}",
-        "STUB_ROOT": str(install_root),
-        "STUB_DOCKER_LOG": str(install_root / "docker.log"),
-        "STUB_CURL_LOG": str(install_root / "curl.log"),
-        "HOME": str(install_root),
+        **_setup_env(install_root),
         "STUB_PID_FILE": str(pid_file),
         "STUB_GO_FILE": str(go_file),
     }
@@ -1831,9 +1556,7 @@ def test_web_upgrade_never_deletes_an_existing_recovery_backup(install_root):
 def test_web_package_built_for_another_prefix_is_refused(install_root):
     write_env(install_root)
     package = write_web_package(install_root / "web-prefix-package", "manifest-prefix.json", WEB_PREFIX_MANIFEST)
-    result = run_setup(
-        install_root, "--with-web", "--web-package", str(package), "--web-origin", "https://wuwaterm.example"
-    )
+    result = _web(install_root, "--web-package", str(package))
     assert result.returncode == 1 and "built for base path /private" in result.stderr
     assert "run -d --name wuwaterm-web" not in docker_log(install_root)
 
@@ -1974,7 +1697,7 @@ def test_telegram_release_tag_from_snapshot_or_constant(install_root, with_snaps
 def test_the_web_release_is_an_addressable_version_or_latest(install_root, version, expected):
     write_env(install_root)
     env = {"WUWATERM_WEB_VERSION": version} if version is not None else None
-    result = run_setup(install_root, "--with-web", "--web-origin", "https://wuwaterm.example", env=env)
+    result = _web(install_root, env=env)
     assert result.returncode == 1
     expected_path = expected or (
         "https://github.com/My-Denia/WuwaTerm/releases/download/"
@@ -1989,10 +1712,7 @@ def test_web_versions_from_0_18_come_from_this_repository(install_root, version)
     write_env(install_root)
     release_dir = install_root / "web-release"
     write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": version, "STUB_CURL_DIR": str(release_dir)},
-    )
+    result = _web(install_root, env={"WUWATERM_WEB_VERSION": version, "STUB_CURL_DIR": str(release_dir)})
     assert result.returncode == 0, result.stderr
     curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
     assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
@@ -2001,164 +1721,62 @@ def test_web_versions_from_0_18_come_from_this_repository(install_root, version)
 
 def test_an_old_web_v_tag_is_refused(install_root):
     write_env(install_root)
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "web-v0.17.0"},
-    )
+    result = _web(install_root, env={"WUWATERM_WEB_VERSION": "web-v0.17.0"})
     assert result.returncode == 1
     assert "was released as v0.17.0" in result.stderr
     assert not (install_root / "curl.log").exists()
 
 
-def test_latest_picks_the_highest_stable_web_v_release(install_root):
+_FULL_PAGE = [release_entry(f"v0.16.{number}") for number in range(100)]
+_STABLE = release_entry("web-v0.18.0")
+_NEWER = release_entry("web-v0.19.0")
+
+
+@pytest.mark.parametrize(("pages", "link_pages", "last_page", "expected"), [
+    pytest.param([[
+        release_entry("web-v0.18.2"), release_entry("web-v0.18.10"), _STABLE,
+        release_entry("web-v0.19.0-rc.1", prerelease=True), release_entry("web-v9.9.9", draft=True),
+        release_entry("v0.17.0"),
+    ]], None, 1, "web-v0.18.10", id="highest-stable"),
+    pytest.param([_FULL_PAGE, [_STABLE]], None, 2, "web-v0.18.0", id="second-page"),
+    pytest.param([_FULL_PAGE] * 5 + [[_STABLE]], None, 5, None, id="bounded"),
+    pytest.param([[_STABLE], [_NEWER]], "2", 2, "web-v0.19.0", id="short-with-next"),
+    pytest.param([[_STABLE, *_FULL_PAGE[:99]], [_NEWER]], "1", 1, "web-v0.18.0", id="full-without-next"),
+])
+def test_latest_release_selection(install_root, pages, link_pages, last_page, expected):
     write_env(install_root)
     release_dir = install_root / "web-release"
-    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    write_releases_api(
-        release_dir,
-        [
-            release_entry("web-v0.18.2"),
-            release_entry("web-v0.18.10"),
-            release_entry("web-v0.18.0"),
-            release_entry("web-v0.19.0-rc.1", prerelease=True),
-            release_entry("web-v9.9.9", draft=True),
-            release_entry("v0.17.0"),
-        ],
-    )
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)},
-    )
-    assert result.returncode == 0, result.stderr
-    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.10/manifest-root.json" \
-        in (install_root / "curl.log").read_text(encoding="utf-8")
+    if expected:
+        write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
+    write_releases_api(release_dir, *pages)
+    env = {"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)}
+    if link_pages:
+        env["STUB_CURL_API_LINK_NEXT_PAGES"] = link_pages
+    result = _web(install_root, env=env)
+    log = (install_root / "curl.log").read_text(encoding="utf-8")
+    assert re.findall(r"&page=(\d+)", log) == [str(page) for page in range(1, last_page + 1)]
+    if expected:
+        assert result.returncode == 0, result.stderr
+        assert f"https://github.com/My-Denia/WuwaTerm/releases/download/{expected}/manifest-root.json" in log
+    else:
+        assert result.returncode == 1 and "no stable web-vX.Y.Z release" in result.stderr
 
 
-def test_latest_reads_a_bounded_second_api_page(install_root):
+@pytest.mark.parametrize("failure", [{"STUB_CURL_API_STATUS": "429"}, {"STUB_CURL_API_RATE_LIMIT": "1"}])
+def test_latest_rate_limit_suggests_an_explicit_version(install_root, failure):
     write_env(install_root)
-    release_dir = install_root / "web-release"
-    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    write_releases_api(
-        release_dir,
-        [release_entry(f"v0.16.{number}") for number in range(100)],
-        [release_entry("web-v0.18.0")],
-    )
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)},
-    )
-    assert result.returncode == 0, result.stderr
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "page=1" in curl_log and "page=2" in curl_log
-    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
-
-
-def test_latest_stops_at_the_fifth_api_page(install_root):
-    write_env(install_root)
-    release_dir = install_root / "web-release"
-    write_releases_api(
-        release_dir,
-        *[[release_entry(f"v0.16.{number}") for number in range(100)] for _ in range(5)],
-        [release_entry("web-v0.18.0")],
-    )
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_DIR": str(release_dir)},
-    )
-    assert result.returncode == 1
-    assert "no stable web-vX.Y.Z release" in result.stderr
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "page=5" in curl_log and "page=6" not in curl_log
-
-
-def test_latest_follows_link_next_past_a_short_page(install_root):
-    write_env(install_root)
-    release_dir = install_root / "web-release"
-    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    write_releases_api(
-        release_dir,
-        [release_entry("web-v0.18.0")],
-        [release_entry("web-v0.19.0")],
-    )
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={
-            "WUWATERM_WEB_VERSION": "latest",
-            "STUB_CURL_DIR": str(release_dir),
-            "STUB_CURL_API_LINK_NEXT_PAGES": "2",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "page=2" in curl_log
-    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.19.0/manifest-root.json" in curl_log
-
-
-def test_latest_stops_when_the_link_header_has_no_next(install_root):
-    write_env(install_root)
-    release_dir = install_root / "web-release"
-    write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    write_releases_api(
-        release_dir,
-        [release_entry("web-v0.18.0")] + [release_entry(f"v0.16.{number}") for number in range(99)],
-        [release_entry("web-v0.19.0")],
-    )
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={
-            "WUWATERM_WEB_VERSION": "latest",
-            "STUB_CURL_DIR": str(release_dir),
-            "STUB_CURL_API_LINK_NEXT_PAGES": "1",
-        },
-    )
-    assert result.returncode == 0, result.stderr
-    curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
-    assert "page=1" in curl_log and "page=2" not in curl_log
-    assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
-
-
-def test_latest_http_429_suggests_an_explicit_version(install_root):
-    write_env(install_root)
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_API_STATUS": "429"},
-    )
+    result = _web(install_root, env={"WUWATERM_WEB_VERSION": "latest", **failure})
     assert result.returncode == 1
     assert "rate limit" in result.stderr
     assert "WUWATERM_WEB_VERSION=vX.Y.Z" in result.stderr and "--web-package" in result.stderr
 
-
-def test_latest_rate_limit_suggests_an_explicit_version(install_root):
-    write_env(install_root)
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "latest", "STUB_CURL_API_RATE_LIMIT": "1"},
-    )
-    assert result.returncode == 1
-    assert "rate limit" in result.stderr
-    assert "WUWATERM_WEB_VERSION=vX.Y.Z" in result.stderr and "--web-package" in result.stderr
     assert not (install_root / "data" / "terms.db").exists()
     assert list((install_root / "state-web").glob(".package-download.*")) == []
 
 
 def test_an_installed_web_package_is_reused_across_tag_spellings(install_root):
-    write_env(install_root)
-    manifest = {**WEB_ROOT_MANIFEST, "tag": "v0.18.0", "version": "0.18.0"}
-    package = write_web_package(install_root / "web-start", "manifest-root.json", manifest)
-    first = run_setup(
-        install_root, "--with-web",
-        "--web-package", str(web_archive(install_root, package, "start.tar.gz")),
-        "--web-origin", "https://wuwaterm.example",
-    )
-    assert first.returncode == 0, first.stderr
-    (install_root / "curl.log").unlink()
-    reused = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"WUWATERM_WEB_VERSION": "web-v0.18.0"},
-    )
-    assert reused.returncode == 0, reused.stderr
-    assert "reusing the installed Web package" in reused.stdout
-    assert "releases/" not in (install_root / "curl.log").read_text(encoding="utf-8")
+    _install_archive(install_root, manifest={**WEB_ROOT_MANIFEST, "tag": "v0.18.0", "version": "0.18.0"})
+    _assert_offline_reuse(install_root, "web-v0.18.0")
 
 
 def test_web_package_with_latest_makes_no_api_request(install_root):
@@ -2183,10 +1801,7 @@ def test_a_recorded_web_v_tag_defaults_to_this_repository(install_root):
     write_env(install_root)
     release_dir = install_root / "web-release"
     write_web_release(release_dir, install_root / "web-release-src", "root", "v0.18.0")
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example",
-        env={"STUB_CURL_DIR": str(release_dir)},
-    )
+    result = _web(install_root, env={"STUB_CURL_DIR": str(release_dir)})
     assert result.returncode == 0, result.stderr
     curl_log = (install_root / "curl.log").read_text(encoding="utf-8")
     assert "https://github.com/My-Denia/WuwaTerm/releases/download/web-v0.18.0/manifest-root.json" in curl_log
@@ -2196,9 +1811,7 @@ def test_a_recorded_web_v_tag_defaults_to_this_repository(install_root):
 @pytest.mark.parametrize("version", ["0.1.1", "v", "vX.Y", "main", "v0.18", "v0.018.0", "v0.18.0.1"])
 def test_an_unusable_web_version_is_refused(install_root, version):
     write_env(install_root)
-    result = run_setup(
-        install_root, "--with-web", "--web-origin", "https://wuwaterm.example", env={"WUWATERM_WEB_VERSION": version}
-    )
+    result = _web(install_root, env={"WUWATERM_WEB_VERSION": version})
     assert result.returncode == 1
     assert f"WUWATERM_WEB_VERSION must be latest or a tag like {_constants()['DEFAULT_WEB_VERSION']}" in result.stderr
     assert not (install_root / "data" / "terms.db").exists()

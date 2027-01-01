@@ -4,7 +4,7 @@ import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from '../lib/knowledge-query.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
-import { confirmTranslationMemoryEntry } from '../lib/translation-memory.ts';
+import { threeParagraphs } from './fixtures/tm-entries.mjs';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { documentResponse, documentRoute, refusal } from './helpers/document-fake.mjs';
 
@@ -306,37 +306,7 @@ test('batch segment translation (blank + partial_tail) and translatePair record 
 });
 
 test('incremental TM reuse and manual applyMemorySuggestion record tm_reuse zero-model-call records (including staged defer)', async () => {
-  const s1 = '第一段原文：攻击力提升 10%。';
-  const s2 = '第二段原文：暴击率提升 20%。';
-  const s3 = '第三段原文：共鸣效率提升 30%。';
-  let entries = [];
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s1,
-    targetText: 'Para 1: ATK +10%.',
-    direction: 'en',
-    prevSource: null,
-    nextSource: s2,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s2,
-    targetText: 'Para 2: CRIT Rate +20%.',
-    direction: 'en',
-    prevSource: s1,
-    nextSource: s3,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
-  entries = confirmTranslationMemoryEntry(entries, {
-    sourceText: s3,
-    targetText: 'Para 3: Energy Regen +30%.',
-    direction: 'en',
-    prevSource: s2,
-    nextSource: null,
-    termsDbRevision: REV,
-    gameVersion: GAME,
-  }).entries;
+  const { s1, s2, s3, entries } = threeParagraphs(REV, GAME);
 
   // 1. Explicit whole replacement stages incremental TM reuse.
   const s3Edited = '第三段已修改：暴击伤害提升 40%。';

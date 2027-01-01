@@ -27,18 +27,33 @@ accepts `ManuscriptSession(key, source, target)`, `from_v8_state` or
 allows 16 live manuscript sessions.
 
 Submit half-open scalar edits in application order. Use `edit_text` or
-`edit_batch` in Python and `editText` or `editBatch` in JS. Store the
-returned `step_id` with UI metadata. Step 0 is the initial revision. Pass
+`edit_batch` in Python and `editText` or `editBatch` in JS. Pass
 `coalesce` only for consecutive typing within the editor's 1,200 ms interval.
+An adjacent single-scalar insertion, backspace or forward delete can join
+the previous keystroke on the same side. Pass false after moving the caret.
+Line breaks, replacements, paste, inferred edits and multi-edit batches
+break the run.
 An IME commit is one net replacement. Undo and redo return editor splices
 in application order and a unit delta. Python returns each splice as
 `(side, start, end, text)`. The journal retains 50 transactions. A new edit
 after undo discards the redo branch. Each step includes the current `stats`
 and `info`, so an editor can refresh both from one reply.
 
+Use `mark_step()` (JS `markStep()`, JSON `{"op":"mark_step"}`) for a
+client-only decision. It uses one slot without changing the text or units.
+Key client metadata by `tx_id` within the session. A new transaction gets a
+monotonically increasing ID. Continued typing and grouped writes keep it.
+On undo or redo, `tx_id` identifies the transaction just traversed, while
+`step_id` is the resulting position (initially 0). A multi-step seek reports
+the last transaction crossed, or the current position if already there.
+Remove metadata for `evicted_tx_ids` and `truncated_tx_ids` (in redo order)
+from each reply. Use `can_undo` and `can_redo` for journal availability.
+
 Wrap a single user action such as streamed delivery in `begin_group()` and
 `end_group()` (JS `beginGroup()` and `endGroup()`). Close it in a finally
-block. The first write, including a mark, allocates one step ID. All
+block. The first write, including a mark, allocates one step ID. To receive
+the ID and removal lists when starting with the void request-dispatch
+operation `mark`, call `mark_step()` first inside the group. All
 subsequent writes reuse it. Empty groups cost no history. A failed request
 leaves earlier successful writes in the group. Close the group before
 undo, redo or an independent edit. Groups cannot nest. Use `undo_to` and

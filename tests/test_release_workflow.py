@@ -325,28 +325,22 @@ def _run_promotion(tmp_path, state, tag="v0.5.1"):
     return result, final
 
 
-@pytest.mark.parametrize("old_version,multi", [(None, False), ("0.5.0", False), ("0.5.0", True)])
-def test_release_promotion_first_release_and_patch_advance(tmp_path, old_version, multi):
-    state, names, digests = _stub_registry(tmp_path, old_version=old_version, multi=multi)
+@pytest.mark.parametrize("old_version,multi", [
+    (None, False), ("0.5.0", False), ("0.5.0", True), ("0.5.1", False),
+])
+def test_release_promotion_first_advance_and_rerun(tmp_path, old_version, multi):
+    rerun = old_version == "0.5.1"
+    state, names, digests = _stub_registry(tmp_path, old_version=None if rerun else old_version, multi=multi)
+    expected = {
+        name + suffix: digests[kind]
+        for kind, name in names.items() for suffix in (":v0.5.1", ":0.5")
+    }
+    if rerun:
+        state["tags"].update(expected)
     result, final = _run_promotion(tmp_path, state)
     assert result.returncode == 0, result.stderr
-    assert len(final["creates"]) == 4
-    for kind, name in names.items():
-        assert final["tags"][name + ":v0.5.1"] == digests[kind]
-        assert final["tags"][name + ":0.5"] == digests[kind]
-        if old_version:
-            assert final["tags"][name + ":v0.5.0"] == state["tags"][name + ":v0.5.0"]
-
-
-def test_release_promotion_same_digest_rerun_does_not_write(tmp_path):
-    state, names, digests = _stub_registry(tmp_path)
-    for kind, name in names.items():
-        state["tags"][name + ":v0.5.1"] = digests[kind]
-        state["tags"][name + ":0.5"] = digests[kind]
-    result, final = _run_promotion(tmp_path, state)
-    assert result.returncode == 0, result.stderr
-    assert final["creates"] == []
-    assert final["tags"] == state["tags"]
+    assert sorted(final["creates"]) == ([] if rerun else sorted(expected))
+    assert final["tags"] == state["tags"] | expected
 
 
 @pytest.mark.parametrize("case", ["rollback", "runtime_conflict", "builder_conflict",

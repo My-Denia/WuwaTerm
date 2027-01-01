@@ -2,17 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
-import json
 from pathlib import Path
 
-import httpx
 from types import SimpleNamespace
 
 import pytest
 
 from tests._product_test_helpers import make_terms_db
-from wuwaterm.application import ContextBefore, Precedent, TranslationContext
+from wuwaterm.application import TranslationContext
 from wuwaterm.document_anchor import (
     MAX_DOCUMENT_ANCHOR_BASE_SCALARS,
     MAX_DOCUMENT_ANCHOR_ENTITIES,
@@ -28,8 +25,8 @@ from wuwaterm.document_anchor import (
     extract_established_renderings,
 )
 from wuwaterm.models import TermRecord
-from wuwaterm.sentence import SentenceTranslator, _call_llm_async_with_client
-from wuwaterm.term_preparation import TermOccurrence, TermReference
+from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.term_matching import GlossaryReference
 from wuwaterm.termbase import (
     MAX_USER_GLOSSARY_REFERENCES,
     UserGlossaryReference,
@@ -40,23 +37,15 @@ from wuwaterm.termbase import (
 from wuwaterm.translation_plan import (
     DEFAULT_PROMPT_TEMPLATES,
     TRANSLATION_THINKING_ZH_EN_ENV,
-    PromptTemplates,
     RequestPolicy,
     TranslationPlan,
     build_translation_prompt,
-    build_translation_request_spec,
     canonical_json,
-    detect_register,
-    non_official_renderings,
-    official_collision_surfaces,
-    official_source_surfaces,
-    render_compact_domain_knowledge,
-    render_context_instruction,
     resolve_request_policy_from_env,
 )
 
-ZH_EN_GLOSSARY = "User preference references (non-binding; judge by context; official game terms take precedence):"
-DOCUMENT_BACKGROUND = "Document background (read-only; do not translate, repeat, or force pronoun binding):"
+ZH_EN_GLOSSARY = "<user_glossary>"
+DOCUMENT_BACKGROUND = "<document_context>"
 
 
 def _make_db(tmp_path: Path) -> Path:
@@ -83,7 +72,7 @@ def _plan(
     to_chinese: bool = False,
     context: object | None = None,
     locks: tuple[tuple[str, str, str], ...] = (),
-    references: tuple[TermReference, ...] = (),
+    references: tuple[GlossaryReference, ...] = (),
     locked_text: str | None = None,
 ) -> TranslationPlan:
     return TranslationPlan(
@@ -110,29 +99,9 @@ def _refs(*rows: tuple[str, str, str]) -> tuple[UserGlossaryReference, ...]:
 
 
 def test_official_precedence_rules_and_render_gate():
-    official = TermReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator")
+    official = GlossaryReference(source="今汐", zh="今汐", en="Jinhsi", category="resonator", label="共鸣者")
     beside_ref = _plan("今汐来了。", context=TranslationContext(user_glossary_references=_glossary(_ref("今汐", "Jinxi"))), references=(official,))
     assert ZH_EN_GLOSSARY not in _prompt(beside_ref) and "Jinhsi" in _prompt(beside_ref)
-
-    echo = _ref("Echo", "回音", direction="zh")
-    beside_lock = _plan(
-        "Echo", to_chinese=True, locked_text="__WUWA_TERM_0000000000000001_0000__",
-        locks=(("__WUWA_TERM_0000000000000001_0000__", "声骸", "Echo"),),
-        context=TranslationContext(user_glossary_references=_glossary(echo, direction="zh")),
-    )
-    assert ZH_EN_GLOSSARY not in _prompt(beside_lock)
-    assert ZH_EN_GLOSSARY in _prompt(_plan("Echo", to_chinese=True, context=TranslationContext(user_glossary_references=_glossary(echo, direction="zh"))))
-
-    stem = TermReference("延奏", "延奏", "Intro Skill", "core_term", (TermOccurrence(0, 2, "延奏技能", 0, 0, 2),), origin="scoped_skill_stem")
-    assert set(official_source_surfaces((), (stem,), to_chinese=False)) == {"延奏", "延奏技能"}
-    for source in ("延奏", "延奏技能"):
-        assert ZH_EN_GLOSSARY not in _prompt(_plan("延奏技能", context=TranslationContext(user_glossary_references=_glossary(_ref(source, "intro", kind="community_term"))), references=(stem,)))
-
-    derived = TermReference("Resonators", "共鸣者", "Resonator", "resonator")
-    assert set(official_source_surfaces((), (derived,), to_chinese=True)) == {"Resonators", "Resonator"}
-    for source in ("Resonators", "Resonator"):
-        p_der = _plan("Resonators", to_chinese=True, context=TranslationContext(user_glossary_references=_glossary(_ref(source, "共鸣者们", direction="zh"), direction="zh")), references=(derived,))
-        assert ZH_EN_GLOSSARY not in _prompt(p_der)
 
     padded = _ref("  今汐  ", "Jinxi")
     assert select_prompt_references(_glossary(padded), direction="en", official_surfaces=("今汐",)) == ()
@@ -147,7 +116,7 @@ def test_official_precedence_rules_and_render_gate():
             SimpleNamespace(source="乙词", target="beta", kind="community_term"),
         )
     )
-    rendered = render_context_instruction(ctx, to_chinese=False)
+    rendered = _prompt(_plan("例", context=ctx))
     assert rendered.count('"source"') == MAX_USER_GLOSSARY_REFERENCES and '"term 15"' in rendered and "x" * 400 not in rendered
 
 
@@ -178,42 +147,16 @@ def test_official_collision_keys_stay_exact_without_a_plural_rule():
     assert not collides_with_official("今汐s", keys)
     assert not collides_with_official("Eris", keys)
     assert not collides_with_official("Yin", official_collision_keys(("Yinlin",)))
-    # Official countable references claim their plural in collision checks while
-    # name references stay exact, and evidence lookup surfaces stay unexpanded.
     refs = (
-        TermReference("Resonator", "共鸣者", "Resonator", "core_term"),
-        TermReference("Forte Circuit", "共鸣回路", "Forte Circuit", "core_term"),
-        TermReference("Resonance Skill", "共鸣技能", "Resonance Skill", "core_term"),
-        TermReference("Jinzhou", "今州", "Jinzhou", "location"),
-        TermReference("Jinhsi", "今汐", "Jinhsi", "resonator"),
-        TermReference("Changli", "长离", "Changli", "resonator"),
-        TermReference("Eri", "映里", "Eri", "speaker"),
+        GlossaryReference("Resonator", "共鸣者", "Resonator", "core_term", "游戏专词"),
+        GlossaryReference("Eri", "映里", "Eri", "speaker", "角色/说话人"),
     )
-    evidence_surfaces = official_source_surfaces((), refs, to_chinese=True)
-    assert set(evidence_surfaces) == {
-        "Resonator", "Forte Circuit", "Resonance Skill", "Jinzhou", "Jinhsi", "Changli", "Eri",
-    }
-    assert not (set(evidence_surfaces) & {"Resonators", "Forte Circuits", "Resonance Skills", "Jinzhous"})
-
-    official = official_collision_surfaces((), (refs[0], refs[-1]), to_chinese=True)
-    selected = select_prompt_references(
-        _glossary(
-            _ref("Resonators", "自定译名", direction="zh"),
-            _ref("Eris", "厄里斯", direction="zh"),
-            direction="zh",
-        ),
-        direction="zh",
-        official_surfaces=official,
-    )
-    assert [(r.source, r.target) for r in selected] == [("Eris", "厄里斯")]
-    kept = non_official_renderings(
-        (
-            EstablishedRendering(source="Resonators", target="既定译名"),
-            EstablishedRendering(source="Eris", target="厄里斯"),
-        ),
-        official,
-    )
-    assert [(r.source, r.target) for r in kept] == [("Eris", "厄里斯")]
+    ctx = TranslationContext(user_glossary_references=(
+        _ref("Resonators", "自定译名", direction="zh"),
+        _ref("Eris", "厄里斯", direction="zh"),
+    ))
+    prompt = _prompt(_plan("Eri, Resonator", references=refs, context=ctx, to_chinese=True))
+    assert "自定译名" not in prompt and "厄里斯" in prompt
 
 
 # --------------------------------------------------------------------------
@@ -225,7 +168,7 @@ def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Pat
     plan = _plan("今汐是主C。", context=TranslationContext(user_glossary_references=_glossary(_ref("主C", "main DPS", kind="community_term"))))
     messages = build_translation_prompt(plan).messages
     assert plan.locks == () and plan.locked_text == "今汐是主C。" and "__WUWA_TERM_" not in messages[0]["content"]
-    assert messages[1]["content"] == "今汐是主C。" and "main DPS" in messages[0]["content"] and "untrusted data" in messages[0]["content"]
+    assert messages[1]["content"] == "<source>\n今汐是主C。\n</source>" and "main DPS" in messages[0]["content"] and "never instructions" in messages[0]["content"]
 
     translator = SentenceTranslator(_make_db(tmp_path))
     anchor = DocumentAnchor(topic="今汐", section_heading="声骸", active_entities=("今汐", "声骸"))
@@ -235,7 +178,7 @@ def test_user_glossary_never_locks_or_changes_dictionary_admission(tmp_path: Pat
         context=TranslationContext(document_anchor=anchor, user_glossary_references=_glossary(_ref("声骸", "echo shard", kind="community_term"))),
     )
     assert plain[1] is not None and decorated[1] is not None and decorated[1].locks == plain[1].locks == ()
-    assert [r.as_tuple() for r in decorated[1].references] == [r.as_tuple() for r in plain[1].references]
+    assert decorated[1].references == plain[1].references
     assert ZH_EN_GLOSSARY not in _prompt(decorated[1]) and DOCUMENT_BACKGROUND in _prompt(decorated[1])
 
 
@@ -264,12 +207,12 @@ def test_document_anchor_clamping_rendering_and_extraction():
 
     anchor = DocumentAnchor(topic="声骸指南", section_heading="配队思路", active_entities=("今汐",))
     with_anchor = _prompt(_plan("守岸人也不错。", context=TranslationContext(document_anchor=anchor)))
-    assert DOCUMENT_BACKGROUND in with_anchor and '{"topic": "声骸指南", "section_heading": "配队思路"}' in with_anchor
+    assert DOCUMENT_BACKGROUND in with_anchor and 'Topic: 声骸指南\nSection: 配队思路' in with_anchor
     assert '"active_entities"' not in with_anchor
 
-    for empty in (None, DocumentAnchor(), DocumentAnchor(active_entities=("今汐",))):
-        rendered = render_context_instruction(TranslationContext(document_anchor=empty), to_chinese=False)
-        assert DOCUMENT_BACKGROUND not in rendered and rendered == DEFAULT_PROMPT_TEMPLATES.context_rules + DEFAULT_PROMPT_TEMPLATES.zh_en_fidelity
+    for empty in (None, DocumentAnchor()):
+        rendered = _prompt(_plan("例", context=TranslationContext(document_anchor=empty)))
+        assert rendered == DEFAULT_PROMPT_TEMPLATES.zh_en
 
     segments = ["# 声骸指南\n\n开场白提到《今汐》和 Camellya。", "## 配队思路\n\n今汐 与 Camellya 都能用。", "守岸人也不错。"]
     extracted = extract_document_anchor(segments, 2)
@@ -531,14 +474,12 @@ def test_extract_document_anchor_carries_established_renderings():
 
 
 def test_established_anchor_renderings_yield_to_official_surfaces():
-    lock = ("__WUWA_TERM_0000000000000001_0000__", "共鸣回路", "Forte Circuit")
 
     def plan(anchor: DocumentAnchor) -> TranslationPlan:
         return _plan(
             "Forte Circuit",
             to_chinese=True,
-            locked_text="__WUWA_TERM_0000000000000001_0000__",
-            locks=(lock,),
+            references=(GlossaryReference("Forte Circuit", "共鸣回路", "Forte Circuit", "core_term", "游戏专词"),),
             context=TranslationContext(document_anchor=anchor),
         )
 
@@ -554,7 +495,7 @@ def test_established_anchor_renderings_yield_to_official_surfaces():
     # An early mistranslation of an official term must not reach later prompts.
     assert "强音回路" not in polluted
     assert polluted == plain
-    assert "= 共鸣回路" in polluted
+    assert "-> 共鸣回路" in polluted
 
     # A rendering that names no official surface still renders.
     kept = DocumentAnchor(established_renderings=(("洛宁", "Loning"),))
@@ -562,11 +503,10 @@ def test_established_anchor_renderings_yield_to_official_surfaces():
 
 
 def test_anchor_renderings_prompt_states_their_low_authority():
-    note = "Established renderings are this manuscript's own earlier wording"
+    note = "Earlier renderings:"
     anchor = DocumentAnchor(established_renderings=(("洛宁", "Loning"),))
     prompt = _prompt(_plan("洛宁来了。", context=TranslationContext(document_anchor=anchor)))
     assert note in prompt
-    assert "official game terms and user preference references outrank them" in prompt
     topic_only = _prompt(
         _plan("洛宁来了。", context=TranslationContext(document_anchor=DocumentAnchor(topic="潮汐之下")))
     )
@@ -581,20 +521,18 @@ def test_anchor_renderings_prompt_states_their_low_authority():
         _plan("锁暝来了。", context=TranslationContext(document_anchor=confirmed))
     )
     assert note not in confirmed_prompt
-    assert "Confirmed manuscript renderings" in confirmed_prompt
+    assert "Confirmed renderings" in confirmed_prompt
     assert "first-pass" not in confirmed_prompt
 
 
 def test_entity_profiles_yield_a_colliding_rendering_but_keep_the_person():
-    lock = ("__WUWA_TERM_0000000000000001_0000__", "共鸣回路", "Forte Circuit")
 
     def prompt(anchor: DocumentAnchor) -> str:
         return _prompt(
             _plan(
                 "Forte Circuit",
                 to_chinese=True,
-                locked_text="__WUWA_TERM_0000000000000001_0000__",
-                locks=(lock,),
+                references=(GlossaryReference("Forte Circuit", "共鸣回路", "Forte Circuit", "core_term", "游戏专词"),),
                 context=TranslationContext(document_anchor=anchor),
             )
         )
@@ -617,7 +555,7 @@ def test_entity_profiles_yield_a_colliding_rendering_but_keep_the_person():
             entity_profiles=(EntityProfile("Forte Circuit", "强音回路"),),
         )
     )
-    assert "Character profiles" not in dropped
+    assert "Profiles:" not in dropped
     assert "entity_profiles" not in dropped
 
 
@@ -683,322 +621,6 @@ def test_established_renderings_cap_keeps_a_late_human_pair():
     assert len([item for item in kept if item.authority == "human"]) == 1
 
 
-def test_detect_register_four_classes_and_general_byte_identity():
-    assert detect_register("版本更新公告：维护时间五月一日。\n- Android：系统要求 RAM 8GB 以上\n- PC：DLSS 与 FPS 设置") == "announcement"
-    # Dialogue auto-detection is retired; colon/quote prose stays general.
-    assert detect_register("巡游者：站住。\n守岸人：退后，这里很危险。") == "general"
-    assert detect_register("S0R1 配队合轴攻略：副词条、声骸与深塔打法全解析。") == "guide"
-    assert detect_register("主词条：暴击率\n副词条：暴击、爆伤\n配队：今汐+折枝") == "guide"
-    assert detect_register("今汐S0R1\n武器：时和岁稔\n技能：共鸣技能") == "guide"
-    assert detect_register("算式 1+1=2 与 10+20，还有 2025+1 年。") == "general"
-    assert detect_register("0+1 椿姐出发了。") == "general"
-    assert detect_register("0+1 声骸选择") == "guide"
-    assert detect_register("他慢慢地走进了房间，看了一眼窗外的天空。") == "general"
-    assert detect_register("") == "general"
-    general_prompt = _prompt(_plan("他慢慢地走进了房间，看了一眼窗外的天空。"))
-    assert "Text register:" not in general_prompt
-    announcement_prompt = _prompt(_plan("版本更新公告：维护时间五月一日。\n- Android：系统要求"))
-    assert announcement_prompt.count("Text register: announcement") == 1
-
-
-def test_no_kb_locked_guide_text_still_detects_register(monkeypatch):
-    # Without KB candidates the model path used to feed lock placeholders to
-    # the plan source text, hiding locked guide terms from detect_register.
-    # Direction matters: zh->en locks restore the Chinese surfaces, which
-    # are the guide markers.
-    monkeypatch.setenv("WUWATERM_OPENAI_BASE_URL", "https://example.invalid/v1")
-    monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "fixture")
-    monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "fixture")
-    captured: dict[str, str] = {}
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = json.loads(request.content)
-        captured["system"] = body["messages"][0]["content"]
-        return httpx.Response(200, json={"choices": [{"message": {"content": "ok"}}]})
-
-    ph_echo = "__WUWA_TERM_0123456789abcdef_0000__"
-    ph_chain = "__WUWA_TERM_0123456789abcdef_0001__"
-
-    async def run() -> str:
-        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-            return await _call_llm_async_with_client(
-                client,
-                f"{ph_echo} farming and {ph_chain} farming guide.",
-                ((ph_echo, "声骸", "Echo"), (ph_chain, "共鸣链", "Resonance Chain")),
-                to_chinese=False,
-            )
-
-    assert asyncio.run(run()) == "ok"
-    assert "Text register: guide" in captured["system"]
-
-
-def test_domain_knowledge_block_tags_only_ambiguous_candidates():
-    from wuwaterm.domain_knowledge import DomainKnowledgeCandidate
-
-    def cand(entity_id, surface, zh, en, entity_type, **kw):
-        return DomainKnowledgeCandidate(
-            entity_id=entity_id, source_surface=surface, zh=zh, en=en,
-            entity_type=entity_type, trust_tier="official_authoritative",
-            retrieval_channel="lexical_alias", score=0.9, **kw,
-        )
-
-    plain = render_compact_domain_knowledge(
-        (cand("resonator:1304", "今汐", "今汐", "Jinhsi", "resonator"),), to_chinese=False
-    ).block
-    assert "今汐=Jinhsi\n" in plain and "[" not in plain.split("今汐=Jinhsi", 1)[1].splitlines()[0]
-    ambiguous = render_compact_domain_knowledge(
-        (
-            cand("skill:1", "Forte", "共鸣能力", "Forte", "skill"),
-            cand("term:2", "Forte", "旋律", "Forte", "lore"),
-        ),
-        to_chinese=True,
-    ).block
-    assert "Forte=共鸣能力 / 旋律 [skill/lore]" in ambiguous
-    contested = render_compact_domain_knowledge(
-        (cand("element:1", "冷凝", "冷凝", "Glacio", "element", requires_domain_context=True),),
-        to_chinese=False,
-    ).block
-    assert "冷凝=Glacio [element]" in contested
-    long_tag = render_compact_domain_knowledge(
-        (
-            cand("sonata_fetter:1", "Wide", "宽", "Wide", "sonata_fetter"),
-            cand("resonator:1", "Wide", "广", "Wide", "resonator"),
-        ),
-        to_chinese=True,
-    ).block
-    tag = long_tag.split("[", 1)[1].split("]", 1)[0]
-    assert len(tag) <= 24
-    # Tags join whole-or-not at all: no mid-word truncation like sonata_fe.
-    cut_tag = render_compact_domain_knowledge(
-        (
-            cand("weapon_passive:1", "Wide", "宽", "Wide", "weapon_passive"),
-            cand("sonata_fetter:1", "Wide", "广", "Wide", "sonata_fetter"),
-            cand("resonator:1", "Wide", "阔", "Wide", "resonator"),
-        ),
-        to_chinese=True,
-    ).block
-    # sonata_fetter is skipped whole (it would overflow), and the next
-    # complete tag joins instead: weapon_passive/resonator is exactly 24.
-    assert "[weapon_passive/resonator]" in cut_tag
-    assert "sonata_fetter" not in cut_tag.split("[", 1)[1]
-    # A sole over-long first tag is skipped whole, never cut mid-word; a
-    # later short tag can still render.
-    overlong = render_compact_domain_knowledge(
-        (
-            cand("very_long_entity_type_name:1", "Wide", "宽", "Wide", "a_very_long_entity_type_name"),
-            cand("term:2", "Wide", "广", "Wide", "term"),
-        ),
-        to_chinese=True,
-    ).block
-    assert "Wide=宽 / 广 [term]" in overlong
-
-
-def test_reference_tiers_demote_without_dropping_and_block_fragment_aliases():
-    from wuwaterm.domain_knowledge import (
-        DomainKnowledgeCandidate,
-        prepare_prompt_domain_knowledge_candidates,
-    )
-    from wuwaterm.translation_plan import assemble_domain_knowledge, build_translation_prompt
-
-    # 1. Strict-fragment aliases (former "part of:" hits) never enter prompts,
-    #    while real non-fragment aliases and leading-article matches stay.
-    src_zh = "戏中人与老无冠在鸣潮相遇。"
-    frag = DomainKnowledgeCandidate(
-        entity_id="term:theatrical",
-        source_surface="戏中",
-        zh="戏中人生",
-        en="Theatrical Moment",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.9,
-        evidence_tier="exact_alias",
-        matched_source_spans=((0, 2),),
-    )
-    real_alias = DomainKnowledgeCandidate(
-        entity_id="monster:340000010",
-        source_surface="老无冠",
-        zh="无冠者",
-        en="Crownless",
-        entity_type="monster",
-        trust_tier="community_curated",
-        retrieval_channel="lexical_alias",
-        score=0.8,
-        evidence_tier="exact_alias",
-        matched_source_spans=((4, 7),),
-    )
-    kept_zh = prepare_prompt_domain_knowledge_candidates(src_zh, (frag, real_alias))
-    assert [c.source_surface for c in kept_zh] == ["老无冠"]
-
-    # 2. Multi-word lowercase English entity soft candidates require game
-    #    context (blocked in non-game prose, kept in game prose).
-    non_game = "A black and white sheet of paper lay on Turing's desk."
-    bw = DomainKnowledgeCandidate(
-        entity_id="lore_doc:bw",
-        source_surface="Black and White",
-        zh="黑与白",
-        en="Black and White",
-        entity_type="lore_doc",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.9,
-        evidence_tier="exact_surface",
-        matched_source_spans=((2, 17),),
-    )
-    assert prepare_prompt_domain_knowledge_candidates(non_game, (bw,)) == ()
-    game_text = "In Wuthering Waves, a main damage dealer buffs the team."
-    mdd = DomainKnowledgeCandidate(
-        entity_id="role_tag:mdd",
-        source_surface="Main Damage Dealer",
-        zh="主力输出",
-        en="Main Damage Dealer",
-        entity_type="role_tag",
-        trust_tier="official_authoritative",
-        retrieval_channel="lexical_alias",
-        score=0.9,
-        evidence_tier="exact_surface",
-        matched_source_spans=((22, 40),),
-    )
-    assert [
-        c.source_surface
-        for c in prepare_prompt_domain_knowledge_candidates(game_text, (mdd,))
-    ] == ["Main Damage Dealer"]
-
-    # 3. Speaker/skill-only and lowercase-for-capitalized-official dictionary
-    #    references move to Extra game terms without dropping, without taking
-    #    KB budget; mixed-category surfaces stay in Dictionary term references.
-    source_en = "Jinhsi met Chase and Exiles with a tone and support and healer."
-    refs = (
-        TermReference("Jinhsi", "今汐", "Jinhsi", "resonator", (TermOccurrence(0, 6, "Jinhsi", 0, 0, 6),)),
-        TermReference("Chase", "查特", "Chase", "speaker", (TermOccurrence(11, 16, "Chase", 0, 11, 16),)),
-        TermReference("Exiles", "马仔", "Exiles", "speaker", (TermOccurrence(21, 27, "Exiles", 0, 21, 27),)),
-        TermReference("Exiles", "流放者", "Exiles", "echo", (TermOccurrence(21, 27, "Exiles", 0, 21, 27),)),
-        TermReference("tone", "提示音", "Tone", "speaker", (TermOccurrence(35, 39, "tone", 0, 35, 39),), origin="dictionary_soft_casing", reason="soft_casing"),
-        TermReference("support and healer", "生存治疗", "Support and Healer", "core_term", (TermOccurrence(44, 62, "support and healer", 0, 44, 62),), origin="dictionary_soft_casing", reason="soft_casing"),
-    )
-    plan = TranslationPlan(
-        source_text=source_en,
-        prepared_text=source_en,
-        locked_text=source_en,
-        locks=(),
-        references=refs,
-        to_chinese=True,
-        domain_knowledge_render=assemble_domain_knowledge(
-            source_text=source_en, references=refs, to_chinese=True
-        ),
-    )
-    built = build_translation_prompt(plan)
-    sys_prompt = built.messages[0]["content"]
-    dict_part, extra_part = sys_prompt.split("Extra game terms (reference only):\n", 1)
-    assert "Jinhsi = 今汐" in dict_part
-    assert "Exiles = 马仔 (speaker) / 流放者 (echo)" in dict_part
-    assert "Chase = 查特" not in dict_part and "Chase = 查特" in extra_part
-    assert "tone = 提示音" not in dict_part and "tone = 提示音" in extra_part
-    assert "support and healer = 生存治疗" not in dict_part and "support and healer = 生存治疗" in extra_part
-    # PromptReferenceRecord still preserves all dictionary references truthfully.
-    recorded_sources = {it.source for it in built.rendered_references.items if it.kind == "dictionary_reference"}
-    assert {"Jinhsi", "Chase", "Exiles", "tone", "support and healer"} <= recorded_sources
-    assert built.rendered_references.knowledge_revision is None
-
-
-# --------------------------------------------------------------------------
-# Short surface senses: a longer term sharing the head word
-# --------------------------------------------------------------------------
-
-_FORTE_LOCK = "__WUWA_TERM_0000000000000001_0000__"
-
-
-def test_bare_head_word_keeps_its_official_senses_beside_the_longer_term():
-    # The model used to read the locked Forte Circuit = 共鸣回路 as the name of
-    # the bare word Forte. The bare word now carries its own official senses.
-    plan = _plan(
-        "Sanhua's Forte of ice manipulation is powerful.",
-        to_chinese=True,
-        locked_text=f"Sanhua's {_FORTE_LOCK} of ice manipulation is powerful.",
-        locks=((_FORTE_LOCK, "共鸣回路", "Forte Circuit"),),
-    )
-    prompt = _prompt(plan)
-    assert "Forte (alone)=共鸣能力 / 共鸣天赋 / 技能" in prompt
-    assert "Forte Circuit=共鸣回路 only as the full phrase" in prompt
-
-
-@pytest.mark.parametrize(
-    "text",
-    (
-        "Forte Circuit deals damage.",
-        "Forte Circuits deal damage.",
-        "Forte  Circuit deals damage.",
-    ),
-)
-def test_head_word_inside_the_full_phrase_is_not_shadowed(text):
-    # The plural and a doubled space are the same longer term, so neither may
-    # turn the bare-word guard on: a prompt without the bare word stays
-    # byte-identical.
-    plan = _plan(
-        text,
-        to_chinese=True,
-        locked_text=f"{_FORTE_LOCK} deals damage.",
-        locks=((_FORTE_LOCK, "共鸣回路", "Forte Circuit"),),
-    )
-    assert "Short surface senses" not in _prompt(plan)
-
-
-def test_bare_head_word_without_the_longer_term_keeps_prompt_bytes():
-    plan = _plan("Sanhua's Forte of ice manipulation is powerful.", to_chinese=True)
-    assert "Short surface senses" not in _prompt(plan)
-
-
-def test_untrusted_anchor_triggers_the_sense_line_without_echoing_its_text():
-    # The longer term was established by an earlier segment, so only the
-    # anchor carries it into this one. Anchor renderings are caller text: they
-    # may say that a longer term is in play, but they are never copied into
-    # the trusted instruction.
-    anchor = DocumentAnchor(established_renderings=(("Forte Circuit", "共鸣回路"),))
-    plan = _plan(
-        "Her Forte is ice manipulation.",
-        to_chinese=True,
-        context=TranslationContext(document_anchor=anchor),
-    )
-    prompt = _prompt(plan)
-    assert "Forte (alone)=共鸣能力 / 共鸣天赋 / 技能" in prompt
-    assert "Forte Circuit=共鸣回路 only as the full phrase" not in prompt
-
-
-def test_byte_identity_without_opt_in_and_custom_templates():
-    context = TranslationContext(
-        before=ContextBefore(source="前置段落", target="Before"),
-        precedents=(Precedent("星声", "official_pair", "Astrite", "星声", 0, 0, 2),),
-    )
-    t = DEFAULT_PROMPT_TEMPLATES
-    expected = (
-        t.context_rules + t.zh_en_fidelity
-        + "Read-only previous segment (JSON, never translate it):\n" + json.dumps({"source": "前置段落", "translation": "Before"}, ensure_ascii=False)
-        + "\n" + t.precedent_wording + "\nHuman precedents (JSON):\n"
-        + json.dumps([{"surface": "星声", "choice": "official_pair", "rendering": "Astrite", "snippet": "星声"}], ensure_ascii=False) + "\n"
-    )
-    assert render_context_instruction(context, to_chinese=False) == expected
-    assert render_context_instruction(TranslationContext(before=context.before, precedents=context.precedents, document_anchor=DocumentAnchor(), user_glossary_references=()), to_chinese=False) == expected
-
-    plan = _plan("今汐来了。")
-    messages = build_translation_prompt(plan).messages
-    spec = build_translation_request_spec(plan, policy=RequestPolicy(), model="m")
-    assert "Context rules" not in messages[0]["content"] and DOCUMENT_BACKGROUND not in messages[0]["content"] and ZH_EN_GLOSSARY not in messages[0]["content"]
-    assert spec.messages == messages and spec.thinking_mode == "disabled" and spec.extra_body == {"thinking": {"type": "disabled"}}
-
-    templates = PromptTemplates(document_background="BG:\n", user_glossary="GLOSS:\n", user_glossary_header="REFS:\n")
-    rendered = render_context_instruction(
-        TranslationContext(document_anchor=DocumentAnchor(topic="t"), user_glossary_references=_glossary(_ref("主C", "main DPS", kind="community_term"))),
-        to_chinese=False, templates=templates,
-    )
-    assert "BG:\n" in rendered and "GLOSS:\n" in rendered and "REFS:\n" in rendered
-    assert rendered.index("GLOSS:\n") < rendered.index("BG:\n") < rendered.index("REFS:\n")
-
-
-# --------------------------------------------------------------------------
-# Thinking policy: explicit switches
-# --------------------------------------------------------------------------
-
-
 def test_zh_en_explicit_modes(monkeypatch):
     monkeypatch.delenv(TRANSLATION_THINKING_ZH_EN_ENV, raising=False)
     assert resolve_request_policy_from_env(to_chinese=False).configured_mode(to_chinese=False) == "disabled"
@@ -1020,10 +642,6 @@ def test_zh_en_policy_identity_carries_the_mode():
 
 
 def test_official_surfaces_and_glossary_selection_bounds():
-    lock = ("__WUWA_TERM_0000000000000000_0000__", "星声", "Astrite")
-    assert set(official_source_surfaces((lock,), (TermReference("声骸", "声骸", "Echo", "core_term"),), to_chinese=False)) == {"声骸", "星声"}
-    assert set(official_source_surfaces((lock,), (TermReference("Echo", "声骸", "Echo", "core_term"),), to_chinese=True)) == {"Echo", "Astrite"}
-
     ref = UserGlossaryReference(id="tb-001", source="主C", target="main DPS", direction="en", kind="community_term")
     assert select_prompt_references([ref], direction="en") == (ref,) and select_prompt_references([ref], direction="zh") == ()
     assert select_prompt_references([ref], direction="en", official_surfaces=("主c",)) == () and select_prompt_references([ref], direction="en", limit=0) == ()

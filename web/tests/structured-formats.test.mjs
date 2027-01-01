@@ -1,6 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
@@ -34,14 +32,8 @@ import { captureSegmentRowSnapshotStamp } from '../lib/workbench-segment-filter.
 import { scalarOffset } from '../lib/workbench-model.ts';
 import { directionOf } from '../lib/direction.js';
 
-function fileFromText(name, text) {
-  const bytes = new TextEncoder().encode(text);
-  return {
-    name,
-    size: bytes.byteLength,
-    arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
-  };
-}
+const fileFromText = (name, text) => new File([text], name);
+const localKernel = () => loadKernel(readFileSync(new URL('../public/wasm/wuwaterm_text_kernel_wasm.wasm', import.meta.url)));
 
 async function errorCode(fn) {
   try {
@@ -193,8 +185,7 @@ test('WorkbenchController fails closed on alignment mismatch and discards stale 
 });
 
 test('concurrent async CSV column switches converge to the latest selection (including switching back to the current column)', async () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const kernel = await loadKernel(readFileSync(join(root, 'public', 'wasm', 'wuwaterm_text_kernel_wasm.wasm')));
+  const kernel = await localKernel();
   const doc = createWorkbenchController({ post: async () => { throw new Error('unexpected network call'); } });
   const csv = 'id,zh,fr,de\n1,今汐,FR-1,DE-1\n2,声骸,FR-2,DE-2\n';
   assert.equal((await doc.importFile(fileFromText('multi.csv', csv))).status, 'imported');
@@ -277,31 +268,19 @@ test('same bytes under two file names never share a kernel document handle', asy
 });
 
 test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + formula neutralization, non-finite thresholds, and segment_notes bounds', async () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const kernel = await loadKernel(readFileSync(join(root, 'public', 'wasm', 'wuwaterm_text_kernel_wasm.wasm')));
+  const kernel = await localKernel();
 
   const srtRaw = [
-    '1',
-    '00:00:01,000 --> 00:00:02,000',
-    '今汐在今州城外迎战无音区残象。',
-    '',
-    '2',
-    '00:00:01,500 --> 00:00:03,500',
-    '=SUM(1,1)',
-    '',
-    '3',
-    '00:00:04,000 --> 00:00:06,000',
-    '- 好的，明白。',
-    '',
-  ].join('\n');
+    '1\n00:00:01,000 --> 00:00:02,000\n今汐在今州城外迎战无音区残象。',
+    '2\n00:00:01,500 --> 00:00:03,500\n=SUM(1,1)',
+    '3\n00:00:04,000 --> 00:00:06,000\n- 好的，明白。\n',
+  ].join('\n\n');
   const parsedSrt = await parseSrt(srtRaw, 'pv02.srt');
   const targetText = '今汐在今州城外迎战无音区残象，准备发动共鸣解放。\n\n=SUM(1,1)\n\n- 对话开始';
 
   // Direct QA findings: cue 1 exceeds CJK CPS/line limits; cue 2 overlaps cue 1.
-  const qaCjk = await runSubtitleQaDocument(parsedSrt.envelope, targetText, {
-    sourceText: parsedSrt.source,
-    preset: 'cjk_standard',
-  });
+  const qaOptions = { sourceText: parsedSrt.source, preset: 'cjk_standard' };
+  const qaCjk = await runSubtitleQaDocument(parsedSrt.envelope, targetText, qaOptions);
   assert.equal(qaCjk.qa_version, 'subtitle-qa-v1');
   assert.ok(qaCjk.findings.some(f => f.cue_index === 0 && f.code === 'cps_exceeded'));
   assert.ok(qaCjk.findings.some(f => f.cue_index === 1 && f.code === 'timing_overlap' && f.severity === 'error'));
@@ -311,31 +290,18 @@ test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + fo
 
   // Non-finite thresholds must fail closed both at the adapter and raw kernel wrapper.
   for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
-    assert.equal(
-      await errorCode(() => runSubtitleQaDocument(parsedSrt.envelope, targetText, {
-        preset: 'cjk_standard',
-        thresholds: { max_cps: bad },
-      })),
-      'structured_invalid_request',
-    );
-    assert.equal(
-      await errorCode(() => exportProofsheetDocument(parsedSrt.envelope, targetText, {
-        qaConfig: { preset: 'cjk_standard', thresholds: { max_cps: bad } },
-      })),
-      'structured_invalid_request',
-    );
-    assert.throws(
-      () => kernel.formatsSrtQa({ raw: srtRaw, kind: 'srt', target: targetText, preset: 'cjk_standard', thresholds: { max_cps: bad } }),
-      WuwaTermKernelError,
-    );
-    assert.throws(
-      () => kernel.formatsExportProofsheet({ raw: srtRaw, kind: 'srt', target: targetText, qa_config: { preset: 'cjk_standard', thresholds: { max_cps: bad } } }),
-      WuwaTermKernelError,
-    );
+    const thresholds = { max_cps: bad };
+    const config = { preset: 'cjk_standard', thresholds };
+    const args = [parsedSrt.envelope, targetText];
+    const request = { raw: srtRaw, kind: 'srt', target: targetText };
+    assert.equal(await errorCode(() => runSubtitleQaDocument(...args, config)), 'structured_invalid_request');
+    assert.equal(await errorCode(() => exportProofsheetDocument(...args, { qaConfig: config })), 'structured_invalid_request');
+    assert.throws(() => kernel.formatsSrtQa({ ...request, ...config }), WuwaTermKernelError);
+    assert.throws(() => kernel.formatsExportProofsheet({ ...request, qa_config: config }), WuwaTermKernelError);
   }
 
   // Proofsheet CSV: UTF-8 BOM + localized headers + formula neutralization (=SUM(1,1), - 对话) + QA flags + segment_notes.
-  const proofsheet = await exportProofsheetDocument(parsedSrt.envelope, targetText, {
+  const proofOptions = {
     sourceText: parsedSrt.source,
     delimiter: ',',
     includeBom: true,
@@ -343,7 +309,8 @@ test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + fo
     neutralizeFormulas: true,
     qaConfig: { preset: 'cjk_standard' },
     segmentNotes: { 0: '结构：占位符缺失', 1: '=HYPERLINK("bad")' },
-  });
+  };
+  const proofsheet = await exportProofsheetDocument(parsedSrt.envelope, targetText, proofOptions);
   assert.equal(proofsheet.filename, 'pv02-proofsheet.csv');
   assert.equal(proofsheet.includeBom, true);
   assert.equal(proofsheet.columnCount, 12);
@@ -355,49 +322,25 @@ test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + fo
   assert.ok(proofsheet.content.includes('timing_overlap'), 'SRT qa_flags column carries finding codes');
 
   // Verify handle -> handle_miss -> stateless fallback for both QA and proofsheet.
-  let qaHandleMisses = 0;
-  let qaStatelessCalls = 0;
-  let psHandleMisses = 0;
-  let psStatelessCalls = 0;
+  const calls = [];
+  const miss = name => async () => {
+    calls.push(name + 'Handle');
+    return { ok: false, reason: 'handle_miss' };
+  };
+  const fallback = name => async request => {
+    calls.push(name);
+    return { ok: true, result: kernel[name](request) };
+  };
   setSharedTextKernelClientOverride({
-    formatsSrtQaHandle: async () => {
-      qaHandleMisses += 1;
-      return { ok: false, reason: 'handle_miss' };
-    },
-    formatsSrtQa: async (req) => {
-      qaStatelessCalls += 1;
-      return { ok: true, result: kernel.formatsSrtQa(req) };
-    },
-    formatsExportProofsheetHandle: async () => {
-      psHandleMisses += 1;
-      return { ok: false, reason: 'handle_miss' };
-    },
-    formatsExportProofsheet: async (req) => {
-      psStatelessCalls += 1;
-      return { ok: true, result: kernel.formatsExportProofsheet(req) };
-    },
+    formatsSrtQaHandle: miss('formatsSrtQa'),
+    formatsSrtQa: fallback('formatsSrtQa'),
+    formatsExportProofsheetHandle: miss('formatsExportProofsheet'),
+    formatsExportProofsheet: fallback('formatsExportProofsheet'),
   });
   try {
-    const qaFallback = await runSubtitleQaDocument(parsedSrt.envelope, targetText, {
-      sourceText: parsedSrt.source,
-      preset: 'cjk_standard',
-    });
-    assert.deepEqual(qaFallback, qaCjk);
-    assert.equal(qaHandleMisses, 1);
-    assert.equal(qaStatelessCalls, 1);
-
-    const psFallback = await exportProofsheetDocument(parsedSrt.envelope, targetText, {
-      sourceText: parsedSrt.source,
-      delimiter: ',',
-      includeBom: true,
-      headerLocale: 'zh',
-      neutralizeFormulas: true,
-      qaConfig: { preset: 'cjk_standard' },
-      segmentNotes: { 0: '结构：占位符缺失', 1: '=HYPERLINK("bad")' },
-    });
-    assert.deepEqual(psFallback, proofsheet);
-    assert.equal(psHandleMisses, 1);
-    assert.equal(psStatelessCalls, 1);
+    assert.deepEqual(await runSubtitleQaDocument(parsedSrt.envelope, targetText, qaOptions), qaCjk);
+    assert.deepEqual(await exportProofsheetDocument(parsedSrt.envelope, targetText, proofOptions), proofsheet);
+    assert.deepEqual(calls, ['formatsSrtQaHandle', 'formatsSrtQa', 'formatsExportProofsheetHandle', 'formatsExportProofsheet']);
   } finally {
     setSharedTextKernelClientOverride(null);
   }
@@ -471,8 +414,7 @@ test('subtitle QA and proofsheet export cover handle_miss fallback, CSV BOM + fo
 });
 
 test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight proofsheet export on preset switch, and excludes stale notes', async () => {
-  const root = fileURLToPath(new URL('..', import.meta.url));
-  const kernel = await loadKernel(readFileSync(join(root, 'public', 'wasm', 'wuwaterm_text_kernel_wasm.wasm')));
+  const kernel = await localKernel();
   const doc = createWorkbenchController({
     initialCapabilities: ['structure-check-v1'],
     post: async () => { throw new Error('unexpected network call'); },
@@ -536,22 +478,16 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
     // Switching preset while proofsheet export is in flight aborts and silently discards both success and failure replies.
     doc.setNotice(null);
     doc.setError(null);
-    const pendingSuccess = doc.exportProofsheet({ delimiter: ',' });
-    assert.equal(proofsheetGates.length, 1);
-    doc.setSubtitleQaPreset('cjk_strict');
-    assert.deepEqual(proofsheetAborts, ['cjk_standard']);
-    proofsheetGates[0].succeed();
-    assert.equal(await pendingSuccess, null, 'proofsheet export invalidated by preset switch must resolve null');
-    assert.equal(doc.getSnapshot().notice, null, 'stale proofsheet export must not emit success notice');
-    assert.equal(doc.getSnapshot().error, null);
-
-    proofsheetGates.length = 0;
-    const pendingFail = doc.exportProofsheet({ delimiter: ',' });
-    assert.equal(proofsheetGates.length, 1);
-    doc.setSubtitleQaPreset('latin_strict');
-    proofsheetGates[0].fail();
-    assert.equal(await pendingFail, null);
-    assert.equal(doc.getSnapshot().error, null, 'stale proofsheet failure after preset switch must not surface error');
+    for (const [preset, finish] of [['cjk_strict', 'succeed'], ['latin_strict', 'fail']]) {
+      const pending = doc.exportProofsheet({ delimiter: ',' });
+      assert.equal(proofsheetGates.length, 1);
+      doc.setSubtitleQaPreset(preset);
+      proofsheetGates.shift()[finish]();
+      assert.equal(await pending, null);
+      assert.equal(doc.getSnapshot().notice, null);
+      assert.equal(doc.getSnapshot().error, null);
+    }
+    assert.deepEqual(proofsheetAborts, ['cjk_standard', 'cjk_strict']);
 
     // Proofsheet export started before a document replacement must resolve null and not touch notice/error.
     proofsheetGates.length = 0;

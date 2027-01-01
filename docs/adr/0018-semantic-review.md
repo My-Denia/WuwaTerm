@@ -378,7 +378,6 @@ Decided by the owner on 2026-11-10 after two evaluation rounds.
 
 - `src/wuwaterm/semantic_review_contract.py`,
   `tests/test_semantic_review_contract.py`,
-  `scripts/build_semantic_review_fixtures.py`,
   `contracts/semantic-review-v1/`
 - `src/wuwaterm/semantic_review.py` (prompt, parsing, anchoring,
   `term_effect`), `src/wuwaterm/llm_transport.py`,

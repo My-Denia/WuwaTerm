@@ -22,12 +22,12 @@ import {
   WORKER_OFFLOAD_CHAR_THRESHOLD,
 } from '../lib/canonical-worker-client.ts';
 import { canonicalOf, createWorkbenchController, EMPTY_DRAFT } from '../lib/workbench-controller.ts';
-import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
+import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V7, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
 import { sha256Hex } from '../lib/review-report.js';
 import { reconcileSemanticDecisions } from '../lib/semantic-decisions.js';
 import { semanticIssueId } from '../lib/semantic-review.js';
-import { emptySemantic } from '../lib/semantic-state.js';
-import { protectedParagraphs } from '../lib/workbench-protection.ts';
+import { emptySemantic, issueStatus } from '../lib/semantic-state.js';
+import { paragraphProtectionOf, protectedParagraphs } from '../lib/workbench-protection.ts';
 import { fixture as manuscriptFixture } from './fixtures/manuscript.mjs';
 
 test('document-level EOL round-trip: CRLF plain text imports as LF, exports CRLF, and resets on clear/replace with undo', async () => {
@@ -366,8 +366,9 @@ test('v3 long CRLF/CR segments rehash only verified raw segments so valid done r
         source_end: s1End,
         target_start: t1Start,
         target_end: t1End,
-        source_hash: 'f'.repeat(64), // intentionally wrong/stale hash: must NEVER be re-trusted!
-        target_hash: sha256Hex(seg1Tgt),
+        // Intentionally set to the post-LF hash (invalid for raw `\r` text!): must NEVER be falsely promoted to done!
+        source_hash: sha256Hex(seg1Src.replace(/\r/g, '\n')),
+        target_hash: sha256Hex(seg1Tgt.replace(/\r/g, '\n')),
         status: 'done',
         direction: 'en',
         alignment_input: 'automatic',
@@ -392,9 +393,753 @@ test('v3 long CRLF/CR segments rehash only verified raw segments so valid done r
   assert.equal(long.records[0].choices[0].confirmed, true);
   assert.deepEqual(long.records[0].choices[0].source_span, { start: 1301, end: 1303, text: '今汐' });
   assert.deepEqual(long.progress.completed, [0]);
-  // Segment 1 had a bad original hash: it must NOT be promoted to done.
+  // Segment 1's raw hash was invalid (coincidentally matching LF hash): must stay pending and save cleanly.
   assert.equal(long.records[1].status, 'pending');
+  assert.notEqual(doc.save(), null);
   doc.dispose();
+});
+
+test('corrupted v8 CRLF translation_state failing original decode is discarded instead of re-decoded on LF text', async () => {
+  const rawSource = '甲一。\r\n甲二。';
+  const rawTarget = 'One.\r\nTwo.';
+  const lfSource = '甲一。\n甲二。';
+  const lfTarget = 'One.\nTwo.';
+  // Build a v3 translation_state valid ONLY for the LF texts (with confirmed: 'zh-en'), then plant it in a CRLF v8 file.
+  const lfFile = JSON.parse(serializeWorkfile({
+    source: lfSource,
+    target: lfTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+  }));
+  lfFile.translation_state.units[0].record.confirmed = 'zh-en';
+  const craftedCrlfV8 = JSON.stringify({
+    ...lfFile,
+    source: rawSource,
+    target: rawTarget,
+    paragraph_protection: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'corrupted-v8-crlf.json',
+    size: Buffer.byteLength(craftedCrlfV8),
+    arrayBuffer: async () => Buffer.from(craftedCrlfV8),
+  });
+  assert.equal(outcome.status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.notice, 'manuscriptStateUnreadable');
+  // Unreadable v8 state discards pairings/confirmations; baseline protection still guards unpaired target prose as manual (never confirmed).
+  assert.equal(protectedParagraphs(snap.draft), 1);
+  assert.deepEqual(paragraphProtectionOf(snap.draft).map(e => ({ origin: e.origin, direction: e.direction })), [
+    { origin: 'manual', direction: null },
+  ]);
+  const saved = JSON.parse(doc.save().content);
+  assert.notEqual(saved.translation_state.document, lfFile.translation_state.document);
+  assert.equal(saved.translation_state.flags, 4);
+  assert.ok(saved.translation_state.units.every(u => u.t === null && u.record.confirmed === undefined));
+  doc.dispose();
+});
+
+test('v7 mixed CRLF+LF workfile preserves confirmed paragraph protection on an LF paragraph sharing normalized text with an earlier CRLF paragraph', async () => {
+  const s1 = '甲一。\r\n甲二。', s2 = '乙一。\n乙二。';
+  const t1 = 'A\r\nB', t2 = 'A\nB';
+  const rawSource = `${s1}\n\n${s2}`;
+  const rawTarget = `${t1}\n\n${t2}`;
+  const v7 = JSON.stringify({
+    format: WORKFILE_FORMAT_V7,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: [
+      { source: { start: 0, end: s1.length, text: s1 }, target: { start: 0, end: t1.length, text: t1 } },
+      { source: { start: s1.length + 2, end: rawSource.length, text: s2 }, target: { start: t1.length + 2, end: rawTarget.length, text: t2 } },
+    ],
+    choices: [],
+    history: [],
+    semantic_decisions: [],
+    semantic_texts: [],
+    semantic_history: [],
+    segments: [],
+    segment_choice_history: [],
+    progress: { current: null, completed: [] },
+    review_features: [],
+    format_envelope: null,
+    paragraph_protection: [{
+      target_index: 1,
+      target_hash: sha256Hex(t2),
+      origin: 'confirmed',
+      source_hash: sha256Hex(s2),
+      direction: 'zh-en',
+    }],
+    entity_profiles: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'v7-mixed-eol-protection.json',
+    size: Buffer.byteLength(v7),
+    arrayBuffer: async () => Buffer.from(v7),
+  });
+  assert.equal(outcome.status, 'imported');
+  const saved = JSON.parse(doc.save().content);
+  assert.equal(saved.translation_state.units.length, 2);
+  assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
+  assert.equal(saved.translation_state.units[1].record.confirmed, 'zh-en');
+  doc.dispose();
+});
+
+test('v7 mixed CRLF+LF unique paragraph_protection relocation updates target_index and confirms paragraph 1 across save and reopen', async () => {
+  const s = '甲一。';
+  const t1 = 'A\r\nB', t2 = 'A\nB';
+  const rawSource = `${s}\n\n${s}`;
+  const rawTarget = `${t1}\n\n${t2}`;
+  const v7 = JSON.stringify({
+    format: WORKFILE_FORMAT_V7,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: [
+      { source: { start: 0, end: s.length, text: s }, target: { start: 0, end: t1.length, text: t1 } },
+      { source: { start: s.length + 2, end: rawSource.length, text: s }, target: { start: t1.length + 2, end: rawTarget.length, text: t2 } },
+    ],
+    choices: [],
+    history: [],
+    semantic_decisions: [],
+    semantic_texts: [],
+    semantic_history: [],
+    segments: [],
+    segment_choice_history: [],
+    progress: { current: null, completed: [] },
+    review_features: [],
+    format_envelope: null,
+    paragraph_protection: [{
+      target_index: 0,
+      target_hash: sha256Hex(t2),
+      origin: 'confirmed',
+      source_hash: sha256Hex(s),
+      direction: 'zh-en',
+    }],
+    entity_profiles: [],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc.importFile({
+    name: 'v7-relocate-mixed-eol.json',
+    size: Buffer.byteLength(v7),
+    arrayBuffer: async () => Buffer.from(v7),
+  })).status, 'imported');
+  const savedArtifact = doc.save();
+  assert.notEqual(savedArtifact, null);
+  const saved = JSON.parse(savedArtifact.content);
+  assert.equal(saved.translation_state.units.length, 2);
+  assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
+  assert.equal(saved.translation_state.units[1].record.confirmed, 'zh-en');
+
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'v7-relocate-reopened.json',
+    size: Buffer.byteLength(savedArtifact.content),
+    arrayBuffer: async () => Buffer.from(savedArtifact.content),
+  })).status, 'imported');
+  const resaved = JSON.parse(reopened.save().content);
+  assert.equal(resaved.translation_state.units[0].record.confirmed, undefined);
+  assert.equal(resaved.translation_state.units[1].record.confirmed, 'zh-en');
+  reopened.dispose();
+  doc.dispose();
+});
+
+test('v2 CRLF+LF dual semantic_decisions preserve live status in both directions with real revisions and zero fake-hash zombies', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'One.\r\n\r\nTwo.';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'One.\n\nTwo.';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
+  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
+  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
+  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
+  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
+  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
+
+  for (const { histDecision, liveDecision } of [
+    { histDecision: 'accepted', liveDecision: 'ignored' },
+    { histDecision: 'ignored', liveDecision: 'accepted' },
+  ]) {
+    const v2 = JSON.stringify({
+      format: WORKFILE_FORMAT_V2,
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      alignments: null,
+      choices: [],
+      history: [],
+      semantic_decisions: [
+        {
+          issue_id: lfIssueId,
+          fingerprint,
+          category: 'meaning_shift',
+          segment_index: 0,
+          source_revision: lfSrcRev,
+          target_revision: lfTgtRev,
+          source_span: lfSpanS,
+          target_span: lfSpanT,
+          decision: histDecision,
+          applied_text: histDecision === 'ignored' ? null : 'Second.',
+          basis,
+        },
+        {
+          issue_id: crlfIssueId,
+          fingerprint,
+          category: 'meaning_shift',
+          segment_index: 0,
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          source_span: crlfSpanS,
+          target_span: crlfSpanT,
+          decision: liveDecision,
+          applied_text: liveDecision === 'ignored' ? null : 'Second.',
+          basis,
+        },
+      ],
+      semantic_texts: [
+        { revision: lfSrcRev, text: lfSource },
+        { revision: lfTgtRev, text: lfTarget },
+      ],
+      semantic_history: [{
+        source: rawSource,
+        target: rawTarget,
+        direction: 'en',
+        segments: [{
+          segment_index: 0,
+          source_start: 0,
+          source_end: rawSource.length,
+          target_start: 0,
+          target_end: rawTarget.length,
+          report: {
+            request_id: `sem-v2-dual-${histDecision}-${liveDecision}`,
+            review_version: 'semantic-review-v1',
+            source_revision: rawSrcRev,
+            target_revision: rawTgtRev,
+            term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+            status: 'complete',
+            status_reason: null,
+            dropped_unanchored: 0,
+            checked: ['meaning_shift'],
+            truncated: false,
+            truncated_reason: null,
+            omitted_issues: 0,
+            issues: [{
+              id: crlfIssueId,
+              fingerprint,
+              category: 'meaning_shift',
+              origin: 'model',
+              confidence: 'high',
+              source_span: crlfSpanS,
+              target_span: crlfSpanT,
+              source_excerpt: crlfSpanS.text,
+              target_excerpt: crlfSpanT.text,
+              rationale: 'Mismatch.',
+              suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
+              suggestion_withheld: null,
+              alternatives: [],
+            }],
+          },
+        }],
+      }],
+    });
+
+    const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+    const outcome = await doc.importFile({
+      name: `v2-dual-eol-${histDecision}-${liveDecision}.json`,
+      size: Buffer.byteLength(v2),
+      arrayBuffer: async () => Buffer.from(v2),
+    });
+    assert.equal(outcome.status, 'imported');
+    const snap = doc.getSnapshot();
+    assert.equal(snap.semantic.placed.length, 1);
+    assert.equal(issueStatus(snap.semantic, snap.semantic.placed[0]).status, liveDecision);
+    assert.equal(snap.semantic.outcomes.some(o => o.code === 'old_text_unavailable'), false);
+
+    const savedArtifact = doc.save();
+    assert.notEqual(savedArtifact, null, 'save() must not fail with workfile_duplicate_choices');
+    assert.equal(doc.getSnapshot().error, null);
+    const saved = JSON.parse(savedArtifact.content);
+    assert.equal(saved.semantic_decisions.length, 1);
+    assert.equal(saved.semantic_decisions[0].decision, liveDecision);
+    assert.equal(saved.semantic_decisions[0].source_revision, lfSrcRev);
+    assert.equal(saved.semantic_decisions[0].target_revision, lfTgtRev);
+
+    const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+    assert.equal((await reopened.importFile({
+      name: `reopened-dual-eol-${histDecision}-${liveDecision}.json`,
+      size: Buffer.byteLength(savedArtifact.content),
+      arrayBuffer: async () => Buffer.from(savedArtifact.content),
+    })).status, 'imported');
+    const reopenedSnap = reopened.getSnapshot();
+    assert.equal(reopenedSnap.semantic.placed.length, 1);
+    assert.equal(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, liveDecision);
+    assert.equal(reopenedSnap.semantic.decisions.length, 1);
+    assert.equal(reopenedSnap.semantic.outcomes.some(o => o.code === 'old_text_unavailable'), false);
+    reopened.dispose();
+    doc.dispose();
+  }
+});
+
+test('v2 CRLF report without live decision retains historical LF ignored decision as carried across migration, save, and reopen', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'One.\r\n\r\nTwo.';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'One.\n\nTwo.';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
+  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
+  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
+  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
+  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
+  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
+  const v2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: lfIssueId,
+      fingerprint,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: lfSrcRev,
+      target_revision: lfTgtRev,
+      source_span: lfSpanS,
+      target_span: lfSpanT,
+      decision: 'ignored',
+      applied_text: null,
+      basis,
+    }],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-hist-only-ignored',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfIssueId,
+            fingerprint,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfSpanS,
+            target_span: crlfSpanT,
+            source_excerpt: crlfSpanS.text,
+            target_excerpt: crlfSpanT.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc.importFile({
+    name: 'v2-hist-ignored-only.json',
+    size: Buffer.byteLength(v2),
+    arrayBuffer: async () => Buffer.from(v2),
+  })).status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.semantic.decisions.length, 1);
+  assert.equal(snap.semantic.placed.length, 1);
+  assert.equal(issueStatus(snap.semantic, snap.semantic.placed[0]).status, 'ignored');
+  const migratedReconcile = await reconcileSemanticDecisions({
+    decisions: snap.semantic.decisions,
+    texts: snap.semantic.texts,
+    source: snap.draft.source,
+    target: snap.draft.target,
+    issues: [{
+      id: snap.semantic.placed[0].id,
+      fingerprint,
+      category: 'meaning_shift',
+      source_span: snap.semantic.placed[0].live.source_span,
+      target_span: snap.semantic.placed[0].live.target_span,
+    }],
+  });
+  assert.equal(migratedReconcile.results[0].status, 'carried');
+
+  const savedArtifact = doc.save();
+  assert.notEqual(savedArtifact, null);
+  const saved = JSON.parse(savedArtifact.content);
+  assert.equal(saved.semantic_decisions.length, 1);
+  assert.equal(saved.semantic_decisions[0].decision, 'ignored');
+
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'reopened-hist-ignored-only.json',
+    size: Buffer.byteLength(savedArtifact.content),
+    arrayBuffer: async () => Buffer.from(savedArtifact.content),
+  })).status, 'imported');
+  const reopenedSnap = reopened.getSnapshot();
+  assert.equal(reopenedSnap.semantic.decisions.length, 1);
+  assert.equal(reopenedSnap.semantic.placed.length, 1);
+  assert.equal(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, 'ignored');
+  const reopenedReconcile = await reconcileSemanticDecisions({
+    decisions: reopenedSnap.semantic.decisions,
+    texts: reopenedSnap.semantic.texts,
+    source: reopenedSnap.draft.source,
+    target: reopenedSnap.draft.target,
+    issues: [{
+      id: reopenedSnap.semantic.placed[0].id,
+      fingerprint,
+      category: 'meaning_shift',
+      source_span: reopenedSnap.semantic.placed[0].live.source_span,
+      target_span: reopenedSnap.semantic.placed[0].live.target_span,
+    }],
+  });
+  assert.equal(reopenedReconcile.results[0].status, 'carried');
+  reopened.dispose();
+  doc.dispose();
+});
+
+test('v2 CRLF report without live decision does not let historical LF accepted decision block applySemanticDecision across migration, save, and reopen', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'first\r\n\r\nsecond';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'first\n\nsecond';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
+  const lfSpanT = { start: 7, end: 13, text: 'second' };
+  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
+  const crlfSpanT = { start: 9, end: 15, text: 'second' };
+  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
+  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
+  const v2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: lfIssueId,
+      fingerprint,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: lfSrcRev,
+      target_revision: lfTgtRev,
+      source_span: lfSpanS,
+      target_span: lfSpanT,
+      decision: 'accepted',
+      applied_text: 'second',
+      basis,
+    }],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-hist-only-accepted',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfIssueId,
+            fingerprint,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfSpanS,
+            target_span: crlfSpanT,
+            source_excerpt: crlfSpanS.text,
+            target_excerpt: crlfSpanT.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfSpanT, replacement: 'third', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc.importFile({
+    name: 'v2-hist-accepted-only.json',
+    size: Buffer.byteLength(v2),
+    arrayBuffer: async () => Buffer.from(v2),
+  })).status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.semantic.placed.length, 1);
+  assert.notEqual(issueStatus(snap.semantic, snap.semantic.placed[0]).status, 'accepted');
+
+  // Save before applying so we can verify both the migrated session and the reopened saved file.
+  const savedArtifact = doc.save();
+  assert.notEqual(savedArtifact, null);
+
+  const directApply = await doc.applySemanticDecision({ placedId: snap.semantic.placed[0].id, kind: 'accepted' });
+  assert.equal(directApply.applied, true);
+  assert.equal(doc.getSnapshot().draft.target, 'first\n\nthird');
+
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'reopened-hist-accepted-only.json',
+    size: Buffer.byteLength(savedArtifact.content),
+    arrayBuffer: async () => Buffer.from(savedArtifact.content),
+  })).status, 'imported');
+  const reopenedSnap = reopened.getSnapshot();
+  assert.equal(reopenedSnap.semantic.placed.length, 1);
+  assert.notEqual(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, 'accepted');
+  const reopenedApply = await reopened.applySemanticDecision({ placedId: reopenedSnap.semantic.placed[0].id, kind: 'accepted' });
+  assert.equal(reopenedApply.applied, true);
+  assert.equal(reopened.getSnapshot().draft.target, 'first\n\nthird');
+  reopened.dispose();
+  doc.dispose();
+});
+
+test('v2 CRLF migration retains historical LF accepted decisions when no live report collides (no history or different paragraph)', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'first\r\n\r\nsecond';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'first\n\nsecond';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fp1 = 'c'.repeat(32);
+  const fp2 = 'd'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfP1S = { start: 0, end: 3, text: '甲一。' };
+  const lfP1T = { start: 0, end: 5, text: 'first' };
+  const lfP2S = { start: 5, end: 8, text: '甲二。' };
+  const lfP2T = { start: 7, end: 13, text: 'second' };
+  const crlfP2S = { start: 7, end: 10, text: '甲二。' };
+  const crlfP2T = { start: 9, end: 15, text: 'second' };
+  const lfP1Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP1S, lfP1T);
+  const lfP2Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP2S, lfP2T);
+  const crlfP2Id = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfP2S, crlfP2T);
+
+  // Case 1: No semantic_history at all — historical LF accepted decision must be retained across save and reopen.
+  const noHistoryV2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: lfP2Id,
+      fingerprint: fp2,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: lfSrcRev,
+      target_revision: lfTgtRev,
+      source_span: lfP2S,
+      target_span: lfP2T,
+      decision: 'accepted',
+      applied_text: 'second',
+      basis,
+    }],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [],
+  });
+  const doc1 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc1.importFile({
+    name: 'v2-no-history-accepted.json',
+    size: Buffer.byteLength(noHistoryV2),
+    arrayBuffer: async () => Buffer.from(noHistoryV2),
+  })).status, 'imported');
+  const saved1 = doc1.save();
+  assert.notEqual(saved1, null);
+  assert.equal(JSON.parse(saved1.content).semantic_decisions.length, 1);
+  const reopened1 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened1.importFile({
+    name: 'reopened-no-history-accepted.json',
+    size: Buffer.byteLength(saved1.content),
+    arrayBuffer: async () => Buffer.from(saved1.content),
+  })).status, 'imported');
+  assert.equal(reopened1.getSnapshot().semantic.decisions.length, 1);
+  reopened1.dispose();
+  doc1.dispose();
+
+  // Case 2: Live report on paragraph 2; paragraph 1 historical LF accepted decision must be retained while
+  // colliding paragraph 2 historical LF accepted decision does not block applying `second -> third`.
+  const otherParaV2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [
+      {
+        issue_id: lfP1Id,
+        fingerprint: fp1,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: lfSrcRev,
+        target_revision: lfTgtRev,
+        source_span: lfP1S,
+        target_span: lfP1T,
+        decision: 'accepted',
+        applied_text: 'first',
+        basis,
+      },
+      {
+        issue_id: lfP2Id,
+        fingerprint: fp2,
+        category: 'meaning_shift',
+        segment_index: 0,
+        source_revision: lfSrcRev,
+        target_revision: lfTgtRev,
+        source_span: lfP2S,
+        target_span: lfP2T,
+        decision: 'accepted',
+        applied_text: 'second',
+        basis,
+      },
+    ],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-other-para-accepted',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfP2Id,
+            fingerprint: fp2,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfP2S,
+            target_span: crlfP2T,
+            source_excerpt: crlfP2S.text,
+            target_excerpt: crlfP2T.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfP2T, replacement: 'third', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+  const doc2 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc2.importFile({
+    name: 'v2-other-para-accepted.json',
+    size: Buffer.byteLength(otherParaV2),
+    arrayBuffer: async () => Buffer.from(otherParaV2),
+  })).status, 'imported');
+  const saved2 = doc2.save();
+  assert.notEqual(saved2, null);
+  const saved2Json = JSON.parse(saved2.content);
+  assert.equal(saved2Json.semantic_decisions.length, 1);
+  assert.deepEqual(saved2Json.semantic_decisions[0].target_span, lfP1T);
+  const reopened2 = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened2.importFile({
+    name: 'reopened-other-para-accepted.json',
+    size: Buffer.byteLength(saved2.content),
+    arrayBuffer: async () => Buffer.from(saved2.content),
+  })).status, 'imported');
+  const reopened2Snap = reopened2.getSnapshot();
+  assert.equal(reopened2Snap.semantic.decisions.length, 1);
+  assert.deepEqual(reopened2Snap.semantic.decisions[0].target_span, lfP1T);
+  assert.equal((await reopened2.applySemanticDecision({ placedId: reopened2Snap.semantic.placed[0].id, kind: 'accepted' })).applied, true);
+  assert.equal(reopened2.getSnapshot().draft.target, 'first\n\nthird');
+  reopened2.dispose();
+  doc2.dispose();
 });
 
 test('source and target revisions move exactly with their own text through edit, no-op, undo and redo', () => {

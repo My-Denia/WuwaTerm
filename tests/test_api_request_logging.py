@@ -111,6 +111,7 @@ EXPECTED_FIELDS = {
 STAGE_FIELDS = {"slot_wait_ms", "llm_post_ms", "llm_calls", "direction"}
 
 DIAGNOSTIC_PREFIX = "llm translation diagnostic "
+FOREIGN_TERM = "__WUWA_TERM_deadbeefdeadbeef_9999__"
 DIAGNOSTIC_FIELDS = {
     "request_id", "reason", "detail", "expected_count", "actual_count"
 }
@@ -141,8 +142,8 @@ def enable_diagnostic_llm(monkeypatch, answer):
     "mode,detail,expected,actual",
     [
         ("empty", "empty_output", "-", "-"),
-        ("missing", "missing_placeholder", "1", "0"),
-        ("duplicate", "duplicate_placeholder", "1", "2"),
+        ("missing", "missing_placeholder", "-", "-"),
+        ("duplicate", "duplicate_placeholder", "0", "1"),
         ("nontext", "non_text_output", "-", "-"),
     ],
 )
@@ -151,21 +152,20 @@ def test_llm_diagnostic_correlates_without_exposing_content(
 ):
     app, store = build_app(tmp_path, sample_db)
     device, token = issue_device(store)
-    # A one-character name beside the same character in another word is locked.
-    source = "椿的红椿蕊诊断示例。"
+    text = "椿的红椿蕊诊断示例。"
+    source = f"<b>{text}</b>" if mode == "missing" else text
     output_marker = "synthetic-output-must-not-be-logged"
     calls = []
 
     async def answer(locked_text, locks, **kwargs):
-        calls.append(1)
-        assert locks
+        calls.append(kwargs["attempt_kind"])
         if mode == "empty":
             return " \n "
         if mode == "nontext":
             return None
         if mode == "missing":
-            return locked_text.replace(locks[0][0], "") + output_marker
-        return locked_text + locks[0][0] + output_marker
+            return text + output_marker
+        return locked_text + FOREIGN_TERM + output_marker
 
     enable_diagnostic_llm(monkeypatch, answer)
     with captured_records() as captured:
@@ -187,11 +187,10 @@ def test_llm_diagnostic_correlates_without_exposing_content(
         "expected_count": expected, "actual_count": actual,
     }]
     assert fields(captured.completions[0])["request_id"] == request_id
-    # A lost or doubled lock placeholder gets one bounded repair call before
-    # the request fails closed; the other details fail on the first answer.
-    assert calls == ([1, 1] if mode in {"missing", "duplicate"} else [1])
+    # A lost inline tag gets one repair. Invented term tokens fail immediately.
+    assert calls == (["initial", "paragraph_repair"] if mode == "missing" else ["initial"])
     stream = "\n".join(captured.messages)
-    for forbidden in (source, output_marker, TEST_SECRET, token, device.device_id,
+    for forbidden in (text, output_marker, TEST_SECRET, token, device.device_id,
                       "diagnostic-provider.invalid", "caller-forged-diagnostic-id",
                       "__WUWA_TERM_"):
         assert forbidden not in stream
@@ -212,7 +211,7 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
         if arrived == 2:
             ready.set()
         await asyncio.wait_for(ready.wait(), 5)
-        return " " if "第一" in locked_text else locked_text + locks[0][0]
+        return " " if "第一" in locked_text else locked_text + FOREIGN_TERM
 
     enable_diagnostic_llm(monkeypatch, answer)
 
@@ -233,9 +232,7 @@ def test_concurrent_llm_diagnostics_stay_with_their_request(
     with captured_records() as captured:
         empty, duplicate = run(exercise())
     assert empty.status_code == duplicate.status_code == 503
-    # The empty answer fails on the first call; the duplicated placeholder gets
-    # one repair retry, which is also rejected.
-    assert arrived == 3
+    assert arrived == 2
     by_id = {record["request_id"]: record for record in diagnostic_fields(captured)}
     assert len(by_id) == 2
     assert by_id[empty.json()["request_id"]]["detail"] == "empty_output"

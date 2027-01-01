@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import httpx
+from tests._product_test_helpers import translation_source
 import pytest
 
 from tests.test_api import (
@@ -61,7 +62,6 @@ from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.protected_text import ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.translation_plan import DOMAIN_KNOWLEDGE_HEADER
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import SCOPE_META, SCOPE_TRANSLATE, DeviceStore
 from wuwaterm_api.settings import ApiSettings
@@ -186,7 +186,7 @@ def _mock_llm_app(
     def handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
         seen.append(payload)
-        user_message = payload["messages"][1]["content"]
+        user_message = translation_source(payload["messages"][1]["content"])
         content = response_fn(payload) if response_fn is not None else user_message
         return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
@@ -468,7 +468,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     )
     assert resp_no_kb.status_code == 200, resp_no_kb.text
     assert len(base_captured) == 1
-    assert DOMAIN_KNOWLEDGE_HEADER not in base_captured[0]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" not in base_captured[0]["messages"][0]["content"]
 
     # Verify plan_translation request identity is byte-identical when knowledge_db_path=None.
     tr_a = SentenceTranslator(terms_db)
@@ -511,7 +511,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert prot_body["protected_used"] is True
     assert prot_body["translated_segments"] == ["", "夜归", "释放了", "冷凝", "技能。"]
     sys_prompt = kb_captured[-1]["messages"][0]["content"]
-    assert DOMAIN_KNOWLEDGE_HEADER in sys_prompt
+    assert "<wuwa_glossary>\n" in sys_prompt
     assert "Midnight Rangers" in sys_prompt
     assert "Glacio" in sys_prompt
     # Soft KB never creates term placeholders in Locked terms. A request with
@@ -560,9 +560,8 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         assert resp.status_code == 200, (body_case, resp.text)
         assert len(kb_captured) == before_count + 1
         prompt = kb_captured[-1]["messages"][0]["content"]
-        assert DOMAIN_KNOWLEDGE_HEADER not in prompt, (body_case, prompt)
-        assert "Camellya" not in prompt
-        assert "安可" not in prompt
+        assert "ordinary" in prompt
+        assert "__WUWA_TERM_" not in kb_captured[-1]["messages"][1]["content"]
 
     # 4. retrieval_mode="off" disables KB retrieval even when KB is mounted;
     # retrieval_mode="lexical" works when mounted and fails closed when unmounted.
@@ -580,7 +579,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         token=token_kb,
     )
     assert off_resp.status_code == 200, off_resp.text
-    assert DOMAIN_KNOWLEDGE_HEADER not in kb_captured[-1]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" not in kb_captured[-1]["messages"][0]["content"]
 
     lex_resp = post(
         app_kb,
@@ -590,7 +589,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     )
     assert lex_resp.status_code == 200, lex_resp.text
     assert set(lex_resp.json()) == _TRANSLATION_EXACT_5_KEYS
-    assert DOMAIN_KNOWLEDGE_HEADER in kb_captured[-1]["messages"][0]["content"]
+    assert "<wuwa_glossary>\n" in kb_captured[-1]["messages"][0]["content"]
 
     # Application-layer retrieval_mode checks for both plain and protected functions.
     service = TermService(terms_db)
@@ -600,7 +599,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         payload = json.loads(request.content)
         app_captured.append(payload)
         return httpx.Response(
-            200, json={"choices": [{"message": {"content": payload["messages"][1]["content"]}}]}
+            200, json={"choices": [{"message": {"content": translation_source(payload["messages"][1]["content"])}}]}
         )
 
     tr_no_kb_app = SentenceTranslator(terms_db, llm_transport=httpx.MockTransport(app_handler))
@@ -644,7 +643,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
             )
         )
         assert ok_prot_off.kind == KIND_LLM
-        assert DOMAIN_KNOWLEDGE_HEADER not in app_captured[-1]["messages"][0]["content"]
+        assert "<wuwa_glossary>\n" not in app_captured[-1]["messages"][0]["content"]
 
         # Direct translate_protected_async byte-equality check when knowledge_db_path=None.
         protected_obj = ProtectedText(
@@ -654,7 +653,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         app_captured.clear()
         asyncio.run(tr_no_kb_app.translate_protected_async(protected_obj, to_chinese=False))
         prompt_without_kb = app_captured[-1]["messages"][0]["content"]
-        assert DOMAIN_KNOWLEDGE_HEADER not in prompt_without_kb
+        assert "<wuwa_glossary>\n" not in prompt_without_kb
         asyncio.run(
             tr_kb_app.translate_protected_async(
                 protected_obj, to_chinese=False, retrieval_mode="off"
@@ -666,7 +665,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
                 protected_obj, to_chinese=False, retrieval_mode="auto"
             )
         )
-        assert DOMAIN_KNOWLEDGE_HEADER in app_captured[-1]["messages"][0]["content"]
+        assert "<wuwa_glossary>\n" in app_captured[-1]["messages"][0]["content"]
 
         # Direct core-layer check: hit-capable CJK terms inside ProtectedStructure.original
         # must NEVER enter retrieval or prompt even when calling translate_protected_async directly.
@@ -685,7 +684,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
         )
         direct_sys = app_captured[-1]["messages"][0]["content"]
         direct_user = app_captured[-1]["messages"][1]["content"]
-        assert DOMAIN_KNOWLEDGE_HEADER not in direct_sys
+        assert "<wuwa_glossary>\n" not in direct_sys
         assert "Camellya" not in direct_sys
         assert "Midnight Rangers" not in direct_sys
         assert "data-tag" not in direct_sys
@@ -767,7 +766,8 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     assert v1_tg_tr.status_code == 200
     assert v1_tg_tr.json()["protected_used"] is True
     assert all(
-        DOMAIN_KNOWLEDGE_HEADER not in item["messages"][0]["content"] for item in v1_prompts
+        term not in item["messages"][0]["content"] for item in v1_prompts
+        for term in ("Midnight Rangers", "Glacio")
     )
 
     # --- Phase 2: Core upgraded in-place to v2 (terms rev2 + matching knowledge.db) ---
@@ -832,7 +832,7 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     assert len(v2_prompts) == 3
     for idx, prompt_payload in enumerate(v2_prompts):
         sys_text = prompt_payload["messages"][0]["content"]
-        assert DOMAIN_KNOWLEDGE_HEADER in sys_text, f"client #{idx} missing KB block"
+        assert "<wuwa_glossary>\n" in sys_text, f"client #{idx} missing KB block"
         assert "Midnight Rangers" in sys_text
         assert "Glacio" in sys_text
 
@@ -993,7 +993,7 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
 
     def _llm_handler(request: httpx.Request) -> httpx.Response:
         payload = json.loads(request.content)
-        user_msg = payload["messages"][1]["content"]
+        user_msg = translation_source(payload["messages"][1]["content"])
         return httpx.Response(
             200, json={"choices": [{"message": {"content": user_msg}}]}
         )
@@ -1041,7 +1041,7 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
     def _boom(*_args, **_kwargs):
         raise sqlite3.DatabaseError("simulated corrupt b-tree on translate")
 
-    monkeypatch.setattr(cached_reader, "query", _boom)
+    monkeypatch.setattr(cached_reader, "translation_lexicon", _boom)
 
     tr_resp = post(app, "/v1/translations", {"text": "夜归与守岸人正在调查今州。", "direction": "zh2en"}, token=token)
     assert tr_resp.status_code == 200, tr_resp.text
@@ -2104,7 +2104,7 @@ def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
         runtime.close()
 
 
-def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
+def test_knowledge_query_abstention_is_independent_of_soft_translation_references(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     terms_db = tmp_path / "terms.db"
@@ -2186,7 +2186,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert b_weak["abstained"] is True
     assert b_weak["decision_reason"] == "below_evidence_threshold"
 
-    # 5. POST /v1/translations keeps exact 5 default keys and injects 0 KB candidates on abstain.
+    # 5. POST /v1/translations keeps exact 5 default keys and offers the homograph as a labelled choice.
     tr_resp = post(
         app,
         "/v1/translations",
@@ -2196,4 +2196,4 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert tr_resp.status_code == 200
     assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert len(captured) == 1
-    assert DOMAIN_KNOWLEDGE_HEADER not in captured[0]["messages"][0]["content"]
+    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][0]["content"]

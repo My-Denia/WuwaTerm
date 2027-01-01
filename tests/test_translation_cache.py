@@ -6,7 +6,6 @@ import asyncio
 import shutil
 from functools import partial
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -30,21 +29,19 @@ from wuwaterm.application import (
     translate_protected_request_async,
     translate_request_async,
 )
-from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect
 from wuwaterm.knowledge_builder import EntitySpec
 from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
 from wuwaterm.translation_cache import (
-    DEFAULT_MAX_BYTES,
     TranslationCache,
     build_translation_cache_key,
 )
 from wuwaterm.translation_plan import canonical_json, sha256_bytes
 from wuwaterm_api.app import create_app
 from wuwaterm_api.auth import DeviceStore
-from tests.conftest import make_knowledge_db, make_terms_db, post, provenance
+from tests.conftest import make_knowledge_db, make_terms_db, post
 from wuwaterm_api.settings import (
     ApiConfigError,
     ApiSettings,
@@ -60,12 +57,6 @@ TERMS_RECORDS = (
 
 SOURCE_CHANGELIST = "300001"
 SOURCE_COMMIT = "commit-cache-v1"
-
-
-def _provenance(
-    commit: str = SOURCE_COMMIT, game_version: str = "2.4"
-) -> SourceProvenance:
-    return provenance(commit, game_version, changelist=SOURCE_CHANGELIST)
 
 
 def _create_terms_db(
@@ -127,119 +118,54 @@ def _ok_json(text: str) -> httpx.Response:
     return httpx.Response(200, json={"choices": [{"message": {"content": text}}]})
 
 
-def test_exact_hit_skips_upstream_llm_before_llm_call_and_budget(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def _translate(translator, job, cache, **kwargs):
+    translate = translate_protected_request_async if isinstance(job, ProtectedTranslationJob) else translate_request_async
+    return asyncio.run(translate(translator.service, translator, job, translation_cache=cache, **kwargs))
+
+
+def test_exact_hit_skips_upstream_llm_before_llm_call_and_budget(monkeypatch, tmp_path):
     _configure_llm(monkeypatch)
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
-
-    llm_calls = 0
-    guard_calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal llm_calls
-        llm_calls += 1
-        return _ok_json("Jinhsi gathered Astrite on the shore.")
-
-    translator = SentenceTranslator(
-        db_path,
-        llm_transport=httpx.MockTransport(handler),
-    )
-    service = translator.service
-    cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
+    now = 1000.0
+    cache = TranslationCache(ttl_seconds=30, clock=lambda: now)
     budget = LlmCallBudget(1)
+    answers = ["First translation.", "Fresh translation."]
+    guards = []
 
-    def before_llm_call() -> None:
-        nonlocal guard_calls
-        guard_calls += 1
+    def before_call():
+        guards.append(now)
         budget()
 
-    async def exercise() -> tuple[Any, Any]:
-        job = TranslationJob(text="今汐在岸边收集星声。")
-        first = await translate_request_async(
-            service,
-            translator,
-            job,
-            before_llm_call=before_llm_call,
-            translation_cache=cache,
-        )
-        second = await translate_request_async(
-            service,
-            translator,
-            job,
-            before_llm_call=before_llm_call,
-            translation_cache=cache,
-        )
-        return first, second
-
-    first, second = asyncio.run(exercise())
-    assert first.kind == KIND_LLM
-    assert second == first
-    assert llm_calls == 1
-    assert guard_calls == 1
-    assert budget.in_window() == 1
-    assert cache.stats()["hits"] == 1
-    assert cache.stats()["misses"] == 1
-    assert cache.stats()["entries"] == 1
-
-
-def test_ttl_expiration_evicts_and_triggers_retranslation(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
-    _configure_llm(monkeypatch)
-    db_path = tmp_path / "terms.db"
-    _create_terms_db(db_path)
-
-    now = 1000.0
-    llm_calls = 0
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        nonlocal llm_calls
-        llm_calls += 1
-        return _ok_json(f"Translation #{llm_calls}.")
-
     translator = SentenceTranslator(
-        db_path,
-        llm_transport=httpx.MockTransport(handler),
+        db_path, llm_transport=httpx.MockTransport(lambda _: _ok_json(answers.pop(0)))
     )
-    cache = TranslationCache(max_entries=16, ttl_seconds=30.0, clock=lambda: now)
-    job = TranslationJob(text="这是一句需要过期重译的文本。")
+    job = TranslationJob(text="今汐在岸边收集星声。")
+    first = _translate(translator, job, cache, before_llm_call=before_call)
+    assert first.kind == KIND_LLM and first.text == "First translation."
+    now += 29
+    assert _translate(translator, job, cache, before_llm_call=before_call) == first
+    assert guards == [1000.0]
+    assert budget.in_window() == 1
+    stats = cache.stats()
+    assert (stats["hits"], stats["misses"], stats["entries"]) == (1, 1, 1)
 
-    first = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
-    now = 1029.0
-    second = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
-    now = 1030.0  # monotonic() < expires_at fails at exact expiry
-    third = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
-
-    assert first.text == "Translation #1."
-    assert second.text == "Translation #1."
-    assert third.text == "Translation #2."
-    assert llm_calls == 2
+    # A hit must not extend the TTL. At exact expiry a new budget pays for a new answer.
+    now += 1
+    assert _translate(translator, job, cache, before_llm_call=LlmCallBudget(1)).text == "Fresh translation."
+    assert not answers
     assert cache.stats()["evictions"] == 1
 
 
 def test_lru_eviction_by_entries_and_4mib_byte_cap_and_oversized_entry_skip() -> None:
+    # The wrapper enforces entry count separately from the cachetools byte limit.
     cache_small = TranslationCache(max_entries=2, ttl_seconds=60.0)
-    assert cache_small.put("k1", text="one", to_chinese=False)
-    assert cache_small.put("k2", text="two", to_chinese=False)
+    for key in ("k1", "k2"):
+        assert cache_small.put(key, text=key, to_chinese=False)
     assert cache_small.get("k1") is not None  # refresh k1; k2 becomes LRU
     assert cache_small.put("k3", text="three", to_chinese=False)
     assert cache_small.get("k2") is None
-    assert cache_small.get("k1") is not None
-    assert cache_small.get("k3") is not None
+    assert all(cache_small.get(key) is not None for key in ("k1", "k3"))
     assert cache_small.stats()["evictions"] == 1
 
     # Single entry > 256 KiB is skipped without evicting existing entries.
@@ -255,7 +181,7 @@ def test_lru_eviction_by_entries_and_4mib_byte_cap_and_oversized_entry_skip() ->
     for idx in range(30):
         assert cache_default.put(f"item-{idx}", text=chunk_text, to_chinese=False)
     stats = cache_default.stats()
-    assert stats["bytes"] <= DEFAULT_MAX_BYTES
+    assert stats["bytes"] <= 4 * 1024 * 1024
     assert stats["entries"] < 30
     assert stats["evictions"] > 0
     assert cache_default.get("item-0") is None
@@ -287,20 +213,13 @@ def test_prompt_references_replay_matches_initial_response(
     cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
     job = TranslationJob(text="今汐造成冷凝伤害。")
 
-    async def run_once() -> tuple[Any, dict[str, Any]]:
+    def run_once():
         with collect_prompt_references() as collector:
-            outcome = await translate_request_async(
-                translator.service,
-                translator,
-                job,
-                translation_cache=cache,
-            )
-            snapshot = collector.snapshot()
-        projected = project_prompt_references(snapshot)
-        return outcome, projected
+            outcome = _translate(translator, job, cache)
+            return outcome, project_prompt_references(collector.snapshot())
 
-    out1, refs1 = asyncio.run(run_once())
-    out2, refs2 = asyncio.run(run_once())
+    out1, refs1 = run_once()
+    out2, refs2 = run_once()
 
     assert llm_calls == 1
     assert out1 == out2
@@ -311,12 +230,7 @@ def test_prompt_references_replay_matches_initial_response(
 
     # A request without include_prompt_references must not hit the snapshot-bearing entry
     # and must not reuse a non-reference cache entry for include_prompt_references=true.
-    out3 = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
-    assert out3 == out1
+    assert _translate(translator, job, cache) == out1
     assert llm_calls == 2
 
 
@@ -393,128 +307,36 @@ def test_cache_key_dimensions_and_privacy_invariants(
     )
 
     source = "今汐在测试缓存键唯一性。"
-    prepared = translator_a.prepare_text(source)
-    base_key = build_translation_cache_key(
-        translator_a,
-        request_kind="plain",
-        to_chinese=False,
-        retrieval_mode="auto",
-        include_prompt_references=False,
-        source_text=source,
-        prepared_text=prepared,
-        context=None,
+    key = partial(
+        build_translation_cache_key,
+        request_kind="plain", to_chinese=False, retrieval_mode="auto",
+        include_prompt_references=False, source_text=source, prepared_text=translator_a.prepare_text(source),
     )
-    assert len(base_key) == 64
-    assert all(ch in "0123456789abcdef" for ch in base_key)
-    assert "sk-secret" not in base_key
-    assert source not in base_key
-
-    # Rotating API key does not invalidate the cache key.
+    base_key = key(translator_a)
+    assert len(base_key) == 64 and all(ch in "0123456789abcdef" for ch in base_key)
+    assert "sk-secret" not in base_key and source not in base_key
     monkeypatch.setenv("WUWATERM_OPENAI_API_KEY", "sk-secret-two")
-    assert (
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        )
-        == base_key
-    )
+    assert key(translator_a) == base_key
 
-    # Every dimension change produces a distinct key.
     variants = [
-        # Direction
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=True,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        ),
-        # Terms DB identity
-        build_translation_cache_key(
-            translator_b,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        ),
-        # retrieval_mode: auto vs off
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        ),
-        # context is None vs empty TranslationContext()
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=TranslationContext(),
-        ),
-        # include_prompt_references
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=True,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        ),
+        base_key, key(translator_b), key(translator_a, to_chinese=True),
+        key(translator_a, retrieval_mode="off"), key(translator_a, context=TranslationContext()),
+        key(translator_a, include_prompt_references=True),
     ]
-    assert len(set(variants) | {base_key}) == len(variants) + 1
+    assert len(set(variants)) == len(variants)
 
-    # KB version change invalidates key when retrieval_mode != "off".
     _create_kb_db(kb_path, terms_db_revision=rev_a, gloss_suffix=" v2")
-    assert (
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        )
-        != base_key
-    )
-
-    # Model change invalidates key.
+    reloaded = key(translator_a)
+    assert reloaded != base_key
     monkeypatch.setenv("WUWATERM_OPENAI_MODEL", "model-v2")
-    assert (
-        build_translation_cache_key(
-            translator_a,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="auto",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        )
-        != base_key
+    assert key(translator_a) != reloaded
+
+
+def _plain_key(translator, source):
+    return partial(
+        build_translation_cache_key, translator, request_kind="plain", to_chinese=False,
+        retrieval_mode="off", include_prompt_references=False,
+        source_text=source, prepared_text=translator.prepare_text(source),
     )
 
 
@@ -532,20 +354,10 @@ def test_cache_key_separates_long_doc_ledger_anchor_fields(
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
     translator = SentenceTranslator(db_path)
-    source = "锁暝在等。"
-    prepared = translator.prepare_text(source)
+    plain = _plain_key(translator, "锁暝在等。")
 
     def key(anchor: DocumentAnchor) -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=TranslationContext(document_anchor=anchor),
-        )
+        return plain(context=TranslationContext(document_anchor=anchor))
 
     path = ("第三章 潮汐之下", "二、黑海岸会面")
     anchors = [
@@ -583,21 +395,7 @@ def test_cache_key_changes_with_dictionary_identity_and_matcher_revision(
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
     translator = SentenceTranslator(db_path)
-    source = "今汐在测试缓存键。"
-    prepared = translator.prepare_text(source)
-
-    def key() -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        )
-
+    key = _plain_key(translator, "今汐在测试缓存键。")
     base_key = key()
 
     # A new terms.db revision must not reuse translations cached under the old one.
@@ -621,21 +419,7 @@ def test_cache_key_tracks_zh_hant_without_a_metadata_refresh(
     db_path = tmp_path / "terms.db"
     _create_terms_db(db_path)
     translator = SentenceTranslator(db_path)
-    source = "今汐在测试繁中缓存键。"
-    prepared = translator.prepare_text(source)
-
-    def key() -> str:
-        return build_translation_cache_key(
-            translator,
-            request_kind="plain",
-            to_chinese=False,
-            retrieval_mode="off",
-            include_prompt_references=False,
-            source_text=source,
-            prepared_text=prepared,
-            context=None,
-        )
-
+    key = _plain_key(translator, "今汐在测试繁中缓存键。")
     base_key = key()
     snapshot = translator.service.snapshot()
     # With no Hant rows the digest is exactly the pre-Hant payload, so every
@@ -702,19 +486,11 @@ def test_errors_fallbacks_and_disabled_cache_never_cache(
     cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
     job = TranslationJob(text="这句第一次会失败。")
 
-    err_out = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
+    err_out = _translate(translator, job, cache)
     assert err_out.kind == KIND_ERROR
     assert cache.stats()["entries"] == 0
 
-    ok_out = asyncio.run(
-        translate_request_async(
-            translator.service, translator, job, translation_cache=cache
-        )
-    )
+    ok_out = _translate(translator, job, cache)
     assert ok_out.kind == KIND_LLM
     assert ok_out.text == "Recovered answer."
     assert cache.stats()["entries"] == 1
@@ -722,14 +498,8 @@ def test_errors_fallbacks_and_disabled_cache_never_cache(
 
     # 2. Dictionary fallback when LLM is not configured never enters cache.
     monkeypatch.delenv("WUWATERM_OPENAI_API_KEY", raising=False)
-    fallback_out = asyncio.run(
-        translate_request_async(
-            translator.service,
-            translator,
-            TranslationJob(text="今汐前往星声之地。"),
-            allow_dictionary_fallback=True,
-            translation_cache=cache,
-        )
+    fallback_out = _translate(
+        translator, TranslationJob(text="今汐前往星声之地。"), cache, allow_dictionary_fallback=True
     )
     assert fallback_out.kind == KIND_DICTIONARY_FALLBACK
     assert cache.stats()["entries"] == 1
@@ -741,14 +511,7 @@ def test_errors_fallbacks_and_disabled_cache_never_cache(
     assert not disabled_cache.put("k", text="v", to_chinese=False)
     assert disabled_cache.get("k") is None
     assert disabled_cache.stats()["entries"] == 0
-    asyncio.run(
-        translate_request_async(
-            translator.service,
-            translator,
-            TranslationJob(text="这句不应进入禁用缓存。"),
-            translation_cache=disabled_cache,
-        )
-    )
+    _translate(translator, TranslationJob(text="这句不应进入禁用缓存。"), disabled_cache)
     assert disabled_cache.stats()["entries"] == 0
     assert attempts == 3
 
@@ -806,16 +569,8 @@ def test_protected_translation_and_api_end_to_end_cache_and_settings(
         visible_segments=("你好 ", " 世界"),
         structures=(ProtectedStructure(original="<b>", visible_context=""),),
     )
-    p1 = asyncio.run(
-        translate_protected_request_async(
-            translator.service, translator, p_job, translation_cache=p_cache
-        )
-    )
-    p2 = asyncio.run(
-        translate_protected_request_async(
-            translator.service, translator, p_job, translation_cache=p_cache
-        )
-    )
+    p1 = _translate(translator, p_job, p_cache)
+    p2 = _translate(translator, p_job, p_cache)
     assert p1.kind == KIND_LLM
     assert p1.protected_used is True
     assert p2 == p1
@@ -882,11 +637,7 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text=fallback_text,
         fallback_to_plain=True,
     )
-    fb_out = asyncio.run(
-        translate_protected_request_async(
-            translator.service, translator, fb_job, translation_cache=cache
-        )
-    )
+    fb_out = _translate(translator, fb_job, cache)
     assert (fb_out.kind, fb_out.protected_used, fb_out.text) == (
         KIND_LLM,
         False,
@@ -896,11 +647,7 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
     assert llm_calls == 2
 
     # Subsequent healthy call with fallback_to_plain=True succeeds and caches.
-    ok_fb = asyncio.run(
-        translate_protected_request_async(
-            translator.service, translator, fb_job, translation_cache=cache
-        )
-    )
+    ok_fb = _translate(translator, fb_job, cache)
     assert ok_fb.protected_used is True
     assert cache.stats()["entries"] == 1
     assert llm_calls == 3
@@ -913,11 +660,7 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
         fallback_text=fallback_text,
         fallback_to_plain=False,
     )
-    strict_out = asyncio.run(
-        translate_protected_request_async(
-            translator.service, translator, strict_job, translation_cache=cache
-        )
-    )
+    strict_out = _translate(translator, strict_job, cache)
     assert strict_out.protected_used is True
     assert llm_calls == 4
     assert cache.stats()["entries"] == 2
@@ -926,31 +669,12 @@ def test_protected_fallback_to_plain_skips_cache_and_isolates_keys(
     # forced_to_chinese=None vs True must produce distinct keys even when
     # combined_visible resolves to the same direction (e.g. English visible text
     # paired with Chinese fallback_text).
-    auto_key = build_translation_cache_key(
-        translator,
-        request_kind="protected",
-        to_chinese=True,
-        retrieval_mode="auto",
-        include_prompt_references=False,
-        visible_segments=("Hello ", " world"),
-        visible_contexts=("",),
-        forced_to_chinese=None,
-        fallback_to_plain=True,
-        fallback_text="你好世界",
+    key = partial(
+        build_translation_cache_key, translator, request_kind="protected", to_chinese=True,
+        retrieval_mode="auto", include_prompt_references=False, visible_segments=("Hello ", " world"),
+        visible_contexts=("",), fallback_to_plain=True, fallback_text="你好世界",
     )
-    forced_key = build_translation_cache_key(
-        translator,
-        request_kind="protected",
-        to_chinese=True,
-        retrieval_mode="auto",
-        include_prompt_references=False,
-        visible_segments=("Hello ", " world"),
-        visible_contexts=("",),
-        forced_to_chinese=True,
-        fallback_to_plain=True,
-        fallback_text="你好世界",
-    )
-    assert auto_key != forced_key
+    assert key(forced_to_chinese=None) != key(forced_to_chinese=True)
 
 
 @pytest.mark.parametrize("protected", [False, True])
@@ -970,24 +694,13 @@ def test_a_translation_short_of_paragraphs_is_delivered_but_not_cached(
     )
     cache = TranslationCache(max_entries=16, ttl_seconds=60.0)
 
+    job = (
+        ProtectedTranslationJob(visible_segments=(source,), structures=(), forced_to_chinese=True)
+        if protected else TranslationJob(text=source, forced_to_chinese=True)
+    )
+
     def run() -> str:
-        if protected:
-            outcome = translate_protected_request_async(
-                translator.service,
-                translator,
-                ProtectedTranslationJob(
-                    visible_segments=(source,), structures=(), forced_to_chinese=True
-                ),
-                translation_cache=cache,
-            )
-        else:
-            outcome = translate_request_async(
-                translator.service,
-                translator,
-                TranslationJob(text=source, forced_to_chinese=True),
-                translation_cache=cache,
-            )
-        return asyncio.run(outcome).text
+        return _translate(translator, job, cache).text
 
     assert run() == short
     assert cache.stats()["entries"] == 0
