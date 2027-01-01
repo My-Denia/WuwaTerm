@@ -459,15 +459,16 @@ fn range_keys_are_occurrence_specific_even_across_external_crossings() {
     verify(&doc, &mut s, shifted.clone());
     assert_eq!(s.review_keys_for_ranges(&shifted)[0], keys[1]);
     let (doc, mut s) = opened(
-        json!({"op":"open","key":KEY,"source":"甲乙丙","target":"ABC",
+        json!({"op":"open","key":KEY,"source":"甲乙丙丁","target":"ABCD",
         "alignments":[{"source":{"start":0,"end":1},"target":{"start":2,"end":3}},
                       {"source":{"start":1,"end":2},"target":{"start":1,"end":2}},
-                      {"source":{"start":2,"end":3},"target":{"start":0,"end":1}}]}),
+                      {"source":{"start":2,"end":3},"target":{"start":0,"end":1}},
+                      {"source":{"start":3,"end":4},"target":{"start":3,"end":4}}]}),
     );
     verify(
         &doc,
         &mut s,
-        vec![[[1, 2], [1, 2]], [[0, 2], [0, 3]], [[0, 3], [0, 3]]],
+        vec![[[1, 2], [1, 2]], [[0, 2], [0, 3]], [[0, 3], [0, 3]], [[3, 4], [3, 4]]],
     );
 }
 
@@ -629,4 +630,73 @@ fn navigation_uses_each_sides_order_across_moving_gaps() {
             json!({"op":"edit","edits":[{"side":side,"start":at,"end":at,"text":"🌙abcdef"}]}),
         );
     }
+}
+
+#[test]
+fn paste_and_loose_target_edits_round_trip_without_borrowing_links() {
+    for (input, edit) in [
+        (
+            repeated(2),
+            json!({"side":"target","start":0,"end":5,"text":"AB\nAB","pasted":true}),
+        ),
+        (
+            json!({"op":"open","key":KEY,"source":"甲乙","target":"AB"}),
+            json!({"side":"target","start":0,"end":2,"text":""}),
+        ),
+        (
+            json!({"op":"open","key":KEY,"source":"甲乙","target":"AB"}),
+            json!({"side":"target","start":0,"end":1,"text":"C"}),
+        ),
+    ] {
+        let (mut doc, mut s) = opened(input);
+        let original = doc.clone();
+        run(&mut doc, &mut s, json!({"op":"edit","edits":[edit]}));
+        s.undo().unwrap();
+        check(&original, &mut s);
+        s.redo().unwrap();
+        check(&doc, &mut s);
+    }
+}
+
+#[test]
+fn moving_repeated_targets_survives_an_intervening_correction() {
+    let (mut doc, mut s) = opened(repeated(3));
+    let original = doc.clone();
+    for edit in [
+        json!({"side":"target","start":0,"end":3,"text":"","transfer":"move"}),
+        json!({"side":"target","start":1,"end":1,"text":"!"}),
+        json!({"side":"target","start":6,"end":6,"text":"\nAB","transfer":"move"}),
+    ] {
+        run(&mut doc, &mut s, json!({"op":"edit","edits":[edit]}));
+    }
+    assert_eq!(s.unit_stats().linked, 3);
+    for _ in 0..3 {
+        s.undo().unwrap();
+    }
+    check(&original, &mut s);
+}
+
+#[test]
+fn an_edit_before_detached_protection_moves_it_and_undo_restores_it() {
+    let (mut doc, mut s) = opened(json!({"op":"open","key":KEY,"source":"甲","target":"A\n\nB"}));
+    let entries = read(&doc, json!({"op":"protection"}));
+    run(
+        &mut doc,
+        &mut s,
+        json!({"op":"restore_protection","entries":[entries[1]]}),
+    );
+    let original = doc.clone();
+    run(
+        &mut doc,
+        &mut s,
+        json!({"op":"edit","edits":[
+            {"side":"target","start":0,"end":0,"text":"X\n\n"}
+        ]}),
+    );
+    let protected = |session: &ManuscriptSession| {
+        serde_json::from_str::<Value>(&session.protection(None, false, false).unwrap()).unwrap()
+    };
+    assert_eq!(protected(&s), read(&doc, json!({"op":"protection"})));
+    s.undo().unwrap();
+    assert_eq!(protected(&s), read(&original, json!({"op":"protection"})));
 }

@@ -48,7 +48,6 @@ from .lookup import (
     LocalizedTermsUnavailableError as LocalizedTermsUnavailableError,
     ReviewSnapshot,
     TermService,
-    dictionary_revision as _dictionary_revision,
     preferred_exact_entry,
 )
 from .models import LocalizedMatchKind as LocalizedMatchKind, LookupCandidate
@@ -1731,17 +1730,7 @@ def dictionary_identity(service: TermService) -> DictionaryIdentity:
 
     Excludes filesystem paths, credentials and chat identifiers.
     """
-    getter = getattr(service, "dictionary_identity", None)
-    if callable(getter):
-        return getter()
-    snapshot = service.review_snapshot()
-    return DictionaryIdentity(
-        revision=_dictionary_revision(snapshot.entries),
-        schema_version=snapshot.metadata.get("schema_version"),
-        source_commit=snapshot.metadata.get("source_commit"),
-        source_game_version=snapshot.metadata.get("source_game_version"),
-        term_count=snapshot.term_count,
-    )
+    return service.dictionary_identity()
 
 
 def probe_database(service: TermService) -> bool:

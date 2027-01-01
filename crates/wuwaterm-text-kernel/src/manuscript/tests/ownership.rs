@@ -1294,6 +1294,11 @@ fn clearing_an_uncertain_import_frees_the_same_units_but_not_omissions() {
             .iter()
             .all(|r| r["fillable"] == false)
     );
+    let partial = change(&d, json!({"op":"edit","edits":[
+        {"side":"target","start":0,"end":2,"text":""}
+    ]}));
+    let remaining = read(&partial, json!({"op":"memory"}));
+    assert!(remaining.as_array().unwrap().iter().all(|row| row["fillable"] == false));
     for text in ["", "\n "] {
         let empty = change(
             &d,
@@ -2250,4 +2255,45 @@ fn unit_stats_tracks_origins_and_counts_accurately() {
             "target_non_ws_chars": 3,
         })
     );
+}
+
+#[test]
+fn paragraph_breaks_keep_single_crlf_inside_the_paragraph() {
+    let body = super::Rope::from_str("A\r\nB\r\n\r\nC");
+    assert_eq!(super::rows(&body, [0, 9], true), vec![[0, 4], [8, 9]]);
+}
+
+#[test]
+fn a_new_machine_translation_supersedes_omission_without_losing_identity() {
+    let omitted = change(
+        &open("甲", ""),
+        json!({"op":"align","action":"omit",
+        "pairs":[{"source":{"start":0,"end":1},"target":null}]}),
+    );
+    let before = read(&omitted, json!({"op":"memory"}));
+    let translated = change(
+        &omitted,
+        json!({"op":"replace_target","target":"A",
+        "units":[{"start":0,"end":1,"left":0,"right":1,"drafted":true,"baseline":"A"}]}),
+    );
+    let after = read(&translated, json!({"op":"memory"}));
+    assert_eq!(after[0]["id"], before[0]["id"]);
+    assert_eq!(after[0]["origin"], "machine");
+    assert_eq!(plan(&translated)["omitted"], json!([]));
+}
+
+#[test]
+fn replacing_a_multiline_source_with_the_same_words_keeps_the_machine_link() {
+    let doc = change(
+        &open("A\nB", ""),
+        json!({"op":"replace_target","target":"甲乙",
+        "units":[{"start":0,"end":3,"left":0,"right":2,"drafted":true}]}),
+    );
+    let joined = change(
+        &doc,
+        json!({"op":"edit","edits":[
+            {"side":"source","start":0,"end":3,"text":"AB"}
+        ]}),
+    );
+    assert_eq!(plan(&joined)["done"][0]["target"], "甲乙");
 }

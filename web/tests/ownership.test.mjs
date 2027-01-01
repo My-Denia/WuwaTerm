@@ -7,7 +7,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { documentRequest } from '../lib/document-plan.ts';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
-import { Document, land_over, mark, plan, translation_of } from '../lib/ownership.ts';
+import { Document, edit, land_over, mark, plan, translation_of } from '../lib/ownership.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
@@ -81,6 +81,9 @@ test('a segment translated again replaces only its own pair, counted in code poi
 test('identical replies report their own insertion point in scalar coordinates', () => {
   const source = '甲乙';
   let doc = mark(Document.seed(source), 1);
+  for (const [start, end] of [[-1, 1], [1, 1], [1, 3]]) {
+    assert.equal(land_over(doc, 1, source, start, end, 'invalid'), null);
+  }
   for (let index = 0; index < 2; index++) {
     const result = land_over(doc, 1, source, index, index + 1, '🐋');
     assert.equal(result.at, index);
@@ -88,4 +91,19 @@ test('identical replies report their own insertion point in scalar coordinates',
     doc = result.document;
   }
   assert.equal(doc.target, '🐋🐋');
+});
+
+test('pasting a second occurrence and editing its neighbour undo together', () => {
+  const before = Document.seed('甲', 'A', [{ start: 0, end: 1, left: 0, right: 1, drafted: true }]);
+  const after = edit(before, [
+    { side: 'target', start: 1, end: 1, text: '\nA', pasted: true },
+    { side: 'target', start: 0, end: 1, text: 'B' },
+  ]);
+  assert.equal(after.target, 'B\nA');
+  before.restore();
+  assert.equal(before.query({ op: 'text', side: 'target' }), 'A');
+  assert.equal(plan(before).done[0].origin, 'machine');
+  after.restore();
+  assert.equal(after.query({ op: 'text', side: 'target' }), 'B\nA');
+  after.free();
 });

@@ -4,6 +4,8 @@ import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { longFromWorkfile } from '../lib/long-review.ts';
+import { emptySemantic } from '../lib/semantic-state.js';
 import { serializeWorkfile } from '../lib/manuscript.js';
 import { formatsEnvelopeKey } from '../lib/kernel-sessions.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
@@ -651,5 +653,22 @@ test('WorkbenchController unifies Subtitle QA freshness, invalidates in-flight p
   assert.equal(zhQa.findings.some(f => f.code === 'cps_exceeded'), true, '18 CPS must be flagged after switching direction to zh');
   assert.equal(currentSubtitleQaView(dirDoc.getSnapshot()).status, 'ready');
   dirDoc.dispose();
+  doc.dispose();
+});
+
+test('switching clean CSV columns still asks before discarding long review history', async () => {
+  const file = JSON.parse(readFileSync(new URL('../contracts/manuscript-v3/valid-v3-all-parts.json', import.meta.url), 'utf8'));
+  const { source, target, envelope } = await parseCsv('source,note\n今汐,开场\n', 'lines.csv');
+  const draft = { source, target, direction: 'en', alignments: null };
+  const long = longFromWorkfile({ ...file, ...draft });
+  assert.ok(long.history.length > 0);
+  const doc = createWorkbenchController();
+  doc.replaceWithWorkfile({
+    draft, structuredFormat: envelope, semantic: { ...emptySemantic(), long },
+    choices: [], reports: [], importedBody: null,
+  });
+  assert.equal((await doc.setStructuredCsvColumns(1, -1)).status, 'needs_confirm');
+  assert.equal(doc.getSnapshot().draft.source, source);
+  assert.deepEqual(doc.getSnapshot().semantic.long.history, long.history);
   doc.dispose();
 });

@@ -303,6 +303,20 @@ def test_projection_ordering_and_truncation():
     assert [item["id"] for item in b_ceil["findings"][:20]] == [f.id for f in judged20]
 
 
+def test_byte_budget_trims_evidence_before_losing_the_only_finding():
+    finding = _synthetic_finding(
+        0, VERDICT_CONFLICT, None, sources=2, pad=REVIEW_MAX_JSON_BYTES // 2
+    )
+    later = _synthetic_finding(1, VERDICT_VERIFIED, None)
+    for findings in ([finding], [finding, later]):
+        body = project_review_report(_synthetic_report(findings), REQUEST_ID)
+        (kept,) = body["findings"]
+        assert body["truncated"] is (len(findings) == 2)
+        assert kept["id"] == finding.id and kept["candidates_truncated"] is True
+        assert len(kept["candidates"][0]["sources"]) == 1
+        assert len(_projection_bytes(body)) <= REVIEW_MAX_JSON_BYTES
+
+
 def _http_review(app, token, source, target, *, features, direction="en", extra=None):
     headers = {"X-WuwaTerm-Matcher-Basis": "1"}
     if features is not None:
