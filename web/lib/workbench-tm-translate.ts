@@ -573,12 +573,17 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
   installPlan(host, built.plan);
-  const serial = host.commit({
-    ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d, false, built.plan.group) } : {}),
-    remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
-  });
-  if (serial !== null) built.plan.serials.push(serial);
-  beginTranslateBatch(host, built);
+  try {
+    const serial = host.commit({
+      ...(built.plan.kind === 'blank' && d.target ? { draft: emptyTranslation(d, false, built.plan.group) } : {}),
+      remember: true, notice: null, extraPatch: () => ({ tmReceipt: null }),
+    });
+    if (serial !== null) built.plan.serials.push(serial);
+    beginTranslateBatch(host, built);
+  } catch (error) {
+    built.plan.group.end?.();
+    throw error;
+  }
 }
 
 async function startIncrementalTmTranslateRun(
@@ -900,7 +905,7 @@ async function startIncrementalTmTranslateRun(
     beginTranslateBatch(host, built);
     return true;
   } finally {
-    if (host.rt.translateRun?.group !== group) group.end?.();
+    if (host.rt.translateRun?.group !== group || !isRunActive(host.getState().run)) group.end?.();
     if (preview && !sameSession(preview, host.getState().draft)
       && !(host.rt.translateRun?.staged && sameSession(preview, host.rt.translateRun.staged.draft))) {
       releaseDocument(preview);

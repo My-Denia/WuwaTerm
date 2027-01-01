@@ -512,7 +512,7 @@ test('52 typed characters use one native step and pending imports release their 
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
   const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
-  assert.deepEqual(operations.filter(op => ['edit', 'info', 'unit_stats'].includes(op)), Array(MAX_UNDO + 2).fill('edit'));
+  assert.deepEqual(operations, Array(MAX_UNDO + 2).fill('edit'));
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
   assert.equal(first.step, current().step);
@@ -553,11 +553,16 @@ test('typing at the end of a packed unit invalidates its window without reading 
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
   const session = documentOf(draft).session;
   const request = t.mock.method(session, 'request');
+  const cold = long.records[32];
+  const choices = cold.choices;
+  let reads = 0;
+  Object.defineProperty(cold, 'choices', { get() { reads++; return choices; } });
   spliceIn(doc, { side: 'target', start: 302, end: 302, replacement: 'x' });
   const after = doc.getSnapshot();
   assert.deepEqual(documentOf(after.draft).review.changed_windows, [1]);
   assert.equal(after.semantic.long.records[1].status, 'pending');
-  assert.equal(after.semantic.long.records[32], long.records[32]);
+  assert.equal(after.semantic.long.records[32], cold);
+  assert.equal(reads, 0);
   for (const { arguments: [action] } of request.mock.calls) {
     assert.ok(!['undo', 'undo_to', 'redo', 'review_map', 'review_positions'].includes(action.op));
     if (action.op === 'review_slice') assert.ok(action.to <= 32);

@@ -164,7 +164,8 @@ export function editText(
     && now - typing.at <= TYPING_COALESCE_MS && top?.serial === typing.serial && !top.replacedDocument;
   // Native typing coalesces exact insertions. Free edits and backspaces
   // need an explicit group to keep the UI and native journals in lockstep.
-  const group = adjacent ? documentOf(from).owner.group : single && (!typed || splice.oldEnd !== splice.start) ? {} : undefined;
+  const continuing = adjacent ? documentOf(from).owner.group : undefined;
+  const group = continuing ?? (single && (!typed || splice.oldEnd !== splice.start) ? {} : undefined);
   transaction.apply(group ?? !!adjacent);
   const canCoalesce = adjacent && documentOf(next).step === documentOf(from).step;
   let history = state.history;

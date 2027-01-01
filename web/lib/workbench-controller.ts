@@ -485,6 +485,11 @@ export class WorkbenchController {
     }
     if (!changed) return;
     const next = { ...prev, ...patch };
+    // A run can span multiple partial streams and automatic quota waits.
+    // End its step before listeners can edit or undo a stopped run.
+    if (prev.run.kind === 'translate' && next.run !== prev.run && (next.run.kind !== 'translate' || !isRunActive(next.run))) {
+      this.rt.translateRun?.group.end?.();
+    }
     if (next.draft !== prev.draft || next.semantic.long.records !== prev.semantic.long.records) {
       captureChoiceBases(next.draft, next.semantic.long);
     }
@@ -749,16 +754,7 @@ export class WorkbenchController {
 
   private executeRunItem(kind: RunKind, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void> {
     if (kind === 'term') return sendTerm(this.host, item, signal, generation, epoch);
-    if (kind === 'translate') {
-      const group = this.rt.translateRun?.group;
-      const close = () => group?.end?.();
-      signal.addEventListener('abort', close, { once: true });
-      return sendTranslate(this.host, item, signal, generation, epoch).finally(() => {
-        signal.removeEventListener('abort', close);
-        // A partial response can dispatch its continuation synchronously.
-        if (this.rt.runAbort?.signal === signal) close();
-      });
-    }
+    if (kind === 'translate') return sendTranslate(this.host, item, signal, generation, epoch);
     return sendSemantic(this.host, item, signal, generation, epoch);
   }
 

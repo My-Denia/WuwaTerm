@@ -2034,6 +2034,9 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
     await waitUntil(() => doc.getSnapshot().run.items[0].status === 'queued', 500);
     const { run, draft, segmentDraft } = doc.getSnapshot();
     assert.deepEqual([run.phase, run.stopCode, run.progress.done, draft.target, segmentDraft], ['paused', stopCode, 1, 'EN 第一段\n\n', null]);
+    const session = documentOf(draft).session;
+    session.beginGroup();
+    session.endGroup();
     doc.resumeRun();
     await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
     assert.equal(doc.getSnapshot().draft.target, 'EN 第一段\n\nEN 第二段');
