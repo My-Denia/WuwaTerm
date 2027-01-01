@@ -7,6 +7,26 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.24 - 2027-01-01
+
+- Upgrades from 1.0.22 or 1.0.23 reuse both verified 4.0.0 databases
+  without rebuilding them.
+- Native wheel 0.4.28 removes the stateless manuscript bindings (#1077).
+  Rust now uses one ordered manuscript for editing, history and review
+  in `ManuscriptSession`, cutting 1,002 lines of production Rust (#1079).
+  On generated manuscripts of 3,200–10,000 units, JSON open time fell
+  28–30% and consecutive inserts at the start took 36–37% less time per
+  edit. Random inserts were slower (0.0068 to 0.0154 ms at 10,000 units).
+- Use `step_unit` for direct unit navigation and `begin_group`/`end_group`
+  to undo a batch as one transaction. Each edit returns `step.info` and
+  `step.stats` inline (#1079).
+- Incremental review now handles whitespace at window boundaries,
+  replacements spanning windows and splits or merges of adjacent units
+  (#1080).
+- Standalone Core and the installer pin Web 1.1.18 (`63c4959c`).
+  The workbench uses the WASM session to undo a continuous translation
+  in one step even when it spans more than 50 segments (#1081, #1082).
+
 ## 1.0.23 - 2027-01-01
 
 - Upgrading from 1.0.22 reuses both verified 4.0.0 databases. With
