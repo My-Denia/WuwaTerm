@@ -2,10 +2,11 @@
 // count limits at their exact edges, canonical round trips, and the literal reference matcher.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { hash } from 'node:crypto';
+import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { buildFiles, buildGenerated } from '../scripts/build-termbase-v1-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 import {
   MATCH_SPANS_PER_ENTRY, MATCH_TEXT_LIMIT, MAX_TERMBASE_BYTES, MAX_TERMBASE_ENTRIES, TERMBASE_ERROR_CODES, TermbaseError,
@@ -18,14 +19,18 @@ import {
 
 const ROOT = join(process.cwd(), 'contracts', 'termbase-v1');
 const schema = JSON.parse(readFileSync(join(ROOT, 'schema.json'), 'utf8'));
-const cases = JSON.parse(readFileSync(join(ROOT, 'cases.json'), 'utf8'));
+const index = readFileSync(join(ROOT, 'cases.json'));
+const cases = JSON.parse(index.toString('utf8'));
 const read = name => readFileSync(join(ROOT, 'fixtures', name));
 const codeOf = fn => { try { fn(); } catch (error) { assert.ok(error instanceof TermbaseError, String(error)); return error.code; } return null; };
 
-test('the committed fixtures and the generated types match their sources', () => {
-  execFileSync(process.execPath, ['scripts/build-termbase-v1-fixtures.mjs'], { cwd: process.cwd(), stdio: 'pipe' });
+test('cases.json indexes the frozen fixture bytes and the generated types match the schema', () => {
+  const names = [...cases.valid, ...cases.invalid].map(item => item.file).sort();
+  assert.deepEqual(readdirSync(join(ROOT, 'fixtures')).sort(), names);
+  // Even a byte change that produces the same refusal code can invalidate a malformed input.
+  const digests = [index, ...names.map(read)].map(bytes => hash('sha256', bytes));
+  assert.equal(hash('sha256', digests.join('')), '52f4074359915e2ef74a42572508115f5e05b28f2fb7db5e0d0ecd6e70ad56f3');
   execFileSync(process.execPath, ['scripts/generate-contract-types.mjs', '--check'], { cwd: process.cwd(), stdio: 'pipe' });
-  assert.equal(buildFiles().size, cases.valid.length + cases.invalid.length + 1);
 });
 
 test('the contract constants, error codes and limits agree across schema, cases and reader', () => {
@@ -80,23 +85,33 @@ test('every invalid fixture is refused with its own code, and the schema agrees 
   }
 });
 
+// Only the four large boundary cases are built in memory, independently of the writer under test.
+function boundaryFixture(name) {
+  const spec = cases.generated.find(item => item.file === name);
+  const sample = JSON.parse(read('valid-one-entry.json').toString('utf8'));
+  const entries = Array.from({ length: spec.count ?? cases.limits.entries }, (_, i) => ({
+    ...sample.entries[0], id: `tb-${String(i + 1).padStart(4, '0')}`, source: `term ${i + 1}`,
+    target: `译名${i + 1}`, direction: i % 2 ? 'zh' : 'en', note: 'n'.repeat(100),
+  }));
+  const text = JSON.stringify({ ...sample, entries }, null, 2) + '\n';
+  return spec.kind === 'bytes' ? padContent(text, spec.bytes) : text;
+}
+
 test('2,000 entries read; 2,001 are refused', () => {
-  const spec = name => cases.generated.find(g => g.file === name);
-  const ok = buildGenerated(spec('valid-2000-entries.json'));
+  const ok = boundaryFixture('valid-2000-entries.json');
   assert.equal(parseTermbaseText(ok).entries.length, 2000);
   assert.equal(serializeTermbase(parseTermbaseText(ok)), ok);
-  assert.equal(codeOf(() => parseTermbaseText(buildGenerated(spec('invalid-2001-entries.json')))), 'termbase_too_many_entries');
+  assert.equal(codeOf(() => parseTermbaseText(boundaryFixture('invalid-2001-entries.json'))), 'termbase_too_many_entries');
   const many = parseTermbaseText(ok);
   many.entries.push({ ...many.entries[0], id: 'extra' });
   assert.equal(codeOf(() => serializeTermbase(many)), 'termbase_too_many_entries');
 });
 
 test('exactly 1,048,576 bytes read; one byte more is refused before decoding', () => {
-  const spec = name => cases.generated.find(g => g.file === name);
-  const edge = Buffer.from(buildGenerated(spec('valid-exactly-1-mib.json')));
+  const edge = Buffer.from(boundaryFixture('valid-exactly-1-mib.json'));
   assert.equal(edge.byteLength, 1_048_576);
   assert.equal(parseTermbaseBytes(edge).entries.length, 2000);
-  const over = Buffer.from(buildGenerated(spec('invalid-1-mib-plus-1.json')));
+  const over = Buffer.from(boundaryFixture('invalid-1-mib-plus-1.json'));
   assert.equal(over.byteLength, 1_048_577);
   assert.equal(codeOf(() => parseTermbaseBytes(over)), 'termbase_too_large');
   // The limit is on bytes, not characters: an oversize file is refused even when its text would parse.
