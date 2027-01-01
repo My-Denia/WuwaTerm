@@ -7,6 +7,21 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.26 - 2027-01-01
+
+- Native wheel 0.4.29 keeps manually cleared CSV and TSV translations
+  empty on export. Reopening the file leaves those rows available for
+  translation (#1090).
+- Standalone Core and the installer pin Web 1.1.20 (`e1533654`). The
+  workbench preserves entry boundaries even in short CSV, TSV, SRT and
+  JSON files (#1088). Its updated WASM kernel includes the same export
+  fix (#1092). Only one previous manuscript retains a full edit journal
+  when switching files (#1091).
+- Runtime and builder images reuse the same verified native wheel.
+  Recovery tests now cover the full source length, including trailing
+  whitespace (#1091).
+- The self-host installer defaults to Telegram 0.20.12.
+
 ## 1.0.25 - 2027-01-01
 
 - Docker Compose checks `/healthz` every 60 seconds with Bash `/dev/tcp`,

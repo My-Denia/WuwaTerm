@@ -703,3 +703,8 @@ Sites 第 69 版使用提交 b0311284，源码与 [Web 1.0.7](https://github.com
 - [Telegram 0.20.11](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.11)（`c02dea4d`）已在生产环境上线。长轮询等待时间为 30 秒，静默期间实测写入 0 B。
 - [Windows 1.1.16](https://github.com/My-Denia/WuwaTerm-Windows/releases/tag/v1.1.16)（`1cea3a4f`）内置 Core 1.0.25、本地 Web 1.1.19 和原生编辑内核 0.4.28。从 1.1.13、1.1.14 或 1.1.15 升级可沿用已更新的 4.0.0 双库。新装且没有词库时，仍需在「查词」页下载并准备词库。
 - 已核对四个发布标签指向的提交，并逐一下载核验 [26 个发布资产](../contracts/products.json)的文件名、大小和 SHA-256（Core 10 个、Web 9 个、Windows 3 个、Telegram 4 个）。
+
+## 2027-01-01 Web 1.1.20 和 Telegram 0.20.12 上线
+
+- 公共站于 `2027-01-01T06:56:52Z` 上线 [Web 1.1.20](https://github.com/My-Denia/WuwaTerm/releases/tag/web-v1.1.20)（`e1533654`）。Sites 第 85 版部署回执为 `appgdep_6b374e2deff08191ac31d4b04f45d82f`，31 个站点资产均返回 HTTP 200，哈希校验全部通过。
+- [Telegram 0.20.12](https://github.com/My-Denia/WuwaTerm-Telegram/releases/tag/v0.20.12)（`dc1e3da1`）已在生产环境上线，连接 Core 1.0.25。
