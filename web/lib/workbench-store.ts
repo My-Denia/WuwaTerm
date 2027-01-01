@@ -2,7 +2,7 @@
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
 import { hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
-import type { HistoryGroup } from './ownership.ts';
+import type { HistoryGroup, Splice } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -39,7 +39,7 @@ import { stripWire } from './wire-schema.js';
 import { semanticWorkfileParts } from './workbench-persistence.ts';
 import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
-  FormatEnvelopeV6, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceRecord, PromptReferencesData,
+  FormatEnvelopeV6, LineEnding, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceRecord, PromptReferencesData,
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
   TmRunReceipt, Undo,
 } from './workbench-model.ts';
@@ -130,6 +130,10 @@ export function currentSubtitleQaView(
  */
 export const PRECEDENTS_DEFAULT_ON = true;
 
+export const detectEol = (text: string): LineEnding => (text.includes('\r\n') ? '\r\n' : '\n');
+export const toLf = (text: string): string => (text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n'));
+export const applyEol = (text: string, eol: LineEnding): string => (eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text);
+
 export const chars = (text: string) => Array.from(text);
 export const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
 export const sliceEquals = (text: string, span: Span | null) => !!span && slice(chars(text), span.start, span.end) === span.text;
@@ -138,12 +142,14 @@ export const sliceEquals = (text: string, span: Span | null) => !!span && slice(
  * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
  * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
  */
-export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint; splices?: DraftEditSplices };
+export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
 export function undoEntry(state: WorkbenchSnapshot, serial: number | undefined, replacedDocument = false): UndoEntry {
-  const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical } = state;
+  const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = state;
   return {
     draft, choices, imported, semantic, serial, formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles.map(profile => ({ ...profile })),
+    sourceEol,
+    targetEol,
     ...(replacedDocument ? { reports, replacedDocument, structuredFormat, importedCanonical, downloadedCanonical } : {}),
   };
 }
@@ -259,6 +265,9 @@ export type WorkbenchControllerOptions = {
 
 export type WorkbenchSnapshot = {
   draft: Draft;
+  /** Document-level plain-text line ending remembered from import/paste; editor buffer stays LF-only. */
+  sourceEol: LineEnding;
+  targetEol: LineEnding;
   choices: Choice[];
   imported: Choice[];
   reports: Snapshot[];
@@ -288,7 +297,7 @@ export type WorkbenchSnapshot = {
   sourceRevision: number;
   targetRevision: number;
   /** Only for projecting a command into a still-mounted editor. Never saved. */
-  editorWrite?: { base: Draft; edits: DraftEditSplices; undo?: boolean };
+  editorSplices?: { base: Draft; edits: readonly Splice[] };
   resetSignal: number;
   documentEpoch: number;
   generation: number;
@@ -382,6 +391,7 @@ export type TranslateRunPlan = {
 export type CompositionState = {
   side: 'source' | 'target';
   base: Draft;
+  range?: { start: number; oldEnd: number };
   semantic: SemanticState;
   mapped: SemanticState | null;
 };

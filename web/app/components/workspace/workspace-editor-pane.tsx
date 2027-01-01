@@ -4,7 +4,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
 import { documentOf, hasDocument } from '../../../lib/draft-ownership';
-import { spanAt } from '../../../lib/editor-coords';
+import { spanAt } from '../../../lib/text-offsets.js';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
 import { semanticMsg } from '../../../lib/semantic-messages';
@@ -53,7 +53,7 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   resetSignal: s.resetSignal,
   sourceRevision: s.sourceRevision,
   targetRevision: s.targetRevision,
-  editorWrite: s.editorWrite,
+  editorSplices: s.editorSplices,
   documentPromptReference: s.documentPromptReference,
 });
 
@@ -815,8 +815,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             id="review-source"
             labelledBy="review-source-label"
             value={source}
-            write={snapshot.editorWrite?.edits.source && {
-              base: snapshot.editorWrite.base.source, edits: snapshot.editorWrite.edits.source, undo: snapshot.editorWrite.undo,
+            resetSignal={snapshot.resetSignal}
+            splices={snapshot.editorSplices && {
+              base: snapshot.editorSplices.base.source, edits: snapshot.editorSplices.edits.filter(e => e.side === 'source'),
             }}
             rows={6}
             placeholder={quick ? m.translation.placeholder : target ? m.review.sourcePlaceholder : m.review.emptyGuide}
@@ -861,8 +862,9 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
             id="review-target"
             labelledBy="review-target-label"
             value={target}
-            write={snapshot.editorWrite?.edits.target && {
-              base: snapshot.editorWrite.base.target, edits: snapshot.editorWrite.edits.target, undo: snapshot.editorWrite.undo,
+            resetSignal={snapshot.resetSignal}
+            splices={snapshot.editorSplices && {
+              base: snapshot.editorSplices.base.target, edits: snapshot.editorSplices.edits.filter(e => e.side === 'target'),
             }}
             rows={6}
             placeholder={quick ? m.translation.idlePlaceholder : m.review.targetPlaceholder}

@@ -112,7 +112,8 @@ test('CM6 local incremental edits (including multi-change and CRLF) remap alignm
   await expect(paired(page)).toHaveCount(2);
 
   const saved = JSON.parse((await downloadFrom(page, m.review.save)).text);
-  expect(saved.source).toBe('甲乙甲一丙。\r\n\r\n甲二。\r\n\r\n甲三。');
+  expect(saved.source).toBe('甲乙甲一丙。\n\n甲二。\n\n甲三。');
+  expect((await downloadFrom(page, m.review.exportTxt)).text).toBe(crlfTarget);
   const { units } = saved.translation_state;
   expect(units[0].record.before).toBe('');
   expect(units[0].t).toEqual([0, 4]);

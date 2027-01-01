@@ -2,7 +2,7 @@
 
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { documentOf } from '../../../lib/draft-ownership';
-import { offsets, spanAt } from '../../../lib/editor-coords';
+import { offsets, spanAt } from '../../../lib/text-offsets.js';
 import {
   extractContextExcerpt,
   isAdoptedPair,

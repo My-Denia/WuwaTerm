@@ -20,7 +20,7 @@ import {
 } from '../../lib/manuscript.js';
 import { fill, msg } from '../../lib/messages';
 import { downloadFile } from '../../lib/download-file';
-import { scalarLength } from '../../lib/editor-coords';
+import { scalarLength } from '../../lib/text-offsets.js';
 import { isLong, openTermPlaces, sessionReviewFeatures, termSegments } from '../../lib/long-review';
 import { judgedReport, structureSummary, structureViews } from '../../lib/structure-layer';
 import {
@@ -641,6 +641,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
       ...(edit.typed ? { typed: edit.typed } : {}),
+      ...(edit.eol ? { eol: edit.eol } : {}),
     });
   const insertTerm = useCallback((text: string) => {
     const cur = doc.getSnapshot().draft.source;

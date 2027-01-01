@@ -1,4 +1,4 @@
-import { createRawTextMapper, type RawTextMapper } from '../../../lib/editor-coords.ts';
+import { offsets } from '../../../lib/text-offsets.js';
 import { isAmbiguousMention, type TermSegment } from '../../../lib/long-review.ts';
 import type { judgedReport, StructureView } from '../../../lib/structure-layer';
 import {
@@ -55,13 +55,12 @@ export function buildWorkspaceHighlights(
   const src: EditorHighlight[] = [];
   const tgt: EditorHighlight[] = [];
   let omitted = 0;
-  let srcMapper: RawTextMapper | null = null;
-  let tgtMapper: RawTextMapper | null = null;
+  let srcOffsets: ReturnType<typeof offsets> | null = null;
+  let tgtOffsets: ReturnType<typeof offsets> | null = null;
+  const matches = (at: ReturnType<typeof offsets>, h: EditorHighlight) =>
+    h.start >= 0 && h.start <= h.end && h.end <= at.length && at.text.slice(at.unit(h.start), at.unit(h.end)) === h.expectedText;
   const pushSrc = (h: EditorHighlight) => {
-    if (h.expectedText !== undefined) {
-      srcMapper ??= createRawTextMapper(snap.source);
-      if (!srcMapper.matchesSpan(h.start, h.end, h.expectedText)) return;
-    }
+    if (h.expectedText !== undefined && !matches(srcOffsets ??= offsets(snap.source), h)) return;
     if (src.length >= CAP) {
       omitted += 1;
       return;
@@ -69,10 +68,7 @@ export function buildWorkspaceHighlights(
     src.push(h);
   };
   const pushTgt = (h: EditorHighlight) => {
-    if (h.expectedText !== undefined) {
-      tgtMapper ??= createRawTextMapper(snap.target);
-      if (!tgtMapper.matchesSpan(h.start, h.end, h.expectedText)) return;
-    }
+    if (h.expectedText !== undefined && !matches(tgtOffsets ??= offsets(snap.target), h)) return;
     if (tgt.length >= CAP) {
       omitted += 1;
       return;

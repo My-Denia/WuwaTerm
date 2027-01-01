@@ -6,7 +6,7 @@
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
 import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
-import { offsets, scalarLength } from './editor-coords.ts';
+import { offsets, scalarLength } from './text-offsets.js';
 import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16, sha256Hex } from './review-report.js';
 import { reviewEdits, sliceEquals } from './semantic-run.js';

@@ -12,10 +12,10 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editorSplices, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
-import { scalarLength, type TypedChanges } from './editor-coords.ts';
+import { scalarLength, type TypedChanges } from './text-offsets.js';
 import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
 import type { PoolView } from './runtime-store.ts';
 import { initialRun } from './semantic-run.js';
@@ -96,7 +96,7 @@ import {
 } from './workbench-long-ops.ts';
 import type {
   Candidate, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
-  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
+  ImportFileLike, ImportOutcome, LineEnding, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
   ParagraphCut, PendingStructuredImport, PendingWorkfile, PromptReferenceCall, PromptReferenceEntryKind,
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
   RunKind, RunState, SemanticDecisionCommand, SemanticDecisionResult, SemanticState,
@@ -284,6 +284,8 @@ export class WorkbenchController {
     };
     this.state = {
       draft: { ...EMPTY_DRAFT },
+      sourceEol: '\n',
+      targetEol: '\n',
       choices: [],
       imported: [],
       reports: [],
@@ -468,7 +470,7 @@ export class WorkbenchController {
     if (update.draft && update.draft !== prev.draft) {
       carryDirection(prev.draft, update.draft);
       followDraft(prev.draft, update.draft);
-      patch.editorWrite = update.editorWrite;
+      patch.editorSplices = update.editorSplices;
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
       }
@@ -612,6 +614,8 @@ export class WorkbenchController {
     this.stopDocumentWork();
     if (nextPatch.draft) startDocument(nextPatch.draft);
     this.setState({
+      sourceEol: '\n',
+      targetEol: '\n',
       structuredFormat: null,
       subtitleQa: emptySubtitleQa(),
       subtitleQaPresetChoice: null,
@@ -717,7 +721,6 @@ export class WorkbenchController {
         target: changesOf(splices?.target, next.target),
       }));
       splices = applied ?? splices;
-      if (push && splices) history[history.length - 1].splices = splices;
       nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
       nextDraft = next;
       contextTrimmed = false;
@@ -729,7 +732,7 @@ export class WorkbenchController {
     this.setState({
       history,
       draft: nextDraft,
-      editorWrite: splices && { base: before.draft, edits: splices },
+      editorSplices: splices && editorSplices(before.draft, nextDraft, splices),
       semantic: nextSemantic,
       contextTrimmed,
       phase,
@@ -946,7 +949,7 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
-  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
+  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);

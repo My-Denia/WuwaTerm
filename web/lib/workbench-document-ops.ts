@@ -1,7 +1,7 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
 import { DOCUMENT_CONTENT } from './document-wire.js';
-import { offsets, scalarLength, type TypedChanges } from './editor-coords.ts';
+import { offsets, scalarLength, type TypedChanges } from './text-offsets.js';
 import {
   REPORT_V4,
   REPORT_V5,
@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changeOf, changesFromEditor, editorSplices, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -30,7 +30,7 @@ import { adopt, memorySlots, receiptAt } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Candidate, Draft, ErrorState, Finding, NoticeState, PendingStructuredImport, PendingWorkfile,
+  Candidate, Draft, ErrorState, Finding, LineEnding, NoticeState, PendingStructuredImport, PendingWorkfile,
   PromptReferenceRecord, Report, SemanticState, Snapshot, Span,
   StructuredColumnChangeOutcome, TargetRevisionCommand, TargetRevisionResult,
 } from './workbench-model.ts';
@@ -40,6 +40,7 @@ import {
   MAX_UNDO,
   undoEntry,
   TYPING_COALESCE_MS,
+  detectEol,
   detailOf,
   emptyPromptReferencesData,
   errorFrom,
@@ -50,6 +51,7 @@ import {
   resolvePromptReferences,
   quickReplies,
   reviewSelection,
+  toLf,
   workPresent,
   type ActiveTranslationStream,
   type PendingCompletedTranslation,
@@ -111,14 +113,16 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
 export function editText(
   host: WorkbenchHost,
   side: 'source' | 'target',
-  value: string,
+  rawValue: string,
   options: {
-    composing?: boolean; coalesce?: boolean;
+    composing?: boolean; coalesce?: boolean; eol?: LineEnding;
     /** Where the editor, or a replacement of several places, wrote. */
     typed?: TypedChanges; changes?: readonly TextChange[];
   } = {},
 ): void {
   const state = host.getState();
+  const hadCr = rawValue.includes('\r');
+  const value = hadCr ? toLf(rawValue) : rawValue;
   const composing = options.composing === true;
   const allowCoalesce = options.coalesce !== false;
   if (host.rt.composition && host.rt.composition.side !== side) host.rt.composition = null;
@@ -128,7 +132,7 @@ export function editText(
     host.rt.activeTypingTx = null;
     return;
   }
-  const { typed } = options;
+  const typed = hadCr ? undefined : options.typed;
   // A paste replacing a selection is an edit, even when its letters
   // match. A duplicate notification or cancelled composition is not.
   if (!open && value === state.draft[side]
@@ -136,14 +140,21 @@ export function editText(
   const { draft: before, reports } = state;
   const latest = reports.at(-1) ?? null;
   const next: Draft = { ...before, [side]: value, alignments: null };
-  // CodeMirror composes all IME transactions against the original text.
-  // Validate the actual ranges once. Without an exact edit, followDraft
-  // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
   const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const transaction = prepareEdit(from, next, () => ({
-    [side]: options.changes ?? (typed && typed.base === from[side] ? changesFromEditor(typed) : undefined),
-  }));
+  const transaction = prepareEdit(from, next, () => {
+    if (options.changes) return { [side]: options.changes };
+    if (typed?.base === from[side]) return { [side]: changesFromEditor(typed) };
+    // Later IME updates replace the candidate. Keep the original occurrence
+    // even if the committed character matches its neighbours. prepareEdit
+    // verifies the resulting text before accepting this range.
+    if (open?.range && from === open.base && typed?.base === before[side]) {
+      const { start, oldEnd } = open.range;
+      const newEnd = oldEnd + scalarLength(value) - scalarLength(from[side]);
+      return { [side]: [changeOf({ start, oldEnd, newEnd }, value)] };
+    }
+    return {};
+  });
   const applied = transaction.accepted;
   if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
   const edits = applied?.[side];
@@ -195,12 +206,9 @@ export function editText(
   // Reuse the very same checked ranges. If an IME started on another
   // snapshot only the complete composition can be compared to its base.
   const splices = semanticBefore === from ? applied : undefined;
-  if (!open && !composing && !canCoalesce && splices && (options.changes || (typed?.ranges.length ?? 0) > 1)) {
-    history[history.length - 1].splices = splices;
-  }
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
-    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
+    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, range: splice, semantic: state.semantic, mapped: nextSemantic })
     : null;
   const nextStreamState: TranslationStreamState | null = side === 'source'
     ? null
@@ -216,7 +224,12 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
-    editorWrite: options.changes && splices ? { base: before, edits: splices } : undefined,
+    ...(options.eol === '\r\n' || rawValue.includes('\r\n')
+      ? side === 'source'
+        ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
+        : { targetEol: '\r\n' as const }
+      : {}),
+    editorSplices: options.changes && splices ? editorSplices(before, next, splices) : undefined,
     semantic: nextSemantic,
     notice: message,
     contextTrimmed: false,
@@ -475,10 +488,12 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 }
 
 function restoredFields(step: UndoEntry) {
-  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical } = step;
+  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = step;
   return {
     draft, choices, imported, formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles?.map(profile => ({ ...profile })) ?? [],
+    ...(sourceEol ? { sourceEol } : {}),
+    ...(targetEol ? { targetEol } : {}),
     ...(reports ? { reports } : {}),
     ...(step.replacedDocument ? {
       structuredFormat: structuredFormat ?? null,
@@ -502,10 +517,11 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
     reviewOrigins(state.draft);
   }
-  documentOf(step.draft).restore();
+  const edits = documentOf(step.draft).restore();
   const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
+    editorSplices: edits.length ? { base: state.draft, edits } : undefined,
     phase: 'idle',
     translating: false,
     translationStream: null,
@@ -548,14 +564,11 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft } = state;
   const redoEntry = undoEntry(state, last.serial, last.replacedDocument);
-  redoEntry.splices = last.splices;
   if (clearCheckpoint) redoEntry.checkpoint = cp;
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
   const basePatch: Partial<WorkbenchSnapshot> = {
     ...restoredFields(last),
-    editorWrite: last.splices && { base: draft, edits: last.splices, undo: true },
     history: nextHistory,
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
     ...(clearLastSemantic ? { lastSemanticAction: null } : {}),
@@ -572,12 +585,10 @@ export function redoStep(host: WorkbenchHost): boolean {
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
   const state = host.getState();
-  const { draft, history } = state;
+  const { history } = state;
   const back = undoEntry(state, step.serial, step.replacedDocument);
-  back.splices = step.splices;
   applyStep(host, {
     ...restoredFields(step),
-    editorWrite: step.splices && { base: draft, edits: step.splices },
     history: [...history.slice(-(MAX_UNDO - 1)), back],
     ...(step.checkpoint ? { documentCheckpoint: { ...step.checkpoint, entry: back } } : {}),
     notice: 'redoLocal',
@@ -600,10 +611,13 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
 }
 
 export function replaceWithText(host: WorkbenchHost, text: string, notice: NoticeState = 'importedSourceText'): void {
+  const eol = detectEol(text);
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-  const textDraft: Draft = { source: text, target: '', direction: keptPick(host.getState()), alignments: null };
+  const textDraft: Draft = { source: toLf(text), target: '', direction: keptPick(host.getState()), alignments: null };
   host.replaceDocumentState({
     draft: textDraft,
+    sourceEol: eol,
+    targetEol: eol,
     choices: [],
     imported: [],
     reports: [],
@@ -711,6 +725,8 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
   host.replaceDocumentState({
     draft: pending.draft,
+    sourceEol: pending.sourceEol ?? '\n',
+    targetEol: pending.targetEol ?? '\n',
     choices: pending.choices,
     imported: pending.choices,
     reports: pending.reports,

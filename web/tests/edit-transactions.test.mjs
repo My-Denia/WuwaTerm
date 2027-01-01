@@ -9,7 +9,6 @@ import { serializeWorkfile } from '../lib/manuscript.js';
 import * as L from '../lib/long-review.ts';
 import { diffSplice } from '../lib/semantic-run.js';
 import { emptySemantic } from '../lib/semantic-state.js';
-import { applyEditorChanges, normalizeLineBreaks } from '../lib/editor-coords.ts';
 import { MAX_UNDO, TYPING_COALESCE_MS, createWorkbenchController } from '../lib/workbench-controller.ts';
 
 const fixture = JSON.parse(readFileSync(new URL('../contracts/workbench-state/edit-transactions.json', import.meta.url), 'utf8'));
@@ -315,7 +314,7 @@ test('exact repeated edits share an undo step only when adjacent in the editor',
   doc.dispose();
 });
 
-test('snapshot fallback matches scalar boundaries across lone surrogates, emoji, repeats and CRLF', () => {
+test('snapshot fallback matches scalar boundaries across lone surrogates, emoji, repeats and line breaks', () => {
   for (const [a, b] of [
     ['\uD800a', '\uD800b'], ['a\uDC00', 'b\uDC00'], ['😀', '😁'], ['😀', '\uD83Dx'],
     ['x\uDC00', 'x\uD83D\uDC00'], ['\uD83D\uDC00', '\uD83D\uD83D\uDC00'],
@@ -329,7 +328,7 @@ test('snapshot fallback matches scalar boundaries across lone surrogates, emoji,
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
   const randInt = max => Math.floor(nextRand() * max);
-  const alphabet = ['a', 'a', 'b', '今', '汐', '😀', '😁', '\r\n', '\r', '\n', '\uD800', '\uD83D', '\uDC00', '\uDE00', ' '];
+  const alphabet = ['a', 'a', 'b', '今', '汐', '😀', '😁', '\n', '\uD800', '\uD83D', '\uDC00', '\uDE00', ' '];
   const randomText = (maxTokens = 14) => {
     const len = randInt(maxTokens + 1);
     let out = '';
@@ -341,20 +340,13 @@ test('snapshot fallback matches scalar boundaries across lone surrogates, emoji,
     const before = trial < 40 ? '' : randomText(14);
     let after;
     if (trial % 4 === 0 && before.length > 0) {
-      // Multi-change edit from CodeMirror's LF coordinates.
-      const dom = normalizeLineBreaks(before);
-      const cut1 = randInt(dom.length + 1);
-      const cut2 = cut1 + randInt(dom.length - cut1 + 1);
-      const cut3 = cut2 + randInt(dom.length - cut2 + 1);
-      const cut4 = cut3 + randInt(dom.length - cut3 + 1);
-      const changes = [
-        { fromA: cut1, toA: cut2, inserted: randomText(4) },
-        ...(cut3 > cut2 ? [{ fromA: cut3, toA: cut4, inserted: randomText(4) }] : []),
-      ];
-      const applied = applyEditorChanges(before, changes);
-      assert.notEqual(applied, null);
-      after = applied.text;
-      assert.equal(applied.ranges.length, changes.length);
+      const cut1 = randInt(before.length + 1);
+      const cut2 = cut1 + randInt(before.length - cut1 + 1);
+      const cut3 = cut2 + randInt(before.length - cut2 + 1);
+      const cut4 = cut3 + randInt(before.length - cut3 + 1);
+      after = cut3 > cut2
+        ? before.slice(0, cut1) + randomText(4) + before.slice(cut2, cut3) + randomText(4) + before.slice(cut4)
+        : before.slice(0, cut1) + randomText(4) + before.slice(cut2);
     } else {
       const fromUtf16 = randInt(before.length + 1);
       const oldToUtf16 = fromUtf16 + randInt(before.length - fromUtf16 + 1);
@@ -379,20 +371,20 @@ test('a paragraph pasted before an aligned one that begins alike belongs to neit
 
 test('editor ranges must describe the live base and the resulting text, including the whole IME transaction', () => {
   const draft = {
-    source: 'Alpha Beta\r\nGamma',
-    target: '甲 乙\r\n丙',
+    source: 'Alpha Beta\nGamma',
+    target: '甲 乙\n丙',
     direction: 'en',
     alignments: [
       { source: { start: 0, end: 5, text: 'Alpha' }, target: { start: 0, end: 1, text: '甲' } },
       { source: { start: 6, end: 10, text: 'Beta' }, target: { start: 2, end: 3, text: '乙' } },
-      { source: { start: 12, end: 17, text: 'Gamma' }, target: { start: 5, end: 6, text: '丙' } },
+      { source: { start: 11, end: 16, text: 'Gamma' }, target: { start: 4, end: 5, text: '丙' } },
     ],
   };
   const { doc } = loaded(draft);
   const rev0 = doc.getSnapshot().sourceRevision;
 
   const ids = units(draft).map(r => r.id);
-  const next1 = 'Alpha! Beta\r\nGamma';
+  const next1 = 'Alpha! Beta\nGamma';
   doc.editText('source', next1, { typed: { base: draft.source, ranges: [{ from: 5, to: 5, insert: '!' }] } });
   const snap1 = doc.getSnapshot();
   assert.equal(snap1.sourceRevision, rev0 + 1);
@@ -401,7 +393,7 @@ test('editor ranges must describe the live base and the resulting text, includin
   );
 
   // The reported edit started on a different base.
-  const next2 = 'Alpha! Beta?\r\nGamma';
+  const next2 = 'Alpha! Beta?\nGamma';
   doc.editText('source', next2, { typed: { base: draft.source, ranges: [{ from: 0, to: 0, insert: '?' }] } });
   const snap2 = doc.getSnapshot();
   assert.equal(snap2.sourceRevision, rev0 + 2);
@@ -410,7 +402,7 @@ test('editor ranges must describe the live base and the resulting text, includin
   );
 
   // Matching base, incorrect location.
-  const next3 = 'Alpha! Beta?\r\nGamma!';
+  const next3 = 'Alpha! Beta?\nGamma!';
   doc.editText('source', next3, { typed: { base: next2, ranges: [{ from: 0, to: 0, insert: '!' }] } });
   const snap3 = doc.getSnapshot();
   assert.deepEqual(
@@ -419,11 +411,11 @@ test('editor ranges must describe the live base and the resulting text, includin
 
   // Only the composed changes against the original are authoritative.
   const beforeIme = snap3.draft;
-  doc.editText('source', 'Alpha!Xeta?\r\nGamma!', {
+  doc.editText('source', 'Alpha!Xeta?\nGamma!', {
     composing: true,
     typed: { base: next3, ranges: [{ from: 6, to: 8, insert: 'X' }] },
   });
-  doc.editText('source', 'AlpXha! Beta?\r\nGamma!', {
+  doc.editText('source', 'AlpXha! Beta?\nGamma!', {
     composing: false,
     typed: { base: next3, ranges: [{ from: 3, to: 3, insert: 'X' }] },
   });

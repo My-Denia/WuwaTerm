@@ -1,8 +1,15 @@
 // Workfile import, save, conflict resolution, and TXT/JSON/Markdown export
 // operations for WorkbenchController. Zero React imports.
+import { sha256 } from '@noble/hashes/sha2.js';
+import { bytesToHex } from '@noble/hashes/utils.js';
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
 import { closeFile, documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
+import { bisectRight, offsets } from './ownership.ts';
+import { decodeState, encodeState } from './ownership-state.ts';
 import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
+import { sha256Hex } from './review-report.js';
+import { excerptOf } from './semantic-review.js';
+import { segmentParagraphs } from './tm-segment.ts';
 import {
   MAX_V3_WORKFILE_BYTES,
   MAX_WORKFILE_BYTES,
@@ -18,6 +25,7 @@ import {
   compareReports,
   leaveGuardActive,
   manuscriptSaveView,
+  mentionId,
   parseWorkfile,
   sanitizeDuplicateChoices,
   serializeWorkfile,
@@ -45,19 +53,23 @@ import type { UiLanguage } from './ui-language.ts';
 import { replaceWithStructured, replaceWithText, replaceWithWorkfile } from './workbench-document-ops.ts';
 import { formatEnvelopeOf, openProtection, restoreFormatEnvelope } from './workbench-protection.ts';
 import type { EntityProfile } from './entity-profiles.ts';
+import { scalarOffset } from './workbench-model.ts';
 import type {
-  Draft, ExportArtifact, ImportFileLike, ImportOutcome, PendingStructuredImport, PendingWorkfile,
-  Report, Resolution, SemanticState, Snapshot,
+  Alignment, Draft, ExportArtifact, ImportFileLike, ImportOutcome, LineEnding, PendingStructuredImport, PendingWorkfile,
+  Report, Resolution, SemanticState, Snapshot, Span,
 } from './workbench-model.ts';
 import { semanticExport, semanticFromWorkfile } from './workbench-persistence.ts';
 import {
+  applyEol,
   canonicalOf,
   cleanSnapshot,
+  detectEol,
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   errorFrom,
   manuscriptBody,
   reviewSelection,
+  toLf,
   workPresent,
   type WorkbenchHost,
   type WorkbenchSnapshot,
@@ -128,6 +140,361 @@ function structuredImportNotice(kind: StructuredFormatKind): string {
   if (kind === 'csv') return 'importedStructuredCsv';
   if (kind === 'tsv') return 'importedStructuredTsv';
   return 'importedStructuredJson';
+}
+
+type ParsedWorkfile = ReturnType<typeof parseWorkfile>;
+type ScalarMapper = (scalar: number) => number;
+type LfMap = { text: string; eol: LineEnding; map: ScalarMapper };
+
+function buildLfMap(raw: string): LfMap {
+  const eol = detectEol(raw);
+  if (!raw.includes('\r')) return { text: raw, eol, map: s => s };
+  const at = offsets(raw);
+  const dropped: number[] = [];
+  for (let i = raw.indexOf('\r\n'); i >= 0; i = raw.indexOf('\r\n', i + 2)) dropped.push(at.point(i));
+  return { text: toLf(raw), eol, map: s => s - bisectRight(dropped, s - 1) };
+}
+
+const remapSpan = (span: Span, map: ScalarMapper): Span => ({ start: scalarOffset(map(span.start)), end: scalarOffset(map(span.end)), text: toLf(span.text) });
+const remapAlignments = (items: Alignment[] | null, sMap: ScalarMapper, tMap: ScalarMapper): Alignment[] | null =>
+  items ? items.map(a => ({ source: remapSpan(a.source, sMap), target: a.target ? remapSpan(a.target, tMap) : null })) : null;
+const semanticIssueIdSync = (cat: string, sRev: string, tRev: string, s: Span | null, t: Span | null) =>
+  sha256Hex(JSON.stringify([cat, sRev, tRev, s && [s.start, s.end], t && [t.start, t.end]])).slice(0, 32);
+const flipHexHash = (h: string): string => `${((parseInt(h[0]!, 16) + 1) & 0xf).toString(16)}${h.slice(1)}`;
+const remapVerifiedHash = (stored: string, rawText: string): string => {
+  if (!rawText.includes('\r')) return stored;
+  const lfHash = sha256Hex(toLf(rawText));
+  if (stored === sha256Hex(rawText)) return lfHash;
+  return stored === lfHash ? flipHexHash(lfHash) : stored;
+};
+const decisionOccurrenceKey = (d: { category: string; source_revision: string; target_revision: string; source_span: Span | null; target_span: Span | null }) =>
+  JSON.stringify([d.category, d.source_revision, d.target_revision, d.source_span && [d.source_span.start, d.source_span.end], d.target_span && [d.target_span.start, d.target_span.end]]);
+
+function translationStateDigest(source: string, target: string): string {
+  const enc = new TextEncoder();
+  const hash = sha256.create();
+  for (const body of [source, target]) {
+    const bytes = enc.encode(body);
+    const len = new Uint8Array(8);
+    new DataView(len.buffer).setBigUint64(0, BigInt(bytes.byteLength), true);
+    hash.update(len).update(bytes);
+  }
+  return bytesToHex(hash.digest());
+}
+
+/** One-time LF normalization for legacy v1-v8 workfiles containing `\r`; never touches `format_envelope.raw`. */
+function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; sourceEol: LineEnding; targetEol: LineEnding } {
+  if (!raw.source.includes('\r') && !raw.target.includes('\r')) return { value: raw, sourceEol: '\n', targetEol: '\n' };
+  const src = buildLfMap(raw.source), tgt = buildLfMap(raw.target);
+  const srcAt = offsets(raw.source), tgtAt = offsets(raw.target);
+  const sourceEol = src.eol, targetEol = raw.target ? tgt.eol : src.eol;
+  // Restore legacy v1/v2 protection & confirmations on original text/version before upgrading to v3 & LF.
+  // If decoding fails on the original texts, discard translation_state so it is never re-tried against LF texts.
+  let translation_state = raw.translation_state;
+  if (raw.format === WORKFILE_FORMAT_V8 && raw.translation_state) {
+    const opened = decodeState(raw.translation_state, raw.source, raw.target);
+    if (opened) {
+      try {
+        const origVersion = typeof (raw.translation_state as { version?: unknown }).version === 'number'
+          ? (raw.translation_state as { version: number }).version : null;
+        const restored = raw.paragraph_protection?.length
+          ? opened.change({ op: 'restore_protection', entries: raw.paragraph_protection, version: origVersion })
+          : opened;
+        const v3 = encodeState(restored, false);
+        translation_state = {
+          ...v3, digest: translationStateDigest(src.text, tgt.text),
+          units: v3.units.map(u => ({
+            s: [src.map(u.s[0]), src.map(u.s[1])] as [number, number],
+            t: u.t ? [tgt.map(u.t[0]), tgt.map(u.t[1])] as [number, number] : null,
+            record: {
+              ...u.record,
+              ...(u.record.draft !== undefined ? { draft: toLf(u.record.draft) } : {}),
+              ...(u.record.before !== undefined ? { before: toLf(u.record.before) } : {}),
+            },
+          })),
+          orphans: v3.orphans.map(([a, b]) => [tgt.map(a), tgt.map(b)] as [number, number]),
+        };
+      } finally { opened.free(); }
+    } else {
+      translation_state = null;
+    }
+  }
+  const rawProtection = raw.paragraph_protection;
+  const paragraph_protection = rawProtection && rawProtection.length ? (() => {
+    const rawTgtSegs = segmentParagraphs(raw.target);
+    const rawTgtUnique = new Map<string, (typeof rawTgtSegs)[number] | null>();
+    for (const seg of rawTgtSegs) {
+      const rh = sha256Hex(seg.text);
+      rawTgtUnique.set(rh, rawTgtUnique.has(rh) ? null : seg);
+    }
+    const rawSrcToLf = new Map<string, string>();
+    const lfSrcOnly = new Set<string>();
+    for (const t of [...segmentParagraphs(raw.source).map(p => p.text), ...(raw.alignments ?? []).map(a => a.source.text)]) {
+      const rh = sha256Hex(t), lfh = sha256Hex(toLf(t));
+      rawSrcToLf.set(rh, lfh);
+      if (t.includes('\r')) lfSrcOnly.add(lfh);
+    }
+    const byIndex = new Map<number, (typeof rawProtection)[number]>();
+    for (const e of rawProtection) {
+      const atPos = rawTgtSegs[e.target_index];
+      let matchedSeg: (typeof rawTgtSegs)[number] | null = null;
+      let target_index = e.target_index;
+      let target_hash = e.target_hash;
+      let origin = e.origin;
+      let source_hash = e.source_hash;
+      let direction = e.direction;
+      if (atPos !== undefined && sha256Hex(atPos.text) === e.target_hash) {
+        matchedSeg = atPos;
+        target_hash = sha256Hex(toLf(atPos.text));
+      } else {
+        const relocated = rawTgtUnique.get(e.target_hash) ?? null;
+        if (relocated) {
+          matchedSeg = relocated;
+          target_index = relocated.index;
+          target_hash = sha256Hex(toLf(relocated.text));
+        } else if (atPos !== undefined) {
+          target_hash = sha256Hex(toLf(atPos.text));
+          origin = 'manual';
+          source_hash = null;
+          direction = null;
+        } else {
+          continue;
+        }
+      }
+      if (source_hash !== null) {
+        const seg = matchedSeg;
+        const paired = seg && raw.alignments?.find(a => a.target && a.target.start === seg.coreStart && a.target.end === seg.coreEnd);
+        if (paired) {
+          source_hash = remapVerifiedHash(source_hash, paired.source.text.trim());
+        } else {
+          source_hash = rawSrcToLf.get(source_hash) ?? (lfSrcOnly.has(source_hash) ? flipHexHash(source_hash) : source_hash);
+        }
+      }
+      const next = { target_index, target_hash, origin, source_hash, direction };
+      const prev = byIndex.get(target_index);
+      if (!prev || next.origin === 'confirmed') byIndex.set(target_index, next);
+    }
+    return [...byIndex.values()].sort((a, b) => a.target_index - b.target_index);
+  })() : rawProtection;
+  const choices = raw.choices.map(c => {
+    const cSrc = c.source === raw.source ? src : buildLfMap(c.source);
+    let scope = c.scope;
+    if (scope.startsWith('{')) {
+      try {
+        const p = JSON.parse(scope) as { source?: Span; target?: Span | null };
+        if (p.source) scope = JSON.stringify({ source: remapSpan(p.source, cSrc.map), target: p.target ? remapSpan(p.target, tgt.map) : p.target ?? null });
+      } catch { /* keep original */ }
+    }
+    return { ...c, source: cSrc.text, source_span: remapSpan(c.source_span, cSrc.map), scope };
+  });
+  const history = raw.history.map(h => {
+    const hSrc = h.source === raw.source ? src : buildLfMap(h.source);
+    const hTgt = h.target === raw.target ? tgt : buildLfMap(h.target);
+    const idMap = new Map<string, string>();
+    const findings = h.report.findings.map(f => {
+      const source_span = remapSpan(f.source_span, hSrc.map);
+      const id = mentionId(source_span);
+      idMap.set(f.id, id);
+      return { ...f, id, source_span, target_span: f.target_span ? remapSpan(f.target_span, hTgt.map) : null };
+    });
+    return {
+      ...h, source: hSrc.text, target: hTgt.text, alignments: remapAlignments(h.alignments, hSrc.map, hTgt.map),
+      report: { ...h.report, findings },
+      ...(h.resolutions ? { resolutions: h.resolutions.map(r => ({ ...r, mention_id: idMap.get(r.mention_id) ?? r.mention_id })) } : {}),
+    };
+  });
+  // Verify original segment hashes before recomputing LF hashes so invalid records are never promoted.
+  const segSrcHashes = new Map<string, { map: ScalarMapper; hash: string }>();
+  const segments = raw.segments?.map(r => {
+    const source_start = scalarOffset(src.map(r.source_start)), source_end = scalarOffset(src.map(r.source_end));
+    const target_start = scalarOffset(tgt.map(r.target_start)), target_end = scalarOffset(tgt.map(r.target_end));
+    const relS: ScalarMapper = p => src.map(r.source_start + p) - source_start;
+    const relT: ScalarMapper = p => tgt.map(r.target_start + p) - target_start;
+    const rawSegSrc = raw.source.slice(srcAt.unit(r.source_start), srcAt.unit(r.source_end));
+    const rawSegTgt = raw.target.slice(tgtAt.unit(r.target_start), tgtAt.unit(r.target_end));
+    const source_hash = remapVerifiedHash(r.source_hash, rawSegSrc);
+    const target_hash = remapVerifiedHash(r.target_hash, rawSegTgt);
+    if (rawSegSrc.includes('\r') && r.source_hash === sha256Hex(rawSegSrc)) segSrcHashes.set(r.source_hash, { map: relS, hash: source_hash });
+    let alignment_input = r.alignment_input;
+    if (alignment_input && alignment_input !== 'automatic' && raw.alignments?.length) {
+      const within = raw.alignments.filter(a => a.source.start >= r.source_start && a.source.end <= r.source_end
+        && (!a.target || (a.target.start >= r.target_start && a.target.end <= r.target_end)));
+      const rawLocal = JSON.stringify(within.map(a => ({
+        source: { start: a.source.start - r.source_start, end: a.source.end - r.source_start, text: a.source.text },
+        target: a.target ? { start: a.target.start - r.target_start, end: a.target.end - r.target_start, text: a.target.text } : null,
+      })));
+      const lfLocal = JSON.stringify(within.map(a => ({
+        source: remapSpan(a.source, p => src.map(p) - source_start),
+        target: a.target ? remapSpan(a.target, p => tgt.map(p) - target_start) : null,
+      })));
+      if (rawLocal !== lfLocal) {
+        const lfHash = sha256Hex(lfLocal);
+        if (sha256Hex(rawLocal) === alignment_input) alignment_input = lfHash;
+        else if (alignment_input === lfHash) alignment_input = flipHexHash(lfHash);
+      }
+    }
+    return {
+      ...r, source_start, source_end, target_start, target_end, source_hash, target_hash, alignment_input,
+      choices: r.choices.map(c => ({ ...c, source_span: remapSpan(c.source_span, relS) })),
+      result: r.result ? {
+        ...r.result,
+        findings: r.result.findings.map(f => ({
+          ...f, source: [scalarOffset(relS(f.source[0])), scalarOffset(relS(f.source[1]))] as [ReturnType<typeof scalarOffset>, ReturnType<typeof scalarOffset>],
+          target: f.target ? [scalarOffset(relT(f.target[0])), scalarOffset(relT(f.target[1]))] as [ReturnType<typeof scalarOffset>, ReturnType<typeof scalarOffset>] : null,
+        })),
+      } : null,
+    };
+  });
+  const segment_choice_history = raw.segment_choice_history?.map(e => {
+    const mapped = segSrcHashes.get(e.source_hash);
+    return mapped ? { ...e, source_hash: mapped.hash, source_span: remapSpan(e.source_span, mapped.map) } : e;
+  });
+  // Remap semantic_history (inner issues, suggestions, revisions, ids), semantic_texts, and semantic_decisions.
+  const revMap = new Map<string, { rawText: string; lf: LfMap; rev: string }>();
+  const rawSrcRev = sha256Hex(raw.source), rawTgtRev = sha256Hex(raw.target);
+  const lfSrcRev = sha256Hex(src.text), lfTgtRev = sha256Hex(tgt.text);
+  if (raw.source.includes('\r')) revMap.set(rawSrcRev, { rawText: raw.source, lf: src, rev: lfSrcRev });
+  if (raw.target.includes('\r')) revMap.set(rawTgtRev, { rawText: raw.target, lf: tgt, rev: lfTgtRev });
+  for (const entry of raw.semantic_texts ?? []) {
+    if (entry.text.includes('\r') && sha256Hex(entry.text) === entry.revision && !revMap.has(entry.revision)) {
+      const lf = buildLfMap(entry.text);
+      revMap.set(entry.revision, { rawText: entry.text, lf, rev: sha256Hex(lf.text) });
+    }
+  }
+  const issueIdMap = new Map<string, string>();
+  const liveReportKeys = new Set<string>();
+  const semantic_history = raw.semantic_history?.map((sh, idx, list) => {
+    if (!sh.source.includes('\r') && !sh.target.includes('\r')) return sh;
+    const shSrc = sh.source === raw.source ? src : buildLfMap(sh.source);
+    const shTgt = sh.target === raw.target ? tgt : buildLfMap(sh.target);
+    const shSrcAt = sh.source === raw.source ? srcAt : offsets(sh.source);
+    const shTgtAt = sh.target === raw.target ? tgtAt : offsets(sh.target);
+    const isLiveSnap = idx === list.length - 1 && sh.source === raw.source && sh.target === raw.target && sh.direction === raw.direction;
+    return {
+      ...sh, source: shSrc.text, target: shTgt.text,
+      segments: sh.segments.map(seg => {
+        const source_start = scalarOffset(shSrc.map(seg.source_start)), source_end = scalarOffset(shSrc.map(seg.source_end));
+        const target_start = scalarOffset(shTgt.map(seg.target_start)), target_end = scalarOffset(shTgt.map(seg.target_end));
+        const relS: ScalarMapper = p => shSrc.map(seg.source_start + p) - source_start;
+        const relT: ScalarMapper = p => shTgt.map(seg.target_start + p) - target_start;
+        const rawSegS = sh.source.slice(shSrcAt.unit(seg.source_start), shSrcAt.unit(seg.source_end));
+        const rawSegT = sh.target.slice(shTgtAt.unit(seg.target_start), shTgtAt.unit(seg.target_end));
+        const srcRev = remapVerifiedHash(seg.report.source_revision, rawSegS);
+        const tgtRev = remapVerifiedHash(seg.report.target_revision, rawSegT);
+        const issues = seg.report.issues.map(issue => {
+          const source_span = issue.source_span ? remapSpan(issue.source_span, relS) : null;
+          const target_span = issue.target_span ? remapSpan(issue.target_span, relT) : null;
+          const suggestion = issue.suggestion
+            ? { ...issue.suggestion, target_span: remapSpan(issue.suggestion.target_span, relT), replacement: toLf(issue.suggestion.replacement) }
+            : null;
+          const oldId = semanticIssueIdSync(issue.category, seg.report.source_revision, seg.report.target_revision, issue.source_span, issue.target_span);
+          const id = issue.id === oldId ? semanticIssueIdSync(issue.category, srcRev, tgtRev, source_span, target_span) : issue.id;
+          issueIdMap.set(issue.id, id);
+          if (isLiveSnap) {
+            liveReportKeys.add(decisionOccurrenceKey({
+              category: issue.category, source_revision: lfSrcRev, target_revision: lfTgtRev,
+              source_span: source_span && { ...source_span, start: scalarOffset(source_span.start + source_start), end: scalarOffset(source_span.end + source_start) },
+              target_span: target_span && { ...target_span, start: scalarOffset(target_span.start + target_start), end: scalarOffset(target_span.end + target_start) },
+            }));
+          }
+          return {
+            ...issue, id, source_span, target_span, suggestion,
+            source_excerpt: source_span === null ? null : excerptOf(source_span.text),
+            target_excerpt: target_span === null ? null : excerptOf(target_span.text),
+          };
+        });
+        return { ...seg, source_start, source_end, target_start, target_end, report: { ...seg.report, source_revision: srcRev, target_revision: tgtRev, issues } };
+      }),
+    };
+  });
+  const keepOriginalRevs = new Set<string>();
+  const rawDecisions = raw.semantic_decisions;
+  const semantic_decisions = rawDecisions ? (() => {
+    const usedKeys = new Set<string>();
+    const plans = rawDecisions.map((d, index) => {
+      const sm = revMap.get(d.source_revision), tm = revMap.get(d.target_revision);
+      const origKey = decisionOccurrenceKey(d);
+      const live = d.source_revision === rawSrcRev && d.target_revision === rawTgtRev;
+      const candidate = sm || tm ? {
+        ...d,
+        issue_id: issueIdMap.get(d.issue_id) ?? d.issue_id,
+        source_revision: sm ? sm.rev : d.source_revision,
+        target_revision: tm ? tm.rev : d.target_revision,
+        source_span: d.source_span && sm ? remapSpan(d.source_span, sm.lf.map) : d.source_span,
+        target_span: d.target_span && tm ? remapSpan(d.target_span, tm.lf.map) : d.target_span,
+      } : d;
+      return { index, orig: d, origKey, candidate, candKey: decisionOccurrenceKey(candidate), changeable: Boolean(sm || tm), live };
+    });
+    const out: Array<(typeof rawDecisions)[number] | null> = plans.map(() => null);
+    // 1) Decisions bound to the live document take priority for the normalized LF occurrence key.
+    for (const p of plans.filter(x => x.live)) {
+      if (!usedKeys.has(p.candKey)) {
+        out[p.index] = p.candidate;
+        usedKeys.add(p.candKey);
+      } else if (!usedKeys.has(p.origKey)) {
+        out[p.index] = p.orig;
+        usedKeys.add(p.origKey);
+        if (revMap.has(p.orig.source_revision)) keepOriginalRevs.add(p.orig.source_revision);
+        if (revMap.has(p.orig.target_revision)) keepOriginalRevs.add(p.orig.target_revision);
+      }
+    }
+    // 2) Historical non-remapped decisions stay intact unless superseded by a live decision on the same LF key
+    //    or an accepted/adjusted historical decision collides with an actual live report occurrence (ADR 0019).
+    const hijacksLive = (d: (typeof rawDecisions)[number], key: string) =>
+      d.decision !== 'ignored' && liveReportKeys.has(key);
+    for (const p of plans.filter(x => !x.live && !x.changeable)) {
+      if (!usedKeys.has(p.origKey) && !hijacksLive(p.orig, p.origKey)) {
+        out[p.index] = p.orig;
+        usedKeys.add(p.origKey);
+      }
+    }
+    // 3) Remaining historical decisions remap only when collision-free and non-hijacking, else keep original revision/raw text.
+    const histChangeable = plans.filter(x => !x.live && x.changeable);
+    const pendingOrigKeys = new Set(histChangeable.map(p => p.origKey));
+    for (const p of histChangeable) {
+      pendingOrigKeys.delete(p.origKey);
+      if (!usedKeys.has(p.candKey) && !pendingOrigKeys.has(p.candKey) && !hijacksLive(p.candidate, p.candKey)) {
+        out[p.index] = p.candidate;
+        usedKeys.add(p.candKey);
+      } else if (!usedKeys.has(p.origKey)) {
+        out[p.index] = p.orig;
+        usedKeys.add(p.origKey);
+        if (revMap.has(p.orig.source_revision)) keepOriginalRevs.add(p.orig.source_revision);
+        if (revMap.has(p.orig.target_revision)) keepOriginalRevs.add(p.orig.target_revision);
+      }
+    }
+    return out.filter((d): d is (typeof rawDecisions)[number] => d !== null);
+  })() : undefined;
+  const rawTexts = raw.semantic_texts;
+  const semantic_texts = rawTexts !== undefined ? (() => {
+    const seen = new Set<string>();
+    const out: { revision: string; text: string }[] = [];
+    const push = (entry: { revision: string; text: string }) => {
+      if (!seen.has(entry.revision)) { seen.add(entry.revision); out.push(entry); }
+    };
+    for (const rev of keepOriginalRevs) {
+      const info = revMap.get(rev);
+      if (info) push({ revision: rev, text: info.rawText });
+    }
+    for (const entry of rawTexts) {
+      const mapped = revMap.get(entry.revision);
+      push(mapped ? { revision: mapped.rev, text: mapped.lf.text } : entry);
+    }
+    return out;
+  })() : undefined;
+  return {
+    value: {
+      ...raw, source: src.text, target: tgt.text, alignments: remapAlignments(raw.alignments, src.map, tgt.map), choices, history,
+      ...(segments !== undefined ? { segments } : {}),
+      ...(segment_choice_history !== undefined ? { segment_choice_history } : {}),
+      ...(semantic_decisions !== undefined ? { semantic_decisions } : {}),
+      ...(semantic_texts !== undefined ? { semantic_texts } : {}),
+      ...(semantic_history !== undefined ? { semantic_history } : {}),
+      ...(paragraph_protection !== undefined ? { paragraph_protection } : {}),
+      ...(raw.format === WORKFILE_FORMAT_V8 ? { translation_state } : {}),
+    },
+    sourceEol, targetEol,
+  };
 }
 
 /** Lets the page answer between two steps that each take a while with a long manuscript. */
@@ -274,9 +641,9 @@ export async function importFile(
         return { status: 'imported' };
       }
     }
-    let value;
+    let parsedWorkfile: ParsedWorkfile;
     try {
-      value = parseWorkfile(text);
+      parsedWorkfile = parseWorkfile(text);
     } catch (cause) {
       if ((cause as { code?: unknown } | null)?.code === 'workfile_unsupported_format'
         && /^\s*\{\s*"format"\s*:\s*"wuwaterm-result-v2"/u.test(text.slice(0, 256))) {
@@ -285,6 +652,7 @@ export async function importFile(
       }
       throw cause;
     }
+    const { value, sourceEol, targetEol } = normalizeWorkfileToLf(parsedWorkfile);
     const nextDraft: Draft = { source: value.source, target: value.target, direction: value.direction, alignments: value.alignments };
     preview = nextDraft;
     // v8 says who translated what; a state that does not fit the texts leaves the draft to be read from them.
@@ -352,6 +720,8 @@ export async function importFile(
       formatEnvelope,
       entityProfiles,
       notice: stateNotice ?? v6Notice,
+      sourceEol,
+      targetEol,
       ...(options.localDraft ? { fromLocalDraft: true } : {}),
     };
     const confirm = await confirmIfNeeded();
@@ -455,15 +825,17 @@ export function saveWorkfile(host: WorkbenchHost, options: {
 }
 
 export function exportProseTxt(host: WorkbenchHost): ExportArtifact {
-  const { source, target } = host.getState().draft;
-  const content = target ? `${source}\n\n---\n\n${target}` : source;
+  const { draft: { source, target }, sourceEol, targetEol } = host.getState();
+  const eol = sourceEol === '\r\n' || targetEol === '\r\n' ? '\r\n' : '\n';
+  const content = applyEol(target ? `${source}\n\n---\n\n${target}` : source, eol);
   host.setState({ notice: 'exportProseTxt' });
   return { filename: 'wuwaterm-prose.txt', content, mimeType: 'text/plain;charset=utf-8' };
 }
 
 export function exportTxt(host: WorkbenchHost): ExportArtifact {
+  const { draft: { target }, targetEol } = host.getState();
   host.setState({ notice: 'exportTxt' });
-  return { filename: 'wuwaterm-translation.txt', content: host.getState().draft.target, mimeType: 'text/plain;charset=utf-8' };
+  return { filename: 'wuwaterm-translation.txt', content: applyEol(target, targetEol), mimeType: 'text/plain;charset=utf-8' };
 }
 
 export async function exportStructured(
