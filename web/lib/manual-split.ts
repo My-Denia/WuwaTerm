@@ -1,6 +1,6 @@
 // Manual paragraph repair for pairs that need a manual split. Pure and
 // browser-safe; all coordinates are Unicode scalar indices (Array.from).
-import { offsets } from './editor-coords.ts';
+import { offsets } from './text-offsets.js';
 import { WHITESPACE, core, textSpans } from './segmentation.ts';
 import type { Pair, Region, ScalarOffset, Splice } from './workbench-model.ts';
 import { scalarOffset } from './workbench-model.ts';

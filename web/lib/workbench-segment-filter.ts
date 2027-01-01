@@ -2,7 +2,7 @@
 // confirmation, and safe auto-propagation for identical segments.
 // Zero React imports, zero third-party packages, ES2017 safe.
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { scalarLength } from './editor-coords.ts';
+import { scalarLength } from './text-offsets.js';
 import { isAmbiguousMention, segmentInputs } from './long-review.ts';
 import { judgedReport, type StructureView } from './structure-layer.ts';
 import { adopt, memorySlots, segmentParagraphs, type MemorySlot as AlignedParagraphSlot, type TmSegment } from './tm-segment.ts';

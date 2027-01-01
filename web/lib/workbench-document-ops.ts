@@ -1,7 +1,7 @@
 // Document-level editing, choices, undo/redo, target revision, and single-request
 // check/translate operations for WorkbenchController. Zero React imports.
 import { DOCUMENT_CONTENT } from './document-wire.js';
-import { offsets, scalarLength, type TypedChanges } from './editor-coords.ts';
+import { offsets, scalarLength, type TypedChanges } from './text-offsets.js';
 import {
   REPORT_V4,
   REPORT_V5,
@@ -17,7 +17,7 @@ import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
 import { Document, realign, type PairAction } from './ownership.ts';
 import {
-  setDocument, prepareEdit, changesFromEditor, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  setDocument, prepareEdit, changesFromEditor, editorSplices, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -140,7 +140,6 @@ export function editText(
   const { draft: before, reports } = state;
   const latest = reports.at(-1) ?? null;
   const next: Draft = { ...before, [side]: value, alignments: null };
-  // CodeMirror composes all IME transactions against the original text.
   // Validate the actual ranges once. Without an exact edit, followDraft
   // computes the single fallback diff used for both text and review.
   const other = side === 'source' ? 'target' : 'source';
@@ -199,9 +198,6 @@ export function editText(
   // Reuse the very same checked ranges. If an IME started on another
   // snapshot only the complete composition can be compared to its base.
   const splices = semanticBefore === from ? applied : undefined;
-  if (!open && !composing && !canCoalesce && splices && (options.changes || (typed?.ranges.length ?? 0) > 1)) {
-    history[history.length - 1].splices = splices;
-  }
   const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
   host.rt.composition = composing
     ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, semantic: state.semantic, mapped: nextSemantic })
@@ -225,7 +221,7 @@ export function editText(
         ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
       : {}),
-    editorWrite: options.changes && splices ? { base: before, edits: splices } : undefined,
+    editorSplices: options.changes && splices ? editorSplices(before, next, splices) : undefined,
     semantic: nextSemantic,
     notice: message,
     contextTrimmed: false,
@@ -513,10 +509,11 @@ function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step:
   if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
     reviewOrigins(state.draft);
   }
-  documentOf(step.draft).restore();
+  const edits = documentOf(step.draft).restore();
   const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
   host.setState({
     ...patch,
+    editorSplices: edits.length ? { base: state.draft, edits } : undefined,
     phase: 'idle',
     translating: false,
     translationStream: null,
@@ -559,14 +556,11 @@ export function undoStep(host: WorkbenchHost): void {
     && state.lastAutoPropagate.undoSerial === last.serial;
   const cp = state.documentCheckpoint;
   const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const { draft } = state;
   const redoEntry = undoEntry(state, last.serial, last.replacedDocument);
-  redoEntry.splices = last.splices;
   if (clearCheckpoint) redoEntry.checkpoint = cp;
   host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
   const basePatch: Partial<WorkbenchSnapshot> = {
     ...restoredFields(last),
-    editorWrite: last.splices && { base: draft, edits: last.splices, undo: true },
     history: nextHistory,
     ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
     ...(clearLastSemantic ? { lastSemanticAction: null } : {}),
@@ -583,12 +577,10 @@ export function redoStep(host: WorkbenchHost): boolean {
   if (!step) return false;
   host.rt.future = host.rt.future.slice(0, -1);
   const state = host.getState();
-  const { draft, history } = state;
+  const { history } = state;
   const back = undoEntry(state, step.serial, step.replacedDocument);
-  back.splices = step.splices;
   applyStep(host, {
     ...restoredFields(step),
-    editorWrite: step.splices && { base: draft, edits: step.splices },
     history: [...history.slice(-(MAX_UNDO - 1)), back],
     ...(step.checkpoint ? { documentCheckpoint: { ...step.checkpoint, entry: back } } : {}),
     notice: 'redoLocal',

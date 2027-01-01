@@ -14,7 +14,7 @@ import {
   EditorState,
   StateEffect,
   StateField,
-  type ChangeDesc,
+  RangeSet,
   type Range,
 } from '@codemirror/state';
 import {
@@ -28,21 +28,18 @@ import {
   type DecorationSet,
 } from '@codemirror/view';
 import { defaultKeymap } from '@codemirror/commands';
-import { flushCm6Observer } from '../../lib/cm6-observer-adapter';
+import { diffSplice } from '../../lib/semantic-run.js';
 import {
   cutText, cutType,
-  createCompositionTracker,
+  editorChanges,
   offsets,
-  scalarToRawUtf16,
   utf16Span,
   utf16ToScalar,
   type RawChange,
-  type TypedChanges,
-} from '../../lib/editor-coords';
-import { highlightSegments } from '../../lib/review-report.js';
+} from '../../lib/text-offsets.js';
+import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
 import type { LineEnding, ScalarOffset, Span } from '../../lib/workbench-model';
-import { changesOf } from '../../lib/draft-ownership';
-import type { EditorEdit, EditorWrite, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
+import type { EditorSurfaceProps, EditorSplices, EditorHighlight, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
 
 export type Cm6HandoffState = {
   focused: boolean;
@@ -50,53 +47,35 @@ export type Cm6HandoffState = {
   scrollRatio: number | null;
 };
 
-export type Cm6EditorProps = {
-  id: string;
-  write?: EditorWrite;
-  value: string;
-  placeholder?: string;
-  disabled?: boolean;
-  describedBy?: string;
-  labelledBy?: string;
+type Cm6EditorProps = EditorSurfaceProps & {
   hidden?: boolean;
-  highlights?: readonly EditorHighlight[] | null;
-  draft?: { at: number; text: string } | null;
-  draftLabel?: string;
-  /** Whether a translation is being written; each time it starts, the editor follows the draft again. */
-  following?: boolean;
   /** Reads the latest handoff snapshot captured from the outgoing textarea immediately before CM6 mounts. */
   consumeInitialHandoff?: () => Cm6HandoffState | null;
   /** Called on focus/blur and right before CM6 unmounts so returning to textarea preserves live focus/selection/scroll. */
   onStateSnapshot?: (snapshot: Cm6HandoffState) => void;
-  onScrollRatio?: (ratio: number) => void;
-  onCursorChange?: (offset: ScalarOffset) => void;
-  onHighlightClick?: (info: EditorHighlightClickInfo) => void;
-  onEdit(value: string, edit: EditorEdit): void;
-  onUndo?: () => void;
-  onRedo?: () => void;
 };
 
 const externalSync = Annotation.define<boolean>();
 
-// The history entry retains scalar lengths, not a copy of inserted or
-// removed prose. Let CM map selection direction and invert the same edit.
-function projectWrite(view: EditorView, write: EditorWrite, value: string) {
-  const [before, after] = write.undo ? [value, write.base] : [write.base, value];
-  const at = offsets(before);
-  const changes = [];
-  for (const { start, oldEnd, inserted } of changesOf(write.edits, after) ?? []) {
-    if (start < 0 || oldEnd < start || oldEnd > at.length) return;
-    changes.push({ from: at.unit(start), to: at.unit(oldEnd), insert: inserted });
+// A render can skip intermediate deliveries. Only replay a journal step on its own base.
+function externalChanges(state: EditorState, before: string, after: string, splices?: EditorSplices) {
+  if (splices?.base === before && splices.edits.length) {
+    let doc = state.doc;
+    let changes = ChangeSet.empty(doc.length);
+    for (let i = 0; i < splices.edits.length;) {
+      const run = editorChanges(i ? doc.toString() : before, splices.edits, i);
+      const part = ChangeSet.of(run, doc.length);
+      changes = changes.compose(part);
+      doc = part.apply(doc);
+      i += run.length;
+    }
+    if (doc.toString() === after) return changes;
   }
-  const base = write.undo ? view.state.toText(value) : view.state.doc;
-  const forward = ChangeSet.of(changes, base.length);
-  const edits = write.undo ? forward.invert(base) : forward;
-  // A single undo step can include several deliveries. Only use a
-  // transaction when it exactly describes this view's transition.
-  if (edits.length !== view.state.doc.length) return;
-  const tr = view.state.update({ changes: edits, annotations: externalSync.of(true) });
-  if (tr.newDoc.toString() === value) return tr;
+  const { start, oldEnd, newEnd } = diffSplice(before, after)!;
+  const a = offsets(before), b = offsets(after);
+  return { from: a.unit(start), to: a.unit(oldEnd), insert: after.slice(b.unit(start), b.unit(newEnd)) };
 }
+
 const setHighlightsEffect = StateEffect.define<DecorationSet>();
 const setDraftEffect = StateEffect.define<DecorationSet>();
 
@@ -153,97 +132,20 @@ const draftField = StateField.define<DecorationSet>({
   provide: field => EditorView.decorations.from(field),
 });
 
-/**
- * Map existing highlight marks through a local CM6 transaction, immediately removing
- * any highlight whose range is touched (an insertion strictly inside `(from, to)` or
- * any deletion/replacement overlapping `[from, to)`). Never shortens or stretches a
- * touched highlight.
- */
-function mapHighlightsThroughLocalChanges(decorations: DecorationSet, changes: ChangeDesc): DecorationSet {
-  if (decorations === Decoration.none) return Decoration.none;
-  const changedRanges: { fromA: number; toA: number }[] = [];
-  changes.iterChangedRanges((fromA, toA) => {
-    changedRanges.push({ fromA, toA });
-  });
-  if (changedRanges.length === 0) return decorations;
-
-  const kept: Range<Decoration>[] = [];
-  let changed = false;
-  let cursor = 0;
-  const iter = decorations.iter();
-  while (iter.value !== null) {
-    const from = iter.from;
-    const to = iter.to;
-    while (cursor < changedRanges.length && changedRanges[cursor].toA <= from) {
-      cursor += 1;
-    }
-    let touched = false;
-    for (let i = cursor; i < changedRanges.length; i += 1) {
-      const r = changedRanges[i];
-      if (r.fromA >= to) break;
-      if (r.fromA === r.toA) {
-        if (r.fromA > from && r.fromA < to) {
-          touched = true;
-          break;
-        }
-      } else if (r.fromA < to && r.toA > from) {
-        touched = true;
-        break;
-      }
-    }
-    if (touched) {
-      changed = true;
-    } else {
-      const newFrom = changes.mapPos(from, 1);
-      const newTo = changes.mapPos(to, -1);
-      if (newTo - newFrom === to - from && newFrom < newTo) {
-        if (newFrom !== from || newTo !== to) changed = true;
-        kept.push(iter.value.range(newFrom, newTo));
-      } else {
-        changed = true;
-      }
-    }
-    iter.next();
-  }
-  if (!changed) return decorations;
-  return kept.length === 0 ? Decoration.none : Decoration.set(kept, true);
-}
-
-function decorationSetsEqual(a: DecorationSet, b: DecorationSet): boolean {
-  if (a === b) return true;
-  const ia = a.iter();
-  const ib = b.iter();
-  while (ia.value !== null && ib.value !== null) {
-    if (ia.from !== ib.from || ia.to !== ib.to) return false;
-    const sa = ia.value.spec?.attributes as Record<string, string> | undefined;
-    const sb = ib.value.spec?.attributes as Record<string, string> | undefined;
-    if ((sa?.['data-hl-kind'] ?? '') !== (sb?.['data-hl-kind'] ?? '')) return false;
-    if ((sa?.['data-hl-index'] ?? '') !== (sb?.['data-hl-index'] ?? '')) return false;
-    if ((sa?.title ?? '') !== (sb?.title ?? '')) return false;
-    ia.next();
-    ib.next();
-  }
-  return ia.value === null && ib.value === null;
-}
-
 const highlightField = StateField.define<DecorationSet>({
-  create() {
-    return Decoration.none;
-  },
+  create: () => Decoration.none,
   update(decorations, tr) {
-    let next = decorations;
-    if (tr.docChanged) {
-      // External replacement (undo, redo, import, translation, clear) must never carry
-      // highlights from the previous document; local edits map untouched marks and drop
-      // touched marks immediately.
-      next = tr.annotation(externalSync)
-        ? Decoration.none
-        : mapHighlightsThroughLocalChanges(decorations, tr.changes);
-    }
-    for (const effect of tr.effects) {
-      if (effect.is(setHighlightsEffect)) next = effect.value;
-    }
-    return next;
+    for (const effect of tr.effects) if (effect.is(setHighlightsEffect)) return effect.value;
+    if (!tr.docChanged || !decorations.size) return decorations;
+    if (tr.annotation(externalSync)) return Decoration.none;
+    // Non-inclusive marks move through boundary insertions. Drop touched marks
+    // before mapping so a partial replacement never stretches a verified word.
+    tr.changes.iterChangedRanges((a, b) => {
+      decorations = decorations.update({
+        filterFrom: a, filterTo: b, filter: (from, to) => b <= from || a >= to,
+      });
+    });
+    return decorations.map(tr.changes);
   },
   provide: field => EditorView.decorations.from(field),
 });
@@ -258,9 +160,6 @@ function buildDecorations(text: string, docLength: number, highlights?: readonly
     const from = at.unit(item.start);
     const to = at.unit(item.end);
     if (item.expectedText !== undefined && text.slice(from, to) !== item.expectedText) continue;
-    const clampedFrom = Math.max(0, Math.min(docLength, from));
-    const clampedTo = Math.max(0, Math.min(docLength, to));
-    if (clampedFrom >= clampedTo) continue;
     const isTermHighlight = item.kind === 'term-verified' || item.kind === 'term-conflict' || item.kind === 'term-review';
     const attrs: Record<string, string> = {
       'data-hl-kind': item.kind,
@@ -273,7 +172,7 @@ function buildDecorations(text: string, docLength: number, highlights?: readonly
           ? `cm-wt-hl cm-wt-hl-${item.kind} cm-wt-hl-clickable`
           : `cm-wt-hl cm-wt-hl-${item.kind}`,
         attributes: attrs,
-      }).range(clampedFrom, clampedTo),
+      }).range(from, to),
     );
   }
   if (ranges.length === 0) return Decoration.none;
@@ -284,8 +183,8 @@ function buildDecorations(text: string, docLength: number, highlights?: readonly
 // Partial selections use their portion of the line. No mirrored DOM or
 // off-screen measurement is needed.
 function readingBounds(view: EditorView, text: string, [a, b]: [number, number]) {
-  const start = scalarToRawUtf16(text, a);
-  const end = scalarToRawUtf16(text, b);
+  const start = scalarToUtf16(text, a);
+  const end = scalarToUtf16(text, b);
   if (start === null || end === null || start >= end || end > view.state.doc.length) return null;
   const y = (pos: number, last: boolean) => {
     const line = view.lineBlockAt(last ? pos - 1 : pos);
@@ -309,6 +208,15 @@ function buildContentAttrs(props: Pick<Cm6EditorProps, 'id' | 'describedBy' | 'l
     ...(props.labelledBy ? { 'aria-labelledby': props.labelledBy } : {}),
     ...(props.describedBy ? { 'aria-describedby': props.describedBy } : {}),
   };
+}
+
+function configuration(props: Cm6EditorProps) {
+  return [
+    EditorView.editable.of(!props.disabled),
+    EditorState.readOnly.of(!!props.disabled),
+    cmPlaceholder(props.placeholder ?? ''),
+    EditorView.contentAttributes.of(buildContentAttrs(props)),
+  ];
 }
 
 const editorTheme = EditorView.theme({
@@ -369,34 +277,12 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   // Whether this box is following a draft: from the start of a translation until the reader scrolls or clicks in either box,
   // and again once the reader scrolls back to where it is being written.
   const leading = useRef(false);
-  const followingRef = useRef(false);
-  followingRef.current = Boolean(props.following);
-  const editableComp = useRef(new Compartment());
-  const readOnlyComp = useRef(new Compartment());
-  const placeholderComp = useRef(new Compartment());
-  const contentAttrsComp = useRef(new Compartment());
-
-  // Cached LF text matching `view.state.doc` so `offsets()` hits its string-identity cache.
-  const docTextRef = useRef<string>(props.value);
-  const latestHighlights = useRef(props.highlights);
-  latestHighlights.current = props.highlights;
-  const onEditRef = useRef(props.onEdit);
-  onEditRef.current = props.onEdit;
-  const onScrollRatioRef = useRef(props.onScrollRatio);
-  onScrollRatioRef.current = props.onScrollRatio;
-  const onCursorChangeRef = useRef(props.onCursorChange);
-  onCursorChangeRef.current = props.onCursorChange;
-  const onHighlightClickRef = useRef(props.onHighlightClick);
-  onHighlightClickRef.current = props.onHighlightClick;
-  const onUndoRef = useRef(props.onUndo);
-  onUndoRef.current = props.onUndo;
-  const onRedoRef = useRef(props.onRedo);
-  onRedoRef.current = props.onRedo;
-  const consumeInitialHandoffRef = useRef(props.consumeInitialHandoff);
-  consumeInitialHandoffRef.current = props.consumeInitialHandoff;
-  const onStateSnapshotRef = useRef(props.onStateSnapshot);
-  onStateSnapshotRef.current = props.onStateSnapshot;
-
+  const latest = useRef(props);
+  latest.current = props;
+  const config = useRef(new Compartment());
+  const reset = useRef(props.resetSignal);
+  const createEditorState = useRef<() => EditorState>(null);
+  const docTextRef = useRef(props.value);
   const composingActiveRef = useRef(false);
   const suppressScroll = useRef(false);
   const suppressRaf = useRef<number | null>(null);
@@ -432,219 +318,118 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     const parent = containerRef.current;
     if (!parent) return;
 
-    const initialDoc = props.value;
-    docTextRef.current = initialDoc;
-    const contentAttrs = buildContentAttrs(props);
-
-    const workbenchKeymap = keymap.of([
-      {
-        key: 'Mod-z',
-        run: () => {
-          if (!onUndoRef.current) return false;
-          onUndoRef.current();
-          return true;
-        },
-      },
-      {
-        key: 'Mod-Shift-z',
-        run: () => {
-          if (!onRedoRef.current) return false;
-          onRedoRef.current();
-          return true;
-        },
-      },
-      {
-        key: 'Mod-y',
-        run: () => {
-          if (!onRedoRef.current) return false;
-          onRedoRef.current();
-          return true;
-        },
-      },
-      ...defaultKeymap,
-    ]);
-
-    let editContext: EventTarget | null = null;
+    docTextRef.current = props.value;
+    const command = (name: 'onUndo' | 'onRedo') => () => {
+      const run = latest.current[name];
+      run?.();
+      return !!run;
+    };
     let transfer: string | undefined;
     let pastedEol: LineEnding | undefined;
-    // One composition is one change of the text it started from, however many steps the input method took.
-    let composed: { base: string; changes: ChangeSet } | null = null;
-    const typedBy = (base: string, changes: ChangeSet): TypedChanges => {
-      const ranges: RawChange[] = [];
-      changes.iterChanges((from, to, _fromB, _toB, inserted) => {
-        ranges.push({ from, to, insert: inserted.toString() });
-      });
-      return { base, ranges };
+    // CM deletes a multi-line selection during compositionstart, before it
+    // marks the first transaction as input.type.compose.
+    let starting = false;
+    const finish = () => {
+      if (!composingActiveRef.current) return;
+      composingActiveRef.current = false;
+      latest.current.onEdit(docTextRef.current, { composing: false });
     };
-    const composition = createCompositionTracker({
-      scheduleFallback(onFire) {
-        let timerId: ReturnType<typeof setTimeout> | null = null;
-        let rafId: number | null = requestAnimationFrame(() => {
-          rafId = null;
-          timerId = setTimeout(() => {
-            timerId = null;
-            onFire();
-          }, 50);
-        });
-        return () => {
-          if (rafId !== null) {
-            cancelAnimationFrame(rafId);
-            rafId = null;
-          }
-          if (timerId !== null) {
-            clearTimeout(timerId);
-            timerId = null;
-          }
-        };
-      },
-      flushPendingObserver() {
-        return flushCm6Observer(viewRef.current);
-      },
-      onFinalize(syncFromView) {
-        composingActiveRef.current = false;
-        const activeView = viewRef.current;
-        if (!activeView) return;
-        if (syncFromView) {
-          const docStr = activeView.state.doc.toString();
-          if (docTextRef.current !== docStr) docTextRef.current = docStr;
-        }
-        const typed = composed ? typedBy(composed.base, composed.changes) : undefined;
-        composed = null;
-        onEditRef.current(docTextRef.current, { composing: false, ...(typed ? { typed } : {}) });
-        if (syncFromView) {
-          const cb = onCursorChangeRef.current;
-          if (cb) {
-            const scalar = utf16ToScalar(docTextRef.current, activeView.state.selection.main.from);
-            if (scalar !== null) cb(scalar);
-          }
-        }
-      },
-    });
+    const start = () => {
+      finish();
+      starting = true;
+    };
+    const end = () => {
+      starting = false;
+      // Let CM apply its pending DOM change first, including Android's frame.
+      requestAnimationFrame(() => {
+        if (viewRef.current === view && !starting && !view.compositionStarted) finish();
+      });
+    };
 
-    const state = EditorState.create({
-      doc: initialDoc,
-      extensions: [
-        EditorView.lineWrapping,
-        drawSelection(),
-        highlightActiveLine(),
-        editorTheme,
-        highlightField,
-        draftField,
-        workbenchKeymap,
-        editableComp.current.of(EditorView.editable.of(!props.disabled)),
-        readOnlyComp.current.of(EditorState.readOnly.of(!!props.disabled)),
-        placeholderComp.current.of(cmPlaceholder(props.placeholder ?? '')),
-        contentAttrsComp.current.of(EditorView.contentAttributes.of(contentAttrs)),
-        EditorView.domEventHandlers({
-          cut(event, view) {
-            const { selection, readOnly } = view.state;
-            if (!event.clipboardData || readOnly || selection.ranges.length !== 1 || selection.main.empty) return false;
-            const { from, to } = selection.main;
-            transfer = cutText(event.clipboardData, view.state.sliceDoc(from, to));
-            view.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
-            return true;
-          },
-          paste(event) {
-            transfer = event.clipboardData?.getData(cutType);
-            pastedEol = event.clipboardData?.getData('text/plain')?.includes('\r\n') ? '\r\n' : undefined;
-            return false;
-          },
-          click(event, view) {
-            const callback = onHighlightClickRef.current;
-            if (!callback) return false;
-            const target = event.target instanceof Element ? event.target.closest('.cm-wt-hl-clickable[data-hl-index]') : null;
-            if (!target) return false;
-            const idxRaw = target.getAttribute('data-hl-index');
-            const idx = idxRaw !== null ? Number(idxRaw) : -1;
-            const highlight = Number.isInteger(idx) && idx >= 0 ? latestHighlights.current?.[idx] : undefined;
-            if (!highlight) return false;
-            // Do not hijack drag-selections spanning across text.
-            const sel = view.state.selection.main;
-            if (!sel.empty) {
-              const selectedSpan = utf16Span(docTextRef.current, sel.from, sel.to);
-              if (selectedSpan && (selectedSpan.start < highlight.start || selectedSpan.end > highlight.end)) {
-                return false;
+    createEditorState.current = () => {
+      starting = false;
+      transfer = pastedEol = undefined;
+      return EditorState.create({
+        doc: latest.current.value,
+        extensions: [
+          EditorView.lineWrapping,
+          drawSelection(),
+          highlightActiveLine(),
+          editorTheme,
+          highlightField,
+          draftField,
+          keymap.of([
+            { key: 'Mod-z', run: command('onUndo') },
+            { key: 'Mod-Shift-z', run: command('onRedo') },
+            { key: 'Mod-y', run: command('onRedo') },
+            ...defaultKeymap,
+          ]),
+          config.current.of(configuration(latest.current)),
+          EditorView.domEventHandlers({
+            cut(event, view) {
+              const { selection, readOnly } = view.state;
+              if (!event.clipboardData || readOnly || selection.ranges.length !== 1 || selection.main.empty) return false;
+              const { from, to } = selection.main;
+              transfer = cutText(event.clipboardData, view.state.sliceDoc(from, to));
+              view.dispatch({ changes: { from, to }, userEvent: 'delete.cut', scrollIntoView: true });
+              return true;
+            },
+            paste(event) {
+              transfer = event.clipboardData?.getData(cutType);
+              pastedEol = event.clipboardData?.getData('text/plain')?.includes('\r\n') ? '\r\n' : undefined;
+              return false;
+            },
+            click(event, view) {
+              const callback = latest.current.onHighlightClick;
+              if (!callback) return false;
+              const target = event.target instanceof Element ? event.target.closest('.cm-wt-hl-clickable[data-hl-index]') : null;
+              if (!target) return false;
+              const highlight = latest.current.highlights?.[Number(target.getAttribute('data-hl-index'))];
+              if (!highlight) return false;
+              // Do not hijack drag-selections spanning across text.
+              const sel = view.state.selection.main;
+              if (!sel.empty) {
+                const selectedSpan = utf16Span(docTextRef.current, sel.from, sel.to);
+                if (selectedSpan && (selectedSpan.start < highlight.start || selectedSpan.end > highlight.end)) {
+                  return false;
+                }
               }
+              callback({ highlight, anchorRect: target.getBoundingClientRect() });
+              return false;
+            },
+          }),
+          EditorView.updateListener.of(update => {
+            if (update.transactions.some(tr => tr.annotation(externalSync))) return;
+            if (update.docChanged) {
+              const event = (name: string) => update.transactions.some(tr => tr.isUserEvent(name));
+              const composing = starting || update.view.composing || event('input.type.compose');
+              if (!composing) finish();
+              composingActiveRef.current = composing;
+              const base = docTextRef.current;
+              const ranges: RawChange[] = [];
+              update.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
+                ranges.push({ from, to, insert: inserted.toString() });
+              });
+              docTextRef.current = update.state.doc.toString();
+              const pasted = event('input.paste');
+              latest.current.onEdit(docTextRef.current, {
+                composing, scattered: ranges.length > 1, eol: pasted ? pastedEol : undefined,
+                typed: { base, ranges, pasted, transfer: ranges.length === 1 && (pasted || event('delete.cut')) ? transfer : undefined },
+              });
+              transfer = pastedEol = undefined;
+              if (composing && !starting && !update.view.compositionStarted) finish();
             }
-            const rect = target.getBoundingClientRect();
-            callback({
-              highlight,
-              anchorRect: {
-                top: rect.top,
-                left: rect.left,
-                bottom: rect.bottom,
-                right: rect.right,
-                width: rect.width,
-                height: rect.height,
-              },
-            });
-            return false;
-          },
-        }),
-        EditorView.updateListener.of(update => {
-          const isExternal = update.transactions.some(tr => tr.annotation(externalSync));
-          const isComposeEvent = update.transactions.some(tr => tr.isUserEvent('input.type.compose'));
-
-          if (update.docChanged && isExternal) composed = null;
-          if (update.docChanged && !isExternal) {
-            // In Chromium EditContext mode, CM6 can close a missed compositionend
-            // internally (`view.composing === false`) before a normal non-compose
-            // `textupdate` (e.g. typing `!`). Close the prior IME step using the
-            // PRE-CHANGE text (`docTextRef.current`, never `update.state.doc`)
-            // so `!` is applied once as its own separate undo entry.
-            if (editContext && composition.isComposing() && !composition.isPendingEnd() && !update.view.composing && !isComposeEvent) {
-              composition.closeBeforeNewEdit();
+            if (update.selectionSet || update.docChanged) {
+              const snap = captureViewSnapshot(update.view)!;
+              latest.current.onStateSnapshot?.(snap);
+              if (snap.selection) latest.current.onCursorChange?.(Math.min(snap.selection.anchor, snap.selection.head));
             }
-            const prevText = docTextRef.current;
-            const wasComposing = composition.isComposing() || composition.isPendingEnd() || update.view.composing || isComposeEvent;
-            const ranges: RawChange[] = [];
-            update.changes.iterChanges((from, to, _fromB, _toB, inserted) => {
-              ranges.push({ from, to, insert: inserted.toString() });
-            });
-            const nextText = update.state.doc.toString();
-            docTextRef.current = nextText;
+          }),
+        ],
+      });
+    };
 
-            const isComposing = composition.onLocalDocChange(update.view.composing, isComposeEvent);
-            composingActiveRef.current = isComposing;
-            if (wasComposing || isComposing) {
-              composed = composed
-                ? { base: composed.base, changes: composed.changes.compose(update.changes) }
-                : { base: prevText, changes: update.changes };
-            }
-            const isPaste = update.transactions.some(tr => tr.isUserEvent('input.paste'));
-            const typed: TypedChanges = composed
-              ? typedBy(composed.base, composed.changes)
-              : {
-                  base: prevText,
-                  ranges,
-                  pasted: isPaste,
-                  transfer: ranges.length === 1
-                    && (isPaste || update.transactions.some(tr => tr.isUserEvent('delete.cut'))) ? transfer : undefined,
-                };
-            const eol = isPaste ? pastedEol : undefined;
-            transfer = undefined;
-            pastedEol = undefined;
-            if (!isComposing) composed = null;
-            const edit: EditorEdit = { composing: isComposing, typed, ...(eol ? { eol } : {}) };
-            onEditRef.current(nextText, ranges.length > 1 ? { ...edit, scattered: true } : edit);
-          }
-
-          if (!isExternal && (update.selectionSet || update.docChanged)) {
-            const snap = captureViewSnapshot(update.view);
-            if (snap) onStateSnapshotRef.current?.(snap);
-            const cb = onCursorChangeRef.current;
-            if (cb) {
-              const scalar = snap?.selection
-                ? (snap.selection.anchor <= snap.selection.head ? snap.selection.anchor : snap.selection.head)
-                : utf16ToScalar(docTextRef.current, update.state.selection.main.from);
-              if (scalar !== null) cb(scalar);
-            }
-          }
-        }),
-      ],
-    });
-
-    const view = new EditorView({ state, parent });
+    const view = new EditorView({ state: createEditorState.current(), parent });
     viewRef.current = view;
     // Scrolling or clicking in either box says where the reader wants to look, so the draft is not followed past that.
     const panes = view.dom.closest('.editor-panes') ?? view.dom;
@@ -659,54 +444,10 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     for (const type of takeOverEvents) panes.addEventListener(type, takeOver, { passive: true });
     Object.defineProperty(view.contentDOM, '__cm6View', { value: view, configurable: true });
 
-    // Capture-phase compositionstart & beforeinput fire BEFORE CM6's bubble-phase
-    // DOMObserver deletes a cross-line selection, keeping the entire IME replacement
-    // inside a single controller composition transaction (one undo step).
-    const onBeforeInputCapture = (event: InputEvent) => {
-      if (event.isComposing || event.inputType === 'insertCompositionText' || event.inputType === 'deleteCompositionText') {
-        composition.begin();
-        composingActiveRef.current = true;
-      } else {
-        composition.onNonComposeEvent();
-        composingActiveRef.current = composition.isComposing();
-      }
-    };
-    const onKeyDownCapture = (event: KeyboardEvent) => {
-      if (!event.isComposing && event.key !== 'Process') {
-        composition.onNonComposeEvent();
-        composingActiveRef.current = composition.isComposing();
-      }
-    };
-    const onCompositionStartCapture = () => {
-      composition.begin();
-      composingActiveRef.current = true;
-    };
-    // Bubble-phase listener registered AFTER `new EditorView`: CM6 sets
-    // `view.inputState.composing = -1` synchronously in its own `compositionend`
-    // handler and defers DOMObserver flushing to a microtask (desktop) or next
-    // animation frame (Android Chrome `flushSoon()`). Keep the composition open
-    // until that final `docChanged`, a subsequent non-composition event, or the
-    // cross-frame fallback timer fires.
-    const onCompositionEndBubble = () => {
-      composition.onCompositionEnd();
-    };
-    // With Chromium EditContext, compositionstart/compositionend fire on
-    // `view.contentDOM.editContext` (not `contentDOM`), and `textupdate` commits
-    // synchronously before `compositionend`, so close immediately so subsequent
-    // non-IME input (e.g. `!`) starts its own undo step.
-    const onEditContextCompositionEnd = () => {
-      composition.finalizeNow();
-      composingActiveRef.current = composition.isComposing();
-    };
-    const onFocus = () => {
-      const snap = captureViewSnapshot(view);
-      if (snap) onStateSnapshotRef.current?.(snap);
-    };
+    const snapshot = () => latest.current.onStateSnapshot?.(captureViewSnapshot(view)!);
     const onBlur = () => {
-      composition.onNonComposeEvent();
-      composingActiveRef.current = composition.isComposing();
-      const snap = captureViewSnapshot(view);
-      if (snap) onStateSnapshotRef.current?.(snap);
+      if (composingActiveRef.current) end();
+      snapshot();
     };
     let lastTop = view.scrollDOM.scrollTop;
     const writeEndShown = () => {
@@ -723,7 +464,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const top = view.scrollDOM.scrollTop;
       const down = top > lastTop;
       lastTop = top;
-      if (!leading.current && followingRef.current && !suppressScroll.current) {
+      if (!leading.current && latest.current.following && !suppressScroll.current) {
         // Scrolling down to it, or back to it from either side. A nudge that keeps it on screen does not count.
         const shown = writeEndShown();
         if (shown && (down || !writeShown)) leading.current = true;
@@ -735,83 +476,43 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const ratio = readScrollRatio(view.scrollDOM);
       if (ratio !== null) {
         const snap = captureViewSnapshot(view);
-        if (snap) onStateSnapshotRef.current?.(snap);
-        onScrollRatioRef.current?.(ratio);
+        if (snap) latest.current.onStateSnapshot?.(snap);
+        latest.current.onScrollRatio?.(ratio);
       }
     };
 
-    view.contentDOM.addEventListener('beforeinput', onBeforeInputCapture, true);
-    view.contentDOM.addEventListener('keydown', onKeyDownCapture, true);
-    view.contentDOM.addEventListener('compositionstart', onCompositionStartCapture, true);
-    view.contentDOM.addEventListener('compositionend', onCompositionEndBubble, false);
-    view.contentDOM.addEventListener('focus', onFocus);
+    view.contentDOM.addEventListener('compositionstart', start, true);
+    view.contentDOM.addEventListener('compositionend', end);
+    view.contentDOM.addEventListener('focus', snapshot);
     view.contentDOM.addEventListener('blur', onBlur);
     view.scrollDOM.addEventListener('scroll', onScroll, { passive: true });
-    editContext = (view.contentDOM as HTMLElement & { editContext?: EventTarget | null }).editContext ?? null;
-    if (editContext) {
-      editContext.addEventListener('compositionstart', onCompositionStartCapture);
-      editContext.addEventListener('compositionend', onEditContextCompositionEnd);
-    }
 
-    const initialHighlights = latestHighlights.current;
-    if (initialHighlights !== null && initialHighlights !== undefined && initialHighlights.length > 0) {
-      const initialDecos = buildDecorations(docTextRef.current, view.state.doc.length, initialHighlights);
-      if (initialDecos !== Decoration.none) {
-        view.dispatch({ effects: setHighlightsEffect.of(initialDecos), annotations: externalSync.of(true) });
+    const handoff = latest.current.consumeInitialHandoff?.() ?? null;
+    if (handoff?.selection) {
+      const anchor = scalarToUtf16(props.value, handoff.selection.anchor);
+      const head = scalarToUtf16(props.value, handoff.selection.head);
+      if (anchor !== null && head !== null) {
+        view.dispatch({ selection: EditorSelection.range(anchor, head), annotations: externalSync.of(true) });
       }
     }
-
-    const handoff = consumeInitialHandoffRef.current?.() ?? null;
-    if (handoff) {
-      if (handoff.selection) {
-        const anchor = scalarToRawUtf16(docTextRef.current, handoff.selection.anchor);
-        const head = scalarToRawUtf16(docTextRef.current, handoff.selection.head);
-        if (anchor !== null && head !== null) {
-          const docLen = view.state.doc.length;
-          view.dispatch({
-            selection: EditorSelection.range(
-              Math.max(0, Math.min(docLen, anchor)),
-              Math.max(0, Math.min(docLen, head)),
-            ),
-            annotations: externalSync.of(true),
-          });
-        }
-      }
-      if (handoff.focused) {
-        view.contentDOM.focus({ preventScroll: true });
-      }
-      if (handoff.scrollRatio !== null) {
-        const targetRatio = handoff.scrollRatio;
-        requestAnimationFrame(() => {
-          if (viewRef.current !== view) return;
-          const scroller = view.scrollDOM;
-          const max = scroller.scrollHeight - scroller.clientHeight;
-          if (max > 0) {
-            suppressScrollBriefly();
-            scroller.scrollTop = Math.round(Math.min(1, Math.max(0, targetRatio)) * max);
-          }
-        });
-      }
-    }
+    if (handoff?.focused) view.contentDOM.focus({ preventScroll: true });
+    const ratio = handoff?.scrollRatio;
+    if (ratio != null) requestAnimationFrame(() => {
+      if (viewRef.current !== view || reset.current !== props.resetSignal) return;
+      const scroller = view.scrollDOM;
+      suppressScrollBriefly();
+      scroller.scrollTop = Math.round(ratio * (scroller.scrollHeight - scroller.clientHeight));
+    });
 
     return () => {
-      composition.dispose();
       composingActiveRef.current = false;
-      const exitSnap = captureViewSnapshot(view);
-      if (exitSnap) onStateSnapshotRef.current?.(exitSnap);
-      view.contentDOM.removeEventListener('beforeinput', onBeforeInputCapture, true);
-      view.contentDOM.removeEventListener('keydown', onKeyDownCapture, true);
-      view.contentDOM.removeEventListener('compositionstart', onCompositionStartCapture, true);
-      view.contentDOM.removeEventListener('compositionend', onCompositionEndBubble, false);
-      view.contentDOM.removeEventListener('focus', onFocus);
+      snapshot();
+      view.contentDOM.removeEventListener('compositionstart', start, true);
+      view.contentDOM.removeEventListener('compositionend', end);
+      view.contentDOM.removeEventListener('focus', snapshot);
       view.contentDOM.removeEventListener('blur', onBlur);
       view.scrollDOM.removeEventListener('scroll', onScroll);
       for (const type of takeOverEvents) panes.removeEventListener(type, takeOver);
-      if (editContext) {
-        editContext.removeEventListener('compositionstart', onCompositionStartCapture);
-        editContext.removeEventListener('compositionend', onEditContextCompositionEnd);
-        editContext = null;
-      }
       delete (view.contentDOM as unknown as { __cm6View?: unknown }).__cm6View;
       if (suppressRaf.current !== null) {
         cancelAnimationFrame(suppressRaf.current);
@@ -824,68 +525,35 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [props.id]);
 
-  // Sync external LF value changes (undo, redo, import, translation, TM apply, concordance insert)
-  // without emitting spurious cursor jumps.
-  useEffect(() => {
+  useLayoutEffect(() => {
     const view = viewRef.current;
     if (!view) return;
+    const before = docTextRef.current;
+    if (reset.current !== props.resetSignal) {
+      reset.current = props.resetSignal;
+      composingActiveRef.current = false;
+      pendingCaretRef.current = null;
+      docTextRef.current = props.value;
+      view.setState(createEditorState.current!());
+      suppressScrollBriefly();
+      view.scrollDOM.scrollTop = 0;
+      return;
+    }
     const pending = pendingCaretRef.current;
-    let pendingPos: number | null = null;
-    if (pending) {
-      if (pending.expectedText === undefined || props.value === pending.expectedText) {
-        pendingCaretRef.current = null;
-        const cmPos = scalarToRawUtf16(props.value, pending.offset);
-        if (cmPos !== null) pendingPos = cmPos;
-      } else if (props.value !== pending.baseText) {
-        pendingCaretRef.current = null;
-      }
-    }
-    if (props.value === docTextRef.current) {
-      if (pendingPos !== null) {
-        const pos = Math.max(0, Math.min(view.state.doc.length, pendingPos));
-        suppressScrollBriefly();
-        view.contentDOM.focus({ preventScroll: true });
-        view.dispatch({
-          selection: EditorSelection.cursor(pos),
-          effects: EditorView.scrollIntoView(pos),
-          annotations: externalSync.of(true),
-        });
-      }
-      return;
-    }
-    const prior = docTextRef.current;
+    const pos = pending && (pending.expectedText === undefined || pending.expectedText === props.value)
+      ? scalarToUtf16(props.value, pending.offset) : null;
+    if (pending && (pos !== null || props.value !== pending.baseText)) pendingCaretRef.current = null;
+    if (props.value === before && pos === null) return;
+    const changes = props.value === before ? undefined : externalChanges(view.state, before, props.value, props.splices);
     docTextRef.current = props.value;
-    const write = props.write;
-    if (pendingPos === null && write?.edits.length && write.base === prior) {
-      const tr = projectWrite(view, write, props.value);
-      if (tr) {
-        view.dispatch(tr);
-        return;
-      }
-    }
-    const current = view.state.doc.toString();
-    if (props.value === current) {
-      if (pendingPos !== null) {
-        const pos = Math.max(0, Math.min(current.length, pendingPos));
-        suppressScrollBriefly();
-        view.contentDOM.focus({ preventScroll: true });
-        view.dispatch({ selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos), annotations: externalSync.of(true) });
-      }
-      return;
-    }
-    const prevSel = view.state.selection.main;
-    const pos = pendingPos !== null ? Math.max(0, Math.min(props.value.length, pendingPos)) : null;
     if (pos !== null) suppressScrollBriefly();
     view.dispatch({
-      changes: { from: 0, to: current.length, insert: props.value },
-      selection: pos !== null
-        ? EditorSelection.cursor(pos)
-        : EditorSelection.range(Math.min(prevSel.anchor, props.value.length), Math.min(prevSel.head, props.value.length)),
-      ...(pos !== null ? { effects: EditorView.scrollIntoView(pos) } : {}),
+      changes,
+      ...(pos !== null ? { selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos) } : {}),
       annotations: externalSync.of(true),
     });
     if (pos !== null) view.contentDOM.focus({ preventScroll: true });
-  }, [props.value, props.write, suppressScrollBriefly]);
+  }, [props.resetSignal, props.value, props.splices, suppressScrollBriefly]);
 
   // Sync verified inline highlights incrementally.
   useEffect(() => {
@@ -898,9 +566,9 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     if (props.value !== docTextRef.current) return;
     const nextDecos = buildDecorations(props.value, view.state.doc.length, props.highlights);
     const currentDecos = view.state.field(highlightField);
-    if (decorationSetsEqual(currentDecos, nextDecos)) return;
+    if (RangeSet.eq([currentDecos], [nextDecos])) return;
     view.dispatch({ effects: setHighlightsEffect.of(nextDecos), annotations: externalSync.of(true) });
-  }, [props.value, props.highlights]);
+  }, [props.resetSignal, props.value, props.highlights]);
 
   // Draw the draft after the value above is in the document, and keep it in view until the user scrolls or clicks in
   // the editor. The next translation follows again.
@@ -909,7 +577,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
   useEffect(() => {
     const view = viewRef.current;
     if (!view) return;
-    const offset = draft ? scalarToRawUtf16(props.value, draft.at) : null;
+    const offset = draft ? scalarToUtf16(props.value, draft.at) : null;
     let decorations: DecorationSet = Decoration.none;
     if (draft && offset !== null) {
       const at = Math.min(offset, view.state.doc.length);
@@ -923,22 +591,12 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       suppressScrollBriefly();
       view.dispatch({ effects: setDraftEffect.of(decorations), annotations: externalSync.of(true) });
     }
-  }, [draft, draftLabel, props.value, suppressScrollBriefly]);
+  }, [draft, draftLabel, props.resetSignal, props.value, suppressScrollBriefly]);
 
-  // Sync disabled / placeholder / aria-describedby / aria-labelledby compartments.
   const { disabled, placeholder, describedBy, labelledBy, id } = props;
   useEffect(() => {
-    const view = viewRef.current;
-    if (!view) return;
-    view.dispatch({
-      effects: [
-        editableComp.current.reconfigure(EditorView.editable.of(!disabled)),
-        readOnlyComp.current.reconfigure(EditorState.readOnly.of(!!disabled)),
-        placeholderComp.current.reconfigure(cmPlaceholder(placeholder ?? '')),
-        contentAttrsComp.current.reconfigure(
-          EditorView.contentAttributes.of(buildContentAttrs({ id, describedBy, labelledBy })),
-        ),
-      ],
+    viewRef.current?.dispatch({
+      effects: config.current.reconfigure(configuration(latest.current)),
       annotations: externalSync.of(true),
     });
   }, [disabled, placeholder, describedBy, labelledBy, id]);
@@ -954,19 +612,12 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       const view = viewRef.current;
       const text = docTextRef.current;
       if (!view) return false;
-      const located = highlightSegments(text, span);
-      const cmStart = scalarToRawUtf16(text, span.start);
-      const cmEnd = scalarToRawUtf16(text, span.end);
-      if (!located || cmStart === null || cmEnd === null) return false;
-      const docLen = view.state.doc.length;
-      const from = Math.max(0, Math.min(docLen, cmStart));
-      const to = Math.max(0, Math.min(docLen, cmEnd));
+      if (!highlightSegments(text, span)) return false;
+      const at = offsets(text);
+      const selection = EditorSelection.range(at.unit(span.start), at.unit(span.end));
       suppressScrollBriefly();
       view.contentDOM.focus({ preventScroll: true });
-      view.dispatch({
-        selection: EditorSelection.range(from, to),
-        effects: EditorView.scrollIntoView(EditorSelection.range(from, to), { y: 'center' }),
-      });
+      view.dispatch({ selection, effects: EditorView.scrollIntoView(selection, { y: 'center' }) });
       view.dom.scrollIntoView({ block: 'nearest', inline: 'nearest' });
       return true;
     },
@@ -978,25 +629,19 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
     },
     setCaret(offset: ScalarOffset, expectedText?: string) {
       const view = viewRef.current;
-      if (
-        view
-        && (expectedText === undefined || docTextRef.current === expectedText)
-        && view.state.doc.toString() === docTextRef.current
-      ) {
-        pendingCaretRef.current = null;
-        const cmPos = scalarToRawUtf16(docTextRef.current, offset);
-        if (cmPos === null) return;
-        const pos = Math.max(0, Math.min(view.state.doc.length, cmPos));
-        suppressScrollBriefly();
-        view.contentDOM.focus({ preventScroll: true });
-        view.dispatch({
-          selection: EditorSelection.cursor(pos),
-          effects: EditorView.scrollIntoView(pos),
-          annotations: externalSync.of(true),
-        });
+      const text = docTextRef.current;
+      if (!view || (expectedText !== undefined && expectedText !== text)) {
+        pendingCaretRef.current = { offset, expectedText, baseText: text };
         return;
       }
-      pendingCaretRef.current = { offset, expectedText, baseText: docTextRef.current };
+      pendingCaretRef.current = null;
+      const pos = scalarToUtf16(text, offset);
+      if (pos === null) return;
+      suppressScrollBriefly();
+      view.contentDOM.focus({ preventScroll: true });
+      view.dispatch({
+        selection: EditorSelection.cursor(pos), effects: EditorView.scrollIntoView(pos), annotations: externalSync.of(true),
+      });
     },
     showStart() {
       const view = viewRef.current;

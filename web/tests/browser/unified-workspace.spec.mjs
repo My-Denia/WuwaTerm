@@ -3,7 +3,7 @@ import { test, expect } from '@playwright/test';
 import { serializeWorkfile } from '../../lib/manuscript.js';
 import { msg } from '../../lib/messages.ts';
 import { fixture, freshApiReport } from '../fixtures/manuscript.mjs';
-import { expectEditorValue, fillEditor, openReview } from '../helpers/editor.mjs';
+import { expectEditorValue, fillEditor, openReview, setEditorSelection } from '../helpers/editor.mjs';
 import { S, fillPair, openWorkbench, rng, semanticResponse } from '../helpers/semantic-routes.mjs';
 import { fulfillDocument } from '../helpers/document-fake.mjs';
 
@@ -434,48 +434,28 @@ test('CM6 incremental highlights keep untouched marks with zero redundant dispat
   await expect(page.locator('.highlight-legend')).toHaveCount(0);
 });
 
-test('CM6 manuscript mode exposes valid DOMObserver fields and folds desktop IME composition into one undo step', async ({ page, browserName }) => {
+test('CM6 commits desktop IME and cross-line replacements as one undo step each', async ({ page, browserName }) => {
   test.skip(browserName !== 'chromium', 'Input.imeSetComposition is a Chromium DevTools command');
   await open(page);
   await page.locator('.mode-switch button').nth(1).click();
   await expect(page.locator('#review-source[data-editor-surface="cm6"]')).toBeVisible();
-  await fillEditor(page, '#review-source', 'Alpha');
-
-  const observerShape = await page.evaluate(() => {
-    const view = document.querySelector('#review-source')?.__cm6View;
-    const obs = view?.observer;
-    return {
-      hasObserver: Boolean(obs && typeof obs === 'object'),
-      hasFlush: typeof obs?.flush === 'function',
-      delayedFlushType: typeof obs?.delayedFlush,
-      delayedFlushValue: obs?.delayedFlush,
-      delayedAndroidKeyIsNullOrObj: obs?.delayedAndroidKey === null || typeof obs?.delayedAndroidKey === 'object',
-    };
-  });
-  expect(observerShape).toEqual({
-    hasObserver: true,
-    hasFlush: true,
-    delayedFlushType: 'number',
-    delayedFlushValue: -1,
-    delayedAndroidKeyIsNullOrObj: true,
-  });
-
-  await page.evaluate(() => {
-    const el = document.querySelector('#review-source');
-    const view = el.__cm6View;
-    view.contentDOM.focus();
-    const end = view.state.doc.length;
-    view.dispatch({ selection: { anchor: end, head: end } });
-  });
   const cdp = await page.context().newCDPSession(page);
-  await cdp.send('Input.imeSetComposition', { text: 'n', selectionStart: 1, selectionEnd: 1 });
-  await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
-  await cdp.send('Input.imeSetComposition', { text: '你', selectionStart: 1, selectionEnd: 1 });
-  await cdp.send('Input.insertText', { text: '你' });
-  await expectEditorValue(page, '#review-source', 'Alpha你');
-
-  await page.getByRole('button', { name: m.review.undo, exact: true }).click();
-  await expectEditorValue(page, '#review-source', 'Alpha');
-  await page.getByRole('button', { name: w.redo, exact: true }).click();
-  await expectEditorValue(page, '#review-source', 'Alpha你');
+  const undo = page.getByRole('button', { name: m.review.undo, exact: true });
+  for (const before of ['Alpha', 'Alpha old\nline']) {
+    await fillEditor(page, '#review-source', before);
+    await setEditorSelection(page, '#review-source', 5, before.length);
+    for (const text of ['n', 'ni', '你']) {
+      await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length });
+    }
+    await cdp.send('Input.insertText', { text: '你' });
+    await expectEditorValue(page, '#review-source', 'Alpha你');
+    await page.keyboard.insertText('!');
+    await expectEditorValue(page, '#review-source', 'Alpha你!');
+    await undo.click();
+    await expectEditorValue(page, '#review-source', 'Alpha你');
+    await undo.click();
+    await expectEditorValue(page, '#review-source', before);
+    await page.getByRole('button', { name: w.redo, exact: true }).click();
+    await expectEditorValue(page, '#review-source', 'Alpha你');
+  }
 });
