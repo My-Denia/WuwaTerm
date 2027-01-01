@@ -4,6 +4,8 @@
   document brief was retired on 2026-12-23
   ([ADR 0026 revision](0026-long-document-ledger-anchor.md))
 - Date: 2026-12-21
+- Translation admission superseded by [ADR 0031](0031-unified-lexicon-and-conditional-glossary-translation.md).
+  The knowledge tables and query contracts remain in force.
 - Amended by [ADR 0030](0030-document-translation-engine.md), which replaced
   decision 4 (the compatibility path is removed).
 - Revised 2026-12-25: corrective calls only restore missing content. The

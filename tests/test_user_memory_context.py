@@ -380,23 +380,22 @@ def test_translation_cache_key_isolates_user_glossary_memory_and_established_ren
 
 
 # --------------------------------------------------------------------------
-# 4. Zero byte drift when context=None or new fields are omitted
+# 4. Context compatibility, memory selection and anchor budgets
 # --------------------------------------------------------------------------
 
 
-def _context_prompt(context, *, to_chinese=False):
-    plan = TranslationPlan("x", "x", "x", (), (), to_chinese, context=context)
+def _context_prompt(context: TranslationContext) -> str:
+    plan = TranslationPlan("x", "x", "x", (), (), False, context=context)
     return build_translation_prompt(plan).messages[0]["content"]
 
 
-def test_zero_prompt_byte_drift_without_new_context_fields():
+def test_empty_document_anchor_leaves_prompt_unchanged():
     assert _context_prompt(TranslationContext()) == _context_prompt(
         TranslationContext(document_anchor=DocumentAnchor())
     )
 
-    # Unit checks for select_memory_references exact deduplication/order,
-    # TranslationContext positional arg compatibility, and DocumentAnchor 280-scalar
-    # base budget zero-drift regression.
+
+def test_memory_reference_deduplication_and_order():
     deduped = select_memory_references(
         [
             MemoryReference("a", "b", "similar"),
@@ -412,6 +411,8 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
         MemoryReference("e", "f", "similar"),
     )
 
+
+def test_translation_context_positional_compatibility():
     positional_ctx = TranslationContext(
         ContextBefore("prev", "Prev"),
         (),
@@ -423,6 +424,8 @@ def test_zero_prompt_byte_drift_without_new_context_fields():
     assert positional_ctx.retrieval_mode == "off"
     assert positional_ctx.memory_references == ()
 
+
+def test_document_anchor_base_and_extended_budgets():
     # 120-char heading stays within the base anchor budget; heuristic
     # active_entities extraction is retired so active_entities stays empty.
     long_title = "标" * 120
@@ -876,7 +879,6 @@ def test_local_preference_is_not_repeated_as_automatic_evidence() -> None:
                     UserGlossaryReference("1", "速切", "quick-swap", "en", "community_term"),
                 ),
             ),
-            to_chinese=False,
         )
 
     single = render("auto", "quick-swap")

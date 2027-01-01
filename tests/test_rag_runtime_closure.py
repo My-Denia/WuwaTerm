@@ -435,7 +435,7 @@ def test_capabilities_meta_and_knowledge_query_dynamic_lifecycle(
     assert any(hit.en == "Rinascita" and hit.lock_eligible is False for hit in direct.hits)
 
 
-def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
+def test_protected_glossary_uses_visible_text_and_respects_retrieval_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     terms_db = tmp_path / "terms.db"
@@ -443,7 +443,13 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     rev = _create_terms_db(terms_db)
     _create_knowledge_db(kb_path, terms_db_revision=rev)
 
-    # 1. Baseline without knowledge_db_path: prompt and request identity are byte-for-byte identical.
+    protected_request = {
+        "to": "en",
+        "protected": {
+            "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
+            "structures": [{"visible_context": ""}] * 4,
+        },
+    }
     base_captured: list[dict] = []
     app_no_kb, store_no_kb, _ = _mock_llm_app(
         tmp_path / "no_kb",
@@ -457,33 +463,13 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     resp_no_kb = post(
         app_no_kb,
         "/v1/translations",
-        {
-            "to": "en",
-            "protected": {
-                "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
-                "structures": [{"visible_context": ""}] * 4,
-            },
-        },
+        protected_request,
         token=token_no_kb,
     )
     assert resp_no_kb.status_code == 200, resp_no_kb.text
     assert len(base_captured) == 1
     assert "<wuwa_glossary>\n" not in base_captured[0]["messages"][0]["content"]
 
-    # Verify plan_translation request identity is byte-identical when knowledge_db_path=None.
-    tr_a = SentenceTranslator(terms_db)
-    tr_b = SentenceTranslator(terms_db, knowledge_db_path=None)
-    policy_a = tr_a.request_policy(to_chinese=False)
-    policy_b = tr_b.request_policy(to_chinese=False)
-    _, plan_a = tr_a.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
-    _, plan_b = tr_b.plan_translation("夜归释放了冷凝技能。", to_chinese=False)
-    assert plan_a is not None and plan_b is not None
-    assert tr_a.build_request_spec(plan_a, policy=policy_a).wire_payload() == (
-        tr_b.build_request_spec(plan_b, policy=policy_b).wire_payload()
-    )
-
-    # 2. Mounted knowledge.db: protected path injects soft KB from visible text and
-    # preserves all structural placeholders.
     kb_captured: list[dict] = []
     app_kb, store_kb, _ = _mock_llm_app(
         tmp_path / "with_kb",
@@ -497,13 +483,7 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     prot_resp = post(
         app_kb,
         "/v1/translations",
-        {
-            "to": "en",
-            "protected": {
-                "visible_segments": ["", "夜归", "释放了", "冷凝", "技能。"],
-                "structures": [{"visible_context": ""}] * 4,
-            },
-        },
+        protected_request,
         token=token_kb,
     )
     assert prot_resp.status_code == 200, prot_resp.text
@@ -514,56 +494,32 @@ def test_protected_async_rag_injection_isolation_and_ordinary_word_guards(
     assert "<wuwa_glossary>\n" in sys_prompt
     assert "Midnight Rangers" in sys_prompt
     assert "Glacio" in sys_prompt
-    # Soft KB never creates term placeholders in Locked terms. A request with
-    # no hard locks renders no ``Locked terms:`` block at all.
-    locked_section = (
-        sys_prompt.split("Locked terms:\n", 1)[1].split("\n", 1)[0]
-        if "Locked terms:\n" in sys_prompt
-        else ""
-    )
-    assert "Glacio" not in locked_section
-    assert "Midnight Rangers" not in locked_section
+    source = translation_source(kb_captured[-1]["messages"][1]["content"])
+    assert "夜归" in source and "冷凝" in source and "__WUWA_TERM_" not in source
 
-    # 3. Ordinary-word guards inside protected HTML path: 香椿 / encore / echo -> ZERO injection.
-    for body_case in (
-        {
-            "to": "en",
-            "protected": {
-                "visible_segments": ["今天吃了", "椿", "炒鸡蛋。"],
-                "structures": [{"visible_context": "香"}, {"visible_context": ""}],
-            },
-        },
-        {
-            "to": "en",
-            "protected": {
-                "visible_segments": ["今天吃了香", "椿", "炒鸡蛋。"],
-                "structures": [{"visible_context": ""}, {"visible_context": ""}],
-            },
-        },
-        {
-            "to": "zh",
-            "protected": {
-                "visible_segments": ["The audience cheered for an ", "encore", " tonight."],
-                "structures": [{"visible_context": ""}, {"visible_context": ""}],
-            },
-        },
-        {
-            "to": "zh",
-            "protected": {
-                "visible_segments": ["We heard a faint ", "echo", " in the cave."],
-                "structures": [{"visible_context": ""}, {"visible_context": ""}],
-            },
-        },
+    # Ordinary senses stay visible even when the scanner offers a game term.
+    for direction, segments, context in (
+        ("en", ["今天吃了", "椿", "炒鸡蛋。"], "香"),
+        ("en", ["今天吃了香", "椿", "炒鸡蛋。"], ""),
+        ("zh", ["The audience cheered for an ", "encore", " tonight."], ""),
+        ("zh", ["We heard a faint ", "echo", " in the cave."], ""),
     ):
+        body_case = {
+            "to": direction,
+            "protected": {
+                "visible_segments": segments,
+                "structures": [{"visible_context": context}, {"visible_context": ""}],
+            },
+        }
         before_count = len(kb_captured)
         resp = post(app_kb, "/v1/translations", body_case, token=token_kb)
         assert resp.status_code == 200, (body_case, resp.text)
         assert len(kb_captured) == before_count + 1
-        prompt = kb_captured[-1]["messages"][0]["content"]
-        assert "ordinary" in prompt
-        assert "__WUWA_TERM_" not in kb_captured[-1]["messages"][1]["content"]
+        source = translation_source(kb_captured[-1]["messages"][1]["content"])
+        assert segments[1] in source
+        assert "__WUWA_TERM_" not in source
 
-    # 4. retrieval_mode="off" disables KB retrieval even when KB is mounted;
+    # retrieval_mode="off" disables KB retrieval even when KB is mounted;
     # retrieval_mode="lexical" works when mounted and fails closed when unmounted.
     off_resp = post(
         app_kb,
@@ -2186,7 +2142,7 @@ def test_knowledge_query_abstention_is_independent_of_soft_translation_reference
     assert b_weak["abstained"] is True
     assert b_weak["decision_reason"] == "below_evidence_threshold"
 
-    # 5. POST /v1/translations keeps exact 5 default keys and offers the homograph as a labelled choice.
+    # POST /v1/translations keeps exact 5 default keys and offers the homograph as a labelled choice.
     tr_resp = post(
         app,
         "/v1/translations",
