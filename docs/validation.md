@@ -143,7 +143,7 @@ move. It is a correctness gate: unused imports, undefined names, broken
 f-strings. Formatting is not enforced.
 
 The type checker is `mypy`, installed by the `dev` extra and bounded to one
-minor release (`mypy>=2.4,<2.5`) in `pyproject.toml`. The bounded range ensures
+minor release in [`pyproject.toml`](../pyproject.toml). The bounded range ensures
 upstream type inference improvements or standard-library stub updates cannot
 silently shift the baseline under the repository. It checks `src/wuwaterm` and
 `src/wuwaterm_api` under Python 3.11 with `check_untyped_defs = true`,
