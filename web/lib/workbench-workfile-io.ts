@@ -429,19 +429,22 @@ function normalizeWorkfileToLf(raw: ParsedWorkfile): { value: ParsedWorkfile; so
         if (revMap.has(p.orig.target_revision)) keepOriginalRevs.add(p.orig.target_revision);
       }
     }
-    // 2) Historical non-remapped decisions stay intact unless superseded by a live decision on the same LF key.
+    // 2) Historical non-remapped decisions stay intact unless superseded by a live decision on the same LF key
+    //    or an accepted/adjusted historical decision would falsely bind to the migrated live LF revisions (ADR 0019).
+    const hijacksLive = (d: (typeof rawDecisions)[number]) =>
+      d.decision !== 'ignored' && d.source_revision === lfSrcRev && d.target_revision === lfTgtRev;
     for (const p of plans.filter(x => !x.live && !x.changeable)) {
-      if (!usedKeys.has(p.origKey)) {
+      if (!usedKeys.has(p.origKey) && !hijacksLive(p.orig)) {
         out[p.index] = p.orig;
         usedKeys.add(p.origKey);
       }
     }
-    // 3) Remaining historical decisions remap only when collision-free, else keep original revision/raw text.
+    // 3) Remaining historical decisions remap only when collision-free and non-hijacking, else keep original revision/raw text.
     const histChangeable = plans.filter(x => !x.live && x.changeable);
     const pendingOrigKeys = new Set(histChangeable.map(p => p.origKey));
     for (const p of histChangeable) {
       pendingOrigKeys.delete(p.origKey);
-      if (!usedKeys.has(p.candKey) && !pendingOrigKeys.has(p.candKey)) {
+      if (!usedKeys.has(p.candKey) && !pendingOrigKeys.has(p.candKey) && !hijacksLive(p.candidate)) {
         out[p.index] = p.candidate;
         usedKeys.add(p.candKey);
       } else if (!usedKeys.has(p.origKey)) {
