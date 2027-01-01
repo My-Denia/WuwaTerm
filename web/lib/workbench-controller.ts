@@ -340,9 +340,9 @@ export class WorkbenchController {
       entityProfiles: [],
     };
 
-    const controller = this;
+    const currentSession = () => this.session;
     this.host = {
-      get session() { return controller.session; },
+      get session() { return currentSession(); },
       endTyping: () => this.endTyping(),
       post: this.post,
       streamPost: this.streamPost,
