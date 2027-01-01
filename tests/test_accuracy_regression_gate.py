@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections import Counter
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from tests._product_test_helpers import enable_llm_env
+from tests._product_test_helpers import enable_llm_env, make_terms_db
 from wuwaterm.application import (
     KIND_EXACT,
     KIND_FUZZY,
@@ -22,7 +24,7 @@ from wuwaterm.application import (
     translate_request_async,
 )
 from wuwaterm.data_source import SourceProvenance
-from wuwaterm.db import connect, initialize, insert_records
+from wuwaterm.db import connect
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
     evaluate_knowledge_admission,
@@ -202,31 +204,9 @@ def rag_gate_env(tmp_path_factory: pytest.TempPathFactory) -> _RagGateContext:
     root = tmp_path_factory.mktemp("rag_accuracy_gate")
     corpus = _load_json("rag-player-queries-corpus.json")
 
-    entities = [
-        EntitySpec(
-            entity_id=str(row["entity_id"]),
-            entity_type=str(row["entity_type"]),
-            source_file="fixture.json",
-            source_id=str(row["source_id"]),
-            zh=str(row["zh"]),
-            en=str(row["en"]),
-            trust_tier=str(row["trust_tier"]),
-            context_gloss=str(row["context_gloss"]),
-        )
-        for row in corpus["entities"]
-    ]
+    entities = [EntitySpec(source_file="fixture.json", **row) for row in corpus["entities"]]
     entity_ids = {e.entity_id for e in entities}
-
-    aliases = [
-        AliasSpec(
-            entity_id=str(row["entity_id"]),
-            alias_surface=str(row["alias_surface"]),
-            lang=str(row["lang"]),
-            alias_kind=str(row["alias_kind"]),
-            trust_tier=str(row["trust_tier"]),
-        )
-        for row in corpus["aliases"]
-    ]
+    aliases = [AliasSpec(**row) for row in corpus["aliases"]]
     for curated in load_curated_aliases():
         if curated.entity_id in entity_ids:
             aliases.append(
@@ -241,16 +221,7 @@ def rag_gate_env(tmp_path_factory: pytest.TempPathFactory) -> _RagGateContext:
                 )
             )
 
-    relations = [
-        RelationSpec(
-            src_entity_id=str(row["src_entity_id"]),
-            relation_type=str(row["relation_type"]),
-            dst_entity_id=str(row["dst_entity_id"]),
-            source_file="fixture.json",
-            evidence_key=str(row["evidence_key"]),
-        )
-        for row in corpus["relations"]
-    ]
+    relations = [RelationSpec(source_file="fixture.json", **row) for row in corpus["relations"]]
 
     records = [
         TermRecord(
@@ -267,17 +238,17 @@ def rag_gate_env(tmp_path_factory: pytest.TempPathFactory) -> _RagGateContext:
         if e.zh and e.en
     ]
 
-    terms_db = root / "terms.db"
-    with connect(terms_db) as conn:
-        initialize(conn)
-        insert_records(conn, records)
+    return _build_gate(root, records, entities, aliases, relations, corpus["source_commit"])
 
+
+def _build_gate(root, records, entities, aliases, relations, commit) -> _RagGateContext:
+    terms_db = make_terms_db(root / "terms.db", records, metadata=())
     terms_rev = compute_terms_db_revision(terms_db)
     kb_db = root / "knowledge.db"
     provenance = SourceProvenance(
         profile="arikatsu",
         repo_url="https://example.invalid/wutheringdata.git",
-        commit=str(corpus["source_commit"]),
+        commit=commit,
         game_version="3.7.0",
         resource_version="3.7.8",
         changelist="8975829",
@@ -304,40 +275,20 @@ def test_rag_player_queries_dictionary_exact_lookup_gate(
     rag_gate_env: _RagGateContext,
 ) -> None:
     """Every unambiguous official term in the v1/v2 corpus resolves exactly both ways."""
-    zh_counts: dict[str, int] = {}
-    en_counts: dict[str, int] = {}
-    for rec in rag_gate_env.records:
-        zh_counts[rec.zh.casefold()] = zh_counts.get(rec.zh.casefold(), 0) + 1
-        en_counts[rec.en.casefold()] = en_counts.get(rec.en.casefold(), 0) + 1
-
-    service = TermService(rag_gate_env.terms_db)
-    try:
-        checked_zh = 0
-        checked_en = 0
-        for rec in rag_gate_env.records:
-            if zh_counts[rec.zh.casefold()] == 1:
-                checked_zh += 1
-                res = service.lookup(rec.zh)
-                assert res.exact is True and res.best is not None, (
-                    f"[term-mapping] exact zh->en lookup missed for {rec.text_key} ({rec.zh!r}): {res}"
-                )
-                assert res.best.entry.en == rec.en, (
-                    f"[term-mapping] zh->en mismatch for {rec.text_key} ({rec.zh!r}): "
-                    f"expected {rec.en!r}, got {res.best.entry.en!r}"
-                )
-            if en_counts[rec.en.casefold()] == 1:
-                checked_en += 1
-                res = service.lookup(rec.en)
-                assert res.exact is True and res.best is not None, (
-                    f"[term-mapping] exact en->zh lookup missed for {rec.text_key} ({rec.en!r}): {res}"
-                )
-                assert res.best.entry.zh == rec.zh, (
-                    f"[term-mapping] en->zh mismatch for {rec.text_key} ({rec.en!r}): "
-                    f"expected {rec.zh!r}, got {res.best.entry.zh!r}"
-                )
-        assert checked_zh >= 250 and checked_en >= 250
-    finally:
-        service.close()
+    with closing(TermService(rag_gate_env.terms_db)) as service:
+        for source, target in (("zh", "en"), ("en", "zh")):
+            counts = Counter(getattr(row, source).casefold() for row in rag_gate_env.records)
+            checked = 0
+            for row in rag_gate_env.records:
+                query = getattr(row, source)
+                if counts[query.casefold()] != 1:
+                    continue
+                checked += 1
+                result = service.lookup(query)
+                label = f"[term-mapping] {source}->{target} {row.text_key} ({query!r})"
+                assert result.exact is True and result.best is not None, (label, result)
+                assert getattr(result.best.entry, target) == getattr(row, target), label
+            assert checked >= 250, source
 
 
 def test_rag_player_queries_offline_accuracy_gate(
@@ -508,9 +459,8 @@ def test_pinyin_anti_hijack_regression_gate(
     ]
     legacy = fixture["legacy_ascii_pinyin_row"]
 
+    make_terms_db(db_path, records, metadata=())
     with connect(db_path) as conn:
-        initialize(conn)
-        insert_records(conn, records)
         conn.execute(
             "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, zh_norm, en_norm, pinyin, pinyin_abbrev, priority) "
             "VALUES (?, 'Legacy.json', ?, 'legacy_sigma', ?, ?, ?, ?, ?, ?, 8)",
@@ -645,31 +595,10 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
         AliasSpec("term:850003", "Tacet", "en", "derived_short_ctx", "official_derived"),
         AliasSpec("area:1301", "深塔", "zh", "community_slang_ctx", "community_curated"),
     )
-    terms_db = tmp_path / "terms.db"
-    with connect(terms_db) as conn:
-        initialize(conn)
-        insert_records(
-            conn,
-            [TermRecord("core_term", "fixture.json", "echo", "echo", "声骸", "Echo")],
-        )
-    rev = compute_terms_db_revision(terms_db)
-    kb_db = tmp_path / "knowledge.db"
-    create_knowledge_database(
-        kb_db,
-        entities=entities,
-        aliases=aliases,
-        contexts=(),
-        relations=(),
-        terms_db_revision=rev,
-        source_provenance=SourceProvenance(
-            profile="arikatsu",
-            repo_url="https://example.invalid/wutheringdata.git",
-            commit="9218d612ad815e398e064e577e42aaf878899968",
-            game_version="3.7.0",
-            resource_version="3.7.8",
-            changelist="8975829",
-        ),
-        terms_db_path=terms_db,
+    gate = _build_gate(
+        tmp_path,
+        [TermRecord("core_term", "fixture.json", "echo", "echo", "声骸", "Echo")],
+        entities, aliases, (), commit="9218d612ad815e398e064e577e42aaf878899968",
     )
 
     prose_text = (
@@ -725,7 +654,7 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
         f"partial_surface candidates, got {rejected}"
     )
 
-    with KnowledgeBaseReader(kb_db, expected_terms_db_revision=rev) as reader:
+    with KnowledgeBaseReader(gate.kb_db, expected_terms_db_revision=gate.terms_rev) as reader:
         # End-to-end prose reader check: single-capitalized-word partial_surface ('Mengzhou')
         # must not admit in prose_translation=True.
         single_cap_prose = reader.query(
