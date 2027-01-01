@@ -141,6 +141,39 @@ def test_resume_does_not_join_an_already_billed_tail_to_the_next_paragraph():
     assert [(s.start, s.end) for s in segments if s.start in pending] == [(1750, 2050)]
 
 
+@pytest.mark.parametrize("padding", ["", " "], ids=["at-limit", "over-limit"])
+def test_recovery_limits_the_entire_source_including_trailing_space(padding):
+    from wuwaterm.application import TranslationOutcome
+    from wuwaterm.document_translation import (
+        BatchGroupResult, UnitResult, WHOLE_DOC_BATCH_CHAR_LIMIT, translate_document,
+    )
+
+    # Both versions have exactly the same batchable cores.
+    head = ("甲" * 1600 + "\n\n") * 6
+    source = head + "乙" * (WHOLE_DOC_BATCH_CHAR_LIMIT - len(head)) + padding
+    first = Done(0, 1602, "First.")
+    job = DocumentRequest(source, False, done=(first,), resume=True)
+    seen = []
+
+    async def batch(call):
+        if call.received:
+            assert call.context.document_anchor is None
+        seen.append((call.received, call.units[0].index))
+        for i in range(len(call.received), len(call.units)):
+            yield BatchGroupResult(i, UnitResult(TranslationOutcome("llm", "Next.")))
+
+    async def single(call):
+        pytest.fail("the remaining six paragraphs fit a single batch")
+
+    async def run():
+        return [event async for event in translate_document(job, single, translate_batch=batch)]
+
+    events = asyncio.run(run())
+    assert seen == ([((), 1)] if padding else [(("First.",), 0)])
+    assert [e.unit.index for e in events if isinstance(e, CompletedSegment)] == list(range(1, 7))
+    assert events[-1] == Complete(0)
+
+
 def test_single_paragraph_at_the_document_request_limit():
     for size, expected in [(2000, [2000]), (2001, [1800, 201])]:
         segments, _ = plan_document(DocumentRequest("甲" * size, False))
@@ -515,6 +548,9 @@ def test_confirmed_names_from_the_request_body_reach_a_resumed_batch():
         return only
 
     job = DocumentTranslationRequest.model_validate(body).to_job()
+    # A heading alone must survive even when the ledger has no renderings.
+    heading = context(replace(job, choices=(), profiles=(), done=())).document_anchor
+    assert heading.section_path == ("港口",) and not heading.established_renderings
     on = context(job)
     assert (on.before.source, on.before.target) == (paras[2], "")
     anchor = on.document_anchor

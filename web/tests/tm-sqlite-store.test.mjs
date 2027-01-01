@@ -233,7 +233,7 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
     assert.equal(merged.entries[0].use_count, 5);
 
     // Delete one entry
-    const delRes = await postTm(new Request('http://127.0.0.1/api/tm', {
+    const deleteEntry = () => postTm(new Request('http://127.0.0.1/api/tm', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
@@ -241,10 +241,15 @@ test('/api/tm route returns 404 memory_only in public mode and persists confirme
         entry: merged.entries[1],
       }),
     }));
+    const delRes = await deleteEntry();
     assert.equal(delRes.status, 200);
     const afterDel = await delRes.json();
     assert.equal(afterDel.deleted, true);
     assert.equal(afterDel.entries.length, 1);
+    assert.notEqual(afterDel.storageVersion, merged.storageVersion);
+    const repeated = await deleteEntry();
+    assert.equal(repeated.status, 200);
+    assert.deepEqual(await repeated.json(), { ...afterDel, deleted: false });
 
     // Clear all entries
     const clearRes = await postTm(new Request('http://127.0.0.1/api/tm', {

@@ -59,8 +59,31 @@ export function releaseDocument(draft: LocalDraft): void {
   delete draft[cursor];
 }
 
+type History = readonly { draft: LocalDraft }[];
+
+// Keep at most one inactive journal. When two compete, materialize the
+// shorter one. A single edit (before and after) needs no spare WASM instance.
+export function closeFile(draft: Draft, history: History, parked?: Draft): Draft | undefined {
+  if (!hasDocument(draft)) return parked;
+  documentOf(draft).owner.group?.end?.();
+  const depth = (file: LocalDraft) => {
+    const revisions = new Set<object>();
+    for (const entry of history) {
+      const doc = entry.draft[cursor];
+      if (doc instanceof Document && sameSession(file, entry.draft)) revisions.add(doc.revision);
+    }
+    return revisions.size;
+  };
+  if (depth(draft) > Math.max(2, parked ? depth(parked) : 0)) {
+    if (parked) archiveFile(parked, history);
+    return draft;
+  }
+  archiveFile(draft, history);
+  return parked;
+}
+
 // Serialize the remaining reachable positions before relinquishing a file.
-export function closeFile(draft: LocalDraft, history: readonly { draft: LocalDraft }[]): void {
+function archiveFile(draft: LocalDraft, history: History): void {
   const current = draft[cursor];
   if (!(current instanceof Document) || !current.owner.handle) return;
   const saved = new Map<object, Saved>();

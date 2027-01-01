@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { categoryLabel, entityTypeLabel, reasonLabel } from '../lib/dictionary-labels.ts';
-import { renderMarkdownReport, markdownStructure } from '../lib/markdown-report.ts';
+import { renderMarkdownReport } from '../lib/markdown-report.ts';
+import { markdownStructure } from './helpers/markdown-structure.mjs';
 import { fixture } from './fixtures/manuscript.mjs';
 
 test('English labels are the planned words, and only an exact key is translated', () => {

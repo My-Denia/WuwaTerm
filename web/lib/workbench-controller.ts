@@ -12,7 +12,7 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
+import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
 import type { PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './editor-coords.ts';
@@ -130,6 +130,7 @@ import {
   type QuickTranslation,
   type SubtitleQaState,
   type TranslationStreamState,
+  type UndoEntry,
   type WorkbenchClock,
   type WorkbenchControllerOptions,
   type WorkbenchFetchCapabilities,
@@ -229,6 +230,7 @@ export class WorkbenchController {
   private termbaseEntries: readonly TermbaseEntry[] = [];
 
   private state: WorkbenchSnapshot;
+  private parked?: Draft;
   private readonly listeners = new Set<() => void>();
   private readonly rt: WorkbenchRuntimeState;
   private readonly host: WorkbenchHost;
@@ -421,6 +423,8 @@ export class WorkbenchController {
     const retained = [...history, ...this.rt.future];
     if (documentCheckpoint) retained.push(documentCheckpoint.entry);
     closeFile(draft, []);
+    if (this.parked) releaseDocument(this.parked);
+    this.parked = undefined;
     for (const entry of retained) {
       if (entry.draft !== draft) releaseDocument(entry.draft);
     }
@@ -490,11 +494,28 @@ export class WorkbenchController {
     if (prev.run.kind === 'translate' && next.run !== prev.run && (next.run.kind !== 'translate' || !isRunActive(next.run))) {
       this.rt.translateRun?.group.end?.();
     }
+    const switching = next.draft !== prev.draft && !sameSession(prev.draft, next.draft);
+    const parked = this.parked;
+    if (parked && switching && sameSession(parked, next.draft)) {
+      documentOf(next.draft).restore();
+      this.parked = undefined;
+    } else if (parked && (next.history !== prev.history || next.redoCount !== prev.redoCount)) {
+      // A new edit can discard the last redo, or push a file past the undo limit.
+      const belongs = (entry: UndoEntry) => sameSession(parked, entry.draft);
+      if (!next.history.some(belongs) && !this.rt.future.some(belongs)) {
+        const checkpoint = next.documentCheckpoint?.entry;
+        if (checkpoint && belongs(checkpoint)) closeFile(checkpoint.draft, []);
+        else releaseDocument(parked);
+        this.parked = undefined;
+      }
+    }
     if (next.draft !== prev.draft || next.semantic.long.records !== prev.semantic.long.records) {
       captureChoiceBases(next.draft, next.semantic.long);
     }
-    if (next.draft !== prev.draft && !sameSession(prev.draft, next.draft)) {
-      closeFile(prev.draft, [...next.history, ...this.rt.future]);
+    if (switching) {
+      const retained = [...next.history, ...this.rt.future];
+      if (next.documentCheckpoint) retained.push(next.documentCheckpoint.entry);
+      this.parked = closeFile(prev.draft, retained, this.parked);
     }
     this.state = next;
     for (const listener of this.listeners) listener();

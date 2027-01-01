@@ -192,7 +192,7 @@ test('controller stores 64-char SHA-256 digests for imported and downloaded base
   doc.dispose();
 });
 
-test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:crypto across chunk, padding, UTF-8, and surrogate boundaries', async () => {
+test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:crypto across chunk, padding, UTF-8, and surrogate boundaries', async t => {
   assert.equal(await canonicalDigestAsync(null), null);
   assert.equal(await canonicalDigestAsync(undefined), null);
   assert.equal(await canonicalDigestAsync(''), '');
@@ -225,11 +225,23 @@ test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:cryp
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.editText('source', '今汐。');
   doc.editText('target', 'Jinhsi.');
+  const subtle = globalThis.crypto.subtle;
+  const digest = subtle.digest.bind(subtle);
+  const pending = [];
+  t.mock.method(subtle, 'digest', (...args) => {
+    const gate = Promise.withResolvers();
+    pending.push(async () => {
+      gate.resolve(await digest(...args));
+      // Drain the digest and its save continuation before checking the snapshot.
+      await new Promise(resolve => setImmediate(resolve));
+    });
+    return gate.promise;
+  });
   const asyncArtifact = doc.save({ asyncDigest: true });
   assert.ok(asyncArtifact);
   const expectedDigest = createHash('sha256').update(asyncArtifact.content).digest('hex');
-  // Async digest resolves on a microtask/promise turn and backfills downloadedCanonical.
-  await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(doc.getSnapshot().downloadedCanonical, null);
+  await pending.shift()();
   assert.equal(doc.getSnapshot().downloadedCanonical, expectedDigest);
 
   // Passing cachedCanonicalHash sets downloadedCanonical immediately without recomputing.
@@ -238,12 +250,14 @@ test('streaming 64 KiB sha256Hex and native canonicalDigestAsync match node:cryp
   const reusedArtifact = doc.save({ cachedCanonicalHash: cachedProbe, asyncDigest: true });
   assert.ok(reusedArtifact);
   assert.equal(doc.getSnapshot().downloadedCanonical, cachedProbe);
+  assert.equal(pending.length, 0);
 
   // Clearing the document before an async save digest settles must not leak the old digest onto the new epoch.
   doc.editText('target', 'Jinhsi?');
   assert.ok(doc.save({ asyncDigest: true }));
+  assert.equal(pending.length, 1);
   doc.clearDraft();
-  await new Promise(resolve => setTimeout(resolve, 20));
+  await pending.shift()();
   assert.equal(doc.getSnapshot().downloadedCanonical, null);
   doc.dispose();
 });

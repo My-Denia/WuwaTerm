@@ -5,11 +5,23 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { documentRequest } from '../lib/document-plan.ts';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { Document, land_over, mark, plan, translation_of } from '../lib/ownership.ts';
 import { consistent, played } from './helpers/ownership-cases.mjs';
 
 const fixture = JSON.parse(readFileSync(new URL('./fixtures/document-ownership.json', import.meta.url), 'utf8'));
+
+test('an adjacent translated range supplies context up to the exact start of the pending range', () => {
+  const done = [
+    { start: 0, end: 2, target: 'Moon', origin: 'human' },
+    { start: 3, end: 4, target: 'Wind', origin: 'machine' },
+  ];
+  const request = documentRequest({
+    draft: { source: '月亮星风' }, scope: [{ start: 2, end: 3 }], done, documentMemory: false,
+  });
+  assert.deepEqual(request.done, [done[0], { start: 3, end: 4, origin: 'machine' }]);
+});
 
 for (const item of fixture.cases) {
   test(`ownership case: ${item.name}`, () => {
