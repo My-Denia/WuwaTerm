@@ -554,7 +554,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
       try {
         view.setState(state);
       } finally {
-        containerRef.current!.append(view.dom);
+        containerRef.current!.appendChild(view.dom);
       }
       if (focused) view.contentDOM.focus({ preventScroll: true });
       suppressScrollBriefly();
