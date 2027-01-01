@@ -163,13 +163,14 @@ class TranslationCache:
             if not self.enabled:
                 self._misses += 1
                 return None
-            self._evictions += len(self._entries.expire())
-            entry = self._entries.get(key)
-            if entry is None:
-                self._misses += 1
-                return None
-            self._hits += 1
-            return entry
+            with self._entries.timer as now:
+                self._evictions += len(self._entries.expire(now))
+                entry = self._entries.get(key)
+                if entry is None:
+                    self._misses += 1
+                    return None
+                self._hits += 1
+                return entry
 
     def put(
         self,
@@ -197,28 +198,28 @@ class TranslationCache:
         if size_bytes > self._max_entry_bytes or size_bytes > self._max_bytes:
             return False
         with self._lock:
-            now = self._now()
-            self._evictions += len(self._entries.expire(now))
-            replacing = key in self._entries
-            if not replacing:
-                while self._entries and len(self._entries) >= self._max_entries:
-                    self._entries.popitem()
-                    self._evictions += 1
-            before_len = len(self._entries)
-            self._entries[key] = TranslationCacheEntry(
-                text=text,
-                translated_segments=translated_segments,
-                to_chinese=to_chinese,
-                dictionary_miss=dictionary_miss,
-                protected_used=protected_used,
-                prompt_references=prompt_references,
-                group_references=group_references,
-                expires_at=now + self._ttl_seconds,
-                size_bytes=size_bytes,
-            )
-            expected_len = before_len if replacing else before_len + 1
-            self._evictions += max(0, expected_len - len(self._entries))
-            return True
+            with self._entries.timer as now:
+                self._evictions += len(self._entries.expire(now))
+                replacing = key in self._entries
+                if not replacing:
+                    while self._entries and len(self._entries) >= self._max_entries:
+                        self._entries.popitem()
+                        self._evictions += 1
+                before_len = len(self._entries)
+                self._entries[key] = TranslationCacheEntry(
+                    text=text,
+                    translated_segments=translated_segments,
+                    to_chinese=to_chinese,
+                    dictionary_miss=dictionary_miss,
+                    protected_used=protected_used,
+                    prompt_references=prompt_references,
+                    group_references=group_references,
+                    expires_at=now + self._ttl_seconds,
+                    size_bytes=size_bytes,
+                )
+                expected_len = before_len if replacing else before_len + 1
+                self._evictions += max(0, expected_len - len(self._entries))
+                return True
 
     def clear(self) -> None:
         with self._lock:
@@ -226,13 +227,15 @@ class TranslationCache:
 
     def stats(self) -> dict[str, int]:
         with self._lock:
-            return {
-                "hits": self._hits,
-                "misses": self._misses,
-                "evictions": self._evictions,
-                "entries": len(self._entries),
-                "bytes": int(self._entries.currsize),
-            }
+            with self._entries.timer as now:
+                self._evictions += len(self._entries.expire(now))
+                return {
+                    "hits": self._hits,
+                    "misses": self._misses,
+                    "evictions": self._evictions,
+                    "entries": len(self._entries),
+                    "bytes": int(self._entries.currsize),
+                }
 
 
 def _serialize_context_value(value: Any) -> Any:

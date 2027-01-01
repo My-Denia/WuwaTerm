@@ -37,6 +37,7 @@ def load_native_module() -> ModuleType | None:
                     "attribute_signature",
                     "plan_document",
                     "extract_markup_tokens",
+                    "extract_tags",
                     "extract_internal_placeholders",
                     "is_gender_switch",
                     "same_tag_repair_body",
@@ -108,6 +109,12 @@ def extract_markup_tokens(text: str) -> list[tuple[int, int, str, int]]:
     """Extract markup tokens in reading order as ``(start, end, text, kind)``."""
     mod = require_native_module()
     return cast(list[tuple[int, int, str, int]], cast(Any, mod).extract_markup_tokens(text))
+
+
+def extract_tags(text: str) -> list[str]:
+    """Extract inline tag tokens in reading order (independent of brace placeholders)."""
+    mod = require_native_module()
+    return cast(list[str], cast(Any, mod).extract_tags(text))
 
 
 def extract_internal_placeholders(text: str) -> list[tuple[int, int, str]]:

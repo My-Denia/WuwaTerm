@@ -129,6 +129,10 @@ def test_single_source_markup_pyo3_contract() -> None:
     assert native_kernel.is_gender_switch("{Male=他;Female=她}") is True
     assert native_kernel.is_gender_switch("{Male=他；Female=她}") is True
     assert native_kernel.is_gender_switch("{Player}") is False
+    assert native_kernel.extract_tags("{<b>x}") == ["<b>"]
+    assert native_kernel.same_tag_repair_body(
+        "<b>{x}</b>", "{<b>x}", "<b>{x}</b>"
+    ) is True
     assert native_kernel.same_tag_repair_body(
         "<b>甲</b>", "<b>A</b> <Traveler>", "A <Traveler>"
     ) is True

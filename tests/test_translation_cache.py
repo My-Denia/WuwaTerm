@@ -1026,3 +1026,41 @@ def test_concurrent_exact_misses_share_only_successful_work(
     asyncio.run(exercise())
     assert calls == 1
     assert cache.stats()["hits"] == 7
+
+
+def test_ttl_boundary_clock_freeze_and_stats_eviction_accounting() -> None:
+    """One frozen clock read per operation prevents popitem KeyError and tracks stats() expiry."""
+    # Sequence simulates clock crossing the 10.0s TTL boundary between repeated reads
+    # inside a single put() call: frozen timer reads once (9.99s) so capacity check,
+    # popitem(), and expires_at agree.
+    ticks = iter([0.0, 9.99, 10.0, 10.0, 9.99 + 10.0])
+    last = 0.0
+
+    def advancing_clock() -> float:
+        nonlocal last
+        last = next(ticks, last)
+        return last
+
+    cache = TranslationCache(max_entries=1, ttl_seconds=10.0, clock=advancing_clock)
+    assert cache.put("k1", text="one", to_chinese=False)
+    # Without freezing the timer, capacity check sees 9.99 while popitem() sees 10.0
+    # and raises KeyError('TTLCache is empty').
+    assert cache.put("k2", text="two", to_chinese=False)
+    k2 = cache.get("k2")
+    assert k2 is not None
+    assert k2.expires_at == pytest.approx(19.99)
+    assert cache.stats() == {
+        "hits": 1,
+        "misses": 0,
+        "evictions": 1,
+        "entries": 1,
+        "bytes": k2.size_bytes,
+    }
+    # At exact expiry (19.99), stats() must count the expired eviction and zero bytes.
+    assert cache.stats() == {
+        "hits": 1,
+        "misses": 0,
+        "evictions": 2,
+        "entries": 0,
+        "bytes": 0,
+    }

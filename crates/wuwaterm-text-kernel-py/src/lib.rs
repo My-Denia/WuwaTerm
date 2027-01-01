@@ -38,6 +38,7 @@ use wuwaterm_text_kernel::structure_check::{
     check_segments_batch as core_check_segments_batch,
     extract_internal_placeholders as core_extract_internal_placeholders,
     extract_markup_tokens as core_extract_markup_tokens,
+    extract_tags as core_extract_tags,
     hidden_markup_ranges as core_hidden_markup_ranges,
     is_gender_switch as core_is_gender_switch,
     paired_tag_integrity as core_paired_tag_integrity,
@@ -774,6 +775,11 @@ fn extract_markup_tokens(py: Python<'_>, text: &str) -> Vec<(usize, usize, Strin
 }
 
 #[pyfunction]
+fn extract_tags(py: Python<'_>, text: &str) -> Vec<String> {
+    py.allow_threads(|| core_extract_tags(text))
+}
+
+#[pyfunction]
 fn extract_internal_placeholders(py: Python<'_>, text: &str) -> Vec<(usize, usize, String)> {
     py.allow_threads(|| core_extract_internal_placeholders(text))
 }
@@ -906,6 +912,7 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(paired_tag_integrity, m)?)?;
     m.add_function(wrap_pyfunction!(attribute_signature, m)?)?;
     m.add_function(wrap_pyfunction!(extract_markup_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_tags, m)?)?;
     m.add_function(wrap_pyfunction!(extract_internal_placeholders, m)?)?;
     m.add_function(wrap_pyfunction!(is_gender_switch, m)?)?;
     m.add_function(wrap_pyfunction!(same_tag_repair_body, m)?)?;

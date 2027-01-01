@@ -300,14 +300,12 @@ def extract_placeholders(text: str) -> tuple[str, ...]:
 
 
 def extract_tags(text: str) -> tuple[str, ...]:
-    """Return inline tag tokens in reading order, from the shared markup scanner.
+    """Return inline tag tokens in reading order, from the shared tag scanner.
 
     ``SapTag`` wrappers are client pluralization, not translatable structure,
     so they are never listed here (the same exclusion the scanner applies).
     """
-    return tuple(
-        tok for _, _, tok, kind in _native_kernel.extract_markup_tokens(text) if kind == 1
-    )
+    return tuple(_native_kernel.extract_tags(text))
 
 
 def is_gender_switch(text: str) -> bool:

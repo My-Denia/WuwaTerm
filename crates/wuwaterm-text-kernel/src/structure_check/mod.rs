@@ -15,8 +15,8 @@ mod unicode;
 pub use tag_integrity::{PairedTagIntegrity, paired_tag_integrity};
 pub use markup::{
     MARKUP_KIND_INTERNAL_PLACEHOLDER, MARKUP_KIND_OTHER, MARKUP_KIND_TAG,
-    attribute_signature, extract_internal_placeholders, extract_markup_tokens, is_gender_switch,
-    same_tag_repair_body,
+    attribute_signature, extract_internal_placeholders, extract_markup_tokens, extract_tags,
+    is_gender_switch, same_tag_repair_body,
 };
 
 use std::borrow::Cow;
@@ -377,6 +377,12 @@ mod tests {
             &retry.replace("<Traveler>", "")
         ));
 
+        assert!(same_tag_repair_body(
+            "<b>{x}</b>",
+            "{<b>x}",
+            "<b>{x}</b>"
+        ));
+        assert_eq!(extract_tags("{<b>x}"), vec!["<b>"]);
         assert_eq!(
             hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}"),
             vec![(2, 12), (13, 22), (23, 36), (37, 40)]

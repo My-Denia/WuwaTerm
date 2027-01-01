@@ -36,10 +36,16 @@ pub(crate) struct MarkupToken {
 }
 
 const INTERNAL_PLACEHOLDER_PATTERN: &str = r"__WUWA_(?:TERM|HTML)_[0-9a-f]{16}_[0-9]{4,}__";
+const TAG_PATTERN: &str = r"</?[A-Za-z][A-Za-z0-9_-]{0,31}(?:[ =/][^<>\n]{0,96})?>";
 
 fn internal_placeholder_re() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(INTERNAL_PLACEHOLDER_PATTERN).expect("valid INTERNAL_PLACEHOLDER_RE"))
+}
+
+fn tag_re() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| Regex::new(TAG_PATTERN).expect("valid TAG_RE"))
 }
 
 /// Combined linear-time candidate pattern for all six markup forms:
@@ -52,10 +58,12 @@ fn markup_re() -> &'static Regex {
         pattern.push_str(concat!(
             r"|\{\{[^{}\x09-\x0D\x1C-\x1F ]{1,64}\}\}",
             r"|\{[A-Za-z_][A-Za-z0-9_]*=[^{};<>\n]{0,64}(?:;[A-Za-z_][A-Za-z0-9_]*=[^{};<>\n]{0,64})+\}",
-            r"|\{[^{}\x09-\x0D\x1C-\x1F ]{1,64}\}",
-            r"|</?[A-Za-z][A-Za-z0-9_-]{0,31}(?:[ =/][^<>\n]{0,96})?>",
-            r"|%(?:(?:[0-9]|[^\x00-\x7F])+\$)?[+#-]*0*(?:[1-9](?:[0-9]|[^\x00-\x7F])*)?(?:\.(?:[0-9]|[^\x00-\x7F])+)?[diouxXeEfFgGcrs]",
+            r"|\{[^{}\x09-\x0D\x1C-\x1F ]{1,64}\}|",
         ));
+        pattern.push_str(TAG_PATTERN);
+        pattern.push_str(
+            r"|%(?:(?:[0-9]|[^\x00-\x7F])+\$)?[+#-]*0*(?:[1-9](?:[0-9]|[^\x00-\x7F])*)?(?:\.(?:[0-9]|[^\x00-\x7F])+)?[diouxXeEfFgGcrs]",
+        );
         Regex::new(&pattern).expect("valid MARKUP_RE")
     })
 }
@@ -364,36 +372,56 @@ fn begins_attr_pair(attrs: &str) -> bool {
     }
 }
 
+fn scan_tags(text: &str) -> Vec<(usize, usize, TagInfo)> {
+    if !text.contains('<') {
+        return Vec::new();
+    }
+    let re = tag_re();
+    let mut out = Vec::new();
+    let mut search_pos = 0usize;
+    while let Some(m) = re.find_at(text, search_pos) {
+        if let Some(info) = parse_tag_info(m.as_str()) {
+            out.push((m.start(), m.end(), info));
+            search_pos = m.end();
+        } else {
+            // Excluded `<SapTag...>` wrapper: advance past `<` so inner tags are never skipped.
+            search_pos = m.start() + 1;
+        }
+    }
+    out
+}
+
+/// Extract inline tag tokens in reading order (excluding `SapTag`), scanning
+/// tags independently of brace placeholders so tags nested inside `{...}`
+/// (e.g. `{<b>x}`) are still detected.
+pub fn extract_tags(text: &str) -> Vec<String> {
+    scan_tags(text)
+        .into_iter()
+        .map(|(start, end, _)| text[start..end].to_string())
+        .collect()
+}
+
 /// Compare prose in order, allowing tag edits and whitespace regrouping.
 ///
 /// A lone angle-bracket word or phrase can be prose (e.g. `<Traveler>`).
 /// A mismatched opener may lack its own closer, but an explicit attribute
 /// assignment still identifies markup (e.g. `<color=Red>text</te>`).
 pub fn same_tag_repair_body(source: &str, draft: &str, retry: &str) -> bool {
-    fn closing_names(tokens: &[MarkupToken]) -> HashSet<&str> {
-        tokens
-            .iter()
-            .filter_map(|token| {
-                token
-                    .tag_info
-                    .as_ref()
-                    .filter(|tag| tag.is_closing)
-                    .map(|tag| tag.name.as_str())
-            })
+    fn closing_names(tags: &[(usize, usize, TagInfo)]) -> HashSet<&str> {
+        tags.iter()
+            .filter_map(|(_, _, tag)| tag.is_closing.then_some(tag.name.as_str()))
             .collect()
     }
 
-    fn strip_tags(text: &str, tokens: &[MarkupToken], names: &HashSet<&str>) -> String {
+    fn strip_tags(text: &str, tags: &[(usize, usize, TagInfo)], names: &HashSet<&str>) -> String {
         let mut out = String::with_capacity(text.len());
         let mut cursor = 0usize;
-        for token in tokens {
-            let Some(tag) = token.tag_info.as_ref() else {
-                continue;
-            };
+        for (start, end, tag) in tags {
+            let (start, end) = (*start, *end);
             let is_markup = if names.contains(tag.name.as_str()) || tag.is_self_closing {
                 true
             } else {
-                let raw = &token.span.text;
+                let raw = &text[start..end];
                 let rest = &raw[1 + tag.name.len()..raw.len() - 1];
                 let attrs = if rest.starts_with('=') {
                     &raw[1..raw.len() - 1]
@@ -403,26 +431,26 @@ pub fn same_tag_repair_body(source: &str, draft: &str, retry: &str) -> bool {
                 begins_attr_pair(attrs)
             };
             if is_markup {
-                out.push_str(&text[cursor..token.byte_start]);
-                cursor = token.byte_end;
+                out.push_str(&text[cursor..start]);
+                cursor = end;
             }
         }
         out.push_str(&text[cursor..]);
         out
     }
 
-    let source_tokens = markup_tokens(source);
-    let source_names = closing_names(&source_tokens);
+    let source_tags = scan_tags(source);
+    let source_names = closing_names(&source_tags);
 
-    let draft_tokens = markup_tokens(draft);
-    let mut draft_names = closing_names(&draft_tokens);
+    let draft_tags = scan_tags(draft);
+    let mut draft_names = closing_names(&draft_tags);
     draft_names.extend(source_names.iter().copied());
-    let draft_body = strip_tags(draft, &draft_tokens, &draft_names);
+    let draft_body = strip_tags(draft, &draft_tags, &draft_names);
 
-    let retry_tokens = markup_tokens(retry);
-    let mut retry_names = closing_names(&retry_tokens);
+    let retry_tags = scan_tags(retry);
+    let mut retry_names = closing_names(&retry_tags);
     retry_names.extend(source_names.iter().copied());
-    let retry_body = strip_tags(retry, &retry_tokens, &retry_names);
+    let retry_body = strip_tags(retry, &retry_tags, &retry_names);
 
     draft_body
         .split(is_py_isspace)

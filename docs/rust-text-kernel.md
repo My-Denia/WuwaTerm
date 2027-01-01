@@ -203,7 +203,7 @@ and deciding when to ask for confirmation.
 The Python loader checks for callable methods, not a package version.
 Core requires the document planner and single-source markup helpers
 (`GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity`,
-`attribute_signature`, `plan_document`, `extract_markup_tokens`,
+`attribute_signature`, `plan_document`, `extract_markup_tokens`, `extract_tags`,
 `extract_internal_placeholders`, `is_gender_switch`, `same_tag_repair_body`,
 and `hidden_markup_ranges`). Install the native wheel
 from the same Core release. If an older wheel is already installed, run
