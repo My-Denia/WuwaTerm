@@ -2,7 +2,7 @@
   "schema": 2,
   "consumers": {
     "web_repository": "My-Denia/WuwaTerm",
-    "web_revision": "7e583caf1fe9242a002a6d7dd7e4b68494137da9",
+    "web_revision": "e1533654f2efa884c83e57057d98abb967fce90e",
     "windows_repository": "My-Denia/WuwaTerm-Windows",
     "windows_revision": "1cea3a4fde92c21470ff3aabec37c7fc74e875ac"
   },
