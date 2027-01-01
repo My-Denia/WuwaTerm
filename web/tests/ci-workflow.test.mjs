@@ -92,14 +92,37 @@ test('Web CI builds the public artifact once and shares it with checks and brows
 
 test('Web CI path classifier routes docs, app, contract, self-host and unknown changes fail-wide', () => {
   const classifierPath = fileURLToPath(new URL('../../.github/scripts/web-classify-ci-changes.mjs', import.meta.url));
-  const classify = (paths) => {
-    const result = spawnSync(process.execPath, [classifierPath], { input: paths.join('\n') + '\n', encoding: 'utf8' });
+  const run = (input, ...args) => {
+    const result = spawnSync(process.execPath, [classifierPath, ...args], { input, encoding: 'utf8' });
     assert.equal(result.status, 0, result.stderr);
     return Object.fromEntries(result.stdout.split(/\r?\n/).filter(Boolean).map(line => {
       const [name, value] = line.split('=');
       return [name, value === 'true'];
     }));
   };
+  const classify = paths => run(paths.map(p => `M\0${p}\0`).join(''), '--name-status');
+  const unit = 'web/tests/workbench-v7.test.mjs';
+  assert.deepEqual(run(`A\0${unit}\0M\0web/tests/ci-workflow.test.mjs\0`, '--name-status'), {
+    public: true, checks: true, browser: false, selfhost: false, contract: false,
+  });
+  assert.deepEqual(classify([unit, 'web/tests/node-runtime.test.mjs']), {
+    public: true, checks: true, browser: false, selfhost: true, contract: true,
+  });
+  for (const other of [
+    'web/tests/browser/work.spec.mjs', 'web/tests/contracts/api.test.mjs', 'web/tests/helpers/mock.mjs',
+    'web/tests/fixtures/data.json', 'web/tests/unknown.mjs', 'web/README.md', 'src/wuwaterm/app.py',
+  ]) {
+    assert.equal(classify([unit, other]).browser, true, other);
+  }
+  const all = run('', '--all');
+  for (const diff of [`D\0${unit}\0`, `D\0${unit}\0A\0web/tests/new.test.mjs\0`,
+    `R100\0${unit}\0web/tests/new.test.mjs\0`, `M\0${unit}`]) {
+    assert.deepEqual(run(diff, '--name-status'), all);
+  }
+  assert.equal(run(unit).browser, true, 'paths alone cannot rule out a deletion');
+  assert.equal(classify(['web/tests/private-auth.test.mjs', 'web/README.md']).browser, true);
+  assert.equal(run('D\0src/wuwaterm/core.py\0', '--name-status').public, false);
+  assert.deepEqual(run('', '--name-status', 'missing-diff'), all);
   assert.deepEqual(classify(['web/README.md', 'web/docs/self-hosting.md']), {
     public: false, checks: false, browser: false, selfhost: false, contract: false,
   });

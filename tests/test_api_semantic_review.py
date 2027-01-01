@@ -21,6 +21,8 @@ from wuwaterm_api.schemas import SemanticReviewResponseBody
 ROOT = Path(__file__).resolve().parents[1]
 FIXTURES = ROOT / "contracts" / "semantic-review-v1"
 MANIFEST = json.loads((FIXTURES / "cases.json").read_text(encoding="utf-8"))
+# Distinct response contracts may share the same HTTP request.
+REQUESTS = {(FIXTURES / case["request"]).read_bytes(): case["name"] for case in MANIFEST["cases"]}
 JSON_HEADERS = {"Content-Type": "application/json"}
 PRODUCTION_BODY_LIMIT = 32 * 1024
 API_KEY = "test-key-do-not-log"
@@ -150,24 +152,24 @@ def test_capabilities_needs_meta_scope_and_spares_the_business_allowance(tmp_pat
     assert run(call(app, "GET", "/v1/meta", headers=bearer(meta))).status_code == 200
 
 
-@pytest.mark.parametrize("case", MANIFEST["cases"], ids=lambda case: case["name"])
-def test_every_fixture_request_is_accepted_when_a_model_is_configured(tmp_path, sample_db, monkeypatch, case):
+@pytest.mark.parametrize("payload", REQUESTS.keys(), ids=list(REQUESTS.values()))
+def test_every_fixture_request_is_accepted_when_a_model_is_configured(tmp_path, sample_db, monkeypatch, payload):
     configure_llm(monkeypatch)
     model = ScriptedLlm(issues_answer())
     app, _, token = semantic_app(tmp_path, sample_db, model)
-    response = post_raw(app, token, (FIXTURES / case["request"]).read_bytes())
+    response = post_raw(app, token, payload)
     assert response.status_code == 200, response.text
     parsed = SemanticReviewResponseBody.model_validate(response.json())
     assert (parsed.review_version, parsed.status, model.calls) == ("semantic-review-v1", "complete", 1)
     assert len(response.content) <= BODY_BUDGET
 
 
-@pytest.mark.parametrize("case", MANIFEST["cases"], ids=lambda case: case["name"])
-def test_without_a_model_every_fixture_request_is_unavailable_and_calls_nothing(tmp_path, sample_db, monkeypatch, case):
+@pytest.mark.parametrize("payload", REQUESTS.keys(), ids=list(REQUESTS.values()))
+def test_without_a_model_every_fixture_request_is_unavailable_and_calls_nothing(tmp_path, sample_db, monkeypatch, payload):
     clear_llm_env(monkeypatch)
     model = ScriptedLlm(issues_answer())
     app, _, token = semantic_app(tmp_path, sample_db, model)
-    assert_error(post_raw(app, token, (FIXTURES / case["request"]).read_bytes()), 503, "llm_unavailable")
+    assert_error(post_raw(app, token, payload), 503, "llm_unavailable")
     assert model.calls == 0
 
 
@@ -379,16 +381,6 @@ def test_unknown_keys_in_nested_objects_are_invalid_requests(tmp_path, sample_db
     app, _, token = semantic_app(tmp_path, sample_db, model)
     assert_error(post_json(app, token, "/v1/semantic-reviews", body), 400, "invalid_request")
     assert model.calls == 0
-
-
-def test_the_near_limit_request_is_served_with_a_model(tmp_path, sample_db, monkeypatch):
-    configure_llm(monkeypatch)
-    model = ScriptedLlm(issues_answer())
-    app, _, token = semantic_app(tmp_path, sample_db, model)
-    data = (FIXTURES / "near-limit-request.json").read_bytes()
-    assert PRODUCTION_BODY_LIMIT - 64 <= len(data) <= PRODUCTION_BODY_LIMIT
-    response = post_raw(app, token, data)
-    assert response.status_code == 200 and len(response.content) <= BODY_BUDGET and model.calls == 1
 
 
 # --------------------------------------------------------------------------

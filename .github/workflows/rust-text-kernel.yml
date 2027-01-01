@@ -3,7 +3,7 @@ name: Rust Text Kernel
 on:
   push:
     branches: [main]
-    paths:
+    paths: &kernel-paths
       - "crates/**"
       - "src/wuwaterm/native_kernel.py"
       - "src/wuwaterm/document_anchor.py"
@@ -24,26 +24,7 @@ on:
       - "contracts/established-renderings-v1.json"
       - ".github/workflows/rust-text-kernel.yml"
   pull_request:
-    paths:
-      - "crates/**"
-      - "src/wuwaterm/native_kernel.py"
-      - "src/wuwaterm/document_anchor.py"
-      - "src/wuwaterm/cjk_span.py"
-      - "src/wuwaterm/lookup.py"
-      - "src/wuwaterm/term_matching.py"
-      - "src/wuwaterm/text_spans.py"
-      - "src/wuwaterm/segmentation.py"
-      - "src/wuwaterm/review.py"
-      - "src/wuwaterm/structural_checks.py"
-      - "src/wuwaterm/term_preparation.py"
-      - "src/wuwaterm/application.py"
-      - "tests/test_native_kernel.py"
-      - "tests/test_native_parity.py"
-      - "contracts/segmentation-v1.json"
-      - "contracts/structured-formats-v1/**"
-      - "contracts/consistency-lqa-v1/**"
-      - "contracts/established-renderings-v1.json"
-      - ".github/workflows/rust-text-kernel.yml"
+    paths: *kernel-paths
   workflow_dispatch:
 
 concurrency:
@@ -118,9 +99,9 @@ jobs:
       - name: Verify segmentation-v1, structure-check-v1, structured-formats-v1, scanTerms, and UTF-16 parity in Node.js
         run: node crates/wuwaterm-text-kernel-wasm/js/test_contracts.mjs
 
-  # Rust compiles once: a single cp311-abi3 wheel built on Python 3.11,
-  # then installed and parity-tested on each interpreter below.
+  # Automatic parity uses the verified CI wheel. Manual kernel runs stand alone.
   pyo3-wheel:
+    if: github.event_name == 'workflow_dispatch'
     name: PyO3 abi3 wheel build (cp311)
     runs-on: ubuntu-latest
     steps:
@@ -142,12 +123,12 @@ jobs:
           ls -l crates/target/wheels
       - uses: actions/upload-artifact@v7
         with:
-          name: pyo3-wheel-cp311-abi3
+          name: native-wheel-cp311-abi3
           path: crates/target/wheels/*.whl
           if-no-files-found: error
 
   pyo3-extension:
-    name: PyO3 wheel & Python ${{ matrix.python-version }} parity
+    name: Manual PyO3 wheel & Python ${{ matrix.python-version }} parity
     needs: pyo3-wheel
     runs-on: ubuntu-latest
     strategy:
@@ -155,31 +136,10 @@ jobs:
       matrix:
         python-version: ["3.11", "3.12"]
     steps:
-      - uses: actions/checkout@v7
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
-      - name: Install test tools
-        run: python -m pip install --upgrade pip pytest httpx
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@v7
         with:
-          name: pyo3-wheel-cp311-abi3
-          path: crates/target/wheels
-      - name: Install the shared abi3 wheel
-        run: |
-          set -euo pipefail
-          wheel=(crates/target/wheels/*.whl)
-          test "${#wheel[@]}" -eq 1
-          python -m pip install --force-reinstall "${wheel[0]}"
-      - name: Verify native extension, source commit, and full Python/Rust parity
-        env:
-          PYTHONPATH: src
-          # Full 1,112,064-scalar sweeps run once per workflow run, on the
-          # 3.12 leg only (WUWATERM_FULL_UNICODE_SWEEP); the 3.11 leg runs
-          # the same tests over representative boundary ranges instead.
-          WUWATERM_FULL_UNICODE_SWEEP: ${{ matrix.python-version == '3.12' && '1' || '0' }}
-        run: |
-          set -euo pipefail
-          python -c "import _wuwaterm_text_kernel as k; from wuwaterm import native_kernel; assert native_kernel.native_kernel_available(), 'native extension not loaded'; assert k.SOURCE_COMMIT == '$GITHUB_SHA', k.SOURCE_COMMIT"
-          python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py
+          persist-credentials: false
+      - uses: ./.github/actions/native-parity

@@ -924,7 +924,8 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   const replace = !!target.trim() && options.replace;
   const manuscript = state.workspaceMode === 'manuscript';
   const priorQuick = !!target.trim() && quickReplies.has(draft);
-  if (scalarLength(source) > 2000 || documentOf(draft).overview.omitted ||
+  // Each file slot needs its own reply for export, even in a short manuscript.
+  if ((state.structuredFormat?.slotCount ?? 0) > 1 || scalarLength(source) > 2000 || documentOf(draft).overview.omitted ||
       (manuscript && (host.currentTmEntries().length && documentOf(draft).info.count > 1 || (!replace && target.trim() && !priorQuick)))) {
     if (replace || priorQuick) await host.replaceTranslationByRun();
     else await host.startTranslateRun();

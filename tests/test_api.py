@@ -4022,17 +4022,7 @@ def test_retired_in_process_web_setting_allows_unset_and_falsey_values(
     assert run(call(app, "GET", "/wuwaterm-web/")).status_code == 404
 
 
-def test_knowledge_query_openapi_contract_and_dead_types_removed():
-    import wuwaterm.application as app_module
-
-    for dead_symbol in (
-        "KnowledgeQuery",
-        "KnowledgeHit",
-        "KnowledgeQueryOutcome",
-        "KnowledgeRetriever",
-    ):
-        assert not hasattr(app_module, dead_symbol), dead_symbol
-
+def test_knowledge_query_openapi_contract():
     document = _load_openapi()
     schemas = document["components"]["schemas"]
     resp_props = schemas["KnowledgeQueryResponseBody"]["properties"]

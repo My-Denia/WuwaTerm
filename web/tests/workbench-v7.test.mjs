@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { createCanonicalComputer } from '../lib/canonical-worker-client.ts';
+import { createCanonicalComputer, shouldGuard } from '../lib/canonical-worker-client.ts';
 import { resolveEntityProfileEditIndex } from '../lib/entity-profiles.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import {
@@ -409,6 +409,16 @@ test('cleared entityProfiles leave the saved file, and switching/clearing/openin
 
   doc.dispose();
   plain.dispose();
+});
+
+test('before the Worker replies an over-cap snapshot guards even a matching import', () => {
+  const canonical = '{"source":"今汐"}';
+  const saved = {
+    holdsWork: true, importedCanonical: canonicalDigest(canonical),
+    downloadedCanonical: null, localDraftSavedCanonical: null,
+  };
+  assert.equal(shouldGuard({ canonical, capExceeded: false }, saved), false);
+  assert.equal(shouldGuard({ canonical, capExceeded: true }, saved), true);
 });
 
 test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, and over-44-MiB save fails closed', async () => {

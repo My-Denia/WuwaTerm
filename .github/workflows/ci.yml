@@ -31,6 +31,7 @@ jobs:
       web_root: ${{ steps.contract.outputs.web_root }}
       windows_revision: ${{ steps.contract.outputs.windows_revision }}
       route_mode: ${{ steps.route.outputs.mode }}
+      route_parity: ${{ steps.route.outputs.parity }}
       route_native: ${{ steps.route.outputs.native }}
       route_test: ${{ steps.route.outputs.test }}
       route_lock: ${{ steps.route.outputs.lock }}
@@ -141,6 +142,24 @@ jobs:
             echo "::warning::change routing unavailable; selecting the full job set"
             routed='{"mode":"full","native":true,"test":true,"lock":true,"web":true,"windows":true,"telegram":true,"package":true,"deploy":true,"docs":false,"metadata":false}'
           fi
+          # Share the Rust workflow's exact paths and directory/** filters.
+          # An unreadable diff or filter keeps parity on. Historical dispatches
+          # replay the original source contract and have no event wheel.
+          parity=true
+          if [ "$EVENT" = workflow_dispatch ]; then
+            parity=false
+          elif [ "$diff_ok" -eq 1 ] && [ -s "$changed" ] \
+            && paths=$(yq -er '.on.push.paths[]' .github/workflows/rust-text-kernel.yml) && [ -n "$paths" ]; then
+            mapfile -t kernel_paths <<< "$paths"
+            if git diff --quiet --no-renames "${BASE:-$BEFORE}" "$SOURCE" -- "${kernel_paths[@]}" \
+              .github/actions/native-parity .github/workflows/ci.yml; then
+              parity=false
+            fi
+          fi
+          if [ "$parity" = true ]; then
+            routed=$(jq -c '.native = true' <<< "$routed")
+          fi
+          echo "parity=$parity" >> "$GITHUB_OUTPUT"
           echo "routing: $routed"
           for key in mode native test lock web windows telegram package deploy docs metadata; do
             printf '%s=%s\n' "$key" "$(jq -r --arg key "$key" '.[$key] // false' <<< "$routed")" >> "$GITHUB_OUTPUT"
@@ -220,6 +239,29 @@ jobs:
           name: native-wheel-cp311-abi3
           path: dist-native-wheel/*.whl
           if-no-files-found: error
+
+  pyo3-extension:
+    name: PyO3 wheel & Python ${{ matrix.python-version }} parity
+    needs: [source, native-wheel]
+    if: github.event_name != 'workflow_dispatch' && needs.source.outputs.route_parity == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.12"]
+    steps:
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ matrix.python-version }}
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+      - name: Confirm the event checkout matches the wheel source
+        env:
+          SOURCE: ${{ needs.source.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE"
+      - uses: ./.github/actions/native-parity
 
   test:
     needs: [source, native-wheel]
@@ -993,7 +1035,7 @@ jobs:
   # handed over as JSON so scripts/ci_pr_gate.py owns the comparison.
   pr-gate:
     name: routed checks
-    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary, docs-check, metadata-check]
+    needs: [source, native-wheel, pyo3-extension, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary, docs-check, metadata-check]
     if: ${{ !cancelled() && github.event_name == 'pull_request' }}
     runs-on: ubuntu-latest
     steps:
@@ -1007,7 +1049,7 @@ jobs:
 
   receipt:
     name: validated source
-    needs: [source, native-wheel, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary]
+    needs: [source, native-wheel, pyo3-extension, test, lock, web-contract, windows-contract, telegram-contract, package, deploy-boundary]
     if: >-
       ${{ always() && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
       && needs.source.result == 'success' && needs.test.result == 'success'
@@ -1015,7 +1057,8 @@ jobs:
       && needs.windows-contract.result == 'success'
       && needs.telegram-contract.result == 'success'
       && needs.package.result == 'success' && needs.deploy-boundary.result == 'success'
-      && needs.native-wheel.result == 'success' }}
+      && needs.native-wheel.result == 'success'
+      && (needs.source.outputs.route_parity == 'false' || needs.pyo3-extension.result == 'success') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7

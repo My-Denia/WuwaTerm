@@ -4,13 +4,14 @@ import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react';
 import {
   createCanonicalComputer,
   needsCanonicalCheck,
+  shouldGuard as shouldGuardSnapshot,
   type CanonicalComputer,
   type CanonicalInput,
   type CanonicalResult,
 } from '../../../lib/canonical-worker-client';
 import type { EntityProfile } from '../../../lib/entity-profiles';
 import { LOCAL_DRAFT_DEBOUNCE_MS } from '../../../lib/local-draft';
-import { canonicalDigest, leaveGuardActive, manuscriptSaveView } from '../../../lib/manuscript.js';
+import { manuscriptSaveView } from '../../../lib/manuscript.js';
 import type { Choice, Draft, FormatEnvelopeV6, SemanticState, SessionBasis, Snapshot } from '../../../lib/workbench-model';
 
 function unloadUrl(anchor: HTMLAnchorElement): string | null {
@@ -140,12 +141,9 @@ export function useCanonicalAndLeaveGuard(options: {
     const previousDigest = result ? { input: result.input, value: result.digest } : null;
     if (!current && localDraftSavedCanonical === null
       && !needsCanonicalCheck(input, previousDigest, importedCanonical, downloadedCanonical)) return true;
-    const snapshot = current ? null : computer.current!.computeSync(input);
-    if (snapshot?.capExceeded) return true;
-    const latest = current ? digest : canonicalDigest(snapshot?.canonical);
-    if (latest !== null && latest === localDraftSavedCanonical) return false;
-    const view = manuscriptSaveView({ holdsWork, canonical: latest, importedCanonical, downloadedCanonical });
-    return leaveGuardActive({ view, checkInFlight });
+    return shouldGuardSnapshot(current ? { digest } : computer.current!.computeSync(input), {
+      holdsWork, importedCanonical, downloadedCanonical, localDraftSavedCanonical,
+    });
   });
 
   useEffect(() => {

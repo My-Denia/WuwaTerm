@@ -12,6 +12,7 @@
 // nothing.
 //
 // Usage:
+//   node web-classify-ci-changes.mjs --name-status <git-diff-no-renames-name-status-z-file>
 //   node web-classify-ci-changes.mjs --all
 //   node web-classify-ci-changes.mjs --files <path-with-one-path-per-line>
 //   node web-classify-ci-changes.mjs < paths.txt
@@ -30,7 +31,10 @@ function classify(path) {
   const p = path.replace(/^\.\//, '');
   // Cross-repository contract data and its tests. Checked before the
   // Markdown rule so contract SPEC.md files stay contract changes.
-  if (p.startsWith('contracts/') || p.startsWith('tests/contracts/')) {
+  if (p.startsWith('tests/helpers/') || p.startsWith('tests/fixtures/') || p.startsWith('tests/contracts/')) {
+    if (p === 'tests/helpers/private-standalone-smoke.mjs') flags.selfhost = true;
+    enable(['contract', 'checks', 'browser']);
+  } else if (p.startsWith('contracts/')) {
     enable(['contract', 'checks']);
   } else if (p.endsWith('.md') || p === 'LICENSE' || p.startsWith('licenses/')) {
     // Documentation only: no build, browser, self-host or contract job.
@@ -57,7 +61,6 @@ function classify(path) {
   } else if (p === 'instrumentation.ts') {
     enable(['public', 'checks', 'selfhost']);
   } else if (
-    p === 'tests/helpers/private-standalone-smoke.mjs' ||
     p === 'tests/selfhost-publication.test.mjs' ||
     p === 'tests/node-runtime.test.mjs' ||
     p === 'tests/private-auth.test.mjs'
@@ -65,12 +68,6 @@ function classify(path) {
     enable(['selfhost', 'checks', 'contract']);
   } else if (p.startsWith('tests/built/')) {
     enable(['public', 'checks']);
-  } else if (p.startsWith('tests/browser/')) {
-    enable(['public', 'checks', 'browser']);
-  } else if (p.startsWith('tests/helpers/') || p.startsWith('tests/fixtures/')) {
-    // Shared test support: the contract job executes fixtures and
-    // helpers against the pinned backend and Windows trees.
-    enable(['public', 'checks', 'browser', 'contract']);
   } else if (p.startsWith('tests/')) {
     enable(['public', 'checks', 'browser']);
   } else if (p.startsWith('lib/')) {
@@ -115,15 +112,35 @@ function classifyRepositoryPath(path) {
 }
 
 const args = process.argv.slice(2);
+function readChanges() {
+  if (args[0] === '--all') return [];
+  const text = readFileSync(args[1] ?? 0, 'utf8');
+  if (args[0] !== '--name-status') return text.split(/\r?\n/).filter(Boolean);
+  const fields = text.split('\0');
+  if (fields.pop() !== '' || fields.length % 2) return [];
+  const files = [];
+  for (let i = 0; i < fields.length; i += 2) {
+    const path = fields[i + 1];
+    if (!path || !['A', 'M', 'D'].includes(fields[i])) return [];
+    if (fields[i] === 'D' && (path.startsWith(WEB_PREFIX) || WEB_CI_FILES.has(path))) return [];
+    files.push(path);
+  }
+  return files;
+}
+
 let files;
-if (args[0] === '--all') {
-  enable(Object.keys(ALL));
+try {
+  files = readChanges();
+} catch {
   files = [];
-} else {
-  const text = args[0] === '--files' ? readFileSync(args[1], 'utf8') : readFileSync(0, 'utf8');
-  files = text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-  if (files.length === 0) enable(Object.keys(ALL));
-  for (const file of files) classifyRepositoryPath(file);
+}
+if (!files.length) enable(Object.keys(ALL));
+for (const file of files) classifyRepositoryPath(file);
+// Only a complete status diff can rule out removals. Preserve self-host
+// and contract checks selected by individual tests.
+const unitTest = p => /^web\/tests\/[^/]+\.test\.mjs$/.test(p);
+if (files.some(unitTest)) {
+  flags.browser = args[0] !== '--name-status' || !files.every(unitTest);
 }
 
 // Invariants the workflow relies on: contract changes also run the

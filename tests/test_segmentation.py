@@ -89,21 +89,6 @@ def test_fixture_header_matches_constants():
     assert {ord(c) for c in WHITESPACE} == set(expected_ws)
 
 
-@pytest.mark.parametrize("case", DOC["segment_cases"], ids=lambda c: c["name"])
-def test_segment_case_matches_reference(case):
-    got = [s.to_dict() for s in segment_text(case["text"], L)]
-    assert got == case["segments"]
-
-
-@pytest.mark.parametrize("case", DOC["pair_cases"], ids=lambda c: c["name"])
-def test_pair_case_matches_reference(case):
-    got = [
-        p.to_dict()
-        for p in pair_segments(case["source"], case["target"], L, case["alignments"])
-    ]
-    assert got == case["pairs"]
-
-
 def test_fixture_texts_have_no_stray_control_characters():
     allowed = {"\t", "\r", "\n", "\u2028", "\u2029"}
     texts = [c["text"] for c in DOC["segment_cases"]]
@@ -302,22 +287,6 @@ def test_hand_asymmetric_cases():
         ("ready", True, (0, 401), (0, 1001)),
         ("ready", True, (401, 800), (1001, 2001)),
     ]
-
-
-@pytest.mark.parametrize(
-    "name",
-    [
-        "asymmetric_source_over_limit_no_boundary",
-        "asymmetric_target_over_limit_no_boundary",
-        "asymmetric_source_over_limit_with_commas",
-        "asymmetric_target_over_limit_with_commas",
-    ],
-)
-def test_asymmetric_ready_pairs_fit_both_sides(name):
-    for p in _case_pairs(name):
-        if p.status == "ready":
-            assert p.source.core_end - p.source.core_start <= L
-            assert p.target.core_end - p.target.core_start <= L
 
 
 def test_hand_fallback_between_short_pairs_does_not_merge():

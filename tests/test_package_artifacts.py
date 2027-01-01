@@ -249,7 +249,7 @@ def test_sdist_with_forbidden_member_fails(tmp_path: Path):
         extra={f"{SDIST_ROOT}/data/terms.db": "sqlite"},
     )
     failures = audit_sdist(sdist, VERSION)
-    assert failures
+    assert f"{sdist.name}: forbidden file type: data/terms.db" in failures
 
 
 def test_sdist_env_file_fails(tmp_path: Path):

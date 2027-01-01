@@ -1,0 +1,30 @@
+name: Native wheel parity
+description: Check the wheel from this run against the event commit and Python contracts
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v8
+      with:
+        name: native-wheel-cp311-abi3
+        path: ${{ runner.temp }}/native-wheel
+    - shell: bash
+      run: |
+        set -euo pipefail
+        test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+        shopt -s nullglob
+        wheels=("$RUNNER_TEMP"/native-wheel/*.whl)
+        test "${#wheels[@]}" -eq 1
+        python -m pip install --upgrade pip pytest httpx
+        python -m pip install --force-reinstall "${wheels[0]}"
+        export PYTHONPATH=src
+        python - <<'PY'
+        import os
+        import _wuwaterm_text_kernel as kernel
+        from wuwaterm.native_kernel import native_kernel_available
+        assert kernel.SOURCE_COMMIT == os.environ["GITHUB_SHA"], kernel.SOURCE_COMMIT
+        assert native_kernel_available(), "native extension not loaded"
+        PY
+        # Scan all 1,112,064 Unicode scalars on 3.12, boundary ranges on 3.11.
+        WUWATERM_FULL_UNICODE_SWEEP=$(python -c 'import sys; print(int(sys.version_info[:2] == (3, 12)))')
+        export WUWATERM_FULL_UNICODE_SWEEP
+        python -m pytest -v tests/test_native_kernel.py tests/test_native_parity.py

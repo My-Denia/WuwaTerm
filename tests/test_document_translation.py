@@ -141,6 +141,12 @@ def test_resume_does_not_join_an_already_billed_tail_to_the_next_paragraph():
     assert [(s.start, s.end) for s in segments if s.start in pending] == [(1750, 2050)]
 
 
+def test_single_paragraph_at_the_document_request_limit():
+    for size, expected in [(2000, [2000]), (2001, [1800, 201])]:
+        segments, _ = plan_document(DocumentRequest("甲" * size, False))
+        assert [s.core_end - s.core_start for s in segments] == expected
+
+
 def test_what_is_left_is_cut_as_the_whole_text_was():
     paragraphs = [char * size + "。" for char, size in (("风", 1500), ("雨", 1000), ("雪", 900))]
     source = "\n".join(paragraphs)

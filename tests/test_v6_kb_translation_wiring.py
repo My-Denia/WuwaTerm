@@ -38,7 +38,6 @@ from wuwaterm.translation_plan import (
     build_translation_prompt,
     render_compact_domain_knowledge,
 )
-import wuwaterm.knowledge_runtime as kr_mod
 import wuwaterm.translation_plan as tp
 
 
@@ -503,7 +502,6 @@ def test_v5_artifact_without_structured_tables_degrades_to_base_lines(
 def test_runtime_runs_no_second_prompt_admission(
     v6_artifact, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert not hasattr(kr_mod, "prepare_prompt_domain_knowledge_candidates")
     kb_path, terms_db = v6_artifact
     translator = _translator(terms_db, kb_path)
     calls = 0

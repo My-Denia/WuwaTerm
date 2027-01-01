@@ -26,6 +26,29 @@ async function waitDone(doc) {
   }
 }
 
+test('main translation keeps short CSV rows and SRT cues separate for original-format export', async t => {
+  const srt = '1\r\n00:00:01,000 --> 00:00:03,000\r\n今汐\r\n\r\n2\r\n00:00:04,000 --> 00:00:06,000\r\n声骸\r\n';
+  for (const [name, raw, expected] of [
+    ['lines.csv', 'id,zh,en\r\n1,今汐,\r\n2,声骸,\r\n', 'id,zh,en\r\n1,今汐,Jinhsi\r\n2,声骸,Echo\r\n'],
+    ['lines.srt', srt, srt.replace('今汐', 'Jinhsi').replace('声骸', 'Echo')],
+  ]) {
+    const scopes = [];
+    const doc = createWorkbenchController({
+      initialCapabilities: [CAPABILITY_DOCUMENT_TRANSLATION],
+      streamPost: async (_path, body) => {
+        scopes.push(body.scope);
+        return documentResponse(body, text => text.replace('今汐', 'Jinhsi').replace('声骸', 'Echo'));
+      },
+    });
+    t.after(() => doc.dispose());
+    assert.equal((await doc.importFile(fileFromText(name, raw))).status, 'imported');
+    await doc.translateInReview();
+    await waitDone(doc);
+    assert.deepEqual(scopes, [[{ start: 0, end: 2 }, { start: 4, end: 6 }]], name);
+    assert.equal((await doc.exportStructured())?.content, expected, name);
+  }
+});
+
 test('translated oversized paragraphs with unequal sentence counts and paragraph shifts pair with 0 needs_manual_split, while pasting without record still prompts', async () => {
   // 4 long paragraphs: para 1 expands > 1,800 chars with different sentence count; para 2 adds an extra blank line.
   const p1 = `${'漂泊者前往今州城查看共鸣者的异常记录。'.repeat(30)}`; // ~540 chars, 30 sentences
