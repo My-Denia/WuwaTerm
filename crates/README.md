@@ -12,7 +12,7 @@ Multi-target Rust workspace promoted from the retired `research/rust-text-kernel
 
 ## Core Algorithms
 
-- Frozen Unicode predicates (`is_spec_whitespace`, `is_py_isspace`, frozen Unicode 15.0.0 `is_py_isdigit` with runtime delta override support)
+- Built-in Unicode 16.0 predicates (`is_spec_whitespace`, `is_py_isspace`, `is_py_isdigit` via `unicode-general-category`)
 - Exact Unicode scalar <-> UTF-16 <-> UTF-8 coordinate conversion and O(N) batch maps
 - [Bilingual manuscript units](../docs/rust-text-kernel.md#bilingual-manuscripts) with one incremental `ManuscriptSession` per editor, native undo and redo, and v8 translation state
 - Full `segmentation-v1` and gap-tolerant `segmentation-v1-gaps` (`segment_core`, `paragraph_ranges`, `sentence_ranges`, `sentence_ranges_v2`, `review_sentence_ranges_v2`, `segment_text`, `pair_segments`, `pair_segments_with_gaps`)

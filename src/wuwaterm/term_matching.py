@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import threading
 import unicodedata
-from collections import OrderedDict
+from cachetools import LRUCache
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
@@ -569,10 +569,10 @@ class TermSpanMatcher:
 
 
 _MATCHER_CACHE_LOCK = threading.Lock()
-_MATCHER_CACHE: OrderedDict[
-    tuple[int, frozenset[str], bool, frozenset[str]], TermSpanMatcher
-] = OrderedDict()
 _MATCHER_CACHE_MAXSIZE = 8
+_MATCHER_CACHE: LRUCache[
+    tuple[int, frozenset[str], bool, frozenset[str]], TermSpanMatcher
+] = LRUCache(maxsize=_MATCHER_CACHE_MAXSIZE)
 
 
 def _get_or_build_matcher(
@@ -587,11 +587,10 @@ def _get_or_build_matcher(
     with _MATCHER_CACHE_LOCK:
         cached = _MATCHER_CACHE.get(exact_key)
         if cached is not None and cached.lockable is lockable:
-            _MATCHER_CACHE.move_to_end(exact_key)
             return cached
         # Reuse a superset matcher already compiled for the same lockable tuple
         # (for example, one compiled with plural support serving a non-plural call).
-        for key, candidate in reversed(_MATCHER_CACHE.items()):
+        for key, candidate in list(_MATCHER_CACHE.items()):
             if (
                 key[0] == lockable_id
                 and candidate.lockable is lockable
@@ -601,7 +600,7 @@ def _get_or_build_matcher(
                     uninflected=uninflected,
                 )
             ):
-                _MATCHER_CACHE.move_to_end(key)
+                _ = _MATCHER_CACHE[key]
                 return candidate
 
     built = TermSpanMatcher.build(
@@ -612,9 +611,6 @@ def _get_or_build_matcher(
     )
     with _MATCHER_CACHE_LOCK:
         _MATCHER_CACHE[exact_key] = built
-        _MATCHER_CACHE.move_to_end(exact_key)
-        while len(_MATCHER_CACHE) > _MATCHER_CACHE_MAXSIZE:
-            _MATCHER_CACHE.popitem(last=False)
     return built
 
 

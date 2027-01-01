@@ -7,9 +7,7 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::pybacked::PyBackedStr;
 use pyo3::types::{PyBool, PyByteArray, PyBytes, PyInt, PyMapping, PySequence, PyString, PyTuple};
-use wuwaterm_text_kernel::aho_corasick::{
-    AhoCorasick, RawMatch, TermPattern, select_longest_non_overlapping as core_select,
-};
+use wuwaterm_text_kernel::aho_corasick::AhoCorasick;
 use wuwaterm_text_kernel::formats::{
     MAX_AUTO_ALIGNMENTS, MAX_JSON_DEPTH, MAX_SEGMENT_NOTE_BYTES, MAX_SEGMENT_NOTES,
     MAX_STRUCTURED_FILE_BYTES, MAX_STRUCTURED_SEGMENTS, PROOFSHEET_SLOT_COLUMNS,
@@ -35,20 +33,22 @@ use wuwaterm_text_kernel::segmentation::{
 use wuwaterm_text_kernel::structure_check::{
     STRUCTURE_CHECK_VERSION, STRUCTURE_NFKC_UNICODE_VERSION, STRUCTURE_UNICODE_VERSION,
     SegmentStructureReport, StructureFinding, StructureSpan,
+    attribute_signature as core_attribute_signature,
     check_segment_structure as core_check_segment_structure,
     check_segments_batch as core_check_segments_batch,
+    extract_internal_placeholders as core_extract_internal_placeholders,
+    extract_markup_tokens as core_extract_markup_tokens,
+    hidden_markup_ranges as core_hidden_markup_ranges,
+    is_gender_switch as core_is_gender_switch,
     paired_tag_integrity as core_paired_tag_integrity,
-    attribute_signature as core_attribute_signature,
+    same_tag_repair_body as core_same_tag_repair_body,
 };
 use wuwaterm_text_kernel::text_spans::{
-    build_scalar_to_utf16_map, build_utf16_to_scalar_map, is_py_isdigit as core_is_py_isdigit,
-    is_py_isspace as core_is_py_isspace, is_spec_whitespace as core_is_spec_whitespace,
-    paragraph_ranges as core_paragraph_ranges, py_digit_ranges as core_py_digit_ranges,
-    review_sentence_ranges_v2 as core_review_sentence_ranges_v2, scalar_to_utf8 as core_s2u8,
-    scalar_to_utf16 as core_s2u16, segment_core as core_segment_core,
-    sentence_ranges as core_sentence_ranges, sentence_ranges_v2 as core_sentence_ranges_v2,
-    set_py_digit_overrides as core_set_py_digit_overrides, utf8_to_scalar as core_u82s,
-    utf16_to_scalar as core_u162s,
+    is_py_isdigit as core_is_py_isdigit, is_py_isspace as core_is_py_isspace,
+    paragraph_ranges as core_paragraph_ranges,
+    review_sentence_ranges_v2 as core_review_sentence_ranges_v2, scalar_to_utf16 as core_s2u16,
+    segment_core as core_segment_core, sentence_ranges as core_sentence_ranges,
+    sentence_ranges_v2 as core_sentence_ranges_v2, utf16_to_scalar as core_u162s,
 };
 
 mod manuscript_session;
@@ -180,28 +180,8 @@ fn parse_alignments(
 }
 
 #[pyfunction]
-fn is_spec_whitespace(ch: &str) -> PyResult<bool> {
-    Ok(core_is_spec_whitespace(extract_single_char(ch)?))
-}
-
-#[pyfunction]
-fn is_py_isspace(ch: &str) -> PyResult<bool> {
-    Ok(core_is_py_isspace(extract_single_char(ch)?))
-}
-
-#[pyfunction]
 fn is_py_isdigit(ch: &str) -> PyResult<bool> {
     Ok(core_is_py_isdigit(extract_single_char(ch)?))
-}
-
-#[pyfunction]
-fn digit_ranges() -> Vec<(u32, u32)> {
-    core_py_digit_ranges().to_vec()
-}
-
-#[pyfunction]
-fn set_digit_overrides(extra: Vec<(u32, u32)>, removed: Vec<(u32, u32)>) -> bool {
-    core_set_py_digit_overrides(extra, removed)
 }
 
 #[pyfunction]
@@ -226,26 +206,6 @@ fn scalar_to_utf16(text: &str, scalar: usize) -> usize {
 #[pyfunction]
 fn utf16_to_scalar(text: &str, utf16: usize) -> usize {
     core_u162s(text, utf16)
-}
-
-#[pyfunction]
-fn scalar_to_utf8(text: &str, scalar: usize) -> usize {
-    core_s2u8(text, scalar)
-}
-
-#[pyfunction]
-fn utf8_to_scalar(text: &str, byte_offset: usize) -> usize {
-    core_u82s(text, byte_offset)
-}
-
-#[pyfunction]
-fn scalar_to_utf16_map(text: &str) -> Vec<usize> {
-    build_scalar_to_utf16_map(text)
-}
-
-#[pyfunction]
-fn utf16_to_scalar_map(text: &str) -> Vec<usize> {
-    build_utf16_to_scalar_map(text)
 }
 
 #[pyfunction]
@@ -378,43 +338,6 @@ fn pair_segments_with_gaps(
     Ok((format_segment_pairs(pairs), version))
 }
 
-#[pyfunction]
-fn select_longest_non_overlapping(
-    py: Python<'_>,
-    matches: Vec<(usize, usize, usize, usize)>,
-    surfaces: Vec<String>,
-) -> PyResult<Vec<(usize, usize, usize)>> {
-    for &(_, _, _, pat_idx) in &matches {
-        if pat_idx >= surfaces.len() {
-            return Err(PyValueError::new_err(format!(
-                "pattern_idx {pat_idx} out of bounds for {} surfaces",
-                surfaces.len()
-            )));
-        }
-    }
-    let selected = py.allow_threads(|| {
-        let patterns: Vec<TermPattern> = surfaces
-            .into_iter()
-            .enumerate()
-            .map(|(order, surface)| TermPattern::new(surface, order))
-            .collect();
-        let raw: Vec<RawMatch> = matches
-            .into_iter()
-            .map(|(start, end, order, pattern_idx)| RawMatch {
-                start,
-                end,
-                order,
-                pattern_idx,
-            })
-            .collect();
-        core_select(raw, &patterns)
-    });
-    Ok(selected
-        .into_iter()
-        .map(|m| (m.start, m.end, m.order))
-        .collect())
-}
-
 #[pyclass(frozen)]
 struct TermAutomaton {
     inner: AhoCorasick,
@@ -425,18 +348,6 @@ impl TermAutomaton {
     #[new]
     fn new(py: Python<'_>, surfaces: Vec<String>) -> Self {
         let inner = py.allow_threads(|| AhoCorasick::from_surfaces(surfaces));
-        Self { inner }
-    }
-
-    #[staticmethod]
-    fn from_patterns(py: Python<'_>, patterns: Vec<(String, usize)>) -> Self {
-        let inner = py.allow_threads(|| {
-            let built = patterns
-                .into_iter()
-                .map(|(surface, order)| TermPattern::new(surface, order))
-                .collect();
-            AhoCorasick::build(built)
-        });
         Self { inner }
     }
 
@@ -462,17 +373,6 @@ impl TermAutomaton {
             .collect()
     }
 
-    fn find_all_with_pattern_idx(
-        &self,
-        py: Python<'_>,
-        text: &str,
-    ) -> Vec<(usize, usize, usize, usize)> {
-        let raw = py.allow_threads(|| self.inner.find_all_matches(text));
-        raw.into_iter()
-            .map(|m| (m.start, m.end, m.order, m.pattern_idx))
-            .collect()
-    }
-
     fn scan_and_select(&self, py: Python<'_>, text: &str) -> Vec<(usize, usize, usize)> {
         let selected = py.allow_threads(|| self.inner.scan_and_select(text));
         selected
@@ -490,7 +390,6 @@ struct LexiconGate {
 #[pymethods]
 impl LexiconGate {
     #[new]
-    #[allow(clippy::too_many_arguments)]
     fn new(
         py: Python<'_>,
         words: &Bound<'_, PyAny>,
@@ -499,7 +398,6 @@ impl LexiconGate {
         honorifics: Vec<String>,
         particles: Vec<String>,
         name_followers: Vec<String>,
-        latin_word_ranges: Vec<(u32, u32)>,
     ) -> PyResult<Self> {
         let lexicon = if let Ok(words_text) = words.downcast::<PyString>() {
             let text_ref = words_text.to_str()?;
@@ -527,7 +425,7 @@ impl LexiconGate {
             })
         };
         Ok(Self {
-            resources: Arc::new(GateResources::new(lexicon, latin_word_ranges)),
+            resources: Arc::new(GateResources::new(lexicon)),
         })
     }
 
@@ -870,19 +768,29 @@ fn attribute_signature(name: &str, rest: &str) -> String {
     core_attribute_signature(name, rest)
 }
 
-/// Retained as a no-op stub for older callers; `structure-check-v1` uses the
-/// built-in Unicode 16.0 tables directly.
 #[pyfunction]
-#[allow(unused_variables)]
-fn set_structure_unicode_overrides(
-    category_overrides: Vec<(u32, u8)>,
-    extra_nd_digits: Vec<(u32, u8)>,
-    numeric_overrides: Vec<(u32, Option<String>)>,
-    word_extra: Vec<(u32, u32)>,
-    word_removed: Vec<(u32, u32)>,
-    nfkc_overrides: Vec<(u32, String)>,
-) -> bool {
-    false
+fn extract_markup_tokens(py: Python<'_>, text: &str) -> Vec<(usize, usize, String, u8)> {
+    py.allow_threads(|| core_extract_markup_tokens(text))
+}
+
+#[pyfunction]
+fn extract_internal_placeholders(py: Python<'_>, text: &str) -> Vec<(usize, usize, String)> {
+    py.allow_threads(|| core_extract_internal_placeholders(text))
+}
+
+#[pyfunction]
+fn is_gender_switch(text: &str) -> bool {
+    core_is_gender_switch(text)
+}
+
+#[pyfunction]
+fn same_tag_repair_body(py: Python<'_>, source: &str, draft: &str, retry: &str) -> bool {
+    py.allow_threads(|| core_same_tag_repair_body(source, draft, retry))
+}
+
+#[pyfunction]
+fn hidden_markup_ranges(py: Python<'_>, text: &str) -> Vec<(usize, usize)> {
+    py.allow_threads(|| core_hidden_markup_ranges(text))
 }
 
 #[pyfunction]
@@ -973,9 +881,6 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
         "STRUCTURE_NFKC_UNICODE_VERSION",
         STRUCTURE_NFKC_UNICODE_VERSION,
     )?;
-    m.add("REVIEW_KIND_EXACT", REVIEW_KIND_EXACT)?;
-    m.add("REVIEW_KIND_PLURAL", REVIEW_KIND_PLURAL)?;
-    m.add("REVIEW_KIND_NFKC", REVIEW_KIND_NFKC)?;
     m.add("SEGMENT_LIMIT", SEGMENT_LIMIT)?;
     m.add("HARD_CUT_WINDOW", HARD_CUT_WINDOW)?;
     m.add("STATUS_READY", STATUS_READY)?;
@@ -983,18 +888,10 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("STATUS_UNTRANSLATED", STATUS_UNTRANSLATED)?;
     m.add("STATUS_UNPAIRED_TARGET", STATUS_UNPAIRED_TARGET)?;
 
-    m.add_function(wrap_pyfunction!(is_spec_whitespace, m)?)?;
-    m.add_function(wrap_pyfunction!(is_py_isspace, m)?)?;
     m.add_function(wrap_pyfunction!(is_py_isdigit, m)?)?;
-    m.add_function(wrap_pyfunction!(digit_ranges, m)?)?;
-    m.add_function(wrap_pyfunction!(set_digit_overrides, m)?)?;
     m.add_function(wrap_pyfunction!(unicode_predicate_flags, m)?)?;
     m.add_function(wrap_pyfunction!(scalar_to_utf16, m)?)?;
     m.add_function(wrap_pyfunction!(utf16_to_scalar, m)?)?;
-    m.add_function(wrap_pyfunction!(scalar_to_utf8, m)?)?;
-    m.add_function(wrap_pyfunction!(utf8_to_scalar, m)?)?;
-    m.add_function(wrap_pyfunction!(scalar_to_utf16_map, m)?)?;
-    m.add_function(wrap_pyfunction!(utf16_to_scalar_map, m)?)?;
     m.add_function(wrap_pyfunction!(segment_core, m)?)?;
     m.add_function(wrap_pyfunction!(paragraph_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(sentence_ranges, m)?)?;
@@ -1008,7 +905,11 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(check_segments_batch, m)?)?;
     m.add_function(wrap_pyfunction!(paired_tag_integrity, m)?)?;
     m.add_function(wrap_pyfunction!(attribute_signature, m)?)?;
-    m.add_function(wrap_pyfunction!(set_structure_unicode_overrides, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_markup_tokens, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_internal_placeholders, m)?)?;
+    m.add_function(wrap_pyfunction!(is_gender_switch, m)?)?;
+    m.add_function(wrap_pyfunction!(same_tag_repair_body, m)?)?;
+    m.add_function(wrap_pyfunction!(hidden_markup_ranges, m)?)?;
     m.add_function(wrap_pyfunction!(anchor_extract_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_scan_v1_json, m)?)?;
     m.add_function(wrap_pyfunction!(lqa_plan_v1_json, m)?)?;
@@ -1020,7 +921,6 @@ fn _wuwaterm_text_kernel(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(formats_srt_qa_v1, m)?)?;
     m.add_function(wrap_pyfunction!(formats_export_proofsheet_v1, m)?)?;
     m.add_function(wrap_pyfunction!(rfc4180_format_rows_v1, m)?)?;
-    m.add_function(wrap_pyfunction!(select_longest_non_overlapping, m)?)?;
     m.add_class::<manuscript_session::ManuscriptSession>()?;
     m.add_class::<TermAutomaton>()?;
     m.add_class::<LexiconGate>()?;

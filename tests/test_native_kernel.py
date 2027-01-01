@@ -110,6 +110,34 @@ def test_attribute_signature_pyo3_contract() -> None:
     assert native_kernel.attribute_signature("te", " href=1") == " href=1"
 
 
+def test_single_source_markup_pyo3_contract() -> None:
+    ph = "__WUWA_TERM_0123456789abcdef_0000__"
+    tokens = native_kernel.extract_markup_tokens(
+        f"{ph} {{player}} <color=Red>hi</color> <SapTag=1>x</SapTag> %1$s"
+    )
+    assert [(tok, kind) for _, _, tok, kind in tokens] == [
+        (ph, 0),
+        ("{player}", 2),
+        ("<color=Red>", 1),
+        ("</color>", 1),
+        ("%1$s", 2),
+    ]
+    assert [tok for _, _, tok in native_kernel.extract_internal_placeholders(f"{{{ph}}} {ph}")] == [
+        ph,
+        ph,
+    ]
+    assert native_kernel.is_gender_switch("{Male=他;Female=她}") is True
+    assert native_kernel.is_gender_switch("{Male=他；Female=她}") is True
+    assert native_kernel.is_gender_switch("{Player}") is False
+    assert native_kernel.same_tag_repair_body(
+        "<b>甲</b>", "<b>A</b> <Traveler>", "A <Traveler>"
+    ) is True
+    assert native_kernel.same_tag_repair_body(
+        "<b>甲</b>", "<b>A</b> <Traveler>", "A <Guide>"
+    ) is False
+    assert len(native_kernel.hidden_markup_ranges("a <SapTag=1>1</SapTag> {Cus:Sap,S=x} {0}")) == 4
+
+
 def test_anchor_harvest_bridge_sends_one_segment_request(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

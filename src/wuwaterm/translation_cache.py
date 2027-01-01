@@ -6,12 +6,13 @@ import asyncio
 import dataclasses
 import sys
 import threading
-from collections import OrderedDict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any, Literal
 from weakref import WeakValueDictionary
+
+from cachetools import TTLCache
 
 from .cjk_span import MATCHER_REVISION
 from .knowledge_runtime import KnowledgeReadScope
@@ -130,8 +131,12 @@ class TranslationCache:
         self._clock = clock
         self._lock = threading.Lock()
         self._fills: WeakValueDictionary[tuple[asyncio.AbstractEventLoop, str], asyncio.Lock] = WeakValueDictionary()
-        self._entries: OrderedDict[str, TranslationCacheEntry] = OrderedDict()
-        self._total_bytes = 0
+        self._entries: TTLCache[str, TranslationCacheEntry] = TTLCache(
+            maxsize=self._max_bytes,
+            ttl=self._ttl_seconds,
+            timer=self._now,
+            getsizeof=lambda entry: entry.size_bytes,
+        )
         self._hits = 0
         self._misses = 0
         self._evictions = 0
@@ -158,18 +163,11 @@ class TranslationCache:
             if not self.enabled:
                 self._misses += 1
                 return None
+            self._evictions += len(self._entries.expire())
             entry = self._entries.get(key)
             if entry is None:
                 self._misses += 1
                 return None
-            now = self._now()
-            if not (now < entry.expires_at):
-                del self._entries[key]
-                self._total_bytes -= entry.size_bytes
-                self._evictions += 1
-                self._misses += 1
-                return None
-            self._entries.move_to_end(key)
             self._hits += 1
             return entry
 
@@ -200,17 +198,14 @@ class TranslationCache:
             return False
         with self._lock:
             now = self._now()
-            existing = self._entries.pop(key, None)
-            if existing is not None:
-                self._total_bytes -= existing.size_bytes
-            while self._entries and (
-                len(self._entries) >= self._max_entries
-                or self._total_bytes + size_bytes > self._max_bytes
-            ):
-                _evicted_key, evicted = self._entries.popitem(last=False)
-                self._total_bytes -= evicted.size_bytes
-                self._evictions += 1
-            entry = TranslationCacheEntry(
+            self._evictions += len(self._entries.expire(now))
+            replacing = key in self._entries
+            if not replacing:
+                while self._entries and len(self._entries) >= self._max_entries:
+                    self._entries.popitem()
+                    self._evictions += 1
+            before_len = len(self._entries)
+            self._entries[key] = TranslationCacheEntry(
                 text=text,
                 translated_segments=translated_segments,
                 to_chinese=to_chinese,
@@ -221,14 +216,13 @@ class TranslationCache:
                 expires_at=now + self._ttl_seconds,
                 size_bytes=size_bytes,
             )
-            self._entries[key] = entry
-            self._total_bytes += size_bytes
+            expected_len = before_len if replacing else before_len + 1
+            self._evictions += max(0, expected_len - len(self._entries))
             return True
 
     def clear(self) -> None:
         with self._lock:
             self._entries.clear()
-            self._total_bytes = 0
 
     def stats(self) -> dict[str, int]:
         with self._lock:
@@ -237,7 +231,7 @@ class TranslationCache:
                 "misses": self._misses,
                 "evictions": self._evictions,
                 "entries": len(self._entries),
-                "bytes": self._total_bytes,
+                "bytes": int(self._entries.currsize),
             }
 
 

@@ -196,14 +196,16 @@ and deciding when to ask for confirmation.
 
 `src/wuwaterm/native_kernel.py` is the zero-internal-import leaf bridge binding Python to `_wuwaterm_text_kernel` (install a release `wuwaterm-text-kernel` `cp311-abi3` wheel or build locally with `maturin develop --release -m crates/wuwaterm-text-kernel-py/Cargo.toml`):
 
-1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`, `paired_tag_integrity`, `attribute_signature`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `document_anchor` (`extract_established_renderings`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions. `structure-check-v1` uses the kernel's built-in Unicode 16.0 tables directly.
-2. The Rust core ships Python 3.12's Unicode 15.0.0 `str.isdigit()` table. On a runtime with a different Unicode database (Python 3.11 reports 14.0.0) the adapter derives the delta from the running interpreter and installs it into the kernel once, so `is_py_isdigit`-dependent calls follow the running interpreter.
+1. **Required native kernel (no pure-Python fallback):** `text_spans`, `segmentation` (`segment_text`, `pair_segments`, `pair_segments_with_gaps`, `alignments_leave_gaps`), `structural_checks` (`check_segment_structure`, `check_segments_batch`, `paired_tag_integrity`, `attribute_signature`, `extract_placeholders`, `extract_tags`, `is_gender_switch`, `same_tag_repair_body`, `hidden_markup_ranges`), `cjk_span` (`LexiconGate`), `term_matching` (`GatedTermMatcher`), `review` (`ReviewScanner`), `document_anchor` (`extract_established_renderings`), `TermScanner`, and UTF-16 coordinate helpers (`scalar_to_utf16`, `utf16_to_scalar`) delegate unconditionally to `_wuwaterm_text_kernel`. Missing the extension raises a `RuntimeError` with install instructions.
+2. **Built-in Unicode 16.0 single source of truth:** `is_py_isdigit`, `structure-check-v1`, and `LexiconGate` Latin word boundaries use the kernel's built-in Unicode 16.0 tables (`unicode-general-category` + Unicode standard properties) across both PyO3 and WASM, with no Python startup codepoint scan or FFI override hook.
 3. Admission gates (ASCII/Latin word boundaries, plural rules, single-character name context, and the pinned CJK word boundary) run in Rust over a single immutable `fst::Set<Vec<u8>>` with zero-copy UTF-8 local windows. `GatedTermMatcher` exposes both `select_spans` and batch `select_spans_batch`, and `ReviewScanner` exposes batch source-side `collect_mentions` releasing the GIL once per call.
 
 The Python loader checks for callable methods, not a package version.
-Core 1.0.1 requires the document planner added in wheel 0.4.7. The loader
-checks `GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity`,
-`attribute_signature` and `plan_document`. Install the native wheel
+Core requires the document planner and single-source markup helpers
+(`GatedTermMatcher.select_projected_spans_batch`, `paired_tag_integrity`,
+`attribute_signature`, `plan_document`, `extract_markup_tokens`,
+`extract_internal_placeholders`, `is_gender_switch`, `same_tag_repair_body`,
+and `hidden_markup_ranges`). Install the native wheel
 from the same Core release. If an older wheel is already installed, run
 `python -m pip install --force-reinstall <matching-wheel.whl>`. The binding
 version is independent of the shared kernel and WebAssembly version (0.4.0).
