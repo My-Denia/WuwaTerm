@@ -1,4 +1,4 @@
-import { revisionOf } from './review-report.js';
+import { sha256Hex } from './review-report.js';
 
 // Only aggregate admission windows belong here. No Request/headers/visitor keys.
 export const POOL_LIMITS = Object.freeze({
@@ -183,9 +183,9 @@ export async function admitRequest(environment, kind, characters = 0, { run = nu
   if (!['terms', 'translations', 'meta', 'review'].includes(kind) || !Number.isSafeInteger(characters) || characters < 0 || characters > 2000 || (kind === 'translations' && characters === 0) || (kind === 'review' && characters !== 0)) return deny('shared_pool_unavailable');
   if (kind === 'translations' && environment.WUWATERM_TRANSLATION_ENABLED !== 'true') return deny('translation_disabled');
   const limits = environment.WUWATERM_RUNTIME_MODE === 'selfhost' ? environment.WUWATERM_LOCAL_LIMITS : POOL_LIMITS;
-  const key = await runKey(run);
-  const exact = single ? await unitKey(run, single.direction, single.text, single.index, key) : batch;
-  const receivedKeys = direction ? (await Promise.all(received.map(({ text, index }) => unitKey(run, direction, text, index, key)))).join(' ') : '';
+  const key = runKey(run);
+  const exact = single ? unitKey(run, single.direction, single.text, single.index, key) : batch;
+  const receivedKeys = direction ? received.map(({ text, index }) => unitKey(run, direction, text, index, key)).join(' ') : '';
   let row;
   try {
     row = await bounded(() => environment.DB.prepare(SQL).bind(
@@ -255,24 +255,22 @@ export async function chargeCharacters(environment, characters, {
 
 // The page's number is hashed into every key and never stored, so a key cannot be matched against a guessed text. The text is in
 // the key because the number alone would let one charge pay for other text.
-const runKey = async run => (run ? (await revisionOf(run)).slice(0, 16) : null);
+const runKey = run => (run ? sha256Hex(run).slice(0, 16) : null);
 // Keep the original key for the first occurrence, including in-flight retries.
-const unitKey = async (run, direction, text, index, key) => {
-  const prefix = key === undefined ? await runKey(run) : key;
-  return prefix && prefix + (await revisionOf(`${run}\n${index ? `${direction}:${index}` : direction}\n${text}`)).slice(0, 32);
-};
+const unitKey = (run, direction, text, index, key = runKey(run)) =>
+  key && key + sha256Hex(`${run}\n${index ? `${direction}:${index}` : direction}\n${text}`).slice(0, 32);
 
 /** Whether a unit Core has only announced can be sent once it is finished. Writes nothing; `chargeUnit` decides, so no answer is a yes. */
 export async function unitFits(environment, { run, direction, text, index, paidOnly }) {
   try {
-    const row = await readPool(environment, await unitKey(run, direction, text, index));
+    const row = await readPool(environment, unitKey(run, direction, text, index));
     return Boolean(row.owed) || (!paidOnly && snapshot(row, environment).characters.remaining >= Array.from(text).length);
   } catch { return true; }
 }
 
 /** Charges one document unit that is ready to be sent, unless the same translation was charged for it today and has a free send left. */
 export async function chargeUnit(environment, { run, direction, text, index, paidOnly }, delivery) {
-  return chargeCharacters(environment, Array.from(text).length, { ...delivery, key: await unitKey(run, direction, text, index), paidOnly });
+  return chargeCharacters(environment, Array.from(text).length, { ...delivery, key: unitKey(run, direction, text, index), paidOnly });
 }
 
 export async function poolStatus(environment) {
