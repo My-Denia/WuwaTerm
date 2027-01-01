@@ -82,3 +82,21 @@ def test_unified_glossary_and_batch_receipts(tmp_path, monkeypatch):
     off = translator._prepare_unit(groups[1], to_chinese=True, retrieval_mode="off")
     assert off.knowledge_revision is None and all(r.entity_id is None for r in off.locked.references)
     assert [r.en for r in off.locked.references] == ["Truthseeker's Pass", "Main Quests", "Square"]
+
+
+def test_dictionary_fallback_keeps_three_distinct_senses_in_priority_order(tmp_path):
+    terms = tmp_path / "terms.db"
+    make_terms_db(terms, records=[
+        TermRecord(category, "fixture", str(i), str(i), zh, "Beacon")
+        for i, (category, zh) in enumerate((
+            ("speaker", "灯塔"), ("item", "信标"), ("weapon", "烽火"),
+            ("location", "灯塔"), ("core_term", "锚点"),
+        ))
+    ])
+    translator = SentenceTranslator(terms, knowledge_db_path=tmp_path / "absent.db")
+    _, plan = translator.plan_translation("Beacon, beacon.", to_chinese=True)
+    assert plan is not None
+    prompt = build_translation_prompt(plan)
+    assert "Beacon -> 烽火 [武器] / 锚点 [游戏专词] / 灯塔 [鸣潮地点]\n" in prompt.messages[0]["content"]
+    assert [i.zh for i in prompt.rendered_references.items] == ["烽火", "锚点", "灯塔"]
+    assert prompt.rendered_references.knowledge_revision is None

@@ -777,14 +777,7 @@ class SentenceTranslator:
     def lock_terms(
         self, text: str, *, allow_plural_inflection: bool = False
     ) -> LockedSentence:
-        """Lock terms in prepared ``text``.
-
-        ``allow_plural_inflection`` mirrors the translation paths' C1 opt-in
-        (en→zh plural locking); direction-less callers keep the exact default.
-        Plain text is prepared here, so a raw dictionary surface may also be
-        compared through its pure NFKC spelling, exactly as the translation
-        paths do; the selector and the builder keep their exact default.
-        """
+        """Prepare dictionary-only substitutions for offline callers."""
         return self._lock_terms(
             self.prepare_text(text),
             allow_plural_inflection=allow_plural_inflection,
@@ -795,37 +788,23 @@ class SentenceTranslator:
         self,
         text: str,
         *,
-        lockable: tuple[tuple[str, tuple[str, str]], ...] | None = None,
-        single_character_context: tuple[str, int] | None = None,
         allow_plural_inflection: bool = False,
         allow_nfkc_spelling: bool = False,
-        placeholder_prefix: str | None = None,
-        placeholder_offset: int = 0,
     ) -> LockedSentence:
-        context_text, context_offset = single_character_context or (text, 0)
         bundle = self._lockable_bundle()
-        uses_bundle_lockable = lockable is None
-        active_lockable = bundle.eligible_lockable if uses_bundle_lockable else lockable
-        assert active_lockable is not None
-        nfkc_spellings = (
-            bundle.nfkc_spellings if allow_nfkc_spelling else frozenset()
-        )
         prepared = prepare_term_segment(
             text,
-            lockable=active_lockable,
-            context_text=context_text,
-            context_offset=context_offset,
+            lockable=bundle.eligible_lockable,
+            context_text=text,
+            context_offset=0,
             categories={},
             reference_only=bundle.reference_only_sources,
             to_chinese=None,
             allow_plural_inflection=allow_plural_inflection,
-            nfkc_spellings=nfkc_spellings,
-            placeholder_prefix=placeholder_prefix or new_placeholder_prefix(text),
-            placeholder_offset=placeholder_offset,
-            matcher=bundle.matcher if uses_bundle_lockable else None,
-            extended_matcher_factory=(
-                bundle.extended_matcher if uses_bundle_lockable else None
-            ),
+            nfkc_spellings=bundle.nfkc_spellings if allow_nfkc_spelling else frozenset(),
+            placeholder_prefix=new_placeholder_prefix(text),
+            matcher=bundle.matcher,
+            extended_matcher_factory=bundle.extended_matcher,
         )
         return LockedSentence(prepared.locked_text, prepared.locks)
 
@@ -1462,6 +1441,7 @@ class SentenceTranslator:
         execution_budget: OperationExecutionBudget | None = None,
         retrieval_mode: str | None = None,
         llm_config: LlmRuntimeConfig | None = None,
+        offload: Callable[..., Awaitable[Any]] | None = None,
     ) -> ProtectedText:
         """Async protected translation, with the guard inside the shared slot."""
         request_cfg_kwargs: dict[str, Any] = (
@@ -1469,8 +1449,9 @@ class SentenceTranslator:
         )
         effective_timeout = self.effective_timeout_seconds(llm_config)
         op_budget = _resolve_operation_budget(execution_budget)
-        unit = self._prepare_unit(
-            protected, to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
+        unit = await run_offloaded(
+            offload, self._prepare_unit, protected,
+            to_chinese=to_chinese, context=context, retrieval_mode=retrieval_mode,
         )
         visible_text = unit.source
         policy = self.request_policy(to_chinese=to_chinese, **request_cfg_kwargs)
@@ -1775,14 +1756,17 @@ class SentenceTranslator:
         cfg_kwargs: dict[str, Any] = {"llm_config": llm_config} if llm_config is not None else {}
         op_budget = _resolve_operation_budget(execution_budget)
         units: list[_PreparedUnit] = []
-        lexicon = self._knowledge_runtime.translation_scanner(
-            self.service, use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
-        )
+        lexicon = None
         for source in group_texts:
             if cancel_event is not None and cancel_event.is_set():
                 raise LLMTranslationError(TRANSLATION_UNAVAILABLE_NOTICE, reason="cancelled")
             if op_budget is not None:
                 op_budget.check_can_continue()
+            if lexicon is None:
+                lexicon = self._knowledge_runtime.translation_scanner(
+                    self.service,
+                    use_knowledge=self._effective_retrieval_mode(context, retrieval_mode) != "off",
+                )
             units.append(self._prepare_unit(source, to_chinese=to_chinese, lexicon=lexicon))
 
         # No text rewriting or offset projection. Group ownership follows the
@@ -1793,7 +1777,7 @@ class SentenceTranslator:
             locks=(), references=tuple(dict.fromkeys(
                 ref for unit in units for ref in unit.locked.references
             )),
-            to_chinese=to_chinese, context=context, knowledge_revision=lexicon[1],
+            to_chinese=to_chinese, context=context, knowledge_revision=lexicon[1] if lexicon else None,
         )
         spec = build_translation_request_spec(
             plan, policy=policy, provider_profile=self._provider_profile,

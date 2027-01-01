@@ -665,6 +665,8 @@ class KnowledgeRuntime:
         """Close any cached read-only ``KnowledgeBaseReader``."""
         with self._lock:
             self._close_locked()
+        with self._lexicon_lock:
+            self._lexicons.clear()
 
     def _close_locked(self) -> None:
         reader = self._reader
