@@ -696,6 +696,152 @@ test('v2 CRLF+LF dual semantic_decisions preserve live status in both directions
   }
 });
 
+test('v2 CRLF report without live decision retains historical LF ignored decision as carried across migration, save, and reopen', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'One.\r\n\r\nTwo.';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = 'One.\n\nTwo.';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const lfSrcRev = sha256Hex(lfSource);
+  const lfTgtRev = sha256Hex(lfTarget);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
+  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
+  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
+  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
+  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
+  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
+  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
+  const v2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: lfIssueId,
+      fingerprint,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: lfSrcRev,
+      target_revision: lfTgtRev,
+      source_span: lfSpanS,
+      target_span: lfSpanT,
+      decision: 'ignored',
+      applied_text: null,
+      basis,
+    }],
+    semantic_texts: [
+      { revision: lfSrcRev, text: lfSource },
+      { revision: lfTgtRev, text: lfTarget },
+    ],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-hist-only-ignored',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: crlfIssueId,
+            fingerprint,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: crlfSpanS,
+            target_span: crlfSpanT,
+            source_excerpt: crlfSpanS.text,
+            target_excerpt: crlfSpanT.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await doc.importFile({
+    name: 'v2-hist-ignored-only.json',
+    size: Buffer.byteLength(v2),
+    arrayBuffer: async () => Buffer.from(v2),
+  })).status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.semantic.decisions.length, 1);
+  assert.equal(snap.semantic.placed.length, 1);
+  assert.equal(issueStatus(snap.semantic, snap.semantic.placed[0]).status, 'ignored');
+  const migratedReconcile = await reconcileSemanticDecisions({
+    decisions: snap.semantic.decisions,
+    texts: snap.semantic.texts,
+    source: snap.draft.source,
+    target: snap.draft.target,
+    issues: [{
+      id: snap.semantic.placed[0].id,
+      fingerprint,
+      category: 'meaning_shift',
+      source_span: snap.semantic.placed[0].live.source_span,
+      target_span: snap.semantic.placed[0].live.target_span,
+    }],
+  });
+  assert.equal(migratedReconcile.results[0].status, 'carried');
+
+  const savedArtifact = doc.save();
+  assert.notEqual(savedArtifact, null);
+  const saved = JSON.parse(savedArtifact.content);
+  assert.equal(saved.semantic_decisions.length, 1);
+  assert.equal(saved.semantic_decisions[0].decision, 'ignored');
+
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'reopened-hist-ignored-only.json',
+    size: Buffer.byteLength(savedArtifact.content),
+    arrayBuffer: async () => Buffer.from(savedArtifact.content),
+  })).status, 'imported');
+  const reopenedSnap = reopened.getSnapshot();
+  assert.equal(reopenedSnap.semantic.decisions.length, 1);
+  assert.equal(reopenedSnap.semantic.placed.length, 1);
+  assert.equal(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, 'ignored');
+  const reopenedReconcile = await reconcileSemanticDecisions({
+    decisions: reopenedSnap.semantic.decisions,
+    texts: reopenedSnap.semantic.texts,
+    source: reopenedSnap.draft.source,
+    target: reopenedSnap.draft.target,
+    issues: [{
+      id: reopenedSnap.semantic.placed[0].id,
+      fingerprint,
+      category: 'meaning_shift',
+      source_span: reopenedSnap.semantic.placed[0].live.source_span,
+      target_span: reopenedSnap.semantic.placed[0].live.target_span,
+    }],
+  });
+  assert.equal(reopenedReconcile.results[0].status, 'carried');
+  reopened.dispose();
+  doc.dispose();
+});
+
 test('source and target revisions move exactly with their own text through edit, no-op, undo and redo', () => {
   const doc = createWorkbenchController({ onPoolRefresh: () => {} });
   doc.editText('source', '甲一。\n\n甲二。');
