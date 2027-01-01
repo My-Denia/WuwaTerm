@@ -57,7 +57,7 @@ enum UndoEntry {
         tickets: Arc<Vec<Ticket>>,
         cut: Option<Arc<Cut>>,
     },
-    Snapshot(Document),
+    Snapshot(Box<Document>, OnceLock<Vec<usize>>),
 }
 
 #[derive(Clone)]
@@ -122,7 +122,7 @@ impl ManuscriptSession {
 
     pub(super) fn from_document(doc: Document) -> Self {
         doc.target_index();
-        Self {
+        let session = Self {
             stats: doc.unit_stats(),
             doc,
             summary: OnceLock::new(),
@@ -134,7 +134,9 @@ impl ManuscriptSession {
             group: None,
             step: 0,
             next: 1,
-        }
+        };
+        session.info();
+        session
     }
 
     pub fn fork(&self) -> Self {
@@ -161,7 +163,7 @@ impl ManuscriptSession {
         let (start, ids) = self.group.take().ok_or("no open group")?;
         if self.step != start {
             let last = self.journal.back_mut().unwrap();
-            let UndoEntry::Snapshot(before) = &last.entry else {
+            let UndoEntry::Snapshot(before, _) = &last.entry else {
                 unreachable!()
             };
             last.delta = edit::structural_delta(&before.units, &self.doc.units, &ids);
@@ -288,9 +290,9 @@ impl ManuscriptSession {
             e.text = removed;
         }
         splices.reverse();
-        if let UndoEntry::Snapshot(other) = entry {
+        if let UndoEntry::Snapshot(other, summary) = entry {
             swap(&mut self.doc, other);
-            self.summary.take();
+            swap(&mut self.summary, summary);
             self.stats = restore.unwrap_or_else(|| self.doc.unit_stats());
         }
     }
@@ -322,7 +324,13 @@ impl ManuscriptSession {
         }
         let mut doc = self.doc.materialized();
         let delta = doc.edits(edits, &self.doc.units)?;
-        Ok(self.commit(UndoEntry::Snapshot(doc), splices, delta, None, false))
+        Ok(self.commit(
+            UndoEntry::Snapshot(Box::new(doc), OnceLock::new()),
+            splices,
+            delta,
+            None,
+            false,
+        ))
     }
 
     fn commit(
@@ -336,15 +344,10 @@ impl ManuscriptSession {
         let stats = self.stats;
         splices.reverse();
         self.exchange(&mut entry, &mut splices, None);
-        let review = self.refresh_review(&delta, &splices);
+        let review = self.refresh_review(&delta, &splices, None);
         let next = typing.map(|(s, p)| (s, p + 1));
         if let Some((_, ids)) = &mut self.group {
-            ids.extend(
-                delta
-                    .changed_units
-                    .iter()
-                    .map(|&i| self.doc.units[i].record.id.clone()),
-            );
+            delta.record_ids(&self.doc, ids);
         }
         if self.group.as_ref().is_some_and(|g| g.0 != self.step) {
             self.journal.back_mut().unwrap().splices.extend(splices);
@@ -415,7 +418,7 @@ impl ManuscriptSession {
         let stack = if forward { &self.redo } else { &self.journal };
         let dest = |r: &Transaction| if forward { r.after } else { r.before };
         let mut path = stack.iter().rev();
-        let mut structural = false;
+        let (mut structural, mut reindex) = (false, false);
         let mut at = self.step;
         while at != id {
             let r = path.next().ok_or(if forward {
@@ -424,43 +427,34 @@ impl ManuscriptSession {
                 "unknown undo step"
             })?;
             structural |= r.delta.structural_change;
+            reindex |= r.delta.removed_range.is_some() || r.delta.inserted_count != 0;
             at = dest(r);
         }
-        let before = structural.then(|| self.doc.units.clone());
+        let before = reindex.then(|| self.doc.units.clone());
         let mut touched = HashSet::new();
         let mut changed = vec![];
         let mut splices = vec![];
-        let mut review = None;
+        let mut review = self.review.as_ref().map(|t| ReviewDelta {
+            window_count: t.count(),
+            ..Default::default()
+        });
         while self.step != id {
             let mut r = if forward {
                 self.redo.pop_back().unwrap()
             } else {
                 self.journal.pop_back().unwrap()
             };
-            let mut record_touches = |doc: &Document| {
-                touched.extend(
-                    r.delta
-                        .changed_units
-                        .iter()
-                        .map(|&i| doc.units[i].record.id.clone()),
-                );
-            };
-            if structural && !forward {
-                record_touches(&self.doc)
+            if reindex && !forward {
+                r.delta.record_ids(&self.doc, &mut touched)
             }
             splices.extend(r.splices.iter().rev().cloned());
             let stats = self.stats;
             self.exchange(&mut r.entry, &mut r.splices, Some(r.stats));
             r.stats = stats;
-            if structural && forward {
-                record_touches(&self.doc)
+            if reindex && forward {
+                r.delta.record_ids(&self.doc, &mut touched)
             }
-            if let Some(mut d) = self.refresh_review(&r.delta, &r.splices) {
-                if let Some(prev) = review.take() {
-                    d.combine(prev);
-                }
-                review = Some(d);
-            }
+            review = self.refresh_review(&r.delta, &r.splices, review);
             changed.extend_from_slice(&r.delta.changed_units);
             if forward {
                 self.step = r.after;
@@ -477,11 +471,20 @@ impl ManuscriptSession {
             changed.dedup();
             EditDelta {
                 unit_count: self.stats.total,
+                structural_change: structural,
                 changed_units: changed,
                 ..Default::default()
             }
         };
         Ok(self.finish(delta, review, splices))
+    }
+}
+
+impl EditDelta {
+    fn record_ids(&self, doc: &Document, ids: &mut HashSet<Arc<str>>) {
+        for &i in &self.changed_units {
+            ids.insert(doc.units[i].record.id.clone());
+        }
     }
 }
 
@@ -499,13 +502,16 @@ impl Splice {
 #[serde(untagged)]
 pub enum Focus {
     Loose {
+        #[serde(serialize_with = "span_list")]
         loose: Span,
     },
     Unit {
         index: usize,
         anchor: Option<usize>,
         row: MemoryRow,
+        #[serde(serialize_with = "span_list")]
         prev: Option<Span>,
+        #[serde(serialize_with = "span_list")]
         next: Option<Span>,
     },
 }

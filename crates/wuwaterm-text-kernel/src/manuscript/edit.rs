@@ -6,7 +6,7 @@ pub struct EditDelta {
     pub changed_units: Vec<usize>,
     pub unit_count: usize,
     pub structural_change: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "span_list")]
     pub removed_range: Option<[usize; 2]>,
     pub inserted_count: usize,
 }

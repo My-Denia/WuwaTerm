@@ -8,6 +8,7 @@ use review::{Link, project_pair};
 struct Window {
     units: std::ops::Range<usize>,
     anchor: Option<[usize; 2]>,
+    trusted: bool,
     pair: SegmentPair,
     cache: Option<Projection>,
 }
@@ -50,27 +51,15 @@ pub(super) struct ReviewTable {
     limit: usize,
 }
 
-impl ReviewDelta {
-    pub(super) fn combine(&mut self, previous: Self) {
-        self.window_structural_change |= previous.window_structural_change;
-        if self.window_structural_change {
-            self.changed_windows.clear();
-        } else {
-            self.changed_windows.extend(previous.changed_windows);
-            self.changed_windows.sort_unstable();
-            self.changed_windows.dedup();
-        }
-    }
-}
-
 impl ManuscriptSession {
     pub(super) fn refresh_review(
         &mut self,
         delta: &EditDelta,
         inverse: &[Splice],
+        previous: Option<ReviewDelta>,
     ) -> Option<ReviewDelta> {
         let mut t = self.review.take()?;
-        let mut result = ReviewDelta::default();
+        let mut result = previous.unwrap_or_default();
         if let ([i], [e]) = (delta.changed_units.as_slice(), inverse)
             && !delta.structural_change
             && let Some(j) = t.update(&self.doc, *i, e)
@@ -81,29 +70,26 @@ impl ManuscriptSession {
             // A Step always promises the exact new count. Defer the window
             // directory, links, keys and hashes until a reader needs them.
             let mut next = ReviewTable::new(self, t.limit, t.merge);
-            let pairs = next.pending.as_ref().unwrap();
-            result.window_count = pairs.len();
-            result.window_structural_change = delta.structural_change
-                || t.windows.len() != pairs.len()
+            result.window_count = next.count();
+            result.window_structural_change |= delta.structural_change
+                || t.windows.len() != result.window_count
                 || t.version != next.version;
             if !result.window_structural_change {
                 next.prepare(&self.doc);
                 for (j, (old, new)) in t.windows.iter().zip(&next.windows).enumerate() {
                     if old.units != new.units {
                         result.window_structural_change = true;
-                        result.changed_windows.clear();
                         break;
                     }
                     // A split occurrence can cover several windows. Keep
                     // fragments that merely moved out of the invalidation.
-                    let same_shape = |a: Region, b: Region| {
-                        (a.end - a.start, a.core_start - a.start, a.end - a.core_end)
-                            == (b.end - b.start, b.core_start - b.start, b.end - b.core_end)
-                    };
-                    if inverse.len() != 1
+                    let shape =
+                        |r: Region| (r.end - r.start, r.core_start - r.start, r.end - r.core_end);
+                    if old.trusted != new.trusted
+                        || inverse.len() != 1
                         || old.pair.status != new.pair.status
-                        || !same_shape(old.pair.source, new.pair.source)
-                        || !same_shape(old.pair.target, new.pair.target)
+                        || shape(old.pair.source) != shape(new.pair.source)
+                        || shape(old.pair.target) != shape(new.pair.target)
                         || inverse.iter().any(|e| {
                             let r = if e.side == Source {
                                 new.pair.source
@@ -119,12 +105,22 @@ impl ManuscriptSession {
             }
             t = next;
         }
+        if result.window_structural_change {
+            result.changed_windows.clear();
+        } else if result.changed_windows.len() > 1 {
+            result.changed_windows.sort_unstable();
+            result.changed_windows.dedup();
+        }
         self.review = Some(t);
         Some(result)
     }
 }
 
 impl ReviewTable {
+    pub(super) fn count(&self) -> usize {
+        self.pending.as_ref().map_or(self.windows.len(), Vec::len)
+    }
+
     fn new(s: &ManuscriptSession, limit: usize, merge: bool) -> Self {
         let partition = s
             .doc
@@ -157,6 +153,7 @@ impl ReviewTable {
                     [u.s[0], u.t.unwrap()[0]]
                 });
                 Window {
+                    trusted: d.units.get(units.start).is_some_and(Unit::trust),
                     units,
                     anchor,
                     pair,
@@ -225,6 +222,7 @@ impl ReviewTable {
         let w = &mut self.windows[j];
         let u = d.at(w.units.start);
         w.anchor = Some([u.s[0], u.t?[0]]);
+        w.trusted = u.trust();
         w.pair = p;
         w.cache = None;
         Some(j)
@@ -328,28 +326,18 @@ impl ManuscriptSession {
         let d = &self.doc;
         let explicit = !(self.stats.total == self.stats.pending && d.inferred);
         let crossed = &d.target_index().crossed;
-        ranges
-            .iter()
-            .map(|&[s, t]| {
-                d.review_key(s, t, explicit, |ranks| {
-                    ranks
-                        .filter_map(|i| {
-                            if crossed.get(i) == Some(&true) {
-                                return None;
-                            }
-                            let u = d.at(i);
-                            review::link(
-                                s,
-                                t,
-                                core(&d.source, u.s)?,
-                                core(&d.target, u.t?)?,
-                                u.trust(),
-                            )
-                        })
-                        .collect()
-                })
+        let key = |&[s, t]: &[Span; 2]| {
+            d.review_key(s, t, explicit, |ranks| {
+                let link = |i| {
+                    let u = d.at(i);
+                    let a = core(&d.source, u.s)?;
+                    let b = core(&d.target, u.t?)?;
+                    review::link(s, t, a, b, u.trust() && crossed.get(i) != Some(&true))
+                };
+                ranks.filter_map(link).collect()
             })
-            .collect()
+        };
+        ranges.iter().map(key).collect()
     }
 
     pub fn review_keys(&mut self) -> Result<Vec<Option<String>>> {

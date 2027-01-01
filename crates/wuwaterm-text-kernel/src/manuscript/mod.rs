@@ -32,6 +32,16 @@ pub use review::{Cell, Pairing, ReviewLink};
 pub use review::{MemoryRow, ReviewSlice, UnitStats};
 pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step, UnitPosition};
 pub type Span = [usize; 2];
+// A span is a list in both bindings. Serde arrays otherwise become
+// tuples in Python, including inside focus, edit and delivery records.
+fn span_list<S: serde::Serializer>(
+    value: &(impl Copy + Into<Option<Span>>),
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let span: Option<Span> = (*value).into();
+    span.as_ref().map(Span::as_slice).serialize(serializer)
+}
+
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
 

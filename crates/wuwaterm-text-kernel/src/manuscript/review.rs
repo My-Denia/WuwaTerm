@@ -201,7 +201,9 @@ pub(super) fn link(
 #[derive(Serialize)]
 pub struct MemoryRow {
     pub id: Arc<str>,
+    #[serde(serialize_with = "span_list")]
     pub source: Span,
+    #[serde(serialize_with = "span_list")]
     pub target: Option<Span>,
     pub origin: Origin,
     pub trusted: bool,

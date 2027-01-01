@@ -8,13 +8,8 @@ fn encode(value: impl Serialize) -> Result<String> {
 impl ManuscriptSession {
     fn structural(&mut self, doc: Document, splices: Vec<Splice>) -> Step {
         let delta = edit::structural_delta(&self.doc.units, &doc.units, &HashSet::new());
-        let mut step = self.commit(
-            UndoEntry::Snapshot(doc),
-            splices.clone(),
-            delta,
-            None,
-            false,
-        );
+        let entry = UndoEntry::Snapshot(Box::new(doc), OnceLock::new());
+        let mut step = self.commit(entry, splices.clone(), delta, None, false);
         step.splices = splices;
         step
     }
@@ -270,9 +265,9 @@ impl ManuscriptSession {
             Action::Receipt { start } => encode(self.doc.receipt(start)),
             Action::Receipts => encode(
                 self.doc
+                    .units
                     .iter()
-                    .filter(|u| u.trust())
-                    .filter_map(|u| u.record.receipt.clone())
+                    .filter_map(Unit::receipt)
                     .collect::<Vec<_>>(),
             ),
         }

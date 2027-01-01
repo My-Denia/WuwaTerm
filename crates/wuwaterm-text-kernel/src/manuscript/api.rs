@@ -158,9 +158,11 @@ pub(super) enum Action {
 pub struct DeliveryItem {
     pub index: usize,
     pub id: Arc<str>,
+    #[serde(serialize_with = "span_list")]
     pub source: Option<Span>,
+    #[serde(serialize_with = "span_list")]
     pub target: Option<Span>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "span_list")]
     pub focus: Option<Span>,
 }
 
