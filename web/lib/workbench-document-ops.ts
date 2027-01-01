@@ -30,7 +30,7 @@ import { adopt, memorySlots, receiptAt } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Candidate, Draft, ErrorState, Finding, NoticeState, PendingStructuredImport, PendingWorkfile,
+  Candidate, Draft, ErrorState, Finding, LineEnding, NoticeState, PendingStructuredImport, PendingWorkfile,
   PromptReferenceRecord, Report, SemanticState, Snapshot, Span,
   StructuredColumnChangeOutcome, TargetRevisionCommand, TargetRevisionResult,
 } from './workbench-model.ts';
@@ -40,6 +40,7 @@ import {
   MAX_UNDO,
   undoEntry,
   TYPING_COALESCE_MS,
+  detectEol,
   detailOf,
   emptyPromptReferencesData,
   errorFrom,
@@ -50,6 +51,7 @@ import {
   resolvePromptReferences,
   quickReplies,
   reviewSelection,
+  toLf,
   workPresent,
   type ActiveTranslationStream,
   type PendingCompletedTranslation,
@@ -111,14 +113,16 @@ export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState
 export function editText(
   host: WorkbenchHost,
   side: 'source' | 'target',
-  value: string,
+  rawValue: string,
   options: {
-    composing?: boolean; coalesce?: boolean;
+    composing?: boolean; coalesce?: boolean; eol?: LineEnding;
     /** Where the editor, or a replacement of several places, wrote. */
     typed?: TypedChanges; changes?: readonly TextChange[];
   } = {},
 ): void {
   const state = host.getState();
+  const hadCr = rawValue.includes('\r');
+  const value = hadCr ? toLf(rawValue) : rawValue;
   const composing = options.composing === true;
   const allowCoalesce = options.coalesce !== false;
   if (host.rt.composition && host.rt.composition.side !== side) host.rt.composition = null;
@@ -128,7 +132,7 @@ export function editText(
     host.rt.activeTypingTx = null;
     return;
   }
-  const { typed } = options;
+  const typed = hadCr ? undefined : options.typed;
   // A paste replacing a selection is an edit, even when its letters
   // match. A duplicate notification or cancelled composition is not.
   if (!open && value === state.draft[side]
@@ -216,6 +220,11 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
+    ...(options.eol === '\r\n' || rawValue.includes('\r\n')
+      ? side === 'source'
+        ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
+        : { targetEol: '\r\n' as const }
+      : {}),
     editorWrite: options.changes && splices ? { base: before, edits: splices } : undefined,
     semantic: nextSemantic,
     notice: message,
@@ -475,10 +484,12 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
 }
 
 function restoredFields(step: UndoEntry) {
-  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical } = step;
+  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = step;
   return {
     draft, choices, imported, formatEnvelope: formatEnvelope ?? null,
     entityProfiles: entityProfiles?.map(profile => ({ ...profile })) ?? [],
+    ...(sourceEol ? { sourceEol } : {}),
+    ...(targetEol ? { targetEol } : {}),
     ...(reports ? { reports } : {}),
     ...(step.replacedDocument ? {
       structuredFormat: structuredFormat ?? null,
@@ -600,10 +611,13 @@ export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
 }
 
 export function replaceWithText(host: WorkbenchHost, text: string, notice: NoticeState = 'importedSourceText'): void {
+  const eol = detectEol(text);
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('replace');
-  const textDraft: Draft = { source: text, target: '', direction: keptPick(host.getState()), alignments: null };
+  const textDraft: Draft = { source: toLf(text), target: '', direction: keptPick(host.getState()), alignments: null };
   host.replaceDocumentState({
     draft: textDraft,
+    sourceEol: eol,
+    targetEol: eol,
     choices: [],
     imported: [],
     reports: [],
@@ -711,6 +725,8 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
   host.replaceDocumentState({
     draft: pending.draft,
+    sourceEol: pending.sourceEol ?? '\n',
+    targetEol: pending.targetEol ?? '\n',
     choices: pending.choices,
     imported: pending.choices,
     reports: pending.reports,

@@ -498,8 +498,8 @@ test('skip-segment fill never overwrites later segment, multi-paragraph suggesti
   await expect(hits(page).filter({ hasText: 'Multi line A.' }).getByRole('button', { name: tmMsg.applyButton, exact: true })).toBeDisabled();
   await expectEditorValue(page, '#review-target', 'Uno\n\nDos\n\nTres');
 
-  // Import a CRLF `.txt` manuscript (`第一段CRLF。\r\n\r\n第二段CRLF。`) and click at DOM offset of second paragraph:
-  // DOM normalized selectionStart (`5`) must map back to raw CRLF offset (`7`) and select segment 2 / 2!
+  // Import a CRLF `.txt` manuscript (`第一段CRLF。\r\n\r\n第二段CRLF。`): buffer normalizes to LF,
+  // so placing the caret at the second paragraph directly selects segment 2 / 2.
   await page.getByLabel(m.review.importFileAria).setInputFiles({
     name: 'crlf.txt',
     mimeType: 'text/plain',

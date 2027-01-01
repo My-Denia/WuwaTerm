@@ -1,6 +1,6 @@
-// Literal displayed-text matching only. Raw manuscript bytes remain authoritative.
+// Literal text matching in LF-normalized manuscript coordinates.
 import { validSpan } from './manuscript.js';
-import { scalarToUtf16 } from './review-report.js';
+import { offsets } from './text-offsets.js';
 
 function scalarText(value) {
   return typeof value === 'string' && !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(value);
@@ -8,21 +8,10 @@ function scalarText(value) {
 export function fragmentOccurrences(target, fragment) {
   if (!scalarText(target) || !scalarText(fragment) || !fragment.trim()) return [];
   const needle = fragment.replace(/\r\n?/g, '\n');
-  let displayed = '';
-  const boundaries = new Map([[0, 0]]);
-  const raw = Array.from(target);
-  for (let i = 0; i < raw.length; i += 1) {
-    if (raw[i] === '\r') {
-      displayed += '\n';
-      if (raw[i + 1] === '\n') i += 1;
-    } else displayed += raw[i];
-    boundaries.set(displayed.length, i + 1);
-  }
+  const at = offsets(target);
   const matches = [];
-  for (let offset = displayed.indexOf(needle); offset >= 0; offset = displayed.indexOf(needle, offset + 1)) {
-    const start = boundaries.get(offset), end = boundaries.get(offset + needle.length);
-    if (start === undefined || end === undefined) continue;
-    const span = { start, end, text: raw.slice(start, end).join('') };
+  for (let offset = target.indexOf(needle); offset >= 0; offset = target.indexOf(needle, offset + 1)) {
+    const span = { start: at.point(offset), end: at.point(offset + needle.length), text: needle };
     if (validSpan(span, target)) matches.push(span);
   }
   return matches;
@@ -31,8 +20,8 @@ export function spliceOccurrence(target, fragment, selected, replacement) {
   if (!scalarText(replacement) || !replacement.trim()) return { error: 'revisionInvalid' };
   if (!validSpan(selected, target) || !fragmentOccurrences(target, fragment).some(span => span.start === selected.start && span.end === selected.end && span.text === selected.text)) return { error: 'revisionSelect' };
   if (selected.text === replacement) return { error: 'revisionNoop' };
-  const start = scalarToUtf16(target, selected.start), end = scalarToUtf16(target, selected.end);
-  const next = target.slice(0, start) + replacement + target.slice(end);
-  if (Array.from(next).length > 2000) return { error: 'revisionTooLong' };
-  return { target: next, span: { start: selected.start, end: selected.start + Array.from(replacement).length, text: replacement } };
+  const at = offsets(target);
+  const next = target.slice(0, at.unit(selected.start)) + replacement + target.slice(at.unit(selected.end));
+  if (offsets(next).length > 2000) return { error: 'revisionTooLong' };
+  return { target: next, span: { start: selected.start, end: selected.start + offsets(replacement).length, text: replacement } };
 }

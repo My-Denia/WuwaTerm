@@ -1,6 +1,6 @@
 // @ts-check
-// Each surrogate pair or CRLF consumes two raw units but one destination unit.
-// Keep just their raw starts. The ith pair starts at starts[i] - i after folding.
+// Each surrogate pair consumes two UTF-16 code units but one Unicode scalar.
+// Keep just their UTF-16 starts. The ith pair starts at starts[i] - i after folding.
 /** @param {readonly number[]} starts */
 function pairs(starts) {
   /** @param {number} before @param {boolean} folded */
@@ -23,19 +23,7 @@ function pairs(starts) {
 function indexText(text) {
   const astral = [];
   for (const match of text.matchAll(/[\ud800-\udbff][\udc00-\udfff]/g)) astral.push(match.index);
-  /** @type {ReturnType<typeof pairs> | undefined} */
-  let lines;
-  return {
-    text, length: text.length - astral.length, ...pairs(astral),
-    get dom() {
-      if (!lines) {
-        const breaks = [];
-        for (let i = text.indexOf('\r\n'); i >= 0; i = text.indexOf('\r\n', i + 2)) breaks.push(i);
-        lines = pairs(breaks);
-      }
-      return lines;
-    },
-  };
+  return { text, length: text.length - astral.length, ...pairs(astral) };
 }
 
 // Share immutable text coordinates across editing, ownership and highlights.
@@ -52,4 +40,13 @@ export function offsets(text) {
   const at = found ?? indexText(text);
   recent.set(text, at);
   return at;
+}
+
+/** @param {string} text @param {number} from @param {number} to @returns {import('./workbench-model.ts').Span | null} */
+export function utf16Span(text, from, to) {
+  if (from === to) return null;
+  const lo = Math.min(from, to), hi = Math.max(from, to);
+  if (!Number.isInteger(lo) || !Number.isInteger(hi) || lo < 0 || hi > text.length) return null;
+  const at = offsets(text);
+  return /** @type {import('./workbench-model.ts').Span} */ ({ start: at.point(lo), end: at.point(hi), text: text.slice(lo, hi) });
 }
