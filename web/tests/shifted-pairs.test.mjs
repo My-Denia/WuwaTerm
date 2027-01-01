@@ -61,10 +61,10 @@ const cases = [
   ['untouched', [], ['A1.\nA2.\nA3.', 'B.', 'C.', 'D. Dee.']],
   ['words changed on both sides', [target('B.', 'Bee.'), source('丙。', '丙改。')], ['A1.\nA2.\nA3.', 'Bee.', PARTLY, 'D. Dee.']],
   ['a translation rewritten, and one deleted and written again', [target('B.', 'Quite another.'), target('C.\n\n', ''), target('D.', 'Sea.\n\nD.')],
-    ['A1.\nA2.\nA3.', 'Quite another.', 'Sea.', 'D. Dee.']],
+    ['A1.\nA2.\nA3.', 'Quite another.', APART, 'D. Dee.']],
   ['its lines joined and cut inside a paragraph', [target('A1.\nA2.', 'A1. A2.'), source('甲三。', '甲\n三。')], ['A1. A2.\nA3.', 'B.', 'C.', 'D. Dee.']],
   ['cut in the same place, and a paragraph added, on both sides', [source('甲二。\n', '甲二。\n\n'), target('A2.\n', 'A2.\n\n'), source('丁。', '丁。\n\n戊。'), target('Dee.', 'Dee.\n\nE.')],
-    ['A1.\nA2.\n\nA3.', 'B.', 'C.', 'D. Dee.', 'E.']],
+    ['A1.\nA2.\n\nA3.', 'B.', 'C.', 'D. Dee.', APART]],
 
   ['a translation moved', firstToEnd, [WAIT, 'B.', 'C.', 'D. Dee.']],
   ['two translations joined, another cut', [target('B.\n\nC.', 'B. C.'), target('A2.\nA3.', 'A2.\n\nA3.')], ['A1.\nA2.\n\nA3.', APART, APART, 'D. Dee.']],

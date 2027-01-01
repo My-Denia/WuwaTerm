@@ -124,6 +124,7 @@ export function protectedParagraphs(draft: Draft, range?: { start: number; end: 
 
 export function openProtection(
   draft: Draft, entries: readonly ParagraphProtectionEntry[], version: number | null = null, long?: LongState,
+  formatEnvelope?: FormatEnvelopeV6 | null,
 ) {
   const approved: [number, number][] = [];
   if (!version && long) for (const i of long.progress.completed) {
@@ -132,7 +133,8 @@ export function openProtection(
   }
   if (approved.length) releaseSession(draft);
   const session = approved.length
-    ? openSession(draft.source, draft.target, { alignments: draft.alignments, confirmed: approved }) : projection(draft).session;
+    ? openSession(draft.source, draft.target, { alignments: draft.alignments, confirmed: approved, format_envelope: formatEnvelope })
+    : projection(draft).session;
   if (entries.length || approved.length) {
     const step = entries.length ? query<ManuscriptStep>(session, { op: 'restore_protection', entries, version }) : undefined;
     project(draft, session, step, !!entries.length && legacyProtection(session));

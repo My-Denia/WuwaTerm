@@ -16,6 +16,7 @@ import {
 import { msg } from '../lib/messages.ts';
 import { limitsMsg } from '../app/limits/messages.ts';
 import { canonicalOf, createWorkbenchController, workPresent } from '../lib/workbench-controller.ts';
+import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
 import { documentRoute } from './helpers/document-fake.mjs';
 
 const fileOf = (name, text) => new File([text], name);
@@ -53,6 +54,58 @@ test('v8 round-trip keeps a cleared CSV translation empty on export', async () =
   assert.equal((await reopened.exportStructured())?.content, 'id,zh,en\n1,今汐,\n');
   doc.dispose();
   reopened.dispose();
+});
+
+test('only a verified CSV or TSV slot claims a typed prefix after reimport and v8 reopen', async () => {
+  function typePrefix(doc) {
+    assert.equal(doc.getSnapshot().draft.target, 'OldTwo');
+    let from = 0;
+    for (const insert of 'NewOne\n\n') {
+      const base = doc.getSnapshot().draft.target;
+      doc.editText('target', base.slice(0, from) + insert + base.slice(from), {
+        typed: { base, ranges: [{ from, to: from, insert }], hand: true },
+      });
+      from++;
+    }
+    assert.equal(doc.getSnapshot().draft.target, 'NewOne\n\nOldTwo');
+    return buildSegmentStatusRows({ draft: doc.getSnapshot().draft });
+  }
+
+  for (const [kind, delimiter] of [['csv', ','], ['tsv', '\t']]) {
+    const raw = 'source,target\r\n甲一,OldOne\r\n乙二,OldTwo\r\n'.replaceAll(',', delimiter);
+    const name = 'table.' + kind;
+    const original = await open(raw, name);
+    original.editText('target', '\n\nOldTwo');
+    const cleared = await original.exportStructured();
+    assert.equal(cleared.content, raw.replace('OldOne', ''));
+    original.dispose();
+
+    const imported = await open(cleared.content, name);
+    const saved = imported.save().content;
+    const file = JSON.parse(saved);
+    assert.equal(file.format, WORKFILE_FORMAT_V8);
+    assert.equal(file.translation_state.units[0].t, null);
+    const reopened = await open(saved);
+    for (const doc of [imported, reopened]) {
+      const rows = typePrefix(doc);
+      assert.deepEqual(rows.map(row => row.targetText), ['NewOne', 'OldTwo']);
+      assert.equal(rows[0].confirmable, true);
+      assert.equal((await doc.exportStructured()).content, raw.replace('OldOne', 'NewOne'));
+      doc.dispose();
+    }
+
+    // Keep the exact same texts, links and unit identities, dropping only the file skeleton.
+    const plain = await open(JSON.stringify({ ...file, format_envelope: null }));
+    const [first, second] = typePrefix(plain);
+    assert.equal(second.targetText, 'OldTwo');
+    assert.equal(first.aligned, false);
+    assert.equal(first.confirmable, false);
+    assert.equal(first.eligibleForBatchConfirm, false);
+    assert.deepEqual(plain.session.plan().unresolved, [[0, 2]]);
+    assert.equal(plain.applyMemorySuggestion(0, 'Replacement'), false);
+    assert.equal(plain.getSnapshot().draft.target, 'NewOne\n\nOldTwo');
+    plain.dispose();
+  }
 });
 
 test('v8 round-trip preserves CSV skeleton, paragraph protection, semantic state, and entity profiles with lossless export', async () => {

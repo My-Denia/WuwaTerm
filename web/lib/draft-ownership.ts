@@ -1,6 +1,6 @@
 import { offsets, openSession, query, strip, type AlignmentCell, type ManuscriptSessionHandle, type ManuscriptStep, type Plan, type Notice, type SeedUnit } from './ownership.ts';
 import { decodeState, encodeState, type TranslationState } from './ownership-state.ts';
-import type { Draft, PairView, TranslationPart } from './workbench-model.ts';
+import type { Draft, FormatEnvelopeV6, PairView, TranslationPart } from './workbench-model.ts';
 
 type Texts = Pick<Draft, 'source' | 'target' | 'alignments'>;
 type Range = { start: number; end: number };
@@ -116,11 +116,10 @@ export function translationStateFor(draft: Draft): TranslationState {
  * Hold what an opened manuscript says of who translated what. False when its state does not fit the texts: the draft is
  * then read from them like a file without one.
  */
-export function readTranslationState(draft: Draft, value: unknown): boolean {
-  const read = decodeState(value, draft.source, draft.target);
-  if (!read) return false;
-  project(draft, read);
-  return true;
+export function readTranslationState(draft: Draft, value: unknown, formatEnvelope?: FormatEnvelopeV6 | null): boolean {
+  const read = decodeState(value, draft.source, draft.target, formatEnvelope);
+  project(draft, read ?? openSession(draft.source, draft.target, { alignments: draft.alignments, format_envelope: formatEnvelope }));
+  return !!read;
 }
 
 export type TextChange = { start: number; oldEnd: number; inserted: string };

@@ -548,8 +548,10 @@ export function saveManuscript(draft: Draft): SavedManuscript {
     protection: restoredProtection ? session.protection(null, false, true) as object[] : undefined };
 }
 
-function reopen(draft: Draft, saved: SavedManuscript) {
-  const session = openSession(draft.source, draft.target, { state: saved.state });
+function reopen(draft: Draft, saved: SavedManuscript, file: Pick<PendingWorkfile, 'structuredFormat' | 'formatEnvelope'>) {
+  const session = openSession(draft.source, draft.target, {
+    state: saved.state, format_envelope: file.structuredFormat ? file.formatEnvelope : null,
+  });
   if (saved.protection?.length) session.request({ op: 'restore_protection', entries: saved.protection, version: 3 });
   project(draft, session, undefined, !!saved.protection?.length);
 }
@@ -578,8 +580,8 @@ function restoreFile(host: WorkbenchHost, entry: Replacement, patch: Partial<Wor
   const next = copy ? { ...draft } : draft;
   // A checkpoint copy can outlive many replacements. Forks would share
   // a bounded handle table with every retained predecessor.
-  if (session && copy) reopen(next, saveManuscript(draft));
-  else if (manuscript) reopen(next, manuscript);
+  if (session && copy) reopen(next, saveManuscript(draft), entry);
+  else if (manuscript) reopen(next, manuscript, entry);
   host.replaceDocumentState({ ...patch, draft: next, choices, imported, reports, structuredFormat, formatEnvelope,
     entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply }, semantic);
 }
@@ -713,9 +715,10 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     direction: keptPick(host.getState()),
     alignments: pending.alignments,
   };
-  if (pending.cellPairs?.length) {
-    project(nextDraft, openSession(pending.source, pending.target, { units: pending.cellPairs }));
-  }
+  project(nextDraft, openSession(pending.source, pending.target, {
+    format_envelope: pending.formatEnvelope,
+    ...(pending.cellPairs?.length ? { units: pending.cellPairs } : { alignments: pending.alignments }),
+  }));
   host.replaceDocumentState({
     draft: nextDraft,
     choices: [],
@@ -798,10 +801,10 @@ export async function setStructuredCsvColumns(
 }
 
 export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfile): void {
-  if (pending.manuscript) reopen(pending.draft, pending.manuscript);
+  if (pending.manuscript) reopen(pending.draft, pending.manuscript, pending);
   else if (pending.draft === host.getState().draft) {
     const draft = { ...pending.draft };
-    reopen(draft, saveManuscript(pending.draft));
+    reopen(draft, saveManuscript(pending.draft), pending);
     pending = { ...pending, draft };
   }
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
