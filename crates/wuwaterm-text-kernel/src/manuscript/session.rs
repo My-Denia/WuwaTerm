@@ -244,14 +244,14 @@ impl ManuscriptSession {
         }
         let start = self.doc.partition(e.side, |r| r[1] < e.start);
         let end = self.doc.partition(e.side, |r| r[0] <= e.end);
-        // A newly separated paragraph can also change the pending source
-        // next to this target. The local projection cannot see that unit.
+        // Filling a file slot also changes a pending source outside the
+        // local projection. Restoring a prefix's neighbour needs no slot.
         if end - start > 3
             || e.side == Target
                 && e.start == e.end
                 && self.stats.pending != 0
                 && self.stats.linked != 0
-                && self.doc.may_separate(e.start, &e.text, start == end)
+                && self.doc.may_fill_slot(e.start, &e.text, start == end)
         {
             return None;
         }

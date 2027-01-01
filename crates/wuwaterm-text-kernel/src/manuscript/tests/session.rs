@@ -557,11 +557,17 @@ fn merged_tail_typing_and_history_follow_the_active_partition() {
 
 #[test]
 fn filling_a_gap_invalidates_the_review_and_keeps_order_pairing_idempotent() {
-    let (mut doc, mut s) = opened(
-        json!({"op":"open","key":KEY,"source":"甲\n\n乙","target":"B",
-        "alignments":[{"source":{"start":0,"end":1},"target":null},
-                      {"source":{"start":3,"end":4},"target":{"start":0,"end":1}}]}),
-    );
+    let raw = "source,target\n甲,\n乙,B\n";
+    let table = crate::formats::FormatsDocument::open(&json!({"kind":"csv","raw":raw}).to_string())
+        .unwrap();
+    let data = table.parse_data();
+    let (mut doc, mut s) = opened(json!({
+        "op":"open","key":KEY,"source":data.source,"target":data.target,
+        "alignments":data.alignments,
+        "format_envelope":{"kind":data.kind,"raw":raw,"columns":data.columns,
+            "slot_count":data.slot_count,"raw_sha256":data.raw_sha256,
+            "source_slots_sha256":data.source_slots_sha256}
+    }));
     s.review_slice(0, 2).unwrap();
     for (at, text) in [(0, "A"), (1, "\n"), (2, "\n")] {
         run(
@@ -575,6 +581,115 @@ fn filling_a_gap_invalidates_the_review_and_keeps_order_pairing_idempotent() {
     let before = s.save_state_json(false).unwrap();
     s.split_unit([0, 4], [0, 4]).unwrap();
     assert_eq!(s.save_state_json(false).unwrap(), before);
+    assert_eq!(s.unit_stats().linked, 2);
+}
+
+fn assert_unpaired(s: &mut ManuscriptSession, i: usize, target: &str, loose: [usize; 2]) {
+    let rows: Value = serde_json::from_str(&s.request_json(r#"{"op":"memory"}"#).unwrap()).unwrap();
+    assert_eq!(rows[i]["origin"], "pending");
+    assert!(rows[i]["target"].is_null());
+    assert_eq!(rows[i]["trusted"], false);
+    assert_eq!(rows[i]["fillable"], false);
+    let plan: Value = serde_json::from_str(&s.plan(false).unwrap()).unwrap();
+    assert_eq!(plan["unresolved"], json!([rows[i]["source"]]));
+    assert_eq!(
+        json!(s.focus(Some(Side::Target), loose[0])),
+        json!({"loose":loose})
+    );
+    assert_eq!(
+        s.request_json(r#"{"op":"text","side":"target"}"#).unwrap(),
+        json!(target).to_string()
+    );
+}
+
+#[test]
+fn deleting_the_last_held_line_leaves_new_handwriting_loose() {
+    let mut s =
+        ManuscriptSession::open(KEY, "甲一。\n\n乙二。", "One went.\n\nTwo stayed.").unwrap();
+    s.request_json(r#"{"op":"confirm_order"}"#).unwrap();
+    s.edit(Edit::text(Side::Source, 8, 8, "\n\n丙三。".into()), false)
+        .unwrap();
+    s.mark(None, None).unwrap();
+    s.land([10, 13], "丙三。", "Three came.", false)
+        .unwrap()
+        .unwrap();
+    for (a, b, text) in [
+        (4, 8, "did go"),
+        (24, 37, ""),
+        (0, 13, ""),
+        (11, 11, "\n\nMine too."),
+    ] {
+        s.edit(Edit::text(Side::Target, a, b, text.into()), false)
+            .unwrap();
+    }
+    let target = "Two stayed.\n\nMine too.";
+    let mut restored = ManuscriptSession::from_v8_state(
+        "22222222222222222222222222222222",
+        "甲一。\n\n乙二。\n\n丙三。",
+        target,
+        &s.save_state_json(false).unwrap(),
+    )
+    .unwrap();
+    assert_unpaired(&mut restored, 2, target, [13, 22]);
+    assert_eq!(restored.protection(None, true, false).unwrap(), "2");
+}
+
+#[test]
+fn matching_paragraph_counts_do_not_certify_shifted_pairs() {
+    let (_, mut s) = opened(json!({
+        "op":"open","key":KEY,
+        "source":"甲一。\n甲二。\n甲三。\n\n乙。\n\n丙。\n\n丁。",
+        "target":"A1.\nA2.\nA3.\n\nB.\n\nC.\n\nD. Dee.",
+        "units":[
+            {"start":0,"end":11,"left":0,"right":11,"drafted":true},
+            {"start":13,"end":15,"left":13,"right":15,"drafted":true},
+            {"start":17,"end":19,"left":17,"right":19,"drafted":true},
+            {"start":21,"end":23,"left":21,"right":28,"drafted":true}
+        ]
+    }));
+    let mut rewritten = s.fork();
+    for (a, b, text) in [
+        (13, 15, "Quite another."),
+        (29, 33, ""),
+        (29, 29, "Sea.\n\n"),
+    ] {
+        rewritten
+            .edit(Edit::text(Side::Target, a, b, text.into()), false)
+            .unwrap();
+    }
+    assert_unpaired(
+        &mut rewritten,
+        2,
+        "A1.\nA2.\nA3.\n\nQuite another.\n\nSea.\n\nD. Dee.",
+        [29, 33],
+    );
+    for (side, at, text) in [
+        (Side::Source, 8, "\n"),
+        (Side::Target, 8, "\n"),
+        (Side::Source, 24, "\n\n戊。"),
+        (Side::Target, 29, "\n\nE."),
+    ] {
+        s.edit(Edit::text(side, at, at, text.into()), false)
+            .unwrap();
+    }
+    assert_unpaired(
+        &mut s,
+        4,
+        "A1.\nA2.\n\nA3.\n\nB.\n\nC.\n\nD. Dee.\n\nE.",
+        [31, 33],
+    );
+}
+
+#[test]
+fn appending_source_then_target_does_not_create_a_memory_pair() {
+    let (_, mut s) = opened(
+        json!({"op":"open","key":KEY,"source":"P0\n\nP1","target":"T0\n\nT1",
+        "units":[{"start":0,"end":2,"left":0,"right":2},{"start":4,"end":6,"left":4,"right":6}]}),
+    );
+    for (side, text) in [(Side::Source, "\n\nP2"), (Side::Target, "\n\nT2")] {
+        s.edit(Edit::text(side, 6, 6, text.into()), false).unwrap();
+    }
+    assert_unpaired(&mut s, 2, "T0\n\nT1\n\nT2", [8, 10]);
     assert_eq!(s.unit_stats().linked, 2);
 }
 
