@@ -840,18 +840,15 @@ def test_single_character_speaker_html_and_integrity(single_name_db):
     ],
 )
 def test_html_single_character_visible_adjacency(monkeypatch, single_name_db, html_text, expected):
-    async def _apply_async(locked_text, locks, references=(), **_kwargs):
-        for ref in references:
-            locked_text = locked_text.replace(ref.source, ref.en)
-        for ph, _zh, en in locks:
-            locked_text = locked_text.replace(ph, en)
-        return locked_text
-
-    monkeypatch.setattr("wuwaterm.sentence._call_llm_async", _apply_async)
     translator = SentenceTranslator(single_name_db)
     protected = _protected_from_markup(html_text)
-    actual = asyncio.run(translator.translate_protected_async(protected)).render()
-    assert actual == expected
+    # Dictionary-only substitution still respects visible adjacency.
+    locked = translator._lock_protected_terms(protected)
+    assert translator._restore_protected(protected, locked, locked.locked_text, to_en=True).render() == expected
+
+    # A model may decline the candidate, including beside an HTML entity.
+    _identity_llm(monkeypatch)
+    assert asyncio.run(translator.translate_protected_async(protected)).render() == html_text
 
 
 def test_html_single_character_context_keeps_multichar_matching_segment_local(sample_db):
@@ -1254,11 +1251,11 @@ def test_plural_en_zh_terms_are_replaced_whole_without_a_model(monkeypatch, plur
         assert asyncio.run(translator.translate_async(f"Collect {source_plural[:-1]}.", to_chinese=True)) == f"Collect {zh_official}."
 
 
-def test_internal_lock_expansion_does_not_consume_source_limit(monkeypatch, single_name_db):
+def test_repeated_single_character_names_stay_visible_to_the_model(monkeypatch, single_name_db):
     _identity_llm(monkeypatch)
     translator = SentenceTranslator(single_name_db)
     out = asyncio.run(translator.translate_async("椿的红椿蕊。" * 60, to_chinese=False))
-    assert out.count("Camellya") == 60 and "__WUWA_" not in out
+    assert out == "椿的红椿蕊。" * 60
 
 
 def test_singular_zh_en_and_default_off_contracts(monkeypatch, plural_db):

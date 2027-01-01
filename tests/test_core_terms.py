@@ -348,7 +348,7 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     zh_source = translator.prepare_text(f"全新3.7版本「{VERSION_ZH}」即将开启！")
     assert "，" not in zh_source and "," in zh_source
     zh_locked = translator._prepare_unit(zh_source, to_chinese=False).locked
-    assert (VERSION_ZH, VERSION_ZH, VERSION_EN, "core_term") in {
+    assert (VERSION_ZH.replace("，", ","), VERSION_ZH, VERSION_EN, "core_term") in {
         (ref.source, ref.zh, ref.en, ref.category) for ref in zh_locked.references
     }
     bare = translator._prepare_unit(translator.prepare_text(f"「{BARE_VERSION_ZH}」即将开启！"), to_chinese=False).locked
@@ -380,7 +380,7 @@ def test_version_title_references_and_locks_while_html_stays_raw_exact(
     )
     ascii_locked = translator._prepare_unit(ascii_protected, to_chinese=False).locked
     assert [ref.source for ref in ascii_locked.references] == [
-        "镜锁妄世，心照红尘"
+        "镜锁妄世,心照红尘"
     ]
 
 

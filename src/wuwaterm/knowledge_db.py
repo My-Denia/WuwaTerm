@@ -1281,7 +1281,7 @@ class KnowledgeBaseReader:
 
     def translation_lexicon(self) -> Iterator[tuple[bool, GlossarySense]]:
         """Yield (English source, sense) under the caller's pinned read session."""
-        linked = set()
+        linked: set[str] = set()
         if self._has_structured_tables:
             linked.update(row[0] for row in self._conn.execute(
                 "SELECT DISTINCT entity_id FROM kb_surface_prior "

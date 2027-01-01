@@ -192,7 +192,7 @@ class _SegmentRequest:
     async def retry(
         self, instruction: str, *, attempt_kind: AttemptKind, timeout_seconds: float | None
     ) -> str:
-        """Ask again with ``instruction`` added and restore the locked names."""
+        """Repeat this segment with the corrective instruction and check for stray tokens."""
         answer = await self.send(
             prompt_suffix=instruction,
             timeout_seconds=timeout_seconds,
@@ -288,17 +288,6 @@ class LockedSentence:
                 actual_count=sum(extra.values()),
             )
         return result
-
-
-def _offending_lock_placeholders(
-    locked: LockedSentence, translated: str
-) -> tuple[str, ...]:
-    """The lock tokens the answer did not carry exactly once, in lock order."""
-    offending: list[str] = []
-    for placeholder, _zh, _en in locked.locks:
-        if placeholder not in offending and translated.count(placeholder) != 1:
-            offending.append(placeholder)
-    return tuple(offending)
 
 
 def _protected_visible_query_text(protected: ProtectedText) -> str:
@@ -1032,10 +1021,9 @@ class SentenceTranslator:
                 max_corrective_calls=policy.max_corrective_calls
             )
         )
-        # An answer with lock placeholders is not readable before it is restored.
         draft_kwargs: dict[str, Any] = (
             {"on_delta": DraftFeed(on_draft)}
-            if on_draft is not None and not unit.locked.locks
+            if on_draft is not None
             else {}
         )
         request = self._segment_request(
@@ -1115,9 +1103,7 @@ class SentenceTranslator:
     ) -> str:
         """Shared post-processing for both single-unit and streamed batch groups."""
         translated = _require_nonblank_llm_output(translated)
-        restored = await self._restored_locks(
-            request, translated, policy=policy, budget=budget, execution_budget=execution_budget
-        )
+        restored = request.locked.restore(translated, to_en=not request.to_chinese)
         regrouped = self._regroup_answer(source_text, restored)
         verified = await self._post_verified_translation(
             source_text,
@@ -1133,30 +1119,6 @@ class SentenceTranslator:
         # a broken paired tag is never delivered as a success.
         self._require_paired_tag_integrity(source_text, final)
         return final
-
-    async def _restored_locks(
-        self,
-        request: _SegmentRequest,
-        translated: str,
-        *,
-        policy: RequestPolicy,
-        budget: SegmentExecutionBudget,
-        execution_budget: OperationExecutionBudget | None,
-    ) -> str:
-        """Put the locked names back, asking once more when a token was lost."""
-        try:
-            return request.locked.restore(translated, to_en=not request.to_chinese)
-        except LLMTranslationError:
-            repaired = await self._retried_placeholder_translation(
-                request,
-                translated=translated,
-                policy=policy,
-                budget=budget,
-                execution_budget=execution_budget,
-            )
-            if repaired is None:
-                raise
-            return repaired
 
     @staticmethod
     def _tag_integrity_detail(source: str, target: str) -> str:
@@ -1490,62 +1452,6 @@ class SentenceTranslator:
         )
         return accepted[-1] if raw is not None and accepted else None
 
-    async def _retried_placeholder_translation(
-        self,
-        request: _SegmentRequest,
-        *,
-        translated: str,
-        policy: RequestPolicy,
-        budget: SegmentExecutionBudget,
-        execution_budget: OperationExecutionBudget | None,
-    ) -> str | None:
-        """One bounded retry when the answer lost or doubled a lock placeholder.
-
-        ``LockedSentence.restore`` fails closed on any placeholder that is not
-        present exactly once, and that contract is not relaxed here: the retry
-        is a new answer to the same prompt, judged by the same restore. What it
-        adds is one sentence naming the exact opaque tokens the rejected answer
-        got wrong, because a model that translated or dropped a placeholder
-        cannot otherwise know which one. The tokens are lock nonces, never
-        source text.
-
-        Returns the restored translation when the retry answers with every
-        placeholder intact, and ``None`` in every other case, which leaves the
-        original failure in place: no offending lock token, no corrective
-        budget left, too little time, a guard that refuses the call, or a retry
-        that fails or restores badly itself. Only cancellation is re-raised.
-        """
-        op_budget = _resolve_operation_budget(execution_budget)
-        if op_budget is not None and op_budget.is_cancelled:
-            request_trace.note_cancelled()
-            op_budget.check_can_continue()
-        # A stray invented token can fail restore without losing a real lock.
-        offending = _offending_lock_placeholders(request.locked, translated)
-        if not offending:
-            return None
-        if not budget.has_corrective_capacity:
-            request_trace.note_budget_exhausted()
-            return None
-        allowed, timeout_seconds = policy.paragraph_repair_timeout_seconds(
-            budget.remaining_seconds()
-        )
-        if not allowed:
-            return None
-        budget.consume_corrective_call()
-        try:
-            restored = await request.retry(
-                DEFAULT_PROMPT_TEMPLATES.format_placeholder_repair_instruction(offending),
-                attempt_kind="placeholder_repair",
-                timeout_seconds=timeout_seconds,
-            )
-        except LLMTranslationError as exc:
-            if exc.reason == "cancelled":
-                raise
-            request_trace.note_placeholder_repair(succeeded=False)
-            return None
-        request_trace.note_placeholder_repair(succeeded=True)
-        return restored
-
     async def translate_protected_async(
         self,
         protected: ProtectedText,
@@ -1590,10 +1496,8 @@ class SentenceTranslator:
         translated = _require_nonblank_llm_output(
             await request.send(timeout_seconds=effective_timeout)
         )
-        restored = await self._restored_locks(
-            request, translated, policy=policy, budget=budget, execution_budget=op_budget
-        )
-        # Regroup the term-restored answer against the visible source, as
+        restored = request.locked.restore(translated, to_en=not to_chinese)
+        # Regroup the answer against the visible source, as
         # the plain path does against its prepared text. Structural
         # placeholders still ride along on both sides for the restore below,
         # but `line_scalar_counts` weighs each as one scalar, so neither
@@ -2312,19 +2216,9 @@ async def _call_llm_async_with_client(
         **cfg_kwargs,
     )
     collector = prompt_references.current_collector()
-    # ``prompt-references-v1`` is a public wire contract whose attempt kinds are
-    # frozen at three values (clients validate them strictly). A placeholder
-    # repair is still a corrective retry of an answer, so it reports the
-    # paragraph-repair kind on the wire while the internal trace keeps its own
-    # ``placeholder_repair`` counter.
-    wire_attempt_kind: prompt_references.PromptCallAttemptKind = (
-        "paragraph_repair"
-        if spec.attempt_kind == "placeholder_repair"
-        else spec.attempt_kind
-    )
     call_handle = (
         collector.begin_call(
-            attempt_kind=wire_attempt_kind,
+            attempt_kind=spec.attempt_kind,
             rendered=spec.rendered_prompt_references,
         )
         if collector is not None

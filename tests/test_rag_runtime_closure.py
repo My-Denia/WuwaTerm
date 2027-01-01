@@ -766,7 +766,8 @@ def test_zero_cost_core_inplace_upgrade_replacement_across_three_client_shapes(
     assert v1_tg_tr.status_code == 200
     assert v1_tg_tr.json()["protected_used"] is True
     assert all(
-        "<wuwa_glossary>\n" not in item["messages"][0]["content"] for item in v1_prompts
+        term not in item["messages"][0]["content"] for item in v1_prompts
+        for term in ("Midnight Rangers", "Glacio")
     )
 
     # --- Phase 2: Core upgraded in-place to v2 (terms rev2 + matching knowledge.db) ---
@@ -1040,7 +1041,7 @@ def test_create_app_shares_single_knowledge_runtime_and_syncs_translation_failur
     def _boom(*_args, **_kwargs):
         raise sqlite3.DatabaseError("simulated corrupt b-tree on translate")
 
-    monkeypatch.setattr(cached_reader, "query", _boom)
+    monkeypatch.setattr(cached_reader, "translation_lexicon", _boom)
 
     tr_resp = post(app, "/v1/translations", {"text": "夜归与守岸人正在调查今州。", "direction": "zh2en"}, token=token)
     assert tr_resp.status_code == 200, tr_resp.text
@@ -2103,7 +2104,7 @@ def test_knowledge_runtime_skips_full_file_hash_on_revision_mismatch(
         runtime.close()
 
 
-def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
+def test_knowledge_query_abstention_is_independent_of_soft_translation_references(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ):
     terms_db = tmp_path / "terms.db"
@@ -2185,7 +2186,7 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert b_weak["abstained"] is True
     assert b_weak["decision_reason"] == "below_evidence_threshold"
 
-    # 5. POST /v1/translations keeps exact 5 default keys and injects 0 KB candidates on abstain.
+    # 5. POST /v1/translations keeps exact 5 default keys and offers the homograph as a labelled choice.
     tr_resp = post(
         app,
         "/v1/translations",
@@ -2195,4 +2196,4 @@ def test_knowledge_query_abstention_reasons_and_translation_zero_injection(
     assert tr_resp.status_code == 200
     assert set(tr_resp.json()) == _TRANSLATION_EXACT_5_KEYS
     assert len(captured) == 1
-    assert "<wuwa_glossary>\n" not in captured[0]["messages"][0]["content"]
+    assert "Discord -> 异响空灵 [武器]" in captured[0]["messages"][0]["content"]

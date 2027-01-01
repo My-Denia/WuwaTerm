@@ -873,7 +873,7 @@ def test_unrecorded_name_plus_s_emits_no_reference_or_review_finding(tmp_path):
 
     poss_text = "Eri's message and Eri\u2019s note arrived."
     _, poss_plan = translator.plan_translation(poss_text, to_chinese=True)
-    assert poss_plan is not None and [(ref.en, len(ref.occurrences)) for ref in poss_plan.references] == [("Eri", 2)]
+    assert poss_plan is not None and [ref.en for ref in poss_plan.references] == ["Eri"]
     poss_review = _pair(service, poss_text, "映里的讯息和映里的便条到了。", "zh")
     assert [(f.source_span.text, f.verdict) for f in poss_review.findings] == [
         ("Eri", VERDICT_VERIFIED), ("Eri", VERDICT_VERIFIED),

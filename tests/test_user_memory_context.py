@@ -209,9 +209,7 @@ def test_memory_references_never_lock_never_skip_llm_and_echo_in_prompt_referenc
     )[1]
     assert plain_plan is not None and mem_plan is not None
     assert mem_plan.locks == plain_plan.locks == ()
-    assert [r.as_tuple() for r in mem_plan.references] == [
-        r.as_tuple() for r in plain_plan.references
-    ]
+    assert mem_plan.references == plain_plan.references
 
     # End-to-end HTTP: even an identical source in memory_references must NOT skip the LLM.
     app, token = _build_api_app(tmp_path, db_path, handler)

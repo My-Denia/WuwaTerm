@@ -27,6 +27,7 @@ def model_server(monkeypatch):
     class State:
         requests = []
         mode = "identity"
+        accept_names = False
         hold_first = False
         first_started = threading.Event()
         release_first = threading.Event()
@@ -52,8 +53,8 @@ def model_server(monkeypatch):
             for line in block.splitlines():
                 source, _, rest = line.partition(" -> ")
                 official = rest.partition(" [")[0]
-                if len(source) > 1:
-                    content = content.replace(source, official)
+                if len(source) > 1 or state.accept_names:
+                    content = re.sub(re.escape(source), lambda _: official, content, flags=re.IGNORECASE)
             tokens = re.findall(r"__WUWA_HTML_[0-9a-f]{16}_[0-9]{4,}__", content)
             if state.mode == "missing":
                 content = content.replace(tokens[0], "", 1)
@@ -197,6 +198,7 @@ def test_neutral_public_path_uses_visible_context_and_preserves_structure(sample
 )
 def test_real_http_protected_text_roundtrip(sample_db, model_server, source, to_chinese, expected):
     translator = build_translator(sample_db)
+    model_server.accept_names = "Camellya" in expected
 
     async def run():
         try:

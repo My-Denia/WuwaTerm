@@ -63,7 +63,7 @@ LOGGER = logging.getLogger(__name__)
 
 Direction = Literal["zh->en", "en->zh"]
 AttemptKind = Literal[
-    "initial", "timeout_fallback", "paragraph_repair", "placeholder_repair"
+    "initial", "timeout_fallback", "paragraph_repair"
 ]
 
 DEFAULT_LLM_TIMEOUT_SECONDS = 45.0
@@ -94,16 +94,6 @@ PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE = (
     "\nThe source has exactly {paragraphs} paragraphs separated by "
     "blank lines. Translate every title, heading, and paragraph and "
     "return exactly {paragraphs} paragraphs separated by blank lines."
-)
-# A placeholder-repair retry lists the exact opaque tokens the rejected answer
-# lost or doubled. Tokens are lock nonces, never source text, so the line can
-# name them without echoing anything the model was not already given. Bounded:
-# more than a handful of offenders means the answer is not a near miss.
-MAX_PLACEHOLDER_REPAIR_TOKENS = 8
-PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE = (
-    "\nKeep every opaque term placeholder exactly once: copy each of these "
-    "tokens verbatim, unchanged, and do not translate, remove, split or "
-    "duplicate them: {tokens}."
 )
 # Appended to a source prompt only when that source carries inline tags.
 # Deliberately short: it states the three things a tag has to keep (name,
@@ -274,14 +264,10 @@ class PromptTemplates:
     inline_tag: str = INLINE_TAG_INSTRUCTION
     ano_reading: str = ANO_READING_INSTRUCTION
     paragraph_repair_template: str = PARAGRAPH_REPAIR_INSTRUCTION_TEMPLATE
-    placeholder_repair_template: str = PLACEHOLDER_REPAIR_INSTRUCTION_TEMPLATE
 
     def format_paragraph_repair_instruction(self, paragraphs: int) -> str:
         return self.paragraph_repair_template.format(paragraphs=paragraphs)
 
-    def format_placeholder_repair_instruction(self, tokens: Sequence[str]) -> str:
-        bounded = tuple(tokens[:MAX_PLACEHOLDER_REPAIR_TOKENS])
-        return self.placeholder_repair_template.format(tokens=", ".join(bounded))
 
 DEFAULT_PROMPT_TEMPLATES = PromptTemplates()
 
@@ -805,6 +791,7 @@ def non_official_entity_profiles(
             )
         )
     return tuple(kept)
+
 
 @dataclass(frozen=True)
 class BuiltTranslationPrompt:

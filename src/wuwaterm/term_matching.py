@@ -1128,11 +1128,18 @@ class UnifiedLexiconScanner:
 
     def scan(self, text: str, *, to_chinese: bool) -> tuple[GlossaryReference, ...]:
         raw = _apostrophes(text)
-        normalized = raw.casefold() if to_chinese else fold_hant(raw)
-        # E.g. ß expands to two scalars. Test capitalization in the original spelling.
+        # Match the spelling used to build the index. Keep original scalar
+        # coordinates even when a compatibility character or case fold expands.
+        def fold(value: str) -> str:
+            value = unicodedata.normalize("NFKC", value)
+            return value.casefold() if to_chinese else fold_hant(value)
+
+        normalized = fold(raw)
         offsets = None
         if len(normalized) != len(raw):
-            offsets = [i for i, ch in enumerate(raw) for _ in ch.casefold()] + [len(raw)]
+            pieces = [fold(ch) for ch in raw]
+            normalized = "".join(pieces)
+            offsets = [i for i, piece in enumerate(pieces) for _ in piece] + [len(raw)]
         seen: set[int] = set()
         result: list[GlossaryReference] = []
         for start, end, idx in self._scanners[to_chinese].scan_and_select(normalized):
