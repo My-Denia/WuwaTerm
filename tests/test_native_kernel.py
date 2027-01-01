@@ -217,16 +217,10 @@ def test_native_coordinates_limit_validation_and_gap_pairing() -> None:
 
     # Astral / surrogate UTF-16 roundtrip
     astral = "🌊椿A🚀"
-    assert native_kernel.scalar_to_utf16(astral, 0) == 0
-    assert native_kernel.scalar_to_utf16(astral, 1) == 2
-    assert native_kernel.scalar_to_utf16(astral, 2) == 3
-    assert native_kernel.scalar_to_utf16(astral, 3) == 4
-    assert native_kernel.scalar_to_utf16(astral, 4) == 6
-    assert native_kernel.utf16_to_scalar(astral, 0) == 0
-    assert native_kernel.utf16_to_scalar(astral, 1) == 0
-    assert native_kernel.utf16_to_scalar(astral, 2) == 1
-    assert native_kernel.utf16_to_scalar(astral, 5) == 3
-    assert native_kernel.utf16_to_scalar(astral, 6) == 4
+    for scalar, offset in enumerate((0, 2, 3, 4, 6)):
+        assert native_kernel.scalar_to_utf16(astral, scalar) == offset
+    for offset, scalar in enumerate((0, 0, 1, 2, 3, 3, 4)):
+        assert native_kernel.utf16_to_scalar(astral, offset) == scalar
 
     # ASCII fast path & bounds validation
     assert native_kernel.scalar_to_utf16("hello", 3) == 3
@@ -236,30 +230,16 @@ def test_native_coordinates_limit_validation_and_gap_pairing() -> None:
     with pytest.raises(ValueError):
         native_kernel.utf16_to_scalar("hello", -1)
 
-    gap_pairs, gap_version = segmentation.pair_segments_with_gaps(
-        "甲。\n\n乙。\n\n丙。",
-        "A.\n\nC.",
-        1800,
-        [
-            {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
-            {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
-        ],
-    )
+    source, target = "甲。\n\n乙。\n\n丙。", "A.\n\nC."
+    alignments = [
+        {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
+        {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
+    ]
+    gap_pairs, gap_version = segmentation.pair_segments_with_gaps(source, target, 1800, alignments)
     assert gap_version == segmentation.GAP_SEGMENTATION_VERSION
     assert [p.status for p in gap_pairs] == ["ready", "untranslated", "ready"]
-    assert segmentation.alignments_leave_gaps(
-        "甲。\n\n乙。\n\n丙。",
-        "A.\n\nC.",
-        [
-            {"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}},
-            {"source": {"start": 8, "end": 10, "text": "丙。"}, "target": {"start": 4, "end": 6, "text": "C."}},
-        ],
-    ) is True
-    assert segmentation.alignments_leave_gaps(
-        "甲。",
-        "A.",
-        [{"source": {"start": 0, "end": 2, "text": "甲。"}, "target": {"start": 0, "end": 2, "text": "A."}}],
-    ) is False
+    assert segmentation.alignments_leave_gaps(source, target, alignments) is True
+    assert segmentation.alignments_leave_gaps("甲。", "A.", alignments[:1]) is False
     plain_pairs, plain_version = segmentation.pair_segments_with_gaps("甲。", "A.")
     assert plain_version == segmentation.SEGMENTATION_VERSION
     assert len(plain_pairs) == 1

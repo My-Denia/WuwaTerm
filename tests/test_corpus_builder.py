@@ -86,11 +86,10 @@ def _build(
         root / "BinData" / "element_info" / "elementinfo.json",
         [{"Id": 1, "Name": "ElementInfo_1_Name"}],
     )
-    _write_json(root / "Textmaps" / "zh-Hans" / "multi_text" / "MultiText.json", zh_rows)
-    _write_json(root / "Textmaps" / "en" / "multi_text" / "MultiText.json", en_rows)
-    if first_half is not None:
-        for lang, rows in zip(("zh-Hans", "en"), first_half):
-            _write_json(root / "Textmaps" / lang / "multi_text_1sthalf" / "MultiText.json", rows)
+    for table, pair in (("multi_text", (zh_rows, en_rows)), ("multi_text_1sthalf", first_half)):
+        if pair is not None:
+            for lang, rows in zip(("zh-Hans", "en"), pair, strict=True):
+                _write_json(root / "Textmaps" / lang / table / "MultiText.json", rows)
     db_path = tmp_path / f"{name}.db"
     stats = build_knowledge_database(
         root,
@@ -142,22 +141,16 @@ def test_corpus_keeps_every_nonblank_pair_verbatim(tmp_path: Path) -> None:
 
 def test_redirected_keys_resolve_only_from_their_own_table(tmp_path: Path) -> None:
     placeholder = "******"
-    zh_main = [
-        {"Id": "ElementInfo_1_Name", "Content": "冷凝"},
-        {"Id": "Line_H", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_I", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_J", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_K", "Content": placeholder, "RedirectDbIndex": 7},
-        {"Id": "Line_L", "Content": placeholder, "RedirectDbIndex": 1},
-    ]
-    en_main = [
-        {"Id": "ElementInfo_1_Name", "Content": "Glacio"},
-        {"Id": "Line_H", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_I", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_J", "Content": placeholder, "RedirectDbIndex": 1},
-        {"Id": "Line_K", "Content": placeholder, "RedirectDbIndex": 7},
-        {"Id": "Line_L", "Content": placeholder, "RedirectDbIndex": 1},
-    ]
+
+    def main_rows(element):
+        return [
+            {"Id": "ElementInfo_1_Name", "Content": element},
+            *(
+                {"Id": f"Line_{key}", "Content": placeholder, "RedirectDbIndex": index}
+                for key, index in (("H", 1), ("I", 1), ("J", 1), ("K", 7), ("L", 1))
+            ),
+        ]
+
     zh_half = [
         {"Id": "Line_H", "Content": "这是真实台词"},
         {"Id": "Line_I", "Content": placeholder},
@@ -170,7 +163,7 @@ def test_redirected_keys_resolve_only_from_their_own_table(tmp_path: Path) -> No
         {"Id": "Line_K", "Content": "Text under an unknown index"},
     ]
     db_path, stats = _build(
-        tmp_path, "redirect", zh_main, en_main, first_half=(zh_half, en_half)
+        tmp_path, "redirect", main_rows("冷凝"), main_rows("Glacio"), first_half=(zh_half, en_half)
     )
 
     with closing(sqlite3.connect(db_path)) as conn:
@@ -193,17 +186,13 @@ def test_index_rowids_match_ids_and_revision_tracks_content(tmp_path: Path) -> N
     db_path, _ = _build(tmp_path, "base")
 
     with closing(sqlite3.connect(db_path)) as conn:
-        english = conn.execute(
-            "SELECT rowid FROM parallel_fts WHERE parallel_fts MATCH '\"confirm\"' "
-            "ORDER BY rowid"
-        ).fetchall()
-        chinese = conn.execute(
-            "SELECT rowid FROM parallel_fts WHERE parallel_fts MATCH '\"确认操\"' "
-            "ORDER BY rowid"
-        ).fetchall()
-        ids = dict(conn.execute("SELECT text_key, id FROM parallel_text").fetchall())
-    assert english == [(ids["Line_A"],), (ids["Line_B"],)]
-    assert chinese == [(ids["Line_A"],), (ids["Line_B"],), (ids["Line_C"],)]
+        ids = dict(conn.execute("SELECT text_key, id FROM parallel_text"))
+        for query, expected in (("confirm", ["Line_A", "Line_B"]), ("确认操", ["Line_A", "Line_B", "Line_C"])):
+            hits = conn.execute(
+                "SELECT rowid FROM parallel_fts WHERE parallel_fts MATCH ? ORDER BY rowid",
+                (f'"{query}"',),
+            ).fetchall()
+            assert hits == [(ids[key],) for key in expected], query
 
     same_db, _ = _build(tmp_path, "same")
     changed_en = [dict(row) for row in EN_ROWS]

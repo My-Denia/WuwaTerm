@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import gc
 import hashlib
@@ -12,13 +11,15 @@ import sqlite3
 import subprocess
 import sys
 from collections.abc import Iterator
+from contextlib import closing
 from pathlib import Path
 
-import httpx
 import pytest
 from fastapi.testclient import TestClient
 
 from tests._product_test_helpers import clear_llm_env, make_terms_db, run_sqlite_probe
+from tests.conftest import bearer, get
+from tests.test_api import issue_device
 from wuwaterm.application import build_term_service, build_translator, dictionary_identity
 from wuwaterm.builder import BuildError, build_database_atomic
 from wuwaterm.cjk_span import crosses_cjk_word_boundary, single_character_name_context_ok
@@ -36,7 +37,7 @@ from wuwaterm.term_matching import (
     select_term_spans,
 )
 from wuwaterm_api.app import create_app
-from wuwaterm_api.auth import DeviceStore, SCOPE_META, SCOPE_TRANSLATE, TOKEN_SCHEME
+from wuwaterm_api.auth import DeviceStore, SCOPE_META, SCOPE_TRANSLATE
 from wuwaterm_api.settings import ApiSettings
 
 
@@ -366,18 +367,15 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
 
     device_db = tmp_path / "devices.db"
     store = DeviceStore(device_db)
-    secret = "wal-test-secret-0123456789abcdef"
-    device = store.issue("wal-test-device", [SCOPE_META, SCOPE_TRANSLATE], secret=secret)
-    token = f"{TOKEN_SCHEME}.{device.device_id}.{secret}"
+    _, token = issue_device(store, "wal-test-device", [SCOPE_META, SCOPE_TRANSLATE])
     app = create_app(ApiSettings(db_path=wal_db, device_db_path=device_db), device_store=store, term_service=service, translator=translator)
 
-    async def get_dictionary() -> dict[str, object]:
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://api.test") as client:
-            resp = await client.get("/v1/dictionary", headers={"Authorization": f"Bearer {token}"})
-            assert resp.status_code == 200, resp.text
-            return resp.json()
+    def get_dictionary():
+        response = get(app, "/v1/dictionary", token=token)
+        assert response.status_code == 200, response.text
+        return response.json()
 
-    dict_before = asyncio.run(get_dictionary())
+    dict_before = get_dictionary()
     identity_before = dictionary_identity(service)
     assert dict_before["revision"] == identity_before.revision
     assert service.dictionary_identity() == identity_before
@@ -400,7 +398,7 @@ def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_in
         assert _stat_tuple(wal_db) == main_stat_before, "main DB file stat changed unexpectedly; test must exercise uncheckpointed WAL"
         assert Path(f"{wal_db}-wal").stat().st_size > 0
 
-        dict_after = asyncio.run(get_dictionary())
+        dict_after = get_dictionary()
         identity_after = dictionary_identity(service)
         assert dict_after["revision"] == identity_after.revision != dict_before["revision"]
         assert dict_after["term_count"] == int(dict_before["term_count"]) + 1  # type: ignore[arg-type]
@@ -466,9 +464,8 @@ def test_asgi_lifespan_exit_leaves_no_open_sqlite_handles_for_wal_mode_switch(mo
     wal_db = _copy_with_mode(sample_db, tmp_path / "lifespan-wal.db")
     device_db = tmp_path / "devices.db"
     store = DeviceStore(device_db)
-    secret = "lifespan-test-secret-0123456789abcdef"
-    device = store.issue("lifespan-device", [SCOPE_META, SCOPE_TRANSLATE], secret=secret)
-    headers = {"Authorization": f"Bearer {TOKEN_SCHEME}.{device.device_id}.{secret}"}
+    _, token = issue_device(store, "lifespan-device", [SCOPE_META, SCOPE_TRANSLATE])
+    headers = bearer(token)
     app = create_app(ApiSettings(db_path=wal_db, device_db_path=device_db), device_store=store)
     with TestClient(app) as client:
         assert client.get("/v1/dictionary", headers=headers).status_code == 200
@@ -495,24 +492,17 @@ def test_review_snapshot_metadata_mutation_does_not_pollute_cache(sample_db: Pat
     assert service.dictionary_identity().source_commit == original_commit
 
 
-def test_review_snapshot_reads_a_side_table_only_change(tmp_path: Path):
-    """A zh-Hant-only commit refreshes the snapshot without moving metadata."""
-    db_path = make_terms_db(
-        tmp_path / "terms.db",
-        (
-            TermRecord(
-                "item",
-                "fixture.json",
-                "echo",
-                "echo",
-                "声骸",
-                "Echo",
-                localizations=(("zh-Hant", "聲骸"), ("ja", "音骸")),
-            ),
-        ),
-    )
-    service = TermService(db_path)
-    try:
+@pytest.mark.parametrize("mode", ["in-place", "wal", "replace"])
+def test_side_table_only_change_refreshes_new_reads_and_isolates_inflight(tmp_path, mode):
+    surfaces: tuple[tuple[str, str], ...] = (("zh-Hant", "聲骸"),)
+    if mode == "in-place":
+        surfaces += (("ja", "音骸"),)
+    echo = TermRecord("item", "fixture.json", "echo", "echo", "声骸", "Echo", surfaces)
+    db = make_terms_db(tmp_path / "terms.db", [echo])
+    if mode == "wal":
+        db = _copy_with_mode(db, tmp_path / "wal.db")
+
+    with closing(TermService(db)) as service:
         first = service.snapshot()
         first_review = service.review_snapshot()
         first_revision = first.zh_hant_revision
@@ -520,12 +510,15 @@ def test_review_snapshot_reads_a_side_table_only_change(tmp_path: Path):
         assert first_revision is not None
         assert [row[1] for row in first_review.zh_hant_surfaces] == ["聲骸"]
 
-        with connect(db_path) as writer:
+        target = shutil.copy2(db, tmp_path / "replacement.db") if mode == "replace" else db
+        with _wal_writer(target) if mode == "wal" else closing(connect(target)) as writer:
             writer.execute(
                 "UPDATE term_localizations SET surface = '聲駭', "
                 "normalized = '聲駭' WHERE lang = 'zh-Hant'"
             )
             writer.commit()
+        if mode == "replace":
+            os.replace(target, db)
 
         second = service.snapshot()
         second_review = service.review_snapshot()
@@ -533,94 +526,17 @@ def test_review_snapshot_reads_a_side_table_only_change(tmp_path: Path):
         assert dict(second.metadata) == metadata
         assert second.zh_hant_revision != first_revision
         assert [row[1] for row in second_review.zh_hant_surfaces] == ["聲駭"]
-        # The snapshot a request already holds stays isolated.
         assert first.zh_hant_revision == first_revision
         assert [row[1] for row in first_review.zh_hant_surfaces] == ["聲骸"]
 
-        with connect(db_path) as writer:
-            writer.execute(
-                "UPDATE term_localizations SET surface = 'エコー', "
-                "normalized = 'エコー' WHERE lang = 'ja'"
-            )
-            writer.commit()
-        assert service.snapshot().zh_hant_revision == second.zh_hant_revision
-    finally:
-        service.close()
-
-
-def test_wal_side_table_only_change_is_visible_to_new_reads(tmp_path: Path):
-    """WAL readers see a new zh-Hant commit; the old snapshot does not move."""
-    db_path = make_terms_db(
-        tmp_path / "terms.db",
-        (
-            TermRecord(
-                "item",
-                "fixture.json",
-                "echo",
-                "echo",
-                "声骸",
-                "Echo",
-                localizations=(("zh-Hant", "聲骸"),),
-            ),
-        ),
-    )
-    wal_db = _copy_with_mode(db_path, tmp_path / "wal.db")
-    service = TermService(wal_db)
-    try:
-        first = service.snapshot()
-        first_revision = first.zh_hant_revision
-        assert first_revision is not None
-        with _wal_writer(wal_db) as writer:
-            writer.execute(
-                "UPDATE term_localizations SET surface = '聲駭', "
-                "normalized = '聲駭' WHERE lang = 'zh-Hant'"
-            )
-            writer.commit()
-        second = service.snapshot()
-        assert second.zh_hant_revision != first_revision
-        assert first.zh_hant_revision == first_revision
-    finally:
-        service.close()
-
-
-def test_atomic_replacement_refreshes_zh_hant_snapshot(tmp_path: Path):
-    """A replaced database file is a new inode: the Hant view follows it."""
-    db_path = make_terms_db(
-        tmp_path / "terms.db",
-        (
-            TermRecord(
-                "item",
-                "fixture.json",
-                "echo",
-                "echo",
-                "声骸",
-                "Echo",
-                localizations=(("zh-Hant", "聲骸"),),
-            ),
-        ),
-    )
-    service = TermService(db_path)
-    try:
-        first = service.snapshot()
-        first_revision = first.zh_hant_revision
-        assert first_revision is not None
-
-        replacement = tmp_path / "replacement.db"
-        shutil.copy2(db_path, replacement)
-        with connect(replacement) as writer:
-            writer.execute(
-                "UPDATE term_localizations SET surface = '聲駭', "
-                "normalized = '聲駭' WHERE lang = 'zh-Hant'"
-            )
-            writer.commit()
-        os.replace(replacement, db_path)
-
-        second = service.snapshot()
-        assert second is not first
-        assert second.zh_hant_revision != first_revision
-        assert first.zh_hant_revision == first_revision
-    finally:
-        service.close()
+        if mode == "in-place":
+            with closing(connect(db)) as writer:
+                writer.execute(
+                    "UPDATE term_localizations SET surface = 'エコー', "
+                    "normalized = 'エコー' WHERE lang = 'ja'"
+                )
+                writer.commit()
+            assert service.snapshot().zh_hant_revision == second.zh_hant_revision
 
 
 def test_exact_lookup_tie_breaking_matches_sqlite_id_order_for_shared_en_surface(tmp_path: Path):
@@ -758,6 +674,15 @@ def test_stale_nonempty_wal_atomic_replace_never_corrupts_new_db_bytes(tmp_path:
         ro_svc.close()
 
 
+def _freeze_stat(monkeypatch, db_path, tick):
+    from wuwaterm import lookup
+
+    frozen = (*_stat_tuple(db_path)[:3], tick, tick)
+    original = lookup._stat_tuple
+    resolved = db_path.resolve()
+    monkeypatch.setattr(lookup, "_stat_tuple", lambda path: frozen if path == resolved else original(path))
+
+
 def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache(
     monkeypatch, tmp_path: Path, sample_db: Path
 ):
@@ -766,18 +691,7 @@ def test_delete_mode_coarse_timestamp_same_size_inplace_update_invalidates_cache
     shutil.copy2(sample_db, db_path)
     whole_sec_ns = int(os.stat(db_path).st_mtime) * 1_000_000_000
     os.utime(db_path, ns=(whole_sec_ns, whole_sec_ns))
-    frozen_stat = os.stat(db_path)
-
-    from wuwaterm import lookup as lookup_mod
-
-    real_stat_tuple = lookup_mod._stat_tuple
-    monkeypatch.setattr(
-        lookup_mod,
-        "_stat_tuple",
-        lambda path: (frozen_stat.st_dev, frozen_stat.st_ino, frozen_stat.st_size, whole_sec_ns, whole_sec_ns)
-        if path == db_path.resolve(strict=False)
-        else real_stat_tuple(path),
-    )
+    _freeze_stat(monkeypatch, db_path, whole_sec_ns)
 
     service = TermService(db_path)
     snap_before = service.snapshot()
@@ -891,19 +805,8 @@ def test_same_subsecond_tick_equal_length_metadata_and_terms_update_invalidates_
     """Same-subsecond-tick equal-length metadata or terms updates must invalidate cached snapshots."""
     db_path = tmp_path / "subsec-probe.db"
     shutil.copy2(sample_db, db_path)
-    frozen = os.stat(db_path)
-    subsec_ns = int(frozen.st_mtime) * 1_000_000_000 + 123_456_789
-
-    from wuwaterm import lookup as lookup_mod
-
-    real_stat_tuple = lookup_mod._stat_tuple
-    monkeypatch.setattr(
-        lookup_mod,
-        "_stat_tuple",
-        lambda path: (frozen.st_dev, frozen.st_ino, frozen.st_size, subsec_ns, subsec_ns)
-        if path == db_path.resolve(strict=False)
-        else real_stat_tuple(path),
-    )
+    subsec_ns = int(os.stat(db_path).st_mtime) * 1_000_000_000 + 123_456_789
+    _freeze_stat(monkeypatch, db_path, subsec_ns)
 
     service = TermService(db_path)
     try:
@@ -1057,11 +960,11 @@ def test_idle_term_service_in_delete_mode_does_not_block_atomic_replace_exclusiv
     try:
         snap_a = svc_a.snapshot()
         assert svc_a._snapshot_cache is snap_a and svc_a._version_conn is not None
-        with contextlib.closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as excl:
+        with closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as excl:
             excl.execute("PRAGMA locking_mode = EXCLUSIVE")
             excl.execute("BEGIN EXCLUSIVE")
             excl.execute("COMMIT")
-        with contextlib.closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as wal_conn:
+        with closing(sqlite3.connect(db_a, timeout=0.0, isolation_level=None)) as wal_conn:
             mode = wal_conn.execute("PRAGMA journal_mode = WAL").fetchone()
             assert mode is not None and mode[0].lower() == "wal"
         assert svc_a.dictionary_identity().term_count > 0
@@ -1187,44 +1090,25 @@ def test_hot_rollback_journal_recovers_on_snapshot_and_exact_lookup_while_ro_sta
         "UPDATE metadata SET value = 'crashed-commit' WHERE key = 'source_commit'",
     )
 
-    db_snap = tmp_path / "hot-journal-snap.db"
-    shutil.copy2(sample_db, db_snap)
-    _leave_hot_journal(db_snap, update_sql=crash_sql)
-    svc_snap = TermService(db_snap)
-    try:
-        snap = svc_snap.snapshot()
-        assert snap.metadata.get("source_commit") == expected_commit
-        assert snap.dictionary_identity.revision == expected_rev
-        assert any(e.zh == "声骸" and e.en == "Echo" for e in snap.entries)
-        assert not Path(f"{db_snap}-journal").exists()
-    finally:
-        svc_snap.close()
-
-    db_exact = tmp_path / "hot-journal-exact.db"
-    shutil.copy2(sample_db, db_exact)
-    _leave_hot_journal(db_exact, update_sql=crash_sql)
-    svc_exact = TermService(db_exact)
-    try:
-        res = svc_exact.lookup_exact("声骸")
-        assert res.exact is True and res.best is not None and res.best.entry.en == "Echo"
-        assert svc_exact.dictionary_identity().revision == expected_rev
-        assert not Path(f"{db_exact}-journal").exists()
-    finally:
-        svc_exact.close()
-
-    db_warm = tmp_path / "hot-journal-warm.db"
-    shutil.copy2(sample_db, db_warm)
-    svc_warm = TermService(db_warm)
-    try:
-        _ = svc_warm.snapshot()
-        assert svc_warm._version_conn is not None
-        _leave_hot_journal(db_warm, update_sql=crash_sql)
-        snap_after = svc_warm.snapshot()
-        assert snap_after.dictionary_identity.revision == expected_rev
-        assert snap_after.metadata.get("source_commit") == expected_commit
-        assert not Path(f"{db_warm}-journal").exists()
-    finally:
-        svc_warm.close()
+    # Each path must be first to read its own crashed database.
+    for access in ("snapshot", "exact", "warm"):
+        db = shutil.copy2(sample_db, tmp_path / f"hot-journal-{access}.db")
+        with closing(TermService(db)) as service:
+            if access == "warm":
+                service.snapshot()
+                assert service._version_conn is not None
+            journal = _leave_hot_journal(db, update_sql=crash_sql)
+            if access == "exact":
+                result = service.lookup_exact("声骸")
+                assert result.exact is True and result.best is not None
+                assert result.best.entry.en == "Echo"
+                assert service.dictionary_identity().revision == expected_rev
+            else:
+                snap = service.snapshot()
+                assert snap.metadata.get("source_commit") == expected_commit
+                assert snap.dictionary_identity.revision == expected_rev
+                assert any(e.zh == "声骸" and e.en == "Echo" for e in snap.entries)
+            assert not journal.exists()
 
     ro_dir = tmp_path / "ro-hot-check"
     ro_dir.mkdir()
