@@ -2769,3 +2769,52 @@ test('55 streamed units keep all 49 previous edits in the same native journal', 
   assert.equal(save.mock.callCount(), 0);
   doc.dispose();
 });
+
+test('a cancelled review and blocked translations send no requests while capabilities settle', async () => {
+  const gate = deferred();
+  const requests = [];
+  const unexpected = async path => { requests.push(path); throw new Error('unexpected request'); };
+  const doc = createWorkbenchController({ fetchCapabilities: () => gate.promise, post: unexpected, streamPost: unexpected });
+  await doc.translateInReview();
+  assert.equal(doc.getSnapshot().phase, 'idle');
+  doc.editText('source', '今汐');
+  doc.editText('target', 'Jinhsi');
+  doc.setSendUserMemoryReferences(true);
+  const caps = doc.loadCapabilities();
+  const review = doc.check();
+  assert.equal(doc.getSnapshot().phase, 'loading');
+  await doc.translateInReview();
+  assert.equal(doc.getSnapshot().phase, 'loading');
+  // Revoking consent aborts the request without invalidating the document generation.
+  const generation = doc.getSnapshot().generation;
+  doc.setSendUserMemoryReferences(false);
+  assert.equal(doc.getSnapshot().generation, generation);
+  assert.equal(doc.getSnapshot().inFlight, false);
+  gate.resolve([]);
+  await Promise.all([caps, review]);
+  assert.deepEqual(requests, []);
+  doc.dispose();
+});
+
+test('a stale report cannot confirm a choice, revise a missing span or replace a still matching target', async () => {
+  const doc = createWorkbenchController({ post: async (_, body) => jsonResponse(reviewReportFor(body)) });
+  load(doc, { source: '今汐与声骸', target: 'Jinhsi and something', direction: 'en', alignments: null });
+  await doc.check();
+  const [found, missing] = doc.getSnapshot().reports.at(-1).report.findings;
+  const replacement = { ...found.candidates[0], en: 'Changed' };
+  assert.equal(doc.isRevisionEligible(found, found.candidates[0]), false);
+  assert.equal(doc.isRevisionEligible(missing, missing.candidates[0]), true);
+  doc.choose(found, found.candidates[0]);
+  assert.equal(doc.canConfirmChoice(0), true);
+  assert.equal(doc.canConfirmChoice(1), false);
+  doc.editText('source', '今汐与声骸。');
+  assert.equal(doc.confirmChoice(0), false);
+  assert.equal(doc.isRevisionEligible(missing, missing.candidates[0]), false);
+  doc.replaceTerm(found, replacement);
+  assert.equal(doc.getSnapshot().draft.target, 'Jinhsi and something');
+  doc.undo();
+  doc.editText('target', 'Jinhsi and something else');
+  doc.replaceTerm(found, replacement);
+  assert.equal(doc.getSnapshot().draft.target, 'Jinhsi and something else');
+  doc.dispose();
+});

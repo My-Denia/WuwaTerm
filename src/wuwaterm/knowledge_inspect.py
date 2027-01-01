@@ -40,7 +40,6 @@ from .lookup import (
     LocalizedSourceLang,
     LocalizedTermsUnavailableError,
     TermService,
-    dictionary_revision,
     preferred_exact_entry,
 )
 from .normalize import has_cjk, has_surrogate_or_nul, normalize_text, strip_markup
@@ -215,20 +214,6 @@ def _cap_text(value: str, limit: int) -> str:
 
 def _clean_example_text(raw: str, limit: int) -> str:
     return _cap_text(strip_markup(raw), limit)
-
-
-def _dictionary_identity(service: TermService) -> DictionaryIdentity:
-    getter = getattr(service, "dictionary_identity", None)
-    if callable(getter):
-        return getter()
-    snapshot = service.review_snapshot()
-    return DictionaryIdentity(
-        revision=dictionary_revision(snapshot.entries),
-        schema_version=snapshot.metadata.get("schema_version"),
-        source_commit=snapshot.metadata.get("source_commit"),
-        source_game_version=snapshot.metadata.get("source_game_version"),
-        term_count=snapshot.term_count,
-    )
 
 
 def _lookup_official_match(
@@ -820,7 +805,7 @@ def inspect_knowledge(
             f"limit must be between {INSPECT_MIN_EXAMPLES} and {INSPECT_MAX_EXAMPLES}"
         )
 
-    identity = _dictionary_identity(service)
+    identity = service.dictionary_identity()
     official = _lookup_official_match(
         service, cleaned_surface, direction=direction, identity=identity
     )

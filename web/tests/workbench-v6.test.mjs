@@ -3,9 +3,10 @@ import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { sha256Hex } from '../lib/sha256.js';
 import {
-  formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope,
+  fileProtection, formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope,
 } from '../lib/workbench-protection.ts';
-import { followDraft, planOf } from '../lib/draft-ownership.ts';
+import { Document } from '../lib/ownership.ts';
+import { followDraft, planOf, setDocument } from '../lib/draft-ownership.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
@@ -469,4 +470,16 @@ test('reopening a valid v6 file while the local WASM kernel is unavailable prese
   } finally {
     setSharedTextKernelClientOverride(null);
   }
+});
+
+test('a restored loose paragraph stays protected when the other paragraph changes', () => {
+  const draft = { source: '甲', target: 'A\n\nKeep', direction: 'en', alignments: null };
+  const loose = entry(1, 'Keep');
+  setDocument(draft, Document.seed(draft.source, draft.target, [
+    { start: 0, end: 1, left: 0, right: 1, drafted: true },
+  ]));
+  openProtection(draft, [loose], 3);
+  assert.deepEqual(fileProtection(draft), [loose]);
+  const revised = typed(draft, 'Revised\n\nKeep');
+  assert.deepEqual(fileProtection(revised), [entry(0, 'Revised'), loose]);
 });

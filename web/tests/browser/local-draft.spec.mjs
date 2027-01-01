@@ -547,3 +547,97 @@ test('over-cap Worker replies protect the previous draft and expire after undo',
   expect((await readStorage(page)).drafts).toEqual(drafts);
   expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
 });
+
+test('a stale recovery choice forks immediately while another tab owns the original', async ({ page, context }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '共同底稿。');
+  await page.getByTestId('local-draft-toggle').check();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  const [original] = (await readStorage(page)).drafts;
+  await page.reload();
+  const other = await context.newPage();
+  await openTab(other);
+  const restore = tab => tab.getByTestId('local-draft-restore-btn');
+  await expect(restore(other)).toBeVisible();
+  await restore(page).click();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  await restore(other).click();
+  await expectEditorValue(other, '#review-source', '共同底稿。');
+  await fillEditor(other, '#review-source', '独立修订。');
+  await expect.poll(async () => {
+    const { drafts } = await readStorage(page);
+    return drafts.some(d => d.id !== original.id && d.text.includes('独立修订。'));
+  }).toBe(true);
+  expect((await readStorage(page)).drafts.find(d => d.id === original.id)?.text).toBe(original.text);
+  await other.close();
+});
+
+test('a remote opt-out before write acknowledgement cannot report a successful save', async ({ page, context }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  const other = await context.newPage();
+  await openTab(other);
+  await page.evaluate(() => {
+    // Delay notification to the UI so the writer must observe the flag itself.
+    window.addEventListener('storage', event => event.stopImmediatePropagation(), { capture: true });
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      const request = put.apply(this, args);
+      if (this.name === 'drafts') {
+        this.transaction.addEventListener('complete', event => {
+          event.stopImmediatePropagation();
+          window.acknowledgeDraft = () => this.transaction.oncomplete(event);
+        }, { once: true });
+      }
+      return request;
+    };
+  });
+  await fillEditor(page, '#review-source', '尚未确认写入。');
+  await page.waitForFunction(() => typeof window.acknowledgeDraft === 'function');
+  await expect(other.getByTestId('local-draft-toggle')).toBeChecked();
+  await other.getByTestId('local-draft-toggle').uncheck();
+  await page.evaluate(() => window.acknowledgeDraft());
+  await expect(page.getByTestId('local-draft-toggle')).not.toBeChecked();
+  await expect(page.getByTestId('local-draft-status')).not.toContainText('已暂存到当前浏览器');
+  expect((await readStorage(page)).drafts).toEqual([]);
+  await other.close();
+});
+
+test('a late serialization after effect cleanup cannot evict the newer saved result', async ({ page }) => {
+  await openTab(page);
+  await page.getByTestId('local-draft-toggle').check();
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    window.serializations = 0;
+    Worker.prototype.postMessage = function (request, ...args) {
+      if (request?.includeCanonical && ++window.serializations === 1) {
+        window.finishOld = () => this.dispatchEvent(new MessageEvent('message', {
+          data: { id: request.id, canonical: null, digest: 'a'.repeat(64), capExceeded: true },
+        }));
+        return;
+      }
+      return post.call(this, request, ...args);
+    };
+  });
+  await fillEditor(page, '#review-source', '旧稿'.repeat(2200));
+  await page.waitForFunction(() => typeof window.finishOld === 'function');
+  await fillEditor(page, '#review-source', '新稿'.repeat(2200));
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  const saved = await readStorage(page);
+  expect(saved.drafts[0].text).toContain('新稿');
+  const counts = await page.evaluate(async () => {
+    const before = window.serializations;
+    window.finishOld();
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    await frame();
+    await frame();
+    // A visibility flush reuses the current bytes without another Worker call.
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+    await frame();
+    return [before, window.serializations];
+  });
+  expect(counts[1]).toBe(counts[0]);
+  expect((await readStorage(page)).drafts).toEqual(saved.drafts);
+});

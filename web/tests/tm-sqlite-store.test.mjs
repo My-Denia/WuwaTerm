@@ -1113,3 +1113,20 @@ test('a TM snapshot reads the committed version while another connection holds t
     store.close();
   }
 });
+
+test('opening incompatible TM metadata or columns leaves the database intact', () => {
+  for (const sql of [
+    "UPDATE tm_schema SET value='other' WHERE key='format'",
+    "UPDATE tm_schema SET value='2' WHERE key='schema_version'",
+    'ALTER TABLE tm_entries RENAME COLUMN note TO memo',
+    'ALTER TABLE tm_entries DROP COLUMN updated_at',
+  ]) {
+    const path = join(selfhostConfig('incompatible').dir, 'tm.sqlite3');
+    openTmStore(path).close();
+    const db = new DatabaseSync(path);
+    try { db.exec(sql); } finally { db.close(); }
+    const before = readFileSync(path);
+    assert.throws(() => openTmStore(path), /Invalid self-host/, sql);
+    assert.deepEqual(readFileSync(path), before);
+  }
+});

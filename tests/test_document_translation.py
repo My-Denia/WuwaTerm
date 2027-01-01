@@ -578,3 +578,24 @@ def test_confirmed_names_from_the_request_body_reach_a_resumed_batch():
     ):
         with pytest.raises(ValidationError, match="document history requires document_memory"):
             DocumentTranslationRequest.model_validate(plain | extra)
+
+
+def test_inline_continuation_preserves_words_and_closing_punctuation():
+    from wuwaterm.document_translation import _inline_space
+    from wuwaterm.segmentation import Segment
+
+    segments = (Segment(0, 1, 0, 1, True), Segment(1, 2, 1, 2, False))
+    for source, gap in [("AB", ""), ("风」", ""), ("风声", " ")]:
+        assert _inline_space(
+            DocumentRequest(source, False), segments, 1, {0: Done(0, 1, "Wind")}, "Song"
+        ) == gap
+
+
+def test_empty_leading_core_cannot_consume_the_next_batch_slot():
+    from wuwaterm.document_translation import _select_batch
+    from wuwaterm.segmentation import Segment
+
+    segments = (Segment(0, 1, 0, 0, False), Segment(1, 2, 1, 2, False))
+    assert _select_batch(
+        DocumentRequest("\n风", False), segments, {0, 1}, 0, remaining_unit_limit=2
+    ) == [0]

@@ -296,6 +296,11 @@ fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
     normalized["terms_db_revision"] = json!("r2");
     let mut q = json!({"direction":"en","source":"Hit 2","prev_source":"before","current_terms_db_revision":"r1"});
     let mut queries = vec![q.clone()];
+    for side in ["prev_unhashable", "next_unhashable"] {
+        let mut partial = q.clone();
+        partial[side] = json!(true);
+        queries.push(partial);
+    }
     for next in ["other".to_owned(), "x".repeat(2001)] {
         q["next_source"] = json!(next);
         queries.push(q.clone());
@@ -324,8 +329,9 @@ fn exact_context_needs_both_sides_and_all_stale_reasons_survive() {
         json!(["numeric_changed", "provenance_unknown"])
     );
     assert_eq!(first[3]["stale_reasons"], json!(["terms_revision_changed"]));
-    assert_eq!(hits[1][0]["match_kind"], "exact");
-    assert_eq!(hits[2][0]["match_kind"], "exact");
+    for group in &hits.as_array().unwrap()[1..] {
+        assert_eq!(group[0]["match_kind"], "exact");
+    }
 }
 
 #[test]
@@ -451,4 +457,51 @@ fn references_filter_drift_deduplicate_and_budget_original_scalars() {
         entry(&s,"x"),entry(&s,"y")],"queries":[{"source":s,"direction":"en"}]}),
     );
     assert_eq!(exact[0].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn portable_header_requires_a_supported_version_and_a_real_utc_instant() {
+    let mut f = file(json!([]));
+    f["exported_at"] = json!("2024-02-29T23:59:59Z");
+    parse_tm_file(f.to_string().as_bytes()).unwrap();
+    for stamp in [
+        "2024-02-29T23:59:5Z",
+        "2024-02-29T23:59:590Z",
+        "2024-00-01T00:00:00Z",
+        "2024-13-01T00:00:00Z",
+        "2024-02-29T24:00:00Z",
+    ] {
+        f["exported_at"] = json!(stamp);
+        assert_eq!(
+            parse_tm_file(f.to_string().as_bytes()).unwrap_err(),
+            "tm_invalid_content",
+            "{stamp}"
+        );
+    }
+    f["exported_at"] = json!(STAMP);
+    f["schema_version"] = json!(2);
+    assert_eq!(
+        parse_tm_file(f.to_string().as_bytes()).unwrap_err(),
+        "tm_invalid_content"
+    );
+}
+
+#[test]
+fn invalid_lookup_or_confirmation_fields_fail_independently() {
+    for (key, value) in [("source", " "), ("current_terms_db_revision", "")] {
+        let mut query = json!({"direction":"en","source":"甲"});
+        query[key] = json!(value);
+        let result = reply(json!({"op":"lookup","entries":[],"queries":[query]}));
+        assert_eq!(result["error"]["code"], "tm_invalid_content", "{key}");
+    }
+    for (key, value) in [
+        ("source_text", json!("")),
+        ("target_text", json!(" ")),
+        ("next_source", json!("乙".repeat(2001))),
+    ] {
+        let mut candidate = json!({"direction":"en","source_text":"甲","target_text":"A"});
+        candidate[key] = value;
+        let result = reply(json!({"op":"confirm_entry","candidate":candidate,"stamp":STAMP}));
+        assert_eq!(result["error"]["code"], "tm_invalid_content", "{key}");
+    }
 }

@@ -172,3 +172,43 @@ def test_document_dictionary_substitution_is_opt_in(sample_db, monkeypatch):
     assert end.reason is None and llm.calls == 0
     assert segments[0].result.outcome.kind == "dictionary_fallback"
     assert "Echo" in segments[0].done.target
+
+
+def test_single_marker_keeps_both_translations_in_their_own_parts(sample_db, monkeypatch):
+    enable_llm_env(monkeypatch)
+    job = DocumentRequest("风吹过。", False, structures=(DocumentStructure(1),))
+    echo = ScriptedLlm(responder=lambda _, body, i: body["messages"][-1]["content"])
+    (segment,), end = _translate(sample_db, job, echo)
+    assert end.reason is None
+    assert segment.result.parts == (
+        DocumentPart(0, 0, 1, "风"),
+        DocumentPart(1, 0, 3, "吹过。"),
+    )
+
+
+def test_adjacent_markers_restart_offsets_even_with_empty_outer_parts():
+    job = DocumentRequest(
+        "甲乙丙", False, structures=tuple(DocumentStructure(i) for i in (0, 1, 1, 3))
+    )
+    (segment,), _ = plan_document(job)
+    assert document_parts(job, segment) == (
+        DocumentPart(0, 0, 0, ""),
+        DocumentPart(1, 0, 1, "甲"),
+        DocumentPart(2, 0, 0, ""),
+        DocumentPart(3, 0, 2, "乙丙"),
+        DocumentPart(4, 0, 0, ""),
+    )
+
+
+def test_batch_preparation_failure_delivers_no_completed_group(sample_db, monkeypatch):
+    from wuwaterm.sentence import LLMTranslationError
+
+    enable_llm_env(monkeypatch)
+
+    def fail(*args, **kwargs):
+        raise LLMTranslationError("unavailable", reason="upstream")
+
+    monkeypatch.setattr(SentenceTranslator, "prepare_batch_request", fail)
+    job = DocumentRequest("\n\n".join(["风吹过。" * 400] * 5), False)
+    segments, end = _translate(sample_db, job, ScriptedLlm())
+    assert not segments and end.reason == "error" and end.model_calls == 0

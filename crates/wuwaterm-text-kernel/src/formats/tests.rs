@@ -581,3 +581,21 @@ fn proofsheet_reviewer_note_ceilings_fail_closed() {
     assert_eq!(accepted["ok"], true);
     assert_eq!(accepted["data"]["row_count"], 1);
 }
+
+#[test]
+fn explicit_source_and_target_only_headers_never_alias_the_translation() {
+    for (raw, source, target) in [
+        ("source,zh,en\n原文,中文,English\n", 0, None),
+        ("target\nOnly text\n", 0, None),
+        ("target,id\nTranslation,42\n", 1, Some(0)),
+    ] {
+        let request = serde_json::json!({"raw":raw,"kind":"csv"});
+        let parsed: Value =
+            serde_json::from_str(&formats_parse_v1_json(&request.to_string())).unwrap();
+        assert_eq!(
+            parsed["data"]["columns"],
+            serde_json::json!({"source":source,"target":target}),
+            "{parsed}"
+        );
+    }
+}
