@@ -1042,6 +1042,7 @@ class _KeyAccum:
     has_exact_entity: bool = False
     has_exact_alias: bool = False
     has_short_ngram: bool = False
+    unlinked_tip: bool = False
 
 
 class _ThreadReadHandle:
@@ -2387,13 +2388,18 @@ class KnowledgeBaseReader:
             if prior_rows:
                 shielded_accums: dict[tuple[str, str], _KeyAccum] = {}
                 for key, acc in accums.items():
-                    shield = decide_surface_shield(
-                        prior_rows.get(key[1].casefold(), ())
-                    )
+                    priors = prior_rows.get(key[1].casefold(), ())
+                    shield = decide_surface_shield(priors)
                     if shield == "hard":
                         continue
                     if shield == "soft":
                         acc.score *= KB_SOFT_SHIELD_FACTOR
+                        # Rank alone cannot protect a sparse prompt. A loading
+                        # title with no linked uses needs local game evidence.
+                        acc.unlinked_tip = prompt_injection and any(
+                            p.entity_id == key[0] and p.field_family == "loading_tip"
+                            and not p.linked_count for p in priors
+                        )
                     shielded_accums[key] = acc
                 accums = shielded_accums
 
@@ -2449,7 +2455,7 @@ class KnowledgeBaseReader:
             gated = entity_policy(entity_type).context_gate == "combat"
             if gated and ev_tier not in ("exact_surface", "exact_alias"):
                 continue
-            requires_ctx = gated or is_homograph_risk_surface(surface) or any(
+            requires_ctx = gated or acc.unlinked_tip or is_homograph_risk_surface(surface) or any(
                 ak.endswith("_ctx") for ak in (acc.alias_kinds or ())
             )
             disambiguated_score = acc.score + self._disambiguation_bonus(

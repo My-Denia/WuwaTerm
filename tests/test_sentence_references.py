@@ -626,8 +626,8 @@ def test_competing_official_pairs_are_alternatives_not_a_lock(tmp_path):
     assert all(ref.reason == "ambiguous_alternative" for ref in locked.references)
     assert references_need_scope_instruction(locked.references) is True
     prompt = _prompt(locked, to_chinese=True)
-    assert SCOPED_REFERENCE_INSTRUCTION in prompt
-    # The speaker-label exception is part of the scoped instruction now.
+    assert "Several official pairs for one surface are alternatives" in prompt
+    assert "ONLY at:" not in prompt and "NOT at:" not in prompt
     assert "use (speaker) only for a dialogue speaker label" in prompt
     assert "Reference occurrence ranges" not in prompt
 
@@ -649,9 +649,7 @@ def test_competing_speaker_pair_gets_the_speaker_label_rule(tmp_path):
     prompt = _prompt(locked, to_chinese=True)
 
     assert "Tuner = 调音师 (speaker) / 调谐器 (item)" in prompt
-    # The label exception rides inside the competing-pairs instruction, so a
-    # reader of the prompt sees it in the same block.
-    assert SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert "Several official pairs for one surface are alternatives" in prompt
     assert "use (speaker) only for a dialogue speaker label" in prompt
 
 
@@ -702,9 +700,10 @@ def test_competing_pairs_without_a_speaker_keep_the_prompt_without_the_rule(tmp_
     prompt = _prompt(locked)
 
     assert references_need_scope_instruction(locked.references) is True
-    assert SCOPED_REFERENCE_INSTRUCTION in prompt
+    assert "Several official pairs for one surface are alternatives" in prompt
+    assert "ONLY at:" not in prompt and "NOT at:" not in prompt
     assert "守岸人 = Shorekeeper (resonator) / The Shorekeeper (resonator)" in prompt
-    assert "speaker)" not in prompt.split("Dictionary term references:")[-1]
+    assert "(speaker)" not in prompt
 
 
 def test_exact_choice_uses_original_rows_before_display_ranking_and_dedup(tmp_path):
