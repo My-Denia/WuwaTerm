@@ -22,6 +22,13 @@ struct Projection {
     hashes: [String; 2],
 }
 
+fn shift_region(r: &mut Region, by: usize) {
+    r.start = r.start.wrapping_add(by);
+    r.end = r.end.wrapping_add(by);
+    r.core_start = r.core_start.wrapping_add(by);
+    r.core_end = r.core_end.wrapping_add(by);
+}
+
 impl Window {
     // Only the first and last units can have fragments in other windows.
     fn edge_trust(rows: &[Unit]) -> [bool; 2] {
@@ -32,15 +39,8 @@ impl Window {
         let mut p = self.pair;
         if let Some([a, b]) = self.anchor {
             let u = d.at(self.units.start);
-            let shift = |r: &mut Region, x: usize, y: usize| {
-                let by = x.wrapping_sub(y);
-                r.start = r.start.wrapping_add(by);
-                r.end = r.end.wrapping_add(by);
-                r.core_start = r.core_start.wrapping_add(by);
-                r.core_end = r.core_end.wrapping_add(by);
-            };
-            shift(&mut p.source, u.s[0], a);
-            shift(&mut p.target, u.t.unwrap()[0], b);
+            shift_region(&mut p.source, u.s[0].wrapping_sub(a));
+            shift_region(&mut p.target, u.t.unwrap()[0].wrapping_sub(b));
         }
         p
     }
@@ -67,6 +67,7 @@ impl ManuscriptSession {
         let mut result = previous.unwrap_or_default();
         if let ([i], [e]) = (delta.changed_units.as_slice(), inverse)
             && !delta.structural_change
+            && (!t.unpaired || self.stats.total == self.stats.pending)
             && let Some(j) = t.update(&self.doc, *i, e)
         {
             result.window_count = t.windows.len();
@@ -188,7 +189,9 @@ impl ReviewTable {
     fn update(&mut self, d: &Document, i: usize, e: &Splice) -> Option<usize> {
         let j = self.windows.partition_point(|w| w.units.end <= i);
         let w = self.windows.get(j)?;
-        w.anchor?;
+        if !self.unpaired {
+            w.anchor?;
+        }
         if !w.units.contains(&i)
             || w.pair.status != PairStatus::Ready
             || w.pair.hard_cut
@@ -224,6 +227,34 @@ impl ReviewTable {
             || r.core_end.checked_sub(r.core_start)? > self.limit
         {
             return None;
+        }
+        if self.unpaired {
+            // pair_chars merges whole paragraphs greedily. Growing one inside
+            // the limit cannot enable a previously rejected merge. Exclude
+            // sentence fragments and insertions splitting a blank-line gap.
+            let boundary = |at: usize| {
+                at == 0 || at == body.len_chars() || (at >= 2 && body.slice(at - 2..at) == "\n\n")
+            };
+            if e.side != Source
+                || !e.text.is_empty()
+                || shift <= 0
+                || e.end > r.core_end
+                || e.start <= r.core_start
+                || space(body.char(e.start - 1))
+                || !boundary(r.start)
+                || !boundary(r.end)
+            {
+                return None;
+            }
+            // Pending rows have no target anchors. Shift only their source
+            // coordinates, keeping the relative projections and hashes.
+            for next in &mut self.windows[j + 1..] {
+                shift_region(&mut next.pair.source, shift as usize);
+            }
+            let w = &mut self.windows[j];
+            w.pair = p;
+            w.cache = None;
+            return Some(j);
         }
         // Shrinking can admit the first row of the next window, or move
         // this window's first row into the previous one.
@@ -415,6 +446,7 @@ mod tests {
         let expected = view(&mut fresh);
         assert_eq!(json!(view(s)), json!(expected), "{edit:?}");
         assert_eq!(delta.window_count, expected.total);
+        assert_eq!(s.review_keys().unwrap(), fresh.review_keys().unwrap());
         let after = fresh.review_hashes(0, usize::MAX).unwrap();
         assert_eq!(s.review_hashes(0, usize::MAX).unwrap(), after, "{edit:?}");
         if !delta.window_structural_change {
@@ -429,6 +461,26 @@ mod tests {
             }
         }
         delta
+    }
+
+    #[test]
+    fn pending_paragraphs_match_repartition_across_the_limit_and_history() {
+        let source = "甲乙丙丁。\n\n一二三四五六七\n\n月🌙光。";
+        let target = "Alpha\n\nExample\n\nMoon.";
+        let mut s =
+            ManuscriptSession::reopen(&"1".repeat(32), source, target, None, vec![]).unwrap();
+        let before = s.save_state_json(false).unwrap();
+        let delta = check_edit(&mut s, Edit::text(Source, 9, 9, "🌊".into()));
+        assert_eq!(delta.changed_windows, [1]);
+        assert!(s.review.as_ref().unwrap().unpaired);
+        let after = s.save_state_json(false).unwrap();
+        s.undo().unwrap();
+        assert_eq!(before, s.save_state_json(false).unwrap());
+        s.redo().unwrap();
+        assert_eq!(after, s.save_state_json(false).unwrap());
+        check_edit(&mut s, Edit::text(Source, 10, 10, "九".into()));
+        check_edit(&mut s, Edit::text(Source, 6, 6, "新".into()));
+        check_edit(&mut s, Edit::text(Source, 3, 10, "\r\n\r\n".into()));
     }
 
     #[test]
