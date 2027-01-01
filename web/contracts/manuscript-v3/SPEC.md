@@ -391,9 +391,9 @@ segments. The paragraph model below needs 219. 512 covers the bound with 53% mar
 
 ### Size arithmetic
 
-All sizes are canonical bytes, which are minified (see "Canonical bytes"). The test
-`tests/manuscript-v3.test.mjs` builds these models in memory with `budgetManuscript`
-from the fixture generator, prints their sizes and asserts the cap margin.
+All sizes are canonical bytes, which are minified (see "Canonical bytes"). The table
+below records the historical size measurements from when the v3 cap was frozen (the
+retired fixture generator is no longer kept in the repository).
 
 In the manuscript models, the source paragraphs have 20 to 400 scalars, drawn by a
 fixed pseudo-random sequence, and each target paragraph is the source length times the
@@ -768,8 +768,8 @@ has `error`.
   value.
 - `error`: the code that a v3 reader must report.
 
-All text is synthetic. The generator computes all hashes, digests and candidate ids;
-none are typed. Two groups of fixtures use ranges that are not a segmentation-v1
+All text is synthetic. All hashes, digests and candidate ids in these frozen fixtures
+were computed when the fixtures were generated; none are typed. Two groups of fixtures use ranges that are not a segmentation-v1
 result: the 512-segment fixtures, which use short paragraphs, and the core-length
 boundary fixtures. Parsers do not run segmentation. The other v3 fixtures use the
 ranges that `pairSegments` produces for their text; this includes

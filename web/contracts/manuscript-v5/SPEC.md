@@ -211,8 +211,8 @@ code.
 
 `cases.json` lists every case with `file`, an optional `pad_to_bytes` and a `note`;
 a valid case also has `canonical`, an invalid case `error`. All text is
-synthetic or public game terms; the generator computes every hash, digest and candidate
-id.
+synthetic or public game terms; every hash, digest and candidate id in these frozen
+fixtures was computed when generated.
 
 - `valid-v5-document-ambiguous.json`: Core's enumeration case in document mode, two
   judged names and one `ambiguous_mention` finding, with an adopted candidate that waits

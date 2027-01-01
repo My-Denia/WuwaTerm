@@ -398,8 +398,8 @@ const catalog = {
     errors: biMap({
       name_required: fieldRequired(EP_NAME),
       name_too_long: fieldTooLong(EP_NAME),
-      rendering_too_long: fieldTooLong(['约定译名', 'Preferred rendering']),
-      address_too_long: fieldTooLong(['称谓 / 称呼', 'Address / honorific']),
+      rendering_too_long: fieldTooLong(['约定译名', 'Agreed rendering']),
+      address_too_long: fieldTooLong(['称谓 / 称呼', 'Form of address']),
       invalid_pronoun: ["代词仅支持留空或 he / she / it / they。", "Pronoun must be empty or one of he / she / it / they."],
       invalid_chars: ["输入含有非法控制字符或不成对代理项。", "Input contains an illegal NUL character or isolated surrogate."],
       duplicate_name: ["本稿人物档案中已存在同名人物。", "A character with this name already exists in this manuscript."],
