@@ -40,7 +40,7 @@ import {
   type TypedChanges,
 } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
-import type { ScalarOffset, Span } from '../../lib/workbench-model';
+import type { LineEnding, ScalarOffset, Span } from '../../lib/workbench-model';
 import { changesOf } from '../../lib/draft-ownership';
 import type { EditorEdit, EditorWrite, EditorHighlight, EditorHighlightClickInfo, EditorSurfaceHandle, ReadingPosition } from './editor-surface';
 
@@ -466,6 +466,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
 
     let editContext: EventTarget | null = null;
     let transfer: string | undefined;
+    let pastedEol: LineEnding | undefined;
     // One composition is one change of the text it started from, however many steps the input method took.
     let composed: { base: string; changes: ChangeSet } | null = null;
     const typedBy = (base: string, changes: ChangeSet): TypedChanges => {
@@ -545,6 +546,7 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
           },
           paste(event) {
             transfer = event.clipboardData?.getData(cutType);
+            pastedEol = event.clipboardData?.getData('text/plain')?.includes('\r\n') ? '\r\n' : undefined;
             return false;
           },
           click(event, view) {
@@ -609,18 +611,21 @@ export const Cm6Editor = forwardRef<Cm6EditorHandle, Cm6EditorProps>(function Cm
                 ? { base: composed.base, changes: composed.changes.compose(update.changes) }
                 : { base: prevText, changes: update.changes };
             }
+            const isPaste = update.transactions.some(tr => tr.isUserEvent('input.paste'));
             const typed: TypedChanges = composed
               ? typedBy(composed.base, composed.changes)
               : {
                   base: prevText,
                   ranges,
-                  pasted: update.transactions.some(tr => tr.isUserEvent('input.paste')),
+                  pasted: isPaste,
                   transfer: ranges.length === 1
-                    && update.transactions.some(tr => tr.isUserEvent('delete.cut') || tr.isUserEvent('input.paste')) ? transfer : undefined,
+                    && (isPaste || update.transactions.some(tr => tr.isUserEvent('delete.cut'))) ? transfer : undefined,
                 };
+            const eol = isPaste ? pastedEol : undefined;
             transfer = undefined;
+            pastedEol = undefined;
             if (!isComposing) composed = null;
-            const edit: EditorEdit = { composing: isComposing, typed };
+            const edit: EditorEdit = { composing: isComposing, typed, ...(eol ? { eol } : {}) };
             onEditRef.current(nextText, ranges.length > 1 ? { ...edit, scattered: true } : edit);
           }
 

@@ -4,7 +4,7 @@ import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffec
 import { cutText, cutType, offsets, pastedArticle, scalarToRawUtf16, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { Document as Manuscript } from '../../lib/ownership';
-import { scalarOffset, type ScalarOffset, type Span, type Splice } from '../../lib/workbench-model';
+import { scalarOffset, type LineEnding, type ScalarOffset, type Span, type Splice } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';
 
@@ -35,7 +35,7 @@ export type EditorSurfaceHandle = {
 };
 
 /** `scattered`: one transaction changed several places at once, as moving or indenting lines does. */
-export type EditorEdit = { composing: boolean; scattered?: boolean; typed?: TypedChanges };
+export type EditorEdit = { composing: boolean; scattered?: boolean; typed?: TypedChanges; eol?: LineEnding };
 
 export type EditorHighlightKind =
   | 'term-verified'
@@ -255,6 +255,7 @@ function TextareaPane({
   const selectedRef = useRef<Selected | null>(null);
   const composedRef = useRef<Selected | null>(null);
   const paste = useRef<string | undefined>(undefined);
+  const pasteEol = useRef<LineEnding | undefined>(undefined);
   useLayoutEffect(() => {
     const el = boxRef.current;
     if (!el) return;
@@ -359,17 +360,22 @@ function TextareaPane({
         onEdit(el.value, { composing: false, typed: typedIn(before, el, transfer) });
         onCursorEl(el, el.value);
       }}
-      onPaste={event => { paste.current = event.clipboardData.getData(cutType); }}
+      onPaste={event => {
+        paste.current = event.clipboardData.getData(cutType);
+        pasteEol.current = event.clipboardData.getData('text/plain').includes('\r\n') ? '\r\n' : undefined;
+      }}
       onChange={event => {
         const open = composingRef.current || (event.nativeEvent as InputEvent).isComposing === true;
         submittedRef.current = event.target.value;
         const pasted = (event.nativeEvent as InputEvent).inputType === 'insertFromPaste';
         const transfer = pasted ? paste.current : undefined;
+        const eol = pasted ? pasteEol.current : undefined;
         paste.current = undefined;
+        pasteEol.current = undefined;
         const typed = typedIn(composedRef.current ?? selectedRef.current, event.target, transfer);
         if (typed && pasted) typed.pasted = true;
         selectedRef.current = null;
-        onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}) });
+        onEdit(event.target.value, { composing: open, ...(typed ? { typed } : {}), ...(eol ? { eol } : {}) });
         onCursorEl(event.target, event.target.value);
       }}
     />

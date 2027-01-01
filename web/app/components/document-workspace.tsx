@@ -641,6 +641,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     doc.editText(side, value, {
       ...(edit.composing ? { composing: true } : {}),
       ...(edit.typed ? { typed: edit.typed } : {}),
+      ...(edit.eol ? { eol: edit.eol } : {}),
     });
   const insertTerm = useCallback((text: string) => {
     const cur = doc.getSnapshot().draft.source;

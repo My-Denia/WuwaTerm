@@ -30,7 +30,7 @@ import { adopt, memorySlots, receiptAt } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Candidate, Draft, ErrorState, Finding, NoticeState, PendingStructuredImport, PendingWorkfile,
+  Candidate, Draft, ErrorState, Finding, LineEnding, NoticeState, PendingStructuredImport, PendingWorkfile,
   PromptReferenceRecord, Report, SemanticState, Snapshot, Span,
   StructuredColumnChangeOutcome, TargetRevisionCommand, TargetRevisionResult,
 } from './workbench-model.ts';
@@ -115,7 +115,7 @@ export function editText(
   side: 'source' | 'target',
   rawValue: string,
   options: {
-    composing?: boolean; coalesce?: boolean;
+    composing?: boolean; coalesce?: boolean; eol?: LineEnding;
     /** Where the editor, or a replacement of several places, wrote. */
     typed?: TypedChanges; changes?: readonly TextChange[];
   } = {},
@@ -220,7 +220,7 @@ export function editText(
     generation: preserveTargetStream ? state.generation : host.rt.docGeneration,
     inFlight: preserveTargetStream ? state.inFlight : false,
     draft: next,
-    ...(rawValue.includes('\r\n')
+    ...(options.eol === '\r\n' || rawValue.includes('\r\n')
       ? side === 'source'
         ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }

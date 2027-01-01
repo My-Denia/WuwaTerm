@@ -24,8 +24,12 @@ import {
   WORKER_OFFLOAD_CHAR_THRESHOLD,
 } from '../lib/canonical-worker-client.ts';
 import { canonicalOf, createWorkbenchController, EMPTY_DRAFT } from '../lib/workbench-controller.ts';
-import { canonicalDigest, makeChoice, serializeWorkfile } from '../lib/manuscript.js';
+import { canonicalDigest, makeChoice, serializeWorkfile, WORKFILE_FORMAT_V2, WORKFILE_FORMAT_V3, WORKFILE_FORMAT_V8 } from '../lib/manuscript.js';
+import { sha256Hex } from '../lib/review-report.js';
+import { reconcileSemanticDecisions } from '../lib/semantic-decisions.js';
+import { semanticIssueId } from '../lib/semantic-review.js';
 import { emptySemantic } from '../lib/semantic-state.js';
+import { protectedParagraphs } from '../lib/workbench-protection.ts';
 import { fixture as manuscriptFixture } from './fixtures/manuscript.mjs';
 
 test('document-level EOL round-trip: CRLF plain text imports as LF, exports CRLF, and resets on clear/replace with undo', async () => {
@@ -59,6 +63,21 @@ test('document-level EOL round-trip: CRLF plain text imports as LF, exports CRLF
   assert.equal(doc.getSnapshot().targetEol, '\n');
   doc.editText('target', 'Line 1\nLine 2');
   assert.equal(doc.exportTxt().content, 'Line 1\nLine 2');
+
+  // Clipboard paste carrying CRLF (normalized to LF by CM6/textarea, with `{ eol: '\r\n' }`) restores CRLF on plain-text export,
+  // while `.wuwaterm` v8 save preserves the frozen 18-key schema with LF text.
+  doc.clearDraft();
+  doc.editText('source', 'a\nb', { eol: '\r\n' });
+  doc.editText('target', 'A\nB');
+  assert.equal(doc.getSnapshot().sourceEol, '\r\n');
+  assert.equal(doc.getSnapshot().targetEol, '\r\n');
+  assert.equal(doc.exportTxt().content, 'A\r\nB');
+  assert.equal(doc.exportProseTxt().content, 'a\r\nb\r\n\r\n---\r\n\r\nA\r\nB');
+  const savedV8 = JSON.parse(doc.save().content);
+  assert.equal(savedV8.format, WORKFILE_FORMAT_V8);
+  assert.equal(Object.keys(savedV8).length, 18);
+  assert.equal(savedV8.source, 'a\nb');
+  assert.equal(savedV8.target, 'A\nB');
   doc.dispose();
 });
 
@@ -93,7 +112,17 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
   assert.equal(snap.sourceEol, '\r\n');
   assert.equal(snap.targetEol, '\r\n');
   assert.equal(snap.notice, 'imported');
-  assert.equal(documentOf(snap.draft).query({ op: 'memory' }).length, 2);
+  const sliceScalars = (text, [a, b]) => Array.from(text).slice(a, b).join('');
+  const mem = documentOf(snap.draft).query({ op: 'memory' });
+  const paired = mem.filter(u => u.target !== null);
+  const pending = mem.filter(u => u.target === null);
+  assert.equal(paired.length, 2);
+  assert.equal(pending.length, 3);
+  assert.deepEqual(
+    paired.map(u => [sliceScalars(snap.draft.source, u.source), sliceScalars(snap.draft.target, u.target)]),
+    [['今汐', 'Jinhsi'], ['声骸', 'Echo']],
+  );
+  assert.deepEqual(pending.map(u => sliceScalars(snap.draft.source, u.source)), ['😀前', '。', '。']);
   // Remapped findings and choices validate against the LF buffer.
   for (const f of snap.reports[0].report.findings) {
     assert.ok(highlightSegments(snap.draft.source, f.source_span));
@@ -101,10 +130,272 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
   }
   assert.ok(highlightSegments(snap.draft.source, snap.choices[0].source_span));
   assert.equal(doc.exportTxt().content, rawTarget);
-  const saved = JSON.parse(doc.save().content);
+  const savedStr = doc.save().content;
+  const saved = JSON.parse(savedStr);
   assert.equal(saved.source, snap.draft.source);
   assert.equal(saved.target, snap.draft.target);
-  assert.equal(saved.translation_state.units.length, 2);
+  const savedPaired = saved.translation_state.units.filter(u => u.t !== null);
+  const savedPending = saved.translation_state.units.filter(u => u.t === null);
+  assert.equal(savedPaired.length, 2);
+  assert.equal(savedPending.length, 3);
+  assert.deepEqual(
+    savedPaired.map(u => [sliceScalars(saved.source, u.s), sliceScalars(saved.target, u.t)]),
+    [['今汐', 'Jinhsi'], ['声骸', 'Echo']],
+  );
+  // Reopening the saved LF workfile reproduces the exact same 2 paired + 3 pending units.
+  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
+  assert.equal((await reopened.importFile({
+    name: 'reopened.json',
+    size: Buffer.byteLength(savedStr),
+    arrayBuffer: async () => Buffer.from(savedStr),
+  })).status, 'imported');
+  const reopenedMem = documentOf(reopened.getSnapshot().draft).query({ op: 'memory' });
+  assert.equal(reopenedMem.filter(u => u.target !== null).length, 2);
+  assert.equal(reopenedMem.filter(u => u.target === null).length, 3);
+  reopened.dispose();
+  doc.dispose();
+});
+
+test('v2 CRLF workfile remaps semantic_history issues/suggestions/revisions and semantic_decisions so save() succeeds and ignored decisions carry', async () => {
+  const rawSource = '甲一。\r\n\r\n甲二。';
+  const rawTarget = 'One.\r\n\r\nTwo.';
+  const rawSrcRev = sha256Hex(rawSource);
+  const rawTgtRev = sha256Hex(rawTarget);
+  const sourceSpan = { start: 7, end: 10, text: '甲二。' };
+  const targetSpan = { start: 8, end: 12, text: 'Two.' };
+  const issueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, sourceSpan, targetSpan);
+  const dictRev = 'a'.repeat(64);
+  const matchRev = 'b'.repeat(64);
+  const fingerprint = 'c'.repeat(32);
+  const v2 = JSON.stringify({
+    format: WORKFILE_FORMAT_V2,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [{
+      issue_id: issueId,
+      fingerprint,
+      category: 'meaning_shift',
+      segment_index: 0,
+      source_revision: rawSrcRev,
+      target_revision: rawTgtRev,
+      source_span: sourceSpan,
+      target_span: targetSpan,
+      decision: 'ignored',
+      applied_text: null,
+      basis: { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } },
+    }],
+    semantic_texts: [],
+    semantic_history: [{
+      source: rawSource,
+      target: rawTarget,
+      direction: 'en',
+      segments: [{
+        segment_index: 0,
+        source_start: 0,
+        source_end: rawSource.length,
+        target_start: 0,
+        target_end: rawTarget.length,
+        report: {
+          request_id: 'sem-v2-crlf',
+          review_version: 'semantic-review-v1',
+          source_revision: rawSrcRev,
+          target_revision: rawTgtRev,
+          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
+          status: 'complete',
+          status_reason: null,
+          dropped_unanchored: 0,
+          checked: ['meaning_shift'],
+          truncated: false,
+          truncated_reason: null,
+          omitted_issues: 0,
+          issues: [{
+            id: issueId,
+            fingerprint,
+            category: 'meaning_shift',
+            origin: 'model',
+            confidence: 'high',
+            source_span: sourceSpan,
+            target_span: targetSpan,
+            source_excerpt: sourceSpan.text,
+            target_excerpt: targetSpan.text,
+            rationale: 'Mismatch.',
+            suggestion: { target_span: targetSpan, replacement: 'Second.', term_effect: 'none' },
+            suggestion_withheld: null,
+            alternatives: [],
+          }],
+        },
+      }],
+    }],
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'v2-crlf.json',
+    size: Buffer.byteLength(v2),
+    arrayBuffer: async () => Buffer.from(v2),
+  });
+  assert.equal(outcome.status, 'imported');
+  const snap = doc.getSnapshot();
+  assert.equal(snap.draft.source, '甲一。\n\n甲二。');
+  assert.equal(snap.draft.target, 'One.\n\nTwo.');
+  assert.equal(snap.semantic.placed.length, 1);
+  assert.deepEqual(snap.semantic.placed[0].live.source_span, { start: 5, end: 8, text: '甲二。' });
+  assert.deepEqual(snap.semantic.placed[0].live.target_span, { start: 6, end: 10, text: 'Two.' });
+
+  // save() must succeed (non-null) and produce a valid v8 workfile.
+  const saved = doc.save();
+  assert.notEqual(saved, null);
+  assert.equal(doc.getSnapshot().error, null);
+
+  // Ignored decision must carry cleanly (never degraded to old_text_unavailable).
+  const reconciled = await reconcileSemanticDecisions({
+    decisions: snap.semantic.decisions,
+    texts: snap.semantic.texts,
+    source: snap.draft.source,
+    target: snap.draft.target,
+    issues: snap.semantic.placed.map(p => ({ ...p.issue, source_span: p.live.source_span, target_span: p.live.target_span })),
+  });
+  assert.equal(reconciled.results[0].status, 'carried');
+  assert.notEqual(reconciled.results[0].code, 'old_text_unavailable');
+  doc.dispose();
+});
+
+test('v8 CRLF workfiles with legacy v1 and v2 translation_state preserve confirmed paragraph protection', async () => {
+  const rawSource = '甲一。\r\n甲二。';
+  const rawTarget = 'One.\r\nTwo.';
+  const protection = [{
+    target_index: 0,
+    target_hash: sha256Hex(rawTarget),
+    origin: 'confirmed',
+    source_hash: sha256Hex(rawSource),
+    direction: 'zh-en',
+  }];
+  const baseV8 = JSON.parse(serializeWorkfile({
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    paragraph_protection: protection,
+  }));
+  for (const stateVersion of [1, 2]) {
+    const legacyState = {
+      version: stateVersion,
+      flags: 0,
+      source: [rawSource.length, 1],
+      target: [rawTarget.length, 1],
+      attrs: [[0], [1, 0]],
+      owners: [0],
+      units: [[[0, rawSource.length], [0, rawTarget.length], [0, rawTarget.length], 0, 1, 1, []]],
+      removed_source: [],
+      removed_target: [],
+    };
+    const payload = JSON.stringify({ ...baseV8, paragraph_protection: protection, translation_state: legacyState });
+    const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+    const outcome = await doc.importFile({
+      name: `v8-state-v${stateVersion}-crlf.json`,
+      size: Buffer.byteLength(payload),
+      arrayBuffer: async () => Buffer.from(payload),
+    });
+    assert.equal(outcome.status, 'imported');
+    const snap = doc.getSnapshot();
+    assert.equal(snap.notice, 'imported', `state v${stateVersion} must not report unreadable`);
+    assert.equal(snap.draft.source, '甲一。\n甲二。');
+    assert.equal(snap.draft.target, 'One.\nTwo.');
+    assert.equal(protectedParagraphs(snap.draft), 1, `state v${stateVersion} must preserve protected count`);
+    const saved = JSON.parse(doc.save().content);
+    assert.equal(saved.translation_state.units[0].record.confirmed, 'zh-en', `state v${stateVersion} must preserve confirmed direction`);
+    doc.dispose();
+  }
+});
+
+test('v3 long CRLF/CR segments rehash only verified raw segments so valid done records and confirmed choices survive while bad-hash records stay untrusted', async () => {
+  const seg0Src = `${'甲'.repeat(1300)}\r\n今汐。`;
+  const seg0Tgt = `${'a'.repeat(1300)}\r\nJinhsi.`;
+  const seg1Src = `${'乙'.repeat(1300)}\r声骸。`;
+  const seg1Tgt = `${'b'.repeat(1300)}\rEcho.`;
+  const rawSource = `${seg0Src}\r\n\r\n${seg1Src}`;
+  const rawTarget = `${seg0Tgt}\r\n\r\n${seg1Tgt}`;
+  const basis = JSON.parse(readFileSync(new URL('../contracts/manuscript-v3/valid-v3-all-parts.json', import.meta.url), 'utf8')).segments[1].basis;
+  const cand = { candidate_id: '1'.repeat(64), zh: '今汐', en: 'Jinhsi', category: 'character' };
+  const s0Start = 0, s0End = seg0Src.length;
+  const t0Start = 0, t0End = seg0Tgt.length;
+  const s1Start = seg0Src.length + 4, s1End = rawSource.length;
+  const t1Start = seg0Tgt.length + 4, t1End = rawTarget.length;
+  const termStart = 1302, termEnd = 1304; // '今汐' after 1300 '甲' + '\r\n'
+  const v3 = JSON.stringify({
+    format: WORKFILE_FORMAT_V3,
+    source: rawSource,
+    target: rawTarget,
+    direction: 'en',
+    alignments: null,
+    choices: [],
+    history: [],
+    semantic_decisions: [],
+    semantic_texts: [],
+    semantic_history: [],
+    segments: [
+      {
+        index: 0,
+        segmentation_version: 'segmentation-v1',
+        source_start: s0Start,
+        source_end: s0End,
+        target_start: t0Start,
+        target_end: t0End,
+        source_hash: sha256Hex(seg0Src),
+        target_hash: sha256Hex(seg0Tgt),
+        status: 'done',
+        direction: 'en',
+        alignment_input: 'automatic',
+        basis,
+        result: {
+          truncated: false,
+          evaluated: 1,
+          not_evaluated: 0,
+          findings: [{ verdict: 'verified_constraint', source: [termStart, termEnd], target: [1302, 1308], candidates: [cand], candidates_truncated: false }],
+        },
+        choices: [{ source_span: { start: termStart, end: termEnd, text: '今汐' }, choice: 'official_pair', candidate: cand, offered: [], confirmed: true }],
+      },
+      {
+        index: 1,
+        segmentation_version: 'segmentation-v1',
+        source_start: s1Start,
+        source_end: s1End,
+        target_start: t1Start,
+        target_end: t1End,
+        source_hash: 'f'.repeat(64), // intentionally wrong/stale hash: must NEVER be re-trusted!
+        target_hash: sha256Hex(seg1Tgt),
+        status: 'done',
+        direction: 'en',
+        alignment_input: 'automatic',
+        basis,
+        result: { truncated: false, evaluated: 1, not_evaluated: 0, findings: [] },
+        choices: [],
+      },
+    ],
+    segment_choice_history: [],
+    progress: { current: 0, completed: [0, 1] },
+  });
+
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({
+    name: 'long-v3-crlf.json',
+    size: Buffer.byteLength(v3),
+    arrayBuffer: async () => Buffer.from(v3),
+  });
+  assert.equal(outcome.status, 'imported');
+  const { long } = doc.getSnapshot().semantic;
+  assert.equal(long.records[0].status, 'done');
+  assert.equal(long.records[0].choices[0].confirmed, true);
+  assert.deepEqual(long.records[0].choices[0].source_span, { start: 1301, end: 1303, text: '今汐' });
+  assert.deepEqual(long.progress.completed, [0]);
+  // Segment 1 had a bad original hash: it must NOT be promoted to done.
+  assert.equal(long.records[1].status, 'pending');
   doc.dispose();
 });
 

@@ -96,7 +96,7 @@ import {
 } from './workbench-long-ops.ts';
 import type {
   Candidate, DocumentCheckpoint, Draft, ErrorState, ExportArtifact, Finding,
-  ImportFileLike, ImportOutcome, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
+  ImportFileLike, ImportOutcome, LineEnding, LongCtx, LongState, NoticeState, Pair, PairView, TranslationPart,
   ParagraphCut, PendingStructuredImport, PendingWorkfile, PromptReferenceCall, PromptReferenceEntryKind,
   PromptReferenceItem, PromptReferenceRecord, PromptReferencesData, Region, RunItem,
   RunKind, RunState, SemanticDecisionCommand, SemanticDecisionResult, SemanticState,
@@ -950,7 +950,7 @@ export class WorkbenchController {
   // ---- Document edits & choices ----
 
   edit(next: Draft, message: NoticeState = ''): void { editDraft(this.host, next, message); }
-  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
+  editText(side: 'source' | 'target', value: string, options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges } = {}): void { docEditText(this.host, side, value, options); }
   /** Stores the user's pick; null follows the source language. */
   setDirection(direction: 'en' | 'zh' | null): void {
     if (direction !== this.state.draft.direction) docSetDirection(this.host, direction);
