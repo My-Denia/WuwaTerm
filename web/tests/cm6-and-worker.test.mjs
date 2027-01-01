@@ -1,5 +1,6 @@
 import { changesOf, documentOf } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -412,7 +413,7 @@ test('idle checks skip proven text changes but verify possible matches and revie
   assert.equal(needsCanonicalCheck({ ...edit, draft: { ...edit.draft, target: '\ud800' } }, null, null, null), true);
 });
 
-test('createCanonicalComputer keeps small drafts off Worker (before and after Worker spawn) and falls back on async Worker error', async () => {
+test('createCanonicalComputer keeps small drafts off Worker (before and after Worker spawn) and falls back on async Worker error', async t => {
   const smallInput = {
     draft: { ...EMPTY_DRAFT, source: '今汐。', target: 'Jinhsi.' },
     choices: [],
@@ -428,21 +429,38 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
   let errorListener = null;
   let terminated = 0;
   let failNextPost = false;
+  // Connect the client to the actual worker entry point across a structured-clone boundary.
+  const originalSelf = globalThis.self;
+  t.after(() => {
+    if (originalSelf === undefined) delete globalThis.self;
+    else globalThis.self = originalSelf;
+  });
+  let receive;
+  let reply;
+  globalThis.self = {
+    addEventListener(type, fn) {
+      if (type === 'message') receive = fn;
+    },
+    postMessage(data) {
+      reply = structuredClone(data);
+      messageListener({ data: reply });
+    },
+  };
+  await import('../lib/canonical.worker.ts');
+  assert.equal(typeof receive, 'function');
   const mockWorker = {
     addEventListener(type, fn) {
       if (type === 'message') messageListener = fn;
       if (type === 'error') errorListener = fn;
     },
     postMessage(payload) {
-      if (payload instanceof WebAssembly.Module) return;
+      if (payload instanceof WebAssembly.Module) return receive({ data: structuredClone(payload) });
       posted += 1;
       if (failNextPost) {
         queueMicrotask(() => errorListener?.(new Event('error')));
         return;
       }
-      const { draft, choices, reports, semantic, basis, ...extras } = structuredClone(payload);
-      const canonical = canonicalOf(draft, choices, reports, semantic, basis, extras);
-      queueMicrotask(() => messageListener?.({ data: { id: payload.id, canonical } }));
+      void receive({ data: structuredClone(payload) });
     },
     terminate() {
       terminated += 1;
@@ -474,7 +492,12 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
   assert.equal(shouldOffloadCanonicalToWorker(largeInput), true);
   const expectedLarge = canonicalOf(largeInput.draft, largeInput.choices, largeInput.reports, largeInput.semantic, largeInput.basis);
   assert.notEqual(expectedLarge, null);
-  assert.equal((await computer.computeResult(largeInput)).canonical, expectedLarge);
+  const digest = createHash('sha256').update(expectedLarge).digest('hex');
+  assert.deepEqual(await computer.computeResult(largeInput), { canonical: expectedLarge, digest });
+  assert.deepEqual(reply, { id: 1, canonical: expectedLarge, digest, capExceeded: false });
+  const saved = JSON.parse(reply.canonical);
+  assert.equal(saved.source, largeInput.draft.source);
+  assert.equal(saved.target, largeInput.draft.target);
   assert.equal(spawned, 1);
   assert.equal(posted, 1);
 

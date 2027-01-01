@@ -516,22 +516,28 @@ def test_long_streams_reserve_slot_for_short_requests(sample_db, monkeypatch):
 
         async def run_long():
             async with aclosing(document_events(DocumentRequest(src2, False), acquire)) as evs:
-                async for _ in evs:
-                    pass
+                return [event async for event in evs if isinstance(event, (CompletedSegment, Complete))]
 
-        t1 = asyncio.create_task(run_long())
-        t2 = asyncio.create_task(run_long())
-        await asyncio.wait_for(long_started.wait(), timeout=2.0)
-        await asyncio.sleep(0.02)
+        tasks = [asyncio.create_task(run_long()) for _ in range(2)]
+        try:
+            await asyncio.wait_for(long_started.wait(), timeout=2.0)
+            await asyncio.sleep(0.02)
 
-        t0 = time.monotonic()
-        answer = await asyncio.wait_for(tr.translate_async("你好", to_chinese=False), timeout=1.0)
-        elapsed = time.monotonic() - t0
-        assert answer == "Short ok." and elapsed < 0.5
+            t0 = time.monotonic()
+            answer = await asyncio.wait_for(tr.translate_async("你好", to_chinese=False), timeout=1.0)
+            elapsed = time.monotonic() - t0
+            assert answer == "Short ok." and elapsed < 0.5
 
-        release.set()
-        await asyncio.gather(t1, t2)
-        await tr.aclose()
+            release.set()
+            for events in await asyncio.gather(*tasks):
+                assert events[-1] == Complete(1)
+                assert [(e.unit.index, e.done.target) for e in events[:-1]] == list(enumerate(tgt_groups[:2]))
+        finally:
+            release.set()
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            await tr.aclose()
 
     try:
         asyncio.run(scenario())

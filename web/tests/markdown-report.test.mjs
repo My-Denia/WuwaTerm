@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { isMarkdownReportExport, renderMarkdownReport, markdownStructure } from '../lib/markdown-report.ts';
+import { isMarkdownReportExport, renderMarkdownReport } from '../lib/markdown-report.ts';
+import { markdownStructure } from './helpers/markdown-structure.mjs';
 import { compareReports, makeChoice } from '../lib/manuscript.js';
 import { candidate, echo, fixture } from './fixtures/manuscript.mjs';
 import { msg } from '../lib/messages.ts';

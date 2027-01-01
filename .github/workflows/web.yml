@@ -213,12 +213,12 @@ jobs:
           PLAYWRIGHT_CACHE_HIT: ${{ steps.playwright-cache.outputs.cache-hit }}
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-playwright-chromium.sh"
       - uses: actions/download-artifact@v8
-        if: matrix.shard == 1
+        if: matrix.shard == 2
         with:
           name: local-workbench
           path: web/dist-local
       - run: node tests/helpers/local-workbench-smoke.mjs
-        if: matrix.shard == 1
+        if: matrix.shard == 2
       - name: Run browser tests (shard ${{ matrix.shard }}/3)
         run: npx playwright test --shard=${{ matrix.shard }}/3
         env:

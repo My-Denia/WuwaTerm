@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import json
 import logging
+import shutil
 import sqlite3
 from collections.abc import Sequence
 from contextlib import closing
@@ -109,6 +110,20 @@ def _build_synthetic_terms_db(
         )
         conn.commit()
     return compute_terms_db_revision(path)
+
+
+@pytest.fixture(scope="session")
+def _terms_template(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, str]:
+    path = tmp_path_factory.mktemp("knowledge") / "terms.db"
+    revision = _build_synthetic_terms_db(path)
+    path.chmod(0o444)
+    return path, revision
+
+
+@pytest.fixture
+def synthetic_terms(tmp_path: Path, _terms_template: tuple[Path, str]) -> tuple[Path, str]:
+    template, revision = _terms_template
+    return shutil.copyfile(template, tmp_path / template.name), revision
 
 
 def _build_synthetic_wutheringdata(root: Path) -> Path:
@@ -495,16 +510,11 @@ def _cand(
     )
 
 
-def _synthetic_kb(tmp_path: Path):
-    """The fixture tree, a terms.db built from it, and a knowledge.db bound to that revision.
-
-    Six tests opened with this exact stanza. The parts that must agree with each
-    other - the revision the knowledge.db records and the one a reader verifies
-    against - are exactly the parts a hand-copied stanza drifts on.
-    """
+@pytest.fixture
+def synthetic_kb(tmp_path: Path, synthetic_terms):
+    """A private data tree, dictionary and knowledge base bound to the same revision."""
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
+    terms_db, revision = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
@@ -550,19 +560,18 @@ def test_builder_entity_types_have_explicit_policies():
     assert not declared - ENTITY_TYPE_POLICIES.keys()
 
 
-def test_terms_db_revision_matches_lookup_identity(tmp_path: Path):
-    terms_db = tmp_path / "terms.db"
-    computed = _build_synthetic_terms_db(terms_db)
+def test_terms_db_revision_matches_lookup_identity(synthetic_terms):
+    terms_db, computed = synthetic_terms
     identity = TermService(terms_db).dictionary_identity()
     assert computed == identity.revision
 
 
-def test_kb_aliases_lock_eligible_check_constraint_and_candidate_isolation(tmp_path: Path):
+def test_kb_aliases_lock_eligible_check_constraint_and_candidate_isolation(synthetic_kb):
     # (a) Runtime isolation on DomainKnowledgeCandidate
     with pytest.raises(ValueError, match="lock_eligible must always be False"):
         _cand(lock_eligible=True)  # type: ignore[arg-type]
 
-    _data_dir, _terms_db, kb_path, revision = _synthetic_kb(tmp_path)
+    _data_dir, _terms_db, kb_path, revision = synthetic_kb
 
     # (a) SQLite hard CHECK(lock_eligible = 0) refuses both INSERT and UPDATE
     with closing(sqlite3.connect(kb_path)) as conn:
@@ -584,7 +593,7 @@ def test_kb_aliases_lock_eligible_check_constraint_and_candidate_isolation(tmp_p
             reader._conn.execute("DELETE FROM kb_aliases")
 
 
-def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
+def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path, synthetic_terms):
     # (b) Unit checks on dirty filter & markup cleaner
     assert is_dirty_text("dnt/内部测试")
     assert is_dirty_text("存在异常，如有疑问请联系官方客服")
@@ -600,8 +609,7 @@ def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
     assert clean_kb_text("dnt/should_drop") == ""
 
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    _build_synthetic_terms_db(terms_db)
+    terms_db, _ = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
 
     build_knowledge_database(
@@ -651,9 +659,9 @@ def test_dirty_data_filtering_and_markup_cleaning(tmp_path: Path):
         assert "term:850100" not in ids
 
 
-def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
+def test_terms_db_revision_tampering_fails_closed(synthetic_kb):
     # (c) Tampered terms_db_revision must fail-closed on both reader and verifier
-    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
+    data_dir, terms_db, kb_path, revision = synthetic_kb
 
     # Valid revision passes verification
     counts, metadata = verify_knowledge_database(kb_path, terms_db_path=terms_db)
@@ -679,9 +687,9 @@ def test_terms_db_revision_tampering_fails_closed(tmp_path: Path):
         verify_knowledge_database(kb_path, terms_db_path=terms_db)
 
 
-def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(tmp_path: Path):
+def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(synthetic_kb):
     # (d) 1-2 char short terms recalled via kb_short_ngrams; 香椿/臭椿/心情 strictly 0.0%
-    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
+    data_dir, terms_db, kb_path, revision = synthetic_kb
 
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
         # 2-char short term: 冷凝 -> Glacio
@@ -720,12 +728,11 @@ def test_short_ngram_recall_and_zero_false_injection_for_ordinary_words(tmp_path
             )
 
 
-def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path):
+def test_fts5_trigram_recall_and_te_anchor_aliases_and_relations(tmp_path: Path, synthetic_terms):
     # (e) FTS5 trigram >=3 scalar substring / superstring / alias recall
     # (f) <te href=TermId> official anchors generate kb_aliases & kb_relations
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
+    terms_db, revision = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
 
     stats = build_knowledge_database(
@@ -898,8 +905,8 @@ def test_translation_name_budget_in_running_prose():
         ) == DEFAULT_MAX_SCALARS
 
 
-def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
-    data_dir, terms_db, kb_path, revision = _synthetic_kb(tmp_path)
+def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path, synthetic_kb):
+    data_dir, terms_db, kb_path, revision = synthetic_kb
 
     assert verify_kb_main([str(kb_path), "--terms-db", str(terms_db)]) == 0
     assert (
@@ -934,7 +941,7 @@ def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path):
     assert entities and aliases and contexts and relations
 
 
-def test_edge_validation_and_error_paths(tmp_path: Path):
+def test_edge_validation_and_error_paths(tmp_path: Path, synthetic_terms):
     # DomainKnowledgeCandidate validation errors
     for overrides, pattern in (
         ({"entity_id": ""}, "non-empty"),
@@ -963,8 +970,7 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
 
     bad_schema_db = tmp_path / "bad_schema.db"
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
+    terms_db, rev = synthetic_terms
     build_knowledge_database(
         data_dir,
         bad_schema_db,
@@ -1028,7 +1034,7 @@ def test_edge_validation_and_error_paths(tmp_path: Path):
         extract_knowledge_records(no_textmap)
 
 
-def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
+def test_joint_single_char_and_locked_span_conflict_regression(synthetic_kb):
     # Finding 1a: "心大人今天心情很好" with locked "心大人" must not emit "心"
     hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
     assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
@@ -1065,7 +1071,7 @@ def test_joint_single_char_and_locked_span_conflict_regression(tmp_path: Path):
     assert [c.entity_id for c in kept] == ["area:900"]
 
     # End-to-end reader verification on "心大人今天心情很好"
-    _data_dir, _terms_db, kb_path, rev = _synthetic_kb(tmp_path)
+    _data_dir, _terms_db, kb_path, rev = synthetic_kb
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert not any(c.zh == "心" for c in reader.query("心大人今天心情很好", locked_surfaces=("心大人",)))
 
@@ -1091,7 +1097,7 @@ def test_a_lowercase_word_does_not_keep_an_alias_inside_a_complete_name():
     ] == ["talent:1404"]
 
 
-def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path):
+def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path, synthetic_terms):
     # Finding 2: querying "平复心情" matches context_gloss of 1-char CJK entity 心 (Hsin),
     # which must not bypass single-char ordinary_word filtering via surface="Hsin".
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
@@ -1111,8 +1117,7 @@ def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path
         rows.append({"Id": "FavorRoleInfo_1699_Info", "Content": text})
         _write_json(mt_path, rows)
 
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
+    terms_db, rev = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
@@ -1128,9 +1133,9 @@ def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path
         ), en_hits
 
 
-def test_long_input_tail_single_char_not_starved_by_bigrams(tmp_path: Path):
+def test_long_input_tail_single_char_not_starved_by_bigrams(synthetic_kb):
     # Finding 3: 144+ char Chinese input with >130 distinct bigrams before tail "心大人".
-    data_dir, terms_db, kb_path, rev = _synthetic_kb(tmp_path)
+    data_dir, terms_db, kb_path, rev = synthetic_kb
 
     # 150 distinct Chinese characters producing 149 distinct 2-char bigrams before "心大人".
     filler_chars = [chr(0x4E00 + i) for i in range(150) if chr(0x4E00 + i) not in {"心", "椿"}]
@@ -1149,12 +1154,11 @@ def test_long_input_tail_single_char_not_starved_by_bigrams(tmp_path: Path):
 
 
 def test_build_preserves_existing_db_on_failure_and_forbids_overwriting_terms_db(
-    tmp_path: Path,
+    tmp_path: Path, synthetic_terms,
 ):
     # Finding 4a: build failure must never delete or corrupt an existing knowledge.db.
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
+    terms_db, rev = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
 
     build_knowledge_database(
@@ -1194,7 +1198,7 @@ def test_build_preserves_existing_db_on_failure_and_forbids_overwriting_terms_db
 
 
 def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
-    tmp_path: Path,
+    tmp_path: Path, synthetic_terms,
 ):
     # Finding 5c: strict numeric href rejects truncated/alphanumeric IDs.
     assert extract_te_anchors(
@@ -1253,8 +1257,7 @@ def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
     _write_json(zh_mt, zh_rows)
     _write_json(en_mt, en_rows)
 
-    terms_db = tmp_path / "terms.db"
-    revision = _build_synthetic_terms_db(terms_db)
+    terms_db, revision = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
@@ -1293,11 +1296,10 @@ def test_weapon_reson_multi_weapon_edges_en_only_te_anchors_and_strict_href(
         )
 
 
-def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_path: Path):
+def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_path: Path, synthetic_terms):
     # Finding 6: emptying kb_fts_trigram or kb_short_ngrams must fail verification.
     data_dir = _build_synthetic_wutheringdata(tmp_path / "wutheringdata")
-    terms_db = tmp_path / "terms.db"
-    _build_synthetic_terms_db(terms_db)
+    terms_db, _ = synthetic_terms
     kb_path = tmp_path / "knowledge.db"
     build_knowledge_database(
         data_dir, kb_path, terms_db_path=terms_db, source_provenance=_provenance()
@@ -1338,9 +1340,9 @@ def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(tmp_pat
         assert reader.query("Blade", locked_surfaces=("Blade",)) == ()
 
 
-def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(tmp_path: Path):
+def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(tmp_path: Path, synthetic_kb):
     # Repro 2a: tampering 心's ngram_len from 1 to 2 must fail verification.
-    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
+    _data_dir, terms_db, kb_path, _rev = synthetic_kb
 
     bad_len_db = tmp_path / "bad_ngram_len.db"
     bad_len_db.write_bytes(kb_path.read_bytes())
@@ -3481,13 +3483,13 @@ def test_kb_metadata_fingerprint_and_stripped_v2_rejection(
 
 
 def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blocking(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, synthetic_kb, caplog: pytest.LogCaptureFixture
 ):
     """KnowledgeRuntime emits one sanitized warning on drifted builder metadata without blocking."""
     from wuwaterm.knowledge_runtime import KnowledgeRuntime
     from wuwaterm.lookup import TermService
 
-    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
+    _data_dir, terms_db, kb_path, _rev = synthetic_kb
     drifted_kb = tmp_path / "secret_dir_name" / "drifted.db"
     drifted_kb.parent.mkdir(parents=True)
     drifted_kb.write_bytes(kb_path.read_bytes())
@@ -3552,6 +3554,7 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
 )
 def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
     tmp_path: Path,
+    synthetic_kb,
     caplog: pytest.LogCaptureFixture,
     metadata_updates: dict[str, str],
     mismatched_fields: tuple[str, ...],
@@ -3561,7 +3564,7 @@ def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
     from wuwaterm.knowledge_runtime import KnowledgeRuntime
     from wuwaterm.lookup import TermService
 
-    _data_dir, terms_db, kb_path, _rev = _synthetic_kb(tmp_path)
+    _data_dir, terms_db, kb_path, _rev = synthetic_kb
     drifted_kb = tmp_path / "drifted.db"
     drifted_kb.write_bytes(kb_path.read_bytes())
     with closing(sqlite3.connect(drifted_kb)) as conn:
@@ -3763,7 +3766,7 @@ def test_fts_name_prefilter_matches_unfiltered_mixed_script_retrieval(
         assert "weapon:1" not in candidate_ids
 
 
-def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_path: Path):
+def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_path: Path, synthetic_terms):
     """Concurrent queries keep their own read handles across a reload, with no leak."""
     import gc
     import os
@@ -3774,8 +3777,7 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         KnowledgeUnavailableError,
     )
 
-    terms_db = tmp_path / "terms.db"
-    rev = _build_synthetic_terms_db(terms_db)
+    terms_db, rev = synthetic_terms
     kb_path, rev = _create_kb(
         tmp_path,
         "concurrent_kb.db",
@@ -3991,7 +3993,8 @@ def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_t
     assert {c.entity_id for c in prompt_path.candidates} == {"resonator:1311"}
 
 
-def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:
+@pytest.fixture
+def exploration_tool_kb(tmp_path: Path, synthetic_terms) -> tuple[Path, Path, str, Path]:
     """Synthetic KB whose TextMaps also carry ExploreTools_<n>_Name keys.
 
     Admitted: clean pairs, an exact duplicate pair under a second key, and
@@ -4055,8 +4058,7 @@ def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:
         rows.extend({"Id": key, "Content": value} for key, value in extra.items())
         _write_json(path, rows)
 
-    terms_db = tmp_path / "terms-exploration.db"
-    _build_synthetic_terms_db(terms_db)
+    terms_db, _ = synthetic_terms
     with closing(connect(terms_db)) as conn:
         conn.executemany(
             "INSERT INTO terms(category, source_file, source_id, text_key, zh, en, "
@@ -4080,8 +4082,8 @@ def _exploration_tool_kb(tmp_path: Path) -> tuple[Path, Path, str, Path]:
     return kb_path, terms_db, revision, data_dir
 
 
-def test_exploration_tool_extraction_filters_conflicts_and_dedupes(tmp_path: Path):
-    kb_path, terms_db, revision, data_dir = _exploration_tool_kb(tmp_path)
+def test_exploration_tool_extraction_filters_conflicts_and_dedupes(tmp_path: Path, exploration_tool_kb):
+    kb_path, terms_db, revision, data_dir = exploration_tool_kb
 
     with closing(sqlite3.connect(kb_path)) as conn:
         conn.row_factory = sqlite3.Row
@@ -4153,8 +4155,8 @@ def test_exploration_tool_extraction_filters_conflicts_and_dedupes(tmp_path: Pat
         ).fetchone()[0] == 0
 
 
-def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Path):
-    kb_path, _terms_db, revision, _data_dir = _exploration_tool_kb(tmp_path)
+def test_exploration_tool_exact_soft_path_and_generic_surface_gate(tmp_path: Path, exploration_tool_kb):
+    kb_path, _terms_db, revision, _data_dir = exploration_tool_kb
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=revision) as reader:
         heart = reader.query_with_evidence("鸣潮里先约随心频道 Heart Radio Channel 怎么开启？")
         heart_hits = [h for h in heart if h.entity_id == "exploration_tool:9001"]
@@ -4470,7 +4472,7 @@ def _write_structured_wutheringdata(root: Path) -> Path:
     return root
 
 
-def test_combat_clone_does_not_compete_with_resonator_in_translation(tmp_path: Path):
+def test_combat_clone_does_not_compete_with_resonator_in_translation(tmp_path: Path, synthetic_terms):
     from wuwaterm.knowledge_runtime import KnowledgeRuntime
     from wuwaterm.lookup import TermService
 
@@ -4479,8 +4481,7 @@ def test_combat_clone_does_not_compete_with_resonator_in_translation(tmp_path: P
     roles = json.loads(path.read_text(encoding="utf-8"))
     roles.append({"Id": 1000, "RoleType": 2, "Name": "RoleInfo_1001_Name"})
     _write_json(path, roles)
-    terms = tmp_path / "terms.db"
-    _build_synthetic_terms_db(terms)
+    terms, _ = synthetic_terms
     kb = tmp_path / "structured.db"
     build_knowledge_database(root, kb, terms_db_path=terms, source_provenance=_provenance())
 
@@ -4817,10 +4818,10 @@ def test_prompt_budget_is_spent_after_collisions(tmp_path: Path):
         assert [c.entity_id for c in selected] == [raw[8].entity_id]
 
 
-def test_atomic_facts_exact_names_and_prompt_admission(tmp_path: Path):
+def test_atomic_facts_exact_names_and_prompt_admission(synthetic_kb):
     from wuwaterm.application import build_translator
 
-    root, terms, db, revision = _synthetic_kb(tmp_path)
+    root, terms, db, revision = synthetic_kb
     with KnowledgeBaseReader(db, expected_terms_db_revision=revision) as reader:
         before = reader.entity_count()
     role_path = root / "BinData/role/roleinfo.json"
@@ -4905,8 +4906,8 @@ def test_atomic_facts_exact_names_and_prompt_admission(tmp_path: Path):
         translator.close_knowledge_reader()
 
 
-def test_pre_atomic_database_still_reads_without_facts(tmp_path: Path):
-    _, _, db, revision = _synthetic_kb(tmp_path)
+def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
+    _, _, db, revision = synthetic_kb
     with closing(sqlite3.connect(db)) as conn:
         conn.execute("DROP TABLE kb_atomic_anchors")
         conn.execute("DROP TABLE kb_atomic_facts")

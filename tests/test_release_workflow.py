@@ -558,7 +558,7 @@ def test_core_bundle_jobs_freeze_the_release_wheels():
         assert "--workbench" in runs
 
 
-def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
+def test_image_jobs_reuse_the_prebuilt_kernel_wheel(tmp_path):
     jobs = _workflow_config()["jobs"]
     # Upload side: the artifact root is flat (wheel + sidecar), which the
     # docker leg guarantees by flattening dist-native/wheels/ first. A
@@ -578,6 +578,9 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
     legs = jobs["native-wheels"]["strategy"]["matrix"]["include"]
     abi3_artifact = next(leg["artifact"] for leg in legs if leg["label"] == "linux-abi3")
     assert abi3_artifact == "native-wheel-linux-abi3"
+    # Capture buildx argv after Bash expands the real target and context arguments.
+    _write_exe(tmp_path / "docker", "#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv[1:]))\n")
+    _write_exe(tmp_path / "jq", "#!/bin/sh\necho fixture\n")
     for job in ("images", "push-images"):
         downloads = [
             (step.get("with", {}).get("name"), step.get("with", {}).get("path"))
@@ -590,7 +593,19 @@ def test_image_jobs_reuse_the_prebuilt_kernel_wheel():
         assert "cd prebuilt-wheel" in runs
         assert "sha256sum -c *.sha256" in runs
         assert 'cp ./*.whl "$RUNNER_TEMP/prebuilt/wheels/"' in runs
-        assert "--build-context" in runs and "kernel-wheel=${RUNNER_TEMP}/prebuilt" in runs
+        build = next(step["run"] for step in jobs[job]["steps"] if "docker buildx build" in step.get("run", ""))
+        result = _bash(
+            tmp_path,
+            build,
+            RUNNER_TEMP=str(tmp_path), SOURCE_COMMIT="a" * 40, VERSION="1.0.0", BUILT_UTC="now",
+            GITHUB_OUTPUT="output", GITHUB_STEP_SUMMARY="summary",
+        )
+        assert result.returncode == 0, result.stderr
+        builds = [json.loads(line) for line in result.stdout.splitlines()]
+        assert all(args[:2] == ["buildx", "build"] for args in builds)
+        assert sorted(args[args.index("--target") + 1] for args in builds) == ["builder", "runtime"]
+        for args in builds:
+            assert args[args.index("--build-context") + 1] == f"kernel-wheel={tmp_path}/prebuilt"
     assemble_runs = "\n".join(step.get("run", "") for step in jobs["assemble"]["steps"])
     assert "cp native/linux-abi3/*.whl" in assemble_runs
     assert "native/linux-abi3/wheels" not in assemble_runs

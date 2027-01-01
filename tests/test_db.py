@@ -24,8 +24,8 @@ from scripts import verify_db as verify_db_module
 ROOT = Path(__file__).resolve().parents[1]
 
 
-@pytest.fixture()
-def verified_db(tmp_path):
+@pytest.fixture(scope="session")
+def _verified_template(tmp_path_factory):
     profile = get_source_profile("arikatsu")
     provenance = SourceProvenance(
         profile=profile.name,
@@ -62,14 +62,20 @@ def verified_db(tmp_path):
             start=1,
         )
     ]
-    path = tmp_path / "terms.candidate.db"
+    path = tmp_path_factory.mktemp("verified") / "terms.candidate.db"
     create_database(
         path,
         records,
         source_profile=profile,
         source_provenance=provenance,
     )
+    path.chmod(0o444)
     return path
+
+
+@pytest.fixture
+def verified_db(tmp_path, _verified_template):
+    return shutil.copyfile(_verified_template, tmp_path / _verified_template.name)
 
 
 def _verify(path: Path, *args: str, interpreter_flags: tuple[str, ...] = ()) -> subprocess.CompletedProcess[str]:

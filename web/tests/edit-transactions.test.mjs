@@ -542,6 +542,63 @@ test('52 typed characters use one native step and pending imports release their 
   assert.throws(() => restored.unitStats(), /freed/);
 });
 
+test('switching files keeps a full journal without replaying it and restores the exact protected revision', async t => {
+  const file = readFileSync(new URL('../contracts/manuscript-v6/valid-v6-protected.json', import.meta.url));
+  const doc = createWorkbenchController({ initialMode: 'manuscript' });
+  assert.equal((await doc.importFile({
+    name: 'protected.json', size: file.length, arrayBuffer: async () => Uint8Array.from(file).buffer,
+  })).status, 'imported');
+  const base = doc.getSnapshot().draft.source;
+  const current = () => documentOf(doc.getSnapshot().draft);
+  const first = current().session;
+  for (let i = 1; i <= MAX_UNDO; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
+  const saved = doc.save().content;
+  assert.ok(JSON.parse(saved).paragraph_protection.length);
+  const save = t.mock.method(first, 'saveStateJson');
+  const undo = t.mock.method(first, 'undoTo');
+  load(doc, { source: 'Other', target: '', direction: null, alignments: null });
+  assert.equal(doc.getSnapshot().history.length, MAX_UNDO);
+  assert.equal(save.mock.callCount(), 0);
+  assert.equal(undo.mock.callCount(), 0);
+  const other = current().session;
+  doc.undo();
+  assert.equal(current().session, first);
+  assert.equal(doc.save().content, saved);
+  assert.throws(() => other.unitStats(), /freed/);
+  for (let i = MAX_UNDO - 1; i > 0; i--) {
+    doc.undo();
+    assert.equal(current().query({ op: 'text', side: 'source' }), base + '!'.repeat(i));
+  }
+  for (let i = 1; i < MAX_UNDO; i++) assert.equal(doc.redo(), true);
+  assert.equal(doc.save().content, saved);
+  assert.equal(doc.redo(), true);
+  assert.equal(doc.getSnapshot().draft.source, 'Other');
+  doc.dispose();
+  assert.throws(() => first.unitStats(), /freed/);
+});
+
+test('only one inactive journal survives and discarding redo releases it', () => {
+  const { doc } = loaded({ source: 'A', target: '', direction: null, alignments: null });
+  const edit = (base, count) => {
+    for (let i = 1; i <= count; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
+    return documentOf(doc.getSnapshot().draft).session;
+  };
+  const a = edit('A', 2);
+  const saved = doc.save().content;
+  load(doc, { source: 'B', target: '', direction: null, alignments: null });
+  const b = edit('B', 3);
+  load(doc, { source: 'C', target: '', direction: null, alignments: null });
+  assert.throws(() => a.unitStats(), /freed/);
+  doc.undo();
+  assert.equal(documentOf(doc.getSnapshot().draft).session, b);
+  for (let i = 0; i < 4; i++) doc.undo();
+  assert.equal(doc.save().content, saved);
+  doc.editText('source', 'A?');
+  assert.equal(doc.redo(), false);
+  assert.throws(() => b.unitStats(), /freed/);
+  doc.dispose();
+});
+
 test('typing at the end of a packed unit invalidates its window without reading the other pages', t => {
   const units = Array.from({ length: 3200 }, (_, i) => ({
     start: 3 * i, end: 3 * i + 2, left: 3 * i, right: 3 * i + 2, drafted: true,

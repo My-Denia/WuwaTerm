@@ -1139,7 +1139,7 @@ jobs:
           output_flag=--load
 
           # The build labels and Dockerfile revision use the same source commit.
-          # The runtime target reuses the sha256-verified abi3 wheel from
+          # Both image targets reuse the sha256-verified abi3 wheel from
           # native-wheels by overriding the kernel-wheel stage; a plain build
           # without that context still compiles the wheel from source.
           build_one() {
@@ -1147,17 +1147,13 @@ jobs:
             image="$2"
             metafile="$3"
             tag_args=()
-            context_args=()
-            if [ "$target" = "runtime" ]; then
-              context_args+=(--build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt")
-            fi
             for t in "${tag_values[@]}"; do
               tag_args+=(--tag "$image:$t")
             done
             docker buildx build \
               --file deploy/Dockerfile \
               --target "$target" \
-              "${context_args[@]}" \
+              --build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.source=https://github.com/My-Denia/WuwaTerm" \
               --label "org.opencontainers.image.version=$VERSION" \
@@ -1259,24 +1255,20 @@ jobs:
           tag_list="$(IFS=,; echo "${tag_values[*]}")"
 
           # Same labels, same build arg, same commit as the build job above,
-          # and for the runtime target the same sha256-verified prebuilt
+          # and the same sha256-verified prebuilt
           # kernel wheel, so Rust is compiled once per release run.
           push_one() {
             target="$1"
             image="$2"
             metafile="$3"
             tag_args=()
-            context_args=()
-            if [ "$target" = "runtime" ]; then
-              context_args+=(--build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt")
-            fi
             for t in "${tag_values[@]}"; do
               tag_args+=(--tag "$image:$t")
             done
             docker buildx build \
               --file deploy/Dockerfile \
               --target "$target" \
-              "${context_args[@]}" \
+              --build-context "kernel-wheel=${RUNNER_TEMP}/prebuilt" \
               --build-arg "SOURCE_COMMIT=$SOURCE_COMMIT" \
               --label "org.opencontainers.image.source=https://github.com/My-Denia/WuwaTerm" \
               --label "org.opencontainers.image.version=$VERSION" \
