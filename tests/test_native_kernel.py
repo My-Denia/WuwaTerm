@@ -360,6 +360,14 @@ def test_manuscript_session_typed_operations_and_state_roundtrip() -> None:
     saved = session.save_state_json(False)
     restored = kernel.ManuscriptSession.from_v8_state("2" * 32, "甲乙🌙", "", saved)
     assert restored.save_state_json(False) == saved
+    decision = restored.mark_step()
+    assert decision["tx_id"] == decision["step_id"] == 1
+    assert decision["can_undo"] is True and decision["can_redo"] is False
+    assert decision["evicted_tx_ids"] == [] and decision["splices"] == []
+    undone = restored.undo()
+    assert undone["tx_id"] == decision["tx_id"] and undone["can_redo"] is True
+    assert restored.mark_step()["truncated_tx_ids"] == [decision["tx_id"]]
+    assert restored.save_state_json(False) == saved
 
 
 def test_manuscript_session_delivery_hints_follow_edits() -> None:
