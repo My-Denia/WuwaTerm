@@ -11,6 +11,7 @@ import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
 import { groupWrites, land, offsets, query, strip, type DoneRow, type HistoryGroup, type ManuscriptStep, type Plan } from './ownership.ts';
+import { scalarLength, scalarSlice } from './text-offsets.js';
 import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -32,13 +33,11 @@ import type {
   TmRunReceipt,
 } from './workbench-model.ts';
 import {
-  chars,
   emptyPromptReferencesData,
   isRunActive,
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
-  slice,
   type TranslateRunPlan,
   type WorkbenchHost,
 } from './workbench-store.ts';
@@ -60,9 +59,9 @@ export function buildTranslatePlan(
     const total = segmentText(d.source).length;
     return total ? { plan: { ...run, kind: 'blank', expectedTarget: '' }, total } : null;
   }
-  const source = chars(d.source);
+  const source = offsets(d.source);
   const total = current.pending
-    .reduce((sum, range) => sum + segmentText(slice(source, range.start, range.end)).length, 0);
+    .reduce((sum, range) => sum + segmentText(scalarSlice(source, range.start, range.end)).length, 0);
   return total ? { plan: { ...run, kind: 'resume' }, total } : null;
 }
 
@@ -168,7 +167,7 @@ function documentChoices(host: WorkbenchHost, draft: Draft, semantic: SemanticSt
     add(item.span.start, item.span.end, item.choice, item.choice === 'not_a_term' ? null : item.rendering);
   }
   if (semantic.long.records.some(record => record?.choices.length)) {
-    const source = chars(draft.source);
+    const source = offsets(draft.source);
     const segments = segmentInputs(draft).items;
     semantic.long.records.forEach((record, index) => {
       const offset = segments[index]?.pair.source.core_start;
@@ -176,7 +175,7 @@ function documentChoices(host: WorkbenchHost, draft: Draft, semantic: SemanticSt
       for (const choice of record?.choices ?? []) {
         const start = offset + choice.source_span.start;
         const end = offset + choice.source_span.end;
-        if (slice(source, start, end) !== choice.source_span.text) continue;
+        if (scalarSlice(source, start, end) !== choice.source_span.text) continue;
         const rendering = directionOf(draft) === 'en' ? choice.candidate?.en : choice.candidate?.zh;
         add(start, end, choice.choice, choice.choice === 'not_a_term' ? null : rendering ?? null);
       }
@@ -226,7 +225,7 @@ const DOCUMENT_SOURCE_LIMIT = 200_000;
  * proxy then answers with the reason.
  */
 export async function documentBlocker(host: WorkbenchHost, source: string): Promise<'document_too_long' | 'document_translation_unavailable' | null> {
-  if (source.length > DOCUMENT_SOURCE_LIMIT && chars(source).length > DOCUMENT_SOURCE_LIMIT) return 'document_too_long';
+  if (source.length > DOCUMENT_SOURCE_LIMIT && scalarLength(source) > DOCUMENT_SOURCE_LIMIT) return 'document_too_long';
   const known = host.getState().capabilities ?? await host.rt.capabilitiesPromise?.catch(() => null) ?? null;
   // An empty list is a failed capability read, not an old Core: the request goes out and the proxy asks Core itself.
   return !known?.length || known.includes(CAPABILITY_DOCUMENT_TRANSLATION) ? null : 'document_translation_unavailable';
@@ -332,7 +331,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const { source: [a], at, over } = result;
     // The placement decision already knows which occurrence was written, even when several read alike.
     // The kernel verified the live slice against these exact sent coordinates.
-    const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
+    const raw = scalarSlice(sentOffsets, segStart, segEnd);
     const sourceCore = strip(raw);
     const start = a + raw.indexOf(sourceCore);
     const unitCore = { start, end: start + offsets(sourceCore).length };
@@ -659,8 +658,8 @@ async function startIncrementalTmTranslateRun(
         && top.matchKind === TM_MATCH_CONTEXT_EXACT
         && top.freshness === TM_FRESHNESS_VERIFIED
         && segmentParagraphs(top.entry.target_text).length === 1
-        && chars(unit.sourceText).length <= SEGMENT_LIMIT
-        && chars(top.entry.target_text).length <= SEGMENT_LIMIT
+        && scalarLength(unit.sourceText) <= SEGMENT_LIMIT
+        && scalarLength(top.entry.target_text) <= SEGMENT_LIMIT
       ) {
         reusedUnits.push({ ...unit, targetText: top.entry.target_text });
       } else if (top !== null) {
@@ -697,9 +696,9 @@ async function startIncrementalTmTranslateRun(
         for (const unit of reusedUnits) demotedSet.add(unit.segmentIndex);
       } else {
         const trimCore = (value: string) => {
-          const list = chars(value);
+          const list = Array.from(value);
           const [cs, ce] = core(list, 0, list.length);
-          return slice(list, cs, ce);
+          return list.slice(cs, ce).join('');
         };
         const checkItems: { id: string; key: string; source: string; target: string; segmentIndex?: number }[] = [];
         for (const unit of reusedUnits) {

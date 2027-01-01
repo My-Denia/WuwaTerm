@@ -31,6 +31,8 @@ import { sha256Hex, sha256HexAsync } from './review-report.js';
  * @typedef {import('./workbench-model.ts').Span} Span
  * @typedef {import('./workbench-model.ts').Verdict} Verdict
  * @typedef {import('./long-review.ts').HistoryEntry} HistoryEntry
+ * @typedef {import('./long-review.ts').CompactFinding} CompactFinding
+ * @typedef {import('./long-review.ts').CompactResult} CompactResult
  * @typedef {import('./long-review.ts').RuntimeRecord} RuntimeRecord
  * @typedef {RuntimeRecord & import('./workbench-model.ts').SegmentRange} SavedRecord
  * @typedef {{
@@ -924,31 +926,32 @@ export function semanticPartsOf(parsed) {
 // The v3 parts are rebuilt from these whitelists in the SPEC key order, so neither the input key order nor a caller's runtime fields
 // (a cached report, bookkeeping) reach the file.
 /** @param {Span} s */
-const orderSpan = s => ({ start: s.start, end: s.end, text: s.text });
-/** @param {Record<string, any>} b */
-const orderBasis = b => ({
+export const orderSpan = s => ({ start: s.start, end: s.end, text: s.text });
+/** @param {Record<string, any>} b @returns {import('./workbench-model.ts').Basis} */
+export const orderBasis = b => ({
   rule_version: b.rule_version,
   dictionary: { schema_version: b.dictionary.schema_version, source_commit: b.dictionary.source_commit, term_count: b.dictionary.term_count, revision: b.dictionary.revision },
   matcher_revision: b.matcher_revision,
 });
-/** @param {Record<string, any> | null} c */
-const orderCandidate = c => (c === null ? null : { candidate_id: c.candidate_id, zh: c.zh, en: c.en, category: c.category });
-/** @param {Record<string, any>} c */
-const orderChoice = c => ({
+/** @param {Record<string, any> | null} c @returns {import('./long-review.ts').Candidate | null} */
+export const orderCandidate = c => (c === null ? null : { candidate_id: c.candidate_id, zh: c.zh, en: c.en, category: c.category });
+/** @param {Record<string, any>} c @returns {import('./long-review.ts').Choice} */
+export const orderChoice = c => ({
   source_span: orderSpan(c.source_span), choice: c.choice, candidate: orderCandidate(c.candidate), offered: [...c.offered], confirmed: c.confirmed,
 });
-/** @param {Record<string, any>} c */
-const orderHistoryEntry = c => ({
+/** @param {HistoryEntry} c @returns {HistoryEntry} */
+export const orderHistoryEntry = c => ({
   source_hash: c.source_hash, source_span: orderSpan(c.source_span), choice: c.choice, candidate: orderCandidate(c.candidate), offered: [...c.offered],
 });
-/** @param {Record<string, any>} f */
-const orderFinding = f => ({
-  verdict: f.verdict, source: [...f.source], target: f.target === null ? null : [...f.target], candidates: f.candidates.map(orderCandidate),
+/** @param {CompactFinding} f @returns {CompactFinding} */
+export const orderFinding = f => ({
+  verdict: f.verdict, source: [...f.source], target: f.target === null ? null : [...f.target],
+  candidates: f.candidates.map(c => /** @type {import('./long-review.ts').Candidate} */ (orderCandidate(c))),
   candidates_truncated: f.candidates_truncated,
-  ...(f.reason === undefined ? {} : { reason: f.reason }),
+  ...(Object.hasOwn(f, 'reason') && f.reason !== undefined ? { reason: f.reason } : {}),
 });
-/** @param {Record<string, any>} r */
-const orderResult = r => ({ truncated: r.truncated, evaluated: r.evaluated, not_evaluated: r.not_evaluated, findings: r.findings.map(orderFinding) });
+/** @param {CompactResult} r @returns {CompactResult} */
+export const orderResult = r => ({ truncated: r.truncated, evaluated: r.evaluated, not_evaluated: r.not_evaluated, findings: r.findings.map(orderFinding) });
 /** @param {Record<string, any>} r */
 const orderRecord = r => ({
   index: r.index, segmentation_version: r.segmentation_version, source_start: r.source_start, source_end: r.source_end,

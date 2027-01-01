@@ -59,7 +59,8 @@ import type {
   Decision, Draft, ParagraphCut, Region, SemanticDecisionCommand, SemanticDecisionResult,
   SemanticState, Span, Splice, TermCandidateRef, TermFindingRef, TermOccurrenceAction,
 } from './workbench-model.ts';
-import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
+import { offsets, scalarLength, scalarSlice, sliceEquals } from './text-offsets.js';
+import type { WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
 import { groupWrites, query, type ManuscriptStep } from './ownership.ts';
@@ -243,14 +244,14 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
     applied = replacement;
   } else if (command.kind === 'adjusted') {
     const range = placed.live.suggestion_span ?? placed.live.target_span;
-    if (!range || !command.text.trim() || chars(command.text).length > 2000 || !sliceEquals(startDraft.target, range)) {
+    if (!range || !command.text.trim() || scalarLength(command.text) > 2000 || !sliceEquals(startDraft.target, range)) {
       host.commit({ semantic: x => x, notice: 'sem:needsReconfirm', remember: false });
       return { applied: false, reason: 'needs_reconfirm' };
     }
-    const tc = chars(startDraft.target);
+    const tc = offsets(startDraft.target);
     spliceStart = range.start;
     spliceEnd = range.end;
-    nextTarget = slice(tc, 0, range.start) + command.text + slice(tc, range.end, tc.length);
+    nextTarget = scalarSlice(tc, 0, range.start) + command.text + scalarSlice(tc, range.end, tc.length);
     applied = command.text;
   }
 
@@ -277,7 +278,7 @@ export async function applySemanticDecision(host: WorkbenchHost, command: Semant
     return { applied: false, reason: 'decision_limit' };
   }
 
-  const appliedLen = applied === null ? 0 : chars(applied).length;
+  const appliedLen = applied === null ? 0 : scalarLength(applied);
   const nextDraft = nextTarget === null
     ? undefined
     : {
@@ -419,7 +420,7 @@ export function reviseSegmentText(host: WorkbenchHost, index: number, expectedBa
   const targetSplice = {
     start: item.range.target_start,
     oldEnd: item.range.target_end,
-    newEnd: scalarOffset(item.range.target_start + chars(nextText).length),
+    newEnd: scalarOffset(item.range.target_start + scalarLength(nextText)),
   };
   const nextDraft = { ...d, target: out.target, alignments: null };
   host.commit({
@@ -560,7 +561,7 @@ export async function previewConsistencyFix(
       let cursor = 0;
       for (const patch of patches) {
         const start = patch.docSpan.start + delta;
-        const end = start + chars(patch.replacement).length;
+        const end = start + scalarLength(patch.replacement);
         delta += end - start - (patch.docSpan.end - patch.docSpan.start);
         while (cursor < items.length && items[cursor].range.target_end <= start) cursor++;
         for (let i = cursor; i < items.length && items[i].range.target_start < end; i++) {

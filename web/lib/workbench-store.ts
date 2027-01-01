@@ -134,10 +134,6 @@ export const detectEol = (text: string): LineEnding => (text.includes('\r\n') ? 
 export const toLf = (text: string): string => (text.indexOf('\r') === -1 ? text : text.replace(/\r\n?/g, '\n'));
 export const applyEol = (text: string, eol: LineEnding): string => (eol === '\r\n' ? text.replace(/\n/g, '\r\n') : text);
 
-export const chars = (text: string) => Array.from(text);
-export const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
-export const sliceEquals = (text: string, span: Span | null) => !!span && slice(chars(text), span.start, span.end) === span.text;
-
 export type SavedManuscript = { state: object; protection?: object[] };
 export type Replacement = Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'semantic' | 'formatEnvelope'
   | 'entityProfiles' | 'reports' | 'structuredFormat' | 'importedCanonical' | 'downloadedCanonical' | 'sourceEol' | 'targetEol' | 'quickReply'> & {

@@ -97,13 +97,7 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
     history: [{ source: rawSource, target: rawTarget, direction: 'en', alignments, report, resolutions: [] }],
   });
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  const outcome = await doc.importFile({
-    name: 'legacy-crlf.json',
-    size: Buffer.byteLength(workfile),
-    arrayBuffer: async () => Buffer.from(workfile),
-  });
-  assert.equal(outcome.status, 'imported');
+  const doc = await openWorkfile('legacy-crlf.json', workfile);
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.source, '  😀前\n今汐。\n声骸。  ');
   assert.equal(snap.draft.target, ' 😀prefix\nJinhsi.\nEcho. ');
@@ -141,12 +135,7 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
     [['今汐', 'Jinhsi'], ['声骸', 'Echo']],
   );
   // Reopening the saved LF workfile reproduces the exact same 2 paired + 3 pending units.
-  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened.importFile({
-    name: 'reopened.json',
-    size: Buffer.byteLength(savedStr),
-    arrayBuffer: async () => Buffer.from(savedStr),
-  })).status, 'imported');
+  const reopened = await openWorkfile('reopened.json', savedStr);
   const reopenedMem = projection(reopened.getSnapshot().draft).query({ op: 'memory' });
   assert.equal(reopenedMem.filter(u => u.target !== null).length, 2);
   assert.equal(reopenedMem.filter(u => u.target === null).length, 3);
@@ -154,89 +143,74 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
   doc.dispose();
 });
 
-test('v2 CRLF workfile remaps semantic_history issues/suggestions/revisions and semantic_decisions so save() succeeds and ignored decisions carry', async () => {
-  const rawSource = '甲一。\r\n\r\n甲二。';
-  const rawTarget = 'One.\r\n\r\nTwo.';
-  const rawSrcRev = sha256Hex(rawSource);
-  const rawTgtRev = sha256Hex(rawTarget);
-  const sourceSpan = { start: 7, end: 10, text: '甲二。' };
-  const targetSpan = { start: 8, end: 12, text: 'Two.' };
-  const issueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, sourceSpan, targetSpan);
-  const dictRev = 'a'.repeat(64);
-  const matchRev = 'b'.repeat(64);
-  const fingerprint = 'c'.repeat(32);
+async function openWorkfile(name, text) {
+  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
+  const outcome = await doc.importFile({ name, size: Buffer.byteLength(text), arrayBuffer: async () => Buffer.from(text) });
+  assert.equal(outcome.status, 'imported');
+  return doc;
+}
+
+// Keep the raw and LF locations explicit, independent of the migration code.
+async function semanticWorkfile({ historical, live, revised = false, otherParagraph = false, report = true }) {
+  const source = '甲一。\r\n\r\n甲二。';
+  const target = revised ? 'first\r\n\r\nsecond' : 'One.\r\n\r\nTwo.';
+  const lfSource = '甲一。\n\n甲二。';
+  const lfTarget = revised ? 'first\n\nsecond' : 'One.\n\nTwo.';
+  const lfSrcRev = sha256Hex(lfSource), lfTgtRev = sha256Hex(lfTarget);
+  const basis = {
+    review_version: 'semantic-review-v1',
+    term_basis: { dictionary_revision: 'a'.repeat(64), matcher_revision: 'b'.repeat(64) },
+  };
+  const fingerprint = (otherParagraph || !report ? 'd' : 'c').repeat(32);
+  async function occurrence(src, tgt, source_span, target_span, fp = fingerprint) {
+    const source_revision = sha256Hex(src), target_revision = sha256Hex(tgt);
+    const issue_id = await semanticIssueId('meaning_shift', source_revision, target_revision, source_span, target_span);
+    return { issue_id, fingerprint: fp, category: 'meaning_shift', segment_index: 0,
+      source_revision, target_revision, source_span, target_span };
+  }
+  const raw = await occurrence(source, target, { start: 7, end: 10, text: '甲二。' },
+    revised ? { start: 9, end: 15, text: 'second' } : { start: 8, end: 12, text: 'Two.' });
+  const lf = await occurrence(lfSource, lfTarget, { start: 5, end: 8, text: '甲二。' },
+    revised ? { start: 7, end: 13, text: 'second' } : { start: 6, end: 10, text: 'Two.' });
+  const decisions = [];
+  function add(location, decision, applied = revised ? 'second' : 'Second.') {
+    decisions.push({ ...location, decision, applied_text: decision === 'ignored' ? null : applied, basis });
+  }
+  if (otherParagraph) {
+    add(await occurrence(lfSource, lfTarget, { start: 0, end: 3, text: '甲一。' },
+      { start: 0, end: 5, text: 'first' }, 'c'.repeat(32)), 'accepted', 'first');
+  }
+  if (historical) add(lf, historical);
+  if (live) add(raw, live);
   const v2 = JSON.stringify({
-    format: WORKFILE_FORMAT_V2,
-    source: rawSource,
-    target: rawTarget,
-    direction: 'en',
-    alignments: null,
-    choices: [],
-    history: [],
-    semantic_decisions: [{
-      issue_id: issueId,
-      fingerprint,
-      category: 'meaning_shift',
-      segment_index: 0,
-      source_revision: rawSrcRev,
-      target_revision: rawTgtRev,
-      source_span: sourceSpan,
-      target_span: targetSpan,
-      decision: 'ignored',
-      applied_text: null,
-      basis: { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } },
-    }],
-    semantic_texts: [],
-    semantic_history: [{
-      source: rawSource,
-      target: rawTarget,
-      direction: 'en',
+    format: WORKFILE_FORMAT_V2, source, target, direction: 'en', alignments: null, choices: [], history: [],
+    semantic_decisions: decisions,
+    semantic_texts: historical ? [{ revision: lfSrcRev, text: lfSource }, { revision: lfTgtRev, text: lfTarget }] : [],
+    semantic_history: report ? [{
+      source, target, direction: 'en',
       segments: [{
-        segment_index: 0,
-        source_start: 0,
-        source_end: rawSource.length,
-        target_start: 0,
-        target_end: rawTarget.length,
+        segment_index: 0, source_start: 0, source_end: source.length, target_start: 0, target_end: target.length,
         report: {
-          request_id: 'sem-v2-crlf',
-          review_version: 'semantic-review-v1',
-          source_revision: rawSrcRev,
-          target_revision: rawTgtRev,
-          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
-          status: 'complete',
-          status_reason: null,
-          dropped_unanchored: 0,
-          checked: ['meaning_shift'],
-          truncated: false,
-          truncated_reason: null,
-          omitted_issues: 0,
+          request_id: 'sem-v2-crlf', ...basis, source_revision: raw.source_revision, target_revision: raw.target_revision,
+          status: 'complete', status_reason: null, dropped_unanchored: 0, checked: ['meaning_shift'],
+          truncated: false, truncated_reason: null, omitted_issues: 0,
           issues: [{
-            id: issueId,
-            fingerprint,
-            category: 'meaning_shift',
-            origin: 'model',
-            confidence: 'high',
-            source_span: sourceSpan,
-            target_span: targetSpan,
-            source_excerpt: sourceSpan.text,
-            target_excerpt: targetSpan.text,
-            rationale: 'Mismatch.',
-            suggestion: { target_span: targetSpan, replacement: 'Second.', term_effect: 'none' },
-            suggestion_withheld: null,
-            alternatives: [],
+            id: raw.issue_id, fingerprint, category: 'meaning_shift', origin: 'model', confidence: 'high',
+            source_span: raw.source_span, target_span: raw.target_span,
+            source_excerpt: raw.source_span.text, target_excerpt: raw.target_span.text, rationale: 'Mismatch.',
+            suggestion: { target_span: raw.target_span, replacement: revised ? 'third' : 'Second.', term_effect: 'none' },
+            suggestion_withheld: null, alternatives: [],
           }],
         },
       }],
-    }],
+    }] : [],
   });
+  return { v2, fingerprint, lfSrcRev, lfTgtRev };
+}
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  const outcome = await doc.importFile({
-    name: 'v2-crlf.json',
-    size: Buffer.byteLength(v2),
-    arrayBuffer: async () => Buffer.from(v2),
-  });
-  assert.equal(outcome.status, 'imported');
+test('v2 CRLF workfile remaps semantic_history issues/suggestions/revisions and semantic_decisions so save() succeeds and ignored decisions carry', async () => {
+  const { v2 } = await semanticWorkfile({ live: 'ignored' });
+  const doc = await openWorkfile('v2-crlf.json', v2);
   const snap = doc.getSnapshot();
   assert.equal(snap.draft.source, '甲一。\n\n甲二。');
   assert.equal(snap.draft.target, 'One.\n\nTwo.');
@@ -294,13 +268,7 @@ test('v8 CRLF workfiles with legacy v1 and v2 translation_state preserve confirm
       removed_target: [],
     };
     const payload = JSON.stringify({ ...baseV8, paragraph_protection: protection, translation_state: legacyState });
-    const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-    const outcome = await doc.importFile({
-      name: `v8-state-v${stateVersion}-crlf.json`,
-      size: Buffer.byteLength(payload),
-      arrayBuffer: async () => Buffer.from(payload),
-    });
-    assert.equal(outcome.status, 'imported');
+    const doc = await openWorkfile(`v8-state-v${stateVersion}-crlf.json`, payload);
     const snap = doc.getSnapshot();
     assert.equal(snap.notice, 'imported', `state v${stateVersion} must not report unreadable`);
     assert.equal(snap.draft.source, '甲一。\n甲二。');
@@ -381,13 +349,7 @@ test('v3 long CRLF/CR segments rehash only verified raw segments so valid done r
     progress: { current: 0, completed: [0, 1] },
   });
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  const outcome = await doc.importFile({
-    name: 'long-v3-crlf.json',
-    size: Buffer.byteLength(v3),
-    arrayBuffer: async () => Buffer.from(v3),
-  });
-  assert.equal(outcome.status, 'imported');
+  const doc = await openWorkfile('long-v3-crlf.json', v3);
   const { long } = doc.getSnapshot().semantic;
   assert.equal(long.records[0].status, 'done');
   assert.equal(long.records[0].choices[0].confirmed, true);
@@ -421,13 +383,7 @@ test('corrupted v8 CRLF translation_state failing original decode is discarded i
     paragraph_protection: [],
   });
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  const outcome = await doc.importFile({
-    name: 'corrupted-v8-crlf.json',
-    size: Buffer.byteLength(craftedCrlfV8),
-    arrayBuffer: async () => Buffer.from(craftedCrlfV8),
-  });
-  assert.equal(outcome.status, 'imported');
+  const doc = await openWorkfile('corrupted-v8-crlf.json', craftedCrlfV8);
   const snap = doc.getSnapshot();
   assert.equal(snap.notice, 'manuscriptStateUnreadable');
   // Unreadable v8 state discards pairings/confirmations; baseline protection still guards unpaired target prose as manual (never confirmed).
@@ -476,13 +432,7 @@ test('v7 mixed CRLF+LF workfile preserves confirmed paragraph protection on an L
     entity_profiles: [],
   });
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  const outcome = await doc.importFile({
-    name: 'v7-mixed-eol-protection.json',
-    size: Buffer.byteLength(v7),
-    arrayBuffer: async () => Buffer.from(v7),
-  });
-  assert.equal(outcome.status, 'imported');
+  const doc = await openWorkfile('v7-mixed-eol-protection.json', v7);
   const saved = JSON.parse(doc.save().content);
   assert.equal(saved.translation_state.units.length, 2);
   assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
@@ -524,12 +474,7 @@ test('v7 mixed CRLF+LF unique paragraph_protection relocation updates target_ind
     entity_profiles: [],
   });
 
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await doc.importFile({
-    name: 'v7-relocate-mixed-eol.json',
-    size: Buffer.byteLength(v7),
-    arrayBuffer: async () => Buffer.from(v7),
-  })).status, 'imported');
+  const doc = await openWorkfile('v7-relocate-mixed-eol.json', v7);
   const savedArtifact = doc.save();
   assert.notEqual(savedArtifact, null);
   const saved = JSON.parse(savedArtifact.content);
@@ -537,12 +482,7 @@ test('v7 mixed CRLF+LF unique paragraph_protection relocation updates target_ind
   assert.equal(saved.translation_state.units[0].record.confirmed, undefined);
   assert.equal(saved.translation_state.units[1].record.confirmed, 'zh-en');
 
-  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened.importFile({
-    name: 'v7-relocate-reopened.json',
-    size: Buffer.byteLength(savedArtifact.content),
-    arrayBuffer: async () => Buffer.from(savedArtifact.content),
-  })).status, 'imported');
+  const reopened = await openWorkfile('v7-relocate-reopened.json', savedArtifact.content);
   const resaved = JSON.parse(reopened.save().content);
   assert.equal(resaved.translation_state.units[0].record.confirmed, undefined);
   assert.equal(resaved.translation_state.units[1].record.confirmed, 'zh-en');
@@ -551,119 +491,12 @@ test('v7 mixed CRLF+LF unique paragraph_protection relocation updates target_ind
 });
 
 test('v2 CRLF+LF dual semantic_decisions preserve live status in both directions with real revisions and zero fake-hash zombies', async () => {
-  const rawSource = '甲一。\r\n\r\n甲二。';
-  const rawTarget = 'One.\r\n\r\nTwo.';
-  const lfSource = '甲一。\n\n甲二。';
-  const lfTarget = 'One.\n\nTwo.';
-  const rawSrcRev = sha256Hex(rawSource);
-  const rawTgtRev = sha256Hex(rawTarget);
-  const lfSrcRev = sha256Hex(lfSource);
-  const lfTgtRev = sha256Hex(lfTarget);
-  const dictRev = 'a'.repeat(64);
-  const matchRev = 'b'.repeat(64);
-  const fingerprint = 'c'.repeat(32);
-  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
-  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
-  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
-  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
-  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
-  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
-  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
-
   for (const { histDecision, liveDecision } of [
     { histDecision: 'accepted', liveDecision: 'ignored' },
     { histDecision: 'ignored', liveDecision: 'accepted' },
   ]) {
-    const v2 = JSON.stringify({
-      format: WORKFILE_FORMAT_V2,
-      source: rawSource,
-      target: rawTarget,
-      direction: 'en',
-      alignments: null,
-      choices: [],
-      history: [],
-      semantic_decisions: [
-        {
-          issue_id: lfIssueId,
-          fingerprint,
-          category: 'meaning_shift',
-          segment_index: 0,
-          source_revision: lfSrcRev,
-          target_revision: lfTgtRev,
-          source_span: lfSpanS,
-          target_span: lfSpanT,
-          decision: histDecision,
-          applied_text: histDecision === 'ignored' ? null : 'Second.',
-          basis,
-        },
-        {
-          issue_id: crlfIssueId,
-          fingerprint,
-          category: 'meaning_shift',
-          segment_index: 0,
-          source_revision: rawSrcRev,
-          target_revision: rawTgtRev,
-          source_span: crlfSpanS,
-          target_span: crlfSpanT,
-          decision: liveDecision,
-          applied_text: liveDecision === 'ignored' ? null : 'Second.',
-          basis,
-        },
-      ],
-      semantic_texts: [
-        { revision: lfSrcRev, text: lfSource },
-        { revision: lfTgtRev, text: lfTarget },
-      ],
-      semantic_history: [{
-        source: rawSource,
-        target: rawTarget,
-        direction: 'en',
-        segments: [{
-          segment_index: 0,
-          source_start: 0,
-          source_end: rawSource.length,
-          target_start: 0,
-          target_end: rawTarget.length,
-          report: {
-            request_id: `sem-v2-dual-${histDecision}-${liveDecision}`,
-            review_version: 'semantic-review-v1',
-            source_revision: rawSrcRev,
-            target_revision: rawTgtRev,
-            term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
-            status: 'complete',
-            status_reason: null,
-            dropped_unanchored: 0,
-            checked: ['meaning_shift'],
-            truncated: false,
-            truncated_reason: null,
-            omitted_issues: 0,
-            issues: [{
-              id: crlfIssueId,
-              fingerprint,
-              category: 'meaning_shift',
-              origin: 'model',
-              confidence: 'high',
-              source_span: crlfSpanS,
-              target_span: crlfSpanT,
-              source_excerpt: crlfSpanS.text,
-              target_excerpt: crlfSpanT.text,
-              rationale: 'Mismatch.',
-              suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
-              suggestion_withheld: null,
-              alternatives: [],
-            }],
-          },
-        }],
-      }],
-    });
-
-    const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-    const outcome = await doc.importFile({
-      name: `v2-dual-eol-${histDecision}-${liveDecision}.json`,
-      size: Buffer.byteLength(v2),
-      arrayBuffer: async () => Buffer.from(v2),
-    });
-    assert.equal(outcome.status, 'imported');
+    const { v2, lfSrcRev, lfTgtRev } = await semanticWorkfile({ historical: histDecision, live: liveDecision });
+    const doc = await openWorkfile(`v2-dual-eol-${histDecision}-${liveDecision}.json`, v2);
     const snap = doc.getSnapshot();
     assert.equal(snap.semantic.placed.length, 1);
     assert.equal(issueStatus(snap.semantic, snap.semantic.placed[0]).status, liveDecision);
@@ -678,12 +511,7 @@ test('v2 CRLF+LF dual semantic_decisions preserve live status in both directions
     assert.equal(saved.semantic_decisions[0].source_revision, lfSrcRev);
     assert.equal(saved.semantic_decisions[0].target_revision, lfTgtRev);
 
-    const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
-    assert.equal((await reopened.importFile({
-      name: `reopened-dual-eol-${histDecision}-${liveDecision}.json`,
-      size: Buffer.byteLength(savedArtifact.content),
-      arrayBuffer: async () => Buffer.from(savedArtifact.content),
-    })).status, 'imported');
+    const reopened = await openWorkfile(`reopened-dual-eol-${histDecision}-${liveDecision}.json`, savedArtifact.content);
     const reopenedSnap = reopened.getSnapshot();
     assert.equal(reopenedSnap.semantic.placed.length, 1);
     assert.equal(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, liveDecision);
@@ -695,98 +523,8 @@ test('v2 CRLF+LF dual semantic_decisions preserve live status in both directions
 });
 
 test('v2 CRLF report without live decision retains historical LF ignored decision as carried across migration, save, and reopen', async () => {
-  const rawSource = '甲一。\r\n\r\n甲二。';
-  const rawTarget = 'One.\r\n\r\nTwo.';
-  const lfSource = '甲一。\n\n甲二。';
-  const lfTarget = 'One.\n\nTwo.';
-  const rawSrcRev = sha256Hex(rawSource);
-  const rawTgtRev = sha256Hex(rawTarget);
-  const lfSrcRev = sha256Hex(lfSource);
-  const lfTgtRev = sha256Hex(lfTarget);
-  const dictRev = 'a'.repeat(64);
-  const matchRev = 'b'.repeat(64);
-  const fingerprint = 'c'.repeat(32);
-  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
-  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
-  const lfSpanT = { start: 6, end: 10, text: 'Two.' };
-  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
-  const crlfSpanT = { start: 8, end: 12, text: 'Two.' };
-  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
-  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
-  const v2 = JSON.stringify({
-    format: WORKFILE_FORMAT_V2,
-    source: rawSource,
-    target: rawTarget,
-    direction: 'en',
-    alignments: null,
-    choices: [],
-    history: [],
-    semantic_decisions: [{
-      issue_id: lfIssueId,
-      fingerprint,
-      category: 'meaning_shift',
-      segment_index: 0,
-      source_revision: lfSrcRev,
-      target_revision: lfTgtRev,
-      source_span: lfSpanS,
-      target_span: lfSpanT,
-      decision: 'ignored',
-      applied_text: null,
-      basis,
-    }],
-    semantic_texts: [
-      { revision: lfSrcRev, text: lfSource },
-      { revision: lfTgtRev, text: lfTarget },
-    ],
-    semantic_history: [{
-      source: rawSource,
-      target: rawTarget,
-      direction: 'en',
-      segments: [{
-        segment_index: 0,
-        source_start: 0,
-        source_end: rawSource.length,
-        target_start: 0,
-        target_end: rawTarget.length,
-        report: {
-          request_id: 'sem-v2-hist-only-ignored',
-          review_version: 'semantic-review-v1',
-          source_revision: rawSrcRev,
-          target_revision: rawTgtRev,
-          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
-          status: 'complete',
-          status_reason: null,
-          dropped_unanchored: 0,
-          checked: ['meaning_shift'],
-          truncated: false,
-          truncated_reason: null,
-          omitted_issues: 0,
-          issues: [{
-            id: crlfIssueId,
-            fingerprint,
-            category: 'meaning_shift',
-            origin: 'model',
-            confidence: 'high',
-            source_span: crlfSpanS,
-            target_span: crlfSpanT,
-            source_excerpt: crlfSpanS.text,
-            target_excerpt: crlfSpanT.text,
-            rationale: 'Mismatch.',
-            suggestion: { target_span: crlfSpanT, replacement: 'Second.', term_effect: 'none' },
-            suggestion_withheld: null,
-            alternatives: [],
-          }],
-        },
-      }],
-    }],
-  });
-
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await doc.importFile({
-    name: 'v2-hist-ignored-only.json',
-    size: Buffer.byteLength(v2),
-    arrayBuffer: async () => Buffer.from(v2),
-  })).status, 'imported');
+  const { v2, fingerprint } = await semanticWorkfile({ historical: 'ignored' });
+  const doc = await openWorkfile('v2-hist-ignored-only.json', v2);
   const snap = doc.getSnapshot();
   assert.equal(snap.semantic.decisions.length, 1);
   assert.equal(snap.semantic.placed.length, 1);
@@ -812,12 +550,7 @@ test('v2 CRLF report without live decision retains historical LF ignored decisio
   assert.equal(saved.semantic_decisions.length, 1);
   assert.equal(saved.semantic_decisions[0].decision, 'ignored');
 
-  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened.importFile({
-    name: 'reopened-hist-ignored-only.json',
-    size: Buffer.byteLength(savedArtifact.content),
-    arrayBuffer: async () => Buffer.from(savedArtifact.content),
-  })).status, 'imported');
+  const reopened = await openWorkfile('reopened-hist-ignored-only.json', savedArtifact.content);
   const reopenedSnap = reopened.getSnapshot();
   assert.equal(reopenedSnap.semantic.decisions.length, 1);
   assert.equal(reopenedSnap.semantic.placed.length, 1);
@@ -841,98 +574,8 @@ test('v2 CRLF report without live decision retains historical LF ignored decisio
 });
 
 test('v2 CRLF report without live decision does not let historical LF accepted decision block applySemanticDecision across migration, save, and reopen', async () => {
-  const rawSource = '甲一。\r\n\r\n甲二。';
-  const rawTarget = 'first\r\n\r\nsecond';
-  const lfSource = '甲一。\n\n甲二。';
-  const lfTarget = 'first\n\nsecond';
-  const rawSrcRev = sha256Hex(rawSource);
-  const rawTgtRev = sha256Hex(rawTarget);
-  const lfSrcRev = sha256Hex(lfSource);
-  const lfTgtRev = sha256Hex(lfTarget);
-  const dictRev = 'a'.repeat(64);
-  const matchRev = 'b'.repeat(64);
-  const fingerprint = 'c'.repeat(32);
-  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
-  const lfSpanS = { start: 5, end: 8, text: '甲二。' };
-  const lfSpanT = { start: 7, end: 13, text: 'second' };
-  const crlfSpanS = { start: 7, end: 10, text: '甲二。' };
-  const crlfSpanT = { start: 9, end: 15, text: 'second' };
-  const lfIssueId = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfSpanS, lfSpanT);
-  const crlfIssueId = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfSpanS, crlfSpanT);
-  const v2 = JSON.stringify({
-    format: WORKFILE_FORMAT_V2,
-    source: rawSource,
-    target: rawTarget,
-    direction: 'en',
-    alignments: null,
-    choices: [],
-    history: [],
-    semantic_decisions: [{
-      issue_id: lfIssueId,
-      fingerprint,
-      category: 'meaning_shift',
-      segment_index: 0,
-      source_revision: lfSrcRev,
-      target_revision: lfTgtRev,
-      source_span: lfSpanS,
-      target_span: lfSpanT,
-      decision: 'accepted',
-      applied_text: 'second',
-      basis,
-    }],
-    semantic_texts: [
-      { revision: lfSrcRev, text: lfSource },
-      { revision: lfTgtRev, text: lfTarget },
-    ],
-    semantic_history: [{
-      source: rawSource,
-      target: rawTarget,
-      direction: 'en',
-      segments: [{
-        segment_index: 0,
-        source_start: 0,
-        source_end: rawSource.length,
-        target_start: 0,
-        target_end: rawTarget.length,
-        report: {
-          request_id: 'sem-v2-hist-only-accepted',
-          review_version: 'semantic-review-v1',
-          source_revision: rawSrcRev,
-          target_revision: rawTgtRev,
-          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
-          status: 'complete',
-          status_reason: null,
-          dropped_unanchored: 0,
-          checked: ['meaning_shift'],
-          truncated: false,
-          truncated_reason: null,
-          omitted_issues: 0,
-          issues: [{
-            id: crlfIssueId,
-            fingerprint,
-            category: 'meaning_shift',
-            origin: 'model',
-            confidence: 'high',
-            source_span: crlfSpanS,
-            target_span: crlfSpanT,
-            source_excerpt: crlfSpanS.text,
-            target_excerpt: crlfSpanT.text,
-            rationale: 'Mismatch.',
-            suggestion: { target_span: crlfSpanT, replacement: 'third', term_effect: 'none' },
-            suggestion_withheld: null,
-            alternatives: [],
-          }],
-        },
-      }],
-    }],
-  });
-
-  const doc = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await doc.importFile({
-    name: 'v2-hist-accepted-only.json',
-    size: Buffer.byteLength(v2),
-    arrayBuffer: async () => Buffer.from(v2),
-  })).status, 'imported');
+  const { v2 } = await semanticWorkfile({ historical: 'accepted', revised: true });
+  const doc = await openWorkfile('v2-hist-accepted-only.json', v2);
   const snap = doc.getSnapshot();
   assert.equal(snap.semantic.placed.length, 1);
   assert.notEqual(issueStatus(snap.semantic, snap.semantic.placed[0]).status, 'accepted');
@@ -945,12 +588,7 @@ test('v2 CRLF report without live decision does not let historical LF accepted d
   assert.equal(directApply.applied, true);
   assert.equal(doc.getSnapshot().draft.target, 'first\n\nthird');
 
-  const reopened = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened.importFile({
-    name: 'reopened-hist-accepted-only.json',
-    size: Buffer.byteLength(savedArtifact.content),
-    arrayBuffer: async () => Buffer.from(savedArtifact.content),
-  })).status, 'imported');
+  const reopened = await openWorkfile('reopened-hist-accepted-only.json', savedArtifact.content);
   const reopenedSnap = reopened.getSnapshot();
   assert.equal(reopenedSnap.semantic.placed.length, 1);
   assert.notEqual(issueStatus(reopenedSnap.semantic, reopenedSnap.semantic.placed[0]).status, 'accepted');
@@ -962,177 +600,28 @@ test('v2 CRLF report without live decision does not let historical LF accepted d
 });
 
 test('v2 CRLF migration retains historical LF accepted decisions when no live report collides (no history or different paragraph)', async () => {
-  const rawSource = '甲一。\r\n\r\n甲二。';
-  const rawTarget = 'first\r\n\r\nsecond';
-  const lfSource = '甲一。\n\n甲二。';
-  const lfTarget = 'first\n\nsecond';
-  const rawSrcRev = sha256Hex(rawSource);
-  const rawTgtRev = sha256Hex(rawTarget);
-  const lfSrcRev = sha256Hex(lfSource);
-  const lfTgtRev = sha256Hex(lfTarget);
-  const dictRev = 'a'.repeat(64);
-  const matchRev = 'b'.repeat(64);
-  const fp1 = 'c'.repeat(32);
-  const fp2 = 'd'.repeat(32);
-  const basis = { review_version: 'semantic-review-v1', term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev } };
-  const lfP1S = { start: 0, end: 3, text: '甲一。' };
   const lfP1T = { start: 0, end: 5, text: 'first' };
-  const lfP2S = { start: 5, end: 8, text: '甲二。' };
-  const lfP2T = { start: 7, end: 13, text: 'second' };
-  const crlfP2S = { start: 7, end: 10, text: '甲二。' };
-  const crlfP2T = { start: 9, end: 15, text: 'second' };
-  const lfP1Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP1S, lfP1T);
-  const lfP2Id = await semanticIssueId('meaning_shift', lfSrcRev, lfTgtRev, lfP2S, lfP2T);
-  const crlfP2Id = await semanticIssueId('meaning_shift', rawSrcRev, rawTgtRev, crlfP2S, crlfP2T);
-
-  // Case 1: No semantic_history at all — historical LF accepted decision must be retained across save and reopen.
-  const noHistoryV2 = JSON.stringify({
-    format: WORKFILE_FORMAT_V2,
-    source: rawSource,
-    target: rawTarget,
-    direction: 'en',
-    alignments: null,
-    choices: [],
-    history: [],
-    semantic_decisions: [{
-      issue_id: lfP2Id,
-      fingerprint: fp2,
-      category: 'meaning_shift',
-      segment_index: 0,
-      source_revision: lfSrcRev,
-      target_revision: lfTgtRev,
-      source_span: lfP2S,
-      target_span: lfP2T,
-      decision: 'accepted',
-      applied_text: 'second',
-      basis,
-    }],
-    semantic_texts: [
-      { revision: lfSrcRev, text: lfSource },
-      { revision: lfTgtRev, text: lfTarget },
-    ],
-    semantic_history: [],
-  });
-  const doc1 = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await doc1.importFile({
-    name: 'v2-no-history-accepted.json',
-    size: Buffer.byteLength(noHistoryV2),
-    arrayBuffer: async () => Buffer.from(noHistoryV2),
-  })).status, 'imported');
+  const accepted = { historical: 'accepted', revised: true };
+  const { v2: noHistoryV2 } = await semanticWorkfile({ ...accepted, report: false });
+  const doc1 = await openWorkfile('v2-no-history-accepted.json', noHistoryV2);
   const saved1 = doc1.save();
   assert.notEqual(saved1, null);
   assert.equal(JSON.parse(saved1.content).semantic_decisions.length, 1);
-  const reopened1 = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened1.importFile({
-    name: 'reopened-no-history-accepted.json',
-    size: Buffer.byteLength(saved1.content),
-    arrayBuffer: async () => Buffer.from(saved1.content),
-  })).status, 'imported');
+  const reopened1 = await openWorkfile('reopened-no-history-accepted.json', saved1.content);
   assert.equal(reopened1.getSnapshot().semantic.decisions.length, 1);
   reopened1.dispose();
   doc1.dispose();
 
   // Case 2: Live report on paragraph 2; paragraph 1 historical LF accepted decision must be retained while
   // colliding paragraph 2 historical LF accepted decision does not block applying `second -> third`.
-  const otherParaV2 = JSON.stringify({
-    format: WORKFILE_FORMAT_V2,
-    source: rawSource,
-    target: rawTarget,
-    direction: 'en',
-    alignments: null,
-    choices: [],
-    history: [],
-    semantic_decisions: [
-      {
-        issue_id: lfP1Id,
-        fingerprint: fp1,
-        category: 'meaning_shift',
-        segment_index: 0,
-        source_revision: lfSrcRev,
-        target_revision: lfTgtRev,
-        source_span: lfP1S,
-        target_span: lfP1T,
-        decision: 'accepted',
-        applied_text: 'first',
-        basis,
-      },
-      {
-        issue_id: lfP2Id,
-        fingerprint: fp2,
-        category: 'meaning_shift',
-        segment_index: 0,
-        source_revision: lfSrcRev,
-        target_revision: lfTgtRev,
-        source_span: lfP2S,
-        target_span: lfP2T,
-        decision: 'accepted',
-        applied_text: 'second',
-        basis,
-      },
-    ],
-    semantic_texts: [
-      { revision: lfSrcRev, text: lfSource },
-      { revision: lfTgtRev, text: lfTarget },
-    ],
-    semantic_history: [{
-      source: rawSource,
-      target: rawTarget,
-      direction: 'en',
-      segments: [{
-        segment_index: 0,
-        source_start: 0,
-        source_end: rawSource.length,
-        target_start: 0,
-        target_end: rawTarget.length,
-        report: {
-          request_id: 'sem-v2-other-para-accepted',
-          review_version: 'semantic-review-v1',
-          source_revision: rawSrcRev,
-          target_revision: rawTgtRev,
-          term_basis: { dictionary_revision: dictRev, matcher_revision: matchRev },
-          status: 'complete',
-          status_reason: null,
-          dropped_unanchored: 0,
-          checked: ['meaning_shift'],
-          truncated: false,
-          truncated_reason: null,
-          omitted_issues: 0,
-          issues: [{
-            id: crlfP2Id,
-            fingerprint: fp2,
-            category: 'meaning_shift',
-            origin: 'model',
-            confidence: 'high',
-            source_span: crlfP2S,
-            target_span: crlfP2T,
-            source_excerpt: crlfP2S.text,
-            target_excerpt: crlfP2T.text,
-            rationale: 'Mismatch.',
-            suggestion: { target_span: crlfP2T, replacement: 'third', term_effect: 'none' },
-            suggestion_withheld: null,
-            alternatives: [],
-          }],
-        },
-      }],
-    }],
-  });
-  const doc2 = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await doc2.importFile({
-    name: 'v2-other-para-accepted.json',
-    size: Buffer.byteLength(otherParaV2),
-    arrayBuffer: async () => Buffer.from(otherParaV2),
-  })).status, 'imported');
+  const { v2: otherParaV2 } = await semanticWorkfile({ ...accepted, otherParagraph: true });
+  const doc2 = await openWorkfile('v2-other-para-accepted.json', otherParaV2);
   const saved2 = doc2.save();
   assert.notEqual(saved2, null);
   const saved2Json = JSON.parse(saved2.content);
   assert.equal(saved2Json.semantic_decisions.length, 1);
   assert.deepEqual(saved2Json.semantic_decisions[0].target_span, lfP1T);
-  const reopened2 = createWorkbenchController({ onPoolRefresh: () => {} });
-  assert.equal((await reopened2.importFile({
-    name: 'reopened-other-para-accepted.json',
-    size: Buffer.byteLength(saved2.content),
-    arrayBuffer: async () => Buffer.from(saved2.content),
-  })).status, 'imported');
+  const reopened2 = await openWorkfile('reopened-other-para-accepted.json', saved2.content);
   const reopened2Snap = reopened2.getSnapshot();
   assert.equal(reopened2Snap.semantic.decisions.length, 1);
   assert.deepEqual(reopened2Snap.semantic.decisions[0].target_span, lfP1T);

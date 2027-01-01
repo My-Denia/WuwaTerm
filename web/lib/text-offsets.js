@@ -53,7 +53,18 @@ export function utf16Span(text, from, to) {
 
 /** @param {ReturnType<typeof offsets>} at @param {[number, number]} range @returns {import('./workbench-model.ts').Span} */
 export function spanAt(at, [a, b]) {
-  return { start: a, end: b, text: at.text.slice(at.unit(a), at.unit(b)) };
+  return { start: a, end: b, text: scalarSlice(at, a, b) };
+}
+
+/** @param {ReturnType<typeof offsets>} at @param {number} start @param {number} end */
+export function scalarSlice(at, start, end) {
+  return at.text.slice(at.unit(start), at.unit(end));
+}
+
+/** @param {string} text @param {import('./workbench-model.ts').Span} span */
+export function sliceEquals(text, span) {
+  const at = offsets(text);
+  return span.start >= 0 && span.end <= at.length && scalarSlice(at, span.start, span.end) === span.text;
 }
 
 /** @param {string} text */

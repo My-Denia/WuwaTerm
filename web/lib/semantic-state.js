@@ -5,7 +5,8 @@
 // - `live` spans follow the current texts through edits; they are what the UI
 //   highlights, locates and replaces. An edit that touches a live span makes the
 //   issue stale instead of guessing where it went.
-import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
+import { placeSegmentIssues, reviewEdits } from './semantic-run.js';
+import { sliceEquals } from './text-offsets.js';
 import { bisectRight } from './ownership.ts';
 import { projection } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
