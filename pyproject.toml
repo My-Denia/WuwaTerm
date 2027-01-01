@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wuwaterm"
-version = "1.0.27"
+version = "1.0.29"
 description = "WuwaTerm: dictionary-first Wuthering Waves Chinese-English terminology and contextual-term translation service."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -55,7 +55,7 @@ dev = [
   # it is a development dependency rather than something a contributor installs
   # by hand. Bounded to one minor: upstream type inference or stdlib stub
   # changes in a wider range would silently change the baseline.
-  "mypy>=2.4,<2.6",
+  "mypy>=2.5,<2.6",
 ]
 
 [project.scripts]

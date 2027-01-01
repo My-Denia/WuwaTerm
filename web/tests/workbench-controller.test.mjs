@@ -2755,7 +2755,10 @@ test('a cancelled review and blocked translations send no requests while capabil
   const caps = doc.loadCapabilities();
   const review = doc.check();
   assert.equal(doc.getSnapshot().phase, 'loading');
-  await doc.translateInReview();
+  // A translation that starts by mistake would itself wait for the capabilities gate.
+  const translation = doc.translateInReview();
+  assert.equal(doc.getSnapshot().translating, false);
+  await translation;
   assert.equal(doc.getSnapshot().phase, 'loading');
   // Revoking consent aborts the request without invalidating the document generation.
   const generation = doc.getSnapshot().generation;

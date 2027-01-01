@@ -1038,7 +1038,7 @@ wheels = [
 
 [[package]]
 name = "wuwaterm"
-version = "1.0.27"
+version = "1.0.29"
 source = { editable = "." }
 dependencies = [
     { name = "cachetools" },
@@ -1075,7 +1075,7 @@ requires-dist = [
     { name = "fastapi", marker = "extra == 'api'", specifier = ">=0.115,<1" },
     { name = "fastapi", marker = "extra == 'dev'", specifier = ">=0.115,<1" },
     { name = "httpx", specifier = ">=0.27,<1" },
-    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.4,<2.6" },
+    { name = "mypy", marker = "extra == 'dev'", specifier = ">=2.5,<2.6" },
     { name = "pypinyin", marker = "extra == 'build'", specifier = ">=0.54,<1" },
     { name = "pypinyin", marker = "extra == 'dev'", specifier = ">=0.54,<1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.0,<10" },

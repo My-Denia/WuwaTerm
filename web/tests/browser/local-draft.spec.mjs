@@ -587,17 +587,20 @@ test('a stale recovery choice forks immediately while another tab owns the origi
 });
 
 test('a remote opt-out before write acknowledgement cannot report a successful save', async ({ page, context }) => {
+  // Suppress the other tab's storage notification before the UI subscribes.
+  await page.addInitScript(() => {
+    window.addEventListener('storage', event => event.stopImmediatePropagation());
+  });
   await openTab(page);
   await page.getByTestId('local-draft-toggle').check();
   const other = await context.newPage();
   await openTab(other);
   await page.evaluate(() => {
-    // Delay notification to the UI so the writer must observe the flag itself.
-    window.addEventListener('storage', event => event.stopImmediatePropagation(), { capture: true });
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (...args) {
       const request = put.apply(this, args);
       if (this.name === 'drafts') {
+        IDBObjectStore.prototype.put = put;
         this.transaction.addEventListener('complete', event => {
           event.stopImmediatePropagation();
           window.acknowledgeDraft = () => this.transaction.oncomplete(event);
@@ -606,15 +609,25 @@ test('a remote opt-out before write acknowledgement cannot report a successful s
       return request;
     };
   });
-  await fillEditor(page, '#review-source', '尚未确认写入。');
+  const source = '尚未确认写入。';
+  await fillEditor(page, '#review-source', source);
   await page.waitForFunction(() => typeof window.acknowledgeDraft === 'function');
+  await expect(page.getByTestId('local-draft-status')).toContainText('正在暂存');
   await expect(other.getByTestId('local-draft-toggle')).toBeChecked();
   await other.getByTestId('local-draft-toggle').uncheck();
   await page.evaluate(() => window.acknowledgeDraft());
-  await expect(page.getByTestId('local-draft-toggle')).not.toBeChecked();
+  await expect(page.getByTestId('local-draft-status')).not.toContainText('正在暂存');
+  expect(await page.getByTestId('local-draft-toggle').isChecked()).toBe(false);
   await expect(page.getByTestId('local-draft-status')).not.toContainText('已暂存到当前浏览器');
   expect((await readStorage(page)).drafts).toEqual([]);
   await other.close();
+
+  // Re-enable without editing. A saved indicator must mean the same text survives a reload.
+  await page.getByTestId('local-draft-toggle').check();
+  await expect(page.getByTestId('local-draft-status')).toContainText('已暂存到当前浏览器');
+  await page.reload();
+  await page.getByTestId('local-draft-restore-btn').click();
+  await expectEditorValue(page, '#review-source', source);
 });
 
 test('a late serialization after effect cleanup cannot evict the newer saved result', async ({ page }) => {

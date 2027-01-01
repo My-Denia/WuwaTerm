@@ -923,6 +923,25 @@ def test_with_telegram_refuses_unmoved_bot_state_before_data_build(install_root)
     assert moved.returncode == 0, moved.stderr
     assert "run -d --name wuwaterm-telegram" in docker_log(install_root)
 
+    # Telegram archives imported JSON. A leftover inline copy must not
+    # prompt operators to restore stale permissions over current state.
+    archive = state / f"{old.name}.migrated.123.bak"
+    (state / old.name).rename(archive)
+    database = state / "channel_queue.db"
+    database.write_bytes(b"current state")
+    retry = run_setup(install_root, *args)
+    assert retry.returncode == 1
+    assert "without copying them back" in retry.stderr and "unmigrated state" in retry.stderr
+    assert old.read_bytes() == archive.read_bytes() == b"{}"
+    assert database.read_bytes() == b"current state"
+    assert not (state / old.name).exists()
+
+    old.rename(install_root / "verified-copy.json")
+    resumed = run_setup(install_root, *args)
+    assert resumed.returncode == 0, resumed.stderr
+    assert database.read_bytes() == b"current state"
+    assert not (state / old.name).exists()
+
 
 def test_with_windows_issues_dedicated_token_and_prints_release_guidance(install_root):
     (install_root / "contracts").mkdir()

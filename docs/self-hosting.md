@@ -407,15 +407,42 @@ docker stop wuwaterm-bot
 Then install standalone `WuwaTerm-Telegram` from its own repository: clone it
 at the release tag and follow its README for the `.env` and Compose steps.
 
-The bot's settings and channel reply index are plain JSON at
-`state/chat_settings.json` and `state/channel_replies.json` in this checkout.
-Copy those two files into the product's `state/` (`state-telegram/state/` for
-`--with-telegram`) while both processes are stopped, to keep group permissions
-and channel replies. An inline bot run without `WUWATERM_STATE_DIR` kept them
-in `data/`. `--with-telegram` stops before it builds anything while `data/`
-holds a `chat_settings.json`, `channel_replies.json` or `channel_queue.json`
-that `state-telegram/state/` lacks: copy each one there with mode `0600`, or
-move the old files out of `data/` to start empty.
+### Telegram state migration
+
+Before upgrading to Telegram 0.21.0, stop all pollers and back up the complete
+state directory, including SQLite journals and any custom paths. Keep the
+existing queue persistence setting. With setup, the default database is
+`state-telegram/state/channel_queue.db`. Telegram upgrades schema 1 to 2
+on first open and imports settings and replies. Check the
+[Telegram upgrade instructions](https://github.com/My-Denia/WuwaTerm-Telegram/blob/v0.21.0/README.md)
+if you override paths or have outstanding deliveries.
+
+An inline bot may have left `chat_settings.json`, `channel_replies.json` or
+`channel_queue.json` in `state/` or beside the dictionary in `data/`. Setup
+stops if a file in `data/` is absent from `state-telegram/state/`, including
+after Telegram archives it as `<name>.migrated.<timestamp>.bak`.
+
+- Check each file separately against the active database and archives. A
+  database alone does not prove that a particular file was imported. Move
+  verified stale copies outside `data/` without restoring them to the bot.
+- For a first import, verify the authoritative files and stage them in
+  `state-telegram/state/` with mode `0600` without overwriting existing files.
+  Keep the originals in the backup outside `data/`. Queue JSON requires
+  persistence enabled, no previous queue import and no active tasks or delivery
+  records. If states conflict, reconcile them before starting a poller.
+
+To roll back, stop Telegram and use the **0.21.0** environment to export the
+latest state into a new directory from the Core checkout (default paths):
+
+```bash
+python -m wuwaterm_telegram.channel_queue export-v1 state-telegram/state/channel_queue.db rollback-state
+```
+
+Only after successful export, preserve the schema 2 directory separately and
+put the exported directory (schema 1 database and both JSON files) in its
+place. Adjust custom paths and permissions, then run
+`WUWATERM_TELEGRAM_VERSION=v0.20.12 ./deploy/setup.sh --with-telegram`.
+Run only one poller. Old archives can omit later revocations or deliveries.
 
 ## Configure
 
@@ -462,7 +489,7 @@ written by `--with-telegram` — not in Core's `.env`.
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Required by standalone `WuwaTerm-Telegram` to start. |
 | `OWNER_USER_ID` | Who may use standalone `WuwaTerm-Telegram` in a private chat. Empty means private chat rejects everyone, which is the fail-closed default. |
-| `WUWATERM_STATE_DIR` | Where standalone `WuwaTerm-Telegram` stores `chat_settings.json` and `channel_replies.json` inside its own `state/` directory (in Core's historical `v0.16.0` inline bot, an unset variable fell back beside `terms.db`). |
+| `WUWATERM_STATE_DIR` | Where standalone `WuwaTerm-Telegram` stores `channel_queue.db` by default inside its own `state/` directory (in Core's historical `v0.16.0` inline bot, an unset variable fell back beside `terms.db`). |
 
 **For the Core HTTP API (`wuwaterm-api`):**
 
@@ -1305,8 +1332,8 @@ Back up the first six. The two databases in the last row can be rebuilt from the
 | what | how |
 | --- | --- |
 | `.env` | Copy it. It holds every credential the service is given. |
-| `state/` | Historical inline-bot (`v0.16.0`) state only. Core API itself does not read or write `state/`; standalone `WuwaTerm-Telegram` installed by `--with-telegram` keeps its JSON state in `state-telegram/state/` below. |
-| `state-telegram/` | The standalone `WuwaTerm-Telegram` install created by `--with-telegram`. `telegram.env` holds the Core mode/URL/token, `TELEGRAM_BOT_TOKEN` and optional bot settings; `device.token` is its Core API device credential; `state/` holds `chat_settings.json` and `channel_replies.json`. Plain files; copy them while the bot is stopped (with `sudo` if the container created them as root). |
+| `state/` | Historical inline-bot (`v0.16.0`) state only. Core API itself does not read or write `state/`; standalone `WuwaTerm-Telegram` installed by `--with-telegram` keeps its state in `state-telegram/state/` below. |
+| `state-telegram/` | The standalone `WuwaTerm-Telegram` install created by `--with-telegram`. `telegram.env` holds the Core mode/URL/token, `TELEGRAM_BOT_TOKEN` and optional bot settings; `device.token` is its Core API device credential; `state/` holds the shared SQLite database and migration archives. Copy the whole directory while the bot is stopped (with `sudo` if the container created them as root). |
 | `state-api/` | The device credential store. **A SQLite database in write-ahead-log mode.** Stop the API first, or take an online backup through SQLite's own backup API. Copying the file while the process holds it open can silently lose the most recent commits. |
 | `state-web/` | The self-hosted Web workbench, installed by `--with-web`. `web.env` holds the runtime mode, the external origin, the URL prefix and the `X-WuwaTerm-Edge` secret; `device.token` is the Core API device credential the Web process presents; `web.port` is the port it was started on. Two `0600` files in a `0700` directory, so the copy needs the privileges they were written with. Carry them over or the new host loses its edge gate and has to recreate the Web device. |
 | `state-web/data/pool.sqlite3` | The Web workbench's shared quota pool — the only database under `state-web/`, also in write-ahead-log mode and written by the Web process. Same choice as the credential store: stop the Web container, or take an online backup. |
