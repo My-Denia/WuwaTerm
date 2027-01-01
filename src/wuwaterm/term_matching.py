@@ -7,7 +7,6 @@ admissible NFKC and middle-dot spellings of a dictionary surface.
 
 from __future__ import annotations
 
-import re
 import threading
 import unicodedata
 from collections import OrderedDict, defaultdict, deque
@@ -21,7 +20,6 @@ from .cjk_span import (
     classify_single_character_mention,
     native_lexicon_gate,
 )
-from .constants import CATEGORY_ORDER
 from .domain_knowledge import TrustTier
 from .english_plural import (
     admits_number_inflection,
@@ -34,8 +32,6 @@ from .native_kernel import TermScanner, build_gated_matcher
 from .normalize import is_cjk_character
 from .term_classification import is_derived_name_entry
 
-
-ReferenceCandidates = dict[str, tuple[tuple[str, str, str], ...]]
 
 
 def uninflected_english_surfaces(entries: Iterable[TermEntry]) -> frozenset[str]:
@@ -160,7 +156,7 @@ def spelling_candidates(source: str) -> tuple[str, ...]:
 
 def admissible_nfkc_spellings(
     sources: dict[str, tuple[str, str, str]],
-    variants: list[tuple[str, tuple[str, str, str]]],
+    variants: Iterable[tuple[str, tuple[str, str, str]]],
     excluded: frozenset[str],
 ) -> frozenset[str]:
     """Return every spelling the runtime may locate beside the exact surfaces.
@@ -225,67 +221,32 @@ def _is_latin_surface(text: str) -> bool:
     )
 
 
-def _same_casefold(
-    names: Iterable[str], sources: Mapping[str, tuple[str, str, str]]
-) -> Iterator[tuple[str, str, tuple[str, str, str]]]:
-    """Yield ``(key, surface, official)`` for every surface spelled like one of ``names``.
+def offline_spellings(
+    sources: dict[str, tuple[str, str, str]], excluded: frozenset[str],
+) -> tuple[dict[str, tuple[str, str, str]], frozenset[str]]:
+    """Resolve offline name aliases and compatibility spellings before exclusions.
 
-    Only the few names that may gain a synthesized casing ask who else owns
-    their casefold key, so the rest of the dictionary is never grouped by it.
+    All exact records count towards ambiguity, even if an excluded spelling
+    will disappear from the final matcher. Only resonator names allow lower
+    and upper case. A length-changing conversion would invalidate offsets.
     """
-    keys = {name.casefold() for name in names}
-    for surface, official in sources.items():
-        key = surface.casefold()
-        if key in keys:
-            yield key, surface, official
+    names = {
+        source: record for source, record in sources.items()
+        if record[2] in CASE_VARIANT_CATEGORIES and source == record[1] and source not in excluded
+    }
+    owners: dict[str, set[tuple[str, str]]] = {name.casefold(): set() for name in names}
+    for source, record in sources.items():
+        pairs = owners.get(source.casefold())
+        if pairs is not None and is_eligible_lockable(source, record) and _is_latin_surface(source):
+            pairs.add((record[0], record[1]))
 
-
-def case_variant_sources(
-    sources: dict[str, tuple[str, str, str]],
-    excluded: frozenset[str] = frozenset(),
-) -> list[tuple[str, tuple[str, str, str]]]:
-    """Return lowercase/uppercase surfaces for case-variant category names.
-
-    A variant is the exact Unicode lower() or upper() of an eligible English
-    surface, never a mixed casing. ``sources`` maps each surface to the record
-    it already locks to, so a variant inherits exactly the record its official
-    casing restores; lower-priority rows sharing that same surface never lock
-    and do not block it. Distinct surfaces in any category that share a
-    casefold key but lock to different (zh, en) records get no variant, and a
-    variant that is itself a dictionary source is left to that exact entry.
-    A surface in ``excluded`` gets no variant but still counts for both checks.
-    """
-    names = [
-        (source, official)
-        for source, official in sources.items()
-        if official[2] in CASE_VARIANT_CATEGORIES
-        and source == official[1]
-        and source not in excluded
-    ]
-    records_by_key: dict[str, set[tuple[str, str]]] = {}
-    for key, source, official in _same_casefold(
-        (name for name, _official in names), sources
-    ):
-        if is_eligible_lockable(source, official) and _is_latin_surface(source):
-            records_by_key.setdefault(key, set()).add((official[0], official[1]))
-
-    variants: list[tuple[str, tuple[str, str, str]]] = []
-    emitted: set[str] = set()
-    for source, official in names:
-        if len(records_by_key.get(source.casefold(), ())) != 1:
-            continue
-        for variant in (source.lower(), source.upper()):
-            if (
-                variant != source
-                # Do not synthesize this ordinary word as a name alias.
-                and variant != "encore"
-                and len(variant) == len(source)
-                and variant not in sources
-                and variant not in emitted
-            ):
-                emitted.add(variant)
-                variants.append((variant, official))
-    return variants
+    variants: dict[str, tuple[str, str, str]] = {}
+    for name, record in names.items():
+        if len(owners[name.casefold()]) == 1:
+            for spelling in (name.lower(), name.upper()):
+                if spelling not in sources and spelling != "encore" and len(spelling) == len(name):
+                    variants.setdefault(spelling, record)
+    return variants, admissible_nfkc_spellings(sources, variants.items(), excluded)
 
 
 def _is_latin_word_char(char: str) -> bool:
@@ -297,9 +258,7 @@ def _is_latin_word_char(char: str) -> bool:
 def has_latin_word_boundaries(text: str, start: int, end: int) -> bool:
     """Reject a Latin-script match glued to surrounding Latin letters or digits.
 
-    Used by case-variant matching and by occurrence scanning of derived
-    soft-casing surfaces so ``tuner`` does not match inside ``retuner`` or
-    ``tuners``. Adjacent CJK text stays allowed.
+    Adjacent CJK text stays allowed.
     """
     if start > 0 and _is_latin_word_char(text[start - 1]):
         return False
@@ -715,261 +674,6 @@ def exact_lockable_source_records(
         if entry.en:
             sources.setdefault(entry.en, official)
     return sources
-
-
-def with_meaning(
-    choices: tuple[tuple[str, str, str], ...], official: tuple[str, str, str]
-) -> tuple[tuple[str, str, str], ...]:
-    """``choices`` plus one official pair; a known pair keeps its highest-ranked category."""
-    zh, en, category = official
-    for index, (known_zh, known_en, known) in enumerate(choices):
-        if known_zh == zh and known_en == en:
-            if CATEGORY_ORDER.get(category, 999) < CATEGORY_ORDER.get(known, 999):
-                return (*choices[:index], official, *choices[index + 1 :])
-            return choices
-    return (*choices, official)
-
-
-def model_reference_candidates(
-    entries: Iterable[TermEntry],
-    sources: dict[str, tuple[str, str, str]],
-    excluded: frozenset[str],
-    pre_exclusion_sources: dict[str, tuple[str, str, str]] | None = None,
-    *,
-    uninflected: frozenset[str],
-) -> ReferenceCandidates:
-    """Keep competing official pairs and soft casing of derived names.
-
-    Exact owners and the free-text exclusions still win. Only derived names gain
-    additional spellings here; they never enter deterministic locking.
-
-    ``pre_exclusion_sources`` carries the pre-exclusion exact surface map so
-    excluding one cased surface in a shared casefold key continues to block
-    derived soft-spelling synthesis while keeping excluded surfaces out of
-    lockable sources and reference candidates.
-
-    A surface whose rows agree on ``(zh, en)`` has one meaning however many
-    tables carry it: 今汐 appears in several tables and yields one reference
-    line, keeping the highest ``CATEGORY_ORDER`` category. Different pairs
-    stay separate candidates so the model chooses by context instead of a hard
-    replacement.
-    """
-    ordered_entries = sorted(entries, key=is_derived_name_entry)
-    folded_sources = (
-        exact_lockable_source_records(ordered_entries)
-        if pre_exclusion_sources is None
-        else pre_exclusion_sources
-    )
-    candidates: ReferenceCandidates = {}
-    for entry in ordered_entries:
-        official = (entry.zh, entry.en, entry.category)
-        alone = (official,)
-        for surface in (entry.zh, entry.en):
-            if (
-                surface in sources
-                and surface not in excluded
-                and is_eligible_lockable(surface, official)
-            ):
-                known = candidates.get(surface)
-                candidates[surface] = with_meaning(known, official) if known else alone
-
-    derived = [
-        entry
-        for entry in ordered_entries
-        if is_derived_name_entry(entry)
-        and entry.en not in excluded
-        and _is_latin_surface(entry.en)
-    ]
-    folded_owners: dict[str, set[tuple[str, str]]] = {}
-    for mapping in (folded_sources, sources):
-        for key, _surface, owner in _same_casefold((e.en for e in derived), mapping):
-            folded_owners.setdefault(key, set()).add((owner[0], owner[1]))
-    for entry in derived:
-        if len(folded_owners.get(entry.en.casefold(), ())) > 1:
-            continue
-        # Include established meanings with the same original surface
-        # (Tuner the speaker and Tuner the material), not one winner.
-        meanings = candidates.get(
-            entry.en, ((entry.zh, entry.en, entry.category),)
-        )
-        forms = (
-            (entry.en,)
-            if entry.en in uninflected
-            else (entry.en, *plural_forms(entry.en))
-        )
-        for form in forms:
-            for spelling in (form.lower(), form.upper()):
-                if (
-                    spelling == form
-                    or spelling in sources
-                    or spelling in folded_sources
-                    or spelling in excluded
-                    or len(spelling) != len(form)
-                ):
-                    continue
-                for official in meanings:
-                    if is_eligible_lockable(spelling, official):
-                        candidates[spelling] = with_meaning(
-                            candidates.get(spelling, ()), official
-                        )
-    return candidates
-
-
-# A case-relaxed spelling is looked up per word sequence, never per character,
-# so the scan cost follows the words in the text instead of the dictionary. A
-# word keeps its internal apostrophe, so the ``re`` of ``they're`` is never a
-# word of its own.
-SOFT_CASING_MAX_WORDS = 6
-_SOFT_CASING_WORD_RE = re.compile(r"[^\W_]+(?:['\u2019][^\W_]+)*")
-
-
-@dataclass(frozen=True)
-class SoftCasingMatch:
-    """One case-relaxed occurrence of an official English spelling in text."""
-
-    start: int
-    end: int
-    spelling: str
-    pairs: tuple[tuple[str, str], ...]
-
-
-@dataclass(frozen=True)
-class SoftCasingReferenceIndex:
-    """Case-folded official English spellings, consulted per request segment.
-
-    The runtime already carries an Aho-Corasick ``TermSpanMatcher`` for every
-    exact and plural surface. Synthesizing every case-relaxed spelling of the
-    dictionary into that automaton would double it, so this index answers the
-    same question the other way around: the text's own word sequences are
-    looked up, and only the spellings the text actually contains cost anything.
-
-    A spelling never locks. It reaches the model as a reference, gated by the
-    paragraph rules in ``term_preparation``.
-    """
-
-    spellings: Mapping[str, tuple[tuple[str, str], ...]]
-    max_words: int
-
-    def __bool__(self) -> bool:
-        return bool(self.spellings)
-
-    def matches(
-        self,
-        text: str,
-        context_text: str | None = None,
-        context_offset: int = 0,
-    ) -> tuple[SoftCasingMatch, ...]:
-        """Return every case-relaxed official spelling occurring in ``text``.
-
-        Consecutive words only join into a phrase across a single space, so a
-        match always lands on whole words and never inside ``retuner``. Both a
-        phrase and its own prefix are returned when the dictionary holds both;
-        the caller takes the longest because that is the existing span rule.
-
-        ``context_text`` is the surrounding visible text that ``text`` starts at
-        ``context_offset`` in (plain callers omit both and use ``text`` itself),
-        because a segment boundary is not a word boundary: with ``<b>Echo</b>s``
-        the visible segment holds ``Echo`` while the visible context reads
-        ``Echos``, and only the context can see the glued ``s``. The same gate as
-        every other non-exact spelling applies (``has_latin_word_boundaries``).
-        """
-        if not text or not self.spellings:
-            return ()
-        full_context = text if context_text is None else context_text
-        words = [
-            (match.start(), match.end(), match.group(0).casefold())
-            for match in _SOFT_CASING_WORD_RE.finditer(text)
-        ]
-        found: list[SoftCasingMatch] = []
-        for index, (start, _end, _word) in enumerate(words):
-            parts: list[str] = []
-            previous_end = 0
-            for offset in range(self.max_words):
-                position = index + offset
-                if position >= len(words):
-                    break
-                word_start, word_end, folded = words[position]
-                if offset and text[previous_end:word_start] != " ":
-                    break
-                previous_end = word_end
-                parts.append(folded)
-                pairs = self.spellings.get(" ".join(parts))
-                if pairs is None:
-                    continue
-                if not has_latin_word_boundaries(
-                    full_context,
-                    context_offset + start,
-                    context_offset + word_end,
-                ):
-                    continue
-                found.append(
-                    SoftCasingMatch(
-                        start=start,
-                        end=word_end,
-                        spelling=text[start:word_end],
-                        pairs=pairs,
-                    )
-                )
-        return tuple(found)
-
-
-def soft_casing_reference_index(
-    entries: Iterable[TermEntry],
-    excluded: frozenset[str] = frozenset(),
-    *,
-    uninflected: frozenset[str],
-) -> SoftCasingReferenceIndex:
-    """Index established official English surfaces by case-folded spelling.
-
-    Only an established row's own English surface participates: a derived name
-    already reaches the model through ``model_reference_candidates``, and a
-    surface in ``excluded`` is either an official-corpus census ordinary word
-    or a system/interface generic speaker label, so it stays out of every
-    channel as before.
-    Each surface contributes itself and its bounded plural (``english_plural``
-    is the single rule for that), so ``Waveplate`` covers ``waveplates``.
-
-    Competing pairs under one folded spelling stay separate alternatives; the
-    caller renders one reference line per meaning instead of choosing by
-    iteration order.
-    """
-    spellings: dict[str, tuple[tuple[str, str], ...]] = {}
-    max_words = 1
-    for entry in entries:
-        english = entry.en
-        if not english or "\n" in english or english in excluded:
-            continue
-        if is_derived_name_entry(entry):
-            continue
-        if not _is_latin_surface(english):
-            continue
-        if not is_eligible_lockable(english, (entry.zh, entry.en, entry.category)):
-            continue
-        pair = (entry.zh, entry.en)
-        forms = (
-            (english,)
-            if english in uninflected
-            else (english, *plural_forms(english))
-        )
-        for form in forms:
-            words = _SOFT_CASING_WORD_RE.findall(form)
-            # A spelling is only referenced when its own words, joined the way
-            # the scan joins them, rebuild it exactly. ``Type-S Restorative``
-            # and ``No. 1`` would otherwise become the space spellings
-            # ``type s restorative`` / ``no 1``, which match text the official
-            # surface never matches.
-            if (
-                not words
-                or len(words) > SOFT_CASING_MAX_WORDS
-                or " ".join(words) != form
-            ):
-                continue
-            key = " ".join(words).casefold()
-            known = spellings.get(key, ())
-            if pair not in known:
-                spellings[key] = (*known, pair)
-                max_words = max(max_words, len(words))
-    return SoftCasingReferenceIndex(spellings=spellings, max_words=max_words)
 
 
 def exact_lockable_sources(

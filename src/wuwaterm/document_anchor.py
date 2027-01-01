@@ -13,10 +13,8 @@ What this module guarantees, because the rules are the reason it exists:
   character profile together, and each field has its own smaller bound.
   Exceeding the total raises on :class:`DocumentAnchor` and clamps in
   :func:`bounded_anchor_parts`, so a foreign context object cannot widen it.
-* **Read-only.** Nothing here participates in ``term_preparation`` or
-  ``skill_references`` admission (ADR 0017), and nothing here is or creates a
-  placeholder lock or a cross-segment sense lock (ADR 0019 decision 4). The value
-  is prompt background only.
+* **Read-only.** Nothing here creates a placeholder lock or a cross-segment
+  sense lock (ADR 0019 decision 4). The value is prompt background only.
 * **Deterministic.** :func:`extract_document_anchor` reads only the segments it
   is given and the index it is given; the same input always produces the same
   anchor, with no dictionary, model or clock involved.

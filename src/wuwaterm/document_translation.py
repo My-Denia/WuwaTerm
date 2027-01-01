@@ -68,9 +68,7 @@ class TranslationContext:
     not set them keeps its bytes.
 
     * ``document_anchor`` — the bounded active heading, document topic and
-      recent entity mentions (ADR 0021 Companion Design 2). It never enters
-      ``term_preparation`` or ``skill_references`` admission and never creates a
-      lock.
+      recent entity mentions (ADR 0021 Companion Design 2). It never creates a lock.
     * ``user_glossary_references`` — matched ``wuwaterm-termbase-v1`` entries
       (ADR 0021 §3). They render as non-binding preference lines, never as
       ``__WUWA_TERM_...__`` placeholders, and an entry that collides with an

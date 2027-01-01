@@ -1178,43 +1178,6 @@ def test_parse_free_text_zh_lock_exclusions():
             parse_free_text_zh_lock_exclusions(exclusion_metadata_json([(bad, 12, 0)]))
 
 
-@pytest.mark.parametrize("other_en", ["vexil tube", "Vexil tube"])
-def test_exclusions_keep_derived_soft_spelling_casefold_ambiguity(case_variant_db, other_en):
-    from wuwaterm.term_matching import exact_lockable_source_records, model_reference_candidates
-
-    add_terms(
-        case_variant_db,
-        [
-            TermRecord("item", "BinData/item/iteminfo.json", "tier-base:91", "tier-base:91", "青纹管", "Vexil Tube"),
-            TermRecord("item", "fixture", "92", "92", "青纹软管", other_en),
-            TermRecord("item", "BinData/item/iteminfo.json", "tier-base:93", "tier-base:93", "青纹盒", "Vexil Box"),
-        ],
-    )
-    set_metadata_value(case_variant_db, EXCLUSIONS_KEY, exclusion_metadata_json(sorted([(other_en, 12, 0), ("vexil box", 12, 0)])))
-    translator = SentenceTranslator(case_variant_db)
-    entries = translator.service.entries()
-    pre_sources = exact_lockable_source_records(entries)
-    post_sources = {k: v for k, v in pre_sources.items() if k not in {other_en, "vexil box"}}
-    excluded = frozenset({other_en, "vexil box"})
-    direct_explicit = model_reference_candidates(
-        entries, post_sources, excluded, pre_exclusion_sources=pre_sources, uninflected=frozenset()
-    )
-    assert direct_explicit == model_reference_candidates(
-        entries, post_sources, excluded, uninflected=frozenset()
-    )
-
-    bundle = translator._lockable_bundle()
-    lockable_map, snap_candidates = dict(bundle.eligible_lockable), bundle.reference_candidates
-    assert other_en not in lockable_map and lockable_map["Vexil Tube"] == ("青纹管", "Vexil Tube")
-    assert bundle.source_categories["Vexil Tube"] == "item"
-    for blocked in ("vexil tube", "vexil tubes", "VEXIL TUBE", "VEXIL TUBES"):
-        assert blocked not in direct_explicit and blocked not in snap_candidates and blocked not in lockable_map
-    assert "vexil box" not in direct_explicit and "vexil box" not in snap_candidates
-    assert direct_explicit["Vexil Tube"] == (("青纹管", "Vexil Tube", "item"),)
-    for k in ("vexil boxes", "VEXIL BOX", "VEXIL BOXES"):
-        assert direct_explicit[k] == (("青纹盒", "Vexil Box", "item"),)
-    assert snap_candidates["vexil boxes"] == (("青纹盒", "Vexil Box", "item"),)
-
 # --------------------------------------------------------------------------
 # C1: bounded plural-inflection lock matching
 # --------------------------------------------------------------------------
@@ -1326,7 +1289,6 @@ def test_plural_case_variants_exclusions_placeholders_and_exact_tie(monkeypatch,
     add_terms(plural_db, [TermRecord("speaker", "fixture", "1", "1", "卢卡", "Luca"), TermRecord("speaker", "fixture", "2", "2", "卢卡斯", "Lucas")])
     for flag in (True, False):
         assert [(zh, en) for _, zh, en in SentenceTranslator(plural_db)._lock_terms("Lucas joins the team", allow_plural_inflection=flag).locks] == [("卢卡斯", "Lucas")]
-
 
 
 def test_protected_zh_en_term_is_guidance_the_model_applies(monkeypatch, plural_db):

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import dataclasses
 import json
 import os
 from pathlib import Path
@@ -15,53 +14,9 @@ import httpx
 from tests._product_test_helpers import translation_source
 import pytest
 
-from wuwaterm.db import connect, initialize, insert_records
 from wuwaterm.protected_text import ProtectedStructure, ProtectedText
 from wuwaterm.sentence import SentenceTranslator
-from wuwaterm.term_preparation import (
-    _lock_mixed_single_char_names,
-    _paragraph_index,
-    _paragraph_spans,
-    TermOccurrence,
-    TermReference,
-    format_scoped_reference_lines,
-    prepare_protected_terms,
-    prepare_term_segment,
-)
-
-
-@pytest.mark.parametrize("single_newline_paragraphs", [False, True])
-def test_paragraph_index_matches_the_inclusive_linear_boundary_rule(
-    single_newline_paragraphs,
-):
-    """The binary search must answer exactly what the linear rule did.
-
-    The old rule returned the first span with ``start <= offset <= end`` and
-    fell back to the last paragraph otherwise, so every offset around every
-    boundary (inclusive end, separator gap, before the first, past the last)
-    is compared against that rule verbatim.
-    """
-    texts = [
-        "",
-        "abc",
-        "abc\n\nxyzw",
-        "abc\nxyzw",
-        "\n\nabc\n\n\ndef\n\n",
-        "第一段\n\n第二段\n第三行",
-    ]
-    for text in texts:
-        spans = _paragraph_spans(
-            text, single_newline_paragraphs=single_newline_paragraphs
-        )
-        assert spans
-        for offset in range(-1, len(text) + 3):
-            expected = len(spans) - 1
-            for idx, (start, end) in enumerate(spans):
-                if start <= offset <= end:
-                    expected = idx
-                    break
-            assert _paragraph_index(spans, offset) == expected, (text, offset)
-    assert _paragraph_index((), 5) == 0
+from wuwaterm.term_preparation import prepare_protected_terms
 
 
 def _fixed_llm_env(monkeypatch) -> None:
@@ -83,15 +38,6 @@ def _echo_transport(sink: list[dict]) -> httpx.MockTransport:
         )
 
     return httpx.MockTransport(handler)
-
-
-def _terms_db(path: Path, records) -> Path:
-    """A terms database holding only ``records``, with no metadata rows."""
-    with connect(path) as conn:
-        initialize(conn)
-        insert_records(conn, records)
-        conn.commit()
-    return path
 
 
 def test_protected_translation_preserves_structure_and_deduplicates_references(
@@ -153,386 +99,6 @@ assert "wuwaterm.sentence" not in sys.modules
     assert result.returncode == 0, result.stderr
 
 
-def test_soft_reference_keeps_the_selected_dictionary_category():
-    # A second table offers the same pair under a different category.
-    text = "Visit North Ridge."
-    pair = ("北岭", "North Ridge")
-    prepared = prepare_term_segment(
-        text,
-        lockable=(("North Ridge", pair),),
-        context_text=text,
-        context_offset=0,
-        categories={"North Ridge": "location"},
-        reference_candidates={"North Ridge": ((*pair, "core_term"),)},
-        reference_only=frozenset(),
-        to_chinese=True,
-        allow_plural_inflection=True,
-        nfkc_spellings=frozenset(),
-        placeholder_prefix="__P_",
-    )
-    assert [ref.as_tuple() for ref in prepared.references] == [
-        ("North Ridge", "北岭", "North Ridge", "location")
-    ]
-
-
-def test_prepared_terms_carries_structured_references_with_occurrences_and_provenance():
-    lockable = (
-        ("Jinhsi", ("今汐", "Jinhsi")),
-        ("Camellya", ("椿", "Camellya")),
-        ("椿", ("椿", "Camellya")),
-        ("声骸", ("声骸", "Echo")),
-        ("微光（稀有）", ("微光（稀有）", "Glimmer（Rare）")),
-    )
-    categories = {
-        "Jinhsi": "resonator",
-        "Camellya": "resonator",
-        "椿": "resonator",
-        "声骸": "core_term",
-        "微光（稀有）": "item",
-    }
-
-    # Plain segment with NFKC spelling match (matched_text differs from raw source)
-    # and a single-character name mention.
-    plain_text = "微光(稀有)与欢迎椿再见椿"
-    plain = prepare_term_segment(
-        plain_text,
-        lockable=lockable,
-        context_text=plain_text,
-        context_offset=0,
-        categories=categories,
-        reference_only=frozenset(),
-        to_chinese=False,
-        allow_plural_inflection=False,
-        nfkc_spellings=frozenset({"微光(稀有)"}),
-        placeholder_prefix="__P_",
-    )
-    assert plain.locks == ()
-    assert [ref.dedupe_key() for ref in plain.references] == [
-        ("微光（稀有）", "微光（稀有）", "Glimmer（Rare）", "item"),
-        ("椿", "椿", "Camellya", "resonator"),
-    ]
-    nfkc_ref, mention_ref = plain.references
-    assert isinstance(nfkc_ref, TermReference)
-    assert nfkc_ref.origin == "dictionary"
-    assert nfkc_ref.reason == "contextual"
-    assert nfkc_ref.occurrences == (
-        TermOccurrence(
-            start=0,
-            end=6,
-            matched_text="微光(稀有)",
-            segment_index=0,
-            model_start=0,
-            model_end=6,
-        ),
-    )
-    assert plain_text[nfkc_ref.occurrences[0].start : nfkc_ref.occurrences[0].end] == "微光(稀有)"
-    assert (
-        plain.locked_text[
-            nfkc_ref.occurrences[0].model_start : nfkc_ref.occurrences[0].model_end
-        ]
-        == "微光(稀有)"
-    )
-
-    assert mention_ref.origin == "dictionary"
-    assert mention_ref.reason == "single_char_name_mention"
-    assert mention_ref.occurrences == (
-        TermOccurrence(
-            start=9,
-            end=10,
-            matched_text="椿",
-            segment_index=0,
-            model_start=9,
-            model_end=10,
-        ),
-        TermOccurrence(
-            start=12,
-            end=13,
-            matched_text="椿",
-            segment_index=0,
-            model_start=12,
-            model_end=13,
-        ),
-    )
-    for occ in mention_ref.occurrences:
-        assert plain_text[occ.start : occ.end] == occ.matched_text == "椿"
-        assert plain.locked_text[occ.model_start : occ.model_end] == "椿"
-
-    # Frozen dataclass semantics
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        nfkc_ref.reason = "mutated"  # type: ignore[misc]
-    with pytest.raises(dataclasses.FrozenInstanceError):
-        nfkc_ref.occurrences[0].start = 99  # type: ignore[misc]
-
-    # Protected multi-segment preparation deduplicates references and preserves
-    # both per-segment visible coordinates and shifted model-text coordinates.
-    protected = ProtectedText(
-        visible_segments=("Echo Jinhsi ", "Camellya and Jinhsi", " end"),
-        structures=(ProtectedStructure("<b>"), ProtectedStructure("</b>")),
-    )
-    prepared = prepare_protected_terms(
-        protected,
-        lockable=lockable,
-        categories=categories,
-        reference_only=frozenset({"Camellya"}),
-        to_chinese=True,
-        allow_plural_inflection=False,
-        placeholder_prefix="__P_",
-    )
-    assert prepared.locks == ()
-    jinhsi_ref, camellya_ref = prepared.references
-    assert jinhsi_ref.as_tuple() == ("Jinhsi", "今汐", "Jinhsi", "resonator")
-    assert [(occ.segment_index, occ.start, occ.end, occ.matched_text) for occ in jinhsi_ref.occurrences] == [
-        (0, 5, 11, "Jinhsi"),
-        (1, 13, 19, "Jinhsi"),
-    ]
-    for occ in jinhsi_ref.occurrences:
-        seg = protected.visible_segments[occ.segment_index]
-        assert seg[occ.start : occ.end] == occ.matched_text == "Jinhsi"
-        assert occ.model_start is not None and occ.model_end is not None
-        assert prepared.locked_text[occ.model_start : occ.model_end] == "Jinhsi"
-    assert camellya_ref.reason == "reference_only"
-    assert [(occ.segment_index, occ.start, occ.end, occ.matched_text) for occ in camellya_ref.occurrences] == [
-        (1, 0, 8, "Camellya"),
-    ]
-    cam_occ = camellya_ref.occurrences[0]
-    assert cam_occ.model_start is not None and cam_occ.model_end is not None
-    assert prepared.locked_text[cam_occ.model_start : cam_occ.model_end] == "Camellya"
-
-
-def test_paragraph_level_context_gate_and_enclosing_global_skip():
-    lockable = (
-        ("共鸣者", ("共鸣者", "Resonator")),
-        ("教学楼", ("教学楼", "Academia Hall")),
-        ("「心」", ("「心」", '"Hsin"')),
-        ("心", ("心", "Hsin")),
-    )
-    categories = {
-        "共鸣者": "core_term",
-        "教学楼": "location",
-        "「心」": "speaker",
-        "心": "resonator",
-    }
-    text = "共鸣者在教学楼集合。\n\n我们学校的教学楼很旧。\n\n「心」出现了，心加入队伍，心很重要。"
-    prepared = prepare_term_segment(
-        text,
-        lockable=lockable,
-        context_text=text,
-        context_offset=0,
-        categories=categories,
-        reference_only=frozenset({"教学楼"}),
-        context_gated_reference_only=frozenset({"教学楼"}),
-        to_chinese=False,
-        allow_plural_inflection=False,
-        nfkc_spellings=frozenset(),
-        placeholder_prefix="__P_",
-    )
-    # 教学楼 is emitted ONLY for paragraph 0 (with 共鸣者), not paragraph 1;
-    # because paragraph 1 has an unadmitted 教学楼, 教学楼 routes to Scoped term
-    # references with ONLY at / NOT at. 心 is mixed (admitted 心加入队伍 plus
-    # unadmitted 心很重要 & 「心」) yet stays a reference: the longer 「心」
-    # = "Hsin" already carries the same character and the same official
-    # English, so hard-locking the mention would show Hsin twice and is skipped.
-    hall_ref = next(ref for ref in prepared.references if ref.source == "教学楼")
-    assert len(hall_ref.occurrences) == 1
-    assert text[hall_ref.occurrences[0].start : hall_ref.occurrences[0].end] == "教学楼"
-    assert hall_ref.occurrences[0].start < text.index("\n\n")
-    assert prepared.locks == ()
-    assert prepared.locked_text == text
-    heart_ref = next(ref for ref in prepared.references if ref.source == "心")
-    assert (heart_ref.zh, heart_ref.en, heart_ref.category) == ("心", "Hsin", "resonator")
-    assert heart_ref.reason == "single_char_name_mention"
-
-    scoped_lines = format_scoped_reference_lines(
-        prepared.locked_text, prepared.references, to_chinese=False
-    )
-    assert scoped_lines == (
-        "教学楼 = Academia Hall (location) — ONLY at: 共鸣者在「教学楼」集合。 | NOT at: 我们学校的「教学楼」很旧。",
-        "心 = Hsin (resonator) — ONLY at: 心」出现了，「心」加入队伍，心 | NOT at: 心加入队伍，「心」很重要。",
-    )
-
-
-def _mention_reference(
-    source: str,
-    en: str,
-    spans: tuple[tuple[int, int], ...],
-    *,
-    zh: str | None = None,
-    category: str = "resonator",
-) -> TermReference:
-    return TermReference(
-        source=source,
-        zh=source if zh is None else zh,
-        en=en,
-        category=category,
-        occurrences=tuple(
-            TermOccurrence(
-                start=start,
-                end=end,
-                matched_text=source,
-                segment_index=0,
-                model_start=start,
-                model_end=end,
-            )
-            for start, end in spans
-        ),
-        origin="dictionary",
-        reason="single_char_name_mention",
-    )
-
-
-def _context_reference(
-    source: str,
-    en: str,
-    span: tuple[int, int],
-    *,
-    category: str = "resonator",
-    origin: str = "dictionary",
-    reason: str = "contextual",
-) -> TermReference:
-    start, end = span
-    return TermReference(
-        source=source,
-        zh=source,
-        en=en,
-        category=category,
-        occurrences=(
-            TermOccurrence(
-                start=start,
-                end=end,
-                matched_text=source,
-                segment_index=0,
-                model_start=start,
-                model_end=end,
-            ),
-        ),
-        origin=origin,
-        reason=reason,
-    )
-
-
-def test_mixed_single_char_lock_ignores_a_scoped_longer_reference_covering_it():
-    # A bounded skill stem is occurrence-scoped: the model sees it as a local
-    # snippet keyed to its own admitted occurrence, never as a global
-    # `surface = official` line. It therefore cannot make the character behind
-    # it unambiguous, and letting it count as enclosure would cancel the lock
-    # on the only unadmitted occurrence there is.
-    text = "心流开启。\n\n队伍(心+守岸人)。"
-    formula = text.index("(心") + 1
-    references = [
-        _mention_reference("心", "Hsin", ((formula, formula + 1),)),
-        _context_reference(
-            "心流",
-            "Heartflow",
-            (0, 2),
-            origin="scoped_skill_stem",
-            reason="local_skill_action",
-        ),
-    ]
-
-    locked_text, locks, references_after = _lock_mixed_single_char_names(
-        text, [], references, placeholder_prefix="__P_"
-    )
-
-    assert locks == (("__P_0000__", "心", "Hsin"),)
-    assert locked_text[formula : formula + len("__P_0000__")] == "__P_0000__"
-    assert [ref.source for ref in references_after] == ["心流"]
-
-
-def test_mixed_single_char_lock_spares_a_character_used_only_inside_longer_terms():
-    # 心 appears twice: once inside the longer official term 心月狐 and once as
-    # an admitted mention in a team formula. The longer term already carries
-    # its own prompt line, so the character is never used on its own here and
-    # the mention has nothing to be confused with: hard-locking it would add a
-    # placeholder -- and a restore failure surface -- for no priming benefit.
-    text = "心月狐出场。\n\n队伍(心+守岸人)。"
-    fox = text.index("心月狐")
-    formula = text.index("(心") + 1
-    shorekeeper = text.index("守岸人")
-    references = [
-        _mention_reference("心", "Hsin", ((formula, formula + 1),)),
-        _context_reference("心月狐", "Hsin the Moon Fox", (fox, fox + 3)),
-        _context_reference("守岸人", "Shorekeeper", (shorekeeper, shorekeeper + 3)),
-    ]
-
-    locked_text, locks, references_after = _lock_mixed_single_char_names(
-        text, [], references, placeholder_prefix="__P_"
-    )
-
-    assert locks == ()
-    assert locked_text == text
-    assert [ref.source for ref in references_after] == ["心", "心月狐", "守岸人"]
-
-
-def test_mixed_single_char_lock_skips_a_longer_term_carrying_the_same_official_target():
-    # D-003's shape: 心 is admitted in a team formula and also appears as prose
-    # outside every longer term, while 心月狐 = Hsin the Moon Fox reaches the
-    # prompt as a global reference. Locking 心 there shows Hsin twice -- once as
-    # a placeholder target and once inside 心月狐 -- and the model then writes
-    # that placeholder where 心月狐 belongs, so the whole answer is rejected as
-    # duplicate_placeholder. The mention stays a reference instead.
-    text = "心月狐出场。\n\n队伍(心+守岸人)。\n\n而且因为心基础数值最高。"
-    fox = text.index("心月狐")
-    formula = text.index("(心") + 1
-    prose = text.rindex("心")
-    assert prose != formula
-    references = [
-        _mention_reference("心", "Hsin", ((formula, formula + 1),)),
-        _context_reference("心月狐", "Hsin the Moon Fox", (fox, fox + 3)),
-    ]
-
-    locked_text, locks, references_after = _lock_mixed_single_char_names(
-        text, [], references, placeholder_prefix="__P_"
-    )
-
-    assert locks == ()
-    assert locked_text == text
-    assert [ref.source for ref in references_after] == ["心", "心月狐"]
-    heart_ref = references_after[0]
-    assert (heart_ref.zh, heart_ref.en, heart_ref.category) == ("心", "Hsin", "resonator")
-
-
-def test_mixed_single_char_lock_still_triggers_when_no_longer_term_carries_the_target():
-    # The same frequencies as D-003, but the longer term's English does not
-    # contain the one-character name's official target (心魔 = Camellya's Alter
-    # Ego), so the character really is used on its own somewhere and the
-    # mention is locked as before.
-    text = "心魔出现了。\n\n队伍(心+守岸人)。\n\n而且因为心基础数值最高。"
-    demon = text.index("心魔")
-    formula = text.index("(心") + 1
-    references = [
-        _mention_reference("心", "Hsin", ((formula, formula + 1),)),
-        _context_reference(
-            "心魔", "Camellya's Alter Ego", (demon, demon + 2), category="speaker"
-        ),
-    ]
-
-    locked_text, locks, references_after = _lock_mixed_single_char_names(
-        text, [], references, placeholder_prefix="__P_"
-    )
-
-    assert locks == (("__P_0000__", "心", "Hsin"),)
-    assert locked_text[formula : formula + len("__P_0000__")] == "__P_0000__"
-    assert [ref.source for ref in references_after] == ["心魔"]
-
-
-def test_mixed_single_char_lock_keeps_ordinary_prose_and_compound_mixing():
-    # The two shapes the lock exists for are unenclosed by definition: ordinary
-    # prose (心很重要) and a novel compound nobody lists (红椿蕊).
-    for text, source, en, admitted_at, expected in (
-        ("心很重要。\n\n心加入队伍。", "心", "Hsin", 6, "__P_0000__"),
-        ("椿的红椿蕊很强。", "椿", "Camellya", 0, "__P_0000__"),
-    ):
-        references = [
-            _mention_reference(source, en, ((admitted_at, admitted_at + 1),)),
-        ]
-        locked_text, locks, references_after = _lock_mixed_single_char_names(
-            text, [], references, placeholder_prefix="__P_"
-        )
-        assert locks == (("__P_0000__", source, en),), text
-        assert locked_text[admitted_at : admitted_at + len(expected)] == expected
-        assert references_after == ()
-
-
 def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db: Path) -> None:
     from wuwaterm.term_matching import TermSpanMatcher, select_term_spans
 
@@ -547,10 +113,10 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
         bundle.eligible_lockable,
         nfkc_spellings=bundle.nfkc_spellings,
         include_plural=True,
-        uninflected=bundle.uninflected_sources,
+        uninflected=bundle.matcher.uninflected,
     )
     expected_seg_spans = [
-        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.uninflected_sources, matcher=baseline_matcher)
+        select_term_spans(seg, bundle.eligible_lockable, expected_ctx, off, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings, uninflected=bundle.matcher.uninflected, matcher=baseline_matcher)
         for seg, off in expected_segs
     ]
     batch_calls: list[tuple[str, list[tuple[str, int]]]] = []
@@ -572,20 +138,17 @@ def test_prepare_protected_terms_batches_visible_segments_in_one_call(sample_db:
 
     batched_matcher = TermSpanMatcher(
         lockable=bundle.eligible_lockable, nfkc_spellings=bundle.nfkc_spellings,
-        include_plural=True, uninflected=bundle.uninflected_sources, native=_NativeProxy(),
+        include_plural=True, uninflected=bundle.matcher.uninflected, native=_NativeProxy(),
     )
     def _run(matcher: TermSpanMatcher):
         return prepare_protected_terms(
-            protected, lockable=bundle.eligible_lockable, categories=bundle.source_categories,
-            reference_only=bundle.reference_only_sources, to_chinese=True, allow_plural_inflection=True,
-            placeholder_prefix="__WUWA_TERM_0123456789abcdef_", reference_candidates=bundle.reference_candidates,
-            soft_sources=bundle.soft_sources, context_gated_reference_only=bundle.context_gated_reference_only_sources,
+            protected, reference_only=bundle.reference_only_sources, allow_plural_inflection=True,
+            placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
             matcher=matcher, nfkc_spellings=bundle.nfkc_spellings,
-            soft_casing_index=bundle.soft_casing_index,
         )
 
     assert _run(batched_matcher) == _run(baseline_matcher)
-    assert batch_calls == [(expected_ctx, [(expected_ctx, 0), *expected_segs])]
+    assert batch_calls == [(expected_ctx, expected_segs)]
     assert batched_matcher.select_spans_batch(expected_ctx, expected_segs, allow_plural_inflection=True, nfkc_spellings=bundle.nfkc_spellings) == expected_seg_spans
 
 

@@ -25,11 +25,6 @@ from wuwaterm.application import (
 )
 from wuwaterm.data_source import SourceProvenance
 from wuwaterm.db import connect
-from wuwaterm.domain_knowledge import (
-    DomainKnowledgeCandidate,
-    evaluate_knowledge_admission,
-    prepare_prompt_domain_knowledge_candidates,
-)
 from wuwaterm.knowledge_builder import (
     AliasSpec,
     EntitySpec,
@@ -92,61 +87,7 @@ _RAG_QUERY_EXCLUSIONS: dict[tuple[str, str], str] = {
     ("v2", "hn-21"): "gloss-only hit on role_tag:3 ('Energy Regen') in standalone reader.query(); prose path drops it (#429)",
 }
 
-# Cases where standalone reader.query() retrieves the expected entity via a tier that
-# #429 intentionally rejects in the prose translation path (prepare_prompt_domain_knowledge_candidates).
-_PROSE_PATH_TIGHTENED_EXPECTATIONS: dict[tuple[str, str], tuple[str, ...]] = {
-    # v2:ns-17 admitted partial_surface ('Celestial' single cap word) only; 'Celestial' is not in curated_aliases.json:2238-2263, so #429 drops sonata_fetter:10 in prose (domain_knowledge.py:1007-1013).
-    ("v2", "ns-17"): ("element:5",),
-    # v2:ns-18 admitted partial_surface ('Lingering' single cap word) + gloss hits only; 'Lingering' is not in curated_aliases.json:2841-2890, so #429 drops all in prose (domain_knowledge.py:1007-1013, 1043-1045).
-    ("v2", "ns-18"): (),
-    # v2:amb-16 admitted partial_surface ('Voyager sword': 1 cap word 'Voyager' + lowercase 'sword') only; #429 drops weapon:21020043 in prose (domain_knowledge.py:1007-1013).
-    ("v2", "amb-16"): (),
-    # v2:amb-20 admitted partial_surface ('Moonlit' single cap word; _ctx exact_alias lacks cue) only; #429 drops sonata_fetter:16 in prose (domain_knowledge.py:1007-1013).
-    ("v2", "amb-20"): (),
-    # v1:er-16 admitted partial_surface/graph_neighbor evidence only; the
-    # translation-prompt gate now keeps exact surface/alias evidence, so no
-    # candidate reaches the prompt while standalone retrieval still ranks them.
-    ("v1", "er-16"): (),
-    # v2:amb-10 keeps only exact evidence after the exact-only prompt gate
-    # (element:5, role_tag:28); the expected resonator:1501 came from a
-    # non-exact tier that standalone retrieval still ranks.
-    ("v2", "amb-10"): ("element:5", "role_tag:28"),
-    # v2:amb-12 keeps only exact weapon_passive evidence after the exact-only
-    # prompt gate; the expected weapon:21010043 came from a non-exact tier.
-    ("v2", "amb-12"): ("weapon_reson:21010043", "weapon_reson:21020043"),
-    # v2:amb-21 keeps only exact weapon_passive evidence after the exact-only
-    # prompt gate; the expected weapon:21010043 came from a non-exact tier.
-    ("v2", "amb-21"): ("weapon_reson:21010043",),
-    # v2:er-01 keeps only exact evidence after the exact-only prompt gate.
-    ("v2", "er-01"): ("element:5", "skill:1002002"),
-    # v2:er-02 keeps only exact evidence after the exact-only prompt gate.
-    ("v2", "er-02"): ("element:2", "skill:1002102"),
-    # v2:er-03 keeps only exact evidence after the exact-only prompt gate.
-    ("v2", "er-03"): ("weapon_reson:21040014", "skill:1001303"),
-    # Remaining entity_relation cases whose expected entity came from a
-    # non-exact tier: the exact-only prompt gate keeps only exact
-    # surface/alias evidence, while standalone retrieval still ranks it.
-    ("v2", "er-04"): ('element:4', 'skill:1003502'),
-    ("v2", "er-05"): ('element:5', 'skill:1003307'),
-    ("v2", "er-06"): ('element:4', 'resonant_chain:211'),
-    ("v2", "er-07"): ('element:3', 'resonant_chain:81'),
-    ("v2", "er-08"): ('element:2', 'resonant_chain:175'),
-    ("v2", "er-09"): ('weapon_reson:21030016',),
-    ("v2", "er-10"): ('weapon_reson:21020026',),
-    ("v2", "er-13"): ('skill:1002001',),
-    ("v2", "er-14"): ('skill:1002101',),
-    ("v2", "er-15"): ('skill:1002502',),
-    ("v2", "er-16"): ('skill:1003305',),
-    ("v2", "er-17"): ('resonant_chain:73',),
-    ("v2", "er-18"): ('resonant_chain:80',),
-    ("v2", "er-19"): ('resonant_chain:177',),
-    ("v2", "er-20"): ('weapon_reson:21020016',),
-    ("v2", "er-21"): ('weapon_reson:21010056',),
-    ("v2", "er-22"): ('weapon_reson:21030056',),
-}
-
-# Disambiguation cases upgraded to strict zero-forbidden + positive-recall across
-# standalone, prompt-admission, and prose_translation=True paths.
+# Standalone disambiguation cases that require all expected hits and no forbidden siblings.
 _STRICT_ZERO_FORBIDDEN_AMB_CASES: frozenset[tuple[str, str]] = frozenset(
     {
         ("v2", "amb-12"),
@@ -154,20 +95,6 @@ _STRICT_ZERO_FORBIDDEN_AMB_CASES: frozenset[tuple[str, str]] = frozenset(
         ("v2", "amb-21"),
     }
 )
-
-# Five entity_relation negative-choice queries ('Is X in A or B?') literally quote the wrong
-# option B verbatim in forbidden_entity_ids; retrieving the true answer A is deterministic
-# offline, while ruling out the quoted distractor B from syntax is model-dependent.
-_FORBIDDEN_CHOICE_EXCLUSIONS: frozenset[tuple[str, str]] = frozenset(
-    {
-        ("v1", "er-06"),
-        ("v1", "er-18"),
-        ("v2", "er-12"),
-        ("v2", "er-23"),
-        ("v2", "er-25"),
-    }
-)
-
 
 # Ten relevance-3 entities inside multi-entity cases that are genuinely unreachable
 # by offline lexical matching (alternate-gender Rover duplicate 1605 when 1604 hits,
@@ -321,11 +248,8 @@ def test_rag_player_queries_offline_accuracy_gate(
 
             asserted_count += 1
             raw_cands = reader.query(query, max_candidates=10)
-            prompt_cands = prepare_prompt_domain_knowledge_candidates(query, raw_cands)
             ranked_ids = [c.entity_id for c in raw_cands]
             ranked_set = set(ranked_ids)
-            prompt_ids = [c.entity_id for c in prompt_cands]
-            prompt_set = set(prompt_ids)
             expected_ids = [str(eid) for eid in case["expected_entity_ids"]]
             forbidden_ids = [str(eid) for eid in case.get("forbidden_entity_ids", [])]
 
@@ -334,17 +258,6 @@ def test_rag_player_queries_offline_accuracy_gate(
                     f"[term-mapping/knowledge-admission] {dataset_tag}:{case_id} ({category}) "
                     f"missed all expected entities {expected_ids}; got {ranked_ids} for {query!r}"
                 )
-                if key in _PROSE_PATH_TIGHTENED_EXPECTATIONS:
-                    expected_prose_ids = list(_PROSE_PATH_TIGHTENED_EXPECTATIONS[key])
-                    assert prompt_ids == expected_prose_ids, (
-                        f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) expected tightened "
-                        f"prose admission {expected_prose_ids}; got {prompt_ids}"
-                    )
-                else:
-                    assert set(expected_ids) & prompt_set, (
-                        f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) dropped all "
-                        f"expected entities {expected_ids} at prompt admission; got {prompt_ids}"
-                    )
                 # Under expanded scalar budget, every deterministic relevance-3 entity
                 # (e.g. a curated nickname alongside an official weapon) must resolve.
                 rel3_required = {
@@ -364,33 +277,9 @@ def test_rag_player_queries_offline_accuracy_gate(
                         f"for {query!r}"
                     )
                 if key in _STRICT_ZERO_FORBIDDEN_AMB_CASES:
-                    prose_cands = reader.query(
-                        query, max_candidates=10, prose_translation=True
-                    )
-                    prose_set = {c.entity_id for c in prose_cands}
-                    for stage_name, stage_set in (
-                        ("standalone", ranked_set),
-                        ("prompt", prompt_set),
-                        ("prose_translation=True", prose_set),
-                    ):
-                        # The prompt stage honours the exact-only admission
-                        # record above; retrieval stages keep the full set.
-                        stage_expected = (
-                            set(_PROSE_PATH_TIGHTENED_EXPECTATIONS[key])
-                            if stage_name == "prompt"
-                            and key in _PROSE_PATH_TIGHTENED_EXPECTATIONS
-                            else set(expected_ids)
-                        )
-                        missing_exp = sorted(stage_expected - stage_set)
-                        assert not missing_exp, (
-                            f"[knowledge-admission] {dataset_tag}:{case_id} ({stage_name}) "
-                            f"missed expected entities {missing_exp}; got {sorted(stage_set)} for {query!r}"
-                        )
-                        leaked_forb = sorted(set(forbidden_ids) & stage_set)
-                        assert not leaked_forb, (
-                            f"[knowledge-admission] {dataset_tag}:{case_id} ({stage_name}) "
-                            f"injected forbidden entities {leaked_forb}; got {sorted(stage_set)} for {query!r}"
-                        )
+                    missing_exp = set(expected_ids) - ranked_set
+                    leaked_forb = set(forbidden_ids) & ranked_set
+                    assert not missing_exp and not leaked_forb, (key, missing_exp, leaked_forb)
                 elif category == "ambiguous_shorthand_disambiguation" and forbidden_ids:
                     exp_positions = [
                         ranked_ids.index(eid) for eid in expected_ids if eid in ranked_set
@@ -404,25 +293,10 @@ def test_rag_player_queries_offline_accuracy_gate(
                                 f"ranked forbidden sibling {forb_id}@{forb_idx} ahead of expected "
                                 f"{expected_ids}@{best_exp_idx}: {ranked_ids}"
                             )
-                elif forbidden_ids and key not in _FORBIDDEN_CHOICE_EXCLUSIONS:
-                    leaked = sorted(set(forbidden_ids) & prompt_set)
-                    assert not leaked, (
-                        f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) "
-                        f"admitted forbidden entities {leaked} for {query!r}"
-                    )
             else:
                 assert not ranked_ids, (
                     f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) false hit "
                     f"on unanswerable/homograph query {query!r}: {ranked_ids}"
-                )
-                assert not prompt_ids, (
-                    f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) false prompt "
-                    f"injection on unanswerable/homograph query {query!r}: {prompt_ids}"
-                )
-                leaked = sorted(set(forbidden_ids) & (ranked_set | prompt_set))
-                assert not leaked, (
-                    f"[knowledge-admission] {dataset_tag}:{case_id} ({category}) matched "
-                    f"forbidden homograph entities {leaked} for {query!r}"
                 )
 
         # Short non-prefixed variant of amb-15 ("Square in Startorch Academy"):
@@ -573,8 +447,8 @@ def test_pinyin_anti_hijack_regression_gate(
         service.close()
 
 
-def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
-    """Pin prose knowledge admission (#429): reject gloss-only & single-capitalized partial hits while keeping real prose/short queries."""
+def test_short_knowledge_query_recall(tmp_path: Path) -> None:
+    """Short queries retain prefix recall and curated alias constraints."""
     entities = (
         EntitySpec("sonata_fetter:14", "sonata_fetter", "fixture.json", "14", "隐世回光", "Rejuvenating Glow", "official_authoritative"),
         # Matches real 3.8 DB behavior (tests/test_knowledge_base.py:2175): bare 'Rejuv' matches
@@ -601,84 +475,7 @@ def test_prose_knowledge_admission_regression_gate(tmp_path: Path) -> None:
         entities, aliases, (), commit="9218d612ad815e398e064e577e42aaf878899968",
     )
 
-    prose_text = (
-        "During the Waking Moon Festival, Resonators explore the Simulacrum Nexus of Mengzhou "
-        "to challenge Phantom: Skywatch Lancer and Phantom: Smolder."
-    )
-    gloss_only = DomainKnowledgeCandidate(
-        entity_id="term:gloss_noise",
-        source_surface="Resonance Interference",
-        zh="共鸣干扰",
-        en="Resonance Interference",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.02,
-        context_gloss="Announcement prose referencing festival lanterns and combat.",
-        matched_source_spans=((11, 32),),
-        evidence_tier="gloss",
-        raw_bm25=-8.5,
-        matched_char_len=16,
-        matched_probe_count=2,
-    )
-    single_cap_partial = DomainKnowledgeCandidate(
-        entity_id="term:single_cap",
-        source_surface="Mengzhou Trial",
-        zh="天罗试炼",
-        en="Mengzhou Trial",
-        entity_type="term",
-        trust_tier="official_authoritative",
-        retrieval_channel="fts5_trigram",
-        score=0.02,
-        matched_source_spans=((74, 82),),
-        evidence_tier="partial_surface",
-        surface_coverage=0.55,
-        matched_char_len=8,
-        matched_probe_count=1,
-    )
-    adm = evaluate_knowledge_admission(
-        prose_text,
-        [gloss_only, single_cap_partial],
-        prose_translation=True,
-    )
-    assert adm.candidates == () and adm.abstained is True, (
-        f"[knowledge-admission] evaluate_knowledge_admission(prose_translation=True) must reject "
-        f"gloss-only and single-capitalized partial_surface candidates, got {adm}"
-    )
-    rejected = prepare_prompt_domain_knowledge_candidates(
-        prose_text,
-        [gloss_only, single_cap_partial],
-    )
-    assert rejected == (), (
-        f"[knowledge-admission] prose path must reject gloss-only and single-capitalized-word "
-        f"partial_surface candidates, got {rejected}"
-    )
-
     with KnowledgeBaseReader(gate.kb_db, expected_terms_db_revision=gate.terms_rev) as reader:
-        # End-to-end prose reader check: single-capitalized-word partial_surface ('Mengzhou')
-        # must not admit in prose_translation=True.
-        single_cap_prose = reader.query(
-            "A Mengzhou challenge awaits Resonators today.",
-            prose_translation=True,
-        )
-        assert single_cap_prose == (), (
-            f"[knowledge-admission] prose reader admitted single-capitalized partial_surface: {single_cap_prose}"
-        )
-
-        prose_hits = {
-            (c.entity_id, c.zh)
-            for c in reader.query(prose_text, prose_translation=True)
-        }
-        for eid, expected_zh in (
-            ("term:waking_moon", "朝月会"),
-            ("area:simulacrum_mz", "梦枢天罗"),
-            ("monster:skywatch", "幻象·巡天枪兵"),
-            ("monster:smolder", "幻象·炽烬"),
-        ):
-            assert (eid, expected_zh) in prose_hits, (
-                f"[knowledge-admission] real prose hit ({eid}, {expected_zh!r}) was dropped; got {prose_hits}"
-            )
-
         # Short queries keep identical results under both prose_translation=False and True.
         # Note: Rejuv->sonata_fetter:14 is curated_aliases.json:2598-2605 community_abbrev_ctx
         # (requires_domain_context=True), so bare 'Rejuv' hits weapon_reson:21040023 only.

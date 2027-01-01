@@ -259,7 +259,6 @@ def test_pure_term_modules_do_not_reach_lookup_or_db_transitively():
         "protected_text",
         "segmentation",
         "single_char_context",
-        "skill_references",
         "structural_checks",
         "term_classification",
         "term_matching",

@@ -28,15 +28,11 @@ from typing import Literal
 from .cjk_span import SINGLE_CHAR_ORDINARY_WORD, classify_single_character_mention
 from .domain_knowledge import (
     DomainKnowledgeCandidate,
-    ORDINARY_ENGLISH_OVERLAP_WORDS,
     TrustTier,
     build_normalized_index,
     extract_weapon_subtype_cues,
     find_normalized_spans,
-    has_query_domain_context,
     infer_weapon_subtype,
-    is_homograph_risk_surface,
-    is_rejected_lowercase_single_latin_candidate,
     is_single_cjk_char,
     is_single_latin_word,
 )
@@ -161,22 +157,11 @@ def _is_high_confidence_candidate_anchor(
         return False
     if not _is_high_confidence_anchor_surface(candidate.source_surface):
         return False
-    if is_rejected_lowercase_single_latin_candidate(
-        text, candidate, uncovered_spans=candidate.matched_source_spans
-    ):
-        return False
-    surf = candidate.source_surface.strip()
-    if is_single_latin_word(surf) and surf.casefold() in ORDINARY_ENGLISH_OVERLAP_WORDS:
-        # Even for capitalized overlap words (e.g. "Encore", "Echo"), require an
-        # explicit uppercase matched span in ``text`` before seeding the graph.
-        spans = candidate.matched_source_spans
-        if not spans:
-            spans = find_normalized_spans(build_normalized_index(text), surf)
-        if not any(
-            0 <= s < e <= len(text) and any(ch.isupper() for ch in text[s:e])
-            for s, e in spans
-        ):
-            return False
+    if is_single_latin_word(candidate.source_surface):
+        spans = candidate.matched_source_spans or find_normalized_spans(
+            build_normalized_index(text), candidate.source_surface
+        )
+        return any(not text[a:b].islower() for a, b in spans if b <= len(text))
     return True
 
 
@@ -671,8 +656,8 @@ class EntityGraph:
             ):
                 boosted.append(candidate)
                 continue
-            if is_rejected_lowercase_single_latin_candidate(
-                text, candidate, uncovered_spans=candidate.matched_source_spans
+            if is_single_latin_word(candidate.source_surface) and candidate.matched_source_spans and all(
+                text[a:b].islower() for a, b in candidate.matched_source_spans
             ):
                 boosted.append(candidate)
                 continue
@@ -740,9 +725,7 @@ class EntityGraph:
         text: str,
         candidates: Iterable[DomainKnowledgeCandidate],
         *,
-        has_domain_context: bool | None = None,
-        locked_surfaces: Collection[str] = (),
-        reference_surfaces: Collection[str] = (),
+        has_domain_context: bool = False,
         weapon_subtypes: Collection[str] | None = None,
         max_per_anchor: int = DEFAULT_NEIGHBOR_MAX_PER_ANCHOR,
         max_total: int = DEFAULT_NEIGHBOR_MAX_TOTAL,
@@ -772,17 +755,6 @@ class EntityGraph:
             or score_factor <= 0.0
         ):
             return ()
-
-        domain_ctx = (
-            bool(has_domain_context)
-            if has_domain_context is not None
-            else has_query_domain_context(
-                text,
-                candidate_list,
-                locked_surfaces=locked_surfaces,
-                reference_surfaces=reference_surfaces,
-            )
-        )
 
         active_weapon_subtypes = (
             frozenset(weapon_subtypes)
@@ -821,10 +793,7 @@ class EntityGraph:
                 continue
             if not _is_high_confidence_candidate_anchor(text, cand):
                 continue
-            if (
-                cand.requires_domain_context
-                or is_homograph_risk_surface(cand.source_surface)
-            ) and not domain_ctx:
+            if cand.requires_domain_context and not has_domain_context:
                 continue
             seen_anchor_ids.add(cand.entity_id)
             seeding_anchors.append(cand)
@@ -838,10 +807,7 @@ class EntityGraph:
             float(cand.score)
             for cand in candidate_list
             if cand.evidence_tier in ("exact_surface", "exact_alias")
-            and not (
-                (cand.requires_domain_context or is_homograph_risk_surface(cand.source_surface))
-                and not domain_ctx
-            )
+            and (has_domain_context or not cand.requires_domain_context)
         ]
         direct_score_ceiling = (
             min(direct_exact_scores) * 0.92 if direct_exact_scores else None

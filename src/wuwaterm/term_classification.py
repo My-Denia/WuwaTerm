@@ -15,7 +15,6 @@ from .constants import (
     AREA_TITLE_KEY_RE,
     CATEGORY_ORDER,
     ARIKATSU_MULTITEXT_SOURCE_FILE,
-    CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES,
     CORE_TERM_KEYS,
     ITEM_TIER_BASE_SOURCE_PREFIX,
     REFERENCE_ONLY_BIN_SOURCE_FILES,
@@ -98,42 +97,6 @@ def derived_reference_only_sources(entries: Iterable[TermEntry]) -> frozenset[st
         if (any(map(is_cjk_character, surface)) or surface in bidirectional_surfaces)
         and normalize_text(surface) not in established_norms
     )
-
-
-def derived_context_gated_sources(
-    entries: Iterable[TermEntry],
-    *,
-    reference_only: frozenset[str] | None = None,
-) -> frozenset[str]:
-    """Return derived common-noun surfaces that require paragraph-level official context.
-
-    Orphan ``Area_<n>_Title`` locations (e.g. ``教学楼``) and four-tier item
-    bases (e.g. ``能量袋``, ``能源核心``) share surfaces with everyday words, so
-    they are only handed to the model as references inside a paragraph that
-    also contains at least one non-derived official dictionary hit. Uncurated
-    ``Advertising_VersionTitle_<n>`` rows and reference-only BinData tables
-    remain reference-only (never hard-locked) but are official paired titles
-    and names, so they are not dropped when a paragraph mentions only them —
-    except single-word English labels from
-    ``CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES`` (e.g. ``Gallery``,
-    ``Utilities``, ``Guidebook``), which otherwise fire in isolated non-game
-    prose when capitalized.
-    """
-    if reference_only is None:
-        reference_only = derived_reference_only_sources(entries)
-    if not reference_only:
-        return frozenset()
-    ungated_surfaces: set[str] = set()
-    for entry in entries:
-        if _is_bidirectional_reference_only(entry):
-            if entry.zh:
-                ungated_surfaces.add(entry.zh)
-            if entry.en and not (
-                entry.source_file in CONTEXT_GATED_SINGLE_WORD_EN_BIN_SOURCE_FILES
-                and not any(ch.isspace() for ch in entry.en)
-            ):
-                ungated_surfaces.add(entry.en)
-    return reference_only - ungated_surfaces
 
 
 # Speaker labels that name a role, a relation, a group or an interface

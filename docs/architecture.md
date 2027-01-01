@@ -299,8 +299,8 @@ knowledge_runtime (thread-safe revision-checked runtime + query)
 
 | Layer | Modules | Must not import |
 |-------|---------|-----------------|
-| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `entity_scope`, `fuzzy_index`, `knowledge_db`, `knowledge_inspect`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
-| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `skill_references`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
+| Domain core | `attribution_candidates`, `dialogue_corpus`, `domain_knowledge`, `entity_graph`, `fuzzy_index`, `knowledge_db`, `knowledge_inspect`, `knowledge_probes`, `knowledge_runtime`, `lookup`, `name_boundary`, `native_kernel`, `normalize`, `models`, `review`, `cjk_span`, `document_anchor`, `doc_ledger`, `english_plural`, `protected_text`, `segmentation`, `semantic_review_contract`, `single_char_context`, `structural_checks`, `term_classification`, `term_matching`, `term_preparation`, `termbase`, `text_spans`, `translation_draft` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules; `sentence` |
+| Pure matching (subset of Domain core) | `attribution_candidates`, `domain_knowledge`, `fuzzy_index`, `knowledge_probes` (pure probe/span extraction for `knowledge_db`: no `sqlite3`, no I/O), `name_boundary`, `native_kernel`, `term_matching`, `term_preparation`, `cjk_span`, `document_anchor`, `protected_text`, `segmentation`, `english_plural`, `single_char_context`, `structural_checks`, `term_classification`, `termbase`, `text_spans` | `db`, `dialogue_corpus`, `entity_graph`, `knowledge_db`, `knowledge_runtime`, `lookup`, `review`, `sqlite3` (including under `TYPE_CHECKING`) |
 | Domain + provider | `sentence`, `prompt_references` (per-request `ContextVar` collector and bounded payload shaper for opt-in `prompt-references-v1`), `provider_capabilities`, `translation_cache` (bounded in-memory LRU+TTL cache for exact repeated LLM translations), `translation_plan` (plan, policy, `ProviderProfile`, `SegmentExecutionBudget`, `OperationExecutionBudget`, `TranslationRequestSpec`, request/operation identity, single-source `build_translation_prompt`), `llm_transport` (chat-completion HTTP transport: env resolution, one POST path, error mapping, transport-level execution-budget choke point, redacted per-attempt log), `semantic_review` (semantic-review-v1 engine: prompt, JSON parsing, anchoring, `term_effect`) | presentation and Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Application | `application`, `document_translation`, `document_selection` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
 | Shared policy | `translation_policy`, `constants`, `exclusion_metadata` | presentation / Telegram SDK (including under `TYPE_CHECKING`); builder-only modules |
@@ -332,45 +332,22 @@ the open reader and SHA-256 revision, degrades safely with sanitized warnings
 `POST /v1/knowledge/query` (returning `source_provenance`, `match_reason`,
 bounded bilingual `contexts`, and 1-hop `relations` within a 48 KiB wire
 budget; see [ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md)),
-and feeds both plain-text and `translate_protected_async` visible-text soft RAG
-retrieval through `application` and `sentence`. Inside one read session it also
-projects the v6 structured evidence: bounded target-language dossier facts
-are returned beside the candidates as a separate immutable structure
-(never as candidate fields) for real entity-level exact hits and for
-locked/referenced official surfaces resolved through indexed name/alias
-lookups, while source-side official phrases (names the official text
-delimits alike in both languages) join as late soft
-candidates that require independent domain context and never supply it
-themselves. Every structured read stays bounded. The mined surface priors
-remain a shield signal in the reader's shared admission, not a second filter:
-a hard CV-name shield drops the candidate, a soft shield down-weights it,
-and core official entities or well-linked surfaces (`守岸人`, `残象`,
-`研究院`, `索拉里斯`) are never suppressed. The runtime runs no second prompt-admission
-pass; `translation_plan` performs that once; `prompt_references` sits in
-`DOMAIN_LLM` and records per-request locks, dictionary references, and soft
-domain-knowledge references from `translation_plan.build_translation_prompt`
-when callers opt into `include_prompt_references: true` (`prompt-references-v1`,
-never logged or written to disk; see
-[ADR 0025](adr/0025-knowledge-evidence-and-prompt-references.md));
-`knowledge_builder` sits in `BUILDER` for offline extraction and atomic database
-generation. Its official same-key `ExploreTools_<n>_Name` import adds
-`exploration_tool` soft evidence to `knowledge.db` only, as a late
-supplement over surfaces already occupied by original entities, aliases,
-derived stems, and the bilingual terms.db surfaces. At query time tools
-stay outside the mixed recall/RRF/graph pipeline: whole canonical names
-are matched at real word boundaries into raw candidates (nested spans and
-boundary-less ordinary short Chinese words dropped before budget), then
-the shared admission gate evaluates established evidence first and tools
-last under one budget and one domain-context computation that tools never
-supply; public queries keep one candidate per tool and prompt paths only
-the source-side surface.
+and supplies a revision-bound glossary scanner to translation. Query results
+and translation references have separate selection paths. The query reader
+combines alias, short n-gram, FTS and one-hop graph evidence. It filters
+categories and weak evidence, ranks hits by score with deterministic ties,
+and counts distinct entities and bilingual pairs against the result and
+scalar limits. An empty result distinguishes no candidates, insufficient
+evidence and suppressed homographs. Whole exploration-tool names enter
+after graph ranking so they cannot seed neighbors or displace higher-ranked
+names. The builder still publishes the same database schema atomically.
+
 Builder v3 introduced exploration tools, v4 added the parallel corpus and
 v5 adds ShowTalk links. Builder v6 adds the archive/mined structured tables
 (`kb_dossiers`, `kb_surface_prior`, `kb_senses`, `kb_phrases`) and the native
 `official_zh_hant` alias kind. The structured tables stay optional to the
 reader: a v5 artifact without them keeps serving its entity evidence exactly
-as before, and the translation path reads the dossiers, priors and phrases
-only when they are present.
+as before. The scanner can use the optional phrase table when present.
 Readers still serve v3 entities and v4 examples. Runtime-only deployment
 requires a current identity and complete table set. Rebuild `knowledge.db` in
 a coordinated full deployment before using `--runtime-only` again.
@@ -387,16 +364,11 @@ same inflected spellings instead of two drifting copies.
 selection. The builder uses it directly with exact matching for both corpus
 measurements. Prepared plain and protected translation and `review-v2`'s
 source side can opt into the existing admissible NFKC and middle-dot
-spellings. The same module indexes the established rows' case-folded English
-spellings (plus the bounded plural from `english_plural`) for the `en->zh`
-reference channel, so a request looks up its own word sequences instead of the
-runtime doubling its Aho-Corasick matcher. Its matcher also withdraws a
-Chinese name that only cuts a longer, unrecorded one, by the rule in
-`name_boundary`; knowledge retrieval and `review-v2` read that same decision
-instead of judging again. `term_preparation` uses those spans and the supplied dictionary
-snapshot to choose locks, contextual references or unchanged text, then merges
-visible segments in order with one placeholder namespace. `sentence` retains
-the database snapshots, model calls and restoration.
+spellings. The matcher withdraws partial Chinese names using
+`name_boundary`. The offline substitution path in `term_preparation` scans
+visible runs together and numbers placeholders across the whole request.
+Reference-only surfaces remain literal. For model requests, `sentence`
+uses the bilingual glossary scanner and protects structure independently.
 
 **The API import allowlist.** `src/wuwaterm_api` may import exactly six
 modules from `wuwaterm`: `application`, `local_data`, `models`,
@@ -544,37 +516,12 @@ exposes both plain and protected units. Released Web, Windows and Telegram
 clients use it, and it is the only long-text entry:
 `POST /v1/translations` refuses text over 2,000 scalars.
 
-**One knowledge assembly per request.** `translation_plan.assemble_domain_knowledge`
-builds the compact knowledge block exactly once: prompt
-admission runs once, then `render_compact_domain_knowledge` returns the
-immutable `CompactDomainKnowledgeRender` whose `selected_candidates`, `lines`,
-`body`, `block` and `references` describe the exact same entries. Admission
-bounds the KB term pairs at 8 candidates / 400 scalars per unit, growing with a
-batch of units to at most 32 / 1,600, and every admitted pair renders with its
-type tag and pronoun hint. Background lines (`surface — pronoun`) come first and
-have their own bound of eight names per unit. An entity's official description
-(`context_gloss`) and its `kb_senses` rows never render: `/v1/knowledge/query`
-returns the description and `/v1/knowledge/inspect` the senses. The
-description still counts toward the 400-scalar admission bound, because
-freeing that space let in lower-ranked entries, almost all of them everyday
-words. Prompt
-bytes, `prompt_references.items` and the call's `kb_revision` all consume that
-one result, so an entry that does not render cannot leave a reference
-or a revision behind. Already locked or referenced entities render only their grammatical gender/pronoun
-dossier slot (`pronoun_from_sex`) as read-only background lines (`surface — 性别: …` /
-`pronoun: …`): never non-pronoun lore/ability/outfit/ref fields and never a second
-`source=target`.
-
-**Reference tiers and prompt subtractions.** Dictionary references whose only
-dictionary categories are `speaker`/`skill`, or whose English source is all-lowercase
-against a capitalized official entry (`en->zh`), are demoted to the shared untrusted
-`Extra game terms (reference only):` section (never deleted
-and never consuming the KB 8-candidate / 400-scalar budget). The same lowercase-vs-capitalized
-check applies to multi-word English entity soft candidates (requiring segment-level
-game context so non-game prose stays clean). Strict-fragment alias candidates (former
-`part of:` lines), heuristic `active_entities` extraction/rendering, non-pronoun
-dossier fields, and the `Text register: dialogue` prompt are retired; the
-`en->zh` abbreviation clause is narrowed to technical abbreviations only.
+**Translation references.** The [bilingual scanner](translation-reference-admission.md)
+selects non-overlapping glossary entries from the source. The prompt and
+optional `prompt-references-v1` receipt use the same entries. A knowledge
+revision is included only when the companion contributed a reference.
+The separate query API can return descriptions, spans and graph evidence.
+Those query hits never become mandatory translation placeholders.
 
 Runtime boundaries:
 

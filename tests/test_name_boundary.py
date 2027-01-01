@@ -53,33 +53,20 @@ ZH_HANT = ((2, "塞維", "塞維"),)
 def test_every_channel_drops_only_the_cut_occurrence(text, names):
     bundle = build_lockable_snapshot({}, ENTRIES, zh_hant_surfaces=ZH_HANT)
 
-    def prepare(to_chinese):
-        return prepare_term_segment(
-            text,
-            lockable=bundle.eligible_lockable,
-            context_text=text,
-            context_offset=0,
-            categories=bundle.source_categories,
-            reference_only=bundle.reference_only_sources,
-            to_chinese=to_chinese,
-            allow_plural_inflection=False,
-            nfkc_spellings=bundle.nfkc_spellings,
-            placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
-            matcher=bundle.matcher,
-        )
-
-    referenced = {
-        occurrence.start: occurrence.matched_text
-        for reference in prepare(False).references
-        for occurrence in reference.occurrences
-    }
-    assert referenced == names
+    prepared = prepare_term_segment(
+        text,
+        reference_only=bundle.reference_only_sources,
+        allow_plural_inflection=False,
+        nfkc_spellings=bundle.nfkc_spellings,
+        placeholder_prefix="__WUWA_TERM_0123456789abcdef_",
+        matcher=bundle.matcher,
+    )
 
     # Without a model every lock is written out in English: 小发明 -> Fa明.
     locked = text
     for start, name in sorted(names.items(), reverse=True):
         locked = locked[:start] + "#" + locked[start + len(name) :]
-    assert re.sub(r"__WUWA_TERM_\w+?__", "#", prepare(None).locked_text) == locked
+    assert re.sub(r"__WUWA_TERM_\w+?__", "#", prepared.locked_text) == locked
 
     retrieval_text = without_cut_names(text, bundle.matcher)
     assert len(retrieval_text) == len(text)
