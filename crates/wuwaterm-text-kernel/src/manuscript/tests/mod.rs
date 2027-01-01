@@ -14,14 +14,8 @@ struct Trace {
 }
 
 fn changed(doc: Document, value: impl Serialize, delta: Option<EditDelta>) -> Result<Trace> {
-    let items = Units::Flat(&doc.units);
     let stats = doc.unit_stats();
-    let mut info = json!(doc.info_for(
-        items,
-        stats.segmented,
-        stats.linked != 0,
-        doc.progress(items)
-    ));
+    let mut info = json!(doc.info_for(stats.segmented, stats.linked != 0, doc.progress(None)));
     if let Some(delta) = delta {
         info["delta"] = json!(delta);
     }
@@ -52,7 +46,6 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
         return changed(Document::open(action)?, (), None);
     }
     let doc = current.ok_or(INVALID)?;
-    let items = Units::Flat(&doc.units);
     let mut new = doc.clone();
     let value = match action {
         Action::Open { .. } | Action::ReviewMap(_) | Action::ReviewPositions { .. } => {
@@ -62,17 +55,21 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
         Action::Save { draft } => {
             return observed(serde_json::from_str::<Value>(&doc.save(draft)?).unwrap());
         }
-        Action::Translations { ranges } => return observed(doc.translations(items, ranges)),
-        Action::Asked => return observed(doc.asked(items)),
-        Action::Preview { range, text } => return observed(doc.preview(items, range, &text)),
+        Action::Translations { ranges } => return observed(doc.translations(ranges)),
+        Action::Asked => return observed(doc.asked()),
+        Action::Preview { range, text } => return observed(doc.preview(range, &text)),
         Action::ReplaceTarget { target, units } => new.replace_target(target, units)?,
-        Action::Memory => return observed(doc.memory(items)),
-        Action::Focus { side, at } => return observed(doc.focus(side, at)),
-        Action::Reading { side, at } => return observed(doc.reading(side, at)),
-        Action::Layout => return observed(doc.layout_for(items)),
-        Action::Pairing => return observed(doc.pairing_for(items)),
-        Action::ReviewLinks => return observed(doc.links_for(items)),
-        Action::Slots => return observed(doc.slots(items)),
+        Action::Memory => return observed(doc.memory()),
+        Action::Focus { side, at } => {
+            return observed(ManuscriptSession::from_document(doc.clone()).focus(side, at));
+        }
+        Action::Reading { side, at } => {
+            return observed(ManuscriptSession::from_document(doc.clone()).reading(side, at));
+        }
+        Action::Layout => return observed(doc.layout()),
+        Action::Pairing => return observed(doc.pairing_for()),
+        Action::ReviewLinks => return observed(doc.links_for()),
+        Action::Slots => return observed(doc.slots()),
         Action::Receipts => {
             return observed(
                 doc.units
@@ -81,15 +78,29 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
                     .collect::<Vec<_>>(),
             );
         }
-        Action::Receipt { start } => return observed(doc.receipt(items, start)),
+        Action::Receipt { start } => return observed(doc.receipt(start)),
         Action::Reuse { matches } => {
             let writes = new.reuse(matches)?;
             return changed(new, writes, None);
         }
-        Action::ReviewKeys { ranges } => return observed(doc.review_keys(ranges)),
-        Action::TermGroups(terms) => return observed(terms.project(doc, items)?),
+        Action::ReviewKeys {
+            ranges: Some(ranges),
+        } => {
+            let rows = doc.rows_for();
+            return observed(
+                ranges
+                    .into_iter()
+                    .map(|[s, t]| {
+                        doc.review_key(s, t, !(rows.is_empty() && doc.inferred), |_| {
+                            review::links(&rows, s, t)
+                        })
+                    })
+                    .collect::<Vec<_>>(),
+            );
+        }
+        Action::TermGroups(terms) => return observed(terms.project(doc)?),
         Action::Review { limit, merge } => {
-            return observed(doc.review(items, doc.unit_stats().segmented, limit, merge)?);
+            return observed(doc.review(doc.unit_stats().segmented, limit, merge)?);
         }
         Action::ReviewSlice {
             from,
@@ -101,22 +112,35 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
             let limit = segment_limit
                 .or(limit)
                 .unwrap_or(crate::segmentation::SEGMENT_LIMIT);
-            return observed(doc.review_slice(limit, merge, from.unwrap_or(0), to)?);
+            let mut full = json!(doc.review(doc.unit_stats().segmented, limit, merge)?);
+            let total = full["pairs"].as_array().unwrap().len();
+            let from = from.unwrap_or(0).min(total);
+            let to = to.unwrap_or(total).clamp(from, total);
+            full.as_object_mut().unwrap().remove("whole");
+            for key in ["pairs", "windows", "reasons", "proportionalCuts"] {
+                if let Some(rows) = full[key].as_array_mut() {
+                    *rows = rows[from..to].to_vec();
+                }
+            }
+            full["total"] = json!(total);
+            full["from"] = json!(from);
+            full["to"] = json!(to);
+            return observed(full);
         }
         Action::UnitStats => return observed(doc.unit_stats()),
         Action::Edited { source, target } => {
-            return observed(doc.edited(items.iter(), source, target));
+            return observed(doc.edited(source, target));
         }
         Action::Protection {
             range,
             count,
             listed,
         } => {
-            return observed(doc.projection(items, range, count, listed));
+            return observed(doc.projection(range, count, listed));
         }
         Action::RestoreProtection { entries, version } => new.restore_protection(entries, version),
         Action::Approve { ids, direction } => new.approve(ids, direction)?,
-        Action::Edit { edits } => {
+        Action::Edit { edits, .. } => {
             let delta = new.edits(edits, &doc.units)?;
             return changed(new, (), Some(delta));
         }
@@ -130,9 +154,9 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
             }
             new.align(pairs, "align")?;
         }
-        Action::Overview => return observed(doc.overview(items)),
-        Action::Plan { split } => return observed(doc.detailed_plan(items, split)),
-        Action::Mark { ranges, over } => new.tickets = Arc::new(doc.dispatch(items, ranges, over)?),
+        Action::Overview => return observed(doc.overview()),
+        Action::Plan { split } => return observed(doc.detailed_plan(split)),
+        Action::Mark { ranges, over } => new.tickets = Arc::new(doc.dispatch(ranges, over)?),
         Action::Land {
             range,
             sent,
@@ -145,6 +169,7 @@ fn trace(current: Option<&Document>, input: &str) -> Result<Trace> {
             };
             return changed(new, landing, None);
         }
+        _ => return Err(INVALID.into()),
     };
     changed(new, value, None)
 }

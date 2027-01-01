@@ -1,4 +1,4 @@
-//! Immutable bilingual manuscript. A unit is an occurrence, not a string or
+//! Bilingual manuscript. A unit is an occurrence, not a string or
 //! an editor position. Edits move its two ranges; only an explicit decision
 //! or a checked translation can create a correspondence. All ranges are
 //! half-open Unicode scalar offsets, including at the WASM boundary.
@@ -14,7 +14,6 @@ use std::sync::{
 
 mod api;
 mod edit;
-mod offset_index;
 mod plan;
 mod protection;
 mod review;
@@ -31,8 +30,18 @@ use protection::Detached;
 pub use protection::Direction;
 pub use review::{Cell, Pairing, ReviewLink};
 pub use review::{MemoryRow, ReviewSlice, UnitStats};
-pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step};
+pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step, UnitPosition};
 pub type Span = [usize; 2];
+// A span is a list in both bindings. Serde arrays otherwise become
+// tuples in Python, including inside focus, edit and delivery records.
+fn span_list<S: serde::Serializer>(
+    value: &(impl Copy + Into<Option<Span>>),
+    serializer: S,
+) -> std::result::Result<S::Ok, S::Error> {
+    let span: Option<Span> = (*value).into();
+    span.as_ref().map(Span::as_slice).serialize(serializer)
+}
+
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
 
@@ -103,40 +112,6 @@ struct Unit {
     s: Span,
     t: Option<Span>,
     record: Arc<Record>,
-}
-
-// Read the same manuscript rules from a snapshot or directly from the live
-// indexes. Only the current occurrence needs absolute coordinates.
-#[derive(Clone, Copy)]
-enum Units<'a> {
-    Flat(&'a [Unit]),
-    Indexed(&'a ManuscriptSession),
-}
-
-impl<'a> Units<'a> {
-    fn len(self) -> usize {
-        match self {
-            Self::Flat(rows) => rows.len(),
-            Self::Indexed(s) => s.unit_stats().total,
-        }
-    }
-    fn at(self, i: usize) -> std::borrow::Cow<'a, Unit> {
-        match self {
-            Self::Flat(rows) => std::borrow::Cow::Borrowed(&rows[i]),
-            Self::Indexed(s) => std::borrow::Cow::Owned(s.source_unit(i)),
-        }
-    }
-    fn iter(self) -> impl Iterator<Item = std::borrow::Cow<'a, Unit>> {
-        (0..self.len()).map(move |i| self.at(i))
-    }
-    fn range(self, [a, b]: Span) -> std::ops::Range<usize> {
-        match self {
-            Self::Flat(rows) => {
-                rows.partition_point(|u| u.s[1] <= a)..rows.partition_point(|u| u.s[0] < b)
-            }
-            Self::Indexed(s) => s.source_range([a, b]),
-        }
-    }
 }
 
 impl Unit {
@@ -215,6 +190,15 @@ struct Pair {
     target: Option<Range>,
 }
 
+impl From<(Span, Option<Span>)> for Pair {
+    fn from((source, target): (Span, Option<Span>)) -> Self {
+        Self {
+            source: source.into(),
+            target: target.map(Into::into),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct Seed {
     start: usize,
@@ -288,6 +272,9 @@ impl Session {
 #[derive(Debug)]
 struct TargetIndex {
     order: Vec<usize>,
+    // Only non-monotone translations need the inverse permutation.
+    ranks: Vec<usize>,
+    crossed: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -297,6 +284,7 @@ struct Document {
     source: Rope,
     target: Rope,
     units: Arc<Vec<Unit>>,
+    gaps: [(usize, isize); 2],
     // Disconnected target intervals left behind by a deleted source.
     orphans: Arc<Vec<Span>>,
     // Old files may protect text that has no bilingual link.
@@ -305,6 +293,12 @@ struct Document {
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
     target_index: OnceLock<Arc<TargetIndex>>,
+}
+
+// Raw offsets can be negative when the gap moves left. Wrapping addition
+// keeps this reversible even when the accumulated insertion exceeds a span.
+fn shifted(span: Span, delta: isize) -> Span {
+    span.map(|x| x.wrapping_add_signed(delta))
 }
 
 fn overlap([a, b]: Span, [c, d]: Span) -> bool {
@@ -400,6 +394,103 @@ fn rows(body: &Rope, [a, b]: Span, paragraphs: bool) -> Vec<Span> {
 }
 
 impl Document {
+    fn index(&self, side: Side, rank: usize) -> usize {
+        if side == Source {
+            rank
+        } else {
+            self.target_index().order[rank]
+        }
+    }
+
+    fn partition(&self, side: Side, test: impl Fn(Span) -> bool) -> usize {
+        fn split<T>(
+            rows: &[T],
+            (gap, shift): (usize, isize),
+            span: impl Fn(&T) -> Span,
+            test: impl Fn(Span) -> bool,
+        ) -> usize {
+            let (left, right) = rows.split_at(gap);
+            let suffix = |u: &T| test(shifted(span(u), shift));
+            if let Some((last, rest)) = left.split_last()
+                && !test(span(last))
+            {
+                if rest.last().is_none_or(|u| test(span(u))) {
+                    return rest.len();
+                }
+                return rest.partition_point(|u| test(span(u)));
+            }
+            if right.first().is_none_or(|u| !suffix(u)) {
+                return gap;
+            }
+            gap + right.partition_point(suffix)
+        }
+        let gap = self.gaps[side as usize];
+        match side {
+            Source => split(&self.units, gap, |u| u.s, test),
+            Target => split(
+                &self.target_index().order,
+                gap,
+                |&i| self.units[i].t.unwrap(),
+                test,
+            ),
+        }
+    }
+
+    fn range(&self, [a, b]: Span) -> std::ops::Range<usize> {
+        self.partition(Source, |r| r[1] <= a)..self.partition(Source, |r| r[0] < b)
+    }
+
+    fn at(&self, i: usize) -> Unit {
+        let mut u = self.units[i].clone();
+        let [(s, ds), (t, dt)] = self.gaps;
+        if i >= s {
+            u.s = shifted(u.s, ds)
+        }
+        if dt != 0
+            && let Some(span) = u.t
+        {
+            let idx = self.target_index();
+            let after = if idx.ranks.is_empty() {
+                idx.order.get(t).is_some_and(|&first| i >= first)
+            } else {
+                idx.ranks[i] >= t
+            };
+            if after {
+                u.t = Some(shifted(span, dt))
+            }
+        }
+        u
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Unit> + '_ {
+        (0..self.units.len()).map(|i| self.at(i))
+    }
+
+    // The suffix is stored relative to one movable boundary per language.
+    // Moving left subtracts the pending shift from newly covered rows.
+    fn move_gap(&mut self, side: Side, to: usize) {
+        let (from, delta) = self.gaps[side as usize];
+        if from != to && delta != 0 {
+            let order = (side == Target).then(|| self.target_index().clone());
+            let units = Arc::make_mut(&mut self.units);
+            let shift = if to > from { delta } else { -delta };
+            for rank in from.min(to)..from.max(to) {
+                let u = &mut units[order.as_ref().map_or(rank, |idx| idx.order[rank])];
+                u.set(side, shifted(u.range(side).unwrap(), shift));
+            }
+        }
+        self.gaps[side as usize].0 = to;
+    }
+
+    fn materialized(&self) -> Self {
+        let mut doc = self.clone();
+        if self.gaps.iter().any(|&(_, shift)| shift != 0) {
+            doc.units = Arc::new(self.iter().collect());
+        }
+        doc.gaps = Default::default();
+        doc
+    }
+
     fn body(&self, side: Side) -> &Rope {
         if side == Source {
             &self.source
@@ -413,22 +504,38 @@ impl Document {
 
     fn target_index(&self) -> &Arc<TargetIndex> {
         self.target_index.get_or_init(|| {
-            let mut order = Vec::new();
-            let mut monotonic = true;
-            let mut last_end = 0usize;
-            for (i, u) in self.units.iter().enumerate() {
-                if let Some(t) = u.t {
-                    if t[0] < last_end {
-                        monotonic = false;
+            let linked = || {
+                self.units
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, u)| u.t.map(|_| i))
+            };
+            let mut order: Vec<_> = linked().collect();
+            let mut ranks = vec![];
+            let mut crossed = vec![];
+            let start = |&i: &usize| self.units[i].t.unwrap()[0];
+            if !order.is_sorted_by_key(start) {
+                order.sort_unstable_by_key(start);
+                ranks.resize(self.units.len(), 0);
+                for (rank, &i) in order.iter().enumerate() {
+                    ranks[i] = rank;
+                }
+                // A cut is open until both prefixes cover the same links.
+                let (mut high, mut open) = (0, false);
+                for (rank, i) in linked().enumerate() {
+                    high = high.max(ranks[i]);
+                    if open || high > rank {
+                        crossed.resize(i + 1, false);
+                        crossed[i] = true;
                     }
-                    last_end = last_end.max(t[1]);
-                    order.push(i);
+                    open = high > rank;
                 }
             }
-            if !monotonic {
-                order.sort_unstable_by_key(|&i| self.units[i].t.unwrap()[0]);
-            }
-            Arc::new(TargetIndex { order })
+            Arc::new(TargetIndex {
+                order,
+                ranks,
+                crossed,
+            })
         })
     }
 
@@ -445,6 +552,7 @@ impl Document {
             source: Rope::from_str(&source),
             target: Rope::from_str(&target),
             units: Arc::default(),
+            gaps: Default::default(),
             orphans: Arc::default(),
             detached: Arc::default(),
             cut: None,

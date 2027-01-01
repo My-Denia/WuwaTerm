@@ -6,7 +6,7 @@ pub struct EditDelta {
     pub changed_units: Vec<usize>,
     pub unit_count: usize,
     pub structural_change: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "span_list")]
     pub removed_range: Option<[usize; 2]>,
     pub inserted_count: usize,
 }
@@ -22,55 +22,37 @@ pub(super) struct EditChanges {
 }
 
 pub(super) fn structural_delta(
-    before: Units,
-    after: Units,
+    before: &[Unit],
+    after: &[Unit],
     edited: &HashSet<Arc<str>>,
 ) -> EditDelta {
     let old_len = before.len();
     let new_len = after.len();
     let same_unit = |a: &Unit, b: &Unit| {
-        Arc::ptr_eq(&a.record, &b.record)
-            && (a.s[1] - a.s[0]) == (b.s[1] - b.s[0])
-            && a.t.map(|t| t[1] - t[0]) == b.t.map(|t| t[1] - t[0])
+        let len = |[a, b]: Span| b.wrapping_sub(a);
+        Arc::ptr_eq(&a.record, &b.record) && len(a.s) == len(b.s) && a.t.map(len) == b.t.map(len)
     };
-    let mut prefix = 0;
-    while prefix < old_len && prefix < new_len && same_unit(&before.at(prefix), &after.at(prefix)) {
-        prefix += 1;
-    }
-    let mut suffix = 0;
-    while suffix < (old_len - prefix)
-        && suffix < (new_len - prefix)
-        && same_unit(
-            &before.at(old_len - 1 - suffix),
-            &after.at(new_len - 1 - suffix),
-        )
-    {
-        suffix += 1;
-    }
-    let new_end = new_len - suffix;
-
-    let mut id_prefix = 0;
-    while id_prefix < old_len
-        && id_prefix < new_len
-        && before.at(id_prefix).record.id == after.at(id_prefix).record.id
-    {
-        id_prefix += 1;
-    }
-    let mut id_suffix = 0;
-    while id_suffix < (old_len - id_prefix)
-        && id_suffix < (new_len - id_prefix)
-        && before.at(old_len - 1 - id_suffix).record.id
-            == after.at(new_len - 1 - id_suffix).record.id
-    {
-        id_suffix += 1;
-    }
-    let id_old_end = old_len - id_suffix;
-    let id_new_end = new_len - id_suffix;
+    let bounds = |same: fn(&Unit, &Unit) -> bool| {
+        let prefix = before
+            .iter()
+            .zip(after)
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let suffix = before[prefix..]
+            .iter()
+            .rev()
+            .zip(after[prefix..].iter().rev())
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        (prefix, old_len - suffix, new_len - suffix)
+    };
+    let (prefix, _, new_end) = bounds(same_unit);
+    let (id_prefix, id_old_end, id_new_end) = bounds(|a, b| a.record.id == b.record.id);
     let removed_range = (id_prefix < id_old_end).then_some([id_prefix, id_old_end]);
     let inserted_count = id_new_end - id_prefix;
     EditDelta {
         changed_units: (0..new_len)
-            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after.at(i).record.id))
+            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after[i].record.id))
             .collect(),
         unit_count: new_len,
         structural_change: true,
@@ -257,16 +239,10 @@ impl Document {
                 };
                 if equal != 0 {
                     let min_a = start - equal;
-                    let earliest = if side == Source {
-                        let lo_i = self.units.partition_point(|u| u.s[0] < min_a);
-                        let hi_i = self.units.partition_point(|u| u.s[1] <= start);
-                        (lo_i < hi_i).then(|| self.units[lo_i].s[0])
-                    } else {
-                        let order = &self.target_index().order;
-                        let lo_i = order.partition_point(|&i| self.units[i].t.unwrap()[0] < min_a);
-                        let hi_i = order.partition_point(|&i| self.units[i].t.unwrap()[1] <= start);
-                        (lo_i < hi_i).then(|| self.units[order[lo_i]].t.unwrap()[0])
-                    };
+                    let lo = self.partition(side, |r| r[0] < min_a);
+                    let hi = self.partition(side, |r| r[1] <= start);
+                    let earliest =
+                        (lo < hi).then(|| self.units[self.index(side, lo)].range(side).unwrap()[0]);
                     if let Some(earliest) = earliest {
                         r[0] = earliest;
                         let prefix = self.body(side).slice(earliest..start).to_string();
@@ -329,11 +305,7 @@ impl Document {
                 .into_iter()
                 .map(|i| before_units[i].record.id.clone()),
         );
-        Ok(structural_delta(
-            Units::Flat(before_units),
-            Units::Flat(&self.units),
-            &ids,
-        ))
+        Ok(structural_delta(before_units, &self.units, &ids))
     }
 
     /// Only one intact block can be moved. All
@@ -378,90 +350,43 @@ impl Document {
         let writing = insert.chars().any(|c| !space(c));
         let prev_inferred = self.inferred;
         let local_linked = changes.as_ref().and_then(|c| c.local_linked);
-        let was_linked = if let Some(linked) = local_linked {
-            linked
-        } else if let Some(idx) = self.target_index.get() {
-            !idx.order.is_empty()
-        } else {
-            self.units.iter().any(|u| u.t.is_some())
-        };
+        let was_linked = local_linked.unwrap_or_else(|| self.units.iter().any(|u| u.t.is_some()));
         let old = core(&prior, r);
         let removed = old.is_some() && !writing;
         let after = [lo, lo + n];
 
         if side == Target {
+            let move_span = |span: &mut Span| {
+                if overlap(r, *span) || span[0] < lo && lo < span[1] {
+                    return false;
+                }
+                *span = mapped(*span, r, n).unwrap();
+                true
+            };
             if !self.detached.is_empty() {
-                Arc::make_mut(&mut self.detached).retain_mut(|entry| {
-                    let [x, y] = entry.range;
-                    if overlap(r, entry.range) || x < lo && lo < y {
-                        return false;
-                    }
-                    if let Some(s) = mapped(entry.range, r, n) {
-                        entry.range = s;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                Arc::make_mut(&mut self.detached).retain_mut(|e| move_span(&mut e.range));
             }
             if !self.orphans.is_empty() {
-                Arc::make_mut(&mut self.orphans).retain_mut(|o| {
-                    if overlap(r, *o) || o[0] < lo && lo < o[1] {
-                        return false;
-                    }
-                    if let Some(new) = mapped(*o, r, n) {
-                        *o = new;
-                        true
-                    } else {
-                        false
-                    }
-                });
+                Arc::make_mut(&mut self.orphans).retain_mut(move_span);
             }
         }
         let prior_cut = self.cut.take().filter(|c| c.side == side);
         let mut touched = vec![];
         let (mut left, mut right) = (None, None);
-        // Linked target spans are disjoint. Only a structural edit can
-        // change their relative order or the indices of their owners.
-        let t_idx = (side == Target).then(|| Arc::clone(self.target_index()));
-        let (near_start, near_end) = if side == Source {
-            let start = self.units.partition_point(|u| u.s[1] < lo);
-            let end = self.units.partition_point(|u| u.s[0] <= hi);
-            for i in start..end {
-                let [a, b] = self.units[i].s;
-                if a < hi && lo < b {
-                    touched.push(i);
-                }
-                if b == lo {
-                    left = Some(i);
-                }
-                if a == hi {
-                    right = Some(i);
-                }
+        for (i, u) in self.units.iter().enumerate() {
+            let Some([a, b]) = u.range(side) else {
+                continue;
+            };
+            if a < hi && lo < b {
+                touched.push(i)
             }
-            (start, end)
-        } else {
-            let idx = t_idx.as_ref().expect("target index built");
-            let start = idx
-                .order
-                .partition_point(|&i| self.units[i].t.unwrap()[1] < lo);
-            let end = idx
-                .order
-                .partition_point(|&i| self.units[i].t.unwrap()[0] <= hi);
-            for &i in &idx.order[start..end] {
-                let [a, b] = self.units[i].t.unwrap();
-                if a < hi && lo < b {
-                    touched.push(i);
-                }
-                if b == lo {
-                    left = Some(i);
-                }
-                if a == hi {
-                    right = Some(i);
-                }
+            if b == lo {
+                left = Some(i)
             }
-            (start, end)
-        };
+            if a == hi {
+                right = Some(i)
+            }
+        }
         // At an inline seam keep typing with the word on its left. A new
         // line is a new occurrence, not an extension of either paragraph.
         let mut owner = None;
@@ -710,50 +635,19 @@ impl Document {
             }
             true
         };
-        let mut removed_any = false;
+        // Local edits supply only their touching rows. Structural changes
+        // already own a contiguous copy, so compact it in source order.
+        let mut index = 0;
         let mut target_link_changed = false;
-        if side == Target {
-            let idx = t_idx.as_ref().expect("target index built");
-            for &i in &idx.order[near_start..near_end] {
-                update(i, &mut items[i]);
-                target_link_changed |= items[i].t.is_none();
-            }
-            if n != hi - lo {
-                for &i in &idx.order[near_end..] {
-                    let [a, b] = items[i].t.unwrap();
-                    items[i].t = Some([a - hi + lo + n, b - hi + lo + n]);
-                }
-            }
-        } else {
-            let mut keep_mid = Vec::with_capacity(near_end - near_start);
-            for i in near_start..near_end {
-                let had_t = items[i].t.is_some();
-                let keep = update(i, &mut items[i]);
-                if !keep {
-                    removed_any = true;
-                } else if items[i].t.is_some() != had_t {
-                    target_link_changed = true;
-                }
-                keep_mid.push(keep);
-            }
-            if n != hi - lo {
-                for u in &mut items[near_end..] {
-                    u.s = [u.s[0] - hi + lo + n, u.s[1] - hi + lo + n];
-                }
-            }
-            if removed_any {
-                let mut write = near_start;
-                for (offset, keep) in keep_mid.into_iter().enumerate() {
-                    if keep {
-                        if write != near_start + offset {
-                            items.swap(write, near_start + offset);
-                        }
-                        write += 1;
-                    }
-                }
-                items.drain(write..near_end);
-            }
-        }
+        let original_count = items.len();
+        items.retain_mut(|u| {
+            let linked = u.t.is_some();
+            let keep = update(index, u);
+            target_link_changed |= linked != u.t.is_some();
+            index += 1;
+            keep
+        });
+        let removed_any = items.len() != original_count;
         // Copy then delete is not evidence of a move. If that exact
         // text is already loose, leave it to the author rather than
         // ordering a second translation. No partner or proof flows here.

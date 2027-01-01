@@ -307,6 +307,20 @@ def test_manuscript_session_typed_operations_and_state_roundtrip() -> None:
     before = session.save_state_json(True)
     step = session.edit_text("source", 1, 1, "乙")
     assert step["delta"]["changed_units"] == [0]
+    assert step["info"] == session.info()
+    assert step["stats"] == session.unit_stats()
+    assert session.step_unit("source", 1, 0) == {
+        "source_start": 0, "source_end": 3, "target_start": None,
+        "target_end": None, "index": 0, "count": 1,
+    }
+    branch = session.fork()
+    branch.begin_group()
+    branch.edit_text("source", 1, 1, "a")
+    grouped = branch.edit_text("source", 2, 2, "b")
+    branch.end_group()
+    assert branch.undo()["step_id"] == step["step_id"]
+    assert branch.save_state_json(True) == session.save_state_json(True)
+    assert branch.redo_to(grouped["step_id"])["stats"]["source_chars"] == 5
     assert session.focus("source", 2)["row"]["source"] == [0, 3]
     assert session.reading("source", 0) is None
     assert session.unit_stats()["source_non_ws_chars"] == 3

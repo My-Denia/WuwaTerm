@@ -7,25 +7,29 @@ fn encode(value: impl Serialize) -> Result<String> {
 
 impl ManuscriptSession {
     fn structural(&mut self, doc: Document, splices: Vec<Splice>) -> Step {
-        let delta = edit::structural_delta(
-            Units::Indexed(self),
-            Units::Flat(&doc.units),
-            &HashSet::new(),
-        );
-        let patch = self.install(doc, splices.clone());
-        let mut step = self.commit(vec![patch], delta, None, false);
+        let delta = edit::structural_delta(&self.doc.units, &doc.units, &HashSet::new());
+        let entry = UndoEntry::Snapshot(Box::new(doc), OnceLock::new());
+        let mut step = self.commit(entry, splices.clone(), delta, None, false);
         step.splices = splices;
         step
     }
 
     pub fn info(&self) -> &ManuscriptInfo {
         self.info.get_or_init(|| {
-            let items = Units::Indexed(self);
-            self.doc.info_for(
-                items,
+            let d = &self.doc;
+            let selected = (self.stats.unlinked == 0).then(|| {
+                self.summary
+                    .get_or_init(|| {
+                        (0..self.stats.total)
+                            .filter(|&i| d.summary_candidate(&d.at(i)))
+                            .collect()
+                    })
+                    .as_slice()
+            });
+            d.info_for(
                 self.stats.segmented,
                 self.stats.linked != 0,
-                self.doc.progress(items),
+                d.progress(selected),
             )
         })
     }
@@ -35,16 +39,22 @@ impl ManuscriptSession {
     }
 
     pub fn overview(&self) -> &Overview {
-        self.overview
-            .get_or_init(|| self.doc.overview(Units::Indexed(self)))
+        self.overview.get_or_init(|| self.doc.overview())
     }
 
     pub fn plan(&self, split: bool) -> Result<String> {
-        encode(self.doc.detailed_plan(Units::Indexed(self), split))
+        encode(self.doc.detailed_plan(split))
     }
 
     pub fn mark(&mut self, ranges: Option<Vec<Span>>, over: Option<Span>) -> Result<()> {
-        self.doc.tickets = Arc::new(self.doc.dispatch(Units::Indexed(self), ranges, over)?);
+        let tickets = Arc::new(self.doc.dispatch(ranges, over)?);
+        if self.group.as_ref().is_some_and(|g| g.0 == self.step) {
+            let mut doc = self.doc.clone();
+            doc.tickets = tickets;
+            self.structural(doc, vec![]);
+        } else {
+            self.doc.tickets = tickets;
+        }
         if let Some(last) = self.journal.back_mut() {
             last.typing = None;
         }
@@ -70,7 +80,7 @@ impl ManuscriptSession {
         human: bool,
         refs: Vec<Reference>,
     ) -> Result<Option<(Step, plan::Landing)>> {
-        let mut doc = self.snapshot();
+        let mut doc = self.doc.materialized();
         let Some(landing) = doc.land(range, sent, text, refs, human) else {
             return Ok(None);
         };
@@ -85,28 +95,16 @@ impl ManuscriptSession {
     }
 
     fn align(&mut self, pairs: Vec<Pair>, action: &str) -> Result<Step> {
-        let mut doc = self.snapshot();
+        let mut doc = self.doc.materialized();
         doc.align(pairs, action)?;
         Ok(self.structural(doc, vec![]))
     }
 
     pub fn split_unit(&mut self, source: Span, target: Span) -> Result<Step> {
-        self.align(
-            vec![Pair {
-                source: source.into(),
-                target: Some(target.into()),
-            }],
-            "order",
-        )
+        self.align(vec![(source, Some(target)).into()], "order")
     }
     pub fn merge_units(&mut self, source: Span, target: Span) -> Result<Step> {
-        self.align(
-            vec![Pair {
-                source: source.into(),
-                target: Some(target.into()),
-            }],
-            "align",
-        )
+        self.align(vec![(source, Some(target)).into()], "align")
     }
     pub fn transfer(
         &mut self,
@@ -126,86 +124,52 @@ impl ManuscriptSession {
         self.edit_batch(vec![cut, paste], false)
     }
     pub fn protection(&self, range: Option<Span>, count: bool, listed: bool) -> Result<String> {
-        encode(
-            self.doc
-                .projection(Units::Indexed(self), range, count, listed),
-        )
+        encode(self.doc.projection(range, count, listed))
     }
 
     pub fn land_json(&mut self, request: &str) -> Result<String> {
-        let Action::Land {
-            range,
-            sent,
-            text,
-            human,
-            refs,
-        } = serde_json::from_str(request).map_err(|_| INVALID)?
-        else {
+        let action = serde_json::from_str(request).map_err(|_| INVALID)?;
+        if !matches!(action, Action::Land { .. }) {
             return Err(INVALID.into());
-        };
-        encode(
-            self.deliver(range, &sent, &text, human, refs)?
-                .map(|(step, landing)| json!({"step":step,"landing":landing})),
-        )
+        }
+        self.request(action)
     }
 
     /// JSON boundary for WASM and infrequent nested Python requests.
     /// Save returns raw state JSON, never a JSON-encoded string.
     pub fn request_json(&mut self, input: &str) -> Result<String> {
-        #[derive(Deserialize)]
-        struct Request<'a> {
-            op: &'a str,
-            #[serde(default)]
-            coalesce: bool,
-            step_id: Option<u64>,
-            from: Option<usize>,
-            to: Option<usize>,
-            #[serde(default, deserialize_with = "present")]
-            ranges: bool,
-        }
-        fn present<'de, D: serde::Deserializer<'de>>(d: D) -> std::result::Result<bool, D::Error> {
-            serde::de::IgnoredAny::deserialize(d).map(|_| true)
-        }
-        let req: Request<'_> = serde_json::from_str(input).map_err(|_| INVALID)?;
-        match req.op {
-            "undo" => return encode(self.undo()?),
-            "redo" => return encode(self.redo()?),
-            "undo_to" => return encode(self.undo_to(req.step_id.ok_or(INVALID)?)?),
-            "review_hashes" => {
-                return encode(
-                    self.review_hashes(req.from.unwrap_or(0), req.to.unwrap_or(usize::MAX))?,
-                );
-            }
-            "review_keys" if !req.ranges => return encode(self.review_keys()?),
-            "info" => return encode(self.info()),
-            "delivery_check" => return encode(self.delivery_check()),
-            "land" => return self.land_json(input),
-            _ => {}
-        }
-        let action: Action = serde_json::from_str(input).map_err(|_| INVALID)?;
-        let items = Units::Indexed(self);
+        self.request(serde_json::from_str(input).map_err(|_| INVALID)?)
+    }
+
+    fn request(&mut self, action: Action) -> Result<String> {
         match action {
-            Action::ReviewKeys { ranges } => encode(self.review_keys_for_ranges(&ranges)),
+            Action::Undo => encode(self.undo()?),
+            Action::Redo => encode(self.redo()?),
+            Action::UndoTo { step_id } => encode(self.undo_to(step_id)?),
+            Action::RedoTo { step_id } => encode(self.redo_to(step_id)?),
+            Action::BeginGroup => encode(self.begin_group()?),
+            Action::EndGroup => encode(self.end_group()?),
+            Action::StepUnit { side, at, delta } => encode(self.step_unit(side, at, delta)),
+            Action::Info => encode(self.info()),
+            Action::DeliveryCheck => encode(self.delivery_check()),
+            Action::ReviewHashes { from, to } => {
+                encode(self.review_hashes(from.unwrap_or(0), to.unwrap_or(usize::MAX))?)
+            }
+            Action::ReviewKeys {
+                ranges: Some(ranges),
+            } => encode(self.review_keys_for_ranges(&ranges)),
+            Action::ReviewKeys { ranges: None } => encode(self.review_keys()?),
             Action::Overview => encode(self.overview()),
-            Action::Asked => encode(self.doc.asked(items)),
-            Action::Memory => encode(self.doc.memory(items)),
-            Action::Layout => encode(self.doc.layout_for(items)),
-            Action::Translations { ranges } => encode(self.doc.translations(items, ranges)),
-            Action::Preview { range, text } => encode(self.doc.preview(items, range, &text)),
+            Action::Asked => encode(self.doc.asked()),
+            Action::Memory => encode(self.doc.memory()),
+            Action::Layout => encode(self.doc.layout()),
+            Action::Translations { ranges } => encode(self.doc.translations(ranges)),
+            Action::Preview { range, text } => encode(self.doc.preview(range, &text)),
             Action::Text { side } => encode(self.doc.body(side).to_string()),
             Action::ReviewMap(mapping) => encode(mapping.resolve()?),
             Action::ReviewPositions { edits, ranges } => encode(review::positions(edits, ranges)?),
-            Action::Edited { source, target } => {
-                let idx = &self.target_index;
-                let [a, b] = target.unwrap_or_else(|| whole(&self.doc.target));
-                let ranks = idx.partition_point(|r| r[1] <= a)..idx.partition_point(|r| r[0] < b);
-                encode(self.doc.edited(
-                    ranks.map(|i| std::borrow::Cow::Owned(self.unit(idx.slot(i)))),
-                    source,
-                    target,
-                ))
-            }
-            Action::Edit { edits } => encode(self.edit_batch(edits, req.coalesce)?),
+            Action::Edited { source, target } => encode(self.doc.edited(source, target)),
+            Action::Edit { edits, coalesce } => encode(self.edit_batch(edits, coalesce)?),
             Action::Focus { side, at } => encode(self.focus(side, at)),
             Action::Reading { side, at } => encode(self.reading(side, at)),
             Action::UnitStats => encode(self.unit_stats()),
@@ -238,24 +202,24 @@ impl ManuscriptSession {
                 listed,
             } => self.protection(range, count, listed),
             Action::Approve { ids, direction } => {
-                let mut doc = self.snapshot();
+                let mut doc = self.doc.materialized();
                 doc.approve(ids, direction)?;
                 encode(self.structural(doc, vec![]))
             }
             Action::RestoreProtection { entries, version } => {
-                let mut doc = self.snapshot();
+                let mut doc = self.doc.materialized();
                 doc.restore_protection(entries, version);
                 encode(self.structural(doc, vec![]))
             }
             Action::ConfirmOrder => {
-                let proposed = self.doc.plan_for(items, plan::View::Layout).proposed;
+                let proposed = self.doc.plan(plan::View::Layout).proposed;
                 if proposed.is_empty() {
                     return Err(INVALID.into());
                 }
                 encode(self.align(proposed, "align")?)
             }
             Action::ReplaceTarget { target, units } => {
-                let mut doc = self.snapshot();
+                let mut doc = self.doc.materialized();
                 doc.replace_target(target.clone(), units)?;
                 let splice = Splice {
                     side: Target,
@@ -266,7 +230,7 @@ impl ManuscriptSession {
                 encode(self.structural(doc, vec![splice]))
             }
             Action::Reuse { matches } => {
-                let mut doc = self.snapshot();
+                let mut doc = self.doc.materialized();
                 let writes = doc.reuse(matches)?;
                 let splices = writes
                     .into_iter()
@@ -280,20 +244,30 @@ impl ManuscriptSession {
                     .collect();
                 encode(self.structural(doc, splices))
             }
-            Action::Open { .. } | Action::Land { .. } => Err(INVALID.into()),
-            Action::Pairing => encode(self.doc.pairing_for(items)),
-            Action::ReviewLinks => encode(self.doc.links_for(items)),
+            Action::Land {
+                range,
+                sent,
+                text,
+                human,
+                refs,
+            } => encode(
+                self.deliver(range, &sent, &text, human, refs)?
+                    .map(|(step, landing)| json!({"step":step,"landing":landing})),
+            ),
+            Action::Open { .. } => Err(INVALID.into()),
+            Action::Pairing => encode(self.doc.pairing_for()),
+            Action::ReviewLinks => encode(self.doc.links_for()),
             Action::Review { limit, merge } => {
-                encode(self.doc.review(items, self.stats.segmented, limit, merge)?)
+                encode(self.doc.review(self.stats.segmented, limit, merge)?)
             }
-            Action::TermGroups(terms) => encode(terms.project(&self.doc, items)?),
-            Action::Slots => encode(self.doc.slots(items)),
-            Action::Receipt { start } => encode(self.doc.receipt(items, start)),
+            Action::TermGroups(terms) => encode(terms.project(&self.doc)?),
+            Action::Slots => encode(self.doc.slots()),
+            Action::Receipt { start } => encode(self.doc.receipt(start)),
             Action::Receipts => encode(
-                items
+                self.doc
+                    .units
                     .iter()
-                    .filter(|u| u.trust())
-                    .filter_map(|u| u.record.receipt.clone())
+                    .filter_map(Unit::receipt)
                     .collect::<Vec<_>>(),
             ),
         }

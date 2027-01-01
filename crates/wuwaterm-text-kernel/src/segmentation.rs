@@ -1085,21 +1085,6 @@ pub(crate) fn review_bounds(
     (regions, version)
 }
 
-pub(crate) fn review_fragments(
-    s: &[char],
-    t: &[char],
-    limit: usize,
-    trusted: bool,
-) -> Vec<SegmentPair> {
-    let r = (0, s.len(), 0, t.len());
-    let raw = if trusted {
-        review_region(s, t, r, limit)
-    } else {
-        classify_region_pair(s, t, r, limit, true)
-    };
-    finish_pairs(s, t, raw, limit, false, &[])
-}
-
 /// Shared partition for legacy explicit alignments and live documents.
 /// Known and crossed ranges are in source order. A crossed region remains
 /// one unsendable block for review even when the user paired it exactly.

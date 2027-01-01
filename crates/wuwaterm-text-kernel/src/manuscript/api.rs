@@ -23,7 +23,30 @@ pub(super) enum Action {
         target: String,
         units: Vec<Seed>,
     },
+    Undo,
+    Redo,
+    UndoTo {
+        step_id: u64,
+    },
+    RedoTo {
+        step_id: u64,
+    },
+    BeginGroup,
+    EndGroup,
+    StepUnit {
+        side: Side,
+        at: usize,
+        delta: isize,
+    },
+    ReviewHashes {
+        from: Option<usize>,
+        to: Option<usize>,
+    },
+    Info,
+    DeliveryCheck,
     Edit {
+        #[serde(default)]
+        coalesce: bool,
         edits: Vec<edit::Edit>,
     },
     Align {
@@ -79,7 +102,7 @@ pub(super) enum Action {
         matches: Vec<(Span, Option<Span>, String)>,
     },
     ReviewKeys {
-        ranges: Vec<[Span; 2]>,
+        ranges: Option<Vec<[Span; 2]>>,
     },
     ReviewMap(review::ReviewMap),
     ReviewPositions {
@@ -131,17 +154,19 @@ pub(super) enum Action {
     },
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct DeliveryItem {
     pub index: usize,
     pub id: Arc<str>,
+    #[serde(serialize_with = "span_list")]
     pub source: Option<Span>,
+    #[serde(serialize_with = "span_list")]
     pub target: Option<Span>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none", serialize_with = "span_list")]
     pub focus: Option<Span>,
 }
 
-#[derive(Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct DeliveryHints {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unchanged: Option<DeliveryItem>,
@@ -149,7 +174,7 @@ pub struct DeliveryHints {
     pub repeated: Option<DeliveryItem>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct ManuscriptInfo {
     pub id: Arc<str>,
     pub count: usize,
@@ -165,14 +190,13 @@ pub struct ManuscriptInfo {
 impl Document {
     pub(super) fn info_for(
         &self,
-        items: Units,
         segmented: bool,
         linked: bool,
         (pending, resumable, check): (bool, bool, Option<plan::DeliveryCheck>),
     ) -> ManuscriptInfo {
         let mut delivery = DeliveryHints::default();
         if let Some(plan::DeliveryCheck { index, repeat }) = check {
-            let unit = items.at(index);
+            let unit = self.at(index);
             let item = DeliveryItem {
                 index,
                 id: unit.record.id.clone(),
@@ -188,7 +212,7 @@ impl Document {
         }
         ManuscriptInfo {
             id: self.id.clone(),
-            count: items.len(),
+            count: self.units.len(),
             inferred: self.inferred,
             segmented,
             linked,

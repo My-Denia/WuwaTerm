@@ -626,6 +626,8 @@ export interface ManuscriptOverview {
 }
 export interface ManuscriptStep {
   step_id: number;
+  stats: ManuscriptStats;
+  info: ManuscriptInfo;
   delta: {
     changed_units: number[];
     unit_count: number;
@@ -668,6 +670,14 @@ export class ManuscriptSessionHandle {
   reviewKeysForRanges(ranges: readonly (readonly [ManuscriptSpan, ManuscriptSpan])[]): (string | null)[];
   undo(): ManuscriptStep;
   redo(): ManuscriptStep;
+  beginGroup(): null;
+  endGroup(): null;
+  stepUnit(side: ManuscriptSide, at: number, delta: number): null | {
+    index: number; count: number; source_start: number; source_end: number;
+    target_start: number | null; target_end: number | null;
+  };
+  fork(): ManuscriptSessionHandle;
+  redoTo(stepId: number): ManuscriptStep;
   undoTo(stepId: number): ManuscriptStep;
   saveStateJson(draft?: boolean): string;
   plan(split?: boolean): object;

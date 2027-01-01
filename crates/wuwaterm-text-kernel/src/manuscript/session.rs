@@ -1,37 +1,11 @@
-//! A mutable editing timeline. Document supplies the existing ownership rules,
-//! ropes and request state. Its flat unit list is populated only for a local
-//! splice or for operations that actually require the complete manuscript.
+//! One ordered manuscript, with a bounded timeline of user actions.
 use super::*;
-use offset_index::ChunkedOffsetIndex;
-use std::collections::{BTreeSet, VecDeque};
-mod navigation;
+use std::{collections::VecDeque, mem::swap};
 mod operations;
 mod windows;
-pub use navigation::Focus;
 use windows::ReviewTable;
 
 const HISTORY: usize = 50;
-type UnitNode = Arc<Record>;
-type Entry = (u32, Span);
-
-#[derive(Default)]
-struct Slab {
-    nodes: Vec<Option<UnitNode>>,
-    free: Vec<u32>,
-}
-
-impl Slab {
-    fn reserve(&mut self) -> u32 {
-        self.free.pop().unwrap_or_else(|| {
-            let slot = self.nodes.len() as u32;
-            self.nodes.push(None);
-            slot
-        })
-    }
-    fn get(&self, slot: u32) -> &UnitNode {
-        self.nodes[slot as usize].as_ref().unwrap()
-    }
-}
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Splice {
@@ -54,6 +28,8 @@ pub struct ReviewDelta {
 pub struct Step {
     pub step_id: u64,
     pub delta: EditDelta,
+    pub stats: UnitStats,
+    pub info: ManuscriptInfo,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub review: Option<ReviewDelta>,
     pub splices: Vec<Splice>,
@@ -73,115 +49,40 @@ impl Edit {
     }
 }
 
-// A patch swaps with the current state on every undo/redo. Neither a rope
-// root nor a dense snapshot is retained for a typing step.
-struct IndexPatch {
-    side: Side,
-    start: usize,
-    remove: usize,
-    insert: Vec<Entry>,
-    shift: isize,
+#[derive(Clone)]
+enum UndoEntry {
+    Local {
+        gap: usize,
+        unit: Option<(usize, Unit)>,
+        tickets: Arc<Vec<Ticket>>,
+        cut: Option<Arc<Cut>>,
+    },
+    Snapshot(Box<Document>, OnceLock<Vec<usize>>),
 }
 
-impl IndexPatch {
-    fn between(side: Side, index: &ChunkedOffsetIndex, after: &[Entry], shift: isize) -> Self {
-        let start = after
-            .iter()
-            .enumerate()
-            .take(index.len())
-            .take_while(|&(i, &(slot, span))| {
-                index.slot(i) == slot && index.span(slot) == Some(span)
-            })
-            .count();
-        let mut suffix = 0;
-        while suffix < index.len().min(after.len()) - start {
-            let (slot, span) = after[after.len() - 1 - suffix];
-            if index.slot(index.len() - 1 - suffix) != slot
-                || index
-                    .span(slot)
-                    .unwrap()
-                    .map(|x| x.checked_add_signed(shift))
-                    != span.map(Some)
-            {
-                break;
-            }
-            suffix += 1;
-        }
-        Self {
-            side,
-            start,
-            remove: index.len() - start - suffix,
-            insert: after[start..after.len() - suffix].to_vec(),
-            shift,
-        }
-    }
-    fn swap(&mut self, index: &mut ChunkedOffsetIndex) {
-        let previous = index.entries(self.start, self.start + self.remove);
-        index.replace(self.start, self.remove, &self.insert, self.shift);
-        self.remove = self.insert.len();
-        self.insert = previous;
-        self.shift = -self.shift;
-    }
-}
-
-struct Metadata {
-    orphans: Arc<Vec<Span>>,
-    detached: Arc<Vec<Detached>>,
-    cut: Option<Arc<Cut>>,
-    tickets: Arc<Vec<Ticket>>,
-    inferred: bool,
-}
-impl Metadata {
-    fn of(doc: &Document) -> Self {
-        Self {
-            orphans: doc.orphans.clone(),
-            detached: doc.detached.clone(),
-            cut: doc.cut.clone(),
-            tickets: doc.tickets.clone(),
-            inferred: doc.inferred,
-        }
-    }
-    fn swap(&mut self, doc: &mut Document) {
-        use std::mem::swap;
-        swap(&mut self.orphans, &mut doc.orphans);
-        swap(&mut self.detached, &mut doc.detached);
-        swap(&mut self.cut, &mut doc.cut);
-        swap(&mut self.tickets, &mut doc.tickets);
-        swap(&mut self.inferred, &mut doc.inferred);
-    }
-}
-
-struct Patch {
-    indexes: Vec<IndexPatch>,
-    records: Vec<(u32, Option<UnitNode>)>,
-    splice: Vec<Splice>,
-    meta: Metadata,
-    global: bool,
-}
-
-struct UndoRecord {
+#[derive(Clone)]
+struct Transaction {
     before: u64,
     after: u64,
-    patches: Vec<Patch>,
+    entry: UndoEntry,
+    stats: UnitStats,
+    // In reverse playback order so a streamed reply can append in place.
+    splices: Vec<Splice>,
     delta: EditDelta,
     typing: Option<(Side, usize)>,
 }
 
+#[derive(Clone)]
 pub struct ManuscriptSession {
     doc: Document,
-    units: Slab,
-    source_index: ChunkedOffsetIndex,
-    target_index: ChunkedOffsetIndex,
-    linked: BTreeSet<usize>,
-    crossed: Vec<bool>,
-    summary: OnceLock<BTreeSet<usize>>,
+    summary: OnceLock<Vec<usize>>,
     info: OnceLock<ManuscriptInfo>,
     overview: OnceLock<Overview>,
-    trusted: [BTreeSet<usize>; 2],
     stats: UnitStats,
     review: Option<ReviewTable>,
-    journal: VecDeque<UndoRecord>,
-    redo: Vec<UndoRecord>,
+    journal: VecDeque<Transaction>,
+    redo: VecDeque<Transaction>,
+    group: Option<(u64, HashSet<Arc<str>>)>,
     step: u64,
     next: u64,
 }
@@ -203,14 +104,7 @@ impl ManuscriptSession {
         confirmed: Vec<Span>,
     ) -> Result<Self> {
         let mut doc = Document::empty(key.into(), source.into(), target.into())?;
-        let pairs = alignments.map(|a| {
-            a.into_iter()
-                .map(|(s, t)| Pair {
-                    source: s.into(),
-                    target: t.map(Into::into),
-                })
-                .collect()
-        });
+        let pairs = alignments.map(|v| v.into_iter().map(Pair::from).collect());
         doc.reopen(pairs, confirmed)?;
         Ok(Self::from_document(doc))
     }
@@ -226,82 +120,27 @@ impl ManuscriptSession {
         Ok(Self::from_document(Document::open(action)?))
     }
 
-    fn from_document(mut doc: Document) -> Self {
-        let mut source = vec![];
-        let mut target = vec![];
-        let mut units = Slab::default();
-        for u in std::mem::take(&mut doc.units).iter() {
-            let slot = units.reserve();
-            units.nodes[slot as usize] = Some(u.record.clone());
-            source.push((slot, u.s));
-            if let Some(t) = u.t {
-                target.push((slot, t))
-            }
-        }
-        target.sort_unstable_by_key(|e| e.1);
-        doc.invalidate_caches();
-        let mut session = Self {
+    pub(super) fn from_document(doc: Document) -> Self {
+        doc.target_index();
+        let session = Self {
+            stats: doc.unit_stats(),
             doc,
-            units,
-            source_index: ChunkedOffsetIndex::new(&source),
-            target_index: ChunkedOffsetIndex::new(&target),
-            linked: BTreeSet::new(),
-            crossed: vec![],
             summary: OnceLock::new(),
             info: OnceLock::new(),
             overview: OnceLock::new(),
-            trusted: Default::default(),
-            stats: UnitStats::default(),
             review: None,
             journal: VecDeque::new(),
-            redo: vec![],
+            redo: VecDeque::new(),
+            group: None,
             step: 0,
             next: 1,
         };
-        session.stats.source_non_ws_chars =
-            session.doc.source.chars().filter(|&c| !space(c)).count();
-        session.stats.target_non_ws_chars =
-            session.doc.target.chars().filter(|&c| !space(c)).count();
-        session.recount();
+        session.info();
         session
     }
 
-    fn index(&self, side: Side) -> &ChunkedOffsetIndex {
-        match side {
-            Source => &self.source_index,
-            Target => &self.target_index,
-        }
-    }
-
-    fn unit(&self, slot: u32) -> Unit {
-        Unit {
-            s: self.source_index.span(slot).unwrap(),
-            t: self.target_index.span(slot),
-            record: self.units.get(slot).clone(),
-        }
-    }
-
-    pub(super) fn source_unit(&self, rank: usize) -> Unit {
-        self.unit(self.source_index.slot(rank))
-    }
-
-    pub(super) fn source_range(&self, [a, b]: Span) -> std::ops::Range<usize> {
-        self.source_index.partition_point(|r| r[1] <= a)
-            ..self.source_index.partition_point(|r| r[0] < b)
-    }
-
-    fn projection(&self, side: Side, start: usize, end: usize) -> Document {
-        let mut doc = self.doc.clone();
-        doc.units = Arc::new(
-            (start..end)
-                .map(|i| self.unit(self.index(side).slot(i)))
-                .collect(),
-        );
-        doc
-    }
-
-    fn snapshot(&self) -> Document {
-        self.projection(Source, 0, self.stats.total)
+    pub fn fork(&self) -> Self {
+        self.clone()
     }
     pub fn unit_stats(&self) -> UnitStats {
         self.stats
@@ -310,355 +149,226 @@ impl ManuscriptSession {
         self.step
     }
     pub fn save_state_json(&self, draft: bool) -> Result<String> {
-        self.snapshot().save(draft)
+        self.doc.materialized().save(draft)
     }
 
-    pub(super) fn summary_indices(&self) -> Option<impl Iterator<Item = usize> + '_> {
-        if self.stats.unlinked != 0 || !self.crossed.is_empty() || self.stats.orphans != 0 {
-            return None;
+    pub fn begin_group(&mut self) -> Result<()> {
+        if self.group.is_some() {
+            return Err("group already open".into());
         }
-        let indices = self.summary.get_or_init(|| {
-            (0..self.stats.total)
-                .filter(|&i| {
-                    let unit = self.source_unit(i);
-                    self.doc.summary_candidate(&unit)
-                })
-                .collect()
-        });
-        Some(indices.iter().copied())
+        self.group = Some((self.step, HashSet::new()));
+        Ok(())
     }
-
-    fn account(&mut self, slot: u32, add: bool) {
-        let unit = self.unit(slot);
-        self.stats.adjust(&unit, add);
-        if let Some(indices) = self.summary.get_mut() {
-            let i = self.source_index.rank(slot);
-            if add && self.doc.summary_candidate(&unit) {
-                indices.insert(i);
-            } else {
-                indices.remove(&i);
-            }
-        }
-        if unit.trust() {
-            for side in [Source, Target] {
-                let rank = self.index(side).rank(slot);
-                let set = &mut self.trusted[side as usize];
-                if add {
-                    set.insert(rank);
-                } else {
-                    set.remove(&rank);
-                }
-            }
-        }
-    }
-
-    fn recount(&mut self) {
-        self.stats = UnitStats {
-            source_non_ws_chars: self.stats.source_non_ws_chars,
-            target_non_ws_chars: self.stats.target_non_ws_chars,
-            ..Default::default()
-        };
-        self.linked.clear();
-        self.summary.take();
-        // A link belongs to a crossed run if either adjacent cut separates
-        // unequal sets of source and target occurrences. Typing preserves order.
-        self.crossed.clear();
-        let mut high = 0;
-        let mut open = false;
-        self.trusted.iter_mut().for_each(BTreeSet::clear);
-        for rank in 0..self.source_index.len() {
-            let slot = self.source_index.slot(rank);
-            if self.target_index.span(slot).is_some() {
-                high = high.max(self.target_index.rank(slot));
-                let next_open = high > self.linked.len();
-                if open || next_open {
-                    self.crossed.resize(rank + 1, false);
-                    self.crossed[rank] = true;
-                }
-                open = next_open;
-                self.linked.insert(rank);
-            }
-            self.account(slot, true);
-        }
-        self.stats.refresh(&self.doc);
-        if let Some(review) = &mut self.review {
-            review.invalid = true;
-        }
-    }
-
-    fn swap_patch(&mut self, patch: &mut Patch, prepared: Option<Document>) {
-        self.info.take();
-        self.overview.take();
-        if !patch.global {
-            for &(slot, _) in &patch.records {
-                self.account(slot, false);
-            }
-        }
-        for p in &mut patch.indexes {
-            p.swap(if p.side == Source {
-                &mut self.source_index
-            } else {
-                &mut self.target_index
-            });
-        }
-        for (slot, node) in &mut patch.records {
-            std::mem::swap(&mut self.units.nodes[*slot as usize], node);
-        }
-        if patch.global {
-            self.units.free = self
-                .units
-                .nodes
-                .iter()
-                .enumerate()
-                .filter_map(|(i, u)| u.is_none().then_some(i as u32))
-                .collect();
-        }
-        patch.meta.swap(&mut self.doc);
-        let replay = prepared.is_none() || patch.splice.len() > 1;
-        for splice in &mut patch.splice {
-            let (body, chars) = match splice.side {
-                Source => (&mut self.doc.source, &mut self.stats.source_non_ws_chars),
-                Target => (&mut self.doc.target, &mut self.stats.target_non_ws_chars),
+    pub fn end_group(&mut self) -> Result<()> {
+        let (start, ids) = self.group.take().ok_or("no open group")?;
+        if self.step != start {
+            let last = self.journal.back_mut().unwrap();
+            let UndoEntry::Snapshot(before, _) = &last.entry else {
+                unreachable!()
             };
-            let removed = body.slice(splice.start..splice.end).to_string();
-            *chars = *chars - count(&removed) + count(&splice.text);
-            if replay {
-                body.remove(splice.start..splice.end);
-                body.insert(splice.start, &splice.text);
-            }
-            splice.end = splice.start + splice.text.chars().count();
-            splice.text = removed;
+            last.delta = edit::structural_delta(&before.units, &self.doc.units, &ids);
         }
-        patch.splice.reverse();
-        if let Some(doc) = prepared {
-            self.doc.source = doc.source;
-            self.doc.target = doc.target;
-        }
-        if patch.global {
-            self.recount();
-        } else {
-            for &(slot, _) in &patch.records {
-                self.account(slot, true);
-            }
-            self.stats.refresh(&self.doc);
-            if let Some(review) = &mut self.review {
-                let p = &patch.indexes[0];
-                let edit = &patch.splice[0];
-                if !review.invalid
-                    && !review.edited(
-                        &self.doc,
-                        edit,
-                        -p.shift,
-                        &self.source_index,
-                        &self.target_index,
-                        self.stats.total == self.stats.pending,
-                    )
-                {
-                    review.invalid = true;
-                }
-            }
-        }
+        Ok(())
     }
 
-    fn local(&mut self, e: &Edit) -> Option<(Patch, Vec<usize>)> {
+    // The same ownership rules run on the touching rows. At most one row
+    // can own this edit. Everything after it moves with the gap.
+    fn local(&self, e: &Edit) -> Option<(UndoEntry, EditDelta)> {
         if e.transfer.is_some()
             || e.pasted
             || e.inferred
             || e.start > e.end
             || e.end > self.doc.body(e.side).len_chars()
+            || e.side == Target
+                && (!self.doc.detached.is_empty()
+                    || !self.doc.orphans.is_empty()
+                    || e.start < e.end
+                        && (self.stats.doubt != 0 || self.doc.inferred)
+                        && count(&e.text) == 0)
         {
             return None;
         }
-        let idx = self.index(e.side);
-        let start = idx.partition_point(|s| s[1] < e.start);
-        let end = idx.partition_point(|s| s[0] <= e.end);
+        let start = self.doc.partition(e.side, |r| r[1] < e.start);
+        let end = self.doc.partition(e.side, |r| r[0] <= e.end);
         if end - start > 3 {
             return None;
         }
-        if e.side == Target
-            && e.start < e.end
-            && (self.stats.doubt != 0 || self.doc.inferred)
-            && count(&e.text) == 0
-            && self
-                .doc
-                .target
-                .slice(e.start..e.end)
-                .chars()
-                .filter(|&c| !space(c))
-                .count()
-                == self.stats.target_non_ws_chars
-        {
-            return None;
-        }
-        let mut doc = self.projection(e.side, start, end);
+        let mut doc = self.doc.clone();
+        doc.units = Arc::new(
+            (start..end)
+                .map(|i| self.doc.at(self.doc.index(e.side, i)))
+                .collect(),
+        );
+        doc.gaps = Default::default();
+        doc.invalidate_caches();
         let changed = doc.local_edit(e, self.stats.linked != 0)?;
-        let mut ranks: Vec<_> = changed
-            .into_iter()
-            .map(|i| self.source_index.rank(idx.slot(start + i)))
-            .collect();
-        ranks.sort_unstable();
-        let mut records = vec![];
-        let mut insert = vec![];
-        for (i, u) in doc.units.iter().enumerate() {
-            let slot = idx.slot(start + i);
-            if !Arc::ptr_eq(self.units.get(slot), &u.record) {
-                records.push((slot, Some(u.record.clone())));
-            }
-            insert.push((slot, u.range(e.side)?));
-        }
-        let shift = e.text.chars().count() as isize - (e.end - e.start) as isize;
-        let mut patch = Patch {
-            indexes: vec![IndexPatch {
-                side: e.side,
-                start,
-                remove: end - start,
-                insert,
-                shift,
-            }],
-            records,
-            splice: vec![Splice::from(e)],
-            meta: Metadata::of(&doc),
-            global: false,
+        let (gap, unit) = match changed.as_slice() {
+            [] => (self.doc.partition(e.side, |r| r[1] <= e.start), None),
+            &[i] => (
+                start + i + 1,
+                Some((self.doc.index(e.side, start + i), doc.units[i].clone())),
+            ),
+            _ => return None,
         };
-        self.swap_patch(&mut patch, Some(doc));
-        Some((patch, ranks))
+        let delta = EditDelta {
+            unit_count: self.stats.total,
+            changed_units: unit.iter().map(|p| p.0).collect(),
+            ..Default::default()
+        };
+        Some((
+            UndoEntry::Local {
+                gap,
+                unit,
+                tickets: doc.tickets,
+                cut: doc.cut,
+            },
+            delta,
+        ))
     }
 
-    // Structural operations use the same validated transaction as snapshots.
-    // Persist only changed records, index runs and inverse editor splices.
-    fn install(&mut self, doc: Document, splice: Vec<Splice>) -> Patch {
-        let mut by_id: HashMap<_, _> = self
-            .units
-            .nodes
-            .iter()
-            .enumerate()
-            .filter_map(|(i, r)| r.as_ref().map(|r| (r.id.clone(), i as u32)))
-            .collect();
-        let mut records = vec![];
-        let mut source = vec![];
-        let mut target = vec![];
-        for u in doc.units.iter() {
-            let slot = by_id
-                .remove(&u.record.id)
-                .unwrap_or_else(|| self.units.reserve());
-            if self.units.nodes[slot as usize]
+    // Applying a transaction turns it into its own inverse. Snapshots restore
+    // both ropes directly. Only a batch needs intermediate text for splices.
+    fn exchange(
+        &mut self,
+        entry: &mut UndoEntry,
+        splices: &mut [Splice],
+        restore: Option<UnitStats>,
+    ) {
+        let mut scratch =
+            (splices.len() > 1).then(|| [self.doc.source.clone(), self.doc.target.clone()]);
+        for e in splices.iter_mut().rev() {
+            let prior = scratch
                 .as_ref()
-                .is_none_or(|r| !Arc::ptr_eq(r, &u.record))
+                .map_or_else(|| self.doc.body(e.side), |b| &b[e.side as usize]);
+            let removed = prior.slice(e.start..e.end).to_string();
+            let n = e.text.chars().count();
+            if let UndoEntry::Local {
+                gap,
+                unit,
+                tickets,
+                cut,
+            } = entry
             {
-                records.push((slot, Some(u.record.clone())));
+                let doc = &mut self.doc;
+                swap(tickets, &mut doc.tickets);
+                swap(cut, &mut doc.cut);
+                doc.move_gap(e.side, *gap);
+                doc.gaps[e.side as usize].1 += n as isize - (e.end - e.start) as isize;
+                if let Some((i, other)) = unit {
+                    let u = &mut Arc::make_mut(&mut doc.units)[*i];
+                    self.stats.adjust(u, false);
+                    swap(&mut u.record, &mut other.record);
+                    match e.side {
+                        Source => swap(&mut u.s, &mut other.s),
+                        Target => swap(&mut u.t, &mut other.t),
+                    }
+                    self.stats.adjust(u, true);
+                }
+                let (body, chars) = match e.side {
+                    Source => (&mut doc.source, &mut self.stats.source_non_ws_chars),
+                    Target => (&mut doc.target, &mut self.stats.target_non_ws_chars),
+                };
+                *chars = *chars - count(&removed) + count(&e.text);
+                e.apply(body);
+                self.stats.refresh(doc);
+                if let Some((i, _)) = unit
+                    && let Some(indices) = self.summary.get_mut()
+                {
+                    let include = doc.summary_candidate(&doc.at(*i));
+                    match indices.binary_search(i) {
+                        Ok(j) if !include => {
+                            indices.remove(j);
+                        }
+                        Err(j) if include => indices.insert(j, *i),
+                        _ => {}
+                    }
+                }
+            } else if let Some(bodies) = &mut scratch {
+                e.apply(&mut bodies[e.side as usize]);
             }
-            source.push((slot, u.s));
-            if let Some(t) = u.t {
-                target.push((slot, t));
-            }
+            e.end = e.start + n;
+            e.text = removed;
         }
-        records.extend(by_id.into_values().map(|slot| (slot, None)));
-        target.sort_unstable_by_key(|e| e.1);
-        let indexes = [(Source, source), (Target, target)]
-            .into_iter()
-            .map(|(side, rows)| {
-                let shift =
-                    doc.body(side).len_chars() as isize - self.doc.body(side).len_chars() as isize;
-                IndexPatch::between(side, self.index(side), &rows, shift)
-            })
-            .collect();
-        let mut patch = Patch {
-            indexes,
-            records,
-            splice,
-            meta: Metadata::of(&doc),
-            global: true,
-        };
-        self.swap_patch(&mut patch, Some(doc));
-        patch
+        splices.reverse();
+        if let UndoEntry::Snapshot(other, summary) = entry {
+            swap(&mut self.doc, other);
+            swap(&mut self.summary, summary);
+            self.stats = restore.unwrap_or_else(|| self.doc.unit_stats());
+        }
     }
 
     pub fn edit(&mut self, edit: Edit, coalesce: bool) -> Result<Step> {
         self.edit_batch(vec![edit], coalesce)
     }
-
     pub fn edit_batch(&mut self, edits: Vec<Edit>, coalesce: bool) -> Result<Step> {
         if edits.is_empty() {
             return Err(INVALID.into());
         }
-        let mut patches = vec![];
-        let mut delta = EditDelta {
-            unit_count: self.stats.total,
-            ..Default::default()
-        };
-        for e in &edits {
-            if let Some((patch, changed)) = self.local(e) {
-                patches.push(patch);
-                delta.changed_units.extend(changed);
-            } else {
-                for patch in patches.iter_mut().rev() {
-                    self.swap_patch(patch, None);
-                }
-                let mut doc = self.snapshot();
-                let prior = doc.units.clone();
-                let splices = edits.iter().map(Splice::from).collect();
-                let delta = doc.edits(edits, &prior).inspect_err(|_| {
-                    // Discard speculative invalidations after rolling back the batch.
-                    self.finish_review();
-                })?;
-                let patch = self.install(doc, splices);
-                return Ok(self.commit(vec![patch], delta, None, false));
-            }
+        let splices = edits
+            .iter()
+            .map(|e| Splice {
+                side: e.side,
+                start: e.start,
+                end: e.end,
+                text: e.text.clone(),
+            })
+            .collect();
+        if let [e] = edits.as_slice()
+            && self.group.as_ref().is_none_or(|g| g.0 != self.step)
+            && let Some((entry, delta)) = self.local(e)
+        {
+            let typing =
+                (e.start == e.end && e.text.chars().count() == 1 && !e.text.contains(['\r', '\n']))
+                    .then_some((e.side, e.start));
+            return Ok(self.commit(entry, splices, delta, typing, coalesce));
         }
-        delta.changed_units.sort_unstable();
-        delta.changed_units.dedup();
-        let typing = match edits.as_slice() {
-            [e] if e.start == e.end
-                && e.text.chars().count() == 1
-                && !e.text.contains(['\r', '\n']) =>
-            {
-                Some((e.side, e.start))
-            }
-            _ => None,
-        };
-        Ok(self.commit(patches, delta, typing, coalesce))
+        let mut doc = self.doc.materialized();
+        let delta = doc.edits(edits, &self.doc.units)?;
+        Ok(self.commit(
+            UndoEntry::Snapshot(Box::new(doc), OnceLock::new()),
+            splices,
+            delta,
+            None,
+            false,
+        ))
     }
 
     fn commit(
         &mut self,
-        patches: Vec<Patch>,
+        mut entry: UndoEntry,
+        mut splices: Vec<Splice>,
         delta: EditDelta,
         typing: Option<(Side, usize)>,
         coalesce: bool,
     ) -> Step {
-        if coalesce
+        let stats = self.stats;
+        splices.reverse();
+        self.exchange(&mut entry, &mut splices, None);
+        let review = self.refresh_review(&delta, &splices, None);
+        let next = typing.map(|(s, p)| (s, p + 1));
+        if let Some((_, ids)) = &mut self.group {
+            delta.record_ids(&self.doc, ids);
+        }
+        if self.group.as_ref().is_some_and(|g| g.0 != self.step) {
+            self.journal.back_mut().unwrap().splices.extend(splices);
+        } else if coalesce
             && self.redo.is_empty()
-            && let Some(last) = self.journal.back_mut()
             && typing.is_some()
+            && let Some(last) = self.journal.back_mut()
             && last.typing == typing
             && last.delta.changed_units == delta.changed_units
         {
-            // An uninterrupted insertion is undone with one deletion.
-            // A seam can change the neighbour set, in which case keep
-            // the two local index patches in the same transaction.
-            let prev = last.patches.last_mut().unwrap();
-            let next = patches.into_iter().next().unwrap();
-            if prev.indexes[0].start == next.indexes[0].start
-                && prev.indexes[0].remove == next.indexes[0].remove
-            {
-                prev.splice[0].end += 1;
-                prev.indexes[0].shift += next.indexes[0].shift;
-                for entry in next.records {
-                    if !prev.records.iter().any(|r| r.0 == entry.0) {
-                        prev.records.push(entry);
-                    }
-                }
-            } else {
-                last.patches.push(next);
-            }
-            last.typing = typing.map(|(s, p)| (s, p + 1));
+            last.splices[0].end += 1;
+            last.typing = next;
         } else {
-            self.journal.push_back(UndoRecord {
+            self.journal.push_back(Transaction {
                 before: self.step,
                 after: self.next,
-                patches,
+                entry,
+                stats,
+                splices,
                 delta: delta.clone(),
-                typing: typing.map(|(s, p)| (s, p + 1)),
+                typing: next,
             });
             self.step = self.next;
             self.next += 1;
@@ -667,96 +377,276 @@ impl ManuscriptSession {
             }
         }
         self.redo.clear();
+        self.finish(delta, review, vec![])
+    }
+
+    fn finish(
+        &mut self,
+        delta: EditDelta,
+        review: Option<ReviewDelta>,
+        splices: Vec<Splice>,
+    ) -> Step {
+        self.info.take();
+        self.overview.take();
         Step {
             step_id: self.step,
-            review: self.finish_review(),
+            stats: self.stats,
+            info: self.info().clone(),
             delta,
-            splices: vec![],
+            review,
+            splices,
         }
     }
 
     pub fn undo(&mut self) -> Result<Step> {
         self.undo_to(self.journal.back().ok_or("nothing to undo")?.before)
     }
-
+    pub fn redo(&mut self) -> Result<Step> {
+        self.redo_to(self.redo.back().ok_or("nothing to redo")?.after)
+    }
     pub fn undo_to(&mut self, id: u64) -> Result<Step> {
-        if id != self.step && !self.journal.iter().any(|r| r.before == id) {
-            return Err("unknown undo step".into());
+        self.seek(id, false)
+    }
+    pub fn redo_to(&mut self, id: u64) -> Result<Step> {
+        self.seek(id, true)
+    }
+
+    fn seek(&mut self, id: u64, forward: bool) -> Result<Step> {
+        if self.group.is_some() {
+            return Err("group still open".into());
         }
-        let structural = self
-            .journal
-            .iter()
-            .rev()
-            .take_while(|r| r.after != id)
-            .any(|r| r.delta.structural_change);
-        let before = structural.then(|| self.snapshot());
+        let stack = if forward { &self.redo } else { &self.journal };
+        let dest = |r: &Transaction| if forward { r.after } else { r.before };
+        let mut path = stack.iter().rev();
+        let (mut structural, mut reindex) = (false, false);
+        let mut at = self.step;
+        while at != id {
+            let r = path.next().ok_or(if forward {
+                "unknown redo step"
+            } else {
+                "unknown undo step"
+            })?;
+            structural |= r.delta.structural_change;
+            reindex |= r.delta.removed_range.is_some() || r.delta.inserted_count != 0;
+            at = dest(r);
+        }
+        let before = reindex.then(|| self.doc.units.clone());
         let mut touched = HashSet::new();
         let mut changed = vec![];
         let mut splices = vec![];
+        let mut review = self.review.as_ref().map(|t| ReviewDelta {
+            window_count: t.count(),
+            ..Default::default()
+        });
         while self.step != id {
-            let mut record = self.journal.pop_back().unwrap();
-            if structural {
-                touched.extend(
-                    record
-                        .delta
-                        .changed_units
-                        .iter()
-                        .map(|&i| self.units.get(self.source_index.slot(i)).id.clone()),
-                );
+            let mut r = if forward {
+                self.redo.pop_back().unwrap()
+            } else {
+                self.journal.pop_back().unwrap()
+            };
+            if reindex && !forward {
+                r.delta.record_ids(&self.doc, &mut touched)
             }
-            for patch in record.patches.iter_mut().rev() {
-                splices.extend(patch.splice.iter().cloned());
-                self.swap_patch(patch, None);
+            splices.extend(r.splices.iter().rev().cloned());
+            let stats = self.stats;
+            self.exchange(&mut r.entry, &mut r.splices, Some(r.stats));
+            r.stats = stats;
+            if reindex && forward {
+                r.delta.record_ids(&self.doc, &mut touched)
             }
-            changed.extend_from_slice(&record.delta.changed_units);
-            self.step = record.before;
-            self.redo.push(record);
+            review = self.refresh_review(&r.delta, &r.splices, review);
+            changed.extend_from_slice(&r.delta.changed_units);
+            if forward {
+                self.step = r.after;
+                self.journal.push_back(r)
+            } else {
+                self.step = r.before;
+                self.redo.push_back(r)
+            }
         }
-        changed.sort_unstable();
-        changed.dedup();
         let delta = if let Some(before) = before {
-            edit::structural_delta(Units::Flat(&before.units), Units::Indexed(self), &touched)
+            edit::structural_delta(&before, &self.doc.units, &touched)
         } else {
+            changed.sort_unstable();
+            changed.dedup();
             EditDelta {
-                changed_units: changed,
                 unit_count: self.stats.total,
+                structural_change: structural,
+                changed_units: changed,
                 ..Default::default()
             }
         };
-        Ok(Step {
-            step_id: self.step,
-            review: self.finish_review(),
-            delta,
-            splices,
-        })
-    }
-
-    pub fn redo(&mut self) -> Result<Step> {
-        let mut record = self.redo.pop().ok_or("nothing to redo")?;
-        let mut splices = vec![];
-        for patch in &mut record.patches {
-            splices.extend(patch.splice.iter().cloned());
-            self.swap_patch(patch, None);
-        }
-        self.step = record.after;
-        let delta = record.delta.clone();
-        self.journal.push_back(record);
-        Ok(Step {
-            step_id: self.step,
-            review: self.finish_review(),
-            delta,
-            splices,
-        })
+        Ok(self.finish(delta, review, splices))
     }
 }
 
-impl From<&Edit> for Splice {
-    fn from(e: &Edit) -> Self {
-        Self {
-            side: e.side,
-            start: e.start,
-            end: e.end,
-            text: e.text.clone(),
+impl EditDelta {
+    fn record_ids(&self, doc: &Document, ids: &mut HashSet<Arc<str>>) {
+        for &i in &self.changed_units {
+            ids.insert(doc.units[i].record.id.clone());
         }
+    }
+}
+
+impl Splice {
+    fn apply(&self, body: &mut Rope) {
+        if self.start != self.end {
+            body.remove(self.start..self.end)
+        }
+        if !self.text.is_empty() {
+            body.insert(self.start, &self.text)
+        }
+    }
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+pub enum Focus {
+    Loose {
+        #[serde(serialize_with = "span_list")]
+        loose: Span,
+    },
+    Unit {
+        index: usize,
+        anchor: Option<usize>,
+        row: MemoryRow,
+        #[serde(serialize_with = "span_list")]
+        prev: Option<Span>,
+        #[serde(serialize_with = "span_list")]
+        next: Option<Span>,
+    },
+}
+
+#[derive(Serialize)]
+pub struct UnitPosition {
+    pub index: usize,
+    pub count: usize,
+    pub source_start: usize,
+    pub source_end: usize,
+    pub target_start: Option<usize>,
+    pub target_end: Option<usize>,
+}
+
+impl ManuscriptSession {
+    fn count_on(&self, side: Side) -> usize {
+        match side {
+            Source => self.stats.total,
+            Target => self.stats.linked,
+        }
+    }
+
+    fn rank_at(&self, side: Side, at: usize) -> usize {
+        let d = &self.doc;
+        let i = d.partition(side, |r| r[0] <= at).saturating_sub(1);
+        if i > 0 && core(d.body(side), d.at(d.index(side, i)).range(side).unwrap()).unwrap()[0] > at
+        {
+            i - 1
+        } else {
+            i
+        }
+    }
+
+    pub fn step_unit(&self, side: Side, at: usize, delta: isize) -> Option<UnitPosition> {
+        let count = self.count_on(side);
+        let index = self.rank_at(side, at).checked_add_signed(delta)?;
+        if index >= count {
+            return None;
+        }
+        let u = self.doc.at(self.doc.index(side, index));
+        let [source_start, source_end] = core(&self.doc.source, u.s)?;
+        let t = u.t.and_then(|r| core(&self.doc.target, r));
+        Some(UnitPosition {
+            index,
+            count,
+            source_start,
+            source_end,
+            target_start: t.map(|r| r[0]),
+            target_end: t.map(|r| r[1]),
+        })
+    }
+
+    pub fn reading(&self, side: Side, at: usize) -> Option<[Span; 2]> {
+        if self.stats.trusted == 0 {
+            return None;
+        }
+        let d = &self.doc;
+        let i = d.partition(side, |r| r[0] <= at);
+        let n = self.count_on(side);
+        let trusted = |&j: &usize| d.units[d.index(side, j)].trust();
+        let u = (0..i)
+            .rev()
+            .find(trusted)
+            .into_iter()
+            .chain((i..n).find(trusted))
+            .map(|j| d.at(d.index(side, j)))
+            .min_by_key(|u| {
+                let [a, b] = u.range(side).unwrap();
+                (at.abs_diff(at.clamp(a, b)), a != at, a > at)
+            })?;
+        let s = core(&d.source, u.s)?;
+        let t = core(&d.target, u.t?)?;
+        Some(if side == Source { [s, t] } else { [t, s] })
+    }
+
+    pub fn focus(&self, side: Option<Side>, at: usize) -> Option<Focus> {
+        let d = &self.doc;
+        let index = match side {
+            None => at.min(self.stats.total.checked_sub(1)?),
+            Some(Source) => self.rank_at(Source, at),
+            Some(Target) if d.target.len_chars() == 0 => 0,
+            Some(Target) => {
+                let pos = d.partition(Target, |r| r[1] < at);
+                let mut free = whole(&d.target);
+                if pos > 0 {
+                    free[0] = d.at(d.index(Target, pos - 1)).t?[1]
+                }
+                let mut found = None;
+                for &i in &d.target_index().order[pos..] {
+                    let u = d.at(i);
+                    let t = core(&d.target, u.t?)?;
+                    if t[0] > at {
+                        free[1] = t[0];
+                        break;
+                    }
+                    if t[1] < at {
+                        free[0] = t[1]
+                    } else {
+                        found = Some((i, t));
+                        if at < t[1] {
+                            break;
+                        }
+                    }
+                }
+                let Some((i, t)) = found else {
+                    let loose = core(&d.target, free)?;
+                    return (loose[0] <= at && at <= loose[1]).then_some(Focus::Loose { loose });
+                };
+                if !d.units[i].trust() {
+                    return Some(Focus::Loose { loose: t });
+                }
+                i
+            }
+        };
+        let source = |i| {
+            (i < self.stats.total)
+                .then(|| d.at(i))
+                .and_then(|u| core(&d.source, u.s))
+        };
+        if index >= self.stats.total {
+            return None;
+        }
+        let u = d.at(index);
+        let anchor = u.t.is_none().then(|| {
+            (0..index)
+                .rev()
+                .find_map(|i| core(&d.target, d.at(i).t?))
+                .map_or(0, |r| r[1])
+        });
+        Some(Focus::Unit {
+            index,
+            anchor,
+            row: d.memory_row(&u, &mut None),
+            prev: index.checked_sub(1).and_then(source),
+            next: source(index + 1),
+        })
     }
 }

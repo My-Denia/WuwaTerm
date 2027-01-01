@@ -237,6 +237,15 @@ export class ManuscriptSessionHandle {
   reviewKeys() { return this.request({ op: "review_keys" }); }
   undo() { return this.request({ op: "undo" }); }
   redo() { return this.request({ op: "redo" }); }
+  beginGroup() { return this.request({ op: "begin_group" }); }
+  endGroup() { return this.request({ op: "end_group" }); }
+  stepUnit(side, at, delta) { return this.request({ op: "step_unit", side, at, delta }); }
+  fork() {
+    const handle = this._kernel._exports.wasm_manuscript_session_fork(this._handle);
+    if (!handle) throw new WuwaTermKernelError(this._kernel._readResultString());
+    return new ManuscriptSessionHandle(this._kernel, handle);
+  }
+  redoTo(step_id) { return this.request({ op: "redo_to", step_id }); }
   undoTo(step_id) { return this.request({ op: "undo_to", step_id }); }
   saveStateJson(draft = false) { return this.request({ op: "save", draft }); }
   plan(split = false) { return this.request({ op: "plan", split }); }
