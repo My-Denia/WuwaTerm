@@ -2779,16 +2779,20 @@ test('a cancelled review and blocked translations send no requests while capabil
   assert.equal(doc.getSnapshot().phase, 'idle');
   doc.editText('source', '今汐');
   doc.editText('target', 'Jinhsi');
+  doc.setSendUserMemoryReferences(true);
   const caps = doc.loadCapabilities();
   const review = doc.check();
   assert.equal(doc.getSnapshot().phase, 'loading');
   await doc.translateInReview();
   assert.equal(doc.getSnapshot().phase, 'loading');
-  doc.cancelWait();
+  // Revoking consent aborts the request without invalidating the document generation.
+  const generation = doc.getSnapshot().generation;
+  doc.setSendUserMemoryReferences(false);
+  assert.equal(doc.getSnapshot().generation, generation);
+  assert.equal(doc.getSnapshot().inFlight, false);
   gate.resolve([]);
   await Promise.all([caps, review]);
   assert.deepEqual(requests, []);
-  assert.equal(doc.getSnapshot().phase, 'cancelled');
   doc.dispose();
 });
 

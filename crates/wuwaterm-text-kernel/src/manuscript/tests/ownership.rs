@@ -2280,6 +2280,18 @@ fn a_new_machine_translation_supersedes_omission_without_losing_identity() {
     assert_eq!(after[0]["id"], before[0]["id"]);
     assert_eq!(after[0]["origin"], "machine");
     assert_eq!(plan(&translated)["omitted"], json!([]));
+
+    let revised = change(
+        &translated,
+        json!({"op":"replace_target","target":"B",
+        "units":[{"start":0,"end":1,"left":0,"right":1,"drafted":true,"baseline":"A"}]}),
+    );
+    let restored = read(&revised, json!({"op":"memory"}));
+    assert_eq!(restored[0]["origin"], "hand");
+    assert_eq!(restored[0]["protected"], true);
+    let resumed = plan(&revised);
+    assert_eq!(resumed["done"][0]["target"], "B");
+    assert_eq!(resumed["done"][0]["baseline"], "A");
 }
 
 #[test]

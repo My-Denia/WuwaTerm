@@ -670,7 +670,20 @@ fn moving_repeated_targets_survives_an_intervening_correction() {
         run(&mut doc, &mut s, json!({"op":"edit","edits":[edit]}));
     }
     assert_eq!(s.unit_stats().linked, 3);
-    for _ in 0..3 {
+    assert_eq!(s.reading(Side::Source, 0), Some([[0, 2], [7, 9]]));
+    // The clipboard still carries the transfer ID, but the move is complete.
+    run(
+        &mut doc,
+        &mut s,
+        json!({"op":"edit","edits":[
+            {"side":"target","start":9,"end":9,"text":"\nAB","transfer":"move"}
+        ]}),
+    );
+    assert_eq!(s.reading(Side::Source, 0), Some([[0, 2], [7, 9]]));
+    let layout = read(&doc, json!({"op":"layout"}));
+    assert_eq!(layout[1][3]["span"], json!([10, 12]));
+    assert_eq!(layout[1][3]["kind"], "loose");
+    for _ in 0..4 {
         s.undo().unwrap();
     }
     check(&original, &mut s);
