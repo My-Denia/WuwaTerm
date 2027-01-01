@@ -7,7 +7,7 @@ import {
   type ConsistencyScanResult,
   type OfficialTermIndex,
 } from '../../lib/consistency-lqa';
-import { documentOf, hasDocument } from '../../lib/draft-ownership';
+import { projection, summary } from '../../lib/draft-ownership';
 import { createAutoScan, prepareEditorKernel, retainSharedTextKernelClient, warmupTextKernel } from '../../lib/structure-worker-client';
 import { liveReferences, selectionReferences } from '../../lib/tm-segment';
 import type { TermbaseEntry } from '../../lib/termbase';
@@ -216,7 +216,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   const reportAttention = useCallback((manualSplits: number, openPlaces: number, manualDetail: ManualAttentionDetail = null) => setPanelAttention({ manualSplits, openPlaces, manualDetail }), []);
   const [askedToCheck, setAskedToCheck] = useState<object | null>(null);
   const showMismatch = !quick && panelAttention.manualSplits > 0 && (doc.holdsFinishedTranslation()
-    || (askedToCheck !== null && hasDocument(draft) && askedToCheck === documentOf(draft).revision));
+    || (askedToCheck !== null && summary(draft) && askedToCheck === projection(draft).info));
   if (inspectorOpen.epoch !== documentEpoch) {
     setInspectorOpen({
       epoch: documentEpoch,
@@ -302,7 +302,8 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
     if (!syncScroll || syncSuspended.current) return;
     const [owner, follower] = origin === 'source' ? [sourceEditor, targetEditor] : [targetEditor, sourceEditor];
     const draft = doc.getSnapshot().draft;
-    const reading = hasDocument(draft) ? owner.current?.reading(documentOf(draft), origin) : undefined;
+    const view = summary(draft);
+    const reading = view ? owner.current?.reading({ ...draft, session: view.session, info: view.info }, origin) : undefined;
     follower.current?.setScrollRatio(ratio, reading);
   }, [doc, syncScroll]);
 
@@ -349,7 +350,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
       : { reconciled: EMPTY_RECONCILED, ready: EMPTY_READY, current: false },
     [draft, choices, reports, latest, imported, phase],
   );
-  const stats = source || target ? documentOf(draft).stats : null;
+  const stats = source || target ? projection(draft).stats : null;
   const sourceLength = stats?.source_chars ?? 0;
   const targetLength = quick ? 0 : stats?.target_chars ?? 0;
   const longDocument = isLong(draft);
@@ -1048,7 +1049,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
   ]);
 
   const reviewDraft = effectiveReviewDraft.draft;
-  const reviewStats = reviewDraft.source || reviewDraft.target ? documentOf(reviewDraft).stats : null;
+  const reviewStats = reviewDraft.source || reviewDraft.target ? projection(reviewDraft).stats : null;
   const reviewTrackSourceLength = reviewStats?.source_chars ?? 0;
   const reviewTrackTargetLength = reviewStats?.target_chars ?? 0;
   const reviewDirection = directionOf(effectiveReviewDraft.draft);
@@ -1146,7 +1147,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           sourceHighlights={sourceHighlights} targetHighlights={targetHighlights} omittedHighlights={omittedHighlights}
           sourceEditor={sourceEditor} targetEditor={targetEditor} fileBox={fileBox}
           onSubmit={(e: FormEvent) => {
-            e.preventDefault(); setAskedToCheck(documentOf(draft).revision); openPanel('review'); void doc.check(true, { reviewsClosed });
+            e.preventDefault(); setAskedToCheck(projection(draft).info); openPanel('review'); void doc.check(true, { reviewsClosed });
             // The check button gives way to the panel's own button, which takes over the focus.
             requestAnimationFrame(() => document.querySelector<HTMLElement>('[data-testid="review-toggle"]')?.focus({ preventScroll: true }));
           }}
@@ -1155,7 +1156,7 @@ function OpenWorkspace({ ready: editorReady }: { ready: Promise<void> }) {
           manualDetail={showMismatch ? panelAttention.manualDetail : null}
           onToggleReview={() => {
             if (reviewOpen) { setInspectorOpen({ epoch: documentEpoch, open: false }); return; }
-            setAskedToCheck(documentOf(draft).revision);
+            setAskedToCheck(projection(draft).info);
             openPanel('review');
           }}
           hasPersonalEntries={termbase.termbaseEntries.length + tm.tmEntries.length > 0}

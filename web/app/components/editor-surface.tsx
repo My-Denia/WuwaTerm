@@ -3,7 +3,8 @@
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { cutText, cutType, offsets, pastedArticle, utf16Span, utf16ToScalar, type TypedChanges } from '../../lib/text-offsets.js';
 import { highlightSegments, scalarToUtf16 } from '../../lib/review-report.js';
-import type { Document as Manuscript, Splice } from '../../lib/ownership';
+import type { ManuscriptSessionHandle, Splice } from '../../lib/ownership';
+type Manuscript = { source: string; target: string; session: ManuscriptSessionHandle; info: { linked: boolean } };
 import { scalarOffset, type LineEnding, type ScalarOffset, type Span } from '../../lib/workbench-model';
 import { MarkdownPreview } from './markdown-preview';
 import type { Cm6Editor as Cm6EditorComponent, Cm6EditorHandle, Cm6HandoffState } from './cm6-editor';

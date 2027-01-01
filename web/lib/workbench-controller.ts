@@ -12,8 +12,8 @@ import {
   type EntityProfile,
   type EntityProfileValidationErrorCode,
 } from './entity-profiles.ts';
-import { closeFile, documentOf, releaseDocument, sameSession, changesOf, editorSplices, editedByHand, followDraft, canTranslatePart, translationKeys, translationPart, startDocument } from './draft-ownership.ts';
-import type { PairAction } from './ownership.ts';
+import { projection, summary, releaseSession, editedByHand, canTranslatePart, translationKeys, translationPart } from './draft-ownership.ts';
+import type { ManuscriptSessionHandle, PairAction } from './ownership.ts';
 import { carryDirection, directionOf } from './direction.js';
 import { scalarLength, type TypedChanges } from './text-offsets.js';
 import { captureChoiceBases, emptyTargetedReview, isLong, sessionReviewFeatures } from './long-review.ts';
@@ -56,6 +56,11 @@ import {
   confirmChoice as docConfirmChoice,
   dismissTranslationStream as docDismissTranslationStream,
   editDraft,
+  writeDraft,
+  replacements,
+  priorFields,
+  replacement,
+  saveManuscript,
   editText as docEditText,
   isRevisionEligible as docIsRevisionEligible,
   recordAlignment as docRecordAlignment,
@@ -117,20 +122,19 @@ import {
   effectiveSubtitleQaPreset,
   emptySubtitleQa,
   historyEntryMatchesLive,
-  quickReplies,
   isRunActive,
   liveSegmentMatchesView,
   manuscriptBody,
   reviewSelection,
   snapshotMatchesDocument,
-  undoEntry,
   workPresent,
   type CommitInput,
   type CurrentSubtitleQaView,
   type QuickTranslation,
   type SubtitleQaState,
   type TranslationStreamState,
-  type UndoEntry,
+  type TimelineStep,
+  type MetaDelta,
   type WorkbenchClock,
   type WorkbenchControllerOptions,
   type WorkbenchFetchCapabilities,
@@ -230,7 +234,9 @@ export class WorkbenchController {
   private termbaseEntries: readonly TermbaseEntry[] = [];
 
   private state: WorkbenchSnapshot;
-  private parked?: Draft;
+  private active?: ManuscriptSessionHandle;
+  // The server-rendered quick editor can mount before WASM is ready.
+  get session() { return this.active ??= projection(this.state.draft).session; }
   private readonly listeners = new Set<() => void>();
   private readonly rt: WorkbenchRuntimeState;
   private readonly host: WorkbenchHost;
@@ -255,9 +261,9 @@ export class WorkbenchController {
       columnChangeAttempt: 0,
       saveDigestSeq: 0,
       historySerial: 0,
-      activeTypingTx: null,
+      lastTyping: null,
       future: [],
-      composition: null,
+      composingSide: null,
       documentEpoch: 0,
       reconcileGeneration: 0,
       capabilitiesAbort: null,
@@ -334,7 +340,10 @@ export class WorkbenchController {
       entityProfiles: [],
     };
 
+    const currentSession = () => this.session;
     this.host = {
+      get session() { return currentSession(); },
+      endTyping: () => this.endTyping(),
       post: this.post,
       streamPost: this.streamPost,
       fetchCapabilities: this.fetchCapabilities,
@@ -357,7 +366,7 @@ export class WorkbenchController {
       discardInFlight: () => this.discardInFlight(),
       abortRunInternal: () => this.abortRunInternal(),
       replaceDocumentState: (nextPatch, nextSemantic) => this.replaceDocumentState(nextPatch, nextSemantic),
-      pushUndo: () => this.pushUndo(),
+      pushUndo: (patch, native) => this.pushUndo(patch, native),
       pushDocumentUndo: kind => this.pushDocumentUndo(kind),
       canUndoLast: serial => this.canUndoLast(serial),
       applySemantic: update => this.applySemantic(update),
@@ -421,17 +430,14 @@ export class WorkbenchController {
   /** Abort all in-flight requests, clear timers, and prevent any late async commits. */
   dispose(): void {
     this.rt.disposed = true;
-    const { draft, history, documentCheckpoint } = this.state;
-    const retained = [...history, ...this.rt.future];
-    if (documentCheckpoint) retained.push(documentCheckpoint.entry);
-    closeFile(draft, []);
-    if (this.parked) releaseDocument(this.parked);
-    this.parked = undefined;
-    for (const entry of retained) {
-      if (entry.draft !== draft) releaseDocument(entry.draft);
+    this.endTyping();
+    this.stopDocumentWork();
+    releaseSession(this.state.draft, this.active);
+    this.active = undefined;
+    for (const entry of [...this.state.history, ...this.rt.future]) {
+      if (entry.kind === 'replace' && entry.session) releaseSession(entry.draft, entry.session);
     }
     if (typeof window !== 'undefined') window.removeEventListener('storage', this.restoreUserMemoryPreference);
-    this.stopDocumentWork();
     this.rt.importAttempt += 1;
     this.rt.reconcileGeneration += 1;
     this.rt.capabilitiesAbort?.abort();
@@ -469,7 +475,7 @@ export class WorkbenchController {
     const patch: Partial<WorkbenchSnapshot> = { ...update, redoCount: this.rt.future.length };
     if (update.draft && update.draft !== prev.draft) {
       carryDirection(prev.draft, update.draft);
-      followDraft(prev.draft, update.draft);
+      if (!('quickReply' in patch)) patch.quickReply = undefined;
       patch.editorSplices = update.editorSplices;
       if (update.draft.source !== prev.draft.source && update.sourceRevision === undefined) {
         patch.sourceRevision = prev.sourceRevision + 1;
@@ -494,30 +500,11 @@ export class WorkbenchController {
     // A run can span multiple partial streams and automatic quota waits.
     // End its step before listeners can edit or undo a stopped run.
     if (prev.run.kind === 'translate' && next.run !== prev.run && (next.run.kind !== 'translate' || !isRunActive(next.run))) {
-      this.rt.translateRun?.group.end?.();
+      if (!this.rt.translateRun?.staged) this.rt.translateRun?.group.end?.();
     }
-    const switching = next.draft !== prev.draft && !sameSession(prev.draft, next.draft);
-    const parked = this.parked;
-    if (parked && switching && sameSession(parked, next.draft)) {
-      documentOf(next.draft).restore();
-      this.parked = undefined;
-    } else if (parked && (next.history !== prev.history || next.redoCount !== prev.redoCount)) {
-      // A new edit can discard the last redo, or push a file past the undo limit.
-      const belongs = (entry: UndoEntry) => sameSession(parked, entry.draft);
-      if (!next.history.some(belongs) && !this.rt.future.some(belongs)) {
-        const checkpoint = next.documentCheckpoint?.entry;
-        if (checkpoint && belongs(checkpoint)) closeFile(checkpoint.draft, []);
-        else releaseDocument(parked);
-        this.parked = undefined;
-      }
-    }
+    if (next.draft !== prev.draft) this.active = summary(next.draft)?.session;
     if (next.draft !== prev.draft || next.semantic.long.records !== prev.semantic.long.records) {
       captureChoiceBases(next.draft, next.semantic.long);
-    }
-    if (switching) {
-      const retained = [...next.history, ...this.rt.future];
-      if (next.documentCheckpoint) retained.push(next.documentCheckpoint.entry);
-      this.parked = closeFile(prev.draft, retained, this.parked);
     }
     this.state = next;
     for (const listener of this.listeners) listener();
@@ -602,17 +589,17 @@ export class WorkbenchController {
     this.rt.tmPrepareGeneration += 1;
     this.rt.inflight = null;
     this.rt.translateRun?.group.end?.();
-    if (this.rt.translateRun?.staged) releaseDocument(this.rt.translateRun.staged.draft);
+    const staged = this.rt.translateRun?.staged;
+    if (staged) releaseSession(staged.draft, staged.session);
     this.rt.translateRun = null;
   }
 
   private replaceDocumentState(nextPatch: Partial<WorkbenchSnapshot>, nextSemantic: SemanticState): void {
     const previousStructured = this.state.structuredFormat;
-    this.rt.activeTypingTx = null;
-    this.rt.composition = null;
+    this.endTyping();
     this.rt.columnChangeAttempt += 1;
     this.stopDocumentWork();
-    if (nextPatch.draft) startDocument(nextPatch.draft);
+
     this.setState({
       sourceEol: '\n',
       targetEol: '\n',
@@ -655,17 +642,38 @@ export class WorkbenchController {
     }
   }
 
-  private pushUndo(replace = false) {
-    this.rt.activeTypingTx = null;
-    this.rt.composition = null;
+  private endTyping() {
+    this.rt.lastTyping?.group?.end?.();
+    this.rt.lastTyping = null;
+    this.rt.composingSide = null;
+  }
+
+  private append(step: TimelineStep) {
+    this.endTyping();
+    for (const item of this.rt.future) if (item.kind === 'replace' && item.session) releaseSession(item.draft, item.session);
     this.rt.future = [];
+    const history = this.state.history.slice();
+    if (history.length === MAX_UNDO) {
+      const old = history.shift()!;
+      if (old.kind === 'replace' && old.session) {
+        if (this.state.documentCheckpoint?.entry === old) old.manuscript = saveManuscript(old.draft);
+        releaseSession(old.draft, old.session);
+        old.session = undefined;
+      }
+    }
+    history.push(step);
+    return history;
+  }
+
+  private pushUndo(patch: MetaDelta = {}, native = false) {
     const serial = ++this.rt.historySerial;
-    const saved = undoEntry(this.state, serial, replace);
-    return { serial, saved, history: [...this.state.history.slice(-(MAX_UNDO - 1)), saved] };
+    return { serial, history: this.append({ kind: native ? 'session' : 'meta', serial, patch }) };
   }
 
   private pushDocumentUndo(kind?: DocumentCheckpoint['kind']) {
-    const { saved, history } = this.pushUndo(true);
+    this.endTyping();
+    const saved = replacement(this.host, ++this.rt.historySerial);
+    const history = this.append(saved);
     const { draft, choices, reports, semantic, documentCheckpoint, formatEnvelope, entityProfiles } = this.state;
     const checkpoint = kind && workPresent(draft, choices, reports, semantic, formatEnvelope, entityProfiles)
       ? { entry: saved, kind, createdAt: this.clock.now() }
@@ -686,60 +694,41 @@ export class WorkbenchController {
     extraPatch,
   }: CommitInput): number | null {
     const before = this.state;
-    let serial: number | null = null;
-    let history = before.history;
-    if (push) {
-      const pushed = this.pushUndo();
-      serial = pushed.serial;
-      history = pushed.history;
+    const editing = next && next !== before.draft;
+    if (editing || push) this.endTyping();
+    const written = editing && !summary(next) ? writeDraft(this.host, next, splices) : undefined;
+    const edits = written?.edits ?? (editing && splices ? replacements(before.draft, next, splices) : undefined);
+    const native = !!editing && summary(next)?.info !== summary(before.draft)?.info;
+    const patch = priorFields(before, next, !!update);
+    const pushed = push ? this.pushUndo(patch, native) : null;
+    const serial = pushed?.serial ?? null;
+    let history = pushed?.history ?? before.history;
+    const last = history.at(-1);
+    if (!push && native && last && last.kind !== 'replace') {
+      // The first delivery fills the step reserved when the run started.
+      history = [...history.slice(0, -1), { kind: 'session', serial: last.serial, patch: { ...patch, ...last.patch } }];
     }
-    let nextDraft = before.draft;
-    let nextSemantic = before.semantic;
-    let contextTrimmed = before.contextTrimmed;
-    let phase = before.phase;
-    let translating = before.translating;
-    let error = before.error;
-    let generation = before.generation;
-    let inFlight = before.inFlight;
-
-    if (next && next !== before.draft) {
-      this.rt.activeTypingTx = null;
-      this.rt.composition = null;
-      this.rt.future = [];
+    const draft = next ?? before.draft;
+    let semantic = before.semantic;
+    if (editing) {
       if (push) {
         this.rt.docAbort?.abort();
         this.rt.docAbort = null;
         this.rt.docGeneration += 1;
-        phase = 'idle';
-        translating = false;
-        error = null;
-        generation = this.rt.docGeneration;
-        inFlight = false;
       }
-      const applied = followDraft(before.draft, next, () => ({
-        source: changesOf(splices?.source, next.source),
-        target: changesOf(splices?.target, next.target),
-      }));
-      splices = applied ?? splices;
-      nextSemantic = mapSemanticEdit(nextSemantic, before.draft, next, splices) as SemanticState;
-      nextDraft = next;
-      contextTrimmed = false;
+      semantic = mapSemanticEdit(semantic, before.draft, draft, written?.splices ?? splices) as SemanticState;
+      // A completed replacement preview is a fork with the same prior journal.
+      if (summary(draft)?.session !== this.session) releaseSession(before.draft);
     }
-    if (update) {
-      nextSemantic = update(nextSemantic);
-    }
-    const extra = extraPatch ? extraPatch(nextSemantic, serial) : {};
+    if (update) semantic = update(semantic);
+    const extra = extraPatch?.(semantic, serial);
     this.setState({
-      history,
-      draft: nextDraft,
-      editorSplices: splices && editorSplices(before.draft, nextDraft, splices),
-      semantic: nextSemantic,
-      contextTrimmed,
-      phase,
-      translating,
-      error,
-      generation,
-      inFlight,
+      history, draft, semantic,
+      editorSplices: edits?.length ? { base: before.draft, edits } : undefined,
+      ...(editing ? { contextTrimmed: false } : {}),
+      ...(editing && push ? {
+        phase: 'idle', translating: false, error: null, generation: this.rt.docGeneration, inFlight: false,
+      } as const : {}),
       ...(code !== undefined && code !== null ? { notice: code } : {}),
       ...extra,
     });
@@ -816,7 +805,7 @@ export class WorkbenchController {
     if (isEditing && sameEntityProfile(existing[editingIndex]!, validated.profile)) {
       return { ok: true, profiles: existing, totalScalars: validated.totalScalars };
     }
-    const { history } = this.pushUndo();
+    const { history } = this.pushUndo({ entityProfiles: this.state.entityProfiles });
     const next = isEditing
       ? existing.map((item, idx) => (idx === editingIndex ? validated.profile : item))
       : [...existing, validated.profile];
@@ -827,14 +816,14 @@ export class WorkbenchController {
   removeEntityProfile(index: number): boolean {
     const existing = this.state.entityProfiles;
     if (!Number.isInteger(index) || index < 0 || index >= existing.length) return false;
-    const { history } = this.pushUndo();
+    const { history } = this.pushUndo({ entityProfiles: this.state.entityProfiles });
     this.setState({ history, entityProfiles: existing.filter((_, idx) => idx !== index) });
     return true;
   }
 
   clearEntityProfiles(): void {
     if (this.state.entityProfiles.length === 0) return;
-    const { history } = this.pushUndo();
+    const { history } = this.pushUndo({ entityProfiles: this.state.entityProfiles });
     this.setState({ history, entityProfiles: [] });
   }
 
@@ -914,7 +903,7 @@ export class WorkbenchController {
   // ---- Lifecycle & undo/redo ----
 
   discardInFlight(): void {
-    this.rt.activeTypingTx = null;
+    this.endTyping();
     this.rt.activeStream?.abort.abort();
     this.rt.activeStream = null;
     this.rt.docAbort?.abort();
@@ -1077,7 +1066,7 @@ export class WorkbenchController {
       return this.retranslationReplaces(part) > 0 || editedByHand(draft, part.sourceSpan, part.targetSpan);
     }
     return !!draft.target.trim() && (this.retranslationReplaces() > 0
-      || (!quickReplies.has(draft) && (scalarLength(draft.source) > 2000 || editedByHand(draft))));
+      || (this.state.quickReply === undefined && (scalarLength(draft.source) > 2000 || editedByHand(draft))));
   }
   /** The user said to replace it. */
   retranslate(options: { translationClosed?: boolean } = {}): Promise<void> {

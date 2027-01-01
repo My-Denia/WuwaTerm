@@ -66,10 +66,11 @@ Document anchors follow the manuscript context setting independently.
 
 In manuscript mode the bar below the editors shows file and local draft
 status together. When highlights are present, open the four-colour key in
-the toolbar for their meanings. The editor keeps the current Rust manuscript
-session and at most one previous session for fast undo across files. Other
-reachable edits are kept as snapshots. Leaving the workspace releases both
-sessions.
+the toolbar for their meanings. Both editors share 50 undo steps across
+text edits, review decisions and file replacements. Replacing a file keeps
+its Rust journal while earlier edits remain reachable. The latest protected
+checkpoint can still restore the previous file after those steps expire.
+Leaving the workspace releases the sessions.
 
 ## Development and verification
 

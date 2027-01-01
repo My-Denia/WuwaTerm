@@ -1,4 +1,4 @@
-import { documentOf } from '../lib/draft-ownership.ts';
+import { projection } from '../lib/draft-ownership.ts';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
@@ -111,7 +111,7 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
   assert.equal(snap.targetEol, '\r\n');
   assert.equal(snap.notice, 'imported');
   const sliceScalars = (text, [a, b]) => Array.from(text).slice(a, b).join('');
-  const mem = documentOf(snap.draft).query({ op: 'memory' });
+  const mem = projection(snap.draft).query({ op: 'memory' });
   const paired = mem.filter(u => u.target !== null);
   const pending = mem.filter(u => u.target === null);
   assert.equal(paired.length, 2);
@@ -147,7 +147,7 @@ test('legacy CRLF workfile migrates once to LF, remaps alignments/choices/findin
     size: Buffer.byteLength(savedStr),
     arrayBuffer: async () => Buffer.from(savedStr),
   })).status, 'imported');
-  const reopenedMem = documentOf(reopened.getSnapshot().draft).query({ op: 'memory' });
+  const reopenedMem = projection(reopened.getSnapshot().draft).query({ op: 'memory' });
   assert.equal(reopenedMem.filter(u => u.target !== null).length, 2);
   assert.equal(reopenedMem.filter(u => u.target === null).length, 3);
   reopened.dispose();

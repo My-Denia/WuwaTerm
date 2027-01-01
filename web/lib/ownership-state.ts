@@ -1,7 +1,7 @@
 // A v8 container may carry any historical translation_state. Only the
 // shared reader migrates one. Each file written now uses occurrence ids.
 import { STATE_VERSION } from './editor-kernel.js';
-import { Document, type Ref } from './ownership.ts';
+import { openSession, type ManuscriptSessionHandle, type Ref } from './ownership.ts';
 
 export { STATE_VERSION };
 type Span = [number, number];
@@ -21,14 +21,21 @@ export type TranslationState = {
   orphans: Span[];
 };
 
-export function encodeState(doc: Document, draft = true) {
-  return JSON.parse(doc.session.saveStateJson(draft)) as TranslationState;
+export function encodeState(session: ManuscriptSessionHandle, draft = true) {
+  return JSON.parse(session.saveStateJson(draft)) as TranslationState;
 }
 
 export function decodeState(value: unknown, source: string, target: string) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   try {
-    return Document.open(source, target, { state: value });
+    const session = openSession(source, target, { state: value });
+    // Legacy workfile migration restores protection before normalizing line endings.
+    return Object.assign(session, {
+      change(command: Parameters<ManuscriptSessionHandle['request']>[0]) {
+        session.request(command);
+        return session;
+      },
+    });
   } catch {
     return null;
   }

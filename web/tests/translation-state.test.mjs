@@ -6,17 +6,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { edit, plan } from '../lib/ownership.ts';
 import { decodeState, encodeState, STATE_VERSION } from '../lib/ownership-state.ts';
-import { consistent, played } from './helpers/ownership-cases.mjs';
+import { played, text } from './helpers/ownership-cases.mjs';
 
 const read = name => JSON.parse(readFileSync(new URL(`./fixtures/${name}`, import.meta.url), 'utf8'));
 const contract = read('translation-state.json');
 const scenarios = new Map([...read('document-ownership.json').cases, ...contract.cases.filter(item => 'source' in item)]
   .map(item => [item.name, item]));
-const decode = (text, doc) => decodeState(JSON.parse(text), doc.source, doc.target);
+const decode = (json, doc) => decodeState(JSON.parse(json), text(doc, 'source'), text(doc, 'target'));
 const status = doc => {
-  return { ...plan(doc), document: undefined };
+  return { ...doc.plan(), document: undefined };
 };
 
 for (const item of contract.cases) {
@@ -25,10 +24,10 @@ for (const item of contract.cases) {
     for (const key of ['legacy', 'state', 'file', 'reopened']) {
       if (!item[key]) continue;
       const old = decode(item[key], doc);
-      consistent(old);
+      assert.ok(old);
       const state = encodeState(old, key === 'state');
       assert.equal(state.version, STATE_VERSION);
-      const back = decodeState(state, doc.source, doc.target);
+      const back = decodeState(state, text(doc, 'source'), text(doc, 'target'));
       assert.ok(back);
       assert.deepEqual(encodeState(back, key === 'state'), state);
       assert.deepEqual(status(back), status(old));
@@ -58,12 +57,13 @@ test('a v1 owner cannot authorize overwriting a translation after migration', ()
     units: [0, 4].map(a => [[a, 2], [a, 2], [a, 2], 0, 1, 1, []]), removed_source: [], removed_target: [],
   };
   const back = decodeState(v1, source, target);
-  consistent(back);
+  assert.ok(back);
   const state = encodeState(back, false);
   assert.equal(state.version, 3);
-  assert.equal(plan(back).done.length, 2);
+  assert.equal(back.plan().done.length, 2);
   for (const d of [back, decodeState(state, source, target)]) {
-    const found = plan(edit(d, 'source', 1, 1, '新'));
+    d.editText('source', 1, 1, '新');
+    const found = d.plan();
     assert.deepEqual(found.pending, []);
     assert.deepEqual(found.notices.map(n => n.kind), ['rewrite']);
   }

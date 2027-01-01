@@ -1,7 +1,6 @@
 import { memorySlots } from '../lib/tm-segment.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { quickReplies } from '../lib/workbench-store.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from '../lib/knowledge-query.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_CHECKS } from '../lib/structure-check.js';
@@ -168,7 +167,7 @@ test('quick and single translation record PromptReferenceRecord, associate the r
   doc.editText('source', '今汐');
   await doc.translateInReview();
   const snap = doc.getSnapshot();
-  assert.deepEqual(quickReplies.get(snap.draft), {
+  assert.deepEqual(snap.quickReply, {
     kind: 'exact',
     direction: 'en',
     dictionaryMiss: false,

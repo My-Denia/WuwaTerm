@@ -1,5 +1,5 @@
 import { directionOf } from './direction.js';
-import { documentOf, hasDocument } from './draft-ownership.ts';
+import { projection, summary } from './draft-ownership.ts';
 import { sha256Hex } from './review-report.js';
 import type { Draft } from './workbench-model.ts';
 
@@ -74,7 +74,7 @@ export function translationNumber(keep: boolean) {
   }
   function whole(draft: Draft, epoch: number, replacing: boolean, entries: Map<string, string>) {
     const direction = directionOf(draft);
-    const id = documentOf(draft).info.id;
+    const id = projection(draft).info.id;
     // Replacing an existing translation is a separate request. An interrupted
     // replacement is retryable only against the same original on both sides.
     const key = replacing ? `replace.${direction}.${sha256Hex(JSON.stringify([id, draft.source, draft.target]))}`
@@ -100,7 +100,7 @@ export function translationNumber(keep: boolean) {
     pendingPairs: () => new Set([...unfinished().keys()].filter(k => /^(en|zh)\.[a-f0-9]{64}$/u.test(k))),
     pair: (key: string | null, replacing: boolean) => claim(key, replacing, key ? unfinished().get(key) : undefined),
     pending(draft: Draft, epoch: number, replacing = false) {
-      if (!draft.source || !hasDocument(draft)) return false;
+      if (!draft.source || !summary(draft)) return false;
       const entries = unfinished();
       if (replacing && ![...entries.keys()].some(k => k.startsWith('replace.'))) return false;
       return !!entries.size && !!whole(draft, epoch, replacing, entries).prior;

@@ -1,8 +1,8 @@
 // Shared store types, constants, pure manuscript helpers, and internal host
 // contract for the WuwaTerm workbench controller submodules. Zero React imports.
 import { normalizeEntityProfilesForSave, type EntityProfile } from './entity-profiles.ts';
-import { hasDocument, readTranslationState, translationStateFor } from './draft-ownership.ts';
-import type { HistoryGroup, Splice } from './ownership.ts';
+import { translationStateFor } from './draft-ownership.ts';
+import type { HistoryGroup, Splice, ManuscriptSessionHandle } from './ownership.ts';
 import type { TranslationState } from './ownership-state.ts';
 import type { SegmentDraft } from './document-stream.ts';
 import {
@@ -41,7 +41,7 @@ import type {
   AutoPropagateFeedback, Choice, DocumentCheckpoint, DocumentPhase, Draft, DraftEditSplices, ErrorState,
   FormatEnvelopeV6, LineEnding, LongCtx, LongState, NoticeState, Pair, PairView, ParagraphProtectionEntry, PromptReferenceRecord, PromptReferencesData,
   Resolution, RunItem, RunKind, RunState, SemanticActionRecord, SemanticState, SessionBasis, Snapshot, Span,
-  TmRunReceipt, Undo,
+  TmRunReceipt,
 } from './workbench-model.ts';
 import { directionOf } from './direction.js';
 
@@ -138,21 +138,15 @@ export const chars = (text: string) => Array.from(text);
 export const slice = (list: string[], start: number, end: number) => list.slice(start, end).join('');
 export const sliceEquals = (text: string, span: Span | null) => !!span && slice(chars(text), span.start, span.end) === span.text;
 
-/**
- * One undo or redo step: the workbench state before (undo) or after (redo) one edit transaction. `checkpoint` is the protected
- * document checkpoint an undo of a document replacement cleared, restored when that replacement is redone.
- */
-export type UndoEntry = Undo & { checkpoint?: DocumentCheckpoint };
-export function undoEntry(state: WorkbenchSnapshot, serial: number | undefined, replacedDocument = false): UndoEntry {
-  const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = state;
-  return {
-    draft, choices, imported, semantic, serial, formatEnvelope: formatEnvelope ?? null,
-    entityProfiles: entityProfiles.map(profile => ({ ...profile })),
-    sourceEol,
-    targetEol,
-    ...(replacedDocument ? { reports, replacedDocument, structuredFormat, importedCanonical, downloadedCanonical } : {}),
-  };
-}
+export type SavedManuscript = { state: object; protection?: object[] };
+export type Replacement = Pick<WorkbenchSnapshot, 'draft' | 'choices' | 'imported' | 'semantic' | 'formatEnvelope'
+  | 'entityProfiles' | 'reports' | 'structuredFormat' | 'importedCanonical' | 'downloadedCanonical' | 'sourceEol' | 'targetEol' | 'quickReply'> & {
+  kind: 'replace'; serial: number; session?: ManuscriptSessionHandle; manuscript?: SavedManuscript;
+  checkpoint?: Omit<DocumentCheckpoint, 'entry'>;
+};
+export type MetaDelta = Partial<Pick<WorkbenchSnapshot, 'choices' | 'imported' | 'semantic' | 'entityProfiles'
+  | 'sourceEol' | 'targetEol' | 'quickReply'> & Pick<Draft, 'direction' | 'alignments'> & { protection: boolean }>;
+export type TimelineStep = Replacement | { kind: 'session' | 'meta'; serial: number; patch: MetaDelta };
 
 export const defaultUid = () => (typeof crypto !== 'undefined' && 'randomUUID' in crypto ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`);
 
@@ -228,11 +222,6 @@ export type QuickTranslation = {
   requestId: string | null;
 };
 
-// One-request deliveries belong to the exact history step, including undo
-// and redo. A source-only edit keeps the untouched machine target eligible
-// for replacement, but no longer describes this answer (null).
-export const quickReplies = new WeakMap<Draft, QuickTranslation | null>();
-
 export type WorkbenchClock = {
   now: () => number;
   setTimeout: (fn: () => void, ms: number) => unknown;
@@ -264,6 +253,8 @@ export type WorkbenchControllerOptions = {
 };
 
 export type WorkbenchSnapshot = {
+  /** null keeps an untouched machine target replaceable after a source edit. */
+  quickReply?: QuickTranslation | null;
   draft: Draft;
   /** Document-level plain-text line ending remembered from import/paste; editor buffer stays LF-only. */
   sourceEol: LineEnding;
@@ -271,7 +262,7 @@ export type WorkbenchSnapshot = {
   choices: Choice[];
   imported: Choice[];
   reports: Snapshot[];
-  history: UndoEntry[];
+  history: TimelineStep[];
   documentCheckpoint: DocumentCheckpoint | null;
   /**
    * Alignments that edit transactions took out of the list this session (reason and the entry before the edit). Session state
@@ -380,20 +371,13 @@ export type TranslateRunPlan = {
    * Keep the previous translation visible until its replacement is complete.
    */
   staged?: {
+    session: ManuscriptSessionHandle;
     draft: Draft;
     structure?: StructureState;
     tmReceipt?: TmRunReceipt;
     base: Draft;
     segmentPromptReferences?: Record<string, PromptReferenceRecord>;
   };
-};
-
-export type CompositionState = {
-  side: 'source' | 'target';
-  base: Draft;
-  range?: { start: number; oldEnd: number };
-  semantic: SemanticState;
-  mapped: SemanticState | null;
 };
 
 export type CommitInput = {
@@ -414,9 +398,9 @@ export type WorkbenchRuntimeState = {
   columnChangeAttempt: number;
   saveDigestSeq: number;
   historySerial: number;
-  activeTypingTx: { side: 'source' | 'target'; at: number; serial: number; end: number } | null;
-  future: UndoEntry[];
-  composition: CompositionState | null;
+  lastTyping: { side: 'source' | 'target'; at: number; end: number; group?: HistoryGroup } | null;
+  composingSide: 'source' | 'target' | null;
+  future: TimelineStep[];
   documentEpoch: number;
   reconcileGeneration: number;
   capabilitiesAbort: AbortController | null;
@@ -454,6 +438,8 @@ export type WorkbenchHost = {
   readonly resolveTmAutoReuseBasis: (latest: Snapshot | null) => Promise<TmServiceBasis>;
   readonly runLocalStructureChecks: LocalStructureChecker;
   readonly rt: WorkbenchRuntimeState;
+  readonly session: ManuscriptSessionHandle;
+  endTyping(): void;
   getState(): WorkbenchSnapshot;
   setState(update: Partial<WorkbenchSnapshot>): void;
   currentTmEntries(): readonly TmEntry[];
@@ -465,8 +451,8 @@ export type WorkbenchHost = {
   discardInFlight(): void;
   abortRunInternal(): void;
   replaceDocumentState(nextPatch: Partial<WorkbenchSnapshot>, nextSemantic: SemanticState): void;
-  pushUndo(): { history: UndoEntry[]; serial: number };
-  pushDocumentUndo(kind?: DocumentCheckpoint['kind']): { history: UndoEntry[]; checkpoint: DocumentCheckpoint | null };
+  pushUndo(patch?: MetaDelta, native?: boolean): { history: TimelineStep[]; serial: number };
+  pushDocumentUndo(kind?: DocumentCheckpoint['kind']): { history: TimelineStep[]; checkpoint: DocumentCheckpoint | null };
   canUndoLast(serial: number): boolean;
   applySemantic(update: (state: SemanticState) => SemanticState): void;
   commit(input: CommitInput): number | null;
@@ -623,10 +609,6 @@ export function manuscriptBody(
   extras: WorkfileExtras = {},
 ) {
   const state = extras.translationState ?? translationStateFor(nextDraft);
-  // A worker receives the snapshot separately from its cloned draft. Only live
-  // review records need the native editor to resolve their actual windows.
-  if (!hasDocument(nextDraft) && (semantic.results.length || semantic.long.records.length)
-    && !readTranslationState(nextDraft, state)) throw new Error('Cannot restore the manuscript for review');
   const base = {
     ...nextDraft, alignments: null,
     direction: directionOf(nextDraft),

@@ -4,8 +4,8 @@
 // official-term collision helpers shared by MyTerms UI and termbase CSV import.
 // Zero third-party libraries, zero React imports.
 import type { RuntimeRecord } from './long-review.ts';
-import { documentOf, setDocument } from './draft-ownership.ts';
-import { edit, offsets } from './ownership.ts';
+import { projection, project } from './draft-ownership.ts';
+import { groupWrites, offsets } from './ownership.ts';
 import {
   wasmLqaPlan,
   wasmLqaScan,
@@ -404,7 +404,7 @@ type PreparedSnapshot = {
 function prepareReview(
   draft: Draft, options: ConsistencyScanOptions, scan?: ConsistencyScanResult | null,
 ): PreparedSnapshot {
-  const revision = documentOf(draft).revision;
+  const revision = projection(draft).info;
   const prior = scan?.reviewed;
   const { termbaseEntries, officialTerms } = options;
   if (prior && prior.revision === revision && prior.draft === draft
@@ -734,9 +734,11 @@ export function applyConsistencyPatchesToDraft(
     edits.push({ side: 'target' as const, start, end, text: replacement });
     previous = start;
   }
-  const document = edit(documentOf(draft), edits);
-  const next = { ...draft, target: document.target, alignments: null };
-  setDocument(next, document);
+  const current = projection(draft);
+  groupWrites(current.session);
+  const step = current.session.editBatch(edits);
+  const next = { ...draft, target: current.query<string>({ op: 'text', side: 'target' }), alignments: null };
+  project(next, current.session, step, current.restoredProtection);
   return {
     draft: next,
     splices: edits.reverse().map(({ start, end, text }) => ({

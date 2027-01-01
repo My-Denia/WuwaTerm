@@ -3,7 +3,7 @@
 // By the translate button in manuscript mode: what a long source will do, continuing a partial translation, and the
 // running translation's progress. It subscribes by itself so the run clock does not re-render the editors.
 import { memo, useDeferredValue, useEffect, useMemo, useRef, type ReactNode } from 'react';
-import { documentOf, isTranslated, noticesToSay } from '../../../lib/draft-ownership.ts';
+import { projection, isTranslated, noticesToSay } from '../../../lib/draft-ownership.ts';
 import { scalarLength } from '../../../lib/text-offsets.js';
 import { isLong } from '../../../lib/long-review.ts';
 import { fill, msg } from '../../../lib/messages';
@@ -13,7 +13,7 @@ import { semanticMsg } from '../../../lib/semantic-messages';
 import type { UiLanguage } from '../../../lib/ui-language';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import { isRunActive, type WorkbenchController, type WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { EMPTY_DRAFT, quickReplies } from '../../../lib/workbench-store';
+import { EMPTY_DRAFT } from '../../../lib/workbench-store';
 import { RunActions, RunProgress } from '../run-status';
 
 // The kernel already reports source line ranges. In particular an orphan
@@ -34,6 +34,7 @@ const LARGE = 100_000;
 
 const selectTranslateRun = (s: WorkbenchSnapshot) => ({
   draft: s.draft,
+  quickReply: s.quickReply,
   run: s.run,
   now: s.now,
   pairTranslating: s.pairTranslating,
@@ -55,7 +56,7 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   /** The way into the review, beside copying the result. */
   children?: ReactNode;
 }) {
-  const { draft, run, now, pairTranslating, tmPreparing } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
+  const { draft, quickReply, run, now, pairTranslating, tmPreparing } = useWorkbenchSelector(doc, selectTranslateRun, shallowEqual);
   const s = semanticMsg(lang);
   // The run is part of the input: what it finished or left off decides how the boxes can be continued.
   const input = useMemo(() => ({ draft, run }), [draft, run]);
@@ -93,13 +94,13 @@ export const TranslateRun = memo(function TranslateRun({ doc, lang, translationC
   const offer = (resumeText === 'known' || !!resumeRun) && !showRun;
   const resumeHint = useMemo(() => {
     if (!offer) return s.translateResumeHint;
-    const { insert, replace } = documentOf(deferred.draft).overview;
+    const { insert, replace } = projection(deferred.draft).overview;
     if (!replace) return s.translateResumeHint;
     return insert ? s.translateResumeAndChangedHint : s.translateRetranslateChangedHint;
   }, [offer, deferred.draft, s]);
 
   // Once nothing is left to translate, the whole result can be taken from where the progress was.
-  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || quickReplies.has(draft));
+  const copyable = !!deferred.draft.target.trim() && !runActive && !resumeRun && resumeText !== 'known' && (translating || isLong(draft) || quickReply !== undefined);
   const m = msg(lang);
   const copyControls = copyable && <>
     <button type="button" className="secondary-button" onClick={onCopy}>{copied === 'done' ? m.translation.copied : m.translation.copy}</button>

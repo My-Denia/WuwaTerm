@@ -62,7 +62,8 @@ import type {
 import { chars, slice, sliceEquals, type WorkbenchHost } from './workbench-store.ts';
 import { runFailure } from './workbench-transport.ts';
 import { directionOf } from './direction.js';
-import { documentOf, setDocument } from './draft-ownership.ts';
+import { groupWrites, query, type ManuscriptStep } from './ownership.ts';
+import { projection, project } from './draft-ownership.ts';
 
 export async function runStructureChecks(host: WorkbenchHost): Promise<void> {
   const state = host.getState();
@@ -519,11 +520,11 @@ export async function previewConsistencyFix(
   const epoch = host.rt.documentEpoch;
   const entries = host.currentTermbaseEntries();
   const { draft, structuredFormat } = state;
-  const doc = documentOf(draft);
+  const session = host.session;
   const collision = findOfficialTermCollision({ source: request.source, direction: directionOf(draft) }, officialTerms);
   if (structuredFormat) {
     const slots = await validateStructuredSlots(structuredFormat, draft.target, {
-      sourceText: draft.source, alignments: doc.query({ op: 'slots' }),
+      sourceText: draft.source, alignments: query(session, { op: 'slots' }),
       expectedRawSha256: structuredFormat.rawSha256,
       expectedSourceSlotsSha256: structuredFormat.sourceSlotsSha256,
     });
@@ -535,7 +536,7 @@ export async function previewConsistencyFix(
   const current = (official: OfficialTermIndex) => {
     const live = host.getState();
     return !host.rt.disposed && host.rt.docGeneration === generation && host.rt.documentEpoch === epoch
-      && live.draft === draft && documentOf(draft) === doc
+      && live.draft === draft && host.session === session
       && live.structuredFormat === structuredFormat && live.formatEnvelope === state.formatEnvelope
       && live.reports === state.reports && live.semantic.long.records === state.semantic.long.records
       && live.documentPromptReference === state.documentPromptReference
@@ -698,7 +699,7 @@ export function recordConfirmedTargetProtection(
   let ids: string[];
   if ('reviewDraft' in rows) {
     if (rows.reviewDraft !== draft) return;
-    const hint = documentOf(draft).deliveryCheck;
+    const hint = projection(draft).deliveryCheck;
     if (!hint) return;
     ids = [hint.id];
   } else {
@@ -711,7 +712,9 @@ export function recordConfirmedTargetProtection(
   }
   if (!ids.length) return;
   const next = { ...draft };
-  setDocument(next, documentOf(draft).change({ op: 'approve', ids, direction }));
+  host.endTyping();
+  groupWrites(host.session);
+  project(next, host.session, query<ManuscriptStep>(host.session, { op: 'approve', ids, direction }), projection(draft).restoredProtection);
   // The text is identical. Preserve reviews and in-flight writes on other units.
-  host.setState({ draft: next, history: host.pushUndo().history });
+  host.setState({ draft: next, history: host.pushUndo({ quickReply: host.getState().quickReply, semantic: host.getState().semantic }, true).history });
 }

@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
-import { quickReplies } from '../lib/workbench-store.ts';
 import { RuntimeStore } from '../lib/runtime-store.ts';
 import { addSegmentResult, emptySemantic, placedOccurrence, semanticSegmentViews } from '../lib/semantic-state.js';
 import { revisionOf } from '../lib/review-report.js';
@@ -75,7 +74,7 @@ test('quick translation with automatic direction sends no target language and ad
   let s = doc.getSnapshot();
   assert.equal(s.draft.target, '今汐');
   assert.equal(directionOf(s.draft), 'zh');
-  assert.deepEqual(quickReplies.get(s.draft), { kind: 'exact', direction: 'zh', dictionaryMiss: false, requestId: 'req-1' });
+  assert.deepEqual(s.quickReply, { kind: 'exact', direction: 'zh', dictionaryMiss: false, requestId: 'req-1' });
   assert.equal(s.workspaceMode, 'quick');
   // One undo removes the translation; the detected direction was never stored as a pick.
   doc.undo();
@@ -96,7 +95,7 @@ test('an identical import or hand edit owns no previous reply, but undo restores
   const doc = controller({ streamPost: route.streamPost });
   doc.editText('source', '今汐。');
   await doc.translateInReview();
-  const reply = () => quickReplies.get(doc.getSnapshot().draft)?.requestId;
+  const reply = () => doc.getSnapshot().quickReply?.requestId;
   assert.equal(reply(), 'named');
   load(doc, { source: '今汐。', target: 'Jinhsi.', direction: 'en', alignments: null });
   assert.equal(reply(), undefined);
@@ -129,7 +128,7 @@ test('an explicit quick direction and manuscript mode send the target language',
   doc.editText('source', '你好！');
   await doc.translateInReview();
   assert.deepEqual(route.calls.map(({ body }) => [body.source, body.to]), [['你好。', 'en'], ['你好！', 'en']]);
-  assert.equal(quickReplies.get(doc.getSnapshot().draft).dictionaryMiss, true);
+  assert.equal(doc.getSnapshot().quickReply.dictionaryMiss, true);
   doc.dispose();
 });
 

@@ -12,18 +12,20 @@ import {
 import {
   adopt, liveReferences, memorySlots, resolveActiveSegment, segmentParagraphs, selectionReferences,
 } from '../lib/tm-segment.ts';
-import { documentOf, setDocument, planOf } from '../lib/draft-ownership.ts';
-import { edit, realign } from '../lib/ownership.ts';
+import { projection, project, planOf } from '../lib/draft-ownership.ts';
 import { core, textSpans } from '../lib/segmentation.ts';
 
 const fresh = (source, target = '', alignments = null) => ({ source, target, direction: 'en', alignments });
 
 function take(draft, i, text) {
-  return adopt(draft, [{ slot: memorySlots(draft)[i], text }])?.draft ?? null;
+  const copy = { ...draft };
+  project(copy, projection(draft).session.fork());
+  return adopt(copy, [{ slot: memorySlots(copy)[i], text }])?.draft ?? null;
 }
 
 function confirmed(draft) {
-  setDocument(draft, realign(documentOf(draft), planOf(draft).proposed, 'confirm'));
+  const { session } = projection(draft);
+  project(draft, session, session.request({ op: 'align', pairs: planOf(draft).proposed, action: 'confirm' }));
   return draft;
 }
 
@@ -132,7 +134,8 @@ test('a saved memory suggestion cannot replace a newly approved occurrence with 
   const d = confirmed(fresh('甲\n\n甲', 'A\n\nA'));
   const slot = memorySlots(d)[1];
   const later = { ...d };
-  setDocument(later, documentOf(d).change({ op: 'approve', ids: [slot.id], direction: 'zh-en' }));
+  const session = projection(d).session.fork();
+  project(later, session, session.request({ op: 'approve', ids: [slot.id], direction: 'zh-en' }));
   assert.equal(memorySlots(later)[1].id, slot.id);
   assert.equal(adopt(later, [{ slot, text: 'earlier suggestion' }]), null);
   assert.equal(adopt(d, [{ slot, text: 'B' }]).draft.target, 'A\n\nB');
@@ -166,9 +169,9 @@ test('inspection matches the selected live delivery, never its identical neighbo
   assert.equal(inspect(draft, 'target', 0, 1, 'A'), null);
   assert.equal(inspect(draft, 'target', 1, 4, 'A'), null);
   assert.equal(inspect(take(draft, 1, 'A'), 'target', 3, 4, 'A'), null);
-  const changed = edit(documentOf(draft), 'source', 3, 4, '乙');
-  const next = fresh(changed.source, changed.target);
-  setDocument(next, changed);
+  const session = projection(draft).session.fork();
+  const next = fresh('甲\n\n乙', draft.target);
+  project(next, session, session.editText('source', 3, 4, '乙'));
   assert.equal(inspect(next, 'target', 3, 4, 'A'), null);
 });
 
@@ -179,9 +182,9 @@ test('the memory panel uses only the delivery for this occurrence, even beside a
   const second = at(both, 3);
   assert.ok(second.receipt);
   assert.notEqual(second.receipt, at(both, 0).receipt);
-  const changed = edit(documentOf(both), 'source', 3, 4, '乙');
-  const draft = fresh(changed.source, changed.target);
-  setDocument(draft, changed);
+  const session = projection(both).session.fork();
+  const draft = fresh('甲\n\n乙', both.target);
+  project(draft, session, session.editText('source', 3, 4, '乙'));
   assert.equal(at(draft, 0).receipt, first.receipt);
   assert.equal(at(draft, 3).targetOffsetUnaligned, true);
   assert.equal(resolveActiveSegment(draft, { kind: 'index', index: 1 }).receipt, null);
@@ -189,7 +192,6 @@ test('the memory panel uses only the delivery for this occurrence, even beside a
 
   const parts = { [second.receipt]: second };
   for (const current of [both, draft, both]) {
-    documentOf(current).restore();
     const expected = current === both ? [first, second] : [first];
     assert.deepEqual([...liveReferences(current, first, parts)], expected);
     memorySlots(current);
@@ -213,10 +215,11 @@ test('skipping a unit and filling the earlier gap keeps its neighbour even past 
 
 test('a manual range can run backwards in the other pane and span multiple paragraphs', () => {
   const d = fresh('甲\n\n甲\n\n丙', 'A\n\nB');
-  setDocument(d, realign(documentOf(d), [
+  const { session } = projection(d);
+  project(d, session, session.request({ op: 'align', action: 'align', pairs: [
     { source: { start: 0, end: 4 }, target: { start: 3, end: 4 } },
     { source: { start: 6, end: 7 }, target: { start: 0, end: 1 } },
-  ]));
+  ] }));
   const active = resolveActiveSegment(d, { kind: 'offset', side: 'target', offset: 0 });
   assert.equal(active.sourceText, '丙');
   assert.equal(active.index, 1);

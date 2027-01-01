@@ -3,14 +3,14 @@
 // comes back where it belongs. Zero React imports.
 import { documentRequest, refsFrom, type Choice, type Range } from './document-plan.ts';
 import {
-  canTranslatePart, documentOf, isTranslated, planOf, releaseDocument, sameSession,
-  sameOwnershipForPairing, setDocument, translationKeys, translationPart,
+  canTranslatePart, projection, isTranslated, planOf, releaseSession, summary,
+  sameOwnershipForPairing, project, translationKeys, translationPart,
 } from './draft-ownership.ts';
 import { draftSlot, StreamCutError, translateDocument } from './document-stream.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from './document-wire.js';
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { contentHash, segmentInputs } from './long-review.ts';
-import { Document, asked, land_over, mark, offsets, plan as planUnits, strip, type DoneRow, type HistoryGroup } from './ownership.ts';
+import { groupWrites, land, offsets, query, strip, type DoneRow, type HistoryGroup, type ManuscriptStep, type Plan } from './ownership.ts';
 import { SEGMENT_LIMIT, core, segmentText } from './segmentation.ts';
 import { initialRun } from './semantic-run.js';
 import { CAPABILITY_STRUCTURE_CHECK, STRUCTURE_LIMITS, structureCheckBatches } from './structure-check.js';
@@ -37,7 +37,6 @@ import {
   isRunActive,
   nextDraftRevisions,
   promptReferencesOn,
-  quickReplies,
   resolvePromptReferences,
   slice,
   type TranslateRunPlan,
@@ -70,7 +69,7 @@ export function buildTranslatePlan(
 function installPlan(host: WorkbenchHost, plan: TranslateRunPlan) {
   host.rt.translateRun?.group.end?.();
   const old = host.rt.translateRun?.staged;
-  if (old) releaseDocument(old.draft);
+  if (old) releaseSession(old.draft, old.session);
   host.rt.translateRun = plan;
 }
 
@@ -86,9 +85,12 @@ function beginTranslateBatch(host: WorkbenchHost, built: { plan: TranslateRunPla
 function runCanWrite(plan: TranslateRunPlan, draft: Draft): boolean {
   if (directionOf(draft) !== plan.direction) return false;
   if (plan.staged) {
-    return draft === plan.staged.base;
+    const base = projection(plan.staged.base);
+    const current = projection(draft);
+    return current.session === base.session && current.step === base.step
+      && draft.source === plan.staged.base.source && draft.target === plan.staged.base.target;
   }
-  return !draft.target.trim() || documentOf(draft).info.resumable;
+  return !draft.target.trim() || projection(draft).info.resumable;
 }
 
 /** Whether the run in memory can go on where it paused or stopped. The same test `sendTranslate` makes before each unit. */
@@ -111,7 +113,7 @@ export function translateRunMatches(host: WorkbenchHost, d: Draft = host.getStat
  * done. Not while a run is unfinished, and not once either box has been edited.
  */
 export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.getState().draft): boolean {
-  if (quickReplies.get(d)) return true;
+  if (d === host.getState().draft && host.getState().quickReply) return true;
   const { run } = host.getState();
   const plan = host.rt.translateRun;
   return run.kind === 'translate' && !!plan && !plan.edited && plan.source === d.source && plan.direction === directionOf(d)
@@ -121,7 +123,7 @@ export function holdsFinishedTranslation(host: WorkbenchHost, d: Draft = host.ge
 /** An unfinished run may be retried independently. A new run may only
  * fill the locations the current manuscript still offers. */
 export function resumableTranslate(d: Draft): 'known' | null {
-  return d.target.trim() && documentOf(d).info.resumable ? 'known' : null;
+  return d.target.trim() && projection(d).info.resumable ? 'known' : null;
 }
 
 /**
@@ -232,12 +234,10 @@ export async function documentBlocker(host: WorkbenchHost, source: string): Prom
 
 const translationKind = (kind: string) => (kind === 'noop' || kind === 'exact' || kind === 'fuzzy' || kind === 'llm' ? kind : null);
 
-// One per request, never used again: undo can bring back the marks of an earlier one.
-let requests = 0;
 
 /** An input method composing in a box would write its own text over a change made now: wait until it has finished. */
 async function composed(host: WorkbenchHost, live: () => boolean): Promise<void> {
-  while (host.rt.composition && live()) await new Promise<void>(resolve => { host.clock.setTimeout(() => resolve(), 100); });
+  while (host.rt.composingSide && live()) await new Promise<void>(resolve => { host.clock.setTimeout(() => resolve(), 100); });
 }
 
 export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: AbortSignal, generation: number, epoch: number): Promise<void> {
@@ -274,15 +274,15 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   if (!runCanWrite(plan, host.getState().draft)) return targetChanged();
   const working = () => plan.staged?.draft ?? host.getState().draft;
   const sentDraft = working();
-  const snapshot = documentOf(sentDraft);
-  const planned = planUnits(snapshot, { split: !!(host.getState().structuredFormat || host.getState().formatEnvelope) });
+  const session = plan.staged?.session ?? host.session;
+  const planned = host.getState().structuredFormat || host.getState().formatEnvelope ? session.plan(true) as Plan : planOf(sentDraft);
   const scope = planned.pending.map(({ start, end }) => ({ start, end }));
   if (!scope.length) {
     finishDone();
     return;
   }
-  const request = ++requests;
-  setDocument(sentDraft, mark(snapshot, request, scope, undefined, plan.group));
+  host.endTyping();
+  session.mark(scope.map(({ start, end }) => [start, end]));
   const body = documentBody(host, {
     draft: sentDraft,
     to: plan.direction,
@@ -303,7 +303,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
   const stoppedToAsk = (): boolean => {
     const latest = host.getState().draft;
     if (plan.staged || (latest.source === plan.source && latest.target === plan.expectedTarget)
-        || !asked(documentOf(latest), request)) return false;
+        || !session.request({ op: 'asked' })) return false;
     targetChanged();
     return true;
   };
@@ -324,26 +324,26 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     const intervening = !staged && curState.history.at(-1)?.serial !== plan.serials.at(-1);
     if (intervening) plan.group.end?.();
     const remember = !!staged || editedSince || intervening || !!plan.group.interrupted;
-    const before = documentOf(workingDraft);
-    const result = land_over(before, request, sentOffsets, segStart, segEnd, segText,
+    host.endTyping();
+    const result = land(session, workingDraft.target, sentOffsets, segStart, segEnd, segText,
       refsFrom(references?.items, plan.direction), false, plan.group);
     if (!result) return false;
     plan.group.interrupted = false;
-    const { document: landed, source: [a], at, over } = result;
+    const { source: [a], at, over } = result;
     // The placement decision already knows which occurrence was written, even when several read alike.
-    // land_over verified the live slice against these exact sent coordinates.
+    // The kernel verified the live slice against these exact sent coordinates.
     const raw = sentDraft.source.slice(sentOffsets.unit(segStart), sentOffsets.unit(segEnd));
     const sourceCore = strip(raw);
     const start = a + raw.indexOf(sourceCore);
     const unitCore = { start, end: start + offsets(sourceCore).length };
-    const nextTarget = landed.target;
+    const nextTarget = result.target;
     const replaceLen = offsets(result.written).length;
     const machineSplice: Splice = {
       start: scalarOffset(at), oldEnd: scalarOffset(over?.[1] ?? at), newEnd: scalarOffset(at + replaceLen),
     };
     const splices: DraftEditSplices | undefined = staged ? undefined : { target: [machineSplice] };
     const nextDraft: Draft = { ...workingDraft, target: nextTarget, alignments: null };
-    setDocument(nextDraft, landed);
+    project(nextDraft, session, result.step, projection(workingDraft).restoredProtection);
     const delivery = references && receiptAt(nextDraft, unitCore.start);
     // What the user changed since the last write gets its own undo step, so undoing that edit keeps the later units.
     if (editedSince) plan.edited = true;
@@ -353,7 +353,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     deliveredCount += 1;
     handledCount += 1;
     // Text added or a translation removed while the stream was open still waits.
-    const done = !landed.info.pending;
+    const done = !result.step.info.pending;
     const activeReceipt = staged ? staged.tmReceipt : curState.tmReceipt;
     const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(curState, nextDraft);
     const segmentRecord: PromptReferenceRecord | null = delivery && references ? {
@@ -436,9 +436,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           return;
         }
         const typed = host.getState().draft;
-        const doc = documentOf(typed);
-        const place = doc.request === request
-          ? doc.query<{ at: number } | null>({ op: 'preview', range: [unit.start, unit.end] }) : null;
+        const place = query<{ at: number } | null>(session, { op: 'preview', range: [unit.start, unit.end] });
         if (!place && sourceEdited(typed)) {
           skipped = true;
           return 'pause';
@@ -461,7 +459,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
           // partly edited reply by line count or attach its evidence there.
           if (sourceEdited(latest)) skipped = true;
           else if (!plan.staged && latest.source === sentDraft.source && directionOf(latest) === plan.direction
-              && !documentOf(latest).info.pending) {
+              && !projection(latest).info.pending) {
             plan.edited = true;
             plan.expectedTarget = latest.target;
             handledCount += 1;
@@ -477,7 +475,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    const remaining = documentOf(working()).info.resumable;
+    const remaining = projection(working()).info.resumable;
     if (!remaining && plan.staged) return targetChanged();
     if (handledCount > 0 && !remaining) {
       finishDone();
@@ -503,7 +501,7 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
     if (!live() || stoppedByTargetChange) return;
     if (deliveredCount > 0) host.onPoolRefresh();
     if (stoppedToAsk()) return;
-    if (!plan.staged && handledCount > 0 && !documentOf(host.getState().draft).info.resumable) {
+    if (!plan.staged && handledCount > 0 && !projection(host.getState().draft).info.resumable) {
       finishDone();
       return;
     }
@@ -522,13 +520,14 @@ export async function sendTranslate(host: WorkbenchHost, item: RunItem, signal: 
 
 function emptyTranslation(draft: Draft, staged = false, group?: HistoryGroup): Draft {
   const blank = { ...draft, target: '', alignments: null };
-  const live = documentOf(draft);
-  const doc = staged ? Document.open(draft.source, draft.target, { state: JSON.parse(live.session.saveStateJson(true)) }) : live;
+  const live = projection(draft).session;
+  const session = staged ? live.fork() : live;
   try {
-    setDocument(blank, doc.change({ op: 'replace_target', target: '', units: [] }, blank, null, group));
+    groupWrites(session, group);
+    project(blank, session, query<ManuscriptStep>(session, { op: 'replace_target', target: '', units: [] }));
     return blank;
   } catch (error) {
-    if (staged) doc.free();
+    if (staged) session.free();
     throw error;
   }
 }
@@ -546,16 +545,20 @@ export async function replaceTranslationByRun(host: WorkbenchHost): Promise<void
   host.setState({ notice: null, error: null, tmReceipt: null });
   if (tmEntries.length > 0 && segmentParagraphs(draft.source).length > 1
     && await startIncrementalTmTranslateRun(host, draft, tmEntries, true)) return;
-  const blank = emptyTranslation(draft, true);
+  const group: HistoryGroup = {};
+  const blank = emptyTranslation(draft, true, group);
   try {
-    const built = buildTranslatePlan(host, blank);
+    const built = buildTranslatePlan(host, blank, group);
     if (!built) return;
-    built.plan.staged = { draft: blank, base: draft };
+    built.plan.staged = { session: projection(blank).session, draft: blank, base: draft };
     built.plan.expectedTarget = draft.target;
     installPlan(host, built.plan);
     beginTranslateBatch(host, built);
   } finally {
-    if (host.rt.translateRun?.staged?.draft !== blank) releaseDocument(blank);
+    if (host.rt.translateRun?.staged?.draft !== blank) {
+      group.end?.();
+      releaseSession(blank);
+    }
   }
 }
 
@@ -565,11 +568,12 @@ export async function startTranslateRun(host: WorkbenchHost): Promise<void> {
   const d = state.draft;
   if (!d.source.trim()) return;
   const tmEntries = host.currentTmEntries();
-  if (tmEntries.length > 0 && documentOf(d).info.count > 1) {
+  if (tmEntries.length > 0 && projection(d).info.count > 1) {
     const handled = await startIncrementalTmTranslateRun(host, d, tmEntries, false);
     if (handled) return;
   }
 
+  host.endTyping();
   const built = buildTranslatePlan(host, host.getState().draft);
   if (!built) return;
   installPlan(host, built.plan);
@@ -629,7 +633,8 @@ async function startIncrementalTmTranslateRun(
       nextSource: string | null;
     };
 
-    if (replaceAll) preview = emptyTranslation(startDraft, true);
+    host.endTyping();
+    if (replaceAll) preview = emptyTranslation(startDraft, true, group);
     const base = preview ?? startDraft;
     const slots = memorySlots(base);
     const candidates: CandidateUnit[] = slots.flatMap(({ index, aligned, sourceText, targetSpan }) =>
@@ -857,6 +862,7 @@ async function startIncrementalTmTranslateRun(
         updatedDraft,
       );
       built.plan.staged = {
+        session: projection(updatedDraft).session,
         draft: updatedDraft,
         structure: nextStructure,
         tmReceipt,
@@ -906,10 +912,9 @@ async function startIncrementalTmTranslateRun(
     return true;
   } finally {
     if (host.rt.translateRun?.group !== group || !isRunActive(host.getState().run)) group.end?.();
-    if (preview && !sameSession(preview, host.getState().draft)
-      && !(host.rt.translateRun?.staged && sameSession(preview, host.rt.translateRun.staged.draft))) {
-      releaseDocument(preview);
-    }
+    const staged = host.rt.translateRun?.staged;
+    if (preview && summary(preview)?.session !== summary(host.getState().draft)?.session
+      && summary(preview)?.session !== staged?.session) releaseSession(preview);
     if (host.rt.tmPrepareAbort === abort) host.rt.tmPrepareAbort = null;
     if (!host.rt.disposed && host.rt.tmPrepareGeneration === prepGen && host.getState().tmPreparing) {
       host.setState({ tmPreparing: false });
@@ -939,16 +944,14 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     return;
   }
   const abort = new AbortController();
-  const request = ++requests;
-  const snapshot = documentOf(state.draft);
-  const planned = snapshot.planned;
-  const sent = mark(snapshot, request, [range], region ? [region.start, region.end] : undefined);
-  setDocument(state.draft, sent);
+  host.endTyping();
+  const session = host.session;
+  const planned = planOf(state.draft);
+  session.mark([[range.start, range.end]], region ? [region.start, region.end] : null);
   const pair = {
     abort: () => abort.abort(),
     current(draft: Draft) {
-      const doc = documentOf(draft);
-      return doc.request === request && !!doc.query({ op: 'preview', range: [range.start, range.end] });
+      return summary(draft)?.session === session && !!session.request({ op: 'preview', range: [range.start, range.end] });
     },
   };
   host.rt.pairRequest = pair;
@@ -997,7 +1000,8 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
       host.commit({ semantic: x => x, notice: 'sem:segmentApart', remember: false });
       return;
     }
-    const fill = land_over(documentOf(latest), request, d.source, range.start, range.end,
+    host.endTyping();
+    const fill = land(session, latest.target, d.source, range.start, range.end,
       segment.text, refsFrom(references?.items, directionOf(d)));
     if (!fill) {
       host.commit({ semantic: x => x, notice: 'sem:segmentChanged', remember: false });
@@ -1005,8 +1009,8 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     }
     retry.finish();
     host.rt.pairRequest = null;
-    const nextDraft = { ...latest, target: fill.document.target, alignments: null };
-    setDocument(nextDraft, fill.document);
+    const nextDraft = { ...latest, target: fill.target, alignments: null };
+    project(nextDraft, session, fill.step, projection(latest).restoredProtection);
     const start = scalarOffset(fill.at);
     const oldEnd = scalarOffset(fill.over?.[1] ?? start);
     const newEnd = scalarOffset(start + offsets(fill.written).length);
@@ -1025,7 +1029,7 @@ export async function translatePair(host: WorkbenchHost, viewOrIndex: PairView |
     host.commit({
       draft: nextDraft,
       splices: { target: [{ start, oldEnd, newEnd }] },
-      notice: fill.document.deliveryCheck ? null : region ? 'sem:retranslated' : 'sem:translated',
+      notice: projection(nextDraft).deliveryCheck ? null : region ? 'sem:retranslated' : 'sem:translated',
       ...(record && delivery ? {
         extraPatch: () => ({
           segmentPromptReferences: { ...curState.segmentPromptReferences, [delivery.receipt]: record },

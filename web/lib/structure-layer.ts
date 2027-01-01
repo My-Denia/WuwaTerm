@@ -2,7 +2,7 @@
 // browser-safe. A result is kept per segment by the content hashes of its two cores, so it describes exactly the texts it was
 // made for and disappears from view when either changes. Nothing here is written to a manuscript, to undo history or to browser
 // storage: the state lives in the controller snapshot only.
-import { documentOf } from './draft-ownership.ts';
+import { projection } from './draft-ownership.ts';
 import { segmentInputs, isAmbiguousMention } from './long-review.ts';
 import { SEGMENTATION_VERSION } from './segmentation.ts';
 import { isHandled, issueStatus } from './semantic-state.js';
@@ -47,8 +47,7 @@ type StructureUnit = {
   hardCut: boolean;
 };
 
-// A revision survives in undo history. Its transient check inputs need only
-// survive consumers in the same render or command.
+// Share transient check inputs between consumers of the same native result.
 const unitCache = new WeakMap<object, WeakRef<readonly StructureUnit[]>>();
 
 /**
@@ -74,7 +73,7 @@ function computeStructureUnits(draft: Draft): StructureUnit[] {
 }
 
 function structureUnits(draft: Draft): readonly StructureUnit[] {
-  const { revision } = documentOf(draft);
+  const revision = projection(draft).info;
   const cached = unitCache.get(revision)?.deref();
   if (cached) return cached;
   const units = computeStructureUnits(draft);

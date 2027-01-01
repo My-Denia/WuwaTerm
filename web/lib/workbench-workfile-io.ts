@@ -3,8 +3,9 @@
 import { sha256 } from '@noble/hashes/sha2.js';
 import { bytesToHex } from '@noble/hashes/utils.js';
 import type { ConsistencyScanResult } from './consistency-lqa.ts';
-import { closeFile, documentOf, readTranslationState, releaseDocument } from './draft-ownership.ts';
-import { bisectRight, offsets } from './ownership.ts';
+import { readTranslationState, releaseSession } from './draft-ownership.ts';
+import { saveManuscript } from './workbench-document-ops.ts';
+import { bisectRight, offsets, query } from './ownership.ts';
 import { decodeState, encodeState } from './ownership-state.ts';
 import { isLong, longFromWorkfile, recordView, segmentInputs } from './long-review.ts';
 import { sha256Hex } from './review-report.js';
@@ -727,7 +728,8 @@ export async function importFile(
     const confirm = await confirmIfNeeded();
     if (confirm === 'overtaken') return { status: 'ignored' };
     if (confirm) {
-      closeFile(nextDraft, []);
+      pendingWorkfile.manuscript = saveManuscript(nextDraft);
+      releaseSession(nextDraft);
       preview = undefined;
       return { status: 'needs_confirm_workfile', pendingWorkfile };
     }
@@ -740,7 +742,7 @@ export async function importFile(
     }
     return { status: 'error' };
   } finally {
-    if (preview) releaseDocument(preview);
+    if (preview) releaseSession(preview);
   }
 }
 
@@ -800,7 +802,7 @@ export function saveWorkfile(host: WorkbenchHost, options: {
     notice,
   };
   if (cleaned) {
-    const { history } = host.pushUndo();
+    const { history } = host.pushUndo({ choices: state.choices, imported: state.imported, semantic: state.semantic });
     host.rt.docAbort?.abort();
     host.rt.docAbort = null;
     host.rt.docGeneration += 1;
@@ -810,7 +812,7 @@ export function saveWorkfile(host: WorkbenchHost, options: {
       imported: state.imported.filter(c => choices.includes(c)),
     });
   } else {
-    host.rt.activeTypingTx = null;
+    host.endTyping();
     host.setState(saved);
   }
   if (deferDigest) {
@@ -849,7 +851,7 @@ export async function exportStructured(
   try {
     const result = await exportStructuredDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: documentOf(draft).query({ op: 'slots' }),
+      alignments: query(host.session, { op: 'slots' }),
       bilingual: options.bilingual === true,
     });
     const live = host.getState();
@@ -951,7 +953,7 @@ export async function runSubtitleQa(
   try {
     const data = await runSubtitleQaDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: documentOf(draft).query({ op: 'slots' }),
+      alignments: query(host.session, { op: 'slots' }),
       preset,
       ...(options.thresholds !== undefined ? { thresholds: options.thresholds } : {}),
       ...(options.reportUntranslated !== undefined ? { reportUntranslated: options.reportUntranslated } : {}),
@@ -1085,7 +1087,7 @@ export async function exportProofsheet(
   try {
     const result = await exportProofsheetDocument(structuredFormat, draft.target, {
       sourceText: draft.source,
-      alignments: documentOf(draft).query({ op: 'slots' }),
+      alignments: query(host.session, { op: 'slots' }),
       segmentNotes,
       delimiter,
       includeBom,

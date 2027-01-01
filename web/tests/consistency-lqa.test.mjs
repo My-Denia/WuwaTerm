@@ -12,9 +12,9 @@ import {
   planConsistencyPropagation,
   scanConsistencyLqa,
 } from '../lib/consistency-lqa.ts';
-import { Document } from '../lib/ownership.ts';
+import { seed } from './helpers/ownership-cases.mjs';
 import { memorySlots } from '../lib/tm-segment.ts';
-import { documentOf, setDocument } from '../lib/draft-ownership.ts';
+import { projection, project } from '../lib/draft-ownership.ts';
 import { paragraphProtectionOf } from '../lib/workbench-protection.ts';
 import { emptySemantic } from '../lib/semantic-state.js';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
@@ -39,11 +39,11 @@ function makeTermbaseEntry(overrides = {}) {
 
 /** `draft` as opened from a file that protects the paragraphs at `indices`. */
 function guarded(draft, ...indices) {
-  const doc = documentOf(paired({ ...draft }));
+  const doc = projection(paired({ ...draft }));
   const ids = doc.query({ op: 'memory' }).filter((_, i) => indices.includes(i)).map(row => row.id);
   assert.equal(ids.length, indices.length);
   const next = { ...draft };
-  setDocument(next, doc.change({ op: 'approve', ids, direction: draft.direction === 'en' ? 'zh-en' : 'en-zh' }));
+  project(next, doc.session, doc.query({ op: 'approve', ids, direction: draft.direction === 'en' ? 'zh-en' : 'en-zh' }));
   return next;
 }
 
@@ -409,7 +409,7 @@ test('a grouped speaker block keeps every observed spelling after intervening me
   const target = answer + '\n\nHsin: Back.';
   const a = [...first].length, b = [...answer].length;
   const draft = { source, target, direction: 'en' };
-  setDocument(draft, Document.seed(source, target, [
+  project(draft, seed(source, target, [
     { start: 0, end: a, left: 0, right: b, drafted: true },
     { start: a + 6, end: [...source].length, left: b + 2, right: [...target].length, drafted: true },
   ]));
