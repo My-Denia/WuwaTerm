@@ -3,7 +3,7 @@ import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import { canonicalManuscript, parseWorkfile, serializeWorkfile } from '../lib/manuscript.js';
 import { noticesToSay, planOf } from '../lib/draft-ownership.ts';
-import { Document } from '../lib/ownership.ts';
+import { seed } from './helpers/ownership-cases.mjs';
 import { decodeState, encodeState } from '../lib/ownership-state.ts';
 import { createWorkbenchController, isRunActive } from '../lib/workbench-controller.ts';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
@@ -86,7 +86,7 @@ test('a bare payload becomes compact v8 with valid native state and no invented 
   assert.equal(content, JSON.stringify(saved));
   assert.equal(validateJsonSchema(json('contracts/manuscript-v8/schema.json'), saved).valid, true);
   assert.equal(saved.translation_state.version, 3);
-  assert.deepEqual(decodeState(saved.translation_state, source, target).planned.done, []);
+  assert.deepEqual(decodeState(saved.translation_state, source, target).plan().done, []);
   assert.equal(canonicalManuscript(saved), content);
   const damaged = { version: 3, digest: 'broken' };
   const repaired = parseWorkfile(serializeWorkfile({ ...bare, translation_state: damaged }));
@@ -108,7 +108,7 @@ test('standalone migration preserves explicit links, checked ranges and loose pa
   const saved = parseWorkfile(serializeWorkfile(loose));
   assert.notEqual(saved.translation_state.document, upgraded.translation_state.document);
   assert.deepEqual(saved.paragraph_protection, loose.paragraph_protection);
-  assert.deepEqual(decodeState(saved.translation_state, loose.source, loose.target).planned.done, []);
+  assert.deepEqual(decodeState(saved.translation_state, loose.source, loose.target).plan().done, []);
 });
 
 /** What a page knows of the translation of its draft. */
@@ -144,7 +144,7 @@ function translatedFile(source, target) {
   const units = unitsOf(source).map(([start, end], i) => ({ start, end, left: made[i][0], right: made[i][1], drafted: true }));
   return serializeWorkfile({
     source, target, direction: 'en', alignments: null, choices: [], history: [],
-    translation_state: encodeState(Document.seed(source, target, units), false),
+    translation_state: encodeState(seed(source, target, units), false),
   });
 }
 

@@ -1,8 +1,8 @@
 // The cursor, review filter and reuse actions address the same native units.
 // No paragraph-count fallback or separate index of inferred translations.
 import { normMatch } from './content-intent.ts';
-import { documentOf, setDocument } from './draft-ownership.ts';
-import { offsets, reuse, strip, type HistoryGroup, type Reuse } from './ownership.ts';
+import { projection, project } from './draft-ownership.ts';
+import { offsets, groupWrites, strip, type ManuscriptStep, type HistoryGroup, type Reuse } from './ownership.ts';
 import { WHITESPACE, textSpans } from './segmentation.ts';
 import { WuwaTermKernelError } from './wasm/index.mjs';
 import { spanAt as span } from './text-offsets.js';
@@ -111,7 +111,7 @@ type NativeRow = Pick<MemorySlot, 'id' | 'receipt' | 'previous' | 'protected' | 
 };
 /** Evidence follows the particular delivery, including across edits and moves. */
 export function receiptAt(draft: Draft, start: number) {
-  return documentOf(draft).query<{
+  return projection(draft).query<{
     index: number; receipt: string; source: Coordinates; target: Coordinates;
   } | null>({ op: 'receipt', start });
 }
@@ -127,9 +127,9 @@ export function* liveReferences(
   parts: Readonly<Record<string, PromptReferenceRecord>>,
 ) {
   if (!whole?.receipt && !Object.keys(parts).length) return;
-  const doc = documentOf(draft);
+  const doc = projection(draft);
   if (!doc.info.linked) return;
-  const receipts = byDocument.get(doc.revision)?.deref()?.map(row => row.receipt)
+  const receipts = byDocument.get(doc.info)?.deref()?.map(row => row.receipt)
     ?? doc.query<string[]>({ op: 'receipts' });
   if (whole?.receipt && receipts.includes(whole.receipt)) yield whole;
   for (const key of receipts) {
@@ -141,9 +141,9 @@ export function* liveReferences(
 /** Reuse an open segment list, but never build the memory table just to
  * check a translation. Index numbers still name the original units. */
 export function reviewPairs(draft: Draft) {
-  const doc = documentOf(draft);
+  const doc = projection(draft);
   if (!doc.info.linked) return [];
-  const rows = byDocument.get(doc.revision)?.deref();
+  const rows = byDocument.get(doc.info)?.deref();
   if (rows) return rows;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
@@ -155,8 +155,8 @@ export function reviewPairs(draft: Draft) {
 
 export function memorySlots(draft: Draft): MemorySlot[] {
   if (!draft.source) return [];
-  const doc = documentOf(draft);
-  const cached = byDocument.get(doc.revision)?.deref();
+  const doc = projection(draft);
+  const cached = byDocument.get(doc.info)?.deref();
   if (cached) return cached;
   const source = offsets(draft.source);
   const target = offsets(draft.target);
@@ -166,13 +166,13 @@ export function memorySlots(draft: Draft): MemorySlot[] {
     return {
       protected: row.protected, confirmed: row.confirmed, automatic: row.automatic,
       id: row.id, receipt: row.receipt, previous: row.previous,
-      index, revision: doc.revision,
+      index, revision: doc.info,
       sourceSpan: s, targetSpan: t, sourceText: s.text, targetText: t?.text ?? '',
       aligned: row.trusted || row.fillable,
       partial: !row.trusted && !!row.target, omitted: row.origin === 'omitted',
     };
   });
-  byDocument.set(doc.revision, new WeakRef(slots));
+  byDocument.set(doc.info, new WeakRef(slots));
   return slots;
 }
 
@@ -184,7 +184,7 @@ export function selectionReferences(
   draft: Draft, side: 'source' | 'target', selected: Span | null, surface: string, direction: 'en' | 'zh',
   whole: PromptReferenceRecord | null, parts: Readonly<Record<string, PromptReferenceRecord>>,
 ) {
-  const doc = documentOf(draft);
+  const doc = projection(draft);
   if (!doc.info.linked || (!selected && (side !== 'source' || draft.source.trim() !== surface))) return null;
   const pos = selected?.start ?? 0;
   const focus = doc.query<Focus | { loose: Coordinates } | null>({ op: 'focus', side, at: pos });
@@ -219,7 +219,7 @@ export function selectionReferences(
 }
 
 export function resolveActiveSegment(draft: Draft, cursor: TmSegmentCursor | null): TmActiveSegment {
-  const doc = draft.source ? documentOf(draft) : null;
+  const doc = draft.source ? projection(draft) : null;
   const total = doc?.info.count ?? 0;
   const at = cursor?.kind === 'offset' ? cursor.offset : Math.max(0, Math.trunc(cursor?.index ?? 0));
   const side = cursor?.kind === 'offset' ? cursor.side : undefined;
@@ -253,14 +253,18 @@ export function describeTmSegmentAlignment(active: TmActiveSegment): TmSegmentAl
 
 /** Apply the choices to their original occurrences as one native edit. */
 export function adopt(draft: Draft, choices: readonly { slot: MemorySlot; text: string }[], group?: HistoryGroup) {
-  const current = documentOf(draft);
-  if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot.revision !== current.revision)) return null;
+  const current = projection(draft);
+  if (!choices.length || choices.some(({ slot, text }) => !slot.aligned || !strip(text) || slot.revision !== current.info)) return null;
   const matches = choices.map(({ slot: { sourceSpan: s, targetSpan: t }, text }): Reuse =>
     [[s.start, s.end], t ? [t.start, t.end] : null, text]);
   try {
-    const { document, splices } = reuse(current, matches, group);
-    const next = { ...draft, target: document.target, alignments: null };
-    setDocument(next, document);
+    groupWrites(current.session, group);
+    const step = current.query<ManuscriptStep>({ op: 'reuse', matches });
+    const next = { ...draft, target: current.query<string>({ op: 'text', side: 'target' }), alignments: null };
+    project(next, current.session, step, current.restoredProtection);
+    const splices = step.splices.reverse().map(({ start, end, text }) => ({
+      start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + offsets(text).length),
+    }));
     return { draft: next, splices };
   } catch (error) {
     if (error instanceof WuwaTermKernelError) return null;

@@ -1,7 +1,8 @@
 // Dedicated Web Worker for off-main-thread canonical manuscript serialization.
 // Keeps keystroke latency flat on large manuscripts (up to 44 MiB v8 workfiles).
 import type { CanonicalInput } from './canonical-worker-client.ts';
-import { releaseDocument } from './draft-ownership.ts';
+import { project } from './draft-ownership.ts';
+import { openSession } from './ownership.ts';
 import { canonicalDigestAsync } from './manuscript.js';
 import { installEditorModule } from './structure-worker-client.ts';
 import { canonicalSnapshotOf, type WorkfileExtras } from './workbench-store.ts';
@@ -14,11 +15,13 @@ self.addEventListener('message', async (event: MessageEvent<WebAssembly.Module |
     return;
   }
   const { id, draft, choices, reports, semantic, basis, includeCanonical = true, ...extras } = event.data;
+  const session = openSession(draft.source, draft.target, { state: extras.translationState, alignments: draft.alignments });
   let snapshot;
   try {
+    project(draft, session);
     snapshot = canonicalSnapshotOf(draft, choices, reports, semantic, basis, extras);
   } finally {
-    releaseDocument(draft);
+    session.free();
   }
   const digest = await canonicalDigestAsync(snapshot?.canonical);
   // A comparison digest is useful even when the bytes cannot be restored.

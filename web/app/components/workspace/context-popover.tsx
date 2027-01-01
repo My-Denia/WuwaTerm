@@ -1,7 +1,7 @@
 'use client';
 
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { documentOf } from '../../../lib/draft-ownership';
+import { projection } from '../../../lib/draft-ownership';
 import { offsets, spanAt } from '../../../lib/text-offsets.js';
 import {
   extractContextExcerpt,
@@ -664,7 +664,7 @@ const SourcePassage = memo(function SourcePassage({ draft, start, end, label }: 
   draft: Draft; start: number; end: number; label: string;
 }) {
   const [open, setOpen] = useState(false);
-  const pair = useMemo(() => documentOf(draft).reading('target', start), [draft, start]);
+  const pair = useMemo(() => projection(draft).session.reading('target', start), [draft, start]);
   if (!pair || start < pair[0][0] || end > pair[0][1]) return null;
   const source = pair[1];
   const long = source[1] - source[0] > 84;

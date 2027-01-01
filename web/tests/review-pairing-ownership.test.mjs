@@ -3,10 +3,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { CAPABILITY_DOCUMENT_TRANSLATION } from '../lib/document-wire.js';
-import { planOf, pairingKnown, readTranslationState, setDocument, translationStateFor } from '../lib/draft-ownership.ts';
+import { planOf, pairingKnown, readTranslationState, project, translationStateFor } from '../lib/draft-ownership.ts';
 import { exportSegments, segmentInputs, termPlan, termSegments } from '../lib/long-review.ts';
 import { serializeWorkfile } from '../lib/manuscript.js';
-import { Document } from '../lib/ownership.ts';
+import { seed } from './helpers/ownership-cases.mjs';
 import { encodeState } from '../lib/ownership-state.ts';
 import { pairSegments } from '../lib/segmentation.ts';
 import { editorKernel, setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
@@ -431,11 +431,11 @@ test('oversized pairs use matching line boundaries and preserve per-place findin
       { source: { start: a1Src.length + 2, end: ce4Source.length, text: a2Src }, target: { start: a1Tgt.length + 2, end: ce4Target.length, text: a2Tgt } },
     ],
   };
-  const ce4Owned = Document.seed(ce4Source, ce4Target, [
+  const ce4Owned = seed(ce4Source, ce4Target, [
     { start: 0, end: a1Src.length, left: 0, right: a1Tgt.length, drafted: true },
     { start: a1Src.length + 2, end: ce4Source.length, left: a1Tgt.length + 2, right: ce4Target.length, drafted: true },
   ]);
-  setDocument(ce4Draft, ce4Owned);
+  project(ce4Draft, ce4Owned);
   const plan = structurePlan(ce4Draft);
   assert.equal(plan.items.length, 3);
   // Both numbers occur in the second, unrelated unit. Neither occurrence
@@ -528,8 +528,8 @@ test('short manuscripts with many confirmed rows keep every alignment across rev
   const starts = texts => texts.map((_, i) => texts.slice(0, i).join('').length + 2 * i);
   const [from, to] = [starts(paras), starts(trans)];
   const draft = { source, target, direction: 'en', alignments: [{ source: { start: 4, end: 7, text: '甲二。' }, target: { start: 5, end: 9, text: 'Two.' } }] };
-  const owned = Document.seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
-  setDocument(draft, owned);
+  const owned = seed(source, target, paras.map((p, i) => ({ start: from[i], end: from[i] + p.length, left: to[i], right: to[i] + trans[i].length, drafted: true })));
+  project(draft, owned);
 
   const { items, long } = segmentInputs(draft);
   assert.equal(long, true);
@@ -568,12 +568,12 @@ test('segmentInputs and structurePlan caches invalidate when ownership attaches 
   const t2End = t2Start + t2.length;
   const t3Start = t2End + 2;
   const t3End = t3Start + t3.length;
-  const owned = Document.seed(source, target, [
+  const owned = seed(source, target, [
     { start: 0, end: s1End, left: 0, right: t1End, drafted: true },
     { start: s2Start, end: s2End, left: t2Start, right: t2End, drafted: true },
     { start: s3Start, end: s3End, left: t3Start, right: t3End, drafted: true },
   ]);
-  setDocument(draft, owned);
+  project(draft, owned);
 
   const after = segmentInputs(draft);
   assert.equal(after.items.filter(it => it.pair.status !== 'ready').length, 0);

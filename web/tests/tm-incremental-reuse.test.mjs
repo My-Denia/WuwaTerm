@@ -1,3 +1,4 @@
+import { seed } from './helpers/ownership-cases.mjs';
 import { isTranslated } from '../lib/draft-ownership.ts';
 import { memorySlots } from '../lib/tm-segment.ts';
 // Unit tests for Part 5: Batch trusted TM reuse & incremental re-translation in WorkbenchController.
@@ -713,14 +714,14 @@ test('Item #1 (staged invariants): late failure after edit does not restore rece
     { start: scalarOffset(0), end: scalarOffset(t1Len), text: 'Para 1: ATK +10%.' },
   );
   assert.equal(recorded, true);
-  const { documentOf } = await import('../lib/draft-ownership.ts');
-  const before = documentOf(docAlign.getSnapshot().draft);
+  const { projection } = await import('../lib/draft-ownership.ts');
+  const before = projection(docAlign.getSnapshot().draft);
   assert.equal(routeOk.calls.length, 1, 'the request was in flight when the alignment was added');
   resolveOk();
   await runPromiseC;
   await flushMicrotasks();
   assert.equal(docAlign.getSnapshot().draft.target, originalTarget, 'late staged success must not overwrite draft after user added alignment');
-  assert.equal(documentOf(docAlign.getSnapshot().draft), before, 'user-added alignment must be preserved');
+  assert.equal(projection(docAlign.getSnapshot().draft), before, 'user-added alignment must be preserved');
   assert.equal(docAlign.getSnapshot().tmReceipt, null);
 });
 
@@ -1400,13 +1401,12 @@ test('replacing a translation through translation memory is one undo step, whate
 
 test('matching a protected line or a memory entry does not reauthor another occurrence', async () => {
   const { documentBody } = await import('../lib/workbench-tm-translate.ts');
-  const { Document } = await import('../lib/ownership.ts');
-  const { setDocument, planOf } = await import('../lib/draft-ownership.ts');
+  const { project, planOf } = await import('../lib/draft-ownership.ts');
   const draft = { source: '甲\n乙\n丙\n丁', target: '同\n同\n另', direction: 'en', alignments: null };
-  const doc = Document.seed(draft.source, draft.target, [0, 2, 4].map(start => ({
+  const doc = seed(draft.source, draft.target, [0, 2, 4].map(start => ({
     start, end: start + 1, left: start, right: start + 1, human: start === 0, drafted: start > 0,
   })));
-  setDocument(draft, doc.change({ op: 'approve', ids: [doc.query({ op: 'memory' })[0].id], direction: 'zh-en' }));
+  project(draft, doc, doc.request({ op: 'approve', ids: [doc.request({ op: 'memory' })[0].id], direction: 'zh-en' }));
   let reads = 0;
   const body = documentBody({
     getState: () => ({ usePrecedents: true, entityProfiles: [], semantic: { long: { progress: { completed: [] }, records: [] } } }),
@@ -1418,8 +1418,7 @@ test('matching a protected line or a memory entry does not reauthor another occu
 });
 
 test('cancelled TM replacement releases its preview without touching the live session', async t => {
-  const { Document } = await import('../lib/ownership.ts');
-  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const { projection } = await import('../lib/draft-ownership.ts');
   const { s1, s2, s3, entries } = buildEntries();
   let proceed;
   const pending = new Promise(resolve => { proceed = resolve; });
@@ -1430,13 +1429,11 @@ test('cancelled TM replacement releases its preview without touching the live se
   });
   doc.editText('source', [s1, s2, s3].join('\n\n'));
   doc.editText('target', 'Keep this');
-  const live = documentOf(doc.getSnapshot().draft).session;
-  const open = Document.open;
+  const live = projection(doc.getSnapshot().draft).session;
+  const fork = live.fork.bind(live);
   let preview;
-  t.mock.method(Document, 'open', (...args) => {
-    const doc = open(...args);
-    preview = doc.session;
-    return doc;
+  t.mock.method(live, 'fork', () => {
+    return preview = fork();
   });
   const replacing = doc.replaceTranslationByRun();
   await new Promise(setImmediate);
@@ -1445,26 +1442,24 @@ test('cancelled TM replacement releases its preview without touching the live se
   proceed([]);
   await replacing;
   assert.throws(() => preview.unitStats(), /freed/);
-  assert.equal(documentOf(doc.getSnapshot().draft).session, live);
+  assert.equal(projection(doc.getSnapshot().draft).session, live);
   assert.equal(live.request({ op: 'text', side: 'target' }), 'Keep this');
   doc.dispose();
   assert.throws(() => live.unitStats(), /freed/);
 });
 
 test('a replacement with no writable scope frees the preview before returning', async t => {
-  const { Document } = await import('../lib/ownership.ts');
-  const { documentOf } = await import('../lib/draft-ownership.ts');
+  const { projection } = await import('../lib/draft-ownership.ts');
   const doc = createWorkbenchController({ initialMode: 'manuscript' });
   doc.editText('source', '原文');
   doc.editText('target', 'Keep this');
-  const live = documentOf(doc.getSnapshot().draft).session;
-  const open = Document.open;
+  const live = projection(doc.getSnapshot().draft).session;
+  const fork = live.fork.bind(live);
   let preview;
-  t.mock.method(Document, 'open', (...args) => {
-    const copy = open(...args);
-    preview = copy.session;
+  t.mock.method(live, 'fork', () => {
+    preview = fork();
     t.mock.method(preview, 'plan', () => ({ pending: [], omitted: [[0, 2]], unresolved: [] }));
-    return copy;
+    return preview;
   });
   await doc.replaceTranslationByRun();
   assert.throws(() => preview.unitStats(), /freed/);

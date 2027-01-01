@@ -3,9 +3,9 @@
 // one when a file is reopened, and which lines of the translation are protected.
 // Zero React imports.
 import { segmentInputs } from './long-review.ts';
-import { documentOf, releaseDocument, setDocument } from './draft-ownership.ts';
+import { projection, releasePreview, project, legacyProtection } from './draft-ownership.ts';
 import { validFormatEnvelope } from './manuscript.js';
-import { Document } from './ownership.ts';
+import { openSession, query, type ManuscriptStep } from './ownership.ts';
 import { sha256Hex } from './review-report.js';
 import type { Direction, Draft, FormatEnvelopeV6, LongState, ParagraphProtectionEntry } from './workbench-model.ts';
 import {
@@ -109,15 +109,15 @@ export async function restoreFormatEnvelope(stored: unknown): Promise<FormatEnve
 /** The v6 paragraph field is a compatibility projection. The unit decisions
  * themselves live in the same snapshot as the texts and the pending work. */
 export function paragraphProtectionOf(draft: Draft, listed = true) {
-  return documentOf(draft).query<ParagraphProtectionEntry[]>({ op: 'protection', listed });
+  return projection(draft).query<ParagraphProtectionEntry[]>({ op: 'protection', listed });
 }
 
 export function fileProtection(draft: Draft) {
-  return documentOf(draft).restoredProtection ? paragraphProtectionOf(draft) : [];
+  return projection(draft).restoredProtection ? paragraphProtectionOf(draft) : [];
 }
 
 export function protectedParagraphs(draft: Draft, range?: { start: number; end: number }) {
-  return documentOf(draft).query<number>({
+  return projection(draft).query<number>({
     op: 'protection', count: true, range: range && [range.start, range.end],
   });
 }
@@ -130,10 +130,11 @@ export function openProtection(
     const row = segmentInputs(draft).items[i]!.range;
     approved.push([row.target_start, row.target_end]);
   }
-  if (approved.length) releaseDocument(draft);
-  const doc = approved.length
-    ? Document.reopen(draft.source, draft.target, draft.alignments, approved) : documentOf(draft);
+  if (approved.length) releasePreview(draft);
+  const session = approved.length
+    ? openSession(draft.source, draft.target, { alignments: draft.alignments, confirmed: approved }) : projection(draft).session;
   if (entries.length || approved.length) {
-    setDocument(draft, entries.length ? doc.change({ op: 'restore_protection', entries, version }) : doc);
+    const step = entries.length ? query<ManuscriptStep>(session, { op: 'restore_protection', entries, version }) : undefined;
+    project(draft, session, step, !!entries.length && legacyProtection(session));
   }
 }

@@ -1,5 +1,5 @@
 import { memorySlots } from '../lib/tm-segment.ts';
-import { documentOf, planOf } from '../lib/draft-ownership.ts';
+import { projection, planOf } from '../lib/draft-ownership.ts';
 
 function pairText(controller, s, t, action) {
   const { source, target } = controller.getSnapshot().draft;
@@ -411,7 +411,7 @@ test('unchanged delivery is a local approval, survives reopening and never resum
   doc.editText('source', line + '\n\n' + line);
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done');
-  const hint = c => documentOf(c.getSnapshot().draft).info.unchanged;
+  const hint = c => projection(c.getSnapshot().draft).info.unchanged;
   assert.equal(hint(doc).index, 0);
   assert.equal(doc.resumableTranslate(), null);
   const shown = doc.getSnapshot().draft;
@@ -1303,7 +1303,7 @@ test('workfile import guard protects unsaved edits, coalesces typing undo, keeps
     doc.editText('target', `burst-${i}`);
   }
   assert.equal(doc.getSnapshot().history.length, MAX_UNDO);
-  assert.equal(doc.getSnapshot().history.some(u => u.replacedDocument), false);
+  assert.equal(doc.getSnapshot().history.some(u => u.kind === 'replace'), false);
   assert.ok(doc.getSnapshot().documentCheckpoint);
   assert.equal(doc.restoreDocumentCheckpoint(), true);
   assert.equal(doc.getSnapshot().draft.target, 'initial target + unsaved edit');
@@ -2034,7 +2034,7 @@ test('a connection lost while paused leaves the unit on its way untranslated ins
     await waitUntil(() => doc.getSnapshot().run.items[0].status === 'queued', 500);
     const { run, draft, segmentDraft } = doc.getSnapshot();
     assert.deepEqual([run.phase, run.stopCode, run.progress.done, draft.target, segmentDraft], ['paused', stopCode, 1, 'EN 第一段\n\n', null]);
-    const session = documentOf(draft).session;
+    const session = projection(draft).session;
     session.beginGroup();
     session.endGroup();
     doc.resumeRun();
@@ -2724,11 +2724,11 @@ test('a stream longer than native history can be undone, redone and switched out
   });
   const source = Array.from({ length: MAX_UNDO + 2 }, (_, i) => '段' + i + '甲'.repeat(990) + '。').join('\n\n');
   doc.editText('source', source);
-  const state = () => documentOf(doc.getSnapshot().draft).session.saveStateJson(true);
+  const state = () => projection(doc.getSnapshot().draft).session.saveStateJson(true);
   const start = state();
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
-  assert.equal(documentOf(doc.getSnapshot().draft).step, 2);
+  assert.equal(projection(doc.getSnapshot().draft).step, 2);
   const end = state();
   doc.undo();
   assert.equal(doc.getSnapshot().draft.target, '');
@@ -2750,22 +2750,22 @@ test('55 streamed units keep all 49 previous edits in the same native journal', 
     initialMode: 'manuscript',
     streamPost: async (_, body) => documentResponse(body, (_, unit, i) => 'Answer ' + i),
   });
-  const current = () => documentOf(doc.getSnapshot().draft);
+  const current = () => projection(doc.getSnapshot().draft);
   const handle = current().session;
   const save = t.mock.method(handle, 'saveStateJson');
   const source = Array.from({ length: 55 }, (_, i) => '段' + i + '甲'.repeat(990) + '。').join('\n\n');
   for (let i = 0; i < MAX_UNDO - 1; i++) doc.editText('source', i === MAX_UNDO - 2 ? source : String(i), { coalesce: false });
   doc.startTranslateRun();
   await waitUntil(() => doc.getSnapshot().run.phase === 'done', 500);
-  assert.equal(current().target.split('\n\n').length, 55);
+  assert.equal(doc.getSnapshot().draft.target.split('\n\n').length, 55);
   assert.equal(current().step, MAX_UNDO);
   for (let i = MAX_UNDO - 1; i >= 0; i--) {
     doc.undo();
     assert.equal(current().session, handle);
     assert.equal(current().step, i);
-    assert.equal(current().target, '');
+    assert.equal(doc.getSnapshot().draft.target, '');
   }
-  assert.equal(current().source, '');
+  assert.equal(doc.getSnapshot().draft.source, '');
   assert.equal(save.mock.callCount(), 0);
   doc.dispose();
 });

@@ -7,10 +7,10 @@
 //   issue stale instead of guessing where it went.
 import { placeSegmentIssues, reviewEdits, sliceEquals } from './semantic-run.js';
 import { bisectRight } from './ownership.ts';
-import { changesOf, documentOf, followDraft, hasDocument } from './draft-ownership.ts';
+import { projection } from './draft-ownership.ts';
 import { reconcileSemanticDecisions } from './semantic-decisions.js';
 import { MAX_SEMANTIC_DECISIONS } from './manuscript.js';
-import { captureChoiceBases, emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
+import { emptyLong, applyReviewEdit, recordView, resolveReviewWindow, segmentInputs } from './long-review.ts';
 import { directionOf } from './direction.js';
 
 export const DECIDED = Object.freeze(['accepted', 'adjusted', 'ignored']);
@@ -161,12 +161,6 @@ export function mapSemanticEdit(state, before, after, splices, pairing, checked)
   // Drafts are full {source, target, direction, alignments} objects in the workbench; pass the same objects so
   // the per-draft caches of lib/long-review.ts hold. A partial draft (texts only) leaves the long state alone.
   const full = d => d.direction !== undefined && d.alignments !== undefined;
-  if (splices && full(before) && full(after) && !hasDocument(after)) {
-    if (state.long) captureChoiceBases(before, state.long);
-    followDraft(before, after, () => ({
-      source: changesOf(splices.source, after.source), target: changesOf(splices.target, after.target),
-    }));
-  }
   const long = state.long && (state.long.records.length || state.long.history.length) && full(before) && full(after)
     ? applyReviewEdit(state.long, before, after, splices) : state.long;
   if (!state.results.length && !state.placed.length) return long === state.long ? state : { ...state, long };
@@ -195,7 +189,7 @@ export function mapSemanticEdit(state, before, after, splices, pairing, checked)
     if (!edits.length) return null;
     const spans = state.results.map(r => r.region[side]);
     for (const p of state.placed) for (const key of keys) if (p.live[key]) spans.push(p.live[key]);
-    const moved = documentOf(after).query({ op: 'review_positions', edits, ranges: spans.map(span => [span.start, span.end]) });
+    const moved = projection(after).query({ op: 'review_positions', edits, ranges: spans.map(span => [span.start, span.end]) });
     return new Map(spans.map((span, i) => [span, moved[i]]));
   };
   const source = project('source', s, ['source_span']);

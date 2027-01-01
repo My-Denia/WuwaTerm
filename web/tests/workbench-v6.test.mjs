@@ -1,11 +1,12 @@
+import { diffSplice } from '../lib/semantic-run.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import {
   fileProtection, formatEnvelopeOf, languageDirectionOf, openProtection, paragraphProtectionOf, restoreFormatEnvelope, textSha256 as sha256Hex,
 } from '../lib/workbench-protection.ts';
-import { Document } from '../lib/ownership.ts';
-import { followDraft, planOf, setDocument } from '../lib/draft-ownership.ts';
+import { seed } from './helpers/ownership-cases.mjs';
+import { projection, planOf, project } from '../lib/draft-ownership.ts';
 import { makeDraftFile } from '../lib/local-draft.ts';
 import { setSharedTextKernelClientOverride } from '../lib/structure-worker-client.ts';
 import { parseCsv, parseSrt, parseStructuredJson } from '../lib/structured-formats.ts';
@@ -37,7 +38,11 @@ const opened = (target, entries) => {
 };
 const typed = (draft, target) => {
   const next = { ...draft, target };
-  followDraft(draft, next);
+  const current = projection(draft);
+  const session = current.session.fork();
+  const { start, oldEnd, newEnd } = diffSplice(draft.target, target);
+  const step = session.editBatch([{ side: 'target', start, end: oldEnd, text: Array.from(target).slice(start, newEnd).join(''), inferred: true }]);
+  project(next, session, step, current.restoredProtection);
   return next;
 };
 const rowsOf = doc => buildSegmentStatusRows({ draft: doc.getSnapshot().draft });
@@ -474,7 +479,7 @@ test('reopening a valid v6 file while the local WASM kernel is unavailable prese
 test('a restored loose paragraph stays protected when the other paragraph changes', () => {
   const draft = { source: '甲', target: 'A\n\nKeep', direction: 'en', alignments: null };
   const loose = entry(1, 'Keep');
-  setDocument(draft, Document.seed(draft.source, draft.target, [
+  project(draft, seed(draft.source, draft.target, [
     { start: 0, end: 1, left: 0, right: 1, drafted: true },
   ]));
   openProtection(draft, [loose], 3);

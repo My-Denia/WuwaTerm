@@ -2,8 +2,7 @@
 // although the texts have moved against each other.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { setDocument } from '../lib/draft-ownership.ts';
-import { Document } from '../lib/ownership.ts';
+import { project } from '../lib/draft-ownership.ts';
 import { memorySlots, describeTmSegmentAlignment, resolveActiveSegment, segmentParagraphs } from '../lib/tm-segment.ts';
 import { createWorkbenchController } from '../lib/workbench-controller.ts';
 import { buildSegmentStatusRows } from '../lib/workbench-segment-filter.ts';
@@ -17,13 +16,15 @@ async function translated(source = SOURCE, target = TARGET, reply = () => 'Anew.
   const { streamPost, calls } = documentRoute(reply);
   const doc = createWorkbenchController({ initialMode: 'manuscript', streamPost, initialCapabilities: ['document-translation-v1'] });
   doc.editText('source', source);
-  doc.editText('target', target);
   // One reported reply per occurrence. A whole-document reply would not
   // certify the same boundaries even with the same paragraph count.
   const targets = segmentParagraphs(target);
-  setDocument(doc.getSnapshot().draft, Document.seed(source, target, segmentParagraphs(source).map((s, i) => ({
+  const units = segmentParagraphs(source).map((s, i) => ({
     start: s.coreStart, end: s.coreEnd, left: targets[i].coreStart, right: targets[i].coreEnd, drafted: true,
-  }))));
+  }));
+  doc.editText('target', target);
+  const session = doc.session;
+  project(doc.getSnapshot().draft, session, session.request({ op: 'replace_target', target, units }));
   return { doc, calls };
 }
 const draftOf = doc => doc.getSnapshot().draft;

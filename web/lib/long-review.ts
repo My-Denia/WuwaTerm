@@ -5,7 +5,7 @@
 // per-term grouping of every segment's findings and the single-span edits the term
 // view offers. Pure and browser-safe (no fetch, no React). Offsets are Unicode scalar
 // indexes. The state is plain JSON data, so undo snapshots and structuredClone keep it.
-import { documentOf, sameOwnershipForPairing } from './draft-ownership.ts';
+import { projection, sameOwnershipForPairing } from './draft-ownership.ts';
 import { offsets, scalarLength } from './text-offsets.js';
 import { MAX_SEGMENTS, REASON_AMBIGUOUS_MENTION, REASON_VALUES_V5, REVIEW_FEATURE_VALUES, mentionId } from './manuscript.js';
 import { scalarToUtf16, sha256Hex } from './review-report.js';
@@ -265,7 +265,7 @@ const orderResult = (r: CompactResult): CompactResult => ({
 
 /** The native plan respects both the character and confirmed-row limits of a single check. */
 export function isLong(draft: Pick<Draft, 'source' | 'target' | 'alignments'>): boolean {
-  return (!!draft.source || !!draft.target) && documentOf(draft).info.segmented;
+  return (!!draft.source || !!draft.target) && projection(draft).info.segmented;
 }
 
 type Link = [ScalarOffset, ScalarOffset, ScalarOffset, ScalarOffset];
@@ -308,14 +308,14 @@ export function captureChoiceBases(draft: Draft, long: LongState) {
     return;
   }
   const { items } = segmentInputs(draft);
-  choiceBases.set(documentOf(draft).revision, new Map(chosen.map(({ index }) => [index, items[index]!.range.source_start])));
+  choiceBases.set(projection(draft).info, new Map(chosen.map(({ index }) => [index, items[index]!.range.source_start])));
 }
 
 // Capture the dispatch partition before the first await. Structure checks
 // use a different partition of the same session.
 export function reviewOrigins(draft: Draft): Origins {
-  const doc = documentOf(draft);
-  const cached = sentWindows.get(doc.revision);
+  const doc = projection(draft);
+  const cached = sentWindows.get(doc.info);
   if (cached) return cached;
   const session = doc.session;
   session.reviewSlice(0, 0);
@@ -323,15 +323,15 @@ export function reviewOrigins(draft: Draft): Origins {
   const index = new Map<string, number>();
   keys.forEach((key, i) => { if (key) index.set(key, i); });
   const result = { keys, index };
-  sentWindows.set(doc.revision, result);
+  sentWindows.set(doc.info, result);
   return result;
 }
 
 /** Project only pages actually read by a check, a view or the writer. The
  * kernel owns partitioning, absolute scalar ranges and both core digests. */
 export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true): ReviewInputs {
-  const doc = documentOf(draft);
-  const cached = merge && infoCache.get(doc.revision)?.deref();
+  const doc = projection(draft);
+  const cached = merge && infoCache.get(doc.info)?.deref();
   if (cached) return cached;
   const { total, version } = doc.session.reviewSlice(0, 0, limit, merge);
   const pages: SegmentInput[] = new Array(total);
@@ -394,7 +394,7 @@ export function segmentInputs(draft: Draft, limit = SEGMENT_LIMIT, merge = true)
     },
     long: doc.stats.segmented, items, version,
   };
-  if (merge) infoCache.set(doc.revision, new WeakRef(value));
+  if (merge) infoCache.set(doc.info, new WeakRef(value));
   return value;
 }
 
@@ -639,7 +639,7 @@ export function longFromWorkfile(parsed: {
   const { items } = segmentInputs(draft);
   // Historical records predate occurrence ids. Only opening a file may
   // recover them by unique content rather than an editor transaction.
-  const { owner, current, completed } = documentOf(draft).query<LongState['progress'] & { owner: (number | null)[] }>({
+  const { owner, current, completed } = projection(draft).query<LongState['progress'] & { owner: (number | null)[] }>({
     op: 'review_map', old: saved.map(r => [r.source_start, r.source_end]),
     new: items.map(({ range: r }) => [r.source_start, r.source_end]),
     ...(parsed.progress ?? { current: null, completed: [] }), edits: [],
@@ -714,14 +714,14 @@ export function applyReviewEdit(
     for (const r of long.records) for (const c of r.choices) history.push(historyEntry(c, r.source_hash));
     return { records: [], history, progress: { current: null, completed: [] } };
   }
-  const doc = documentOf(after);
+  const doc = projection(after);
   const old = long.records;
   const sameDirection = directionOf(before) === directionOf(after);
   const { items } = segmentInputs(after);
   const edits = reviewEdits(before.source, after.source, splices?.source);
   const delta = doc.review;
   const local = delta && !delta.window_structural_change && delta.window_count === old.length
-    && delta.window_count === items.length && sameDirection && doc.owner === documentOf(before).owner;
+    && delta.window_count === items.length && sameDirection && doc.session === projection(before).session;
   const changed = local && delta ? delta.changed_windows : null;
   if (changed && !changed.length) return long;
 
@@ -762,7 +762,7 @@ export function applyReviewEdit(
     for (const r of old) if (r.anchor) anchors.set(r.anchor, r.index);
     // Independent input drafts have no shared unit namespace. Resolve
     // their correspondence with the same kernel mapping as historical files.
-    const independent = old.length && doc.owner !== documentOf(before).owner;
+    const independent = old.length && doc.session !== projection(before).session;
     const location = independent ? doc.query<{ owner: (number | null)[]; current: SegmentIndex | null }>({
       op: 'review_map', edits, ...long.progress,
       old: segmentInputs(before).items.map(({ range: r }) => [r.source_start, r.source_end]),
@@ -789,7 +789,7 @@ export function applyReviewEdit(
     return used.has(i) ? [] : r.choices.map(choice => ({ r, choice }));
   });
   if (loose.length) {
-    const previous = choiceBases.get(documentOf(before).revision);
+    const previous = choiceBases.get(projection(before).info);
     const moved = doc.query<[number, number, boolean][]>({
       op: 'review_positions', edits, ranges: loose.map(({ r, choice: { source_span: s } }) => {
         const base = previous?.get(r.index) ?? segmentInputs(before).items[r.index]!.range.source_start;
@@ -1514,7 +1514,7 @@ export function groupTermOccurrences(
   }));
   if (!positions.length) return [];
   const english = directionOf(draft) === 'zh';
-  const groups = documentOf(draft).query<ReviewedGroup[]>({
+  const groups = projection(draft).query<ReviewedGroup[]>({
     op: 'term_groups', english,
     unchecked: unchecked.map(u => [u.index, u.source]),
     places: positions.map(({ docSource, docTarget, finding, seg, choice }) => ({

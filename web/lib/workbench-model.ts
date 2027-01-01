@@ -85,7 +85,6 @@ export type Resolution = { mention_id: string; choice: ChoiceKind; candidate_id?
 export type Snapshot = Omit<Draft, 'direction'> & { direction: Direction; report: Report; trusted: boolean; resolutions: Resolution[] | null };
 export type LineEnding = '\n' | '\r\n';
 /** `importedCanonical` / `downloadedCanonical` hold 64-character SHA-256 baseline digests (or `null` / `""`), never full workfile JSON. */
-export type Undo = { draft: Draft; choices: Choice[]; imported: Choice[]; reports?: Snapshot[]; semantic: SemanticState; serial?: number; replacedDocument?: boolean; structuredFormat?: StructuredFormatEnvelope | null; formatEnvelope?: FormatEnvelopeV6 | null; entityProfiles?: EntityProfile[]; importedCanonical?: string | null; downloadedCanonical?: string | null; sourceEol?: LineEnding; targetEol?: LineEnding };
 export type AutoPropagateFeedback = {
   undoSerial: number | null;
   sourceSegmentIndex: number;
@@ -95,7 +94,7 @@ export type AutoPropagateFeedback = {
   skippedDifferentContext: number;
   appliedSegments: number[];
 };
-export type DocumentCheckpoint = { entry: Undo; kind: 'import' | 'replace' | 'clear'; createdAt: number };
+export type DocumentCheckpoint = { entry: import('./workbench-store.ts').Replacement; kind: 'import' | 'replace' | 'clear'; createdAt: number };
 export type NoticeState = string | null;
 export type ErrorState = { reason?: string; detail?: string; code?: string; text?: string; kind?: 'translation' | 'review'; requestId?: string; retryAfter?: number; waitedSeconds?: number; saveConflict?: boolean } | null;
 export type DocumentPhase = 'idle' | 'loading' | 'success' | 'error' | 'cancelled';
@@ -210,6 +209,7 @@ export type TargetRevisionResult =
 export type ExportArtifact = { filename: string; content: string; mimeType: string };
 export type ImportFileLike = { name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> };
 export type PendingWorkfile = {
+  manuscript?: import('./workbench-store.ts').SavedManuscript;
   draft: Draft;
   choices: Choice[];
   reports: Snapshot[];

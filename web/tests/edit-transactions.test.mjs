@@ -1,6 +1,7 @@
 // The same 19 editor transactions and three history traces run through the Qt client.
-import { hasDocument, documentOf, planOf, setDocument } from '../lib/draft-ownership.ts';
-import { Document, land, mark } from '../lib/ownership.ts';
+import { summary, projection, planOf, project } from '../lib/draft-ownership.ts';
+import { seed, text } from './helpers/ownership-cases.mjs';
+import { land } from '../lib/ownership.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
@@ -13,7 +14,7 @@ import { MAX_UNDO, TYPING_COALESCE_MS, createWorkbenchController } from '../lib/
 
 const fixture = JSON.parse(readFileSync(new URL('../contracts/workbench-state/edit-transactions.json', import.meta.url), 'utf8'));
 
-const units = draft => documentOf(draft).query({ op: 'memory' });
+const units = draft => projection(draft).query({ op: 'memory' });
 
 function spliceIn(doc, tx) {
   const base = doc.getSnapshot().draft[tx.side];
@@ -25,9 +26,10 @@ function spliceIn(doc, tx) {
 }
 
 function applied(draft, tx) {
-  const { doc } = loaded(draft);
+  const { doc } = loaded({ ...draft });
   spliceIn(doc, tx);
-  const result = doc.getSnapshot().draft;
+  const result = { ...doc.getSnapshot().draft };
+  project(result, doc.session.fork());
   doc.dispose();
   return result;
 }
@@ -70,12 +72,13 @@ test('editor transactions keep only proven relationships and undo restores the o
   assert.deepEqual(fixture.undo, { limit: MAX_UNDO, coalesce_ms: TYPING_COALESCE_MS });
   for (const { id, draft, transaction: tx, expect } of fixture.cases) {
     const { doc } = loaded(draft);
-    const original = documentOf(draft);
+    const original = doc.session.saveStateJson(true);
     const priorUnits = units(draft);
     let after;
     if (tx.kind === 'fill') {
       const { start, end } = tx.pair_source;
-      after = land(mark(documentOf(draft), 1), 1, draft.source, start, end, tx.insert);
+      doc.session.mark();
+      after = land(doc.session, draft.target, draft.source, start, end, tx.insert);
       assert.ok(after, id);
     } else {
       if (tx.kind === 'direction') doc.setDirection(tx.direction);
@@ -83,15 +86,16 @@ test('editor transactions keep only proven relationships and undo restores the o
       else doc.editText(tx.side, tx.text);
       const result = doc.getSnapshot().draft;
       assert.equal(result.direction, expect.direction, id);
-      after = documentOf(result);
+      after = doc.session.saveStateJson(true);
       doc.undo();
-      assert.equal(documentOf(doc.getSnapshot().draft), original, id);
+      assert.equal(doc.session.saveStateJson(true), original, id);
       doc.redo();
-      assert.equal(documentOf(doc.getSnapshot().draft), after, id);
+      assert.equal(doc.session.saveStateJson(true), after, id);
     }
+    after = { source: text(doc.session, 'source'), target: text(doc.session, 'target') };
     assert.equal(after.source, expect.source, id);
     assert.equal(after.target, expect.target, id);
-    const live = after.query({ op: 'memory' }).filter(r => r.trusted);
+    const live = doc.session.request({ op: 'memory' }).filter(r => r.trusted);
     assert.equal(live.length, expect.trusted, id);
     for (const i of expect.kept) {
       const row = draft.alignments[i];
@@ -493,22 +497,18 @@ test('a single disjoint edit keeps the middle review finished and its suggestion
 
 test('52 typed characters use one native step and pending imports release their own session', async t => {
   const { doc } = loaded({ source: 'A😀', target: '甲', direction: 'en', alignments: null });
-  const current = () => documentOf(doc.getSnapshot().draft);
+  const current = () => projection(doc.getSnapshot().draft);
   const handle = current().session;
   const start = handle.saveStateJson(true);
   const request = t.mock.method(handle, 'request');
-  let first;
   for (let i = 0; i < MAX_UNDO + 2; i++) {
-    if (i === 1) first = current();
-    const base = current().source;
+    const base = doc.getSnapshot().draft.source;
     doc.editText('source', base + '字', { typed: { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] } });
   }
   const operations = request.mock.calls.map(({ arguments: [action] }) => action.op);
   assert.deepEqual(operations, Array(MAX_UNDO + 2).fill('edit'));
   const end = current().session.saveStateJson(true);
   assert.equal(current().step, 1);
-  assert.equal(first.step, current().step);
-  assert.throws(() => first.session, /Stale manuscript/);
   assert.equal(current().stats.source_chars, MAX_UNDO + 4);
   doc.undo();
   assert.equal(current().session, handle);
@@ -521,13 +521,13 @@ test('52 typed characters use one native step and pending imports release their 
   }));
   const pending = await doc.importFile({ name: 'pending.json', size: bytes.length, arrayBuffer: async () => bytes.buffer });
   assert.equal(pending.status, 'needs_confirm_workfile');
-  assert.equal(hasDocument(pending.pendingWorkfile.draft), false);
+  assert.equal(summary(pending.pendingWorkfile.draft), undefined);
   assert.equal(current().session, handle);
   assert.equal(handle.saveStateJson(true), end);
   const prior = current().session;
   load(doc, { source: 'Other', target: '', direction: null, alignments: null });
-  assert.throws(() => prior.unitStats(), /freed/);
   doc.undo();
+  assert.equal(doc.session, prior);
   assert.equal(current().session.saveStateJson(true), end);
   const restored = current().session;
   doc.dispose();
@@ -541,7 +541,7 @@ test('switching files keeps a full journal without replaying it and restores the
     name: 'protected.json', size: file.length, arrayBuffer: async () => Uint8Array.from(file).buffer,
   })).status, 'imported');
   const base = doc.getSnapshot().draft.source;
-  const current = () => documentOf(doc.getSnapshot().draft);
+  const current = () => projection(doc.getSnapshot().draft);
   const first = current().session;
   for (let i = 1; i <= MAX_UNDO; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
   const saved = doc.save().content;
@@ -569,22 +569,22 @@ test('switching files keeps a full journal without replaying it and restores the
   assert.throws(() => first.unitStats(), /freed/);
 });
 
-test('only one inactive journal survives and discarding redo releases it', () => {
+test('multiple replacements restore their own edits and discarding redo releases their sessions', () => {
   const { doc } = loaded({ source: 'A', target: '', direction: null, alignments: null });
   const edit = (base, count) => {
     for (let i = 1; i <= count; i++) doc.editText('source', base + '!'.repeat(i), { coalesce: false });
-    return documentOf(doc.getSnapshot().draft).session;
+    return projection(doc.getSnapshot().draft).session;
   };
   const a = edit('A', 2);
   const saved = doc.save().content;
   load(doc, { source: 'B', target: '', direction: null, alignments: null });
   const b = edit('B', 3);
   load(doc, { source: 'C', target: '', direction: null, alignments: null });
-  assert.throws(() => a.unitStats(), /freed/);
   doc.undo();
-  assert.equal(documentOf(doc.getSnapshot().draft).session, b);
+  assert.equal(projection(doc.getSnapshot().draft).session, b);
   for (let i = 0; i < 4; i++) doc.undo();
   assert.equal(doc.save().content, saved);
+  assert.equal(doc.session, a);
   doc.editText('source', 'A?');
   assert.equal(doc.redo(), false);
   assert.throws(() => b.unitStats(), /freed/);
@@ -596,11 +596,11 @@ test('typing at the end of a packed unit invalidates its window without reading 
     start: 3 * i, end: 3 * i + 2, left: 3 * i, right: 3 * i + 2, drafted: true,
   }));
   const draft = { source: units.map(() => '甲乙').join('\n'), target: units.map(() => 'AB').join('\n'), direction: 'en', alignments: null };
-  setDocument(draft, Document.seed(draft.source, draft.target, units));
+  project(draft, seed(draft.source, draft.target, units));
   const long = checkedLong(draft);
-  const { doc } = loaded(draft);
+  const doc = createWorkbenchController();
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
-  const session = documentOf(draft).session;
+  const session = projection(draft).session;
   const request = t.mock.method(session, 'request');
   const cold = long.records[32];
   const choices = cold.choices;
@@ -608,7 +608,7 @@ test('typing at the end of a packed unit invalidates its window without reading 
   Object.defineProperty(cold, 'choices', { get() { reads++; return choices; } });
   spliceIn(doc, { side: 'target', start: 302, end: 302, replacement: 'x' });
   const after = doc.getSnapshot();
-  assert.deepEqual(documentOf(after.draft).review.changed_windows, [1]);
+  assert.deepEqual(projection(after.draft).review.changed_windows, [1]);
   assert.equal(after.semantic.long.records[1].status, 'pending');
   assert.equal(after.semantic.long.records[32], cold);
   assert.equal(reads, 0);
@@ -620,19 +620,17 @@ test('typing at the end of a packed unit invalidates its window without reading 
   doc.dispose();
 });
 
-test('cold choice windows project from the original coordinates and reject stale lazy reads', () => {
+test('cold choice windows project from the original coordinates', () => {
   const draft = { ...LONG_DRAFT };
   const long = checkedLong({ ...draft });
   const choice = { source_span: { start: 10, end: 11, text: '乙' }, choice: 'not_a_term', candidate: null, offered: [], confirmed: true };
   long.records[1].choices = [choice];
   const doc = createWorkbenchController();
   doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
-  const first = documentOf(draft);
   const base = draft.source;
   const ranges = [{ from: 1, to: 1, insert: '字' }, { from: 1305, to: 1305, insert: '文' }];
   const text = ranges.reduceRight((s, r) => s.slice(0, r.from) + r.insert + s.slice(r.to), base);
   doc.editText('source', text, { typed: { base, ranges } });
-  assert.throws(() => first.session, /Stale manuscript/);
   const updated = doc.getSnapshot().semantic.long;
   assert.deepEqual(updated.history, []);
   assert.deepEqual(updated.records[1].choices.map(c => c.source_span), [{ start: 11, end: 12, text: '乙' }]);

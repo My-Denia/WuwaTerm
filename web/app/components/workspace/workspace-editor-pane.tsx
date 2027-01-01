@@ -3,7 +3,7 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode, type RefObject } from 'react';
 import { SEGMENT_LIMIT } from '../../../lib/segmentation';
 import { offsets, type AlignmentCell } from '../../../lib/ownership';
-import { documentOf, hasDocument } from '../../../lib/draft-ownership';
+import { projection, summary } from '../../../lib/draft-ownership';
 import { spanAt } from '../../../lib/text-offsets.js';
 import { fill, msg } from '../../../lib/messages';
 import type { PoolView } from '../../../lib/runtime-store';
@@ -14,7 +14,7 @@ import type { UiLanguage } from '../../../lib/ui-language';
 import { usesSharedQuota } from '../../../lib/ui-runtime';
 import { shallowEqual, useWorkbenchSelector } from '../../../lib/use-workbench-selector';
 import type { WorkbenchController, WorkbenchSnapshot } from '../../../lib/workbench-controller';
-import { quickReplies, userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
+import { userMemoryContextOn as sharingSupported } from '../../../lib/workbench-store';
 import type { ScalarOffset, Span, TranslationPart } from '../../../lib/workbench-model';
 import {
   EditorSurfaceAdapter,
@@ -39,6 +39,7 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
   sendUserMemoryReferences: s.sendUserMemoryReferences,
   usePrecedents: s.usePrecedents,
   draft: s.draft,
+  quickReply: s.quickReply,
   reports: s.reports,
   historyLength: s.history.length,
   documentCheckpoint: s.documentCheckpoint,
@@ -180,11 +181,11 @@ const Pairing = memo(function Pairing({ pairingOpen: open, setPairing: setOpen, 
     header.current.closest('.pair-tools')?.scrollIntoView({ block: 'nearest' });
   }, [open]);
   const shown = draft;
-  const { proposed, unresolved, omitted } = documentOf(shown).overview;
+  const { proposed, unresolved, omitted } = projection(shown).overview;
   const busy = disabled;
   type Side = 'source' | 'target';
   type Range = [number, number];
-  const layout = useMemo(() => open ? documentOf(shown).query<{
+  const layout = useMemo(() => open ? projection(shown).query<{
     lanes: [AlignmentCell[], AlignmentCell[]];
     together: boolean;
     attention: [0 | 1, number][];
@@ -552,7 +553,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const { source, target } = draft;
   const latest = reports.at(-1) ?? null;
   // The last whole-text translation describes the editors only while both texts are still the ones it produced.
-  const quickResult = quickReplies.get(draft);
+  const quickResult = snapshot.quickReply;
   // Over 2,000 characters the translate button runs the segment-by-segment translation and sits, with the run's progress,
   // between the source and the translation (above both when they are side by side).
   const longSource = sourceLength > 2000;
@@ -587,15 +588,15 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   );
   const busy = semanticRunActive || translating || snapshot.tmPreparing || phase === 'loading';
   // Switching layouts must not turn a gap in a manuscript into a request to replace both the gap and the work around it.
-  const quickResume = quick && (canResumeRun || (!translatePrimary && documentOf(draft).info.count > 1 && !!doc.resumableTranslate(draft)));
+  const quickResume = quick && (canResumeRun || (!translatePrimary && projection(draft).info.count > 1 && !!doc.resumableTranslate(draft)));
   const quickDone = quick && !translating && !!quickResult && !quickResume;
   const resumeClosed = (!quick || quickResume) && doc.translationClosed(pool, 'resume');
   const quickClosed = quickResume ? !canResumeRun && resumeClosed : translationClosed;
   const quickDisabled = !source.trim() || sourceLength > 2000 || busy || quickClosed;
   const translationClosedNotice = (quick ? quickClosed && !quickDone : translationClosed && resumeClosed) && <p className="notice-state">{pool.kind === 'success' && !pool.data.translation_enabled ? m.tMsg.translation_disabled : m.tMsg.translation_pool_exhausted}</p>;
   const check = useMemo(() => {
-    if (!hasDocument(draft)) return null;
-    const { deliveryCheck: hint, info } = documentOf(draft);
+    if (!summary(draft)) return null;
+    const { deliveryCheck: hint, info } = projection(draft);
     if (!hint) return null;
     const at = offsets(draft.target);
     return {
@@ -613,7 +614,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   const bothTexts = !!source.trim() && !!target.trim();
   // One way into the review at a time, under one name: texts that did not come from this page and have no result yet
   // get a submit button, which asks for one; otherwise a button that only opens and closes the panel.
-  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && !quickReplies.has(draft);
+  const checkSubmit = !quick && bothTexts && !latest && !reviewOpen && reviewCount === 0 && validInput && !reviewsClosed && quickResult === undefined;
   // A translation on its way is not offered for checking yet; an open panel can still be closed.
   const reviewToggle = !quick && !checkSubmit && (reviewOpen || (!sendingRun && !translating && (reviewCount > 0 || bothTexts)))
     && <button type="button" className="secondary-button" data-testid="review-toggle" aria-expanded={reviewOpen} aria-controls="workspace-inspector" onClick={onToggleReview}>

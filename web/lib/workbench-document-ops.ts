@@ -15,9 +15,9 @@ import {
 import { CAPABILITY_PROMPT_REFERENCES } from './knowledge-query.js';
 import { applySelectedReplacements } from './content-intent.ts';
 import { refsFrom } from './document-plan.ts';
-import { Document, realign, type PairAction } from './ownership.ts';
+import { openSession, query, groupWrites, type Splice, type ManuscriptStep, type PairAction } from './ownership.ts';
 import {
-  setDocument, prepareEdit, changeOf, changesFromEditor, editorSplices, documentOf, followDraft, startDocument, noteReplaced, type TextChange,
+  project, projection, summary, releasePreview, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
 import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
@@ -28,17 +28,16 @@ import { formatEnvelopeOf, protectedParagraphs } from './workbench-protection.ts
 import { spliceOccurrence } from './target-revision.js';
 import { adopt, memorySlots, receiptAt } from './tm-segment.ts';
 import { documentBlocker, documentBody } from './workbench-tm-translate.ts';
+import { diffSplice } from './semantic-run.js';
 import { scalarOffset } from './workbench-model.ts';
 import type {
-  Candidate, Draft, ErrorState, Finding, LineEnding, NoticeState, PendingStructuredImport, PendingWorkfile,
+  Candidate, Draft, DraftEditSplices, ErrorState, Finding, LineEnding, NoticeState, PendingStructuredImport, PendingWorkfile,
   PromptReferenceRecord, Report, SemanticState, Snapshot, Span,
   StructuredColumnChangeOutcome, TargetRevisionCommand, TargetRevisionResult,
 } from './workbench-model.ts';
 import {
   EMPTY_DRAFT,
   MAX_CHOICES,
-  MAX_UNDO,
-  undoEntry,
   TYPING_COALESCE_MS,
   detectEol,
   detailOf,
@@ -49,14 +48,13 @@ import {
   nextDraftRevisions,
   promptReferencesOn,
   resolvePromptReferences,
-  quickReplies,
   reviewSelection,
   toLf,
   workPresent,
   type ActiveTranslationStream,
   type PendingCompletedTranslation,
   type TranslationStreamState,
-  type UndoEntry,
+  type TimelineStep, type MetaDelta, type Replacement, type SavedManuscript,
   type WorkbenchHost,
   type WorkbenchSnapshot,
 } from './workbench-store.ts';
@@ -81,114 +79,168 @@ function checkedBeforePairing({ draft, semantic }: WorkbenchSnapshot) {
   return currentResults(draft, semantic.results);
 }
 
+export function priorFields(state: WorkbenchSnapshot, next?: Draft, semantic = false): MetaDelta {
+  const { draft, quickReply } = state;
+  return {
+    ...(semantic || (next && (state.semantic.results.length || state.semantic.placed.length || state.semantic.long.records.length
+      || state.semantic.long.history.length)) ? { semantic: state.semantic } : {}),
+    ...(next && draft.direction !== next.direction ? { direction: draft.direction } : {}),
+    ...(next && draft.alignments !== next.alignments ? { alignments: draft.alignments } : {}),
+    ...(next ? { quickReply } : {}),
+    ...(next && summary(draft)?.restoredProtection !== summary(next)?.restoredProtection
+      ? { protection: !!summary(draft)?.restoredProtection } : {}),
+  };
+}
+
+function rangesOf(edits: readonly Splice[]) {
+  return edits.map(({ start, end, text }) => ({
+    start: scalarOffset(start), oldEnd: scalarOffset(end), newEnd: scalarOffset(start + scalarLength(text)),
+  })).reverse();
+}
+
+// Writers supply simultaneous ranges. Native batches run right to left so
+// coordinates for the remaining edits always refer to the original text.
+function replacements(before: Draft, next: Draft, ranges?: DraftEditSplices) {
+  const edits: Splice[] = [];
+  for (const side of ['source', 'target'] as const) {
+    const text = next[side];
+    const index = offsets(text);
+    const changed = ranges?.[side] ?? [diffSplice(before[side], text)];
+    let shift = 0;
+    for (const change of changed) {
+      if (!change) continue;
+      const { start, oldEnd, newEnd } = change;
+      edits.push({ side, start, end: oldEnd, text: text.slice(index.unit(start + shift), index.unit(newEnd + shift)), inferred: !ranges?.[side] });
+      shift += newEnd - oldEnd;
+    }
+  }
+  return edits.reverse();
+}
+
+export function writeDraft(host: WorkbenchHost, next: Draft, ranges?: DraftEditSplices) {
+  const before = host.getState().draft;
+  const edits = replacements(before, next, ranges);
+  if (edits.length) {
+    groupWrites(host.session);
+    project(next, host.session, host.session.editBatch(edits), projection(before).restoredProtection);
+  } else shareProjection(before, next);
+  const splices = {
+    source: rangesOf(edits.filter(e => e.side === 'source')),
+    target: rangesOf(edits.filter(e => e.side === 'target')),
+  };
+  return { edits, splices };
+}
+
 export function editDraft(host: WorkbenchHost, next: Draft, message: NoticeState = '', pairing?: PairAction,
   checked?: ReturnType<typeof currentResults>): void {
   const state = host.getState();
   const before = state.draft;
-  const { history } = host.pushUndo();
+  host.endTyping();
+  if (!pairing && next.source === before.source && next.target === before.target) checked = checkedBeforePairing(state);
+  const replacing = !pairing && (next.alignments?.length && next.alignments !== before.alignments
+    || (summary(next) && summary(next)?.session !== host.session));
+  if (!pairing && !replacing) writeDraft(host, next);
+  const nextSemantic = mapSemanticEdit(state.semantic, before, next, undefined, pairing, checked) as SemanticState;
+  const { history } = replacing ? host.pushDocumentUndo()
+    : host.pushUndo(priorFields(state, next), summary(before)?.info !== summary(next)?.info);
   abortActiveStream(host);
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
-  if (!pairing && next.source === before.source && next.target === before.target) checked = checkedBeforePairing(state);
-  if (next.alignments?.length && next.alignments !== before.alignments) startDocument(next);
-  else followDraft(before, next);
-  const nextSemantic = mapSemanticEdit(state.semantic, before, next, undefined, pairing, checked) as SemanticState;
   host.setState({
-    history,
-    phase: 'idle',
-    translating: false,
-    translationStream: null,
-    error: null,
-    generation: host.rt.docGeneration,
-    inFlight: false,
-    draft: next,
-    semantic: nextSemantic,
-    notice: message,
-    contextTrimmed: false,
-    tmReceipt: null,
+    history, phase: 'idle', translating: false, translationStream: null, error: null,
+    generation: host.rt.docGeneration, inFlight: false, draft: next, semantic: nextSemantic,
+    notice: message, contextTrimmed: false, tmReceipt: null,
   });
 }
 
+// A delayed editor event can have the wrong base or describe only part
+// of the new value. Validate its UTF-16 ranges before converting to scalars.
+function typedEdits(side: Splice['side'], typed: TypedChanges, value: string): Splice[] | undefined {
+  const { base, ranges, transfer, pasted } = typed;
+  let cursor = 0, written = 0;
+  const at = offsets(base);
+  const edits: Splice[] = [];
+  for (const { from, to, insert } of ranges) {
+    if (from < cursor || to < from || to > base.length || !value.startsWith(base.slice(cursor, from), written)) return;
+    written += from - cursor;
+    if (!value.startsWith(insert, written)) return;
+    written += insert.length;
+    cursor = to;
+    edits.push({ side, start: at.point(from), end: at.point(to), text: insert, transfer: transfer || undefined, pasted });
+  }
+  if (edits.length && value.slice(written) === base.slice(cursor)) return edits.reverse();
+}
+
 export function editText(
-  host: WorkbenchHost,
-  side: 'source' | 'target',
-  rawValue: string,
-  options: {
-    composing?: boolean; coalesce?: boolean; eol?: LineEnding;
-    /** Where the editor, or a replacement of several places, wrote. */
-    typed?: TypedChanges; changes?: readonly TextChange[];
-  } = {},
+  host: WorkbenchHost, side: 'source' | 'target', rawValue: string,
+  options: { composing?: boolean; coalesce?: boolean; eol?: LineEnding; typed?: TypedChanges; changes?: readonly TextChange[] } = {},
 ): void {
   const state = host.getState();
-  const hadCr = rawValue.includes('\r');
-  const value = hadCr ? toLf(rawValue) : rawValue;
-  const composing = options.composing === true;
-  const allowCoalesce = options.coalesce !== false;
-  if (host.rt.composition && host.rt.composition.side !== side) host.rt.composition = null;
-  const open = host.rt.composition;
-  if (open && !composing && value === state.draft[side]) {
-    host.rt.composition = null;
-    host.rt.activeTypingTx = null;
+  const { draft: before } = state;
+  const value = toLf(rawValue);
+  const typed = rawValue === value ? options.typed : undefined;
+  const composing = !!options.composing;
+  const ime = host.rt.composingSide === side;
+  if (value === before[side] && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) {
+    if (ime && !composing) host.endTyping();
     return;
   }
-  const typed = hadCr ? undefined : options.typed;
-  // A paste replacing a selection is an edit, even when its letters
-  // match. A duplicate notification or cancelled composition is not.
-  if (!open && value === state.draft[side]
-    && !(typed?.pasted && typed.base === value && typed.ranges.some(r => r.to > r.from))) return;
-  const { draft: before, reports } = state;
-  const latest = reports.at(-1) ?? null;
+  const session = host.session;
   const next: Draft = { ...before, [side]: value, alignments: null };
-  const other = side === 'source' ? 'target' : 'source';
-  const from = open && open.mapped === state.semantic && open.base[other] === before[other] ? open.base : before;
-  const transaction = prepareEdit(from, next, () => {
-    if (options.changes) return { [side]: options.changes };
-    if (typed?.base === from[side]) return { [side]: changesFromEditor(typed) };
-    // Later IME updates replace the candidate. Keep the original occurrence
-    // even if the committed character matches its neighbours. prepareEdit
-    // verifies the resulting text before accepting this range.
-    if (open?.range && from === open.base && typed?.base === before[side]) {
-      const { start, oldEnd } = open.range;
-      const newEnd = oldEnd + scalarLength(value) - scalarLength(from[side]);
-      return { [side]: [changeOf({ start, oldEnd, newEnd }, value)] };
-    }
-    return {};
-  });
-  const applied = transaction.accepted;
-  if (side === 'source' && quickReplies.has(from)) quickReplies.set(next, null);
-  const edits = applied?.[side];
-  const splice = edits?.length === 1 ? edits[0] : undefined;
-  // Disjoint corrections to both ends do not replace the manuscript.
-  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
-    && (!value.trim() || (splice?.start === 0 && splice.oldEnd === scalarLength(from.source)))) {
-    next.direction = null;
-  }
-  const message = latest ? 'editedText' : '';
-  const now = host.clock.now();
-  const deltaLen = splice ? Math.max(splice.oldEnd - splice.start, splice.newEnd - splice.start) : 0;
   const top = state.history.at(-1);
-  const typing = host.rt.activeTypingTx;
-  const single = allowCoalesce && !typed?.transfer && !typed?.pasted && !composing && !open && deltaLen <= 1 && splice;
-  const adjacent = single && typing && typing.side === side
-    && (typing.end === splice.start || typing.end === splice.oldEnd)
-    && now - typing.at <= TYPING_COALESCE_MS && top?.serial === typing.serial && !top.replacedDocument;
-  // Native typing coalesces exact insertions. Free edits and backspaces
-  // need an explicit group to keep the UI and native journals in lockstep.
-  const continuing = adjacent ? documentOf(from).owner.group : undefined;
-  const group = continuing ?? (single && (!typed || splice.oldEnd !== splice.start) ? {} : undefined);
-  transaction.apply(group ?? !!adjacent);
-  const canCoalesce = adjacent && documentOf(next).step === documentOf(from).step;
-  let history = state.history;
-  let serial = typing?.serial ?? 0;
-  if (!open && !canCoalesce) {
-    const pushed = host.pushUndo();
-    history = pushed.history;
-    serial = pushed.serial;
+  let from = before;
+  let semantic = state.semantic;
+  let edits: Splice[] | undefined;
+  if (ime && top?.kind === 'session') {
+    // Intermediate candidates can unlink a paragraph. Native undo restores
+    // its identity before applying the next candidate at the same occurrence.
+    const restored = session.undo();
+    from = { ...before, [side]: session.request({ op: 'text', side }) as string };
+    project(from, session, restored, projection(before).restoredProtection);
+    semantic = top.patch.semantic ?? semantic;
+    const inverse = restored.splices[0];
+    if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
+      const at = offsets(from[side]), start = at.unit(inverse.start), end = start + inverse.text.length;
+      const insert = value.slice(start, end + value.length - from[side].length);
+      edits = typedEdits(side, { base: from[side], ranges: [{ from: start, to: end, insert }] }, value);
+    }
   }
-  host.rt.future = [];
-  host.rt.activeTypingTx = single
-    ? { side, at: now, serial, end: splice.newEnd } : null;
+  if (options.changes) edits = options.changes.map(({ start, oldEnd, inserted }) => ({ side, start, end: oldEnd, text: inserted })).reverse();
+  if (typed?.base === from[side]) edits = typedEdits(side, typed, value);
+  edits ??= replacements(from, next);
+  if (!edits.length) {
+    host.endTyping();
+    host.setState({ draft: from, semantic, history: state.history.slice(0, -1) });
+    return;
+  }
+  const [e] = edits as [Splice, ...Splice[]];
+  const ranges = rangesOf(edits);
+  const splice = ranges.length === 1 ? ranges[0] : undefined;
+  if (side === 'source' && before.source && before.source !== value && state.workspaceMode === 'manuscript'
+    && (!value.trim() || (splice?.start === 0 && splice.oldEnd === scalarLength(from.source)))) next.direction = null;
+  const now = host.clock.now();
+  const typing = host.rt.lastTyping;
+  const single = options.coalesce !== false && !e.transfer && !e.pasted && !composing && !ime && splice
+    && Math.max(splice.oldEnd, splice.newEnd) - splice.start <= 1;
+  const adjacent = single && typing?.side === side && now - typing.at <= TYPING_COALESCE_MS
+    && (typing.end === e.start || typing.end === e.end);
+  if (!adjacent) host.endTyping();
+  const group = adjacent && typing?.group || (single && (e.inferred || e.start !== e.end) ? {} : undefined);
+  groupWrites(session, group);
+  const step = edits.length === 1 && !e.transfer && !e.inferred && !e.pasted
+    ? session.editText(side, e.start, e.end, e.text, !!adjacent && !group)
+    : session.editBatch(edits);
+  project(next, session, step, projection(from).restoredProtection);
+  const crlf = options.eol === '\r\n' || rawValue.includes('\r\n');
+  const patch = priorFields(state, next);
+  if (crlf) Object.assign(patch, { sourceEol: state.sourceEol, targetEol: state.targetEol });
+  const history = (ime || (adjacent && step.step_id === projection(before).step)) && top?.kind === 'session'
+    ? [...state.history.slice(0, -1), { ...top, patch: { ...patch, ...top.patch } }]
+    : host.pushUndo(patch, true).history;
+  host.rt.lastTyping = single && splice ? { side, at: now, end: splice.newEnd, group } : null;
+  host.rt.composingSide = composing ? side : null;
+  const nextSemantic = mapSemanticEdit(semantic, from, next, { [side]: ranges }) as SemanticState;
   const activeStream = host.rt.activeStream;
   const preserveTargetStream = side === 'target' && activeStream !== null && !activeStream.abort.signal.aborted;
   if (preserveTargetStream) {
@@ -201,15 +253,6 @@ export function editText(
     host.rt.docAbort = null;
     host.rt.docGeneration += 1;
   }
-  const fromBase = open !== null && open.mapped === state.semantic;
-  const semanticBefore = fromBase ? open.base : before;
-  // Reuse the very same checked ranges. If an IME started on another
-  // snapshot only the complete composition can be compared to its base.
-  const splices = semanticBefore === from ? applied : undefined;
-  const nextSemantic = mapSemanticEdit(fromBase ? open.semantic : state.semantic, semanticBefore, next, splices) as SemanticState;
-  host.rt.composition = composing
-    ? (open ? { ...open, mapped: nextSemantic } : { side, base: before, range: splice, semantic: state.semantic, mapped: nextSemantic })
-    : null;
   const nextStreamState: TranslationStreamState | null = side === 'source'
     ? null
     : preserveTargetStream && state.translationStream
@@ -229,9 +272,10 @@ export function editText(
         ? { sourceEol: '\r\n' as const, ...(!before.target ? { targetEol: '\r\n' as const } : {}) }
         : { targetEol: '\r\n' as const }
       : {}),
-    editorSplices: options.changes && splices ? editorSplices(before, next, splices) : undefined,
+    editorSplices: options.changes ? { base: before, edits } : undefined,
+    quickReply: side === 'source' && state.quickReply !== undefined ? null : undefined,
     semantic: nextSemantic,
-    notice: message,
+    notice: state.reports.length ? 'editedText' : '',
     contextTrimmed: false,
     tmReceipt: null,
   });
@@ -241,10 +285,8 @@ export function setDirection(host: WorkbenchHost, direction: Draft['direction'])
   const { draft } = host.getState();
   const next = { ...draft, direction };
   if (directionOf(next) === directionOf(draft)) {
-    followDraft(draft, next);
-    const reply = quickReplies.get(draft);
-    if (reply !== undefined) quickReplies.set(next, reply);
-    host.setState({ draft: next });
+    shareProjection(draft, next);
+    host.setState({ draft: next, quickReply: host.getState().quickReply });
   } else editDraft(host, next, 'directionChanged');
 }
 
@@ -257,7 +299,6 @@ export function recordAlignment(
 ): boolean {
   const { draft, run, pairTranslating, tmPreparing, inFlight } = host.getState();
   if (shown !== draft || tmPreparing || inFlight || isRunActive(run, pairTranslating)) return false;
-  const doc = documentOf(draft);
   const both = action === 'align' || action === 'order';
   if (action !== 'confirm' && (!source || !source.text.trim() || (both && !target?.text.trim()))) {
     host.setState({ notice: both ? 'alignmentHint' : 'selectSourceFirst' });
@@ -266,8 +307,11 @@ export function recordAlignment(
   const checked = checkedBeforePairing(host.getState());
   const next: Draft = { ...draft, alignments: null };
   try {
-    setDocument(next, action === 'confirm' ? doc.change({ op: 'confirm_order' })
-      : realign(doc, [{ source: source!, target: both ? target : null }], action));
+    host.endTyping();
+    groupWrites(host.session);
+    const step = query<ManuscriptStep>(host.session, action === 'confirm' ? { op: 'confirm_order' }
+      : { op: 'align', pairs: [{ source, target: both ? target : null }], action });
+    project(next, host.session, step, projection(draft).restoredProtection && legacyProtection(host.session));
   } catch {
     host.setState({ notice: 'alignmentInvalid' });
     return false;
@@ -360,7 +404,7 @@ export function chooseFinding(host: WorkbenchHost, finding: Finding, candidate: 
     host.setState({ notice: 'choiceLimit' });
     return;
   }
-  const { history } = host.pushUndo();
+  const { history } = host.pushUndo({ choices, imported });
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
@@ -383,7 +427,7 @@ export function removeChoice(host: WorkbenchHost, index: number): void {
   const { choices, imported } = host.getState();
   const targetChoice = choices[index];
   if (!targetChoice) return;
-  const { history } = host.pushUndo();
+  const { history } = host.pushUndo({ choices, imported });
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
@@ -487,59 +531,118 @@ export function replaceTerm(host: WorkbenchHost, finding: Finding, candidate: Ca
   }
 }
 
-function restoredFields(step: UndoEntry) {
-  const { draft, choices, imported, formatEnvelope, entityProfiles, reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol } = step;
-  return {
-    draft, choices, imported, formatEnvelope: formatEnvelope ?? null,
-    entityProfiles: entityProfiles?.map(profile => ({ ...profile })) ?? [],
-    ...(sourceEol ? { sourceEol } : {}),
-    ...(targetEol ? { targetEol } : {}),
-    ...(reports ? { reports } : {}),
-    ...(step.replacedDocument ? {
-      structuredFormat: structuredFormat ?? null,
-      importedCanonical: importedCanonical ?? null,
-      downloadedCanonical: downloadedCanonical ?? null,
-    } : {}),
-  };
+export function saveManuscript(draft: Draft): SavedManuscript {
+  const { session, restoredProtection } = projection(draft);
+  return { state: JSON.parse(session.saveStateJson(true)),
+    protection: restoredProtection ? session.protection(null, false, true) as object[] : undefined };
 }
 
-function applyStep(host: WorkbenchHost, patch: Partial<WorkbenchSnapshot>, step: UndoEntry): void {
-  // Restore the native journal before subscribers see the reinstated text.
-  if (step.replacedDocument) {
-    host.replaceDocumentState(patch, step.semantic);
-    return;
+function reopen(draft: Draft, saved: SavedManuscript) {
+  const session = openSession(draft.source, draft.target, { state: saved.state });
+  if (saved.protection?.length) session.request({ op: 'restore_protection', entries: saved.protection, version: 3 });
+  project(draft, session, undefined, !!saved.protection?.length);
+}
+
+export function replacement(host: WorkbenchHost, serial: number): Replacement {
+  const { draft, choices, imported, semantic, formatEnvelope, entityProfiles, reports, structuredFormat,
+    importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply } = host.getState();
+  const entry: Replacement = { kind: 'replace', serial, draft, choices, imported, semantic, formatEnvelope, entityProfiles,
+    reports, structuredFormat, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply };
+  const view = summary(draft);
+  if (view) {
+    groupWrites(view.session);
+    if (view.step) entry.session = view.session;
+    else {
+      entry.manuscript = saveManuscript(draft);
+      releasePreview(draft);
+    }
   }
+  return entry;
+}
+
+function restoreFile(host: WorkbenchHost, entry: Replacement, patch: Partial<WorkbenchSnapshot>, copy = false) {
+  const { draft, session, manuscript, semantic, choices, imported, reports, structuredFormat, formatEnvelope,
+    entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply } = entry;
+  const next = copy ? { ...draft } : draft;
+  if (session && copy) project(next, session.fork(), undefined, projection(draft).restoredProtection);
+  else if (manuscript) reopen(next, manuscript);
+  host.replaceDocumentState({ ...patch, draft: next, choices, imported, reports, structuredFormat, formatEnvelope,
+    entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply }, semantic);
+}
+
+function travel(host: WorkbenchHost, redo: boolean) {
+  host.endTyping();
+  const state = host.getState();
+  const step = (redo ? host.rt.future : state.history).at(-1);
+  if (!step) return false;
+  const { serial, kind } = step;
+  if (!redo && state.run.kind === 'translate' && host.rt.translateRun?.serials.includes(serial)) host.resetRun();
+  const patch: Partial<WorkbenchSnapshot> = {
+    notice: redo ? 'redoLocal' : kind === 'replace' ? 'undoWithReports' : 'undoLocal',
+    ...(!redo && state.lastSemanticAction?.marker === serial ? { lastSemanticAction: null } : {}),
+    ...(!redo && state.lastAutoPropagate?.undoSerial === serial ? { lastAutoPropagate: null } : {}),
+  };
+  const move = (inverse: TimelineStep) => {
+    if (redo) {
+      host.rt.future.pop();
+      patch.history = [...state.history, inverse];
+    } else {
+      host.rt.future.push(inverse);
+      patch.history = state.history.slice(0, -1);
+    }
+  };
+  if (step.kind === 'replace') {
+    const inverse = replacement(host, serial);
+    const cp = state.documentCheckpoint;
+    if (cp?.entry === step) {
+      inverse.checkpoint = { kind: cp.kind, createdAt: cp.createdAt };
+      patch.documentCheckpoint = null;
+    } else if (step.checkpoint) patch.documentCheckpoint = { ...step.checkpoint, entry: inverse };
+    move(inverse);
+    restoreFile(host, step, patch);
+    return true;
+  }
+
   abortActiveStream(host);
   host.rt.docAbort?.abort();
   host.rt.docAbort = null;
   host.rt.docGeneration += 1;
-  const state = host.getState();
-  if (state.semantic.long !== step.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
-    reviewOrigins(state.draft);
+  const { direction, alignments, protection, ...fields } = step.patch;
+  const inverse: MetaDelta = {};
+  for (const key of Object.keys(fields) as (keyof typeof fields)[]) Object.assign(inverse, { [key]: state[key] });
+  const before = state.draft;
+  const draft = { ...before };
+  if (direction !== undefined) { inverse.direction = before.direction; draft.direction = direction; }
+  if (alignments !== undefined) { inverse.alignments = before.alignments; draft.alignments = alignments; }
+  if (kind === 'session') {
+    const { session } = host;
+    groupWrites(session);
+    if (fields.semantic && state.semantic.long !== fields.semantic.long && state.semantic.long.records.some(r => r.status === 'done')) {
+      reviewOrigins(before);
+    }
+    const restored = redo ? session.redo() : session.undo();
+    for (const side of new Set(restored.splices.map(e => e.side))) draft[side] = query(session, { op: 'text', side });
+    const legacy = projection(before).restoredProtection;
+    if (protection !== undefined) inverse.protection = legacy;
+    project(draft, session, restored, protection ?? legacy);
+    patch.draft = draft;
+    if (restored.splices.length) patch.editorSplices = { base: before, edits: restored.splices };
+    if (fields.semantic) {
+      const long = restoreCheckedWindows(state.semantic.long, before, fields.semantic.long, draft);
+      if (long !== fields.semantic.long) fields.semantic = { ...fields.semantic, long };
+    }
+  } else if (direction !== undefined || alignments !== undefined) {
+    shareProjection(before, draft);
+    patch.draft = draft;
   }
-  const edits = documentOf(step.draft).restore();
-  const long = restoreCheckedWindows(state.semantic.long, state.draft, step.semantic.long, step.draft);
-  host.setState({
-    ...patch,
-    editorSplices: edits.length ? { base: state.draft, edits } : undefined,
-    phase: 'idle',
-    translating: false,
-    translationStream: null,
-    error: null,
-    generation: host.rt.docGeneration,
-    inFlight: false,
-    semantic: long === step.semantic.long ? step.semantic : { ...step.semantic, long },
-    contextTrimmed: false,
-    tmReceipt: null,
-  });
+  move({ kind, serial, patch: inverse });
+  host.setState({ ...patch, ...fields, phase: 'idle', translating: false, translationStream: null, error: null,
+    generation: host.rt.docGeneration, inFlight: false, contextTrimmed: false, tmReceipt: null });
+  return true;
 }
 
 export function undoStep(host: WorkbenchHost): void {
-  host.rt.activeTypingTx = null;
-  host.rt.composition = null;
   const state = host.getState();
-  // A retranslation that has written nothing yet is what undo takes back first: the boxes still hold the state it
-  // started from, and the step before it is the user's own edit.
   const plan = host.rt.translateRun;
   if (plan?.staged && state.run.kind === 'translate' && isRunActive(state.run)
     && state.draft.source === plan.source && state.draft.target === plan.expectedTarget) {
@@ -551,62 +654,18 @@ export function undoStep(host: WorkbenchHost): void {
     host.setState({ tmPreparing: false });
     return;
   }
-  const last = state.history.at(-1) as UndoEntry | undefined;
-  if (!last) return;
-  // Taking back what a run wrote ends the run. For its first segment that brings the previous translation back, and
-  // continuing would send only the rest.
-  if (state.run.kind === 'translate' && last.serial !== undefined && plan?.serials.includes(last.serial)) host.resetRun();
-  const nextHistory = state.history.slice(0, -1);
-  const notice = last.reports ? 'undoWithReports' : 'undoLocal';
-  const clearLastSemantic = state.lastSemanticAction?.marker === last.serial;
-  const clearLastAutoPropagate = state.lastAutoPropagate !== null
-    && state.lastAutoPropagate.undoSerial !== null
-    && state.lastAutoPropagate.undoSerial === last.serial;
-  const cp = state.documentCheckpoint;
-  const clearCheckpoint = !!(last.replacedDocument && cp && cp.entry.serial !== undefined && cp.entry.serial === last.serial);
-  const redoEntry = undoEntry(state, last.serial, last.replacedDocument);
-  if (clearCheckpoint) redoEntry.checkpoint = cp;
-  host.rt.future = [...host.rt.future.slice(-(MAX_UNDO - 1)), redoEntry];
-  const basePatch: Partial<WorkbenchSnapshot> = {
-    ...restoredFields(last),
-    history: nextHistory,
-    ...(clearCheckpoint ? { documentCheckpoint: null } : {}),
-    ...(clearLastSemantic ? { lastSemanticAction: null } : {}),
-    ...(clearLastAutoPropagate ? { lastAutoPropagate: null } : {}),
-    notice,
-  };
-  applyStep(host, basePatch, last);
+  travel(host, false);
 }
 
 export function redoStep(host: WorkbenchHost): boolean {
-  host.rt.activeTypingTx = null;
-  host.rt.composition = null;
-  const step = host.rt.future.at(-1);
-  if (!step) return false;
-  host.rt.future = host.rt.future.slice(0, -1);
-  const state = host.getState();
-  const { history } = state;
-  const back = undoEntry(state, step.serial, step.replacedDocument);
-  applyStep(host, {
-    ...restoredFields(step),
-    history: [...history.slice(-(MAX_UNDO - 1)), back],
-    ...(step.checkpoint ? { documentCheckpoint: { ...step.checkpoint, entry: back } } : {}),
-    notice: 'redoLocal',
-  }, step);
-  return true;
+  return travel(host, true);
 }
 
 export function restoreDocumentCheckpoint(host: WorkbenchHost): boolean {
   const cp = host.getState().documentCheckpoint;
   if (!cp) return false;
   const { history } = host.pushDocumentUndo();
-  const restored = cp.entry;
-  host.replaceDocumentState({
-    ...restoredFields(restored),
-    history,
-    documentCheckpoint: null,
-    notice: 'restoredCheckpoint',
-  }, restored.semantic);
+  restoreFile(host, cp.entry, { history, documentCheckpoint: null, notice: 'restoredCheckpoint' }, true);
   return true;
 }
 
@@ -638,7 +697,7 @@ export function replaceWithStructured(host: WorkbenchHost, pending: PendingStruc
     alignments: pending.alignments,
   };
   if (pending.cellPairs?.length) {
-    setDocument(nextDraft, Document.seed(pending.source, pending.target, pending.cellPairs));
+    project(nextDraft, openSession(pending.source, pending.target, { units: pending.cellPairs }));
   }
   host.replaceDocumentState({
     draft: nextDraft,
@@ -722,6 +781,12 @@ export async function setStructuredCsvColumns(
 }
 
 export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfile): void {
+  if (pending.manuscript) reopen(pending.draft, pending.manuscript);
+  else if (pending.draft === host.getState().draft) {
+    const draft = { ...pending.draft };
+    project(draft, host.session.fork(), undefined, projection(pending.draft).restoredProtection);
+    pending = { ...pending, draft };
+  }
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');
   host.replaceDocumentState({
     draft: pending.draft,
@@ -848,14 +913,15 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
   const translatedTo = pending.direction;
   const current = host.getState();
   const before = current.draft;
-  const { history } = host.pushUndo();
+  host.endTyping();
+  groupWrites(host.session);
   const translatedDraft: Draft = { ...before, target: translated, alignments: null };
   const { unit } = pending;
   const kind = reply.kind;
   const requestId = reply.request_id;
   const { sourceRevision: nextSourceRevision, targetRevision: nextTargetRevision } = nextDraftRevisions(current, translatedDraft);
   const resolvedReferences = promptRefsOn ? resolvePromptReferences(reply.prompt_references, kind) : null;
-  noteReplaced(before, translatedDraft, [{
+  noteReplaced(host.session, translatedDraft, [{
     start: unit.core_start, end: unit.core_end, left: unit.at.start, right: unit.at.end,
     refs: refsFrom(resolvedReferences?.items, translatedTo), drafted: true,
   }]);
@@ -873,15 +939,16 @@ function commitCompletedTranslation(host: WorkbenchHost, pending: PendingComplet
     references: resolvedReferences,
     requestId,
   } : null;
-  quickReplies.set(translatedDraft, { kind, direction: translatedTo, dictionaryMiss: reply.dictionary_miss === true, requestId });
+  const { history } = host.pushUndo(priorFields(current, translatedDraft), true);
   host.setState({
+    quickReply: { kind, direction: translatedTo, dictionaryMiss: reply.dictionary_miss === true, requestId },
     history,
     draft: translatedDraft,
     semantic: nextSemantic,
     translating: false,
     translationStream: null,
     inFlight: false,
-    notice: current.workspaceMode === 'quick' || documentOf(translatedDraft).deliveryCheck ? null : 'translatedInReview',
+    notice: current.workspaceMode === 'quick' || projection(translatedDraft).deliveryCheck ? null : 'translatedInReview',
     ...(documentPromptReference ? { documentPromptReference } : {}),
   });
 }
@@ -968,8 +1035,8 @@ export async function translateInReviewDocument(host: WorkbenchHost, options: { 
   // The same unit plan applies to a reopened file, a fresh edit and an undo.
   // Replacing means the user explicitly chose the whole manuscript.
   const replace = !!target.trim() && !!options.replace;
-  const priorQuick = !!target.trim() && quickReplies.has(draft);
-  const doc = documentOf(draft);
+  const priorQuick = !!target.trim() && state.quickReply !== undefined;
+  const doc = projection(draft);
   if (!allowsSingleRequestTranslation({
     source,
     target,
