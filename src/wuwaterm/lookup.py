@@ -10,7 +10,6 @@ import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from functools import cached_property
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Literal
@@ -38,27 +37,20 @@ from .models import (
     TermEntry,
 )
 from .name_boundary import NameBoundary
-from .normalize import is_cjk_character, normalize_text
-from .skill_references import SkillReference, skill_references
+from .normalize import normalize_text
 from .term_classification import (
-    derived_context_gated_sources,
     derived_reference_only_sources as derived_reference_only_sources,
     generic_speaker_system_label_sources,
     is_derived_name_entry as is_derived_name_entry,
     select_preferred_exact_entry,
 )
 from .term_matching import (
-    ReferenceCandidates,
-    SoftCasingReferenceIndex,
     TermSpanMatcher,
     admissible_nfkc_spellings,
     case_variant_sources,
     exact_lockable_source_records,
     is_eligible_lockable,
-    model_reference_candidates,
-    soft_casing_reference_index,
     uninflected_english_surfaces,
-    with_meaning,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -295,90 +287,24 @@ class LockableSnapshot:
 
     entries: tuple[TermEntry, ...]
     eligible_lockable: LockableSurfaces
-    source_categories: Mapping[str, str]
     nfkc_spellings: frozenset[str]
     reference_only_sources: frozenset[str]
-    context_gated_reference_only_sources: frozenset[str]
-    reference_candidates: ReferenceCandidates
-    skill_references: tuple[SkillReference, ...]
-    # Native ``zh-Hant`` surfaces that the matcher gate treats as official
-    # even though they are neither canonical surface of their pair.
-    hant_official_sources: frozenset[str]
-    uninflected_sources: frozenset[str]
     matcher: TermSpanMatcher
-    soft_sources: frozenset[str]
-    # Pairs whose English a zh->en reference spells in lower case.
-    lowercase_english: frozenset[tuple[str, str]]
-    _extended_matcher_lock: threading.Lock = field(
-        default_factory=threading.Lock, repr=False, compare=False
-    )
-    _extended_matcher_cache: list[TermSpanMatcher] = field(
-        default_factory=list, repr=False, compare=False
-    )
-
-    @cached_property
-    def soft_casing_index(self) -> SoftCasingReferenceIndex:
-        """Built on the first English request; Chinese input never reads it."""
-        return soft_casing_reference_index(
-            self.entries,
-            self.eligible_lockable.excluded_sources,
-            uninflected=self.uninflected_sources,
-        )
-
-    def extended_matcher(self) -> TermSpanMatcher:
-        """Lazily build and cache the Aho-Corasick matcher including soft sources."""
-        if not self.soft_sources:
-            return self.matcher
-        if self._extended_matcher_cache:
-            return self._extended_matcher_cache[0]
-        with self._extended_matcher_lock:
-            if not self._extended_matcher_cache:
-                self._extended_matcher_cache.append(
-                    TermSpanMatcher.build(
-                        self.eligible_lockable
-                        + tuple(
-                            (source, choices[0][:2])
-                            for source, choices in self.reference_candidates.items()
-                            if source in self.soft_sources
-                        ),
-                        nfkc_spellings=self.nfkc_spellings,
-                        include_plural=True,
-                        uninflected=self.uninflected_sources,
-                        official_equivalent_sources=self.hant_official_sources,
-                        name_boundary=self.matcher.name_boundary,
-                    )
-                )
-            return self._extended_matcher_cache[0]
+    hant_official_sources: frozenset[str]
 
 
 class LockableSurfaces(tuple):
-    """Eligible locking surfaces carrying their one-character subset.
+    """Surface pairs with the exclusions needed for normalized matching."""
 
-    Every consumer already treats the lockable set as an immutable tuple:
-    iteration, unpacking, equality, concatenation and the id-keyed matcher
-    cache all keep working on a tuple subclass. The single-character CJK
-    surfaces are a request-invariant slice of that same sequence, so indexing
-    them once when the dictionary snapshot is built removes a full-dictionary
-    scan from each preparation pass that only cares about one-character
-    names, and the index dies with the snapshot instead of living in a
-    process-wide cache.
-    """
-
-    # A tuple subclass cannot declare nonempty slots, so the index lives in
-    # the instance dict a subclass without ``__slots__`` gets. The annotation
-    # only tells type checkers the attribute exists.
-    single_char_sources: tuple[tuple[str, tuple[str, str]], ...]
     excluded_sources: frozenset[str]
 
     def __new__(
         cls,
         items: Sequence[tuple[str, tuple[str, str]]],
         *,
-        single_char_sources: tuple[tuple[str, tuple[str, str]], ...] = (),
         excluded_sources: frozenset[str] = frozenset(),
     ) -> LockableSurfaces:
         self = tuple.__new__(cls, items)
-        self.single_char_sources = single_char_sources
         self.excluded_sources = excluded_sources
         return self
 
@@ -422,49 +348,6 @@ def zh_hant_source_records(
             owners = tuple(sorted(owners, key=_exact_entry_order))
         grouped[surface] = owners
     return grouped
-
-
-def _merge_zh_hant_reference_candidates(
-    candidates: ReferenceCandidates,
-    hant_owners: Mapping[str, tuple[TermEntry, ...]],
-    sources: Mapping[str, tuple[str, str, str]],
-    excluded: frozenset[str],
-) -> None:
-    """Offer every competing meaning one native ``zh-Hant`` surface can carry.
-
-    An exact simplified/English source keeps its owner in ``sources``; when a
-    traditional alias means something else, both pairs meet here and the
-    existing ambiguity rule turns the span into a reference instead of a hard
-    lock of the wrong translation. Surfaces with a single meaning add nothing,
-    so the common 1:1 case costs no extra candidate table.
-    """
-    # Single-meaning surfaces wait until every competing pair is merged: their
-    # English fallback must be judged against the final table, not the one from
-    # before a traditional alias added a pair under that English key.
-    pending: list[tuple[str, tuple[str, str, str]]] = []
-    for surface, owners in hant_owners.items():
-        owner = sources.get(surface)
-        if (
-            owner is None
-            or surface in excluded
-            or not is_eligible_lockable(surface, owner)
-        ):
-            continue
-        meanings: tuple[tuple[str, str, str], ...] = (owner,)
-        for entry in owners:
-            official = (entry.zh, entry.en, entry.category)
-            if entry.zh not in excluded and is_eligible_lockable(surface, official):
-                meanings = with_meaning(meanings, official)
-        if len(meanings) < 2:
-            pending.append((surface, meanings[0]))
-            continue
-        for official in meanings:
-            candidates[surface] = with_meaning(candidates.get(surface, ()), official)
-    for surface, official in pending:
-        if any(known[:2] != official[:2] for known in candidates.get(official[1], ())):
-            candidates[surface] = with_meaning(candidates.get(surface, ()), official)
-        # Otherwise the English fallback in ``_span_decision`` can only lend it
-        # the same pair: registering it would buy nothing.
 
 
 def build_lockable_snapshot(
@@ -540,29 +423,14 @@ def build_lockable_snapshot(
             pair = (official[0], official[1])
             rows.append((source, pairs.setdefault(pair, pair)))
     eligible_lockable = LockableSurfaces(
-        rows,
-        single_char_sources=tuple(
-            row for row in rows if len(row[0]) == 1 and is_cjk_character(row[0])
-        ),
-        excluded_sources=excluded,
+        rows, excluded_sources=excluded,
     )
     resolved_reference_only = (
         reference_only
         if reference_only is not None
         else derived_reference_only_sources(entries)
     )
-    context_gated = derived_context_gated_sources(
-        entries, reference_only=resolved_reference_only
-    )
-    # A traditional alias is only as safe as its simplified owner: inherit
-    # reference-only and paragraph gating. An alias that means several things
-    # must not be hard-locked by the no-model path either: it keeps the source
-    # text and, when a model is present, every official pair as a candidate.
-    context_gated |= {
-        surface
-        for surface, owners in aliases.items()
-        if any(owner.zh in context_gated for owner in owners)
-    }
+    # An ambiguous Traditional alias or a reference-only owner cannot lock.
     resolved_reference_only |= {
         surface
         for surface, owners in aliases.items()
@@ -570,19 +438,6 @@ def build_lockable_snapshot(
         or len({(owner.zh, owner.en) for owner in owners}) > 1
     }
     uninflected = uninflected_english_surfaces(entries)
-    candidates = model_reference_candidates(
-        entries,
-        sources,
-        excluded,
-        pre_exclusion_sources=pre_exclusion_sources,
-        uninflected=uninflected,
-    )
-    _merge_zh_hant_reference_candidates(candidates, hant_owners, sources, excluded)
-    skills = skill_references(entries, pre_exclusion_sources, excluded)
-    soft_sources = frozenset(candidates.keys() - {source for source, _pair in rows})
-    source_categories = MappingProxyType(
-        {source: official[2] for source, official in sources.items()}
-    )
     # Compiling the matcher is the memory peak; let it reuse what these held.
     del hant_owners, aliases, pre_exclusion_sources, sources, pairs, rows
     matcher = TermSpanMatcher.build(
@@ -596,17 +451,10 @@ def build_lockable_snapshot(
     return LockableSnapshot(
         entries=entries,
         eligible_lockable=eligible_lockable,
-        source_categories=source_categories,
         nfkc_spellings=nfkc_spellings,
         reference_only_sources=resolved_reference_only,
-        context_gated_reference_only_sources=context_gated,
-        reference_candidates=candidates,
-        skill_references=skills,
-        hant_official_sources=hant_official_sources,
-        uninflected_sources=uninflected,
         matcher=matcher,
-        soft_sources=soft_sources,
-        lowercase_english=lowercase_english_pairs(metadata, logger=logger),
+        hant_official_sources=hant_official_sources,
     )
 
 

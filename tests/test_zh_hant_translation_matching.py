@@ -188,9 +188,6 @@ def test_single_meaning_zh_hant_surface_keeps_its_own_candidates(
         # ``Echo`` is shared by two official pairs, but the traditional surface
         # belongs to 回声 only. Falling back to the English candidate table here
         # used to pull the unrelated 声骸 meaning into the prompt.
-        assert translator._reference_candidates().get("回聲") == (
-            ("回声", "Echo", "core_term"),
-        )
         references = translator._prepare_unit("回聲", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
     finally:
@@ -209,13 +206,6 @@ def test_zh_hant_alias_collision_does_not_leak_into_a_single_meaning_alias(
     )
     translator = SentenceTranslator(db_path)
     try:
-        # ``Echo`` is both 回声's English surface and 代号's traditional alias,
-        # so the English key carries two pairs. 回聲 still means 回声 only, and
-        # its own candidate entry has to be decided after that merge.
-        assert {pair[:2] for pair in translator._reference_candidates()["Echo"]} == {
-            ("回声", "Echo"),
-            ("代号", "Codename"),
-        }
         references = translator._prepare_unit("回聲", to_chinese=False).locked.references
         assert {(ref.zh, ref.en) for ref in references} == {("回声", "Echo")}
     finally:
@@ -231,7 +221,6 @@ def test_zh_hant_inherits_reference_only_policy() -> None:
         zh_hant_surfaces=_hant_rows((1, "聲骸"), (2, "長離")),
     )
     assert "聲骸" in snapshot.reference_only_sources
-    assert "聲骸" in snapshot.context_gated_reference_only_sources
     assert "長離" not in snapshot.reference_only_sources
     assert dict(snapshot.eligible_lockable)["聲骸"] == ("声骸", "Echo")
 
@@ -249,9 +238,8 @@ def test_zh_hant_inherits_exclusion_policy(tmp_path: Path) -> None:
     service = TermService(db_path)
     try:
         snapshot = service.snapshot().lockable_snapshot()
-        assert "聲骸" not in snapshot.source_categories
+        assert "聲骸" not in dict(snapshot.eligible_lockable)
         assert "聲骸" in snapshot.eligible_lockable.excluded_sources
-        assert "聲骸" not in snapshot.reference_candidates
     finally:
         service.close()
 
@@ -270,7 +258,7 @@ def test_single_character_zh_hant_gate_is_not_bypassed() -> None:
     # A one-character alias that is not the simplified character itself stays
     # out of the matcher; the gate is the same one the simplified path uses.
     assert "燈" not in eligible
-    assert "燈" in snapshot.source_categories
+    assert "燈" in dict(snapshot.eligible_lockable)
     assert "椿" in eligible
 
 
@@ -310,8 +298,6 @@ def test_database_without_zh_hant_rows_keeps_the_previous_snapshot(
         assert snapshot.zh_hant_exact_index == {}
         bundle = snapshot.lockable_snapshot()
         manual = build_lockable_snapshot(service.metadata(), service.entries())
-        assert bundle.source_categories == manual.source_categories
-        assert bundle.reference_candidates == manual.reference_candidates
         assert bundle.reference_only_sources == manual.reference_only_sources
         assert bundle.eligible_lockable == manual.eligible_lockable
         translator = SentenceTranslator(db_path)

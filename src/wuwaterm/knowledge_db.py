@@ -38,16 +38,16 @@ from .domain_knowledge import (
     TRUST_TIERS,
     TrustTier,
     entity_policy,
-    evaluate_knowledge_admission,
-    exact_supplements,
+    build_normalized_index,
+    full_surface_name_spans,
+    outermost_spans,
+    select_query_hits,
+    is_single_latin_word,
     extract_weapon_subtype_cues,
-    has_combat_context,
-    has_query_domain_context,
     infer_weapon_subtype,
     is_homograph_risk_surface,
     is_short_typed_query,
     is_single_cjk_char,
-    is_weak_prose_latin_partial,
 )
 from .english_plural import plural_forms
 from .term_matching import GlossarySense
@@ -2525,25 +2525,24 @@ class KnowledgeBaseReader:
                 )
             )
 
-        if any(c.policy.context_gate == "combat" for c in candidates):
-            if not has_combat_context(text, candidates, (*locked_surfaces, *reference_surfaces)):
-                candidates = [
-                    c for c in candidates if c.policy.context_gate != "combat"
-                ]
+        # Reuse ranking evidence. A restricted alias cannot corroborate itself.
+        external = (*locked_surfaces, *reference_surfaces, *anchor_surfaces)
+        corroborated = bool(
+            cues.resonator or cues.weapon_subtypes or cues.sonata_general
+            or "鸣潮" in text or "wuthering waves" in text.casefold()
+            or any(not is_homograph_risk_surface(s) for s in external if s)
+            or any(
+                c.evidence_tier in ("exact_surface", "exact_alias")
+                and not c.requires_domain_context for c in candidates
+            )
+        )
         ranked_candidates: tuple[DomainKnowledgeCandidate, ...] = tuple(candidates)
         graph_outcome = _empty_graph_outcome(ranked_candidates)
         if use_graph and candidates:
-            query_has_ctx = has_query_domain_context(
-                text, candidates, locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces
+            combined_anchor_surfaces = tuple(
+                s for s in external if s and not is_homograph_risk_surface(s)
             )
-            valid_external_anchors = tuple(
-                s for s in anchor_surfaces if s and not is_homograph_risk_surface(s)
-            )
-            if query_has_ctx or valid_external_anchors:
-                combined_anchor_surfaces = (
-                    *(s for s in (*locked_surfaces, *reference_surfaces) if s and not is_homograph_risk_surface(s)),
-                    *valid_external_anchors,
-                )
+            if corroborated:
                 graph_outcome = self.entity_graph.boost_candidates(
                     text, candidates, anchor_surfaces=combined_anchor_surfaces
                 )
@@ -2562,8 +2561,7 @@ class KnowledgeBaseReader:
                     for cand in graph_outcome.candidates
                 ]
                 neighbor_cands = self.entity_graph.generate_neighbor_candidates(
-                    text, enriched, has_domain_context=query_has_ctx,
-                    locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
+                    text, enriched, has_domain_context=corroborated,
                     weapon_subtypes=cues.weapon_subtypes,
                 )
                 if neighbor_cands:
@@ -2577,7 +2575,7 @@ class KnowledgeBaseReader:
                             cand.entity_id in neighbor_ids
                             and (
                                 cand.evidence_tier == "gloss"
-                                or is_weak_prose_latin_partial(text, cand)
+                                or (cand.evidence_tier == "partial_surface" and cand.matched_probe_count < 2)
                             )
                         )
                     ]
@@ -2597,12 +2595,32 @@ class KnowledgeBaseReader:
 
         # Supplements never affect reciprocal ranks or graph anchors.
         if supplements:
-            late = exact_supplements(
-                text,
-                ((r["entity_id"], r["entity_type"], r["zh"], r["en"], _as_trust_tier(r["trust_tier"]))
-                 for r in supplements.values()),
-                (*locked_surfaces, *reference_surfaces), source_to_chinese,
-            )
+            index = build_normalized_index(text)
+            tools: list[DomainKnowledgeCandidate] = []
+            for row in supplements.values():
+                for chinese, surface in ((True, row["zh"]), (False, row["en"])):
+                    if chinese == source_to_chinese:
+                        continue
+                    spans = full_surface_name_spans(text, index, surface)
+                    if chinese and is_homograph_risk_surface(surface):
+                        spans = tuple(
+                            (a, b) for a, b in spans
+                            if not is_single_cjk_char(text[max(0, a-1):a])
+                            and not is_single_cjk_char(text[b:b+1])
+                        )
+                    if spans:
+                        tools.append(DomainKnowledgeCandidate(
+                            row["entity_id"], surface, row["zh"], row["en"], row["entity_type"],
+                            _as_trust_tier(row["trust_tier"]), "lexical_alias", 0.0,
+                            matched_source_spans=spans, matched_char_len=len(normalize_text(surface)),
+                            matched_probe_count=1, requires_domain_context=True,
+                        ))
+            outer = outermost_spans(span for c in tools for span in c.matched_source_spans)
+            late = [
+                replace(c, matched_source_spans=spans) for c in tools
+                if (spans := tuple(span for span in c.matched_source_spans if span in outer))
+                and not (is_single_latin_word(c.source_surface) and all(text[a:b].islower() for a, b in spans))
+            ]
             entities.update(self._load_entities({c.entity_id for c in late}))
             ranked_candidates = (*ranked_candidates, *late)
         if prompt_injection:
@@ -2616,11 +2634,11 @@ class KnowledgeBaseReader:
                 entities=entities, best_tier_by_entity=best_tier_by_entity,
                 channel_contributions=channel_contributions, pre_boost_scores=pre_boost_scores,
             )
-        admission = evaluate_knowledge_admission(
+        admission = select_query_hits(
             text, ranked_candidates,
             locked_surfaces=locked_surfaces, reference_surfaces=reference_surfaces,
             categories=category_filter, max_candidates=max_candidates,
-            max_scalars=max_scalars, prose_translation=prose_translation,
+            max_scalars=max_scalars, corroborated=corroborated,
         )
         return _RetrievalDetails(
             selected=admission.candidates, graph_outcome=graph_outcome,
@@ -2648,7 +2666,7 @@ class KnowledgeBaseReader:
 
         Prompt injection returns unadmitted exact candidates for the planner.
         Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
-        ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
+        ``lock_eligible=False`` and has passed the query selection
         isolation, evidence-tier, and budget gate.
         """
         details = self._retrieve_candidates(
@@ -2864,7 +2882,7 @@ class KnowledgeBaseReader:
 
         Prompt injection returns unadmitted exact candidates for the planner.
         Otherwise every returned item is an immutable ``DomainKnowledgeCandidate`` with
-        ``lock_eligible=False`` and has passed the ``evaluate_knowledge_admission``
+        ``lock_eligible=False`` and has passed the query selection
         isolation and budget gate.
         """
         selected, _graph_outcome = self.query_with_diagnostics(

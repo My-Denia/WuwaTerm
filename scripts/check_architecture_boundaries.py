@@ -9,9 +9,9 @@ Intended layers (must stay aligned with docs/architecture.md):
                    cjk_span, document_anchor, doc_ledger,
                    protected_text, english_plural, segmentation,
                    semantic_review_contract, single_char_context,
-                   skill_references, structural_checks, term_classification,
+                   structural_checks, term_classification,
                    term_matching, term_preparation, termbase, text_spans,
-                   translation_draft, entity_scope
+                   translation_draft
   domain+LLM:      sentence, prompt_references, provider_capabilities,
                    translation_cache, translation_plan, llm_transport,
                    semantic_review
@@ -63,7 +63,6 @@ DOMAIN_CORE = frozenset(
         "segmentation",
         "semantic_review_contract",
         "single_char_context",
-        "skill_references",
         "structural_checks",
         "term_classification",
         "term_matching",
@@ -73,7 +72,6 @@ DOMAIN_CORE = frozenset(
         "translation_draft",
         "document_anchor",
         "doc_ledger",
-        "entity_scope",
     }
 )
 DOMAIN_LLM = frozenset(
@@ -102,7 +100,6 @@ PURE_MATCHING = frozenset(
         "segmentation",
         "english_plural",
         "single_char_context",
-        "skill_references",
         "structural_checks",
         "term_classification",
         "termbase",

@@ -343,16 +343,16 @@ def test_ac_select_term_spans_differential_against_real_dictionary(sample_db):
                     0,
                     allow_plural_inflection=allow_plural,
                     nfkc_spellings=active_nfkc,
-                    uninflected=bundle.uninflected_sources,
+                    uninflected=bundle.matcher.uninflected,
                 )
                 assert (
                     select_term_spans(
-                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, uninflected=bundle.uninflected_sources, matcher=bundle.matcher
+                        text, lockable, text, 0, allow_plural_inflection=allow_plural, nfkc_spellings=active_nfkc, uninflected=bundle.matcher.uninflected, matcher=bundle.matcher
                     )
                     == expected
                 )
     for text in texts:
-        assert select_term_spans(text, exact_only, text, 0, uninflected=bundle.uninflected_sources) == _naive_select_term_spans(text, exact_only, text, 0)
+        assert select_term_spans(text, exact_only, text, 0, uninflected=bundle.matcher.uninflected) == _naive_select_term_spans(text, exact_only, text, 0)
 
 
 def test_wal_commit_with_unchanged_main_stat_refreshes_all_paths_and_isolates_inflight(

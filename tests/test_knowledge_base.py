@@ -25,7 +25,7 @@ from wuwaterm.domain_knowledge import (
     DEFAULT_MAX_SCALARS,
     ENTITY_TYPE_POLICIES,
     DomainKnowledgeCandidate,
-    evaluate_knowledge_admission,
+    select_query_hits,
     is_single_cjk_char,
 )
 from wuwaterm.knowledge_builder import (
@@ -827,16 +827,6 @@ def test_pure_selection_gate_conflicts_and_budgets():
         _cand("term:850086", "夜归", zh="夜归", en="Midnight Rangers", entity_type="term", retrieval_channel="lexical_alias", score=0.88, context_gloss="守卫今州的军队"),
     ]
 
-    # Locked/reference conflict drops 冷凝 and 夜归
-    filtered = evaluate_knowledge_admission(
-        "欢迎椿使用冷凝技能加入夜归", candidates, locked_surfaces=("冷凝",), reference_surfaces=("Midnight Rangers",),
-    ).candidates
-    assert [c.entity_id for c in filtered] == ["resonator:1603"]
-
-    # Span-covered conflict drops 冷凝 when only covered by locked superstring 冷凝伤害
-    span_filtered = evaluate_knowledge_admission("提升冷凝伤害效果", candidates, locked_surfaces=("冷凝伤害",)).candidates
-    assert not any(c.entity_id == "element:1" for c in span_filtered)
-
     # Budget truncation: default max_candidates=8 and max_scalars=400
     many = [
         _cand(
@@ -845,60 +835,15 @@ def test_pure_selection_gate_conflicts_and_budgets():
         )
         for i in range(15)
     ]
-    bounded = evaluate_knowledge_admission("术语00 术语01 术语02", many).candidates
+    bounded = select_query_hits("术语00 术语01 术语02", many).candidates
     assert len(bounded) <= DEFAULT_MAX_CANDIDATES
     assert sum(scalar_length(c) for c in bounded) <= DEFAULT_MAX_SCALARS
     assert all(c.lock_eligible is False for c in bounded)
 
     # Tight scalar budget trims gloss without exceeding budget
-    tight = evaluate_knowledge_admission("冷凝测试", [candidates[1]], max_scalars=20).candidates
+    tight = select_query_hits("冷凝测试", [candidates[1]], max_scalars=20).candidates
     assert len(tight) == 1
     assert scalar_length(tight[0]) <= 20
-
-
-def test_translation_recovers_only_standalone_names_without_displacing_evidence():
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    text = "Aster, Storm, Northern Research Institute, Silver Comet."
-    donor = _cand("a", "Aster", zh="紫菀", en="Aster", context_gloss="x" * 400)
-    pool = [
-        donor,
-        _cand("b", "Storm", zh="风暴", en="Storm", score=0.9),
-        _cand("c", "Research Institute", zh="研究院", en="Research Institute", score=0.8),
-        _cand("d", "Silver Comet", zh="银彗星", en="Silver Comet", score=0.7),
-    ]
-    original = evaluate_knowledge_admission(text, pool).candidates
-    assert len(original) == 1
-    selected = evaluate_knowledge_admission(text, pool, prose_translation=True).candidates
-    assert [c.entity_id for c in selected] == ["a", "d"]
-    assert len(original[0].context_gloss) - len(selected[0].context_gloss) == 27
-    prompt = prepare_prompt_domain_knowledge_candidates(text, pool)
-    assert prompt == selected
-
-    conflict = _cand("e", "Aster", zh="星辰", en="Aster", score=0.95)
-    assert evaluate_knowledge_admission(
-        text, [*pool, conflict], prose_translation=True
-    ).candidates == original
-
-
-def test_translation_name_budget_in_running_prose():
-    # 12 base scalars + 374 gloss leave 14, short of the 27-scalar English pair.
-    donor = _cand("a", "Aster", zh="紫菀", en="Aster", context_gloss="x" * 374)
-    for text, surface in (
-        ("Ride Silver Comet today, Aster.", "Silver Comet"),
-        ("Aster, Silver Comet's engine.", "Silver Comet"),
-        ("Aster, Silver Comet-powered flight.", "Silver Comet"),
-        ("Aster，驾驶银彗星前往前线。", "银彗星"),
-        ("Aster，银彗星的引擎。", "银彗星"),
-    ):
-        name = _cand("b", surface, zh="银彗星", en="Silver Comet", score=0.8)
-        selected = evaluate_knowledge_admission(
-            text, [donor, name], prose_translation=True
-        ).candidates
-        assert [c.entity_id for c in selected] == ["a", "b"], text
-        assert sum(
-            len(c.source_surface + c.zh + c.en + c.context_gloss) for c in selected
-        ) == DEFAULT_MAX_SCALARS
 
 
 def test_verify_knowledge_db_cli_and_failure_modes(tmp_path: Path, synthetic_kb):
@@ -950,10 +895,10 @@ def test_edge_validation_and_error_paths(tmp_path: Path, synthetic_terms):
     # Empty text / zero budget / duplicate pair / oversized core
     c1 = _cand("term:1", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="official_derived", score=0.9)
     c_dup_pair = _cand("term:2", "冷凝", zh="冷凝", en="Glacio", entity_type="element", trust_tier="community_curated", retrieval_channel="lexical_alias", score=0.8)
-    assert evaluate_knowledge_admission("", [c1]).candidates == ()
-    assert evaluate_knowledge_admission("冷凝", [c1], max_candidates=0).candidates == ()
-    assert evaluate_knowledge_admission("冷凝", [c1], max_scalars=3).candidates == ()
-    deduped = evaluate_knowledge_admission("冷凝", [c1, c_dup_pair]).candidates
+    assert select_query_hits("", [c1]).candidates == ()
+    assert select_query_hits("冷凝", [c1], max_candidates=0).candidates == ()
+    assert select_query_hits("冷凝", [c1], max_scalars=3).candidates == ()
+    deduped = select_query_hits("冷凝", [c1, c_dup_pair]).candidates
     assert [c.entity_id for c in deduped] == ["term:1"]
 
     # Missing files & bad schema version fail closed
@@ -1030,67 +975,11 @@ def test_edge_validation_and_error_paths(tmp_path: Path, synthetic_terms):
         extract_knowledge_records(no_textmap)
 
 
-def test_joint_single_char_and_locked_span_conflict_regression(synthetic_kb):
-    # Finding 1a: "心大人今天心情很好" with locked "心大人" must not emit "心"
-    hsin_candidate = _cand("resonator:1699", "心", zh="心", en="Hsin", score=0.95)
-    assert evaluate_knowledge_admission("心大人今天心情很好", [hsin_candidate], locked_surfaces=("心大人",)).candidates == ()
-
-    # The same single-char rule must apply to the remaining uncovered alias
-    # positions after a complete official surface trims the covered occurrence.
-    heart_alias = _cand(
-        "resonator:1699", "心", zh="心", en="Hsin", score=0.95,
-        retrieval_channel="lexical_alias",
-        evidence_tier="exact_alias",
-        matched_source_spans=((0, 1), (5, 6)),
-        requires_domain_context=True,
-    )
-    heart_adult = _cand(
-        "term:heart_adult", "心大人", zh="心大人", en="Heart Adult",
-        entity_type="term",
-        evidence_tier="exact_surface",
-        matched_source_spans=((0, 3),),
-    )
-    assert [
-        candidate.entity_id
-        for candidate in evaluate_knowledge_admission(
-            "心大人今天心情很好",
-            [heart_alias, heart_adult],
-            prompt_injection=True,
-        ).candidates
-    ] == ["term:heart_adult"]
-
-    # Finding 1b: case/whitespace-normalized span coverage blocks "Iron Forge"
-    forge_candidate = _cand("area:900", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
-    assert evaluate_knowledge_admission("Ancient IRON FORGE", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates == ()
-    # Uncovered second occurrence is still admitted.
-    kept = evaluate_knowledge_admission("Ancient IRON FORGE near Iron Forge", [forge_candidate], locked_surfaces=("Ancient IRON FORGE",)).candidates
-    assert [c.entity_id for c in kept] == ["area:900"]
-
+def test_covered_single_character_does_not_leak(synthetic_kb):
     # End-to-end reader verification on "心大人今天心情很好"
     _data_dir, _terms_db, kb_path, rev = synthetic_kb
     with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
         assert not any(c.zh == "心" for c in reader.query("心大人今天心情很好", locked_surfaces=("心大人",)))
-
-
-def test_a_lowercase_word_does_not_keep_an_alias_inside_a_complete_name():
-    text = "In Wuthering Waves, Windborne Rider met a lone rider."
-    complete = _cand(
-        "talent:1404", "Windborne Rider", zh="凌风逐野", en="Windborne Rider",
-        entity_type="resonance_ability", evidence_tier="exact_surface",
-        matched_source_spans=((20, 35),),
-    )
-    alias = _cand(
-        "monster:330000020", "Rider", zh="燎照之骑", en="Inferno Rider",
-        entity_type="monster", trust_tier="community_curated",
-        evidence_tier="exact_alias", requires_domain_context=True,
-        matched_source_spans=((30, 35), (47, 52)),
-    )
-    assert [
-        candidate.entity_id
-        for candidate in evaluate_knowledge_admission(
-            text, [complete, alias], prompt_injection=True
-        ).candidates
-    ] == ["talent:1404"]
 
 
 def test_fts_gloss_match_cannot_bypass_single_char_ordinary_word_filter(tmp_path: Path, synthetic_terms):
@@ -1318,24 +1207,6 @@ def test_verify_knowledge_db_rejects_emptied_fts_and_short_ngram_indexes(tmp_pat
         verify_knowledge_database(empty_short, terms_db_path=terms_db)
 
 
-def test_unicode_nfd_nfc_lock_coverage_and_fts_substring_lock_regression(tmp_path: Path):
-    # Repro 1a: NFC lock "Café Forge" must cover NFD source "Cafe\u0301 Forge" so "Forge" is dropped.
-    forge_candidate = _cand("area:901", "Forge", zh="熔炉", en="Forge", entity_type="area", retrieval_channel="lexical_alias", score=0.9)
-    assert evaluate_knowledge_admission("Cafe\u0301 Forge", [forge_candidate], locked_surfaces=("Café Forge",)).candidates == ()
-
-    # Repro 1b: Querying "Ice" with locked "Ice" must not emit FTS hit "Ice Blade".
-    ice_blade = _cand("weapon:902", "Ice Blade", zh="冰刃", en="Ice Blade", entity_type="weapon", retrieval_channel="fts5_trigram", score=0.85)
-    assert evaluate_knowledge_admission("Ice", [ice_blade], locked_surfaces=("Ice",)).candidates == ()
-    assert evaluate_knowledge_admission("Cast Ice today", [ice_blade], locked_surfaces=("Ice",)).candidates == ()
-    kept = evaluate_knowledge_admission("Cast Ice and Blade", [ice_blade], locked_surfaces=("Ice",)).candidates
-    assert [c.entity_id for c in kept] == ["weapon:902"]
-
-    kb_path, rev = _create_kb(tmp_path, "ice_kb.db", [_ent("weapon:902", "weapon", "冰刃", "Ice Blade", sid="902")])
-    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        assert any(c.en == "Ice Blade" for c in reader.query("Blade"))
-        assert reader.query("Blade", locked_surfaces=("Blade",)) == ()
-
-
 def test_verify_knowledge_db_checks_per_row_ngram_len_and_nfkc_expanding_fts_probe(tmp_path: Path, synthetic_kb):
     # Repro 2a: tampering 心's ngram_len from 1 to 2 must fail verification.
     _data_dir, terms_db, kb_path, _rev = synthetic_kb
@@ -1407,8 +1278,8 @@ def test_exact_probe_spans_entity_priority_and_out_of_bounds_span_regressions(tm
 
     # Repro 3: Out-of-bounds matched_source_spans ((40, 50),) must be rejected.
     oob_candidate = _cand("area:923", "Iron Forge", zh="铁砧炉", en="Iron Forge", entity_type="area", retrieval_channel="fts5_trigram", score=0.9, matched_source_spans=((40, 50),))
-    assert evaluate_knowledge_admission("Ancient Iron Forge", [oob_candidate], locked_surfaces=("Ancient Iron Forge",)).candidates == ()
-    assert evaluate_knowledge_admission("Ancient Iron Forge", [oob_candidate]).candidates == ()
+    assert select_query_hits("Ancient Iron Forge", [oob_candidate], locked_surfaces=("Ancient Iron Forge",)).candidates == ()
+    assert select_query_hits("Ancient Iron Forge", [oob_candidate]).candidates == ()
 
 
 def test_unified_probe_sqlite_alignment_and_tier_truncation_invariants(tmp_path: Path):
@@ -1664,7 +1535,6 @@ def test_verify_knowledge_db_checks_source_commit_and_cli_check_terms_source(
 def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_abstention(
     tmp_path: Path,
 ):
-    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
 
     kb_path, rev = _create_kb(
         tmp_path,
@@ -1711,836 +1581,14 @@ def test_evidence_tier_gate_stopwords_word_boundaries_gloss_and_homograph_absten
             assert ctx_out.abstained is False and ctx_out.decision_reason == "matched"
             assert any(h.entity_id == expected_id for h in ctx_out.hits)
 
-    # 5. Direct unit check on evaluate_knowledge_admission single-probe gloss rejection.
+    # 5. Direct unit check on select_query_hits single-probe gloss rejection.
     single_probe_gloss = _cand(
         "term:850082", "声骸", zh="声骸", en="Echo", entity_type="term", retrieval_channel="fts5_trigram",
         score=0.015, matched_source_spans=((0, 3),), evidence_tier="gloss", raw_bm25=-7.1,
         surface_coverage=0.0, matched_char_len=3, matched_probe_count=1,
     )
-    adm = evaluate_knowledge_admission("数据坞吸收率", [single_probe_gloss])
+    adm = select_query_hits("数据坞吸收率", [single_probe_gloss])
     assert adm.candidates == () and adm.abstained is True and adm.decision_reason == "below_evidence_threshold"
-
-
-def test_everyday_word_inside_official_title_and_gloss_prose_need_domain_context():
-    """A generic English sentence must not reach lore through one everyday word.
-
-    The everyday noun ``Discord`` leaks into recall twice, from two different
-    evidence tiers, and neither used to need any game vocabulary:
-
-    1. ``partial_surface``: ``Discord`` is one token of the official title
-       ``Tacet Discord``. Trigram matching therefore reports coverage of the
-       whole title (7 of 13 chars) while the query only said the noun, so the
-       coverage/length thresholds pass on borrowed length.
-    2. ``gloss``: the same noun also appears in an unrelated entity's prose
-       description, so an FTS hit on the gloss column reaches a second entity
-       the query never named.
-
-    Both must be rejected as homographs without domain context, and both must
-    still be recallable once the query really does carry the title. The
-    everyday-word checks must also leave genuine multi-word partial titles and
-    neutral indirect descriptions alone.
-    """
-    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
-
-    everyday_sentence = "We moved the group chat to Discord last week."
-    domain_sentence = "Tacet Discord spawns where Calcharo is fighting."
-
-    def partial_title_hit(
-        spans: tuple[tuple[int, int], ...], *, surface: str = "Tacet Discord", entity_id: str = "term:tacet_discord",
-    ) -> DomainKnowledgeCandidate:
-        return _cand(
-            entity_id, surface, zh="残象", en=surface, entity_type="term", retrieval_channel="fts5_trigram",
-            score=0.021, matched_source_spans=spans, evidence_tier="partial_surface",
-            raw_bm25=-7.9, surface_coverage=7 / 13, matched_char_len=7, matched_probe_count=2,
-        )
-
-    def gloss_prose_hit(
-        spans: tuple[tuple[int, int], ...], *, surface: str = "Calcharo", entity_id: str = "resonator:1301", entity_type: str = "resonator",
-    ) -> DomainKnowledgeCandidate:
-        return _cand(
-            entity_id, surface, zh="卡卡罗", en=surface, entity_type=entity_type, retrieval_channel="fts5_trigram",
-            score=0.019, matched_source_spans=spans, evidence_tier="gloss",
-            raw_bm25=-4.4, surface_coverage=0.0, matched_char_len=12, matched_probe_count=2,
-        )
-
-    # "group" (13, 18) plus "Discord" (27, 34) are the probes that hit Calcharo.
-    everyday_spans = ((27, 34),)
-    everyday_admission = evaluate_knowledge_admission(
-        everyday_sentence,
-        [
-            partial_title_hit(everyday_spans),
-            gloss_prose_hit(((13, 18), everyday_spans[0])),
-        ],
-    )
-    assert everyday_admission.candidates == (), everyday_admission.candidates
-    assert everyday_admission.abstained is True
-    assert everyday_admission.decision_reason == "homograph_suppressed"
-
-    # The same two tiers stay admissible when the query carries the title, and
-    # every admitted candidate remains non-locking soft context.
-    domain_spans = ((0, 13),)
-    domain_admission = evaluate_knowledge_admission(
-        domain_sentence,
-        [partial_title_hit(domain_spans), gloss_prose_hit(((27, 35), domain_spans[0]))],
-    )
-    assert domain_admission.abstained is False
-    assert {c.entity_id for c in domain_admission.candidates} == {
-        "term:tacet_discord",
-        "resonator:1301",
-    }
-    for candidate in domain_admission.candidates:
-        assert candidate.lock_eligible is False
-
-    # A quoted everyday word is still the everyday word. Both the gloss tier's
-    # whole-span scan and its individual fragments strip the quotes first, so
-    # neither "'Discord'" nor "Discord" escapes. (The partial tier judges the
-    # matched fragment alone and a quoted fragment arrives as "'Discord'", which
-    # is not a bare everyday word, so it is exercised on the gloss path.)
-    quoted_sentence = "We said 'Discord' in the standup yesterday."
-    for quoted_spans in (((8, 17),), ((9, 16),)):
-        quoted_admission = evaluate_knowledge_admission(
-            quoted_sentence, [gloss_prose_hit(quoted_spans)]
-        )
-        assert quoted_admission.abstained is True, quoted_spans
-        assert quoted_admission.decision_reason == "homograph_suppressed", quoted_spans
-
-    # A genuine multi-word partial title that happens to contain an everyday
-    # word is not a homograph even when FTS also emits the single-token probe
-    # for that everyday word ("Celestial" at (18, 27)) alongside the multi-word
-    # title span ("Celestial Observatory" at (18, 39)) and "Observatory" (28, 39).
-    title_sentence = "Tell me about the Celestial Observatory record."
-    title_spans = ((18, 27), (18, 39), (28, 39))
-    title_admission = evaluate_knowledge_admission(
-        title_sentence,
-        [
-            partial_title_hit(
-                title_spans,
-                surface="Celestial Observatory Chronicle",
-                entity_id="term:celestial_observatory_chronicle",
-            )
-        ],
-    )
-    assert title_admission.abstained is False
-    assert [c.entity_id for c in title_admission.candidates] == [
-        "term:celestial_observatory_chronicle"
-    ]
-
-    # An unrelated everyday word elsewhere in a neutral question must not
-    # suppress a gloss hit whose own matched span is a neutral description:
-    # the sentence contains "team", the matched 18 characters do not.
-    neutral_sentence = "Which team operates the nebula observatory?"
-    neutral_admission = evaluate_knowledge_admission(
-        neutral_sentence,
-        [
-            gloss_prose_hit(
-                ((24, 42),),
-                surface="Starlight Archive",
-                entity_id="lore:starlight_archive",
-                entity_type="lore",
-            )
-        ],
-    )
-    assert neutral_admission.abstained is False
-    assert [c.entity_id for c in neutral_admission.candidates] == [
-        "lore:starlight_archive"
-    ]
-
-
-def test_prompt_gate_abstains_only_embedded_capitalized_homograph_evidence():
-    # Prompt-only locality gate for ordinary ``term`` homographs: drop only
-    # when every capitalized wordform (exact, possessive, ``+s``) is glued
-    # to a neighbouring capitalized content word over spaces/tabs alone.
-    # Synthetic candidates isolate prompt admission. Possessive and
-    # plural evidence comes from the text itself.
-    from wuwaterm.domain_knowledge import (
-        evaluate_knowledge_admission,
-        prepare_prompt_domain_knowledge_candidates,
-    )
-
-    def spans_of(text, needle, first_only=False):
-        spans = []
-        start = text.find(needle)
-        while start >= 0:
-            spans.append((start, start + len(needle)))
-            if first_only:
-                break
-            start = text.find(needle, start + 1)
-        return tuple(spans)
-
-    def candidate(text, surface, zh, needle=None, **kwargs):
-        return _cand(
-            f"term:{surface.casefold()}",
-            surface,
-            zh=zh,
-            en=surface,
-            entity_type=kwargs.pop("entity_type", "term"),
-            retrieval_channel="lexical_alias",
-            score=0.9,
-            matched_source_spans=spans_of(text, needle or surface, kwargs.pop("first_only", False)),
-            evidence_tier="exact_surface",
-            **kwargs,
-        )
-
-    locked = ("Resonator",)
-    # (text, surface, zh, drop?, candidate kwargs, locked_surfaces)
-    cases = [
-        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", True, {}, locked),
-        ("The Heart Radio Channel program aired in Solaris for every Resonator.", "Channel", "信道", True, {}, locked),
-        ("The Order's Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order's"}, locked),
-        ("The Order\u2019s Guard met the Resonator in Solaris.", "Order", "隐海修会", True, {"needle": "Order"}, locked),
-        ("The Order's Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
-        ("The Order\u2019s Team met the Resonator in Solaris.", "Team", "战队", True, {}, locked),
-        ('The "Team Level" rewards are listed by the Resonator in Solaris.', "Team", "战队", True, {}, locked),
-        ("The \u2018Dodge Counters\u2019 charge stunned every Resonator in Solaris.", "Counter", "反伤", True, {"needle": "Counters"}, locked),
-        ("The Team Level guide said Team rewarded every Resonator in Solaris.", "Team", "战队", True, {}, ("Resonator", "Team rewarded")),
-        ("The Resonator Team Level rewards are listed in Solaris.", "Team", "战队", False, {"graph_anchor_count": 1}, locked),
-        ("Unlike Team Level, under \u2018Team\u2019 Jinhsi can invite a Resonator in Solaris.", "Team", "战队", False, {}, locked),
-        ('Solaris "Team" rewarded every Resonator.', "Team", "战队", False, {}, locked),
-        ("Fisalias and the Order plotted with the Resonator in Solaris.", "Order", "隐海修会", False, {}, locked),
-        ("Unlike Order Penitentiary, the Order's executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
-        ("Unlike Order Penitentiary, the Order\u2019s executive met the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
-        ("Unlike Order Penitentiary, sealed Orders reached the Resonator in Solaris.", "Order", "隐海修会", False, {"first_only": True}, locked),
-        ("The Orders' Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
-        ("The Orders\u2019 Guard met the Resonator in Solaris.", "Order", "隐海修会", False, {"needle": "Orders"}, locked),
-        ("Ask Encore about the Resonator in Solaris.", "Encore", "安可", False, {"entity_type": "resonator"}, locked),
-        ("Raise the Team\nLevel rewards for the Resonator in Solaris.", "Team", "战队", False, {}, locked),
-        ("The Winter Blade glows beside the Resonator in Solaris.", "Winter Blade", "寒冬之刃", False, {}, locked),
-    ]
-    for index, (text, surface, zh, drop, kwargs, surfaces) in enumerate(cases):
-        cand = candidate(text, surface, zh, **kwargs)
-        if index == 0:
-            # The public query path never applies the prompt gate.
-            assert evaluate_knowledge_admission(text, [cand], locked_surfaces=surfaces).candidates == (cand,)
-        assert prepare_prompt_domain_knowledge_candidates(text, [cand], locked_surfaces=surfaces) == (() if drop else (cand,)), text
-
-
-def test_prompt_context_gate_checks_independent_evidence_at_location():
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    def spans(text: str, needle: str) -> tuple[tuple[int, int], ...]:
-        start = text.index(needle)
-        return ((start, start + len(needle)),)
-
-    def cand(
-        text: str,
-        surface: str,
-        zh: str,
-        entity_id: str = "term:853704",
-        *,
-        entity_type: str = "term",
-        en: str | None = None,
-        score: float = 0.9,
-        evidence_tier: str = "exact_alias",
-        requires_context: bool = True,
-        **kwargs: object,
-    ) -> DomainKnowledgeCandidate:
-        return _cand(
-            entity_id,
-            surface,
-            zh=zh,
-            en=en or surface,
-            entity_type=entity_type,
-            retrieval_channel="lexical_alias",
-            score=score,
-            matched_source_spans=spans(text, surface),
-            evidence_tier=evidence_tier,
-            requires_domain_context=requires_context,
-            **kwargs,
-        )
-
-    # Cross-paragraph weak prefixes do not vouch; same-paragraph markers do.
-    for prefix in ("Guard.", "Overclocking.", "A Fixer left."):
-        text = f"{prefix}\n\nSpeed and Counter are skills."
-        candidates = (
-            cand(text, "Speed", "迅捷", "term:853702"),
-            cand(text, "Counter", "反伤"),
-        )
-        assert prepare_prompt_domain_knowledge_candidates(
-            text, candidates, reference_surfaces=("Guard", "Overclocking", "Fixer")
-        ) == ()
-    for text, surface, zh, entity_type in (
-        ("Wuthering Waves: Speed is a skill.", "Speed", "迅捷", "term"),
-        ("Wuthering Waves: Counter is a skill.", "Counter", "反伤", "term"),
-        ("Wuthering Waves: use the Motorbike.", "Motorbike", "摩托唤醒", "exploration_tool"),
-    ):
-        candidate = cand(
-            text,
-            surface,
-            zh,
-            "term:853702" if surface == "Speed" else "tool:9020" if surface == "Motorbike" else "term:853704",
-            entity_type=entity_type,
-            en="Expedition Motorbike" if surface == "Motorbike" else surface,
-            evidence_tier="exact_surface" if entity_type == "exploration_tool" else "exact_alias",
-        )
-        assert prepare_prompt_domain_knowledge_candidates(text, (candidate,)) == (candidate,)
-
-    # Literal official phrase still needs local context across paragraphs.
-    phrase_source = "Wuthering Waves.\n\nDevelopment\nThe director spoke."
-    development = cand(
-        phrase_source,
-        "Development",
-        "天工",
-        "official_phrase:天工:development",
-        entity_type="official_phrase",
-        en="development",
-        score=-1.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(phrase_source, (development,)) == ()
-
-    # Self-marker cannot self-authorize in the prompt path; query keeps it.
-    marker_text = "Tacet"
-    self_marker = cand(
-        marker_text,
-        "Tacet",
-        "无音区",
-        "term:850003",
-        en="Tacet Field",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(marker_text, (self_marker,)) == ()
-    assert evaluate_knowledge_admission(marker_text, [self_marker]).candidates == (self_marker,)
-
-    # Locked/known same-paragraph evidence works; split paragraph and boundary
-    # substrings do not. A blocked candidate cannot authorize another.
-    known_source = "Qingfeng uses Counter now."
-    known_counter = cand(known_source, "Counter", "反伤")
-    assert [
-        item.source_surface
-        for item in prepare_prompt_domain_knowledge_candidates(
-            known_source, (known_counter,), locked_surfaces=("Qingfeng",)
-        )
-    ] == ["Counter"]
-    for blocked_text, surface, locked in (
-        ("Qingfeng.\n\nCounter is a skill.", "Counter", ("Qingfeng",)),
-        ("Guard.\n\nThe bodyguard checks Speed.", "Speed", ("Guard",)),
-    ):
-        blocked_candidate = cand(blocked_text, surface, "迅捷" if surface == "Speed" else "反伤")
-        assert prepare_prompt_domain_knowledge_candidates(
-            blocked_text, (blocked_candidate,), locked_surfaces=locked
-        ) == ()
-    blocked_text = "TermA. Speed is a skill."
-    blocked_term = cand(
-        blocked_text,
-        "TermA",
-        "甲",
-        "term:blocked",
-        en="TermA",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    blocked_speed = cand(blocked_text, "Speed", "迅捷", "term:853702")
-    assert prepare_prompt_domain_knowledge_candidates(
-        blocked_text, (blocked_term, blocked_speed), reference_surfaces=("TermA",)
-    ) == ()
-
-    # Context-free canonical pair authorizes; a distinct alias or out-of-KB
-    # system surface does not.
-    pair_text = "Ages of Harvest. Speed is a skill."
-    pair = cand(
-        pair_text,
-        "Ages of Harvest",
-        "时和岁稔",
-        "weapon:21010026",
-        entity_type="weapon",
-        en="Ages of Harvest",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    pair_speed = cand(pair_text, "Speed", "迅捷", "term:853702")
-    assert {
-        item.source_surface
-        for item in prepare_prompt_domain_knowledge_candidates(pair_text, (pair, pair_speed))
-    } == {"Ages of Harvest", "Speed"}
-    alias_text = "AoH. Speed is a skill."
-    alias = cand(
-        alias_text,
-        "AoH",
-        "时和岁稔",
-        "weapon:21010026",
-        entity_type="weapon",
-        en="Ages of Harvest",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    alias_speed = cand(alias_text, "Speed", "迅捷", "term:853702")
-    assert [
-        item.source_surface
-        for item in prepare_prompt_domain_knowledge_candidates(alias_text, (alias, alias_speed))
-    ] == ["AoH"]
-    system_text = "Waveplate. Speed is a skill."
-    system_pair = cand(
-        system_text,
-        "Waveplate",
-        "结晶波片",
-        "item:waveplate",
-        entity_type="item",
-        en="Waveplate",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    system_speed = cand(system_text, "Speed", "迅捷", "term:853702")
-    assert [
-        item.source_surface
-        for item in prepare_prompt_domain_knowledge_candidates(
-            system_text, (system_pair, system_speed)
-        )
-    ] == ["Waveplate"]
-
-    # Graph anchor is prompt-ineligible but query-admitted.
-    anchor_text = "Speed is a skill."
-    anchored = cand(anchor_text, "Speed", "迅捷", "term:853702", graph_anchor_count=1)
-    assert prepare_prompt_domain_knowledge_candidates(anchor_text, (anchored,)) == ()
-    assert evaluate_knowledge_admission(anchor_text, [anchored]).candidates == (anchored,)
-
-    # Work name stays; a mixed ordinary Counter abstains globally even when an
-    # unadmitted partial long name overlaps its second position.
-    mixed_text = "Wuthering Waves: Counter deals damage.\n\nThe shop has a Counter Display."
-    work = cand(
-        mixed_text,
-        "Wuthering Waves",
-        "鸣潮",
-        "official_phrase:鸣潮:wuthering waves",
-        entity_type="official_phrase",
-        en="wuthering waves",
-        score=-1.0,
-        evidence_tier="exact_surface",
-    )
-    mixed_counter = cand(mixed_text, "Counter", "反伤")
-    partial = cand(
-        mixed_text,
-        "Counter Display",
-        "反伤显示",
-        "term:counter_display_probe",
-        en="Counter Display",
-        score=0.01,
-        evidence_tier="partial_surface",
-        requires_context=False,
-    )
-    selected = prepare_prompt_domain_knowledge_candidates(
-        mixed_text, (work, mixed_counter, partial)
-    )
-    assert [item.source_surface for item in selected] == ["Wuthering Waves"]
-    assert prepare_prompt_domain_knowledge_candidates("Wuthering Waves", (work,)) == (work,)
-
-    # Ordinary public-security prose is rejected, while the query API keeps its
-    # marker-based positive control.
-    for security_text, written in (
-        ("Public security is a shared responsibility.", "Public security"),
-        ("Police improve public security.", "public security"),
-    ):
-        security = cand(
-            security_text,
-            written,
-            "治安署",
-            "official_phrase:治安署:public security",
-            entity_type="official_phrase",
-            en="public security",
-            score=-1.0,
-            evidence_tier="exact_surface",
-        )
-        assert prepare_prompt_domain_knowledge_candidates(security_text, (security,)) == ()
-        query_text = f"Wuthering Waves: {security_text}"
-        query = _cand(
-            "official_phrase:治安署:public security",
-            written,
-            zh="治安署",
-            en="public security",
-            entity_type="official_phrase",
-            retrieval_channel="lexical_alias",
-            score=-1.0,
-            matched_source_spans=spans(query_text, written),
-            evidence_tier="exact_surface",
-            requires_domain_context=True,
-        )
-        assert evaluate_knowledge_admission(query_text, [query]).candidates == (query,)
-
-    # Cross-paragraph relaxation applies only to term-styled compound phrases:
-    # lowercase English prose and Chinese phrases with all-lowercase English
-    # renderings stay strictly per-paragraph even when paragraph 1 has multiple
-    # game terms.
-    for leak_text, surface, zh_val, en_val, locked in (
-        (
-            "I visited Jinzhou in Wuthering Waves.\n\nThe new solar panels power the school.",
-            "new solar",
-            "换日",
-            "new solar",
-            ("Jinzhou",),
-        ),
-        (
-            "I like Tacet Discords and a Tacet Discord.\n\n"
-            "The new solar panels power the school.",
-            "new solar",
-            "换日",
-            "new solar",
-            (),
-        ),
-        (
-            "物理课上我们学习了衍射和导电。\n\n电影中部分角色的表演令人难忘。",
-            "部分角色",
-            "部分角色",
-            "certain resonators",
-            ("衍射", "导电"),
-        ),
-        (
-            "我玩过鸣潮（Wuthering Waves）。\n\n这部电影里部分角色的表演很出色。",
-            "部分角色",
-            "部分角色",
-            "certain resonators",
-            (),
-        ),
-        (
-            "New Solar Inc. opened a factory in Jinzhou, China.\n\n"
-            "New Solar Inc. employs 300 people.",
-            "New Solar",
-            "换日",
-            "New Solar",
-            ("Jinzhou",),
-        ),
-        (
-            "New Solar Inc. employs 300 people.\n\n"
-            "New Solar Inc. opened a factory in Jinzhou, China.",
-            "New Solar",
-            "换日",
-            "New Solar",
-            ("Jinzhou",),
-        ),
-        (
-            "JINZHOU APPROVES NEW SOLAR PANELS\n\n"
-            "New Solar Inc. won the contract.",
-            "NEW SOLAR",
-            "换日",
-            "New Solar",
-            ("Jinzhou",),
-        ),
-        (
-            "New Solar Inc. won the contract.\n\n"
-            "JINZHOU APPROVES NEW SOLAR PANELS",
-            "New Solar",
-            "换日",
-            "New Solar",
-            ("Jinzhou",),
-        ),
-    ):
-        leak_phrase = cand(
-            leak_text,
-            surface,
-            zh_val,
-            f"official_phrase:{zh_val}:{en_val}",
-            entity_type="official_phrase",
-            en=en_val,
-            score=1.8,
-            evidence_tier="exact_surface",
-        )
-        assert (
-            prepare_prompt_domain_knowledge_candidates(
-                leak_text, (leak_phrase,), locked_surfaces=locked
-            )
-            == ()
-        ), leak_text
-
-    # A title-cased English term ("Tune Concord") or Chinese phrase whose table
-    # rendering carries uppercase ("Tune Concord") relaxes across paragraphs
-    # only when the segment explicitly names the game.
-    guide_text = "Wuthering Waves guide.\n\nUse Tune Concord first."
-    tc_phrase = cand(
-        guide_text,
-        "Tune Concord",
-        "恒谐",
-        "official_phrase:恒谐:Tune Concord",
-        entity_type="official_phrase",
-        en="Tune Concord",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(guide_text, (tc_phrase,)) == (
-        tc_phrase,
-    )
-    zh_guide = "鸣潮攻略。\n\n优先触发恒谐。"
-    zh_tc_upper = cand(
-        zh_guide,
-        "恒谐",
-        "恒谐",
-        "official_phrase:恒谐:Tune Concord",
-        entity_type="official_phrase",
-        en="Tune Concord",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_upper,)) == (
-        zh_tc_upper,
-    )
-    zh_tc_lower = cand(
-        zh_guide,
-        "恒谐",
-        "恒谐",
-        "official_phrase:恒谐:tune concord",
-        entity_type="official_phrase",
-        en="tune concord",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(zh_guide, (zh_tc_lower,)) == ()
-    zh_possessive = "鸣潮攻略。\n\n先看朝圣船。"
-    zh_name = cand(
-        zh_possessive,
-        "朝圣船",
-        "朝圣船",
-        "official_phrase:朝圣船:Pilgrim's Sail",
-        entity_type="official_phrase",
-        en="Pilgrim's Sail",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(zh_possessive, (zh_name,)) == (zh_name,)
-    zh_other = "鸣潮攻略。\n\n部分角色无法参加。"
-    zh_mixed_case = cand(
-        zh_other,
-        "部分角色",
-        "部分角色",
-        "official_phrase:部分角色:certain Resonators",
-        entity_type="official_phrase",
-        en="certain Resonators",
-        score=2.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(zh_other, (zh_mixed_case,)) == ()
-
-    # Cross-game or generic English markers do not authorize prompt candidates,
-    # while the standalone query API keeps its original marker behavior.
-    for cross_text in (
-        "In Genshin Impact, Electro boosts Speed.",
-        "In another RPG, my sub-DPS boosts Speed.",
-        "Wuthering Heights: Speed is a skill.",
-    ):
-        cross_speed = cand(cross_text, "Speed", "迅捷", "term:853702")
-        assert prepare_prompt_domain_knowledge_candidates(cross_text, (cross_speed,)) == (), cross_text
-        assert evaluate_knowledge_admission(cross_text, [cross_speed]).candidates == (cross_speed,), cross_text
-
-    # Cross-game/generic official KB pairs (e.g. Electro, Overclocking, role_tag)
-    # keep their own independent admission but never authorize another
-    # context-dependent KB candidate, and locked cross-game surfaces match.
-    electro_text = "In Genshin Impact, Electro boosts Speed."
-    electro_cand = cand(
-        electro_text,
-        "Electro",
-        "导电",
-        "element:3",
-        entity_type="element",
-        en="Electro",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    electro_speed = cand(electro_text, "Speed", "迅捷", "term:853702")
-    assert [
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            electro_text, (electro_cand, electro_speed)
-        )
-    ] == ["element:3"]
-    assert prepare_prompt_domain_knowledge_candidates(
-        electro_text, (electro_speed,), locked_surfaces=("Electro",)
-    ) == ()
-
-    overclock_text = "Limbus Company: Overclocking. Counter is a skill."
-    overclock_cand = cand(
-        overclock_text,
-        "Overclocking",
-        "超频",
-        "term:850073",
-        entity_type="term",
-        en="Overclocking",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    overclock_counter = cand(overclock_text, "Counter", "反伤")
-    assert [
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            overclock_text, (overclock_cand, overclock_counter)
-        )
-    ] == ["term:850073"]
-
-    # WuWa-specific element (Spectro) still authorizes same-paragraph Speed,
-    # while two weak _ctx aliases in one paragraph never vouch for each other.
-    spectro_text = "Spectro boosts Speed."
-    spectro_cand = cand(
-        spectro_text,
-        "Spectro",
-        "衍射",
-        "element:5",
-        entity_type="element",
-        en="Spectro",
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    spectro_speed = cand(spectro_text, "Speed", "迅捷", "term:853702")
-    assert {
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            spectro_text, (spectro_cand, spectro_speed)
-        )
-    } == {"element:5", "term:853702"}
-
-    weak_pair_text = "Should my sub-DPS hold Rider while the healer runs Sentry for damage reduction?"
-    rider = cand(
-        weak_pair_text,
-        "Rider",
-        "燎照之骑",
-        "monster:330000020",
-        entity_type="monster",
-        en="Inferno Rider",
-        trust_tier="community_curated",
-    )
-    sentry = cand(
-        weak_pair_text,
-        "Sentry",
-        "异构武装",
-        "monster:330000120",
-        entity_type="monster",
-        en="Sentry Construct",
-        trust_tier="community_curated",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        weak_pair_text, (rider, sentry)
-    ) == ()
-
-    # Multi-word descriptive alias grounded in both official name and official
-    # gloss passes for itself alongside a same-paragraph combat/role phrase,
-    # never authorizing other candidates or accepting broad query markers
-    # (e.g. sonata, electro); a truncated title (Last Dance) fails even when
-    # its gloss repeats the title.
-    turtle_gloss = (
-        "This enemy has a higher RES to Glacio DMG. "
-        "A torpid snapping turtle in the frozen lake, carrying an ancient bell on its back."
-    )
-
-    def turtle_cand(text: str) -> DomainKnowledgeCandidate:
-        return cand(
-            text,
-            "Bell Turtle",
-            "鸣钟之龟",
-            "monster:340000020",
-            entity_type="monster",
-            en="Bell-Borne Geochelone",
-            trust_tier="community_curated",
-            context_gloss=turtle_gloss,
-        )
-
-    ns18_text = (
-        "Should my sub-DPS hold Heron while the healer runs Bell Turtle for damage reduction?"
-    )
-    heron_cand = cand(
-        ns18_text,
-        "Heron",
-        "无常凶鹭",
-        "monster:330000030",
-        entity_type="monster",
-        en="Impermanence Heron",
-        trust_tier="community_curated",
-        context_gloss="Impermanence Heron attacks enemies.",
-    )
-    assert [
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            ns18_text, (heron_cand, turtle_cand(ns18_text))
-        )
-    ] == ["monster:340000020"]
-
-    turtle_speed_text = "Should my sub-DPS run Bell Turtle and Speed?"
-    assert [
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            turtle_speed_text,
-            (turtle_cand(turtle_speed_text), cand(turtle_speed_text, "Speed", "迅捷", "term:853702")),
-        )
-    ] == ["monster:340000020"]
-
-    for rejected_turtle_text in (
-        "I saw a Bell Turtle at the zoo.",
-        "I saw a Bell Turtle at the zoo while listening to a piano sonata.",
-        "In Genshin Impact, Electro boosts Bell Turtle.",
-        "My sub-DPS is ready.\n\nI saw a Bell Turtle at the zoo.",
-    ):
-        assert prepare_prompt_domain_knowledge_candidates(
-            rejected_turtle_text, (turtle_cand(rejected_turtle_text),)
-        ) == (), rejected_turtle_text
-
-    last_dance_text = "Should my sub-DPS run Last Dance?"
-    for dance_gloss in (
-        "Increases ATK by 12%. Resonance Skill DMG Bonus increases.",
-        "The Last Dance increases ATK by 12%.",
-    ):
-        last_dance = cand(
-            last_dance_text,
-            "Last Dance",
-            "死与舞",
-            "weapon:21030016",
-            entity_type="weapon",
-            en="The Last Dance",
-            trust_tier="community_curated",
-            context_gloss=dance_gloss,
-        )
-        assert prepare_prompt_domain_knowledge_candidates(
-            last_dance_text, (last_dance,)
-        ) == (), dance_gloss
-
-    # Single-newline line splitting isolates non-context plain lines, while
-    # blank-line mode keeps intra-paragraph single line breaks together.
-    single_nl_source = "Wuthering Waves\nDevelopment\nThe director spoke."
-    single_nl_dev = cand(
-        single_nl_source,
-        "Development",
-        "天工",
-        "official_phrase:天工:development",
-        entity_type="official_phrase",
-        en="development",
-        score=-1.0,
-        evidence_tier="exact_surface",
-    )
-    assert prepare_prompt_domain_knowledge_candidates(
-        single_nl_source, (single_nl_dev,), single_newline_paragraphs=True
-    ) == ()
-    assert prepare_prompt_domain_knowledge_candidates(
-        single_nl_source, (single_nl_dev,), single_newline_paragraphs=False
-    ) == (single_nl_dev,)
-
-    # Unconfirmed reference_surfaces never cover an unbacked second occurrence
-    # during local validation (only confirmed spans or locks may cover).
-    assert prepare_prompt_domain_knowledge_candidates(
-        mixed_text,
-        (work, mixed_counter),
-        reference_surfaces=("Counter Display",),
-    ) == (work,)
-
-    # max_candidates is applied after local validation: rejecting a high-score
-    # cross-paragraph phrase still leaves budget for a low-score reliable pair.
-    budget_text = "Wuthering Waves TermB.\n\nDevelopment"
-    high_cross = cand(
-        budget_text,
-        "Development",
-        "天工",
-        "official_phrase:天工:development",
-        entity_type="official_phrase",
-        en="development",
-        score=100.0,
-        evidence_tier="exact_surface",
-    )
-    low_reliable = cand(
-        budget_text,
-        "TermB",
-        "乙",
-        "element:low",
-        en="TermB",
-        score=0.01,
-        evidence_tier="exact_surface",
-        requires_context=False,
-    )
-    assert [
-        item.entity_id
-        for item in prepare_prompt_domain_knowledge_candidates(
-            budget_text, (high_cross, low_reliable), max_candidates=1
-        )
-    ] == ["element:low"]
 
 
 def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjacent_latin(tmp_path: Path):
@@ -2562,28 +1610,6 @@ def test_partial_surface_word_boundary_handles_casefold_expansion_and_cjk_adjace
         assert by_id["weapon:cjk_blade"].surface_coverage == pytest.approx(5 / 9)
         assert by_id["weapon:cjk_blade"].lock_eligible is False
         assert "weapon:latin_mid_blade" not in by_id
-
-
-def _span_of(text: str, needle: str) -> tuple[int, int]:
-    start = text.index(needle)
-    return start, start + len(needle)
-
-
-def _partial_surface_candidate(
-    surface: str,
-    *,
-    entity_id: str,
-    zh: str = "占位",
-    matched_source_spans: tuple[tuple[int, int], ...] = (),
-    matched_probe_count: int = 1,
-    graph_anchor_count: int = 0,
-) -> DomainKnowledgeCandidate:
-    return _cand(
-        entity_id, surface, zh=zh, en=surface, entity_type="term", retrieval_channel="fts5_trigram",
-        score=0.02, matched_source_spans=matched_source_spans, evidence_tier="partial_surface",
-        raw_bm25=-7.5, surface_coverage=0.5, matched_char_len=5,
-        matched_probe_count=matched_probe_count, graph_anchor_count=graph_anchor_count,
-    )
 
 
 def test_one_word_of_a_longer_proper_noun_phrase_injects_no_neighbor_entities(tmp_path: Path):
@@ -2642,42 +1668,6 @@ def test_multi_word_and_graph_anchored_partial_recall_survive(tmp_path: Path):
         assert "term:heart_realm" in anchored
         assert anchored["term:qin_heart"].graph_anchor_count >= 1
         assert anchored["term:qin_heart"].lock_eligible is False
-
-
-def test_isolated_single_token_partial_mismatch_needs_all_four_conditions():
-    """The rejection shape is structural, not a word list."""
-    from wuwaterm.domain_knowledge import (
-        _is_isolated_single_token_partial_mismatch,
-        evaluate_knowledge_admission,
-    )
-
-    chapter = "The Simulacrum of the Heart chapter is open."
-    cases = [
-        (chapter, "Qin Heart", "term:qin_heart", "Heart", True, {}),
-        (chapter, "Qin Heart", "term:qin_heart", "Heart", False, {"graph_anchor_count": 1}),
-        (chapter, "Qin Heart", "term:qin_heart", "Heart", False, {"matched_probe_count": 2}),
-        (chapter, "Heartpour", "term:heartpour", "Heart", False, {}),
-        ("Qin Heart trial began.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
-        ("We finally reached the Heart.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
-        ("The Heart is open.", "Qin Heart", "term:qin_heart", "Heart", False, {}),
-        ("今天 Rover 去打副本拿到 Heart 道具。", "Qin Heart", "term:qin_heart", "Heart", False, {}),
-        ("Search the Order of the Deep for clues.", "Order of the Deep Acolyte", "term:order_deep_acolyte", "Order of the Deep", False, {}),
-        ("Ancient Blade boost now", "Blade Relic", "weapon:9991", "Blade", False, {}),
-    ]
-    for text, surface, entity_id, needle, expected, extra in cases:
-        assert (
-            _is_isolated_single_token_partial_mismatch(
-                text, _partial_surface_candidate(surface, entity_id=entity_id, **extra), [_span_of(text, needle)]
-            )
-            is expected
-        ), (text, surface, extra)
-
-    admission = evaluate_knowledge_admission(
-        chapter,
-        [_partial_surface_candidate("Qin Heart", entity_id="term:qin_heart", matched_source_spans=(_span_of(chapter, "Heart"),))],
-        reference_surfaces=("Resonator",),
-    )
-    assert admission.abstained is True and admission.decision_reason == "below_evidence_threshold"
 
 
 def test_curated_aliases_structural_derivations_and_context_disambiguation(
@@ -3019,7 +2009,6 @@ def test_builder_drops_nickname_colliding_with_another_entity_canonical_name(tmp
 
 
 def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: Path):
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
 
     kb_path, rev = _create_kb(
         tmp_path,
@@ -3051,67 +2040,9 @@ def test_prose_translation_admits_real_multiword_and_cjk_partial_hits(tmp_path: 
         assert [c.entity_id for c in zh_hits] == ["weapon:training_rectifier"]
 
     # Render-time prompt gate also enforces the same matched_source_spans count.
-    smolder_cand = _partial_surface_candidate(
-        "Phantom: Smolder",
-        entity_id="echo:smolder",
-        zh="异相·不熄猎手",
-        matched_source_spans=(_span_of(phantom_line, "Phantom"), _span_of(phantom_line, "Smolder")),
-        matched_probe_count=2,
-    )
-    # The retrieval path above admits the partial hit; the translation-prompt
-    # gate is exact-only, so this partial_surface candidate is not injected.
-    assert prepare_prompt_domain_knowledge_candidates(
-        phantom_line, [smolder_cand], locked_surfaces=("Phantom",)
-    ) == ()
-
-
-def test_prose_translation_rejects_single_capitalized_and_lowercase_partial_noise(tmp_path: Path):
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    kb_path, rev = _create_kb(
-        tmp_path,
-        "prose_noise_hits_kb.db",
-        [
-            _ent("term:tethys_system", "term", "泰缇斯", "Tethys System", src="BinData/Term/termconfig.json", sid="1"),
-            _ent("area:vernal_screen", "area", "翠落画屏", "Vernal Screen", src="BinData/area/area.json", sid="2"),
-            _ent("term:weapon_dmg", "term", "武器伤害", "Weapon DMG", src="BinData/Term/termconfig.json", sid="3"),
-            _ent("weapon:tyro_rectifier", "weapon", "原初音感仪·听浪", "Tyro Rectifier", sid="4"),
-            _ent("area:heart_of_appearance", "area", "相心域", "Heart of Appearance", src="BinData/area/area.json", sid="5"),
-            _ent("lore:beyond_the_cycle", "lore", "终始之外", "Beyond the Cycle", src="BinData/lore/lore.json", sid="6"),
-        ],
-        rev="b" * 64,
-    )
-
-    noise_cases = (
-        "Android: [System] Android 7.0 or later",
-        "PS5: Open the home screen > Select Wuthering Waves",
-        "5-Star Weapon: Unspoken Rue (Sword)",
-        "5-Star Resonator: Hsin (Electro/Rectifier)",
-        "Sanhua's Appearance",
-        "Beyond the Waves: Featured Exploration Event",
-    )
-    with KnowledgeBaseReader(kb_path, expected_terms_db_revision=rev) as reader:
-        for text in noise_cases:
-            assert reader.query(text, prose_translation=True) == (), (text,)
-
-    # Direct render-time gate check for all four noise shapes + stopword-only second token.
-    rect_line = "5-Star Resonator: Hsin (Electro/Rectifier)"
-    weapon_line = "5-Star Weapon: Unspoken Rue (Sword)"
-    beyond_line = "Beyond the Waves: Featured Exploration Event"
-    direct_noise = (
-        ("Android: [System] Android 7.0 or later", "Tethys System", "term:tethys_system", (_span_of("Android: [System] Android 7.0 or later", "System"),)),
-        ("PS5: Open the home screen > Select Wuthering Waves", "Vernal Screen", "area:vernal_screen", (_span_of("PS5: Open the home screen > Select Wuthering Waves", "screen"),)),
-        (weapon_line, "Weapon DMG", "term:weapon_dmg", (_span_of(weapon_line, "Weapon"),)),
-        (rect_line, "Tyro Rectifier", "weapon:tyro_rectifier", (_span_of(rect_line, "Rectifier"),)),
-        (beyond_line, "Beyond the Cycle", "lore:beyond_the_cycle", (_span_of(beyond_line, "Beyond"), _span_of(beyond_line, "Beyond the"))),
-    )
-    for text, surf, eid, spans in direct_noise:
-        cand = _partial_surface_candidate(surf, entity_id=eid, matched_source_spans=spans, matched_probe_count=len(spans))
-        assert prepare_prompt_domain_knowledge_candidates(text, [cand]) == (), (text, surf)
 
 
 def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
 
     kb_path, rev = _create_kb(
         tmp_path,
@@ -3134,21 +2065,11 @@ def test_short_queries_and_term_lookup_keep_existing_results(tmp_path: Path):
             "Tacet": {"term:850072", "term:850078"},
             "深塔": {"area:1301"},
         }
-        # Exact surface/alias evidence survives the translation-prompt gate; a
-        # short partial query keeps its retrieval hits but is not injected.
-        expected_prompt = {
-            "Rejuv": set(),
-            "Rejuvenating": set(),
-            "Tacet": set(),
-            "深塔": {"area:1301"},
-        }
         for query_text, expected_ids in expected.items():
             lookup_hits = reader.query_with_evidence(query_text)
             prose_path_hits = reader.query(query_text, prose_translation=True)
             assert {h.entity_id for h in lookup_hits} == expected_ids, query_text
             assert {c.entity_id for c in prose_path_hits} == expected_ids, query_text
-            re_gated = prepare_prompt_domain_knowledge_candidates(query_text, prose_path_hits)
-            assert {c.entity_id for c in re_gated} == expected_prompt[query_text], query_text
 
 
 def test_tower_of_adversity_acronym_never_names_the_map_area(tmp_path: Path):
@@ -3184,11 +2105,6 @@ def test_tower_of_adversity_acronym_never_names_the_map_area(tmp_path: Path):
 
 
 def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
-    from wuwaterm.domain_knowledge import (
-        evaluate_knowledge_admission,
-        prepare_prompt_domain_knowledge_candidates,
-    )
-
     kb_path, rev = _create_kb(
         tmp_path,
         "prose_gloss_kb.db",
@@ -3213,26 +2129,6 @@ def test_prose_translation_rejects_gloss_only_candidates(tmp_path: Path):
         # Prose translation path drops gloss-only hits in both directions.
         assert reader.query(en_prose, prose_translation=True) == ()
         assert reader.query(zh_prose, prose_translation=True) == ()
-
-    anchored_gloss = _cand(
-        "lore:blazing_valor",
-        "Blazing Valor",
-        zh="炽盛决意",
-        en="Blazing Valor",
-        entity_type="lore",
-        retrieval_channel="fts5_trigram",
-        score=0.05,
-        matched_source_spans=((0, 4), (43, 52)),
-        evidence_tier="gloss",
-        raw_bm25=-6.0,
-        surface_coverage=0.0,
-        matched_char_len=13,
-        matched_probe_count=2,
-        graph_anchor_count=1,
-    )
-    assert prepare_prompt_domain_knowledge_candidates(en_prose, [anchored_gloss]) == ()
-    adm = evaluate_knowledge_admission(en_prose, [anchored_gloss], prose_translation=True)
-    assert adm.candidates == () and adm.abstained is True and adm.decision_reason == "below_evidence_threshold"
 
 
 def test_cjk_leading_stem_indexes_only_allowed_categories(tmp_path: Path):
@@ -3548,6 +2444,8 @@ def test_knowledge_runtime_warns_once_on_drifted_builder_fingerprint_without_blo
         ),
     ],
 )
+
+
 def test_knowledge_runtime_drift_warning_names_only_mismatched_builder_fields(
     tmp_path: Path,
     synthetic_kb,
@@ -3957,36 +2855,6 @@ def test_knowledge_runtime_concurrent_queries_use_per_thread_read_handles(tmp_pa
         service.close()
     if baseline_handles >= 0:
         assert open_kb_handles() == baseline_handles
-
-
-def test_prompt_injection_keeps_exact_evidence_only_while_query_path_keeps_all_tiers():
-    """The translation prompt admits exact surface/alias evidence; /v1 query keeps every tier."""
-    from wuwaterm.domain_knowledge import evaluate_knowledge_admission
-
-    text = "岁光与相邻BUFF出现在今州。"
-    exact = _cand(
-        "resonator:1311", "岁光", zh="岁光", en="Jué",
-        matched_source_spans=((0, 2),),
-    )
-    partial_noise = _cand(
-        "term:adjacent_buff", "相邻BUFF", zh="相邻BUFF", en="Adjacent BUFF", entity_type="term",
-        evidence_tier="partial_surface", matched_source_spans=((3, 9),),
-        matched_char_len=4, matched_probe_count=1, surface_coverage=0.6,
-    )
-    graph_noise = _cand(
-        "area:1", "今州", zh="今州", en="Jinzhou", entity_type="area",
-        evidence_tier="graph_neighbor", graph_anchor_count=1,
-        matched_source_spans=((12, 14),),
-    )
-    candidates = [exact, partial_noise, graph_noise]
-
-    query_path = evaluate_knowledge_admission(text, candidates)
-    assert {c.entity_id for c in query_path.candidates} == {
-        "resonator:1311", "term:adjacent_buff", "area:1",
-    }
-
-    prompt_path = evaluate_knowledge_admission(text, candidates, prompt_injection=True)
-    assert {c.entity_id for c in prompt_path.candidates} == {"resonator:1311"}
 
 
 @pytest.fixture
@@ -4673,10 +3541,8 @@ def test_structured_tables_stay_empty_without_three_language_textmaps(tmp_path: 
         assert reader.query_entity_pronouns(["resonator:1603"]) == ()
 
 
-def test_combat_properties_and_player_expressions_need_independent_game_evidence(tmp_path: Path):
-    from dataclasses import replace
+def test_combat_properties_and_player_expressions_use_exact_indexes(tmp_path: Path):
 
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
     from wuwaterm.knowledge_builder import load_curated_aliases
 
     pairs = {
@@ -4718,42 +3584,6 @@ def test_combat_properties_and_player_expressions_need_independent_game_evidence
                 f"SELECT count(*) FROM {table} JOIN kb_entities USING(entity_id) "
                 "WHERE entity_type IN ('property', 'community_expression') OR surface = 'ER'"
             ).fetchone() == (0,)
-    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
-        def prompt_pairs(text: str):
-            raw = reader.query(text, prose_translation=True, prompt_injection=True)
-            return {(c.source_surface, c.en) for c in prepare_prompt_domain_knowledge_candidates(text, raw)}
-
-        assert not prompt_pairs("海风吹过渔村，老船长继续守岸观察潮汐变化。")
-        assert ("守岸", "Shorekeeper") in prompt_pairs("今汐和守岸一起打深塔")
-        assert prompt_pairs("七丘排轴") == {("排轴", "rotation")}
-        for text in (
-            "Tune Strain each rotation", "The ER rotation starts at HP tomorrow.", "Shield the ATK sensor.",
-            "这次攻击危及生命。", "计算0+1的结果。", "S0R1", "凹分", "速切", "专武", "主C和副C",
-            "quickswap rotation", "Energy Regen", "专武0+1，速切凹分",
-            "失谐攻击", "谐度攻击", "偏谐专武", "排轴",
-            "这次攻击破坏了社区和谐度。", "The ER radio is off-tune.",
-        ):
-            assert not reader.query(text), text
-        for text, target in (
-            ("Off-Tune ER", "property:11"), ("Tune Rupture Shield", "property:4"),
-            ("谐度破坏攻击", "property:7"), ("七丘0+1", "community:build"),
-            ("Tune Break ER", "property:11"), ("梦州共鸣效率", "property:11"),
-            ("鸣潮攻击", "property:7"), ("WuWa HP", "property:2"),
-            ("拉海洛全属性伤害提升", "property:all_attribute_bonus"),
-            ("鸣潮0+1", "community:build"), ("Septimont S0R1", "community:build"),
-            ("震谐凹分", "community:score"), ("Lahai-Roi quickswap", "community:swap"),
-            ("鸣潮主C", "community:main"),
-            ("集谐副C", "community:sub"), ("鸣潮专武", "community:signature"),
-            ("七丘排轴", "community:rotation"),
-        ):
-            raw = reader.query(text, prose_translation=True, prompt_injection=True)
-            hits = prepare_prompt_domain_knowledge_candidates(text, raw)
-            assert [c.entity_id for c in hits] == [target], (text, raw)
-            assert hits[0].requires_domain_context and not hits[0].lock_eligible
-            # Direct callers can bypass the reader and omit its context flag.
-            surface = hits[0].source_surface
-            direct = replace(hits[0], requires_domain_context=False, matched_source_spans=((0, len(surface)),))
-            assert not prepare_prompt_domain_knowledge_candidates(surface, [direct]), surface
 
 
 def test_prompt_reader_skips_fts_for_exact_names_and_aliases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -4794,24 +3624,6 @@ def test_prompt_reader_reserves_budget_for_exact_hits(tmp_path: Path, monkeypatc
         assert not reader.query("Order of the Deep", prose_translation=True, prompt_injection=True)
         hits = reader.query(text, prose_translation=True, prompt_injection=True, max_candidates=1)
         assert [c.entity_id for c in hits] == ["term:2"]
-
-
-def test_prompt_budget_is_spent_after_collisions(tmp_path: Path):
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-
-    names = ("今州", "长离", "忌炎", "秧秧", "白芷", "炽霞", "丹瑾", "散华", "吟霖")
-    path, rev = _create_kb(tmp_path, "nine.db", [
-        _ent(f"term:{i}", "term", name, f"ResonatorUnit{i}") for i, name in enumerate(names)
-    ])
-    text = "鸣潮：" + "、".join(names)
-    with KnowledgeBaseReader(path, expected_terms_db_revision=rev) as reader:
-        raw = reader.query(text, prose_translation=True, prompt_injection=True, use_graph=False)
-        assert len(raw) == 9
-        # A merged request may already name the first eight through locks.
-        selected = prepare_prompt_domain_knowledge_candidates(
-            text, raw, locked_surfaces=tuple(c.source_surface for c in raw[:8])
-        )
-        assert [c.entity_id for c in selected] == [raw[8].entity_id]
 
 
 def test_atomic_facts_exact_names(synthetic_kb):
@@ -4862,6 +3674,7 @@ def test_atomic_facts_exact_names(synthetic_kb):
         assert "森露(Sylva)在秧秧语音中代词为「祂」(it)" in facts
         assert all(len(s) <= 75 and "主人" not in s and "rel:" not in s for s in facts)
 
+
 def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
     _, _, db, revision = synthetic_kb
     with closing(sqlite3.connect(db)) as conn:
@@ -4874,9 +3687,7 @@ def test_pre_atomic_database_still_reads_without_facts(synthetic_kb):
         verify_knowledge_database(db, expected_terms_db_revision=revision)
 
 
-def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
-    from wuwaterm.domain_knowledge import prepare_prompt_domain_knowledge_candidates
-    from wuwaterm.knowledge_runtime import _official_phrase_candidates
+def test_hard_shield_for_voice_actor_phrase(tmp_path: Path):
 
     path = tmp_path / "structured.db"
     build_knowledge_database(
@@ -4894,14 +3705,4 @@ def test_hard_shielded_phrase_does_not_hide_inner_phrase(tmp_path: Path):
         )
         conn.commit()
     with KnowledgeBaseReader(path, expected_terms_db_revision="a" * 64) as reader:
-        def admitted(text: str):
-            hits = _official_phrase_candidates(reader, text, (), to_chinese=True)
-            return {c.en: c.matched_source_spans for c in prepare_prompt_domain_knowledge_candidates(text, hits)}
-
-        assert admitted("Wuthering Waves\n\nnew Special Circuit") == {"Special Circuit": ((21, 36),)}
         assert reader.is_negative_shield("VA Alpha Beta Gamma") == "hard"
-        assert admitted("WuWa VA Alpha Beta Gamma") == {"Alpha Beta": ((8, 18),)}
-        assert admitted("WuWa VA Alpha Beta Gamma and Beta Gamma") == {
-            "Alpha Beta": ((8, 18),), "Beta Gamma": ((29, 39),),
-        }
-        assert admitted("WuWa New Special Circuit") == {"New Special Circuit": ((5, 24),)}

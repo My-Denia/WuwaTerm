@@ -1,9 +1,4 @@
-"""Ambiguous one-character name mentions (MY-18 B2a).
-
-The translation path leaves an ``ambiguous_mention`` occurrence alone: never a
-lock, never a reference. review-v2 evaluates request-local evidence for it with
-``single_char_context`` under the opt-in ``ambiguous-mention-v1`` feature.
-"""
+"""Review evidence for ambiguous one-character name mentions."""
 
 from __future__ import annotations
 
@@ -25,56 +20,7 @@ from wuwaterm.single_char_context import (
     RequestContextIndex,
     evaluate_ambiguous_mention,
 )
-from wuwaterm.term_preparation import (
-    PreparedTerms,
-    _paragraph_spans,
-    _paragraphs_with_official_terms,
-    prepare_term_segment,
-)
-
-PREFIX = "__WUWA_TERM_0123456789abcdef_"
-
-LOCKABLE = (
-    ("共鸣者", ("共鸣者", "Resonator")),
-    ("心月狐", ("心月狐", "Hsin the Moon Fox")),
-    ("今汐", ("今汐", "Jinhsi")),
-    ("声骸", ("声骸", "Echo")),
-    ("心", ("心", "Hsin")),
-    ("椿", ("椿", "Camellya")),
-)
-CATEGORIES = {
-    "共鸣者": "core_term",
-    "心月狐": "resonator",
-    "今汐": "resonator",
-    "声骸": "core_term",
-    "心": "resonator",
-    "椿": "resonator",
-}
-DIRECT_TEXT = "心很重要。\n\n心加入队伍，今汐和椿姐也在。\n\n她的心很痛，红椿蕊开了。"
-
-
-def _prepare(
-    text: str,
-    *,
-    to_chinese: bool | None = False,
-    lockable=LOCKABLE,
-    categories=CATEGORIES,
-    reference_only: frozenset[str] = frozenset(),
-    context_gated_reference_only: frozenset[str] = frozenset(),
-) -> PreparedTerms:
-    return prepare_term_segment(
-        text,
-        lockable=lockable,
-        context_text=text,
-        context_offset=0,
-        categories=categories if to_chinese is not None else {},
-        reference_only=reference_only,
-        to_chinese=to_chinese,
-        allow_plural_inflection=False,
-        nfkc_spellings=frozenset(),
-        placeholder_prefix=PREFIX,
-        context_gated_reference_only=context_gated_reference_only,
-    )
+from wuwaterm.text_spans import paragraph_spans
 
 
 def _assert_kind(text: str, start: int, expected: str = SINGLE_CHAR_AMBIGUOUS_MENTION) -> None:
@@ -89,7 +35,7 @@ def _jinhsi_evidence(text: str):
 def _evaluate(text: str, start: int, *, entities=(), paragraphs=None, source=None, en="Camellya"):
     index = RequestContextIndex(
         text,
-        paragraphs=paragraphs if paragraphs is not None else _paragraph_spans(text),
+        paragraphs=paragraphs if paragraphs is not None else paragraph_spans(text),
         entities=entities,
     )
     return evaluate_ambiguous_mention(
@@ -103,83 +49,12 @@ def _entity(text: str, surface: str, category: str, en: str, *, nth: int = 0) ->
         start = text.index(surface, start + 1)
     return ContextEntity(start, start + len(surface), surface, surface, en, category)
 
-
-# fmt: on
-
-
-# ---------------------------------------------------------------------------
-# I1: never a lock, never a reference, never evidence for locking or gating.
-# ---------------------------------------------------------------------------
-
-
-def test_ambiguous_mentions_are_never_locked_or_references():
-    """I1: ambiguous occurrences stay raw text in every direction."""
-    ambiguous = {0, 16, 25, 30}
-    for start in ambiguous:
-        _assert_kind(DIRECT_TEXT, start)
-    for to_chinese in (False, True):
-        prepared = _prepare(DIRECT_TEXT, to_chinese=to_chinese)
-        referenced = {occ.start for ref in prepared.references for occ in ref.occurrences}
-        assert not referenced & ambiguous
-        for surface in ("心很重要", "椿姐", "她的心很痛", "红椿蕊"):
-            assert surface in prepared.locked_text
-
-
-def test_ambiguous_mention_still_counts_as_unadmitted_for_selective_locking():
-    """I1: B1b's raw_other_count counts an ambiguous mention."""
-    text = "欢迎椿来到这里，今汐和椿姐也在。"
-    prepared = _prepare(text)
-    # 欢迎椿 is locked exactly as before because 椿姐 is still an unadmitted
-    # raw occurrence; 椿姐 itself keeps its raw character.
-    assert [lock[1:] for lock in prepared.locks] == [("椿", "Camellya")]
-    assert prepared.locked_text == f"欢迎{PREFIX}0000__来到这里，今汐和椿姐也在。"
-    assert [ref.source for ref in prepared.references] == ["今汐"]
-
-
-def test_ambiguous_mention_is_not_official_paragraph_evidence():
-    """I1: an ambiguous mention does not open derived gating."""
-    lockable = (*LOCKABLE, ("教学楼", ("学部教学楼", "Academia Hall")))
-    categories = {**CATEGORIES, "教学楼": "location"}
-    text = "0+1 椿姐 S0R1，教学楼很旧。\n\n欢迎椿。"
-    gated = frozenset({"教学楼"})
-    prepared = _prepare(
-        text,
-        lockable=lockable,
-        categories=categories,
-        reference_only=gated,
-        context_gated_reference_only=gated,
-    )
-    assert "教学楼" not in {ref.source for ref in prepared.references}
-    paragraphs = _paragraph_spans(text)
-    evidence = _paragraphs_with_official_terms(
-        text,
-        paragraphs,
-        lockable=lockable,
-        categories=categories,
-        reference_only=gated,
-        allow_plural_inflection=False,
-        nfkc_spellings=frozenset(),
-    )
-    assert evidence.derived == evidence.dictionary_soft_casing == frozenset({1})
-
-
-# ---------------------------------------------------------------------------
-# I4, I5, I6 (I4's import boundary is guarded by check_architecture_boundaries)
-# ---------------------------------------------------------------------------
-
-
 @pytest.mark.parametrize("text", ["红椿·蕾", "香椿拌豆腐", "红椿·蕾和香椿拌豆腐"])
 def test_middle_dot_and_compound_words_stay_ordinary(text):
     """I6: 红椿·蕾 and 香椿拌豆腐 are ordinary words, never ambiguous mentions."""
     for position, char in enumerate(text):
         if char == "椿":
             _assert_kind(text, position, SINGLE_CHAR_ORDINARY_WORD)
-    for to_chinese in (False, True):
-        prepared = _prepare(text, to_chinese=to_chinese)
-        assert prepared.locks == ()
-        assert "椿" not in {ref.source for ref in prepared.references}
-
-
 # ---------------------------------------------------------------------------
 # Evidence kinds and the threshold.
 # ---------------------------------------------------------------------------

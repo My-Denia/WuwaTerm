@@ -75,15 +75,12 @@ from .structural_checks import (
 )
 from .term_matching import (
     CASE_VARIANT_CATEGORIES as CASE_VARIANT_CATEGORIES,
-    ReferenceCandidates,
     GlossaryReference,
     UnifiedLexiconScanner,
     exact_lockable_sources as exact_lockable_sources,
     select_term_spans as select_term_spans,
 )
 from .term_preparation import (
-    CONTEXTUAL_REFERENCE_CATEGORIES as CONTEXTUAL_REFERENCE_CATEGORIES,
-    TermOccurrence as TermOccurrence,
     TermReference as TermReference,
     new_placeholder_prefix,
     prepare_protected_terms,
@@ -794,17 +791,11 @@ class SentenceTranslator:
         bundle = self._lockable_bundle()
         prepared = prepare_term_segment(
             text,
-            lockable=bundle.eligible_lockable,
-            context_text=text,
-            context_offset=0,
-            categories={},
             reference_only=bundle.reference_only_sources,
-            to_chinese=None,
             allow_plural_inflection=allow_plural_inflection,
             nfkc_spellings=bundle.nfkc_spellings if allow_nfkc_spelling else frozenset(),
             placeholder_prefix=new_placeholder_prefix(text),
             matcher=bundle.matcher,
-            extended_matcher_factory=bundle.extended_matcher,
         )
         return LockedSentence(prepared.locked_text, prepared.locks)
 
@@ -818,15 +809,11 @@ class SentenceTranslator:
         bundle = self._lockable_bundle()
         prepared = prepare_protected_terms(
             protected,
-            lockable=bundle.eligible_lockable,
-            categories={},
             reference_only=bundle.reference_only_sources,
-            to_chinese=None,
             allow_plural_inflection=allow_plural_inflection,
             placeholder_prefix=new_placeholder_prefix(protected.for_model()),
             matcher=bundle.matcher,
             nfkc_spellings=bundle.nfkc_spellings,
-            extended_matcher_factory=bundle.extended_matcher,
         )
         return LockedSentence(prepared.locked_text, prepared.locks)
 
@@ -2041,10 +2028,6 @@ class SentenceTranslator:
     def _nfkc_spellings(self) -> frozenset[str]:
         """Admissible spellings the prepared-text paths may also match."""
         return self._lockable_bundle().nfkc_spellings
-
-    def _reference_candidates(self) -> ReferenceCandidates:
-        """Surface -> every official pair the model path may offer for it."""
-        return self._lockable_bundle().reference_candidates
 
     def _lockable_bundle(self) -> LockableSnapshot:
         """The snapshot ``TermService`` owns; it tracks WAL writes and file replacement."""

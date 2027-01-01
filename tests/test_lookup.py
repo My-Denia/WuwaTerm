@@ -207,17 +207,20 @@ def test_exact_index_follows_external_db_updates_and_pins_inflight_snapshot(tmp_
         assert "外部新增词" not in inflight.exact_index
 
 
-def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
+def test_lockable_snapshot_single_char_subset_tracks_its_own_revision(tmp_path):
     db_path = tmp_path / "single-char-index.db"
     make_terms_db(db_path, records=[
         TermRecord("resonator", "RoleInfo.json", "1", "R1", "椿", "Camellya"),
         TermRecord("resonator", "RoleInfo.json", "2", "R2", "心", "Hsin"),
         TermRecord("item", "Item.json", "3", "I3", "声骸", "Echo"),
     ])
+    def single_chars(snapshot):
+        return tuple(row for row in snapshot.lockable_snapshot().eligible_lockable if len(row[0]) == 1)
+
     original = (("心", ("心", "Hsin")), ("椿", ("椿", "Camellya")))
     with closing(TermService(db_path)) as service:
         inflight = service.snapshot()
-        assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original
+        assert single_chars(inflight) == original
         with connect(db_path) as writer:
             insert_records(
                 writer,
@@ -231,7 +234,7 @@ def test_lockable_snapshot_single_char_index_tracks_its_own_revision(tmp_path):
 
         updated = service.snapshot()
         assert updated is not inflight
-        assert updated.lockable_snapshot().eligible_lockable.single_char_sources == (
+        assert single_chars(updated) == (
             ("守", ("守", "Shorekeeper")), *original,
         )
-        assert inflight.lockable_snapshot().eligible_lockable.single_char_sources == original
+        assert single_chars(inflight) == original
