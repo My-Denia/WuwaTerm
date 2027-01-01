@@ -8,7 +8,7 @@ use review::{Link, project_pair};
 struct Window {
     units: std::ops::Range<usize>,
     anchor: Option<[usize; 2]>,
-    trusted: bool,
+    edge_trust: [bool; 2],
     pair: SegmentPair,
     cache: Option<Projection>,
 }
@@ -23,6 +23,11 @@ struct Projection {
 }
 
 impl Window {
+    // Only the first and last units can have fragments in other windows.
+    fn edge_trust(rows: &[Unit]) -> [bool; 2] {
+        [rows.first(), rows.last()].map(|u| u.is_some_and(Unit::trust))
+    }
+
     fn pair(&self, d: &Document) -> SegmentPair {
         let mut p = self.pair;
         if let Some([a, b]) = self.anchor {
@@ -112,7 +117,7 @@ impl ManuscriptSession {
                     let target = changed(Target, old.pair.target, new.pair.target);
                     if source
                         || target
-                        || old.trusted != new.trusted
+                        || old.edge_trust != new.edge_trust
                         || old.pair.status != new.pair.status
                         || old.pair.hard_cut != new.pair.hard_cut
                     {
@@ -170,7 +175,7 @@ impl ReviewTable {
                     [u.s[0], u.t.unwrap()[0]]
                 });
                 Window {
-                    trusted: d.units.get(units.start).is_some_and(Unit::trust),
+                    edge_trust: Window::edge_trust(&d.units[units.clone()]),
                     units,
                     anchor,
                     pair,
@@ -252,7 +257,7 @@ impl ReviewTable {
         let w = &mut self.windows[j];
         let u = d.at(w.units.start);
         w.anchor = Some([u.s[0], u.t?[0]]);
-        w.trusted = u.trust();
+        w.edge_trust = Window::edge_trust(&d.units[w.units.clone()]);
         w.pair = p;
         w.cache = None;
         Some(j)
@@ -402,10 +407,11 @@ mod tests {
     }
 
     fn check_edit(s: &mut ManuscriptSession, edit: Edit) -> ReviewDelta {
+        let view = |s: &mut ManuscriptSession| s.review_range(8, true, 0, usize::MAX).unwrap();
+        let links = view(s).windows;
         let before = s.review_hashes(0, usize::MAX).unwrap();
         let delta = s.edit(edit.clone(), false).unwrap().review.unwrap();
         let mut fresh = ManuscriptSession::from_document(s.doc.materialized());
-        let view = |s: &mut ManuscriptSession| s.review_range(8, true, 0, usize::MAX).unwrap();
         let expected = view(&mut fresh);
         assert_eq!(json!(view(s)), json!(expected), "{edit:?}");
         assert_eq!(delta.window_count, expected.total);
@@ -414,8 +420,10 @@ mod tests {
         if !delta.window_structural_change {
             assert_eq!(before.len(), after.len());
             for (i, (old, new)) in before.iter().zip(after).enumerate() {
+                let same_links =
+                    links.as_ref().map(|w| &w[i]) == expected.windows.as_ref().map(|w| &w[i]);
                 assert!(
-                    old == &new || delta.changed_windows.contains(&i),
+                    (old == &new && same_links) || delta.changed_windows.contains(&i),
                     "missed window {i} for {edit:?}"
                 );
             }
@@ -442,6 +450,29 @@ mod tests {
         let mut s = aligned(&[(text, text)]);
         let delta = check_edit(&mut s, Edit::text(Target, 3, 7, "壹。贰叁".into()));
         assert_eq!(delta.changed_windows, [0, 1]);
+    }
+
+    #[test]
+    fn trust_change_reaches_the_first_fragment_merged_with_a_previous_unit() {
+        let long = "戊己庚辛。壬癸子丑寅。卯辰巳午未。";
+        let mut s = aligned(&[("甲乙。", "甲乙。"), (long, long)]);
+        let links = |s: &mut ManuscriptSession| {
+            s.review_range(8, true, 0, 1)
+                .unwrap()
+                .windows
+                .unwrap()
+                .remove(0)
+        };
+        let before = links(&mut s);
+        assert_eq!(before, [[0, 3, 0, 3], [3, 8, 3, 8]]);
+        let delta = check_edit(&mut s, Edit::text(Source, 12, 16, "壹。贰叁".into()));
+        assert_eq!(delta.changed_windows, [0, 1, 2]);
+        let after = links(&mut s);
+        assert_eq!(after, [[0, 3, 0, 3]]);
+        assert_eq!(s.undo().unwrap().review.unwrap().changed_windows, [0, 1, 2]);
+        assert_eq!(links(&mut s), before);
+        assert_eq!(s.redo().unwrap().review.unwrap().changed_windows, [0, 1, 2]);
+        assert_eq!(links(&mut s), after);
     }
 
     #[test]
