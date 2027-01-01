@@ -7,6 +7,21 @@ Web workbench changes are listed in [Web release notes](web/releases/).
 
 ## Unreleased
 
+## 1.0.25 - 2027-01-01
+
+- Docker Compose checks `/healthz` every 60 seconds with Bash `/dev/tcp`,
+  avoiding a Python startup on each probe. The API logs HTTP 200 responses
+  for `/healthz` and `/metrics` at `DEBUG` and keeps other responses at
+  `INFO` (#1084).
+- Each API process updates `last_used_at` in `devices.db` at most once
+  per minute per device. Authentication still checks for revocation and
+  a missing database on every request (#1084).
+- For unchanged short queries, Core reuses the term lock scan to decide
+  whether to show a dictionary miss (#1084).
+- Standalone Core and the installer pin Web 1.1.19 (`7e583caf`). The
+  workbench keeps the last saved draft when a manuscript exceeds 44 MiB
+  and pauses polling while the local workbench tab is hidden (#1085, #1086).
+
 ## 1.0.24 - 2027-01-01
 
 - Upgrades from 1.0.22 or 1.0.23 reuse both verified 4.0.0 databases
