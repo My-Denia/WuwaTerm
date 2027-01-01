@@ -93,6 +93,14 @@ copied.editText("target", 32, 32, "!");
 assert.deepEqual(copied.deliveryCheck(), {});
 copied.undo();
 assert.equal(copied.deliveryCheck().unchanged.index, 0);
+const decision = copied.markStep();
+assert.equal(decision.tx_id, 2);
+assert.deepEqual(decision.truncated_tx_ids, [1]);
+assert.equal(decision.can_undo, true);
+assert.equal(decision.can_redo, false);
+assert.deepEqual(decision.splices, []);
+for (let i = 1; i < 50; ++i) copied.markStep();
+assert.deepEqual(copied.markStep().evicted_tx_ids, [decision.tx_id]);
 // A loose selection can move even when a replacement invalidates its evidence.
 const edits = [[0, 0, 2], [4, 5, 1]];
 assert.deepEqual(copied.request({ op: "review_positions", edits, ranges: [[0, 4], [4, 8]] }),

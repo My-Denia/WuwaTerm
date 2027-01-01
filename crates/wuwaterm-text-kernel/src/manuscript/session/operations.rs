@@ -10,7 +10,7 @@ impl ManuscriptSession {
         doc.insertion = None;
         let delta = edit::structural_delta(&self.doc.units, &doc.units, &HashSet::new());
         let entry = UndoEntry::Snapshot(Box::new(doc), OnceLock::new());
-        let mut step = self.commit(entry, splices.clone(), delta, None, false);
+        let mut step = self.commit(entry, splices.clone(), delta, false, false);
         step.splices = splices;
         step
     }
@@ -57,7 +57,7 @@ impl ManuscriptSession {
             self.doc.tickets = tickets;
         }
         if let Some(last) = self.journal.back_mut() {
-            last.typing = None;
+            last.typing = false;
         }
         Ok(())
     }
@@ -150,6 +150,7 @@ impl ManuscriptSession {
             Action::RedoTo { step_id } => encode(self.redo_to(step_id)?),
             Action::BeginGroup => encode(self.begin_group()?),
             Action::EndGroup => encode(self.end_group()?),
+            Action::MarkStep => encode(self.mark_step()),
             Action::StepUnit { side, at, delta } => encode(self.step_unit(side, at, delta)),
             Action::Info => encode(self.info()),
             Action::DeliveryCheck => encode(self.delivery_check()),
