@@ -187,27 +187,21 @@ enum Work {
 impl Document {
     fn work<'a>(
         &'a self,
-        items: Units<'a>,
-        summary: bool,
+        summary: Option<&'a [usize]>,
     ) -> impl Iterator<Item = (usize, Span, Work)> + 'a {
         let (s, t) = (&self.source, &self.target);
         let (mut i, mut gap_end, mut contested) = (0, 0, false);
         let mut previous: Option<(Span, usize)> = None;
-        // Ordered, fully linked manuscripts have no gaps or order warnings.
-        // For summaries the remaining Done rows have no observable effect.
-        let mut selected = match items {
-            Units::Indexed(s) if summary => s.summary_indices(),
-            _ => None,
-        };
+        let mut selected = summary.map(|indices| indices.iter().copied());
         std::iter::from_fn(move || {
             if let Some(indices) = &mut selected {
                 i = indices.next()?;
             }
             let first = i;
-            if first >= items.len() {
+            if first >= self.units.len() {
                 return None;
             }
-            let u = items.at(first);
+            let u = self.at(first);
             i += 1;
             if let Some([_, y]) = u.t {
                 previous = Some((u.s, y));
@@ -224,20 +218,20 @@ impl Document {
             if origin == Omitted {
                 return Some((first, u.s, Work::Omit));
             }
-            while i < items.len() && items.at(i).record.origin == origin {
+            while i < self.units.len() && self.at(i).record.origin == origin {
                 i += 1
             }
-            let span = [u.s[0], items.at(i - 1).s[1]];
+            let span = [u.s[0], self.at(i - 1).s[1]];
             if gap_end <= first {
                 gap_end = i;
-                while gap_end < items.len() && items.at(gap_end).t.is_none() {
+                while gap_end < self.units.len() && self.at(gap_end).t.is_none() {
                     gap_end += 1
                 }
                 // Two disconnected gaps cannot both propose the same target.
                 let mut last = None;
                 contested = (first..gap_end)
                     .filter(|&j| {
-                        let origin = items.at(j).record.origin;
+                        let origin = self.at(j).record.origin;
                         last.replace(origin) != Some(origin) && matches!(origin, Pending | Doubt)
                     })
                     .take(2)
@@ -245,8 +239,8 @@ impl Document {
                     > 1;
             }
             let before = previous.map(|(source, y)| [core(s, source).unwrap()[1], y]);
-            let after = (gap_end < items.len()).then(|| {
-                let u = items.at(gap_end);
+            let after = (gap_end < self.units.len()).then(|| {
+                let u = self.at(gap_end);
                 [core(s, u.s).unwrap()[0], core(t, u.t.unwrap()).unwrap()[0]]
             });
             let lo = before.map_or(0, |p| p[1]);
@@ -302,8 +296,8 @@ impl Document {
     }
 
     // A check never schedules work or changes what the reader receives.
-    fn delivery_check(&self, items: Units, index: usize) -> Option<DeliveryCheck> {
-        let unit = items.at(index);
+    fn delivery_check(&self, index: usize) -> Option<DeliveryCheck> {
+        let unit = self.at(index);
         let [x, y] = unit.t?;
         match self.answer_shape(&unit) {
             AnswerShape::Other => None,
@@ -312,7 +306,7 @@ impl Document {
                 repeat: None,
             }),
             AnswerShape::MoreLines => {
-                let prior = items.at(index.checked_sub(1)?);
+                let prior = self.at(index.checked_sub(1)?);
                 let previous = prior.t?;
                 if prior.record.origin != Machine
                     || !prior.trust()
@@ -342,12 +336,15 @@ impl Document {
         }
     }
 
-    pub(super) fn progress(&self, items: Units) -> (bool, bool, Option<DeliveryCheck>) {
+    pub(super) fn progress(
+        &self,
+        selected: Option<&[usize]>,
+    ) -> (bool, bool, Option<DeliveryCheck>) {
         let mut pending = false;
         let mut check = None;
-        for (i, _, work) in self.work(items, true) {
+        for (i, _, work) in self.work(selected) {
             match work {
-                Work::Done if check.is_none() => check = self.delivery_check(items, i),
+                Work::Done if check.is_none() => check = self.delivery_check(i),
                 Work::Done | Work::Omit => (),
                 // A real vacancy still takes precedence. The review must
                 // never start another request or block an atomic writeback.
@@ -359,23 +356,16 @@ impl Document {
     }
 
     // Only the pairing view and the full plan need candidate coordinates.
-    fn compare(
-        &self,
-        items: Units,
-        plan: &mut Plan,
-        range: Span,
-        free: Span,
-        pairs: bool,
-    ) -> &'static str {
+    fn compare(&self, plan: &mut Plan, range: Span, free: Span, pairs: bool) -> &'static str {
         let written = core(&self.target, free).unwrap();
-        if items
+        if self
             .iter()
             .any(|u| u.t.is_some_and(|span| overlap(span, written)))
             || self.orphans.iter().any(|&o| overlap(o, written))
         {
             return "ambiguous";
         }
-        let src = items.range(range);
+        let src = self.range(range);
         let tgt = rows(&self.target, written, true);
         match src.len().cmp(&tgt.len()) {
             std::cmp::Ordering::Greater => "short",
@@ -384,7 +374,7 @@ impl Document {
                 plan.proposal_count += src.len();
                 if pairs {
                     plan.proposed.extend(src.zip(tgt).map(|(i, target)| Pair {
-                        source: core(&self.source, items.at(i).s).unwrap().into(),
+                        source: core(&self.source, self.at(i).s).unwrap().into(),
                         target: Some(target.into()),
                     }));
                 }
@@ -438,18 +428,15 @@ impl Document {
 
     // Binding queries, editing, preview and actual delivery all follow work().
     // Only dispatch needs the text of completed translations and their evidence.
-    pub(super) fn plan(&self, view: View) -> Plan {
-        self.plan_for(Units::Flat(&self.units), view)
-    }
 
-    pub(super) fn plan_for(&self, items: Units, view: View) -> Plan {
+    pub(super) fn plan(&self, view: View) -> Plan {
         let mut plan = Plan::default();
         let describe = matches!(view, View::Overview | View::Full);
         let s = &self.source;
         let mut floor = 0;
         let mut first_done = None;
-        for (i, span, work) in self.work(items, view == View::Overview) {
-            let unit = items.at(i);
+        for (i, span, work) in self.work(None) {
+            let unit = self.at(i);
             if let Some([x, y]) = unit.t {
                 if describe && x < floor {
                     warn(&mut plan, s, span, "order")
@@ -460,7 +447,7 @@ impl Document {
                 if i == 0 {
                     0
                 } else {
-                    items.at(i - 1).s[1].max(line_start(s, span[0]))
+                    self.at(i - 1).s[1].max(line_start(s, span[0]))
                 }
             };
             let kind = match work {
@@ -512,7 +499,7 @@ impl Document {
                     if view == View::Slots {
                         continue;
                     }
-                    self.compare(items, &mut plan, span, free, view != View::Overview)
+                    self.compare(&mut plan, span, free, view != View::Overview)
                 }
             };
             if describe {
@@ -528,8 +515,8 @@ impl Document {
         plan
     }
 
-    pub(super) fn overview(&self, items: Units) -> Overview {
-        let p = self.plan_for(items, View::Overview);
+    pub(super) fn overview(&self) -> Overview {
+        let p = self.plan(View::Overview);
         Overview {
             notices: p.notices,
             unresolved: p.unresolved.len(),
@@ -542,11 +529,11 @@ impl Document {
 
     // File slots and TM prefills need separate replies. Plain prose may
     // still be translated together, then kept as one bilingual unit.
-    pub(super) fn detailed_plan(&self, items: Units, split: bool) -> Plan {
-        let mut plan = self.plan_for(items, View::Full);
-        if split || items.iter().any(|u| u.record.origin == Memory) {
+    pub(super) fn detailed_plan(&self, split: bool) -> Plan {
+        let mut plan = self.plan(View::Full);
+        if split || self.iter().any(|u| u.record.origin == Memory) {
             for slot in std::mem::take(&mut plan.pending) {
-                let units = items.range([slot.start, slot.end]);
+                let units = self.range([slot.start, slot.end]);
                 if slot.replace.is_some() || units.len() < 2 {
                     plan.pending.push(slot);
                     continue;
@@ -555,10 +542,10 @@ impl Document {
                 for i in units.start + 1..units.end {
                     plan.pending.push(Slot {
                         start,
-                        end: items.at(i - 1).s[1],
+                        end: self.at(i - 1).s[1],
                         ..slot.clone()
                     });
-                    start = items.at(i).s[0];
+                    start = self.at(i).s[0];
                 }
                 plan.pending.push(Slot { start, ..slot });
             }
@@ -570,7 +557,6 @@ impl Document {
     // A broader pending gap is not authority to fill neighbouring cells.
     pub(super) fn dispatch(
         &self,
-        items: Units,
         ranges: Option<Vec<Span>>,
         over: Option<Span>,
     ) -> Result<Vec<Ticket>> {
@@ -578,7 +564,7 @@ impl Document {
             let Some(&[at]) = ranges.as_deref() else {
                 return Err(INVALID.into());
             };
-            if self.translation_for(items, at).as_deref() != Some(dest.as_slice()) {
+            if self.translation(at).as_deref() != Some(dest.as_slice()) {
                 return Err(INVALID.into());
             }
             return Ok(vec![Ticket {
@@ -587,7 +573,7 @@ impl Document {
                 over,
             }]);
         }
-        let pending = self.plan_for(items, View::Slots).pending;
+        let pending = self.plan(View::Slots).pending;
         let mut tickets = vec![];
         if let Some(ranges) = ranges {
             let mut end = 0;
@@ -617,10 +603,10 @@ impl Document {
         }
         Ok(tickets)
     }
-    pub(super) fn asked(&self, items: Units) -> bool {
+    pub(super) fn asked(&self) -> bool {
         !self.tickets.is_empty()
             && self
-                .plan_for(items, View::Slots)
+                .plan(View::Slots)
                 .unresolved
                 .iter()
                 .any(|&s| self.tickets.iter().any(|t| overlap(t.at, s)))
@@ -792,7 +778,7 @@ impl Document {
 
     /// A draft placement is a read. It consumes no ticket, id or receipt
     /// and never constructs a second manuscript with a pretend translation.
-    pub(super) fn preview(&self, items: Units, range: Span, translated: &str) -> Option<Landing> {
+    pub(super) fn preview(&self, range: Span, translated: &str) -> Option<Landing> {
         let [start, end] = range;
         if start >= end {
             return None;
@@ -809,9 +795,7 @@ impl Document {
             return None;
         }
         let slot = if let Some(over) = ticket.over {
-            if source != ticket.at
-                || self.translation_for(items, source).as_deref() != Some(over.as_slice())
-            {
+            if source != ticket.at || self.translation(source).as_deref() != Some(over.as_slice()) {
                 return None;
             }
             Slot {
@@ -823,7 +807,7 @@ impl Document {
                 after: None,
             }
         } else {
-            self.plan_for(items, View::Slots)
+            self.plan(View::Slots)
                 .pending
                 .into_iter()
                 .find(|p| includes([p.start, p.end], source))?
@@ -861,7 +845,7 @@ impl Document {
         if translated.trim_matches(space).is_empty() {
             return None;
         }
-        let place = self.preview(Units::Flat(&self.units), range, translated)?;
+        let place = self.preview(range, translated)?;
         let [a, b] = place.source;
         if self.source.slice(a..b) != sent {
             return None;

@@ -265,11 +265,11 @@ pub struct UnitStats {
     pub target_non_ws_chars: usize,
 }
 
-struct ReviewPartition {
-    rows: Vec<Row>,
-    pairs: Vec<crate::segmentation::SegmentPair>,
-    version: &'static str,
-    unpaired: bool,
+pub(super) struct ReviewPartition {
+    pub(super) rows: Vec<Row>,
+    pub(super) pairs: Vec<crate::segmentation::SegmentPair>,
+    pub(super) version: &'static str,
+    pub(super) unpaired: bool,
 }
 
 pub(super) fn project_review_slice(
@@ -350,14 +350,11 @@ impl Document {
     /// Only built when the user opens the alignment view. Include every
     /// piece of unclaimed target text, even if all sources were translated.
     pub(super) fn layout(&self) -> [Vec<Cell>; 2] {
-        self.layout_for(Units::Flat(&self.units))
-    }
-    pub(super) fn layout_for(&self, items: Units) -> [Vec<Cell>; 2] {
-        let plan = self.plan_for(items, plan::View::Layout);
+        let plan = self.plan(plan::View::Layout);
         let mut proposals = plan.proposed.iter().peekable();
-        let mut source = Vec::with_capacity(items.len());
+        let mut source = Vec::with_capacity(self.units.len());
         let mut targets = Vec::new();
-        for unit in items.iter() {
+        for unit in self.iter() {
             let span = core(&self.source, unit.s).unwrap();
             let mut target = unit.t.and_then(|t| core(&self.target, t));
             let kind = if let Some(p) = proposals.next_if(|p| p.source.start == span[0]) {
@@ -422,8 +419,8 @@ impl Document {
         [source, target]
     }
 
-    pub(super) fn pairing_for(&self, items: Units) -> Pairing {
-        let lanes = self.layout_for(items);
+    pub(super) fn pairing_for(&self) -> Pairing {
+        let lanes = self.layout();
         let [left, right] = &lanes;
         let mut proposals = 0;
         let mut together = left.len() == right.len();
@@ -451,9 +448,8 @@ impl Document {
     /// A consistency scan has no use for receipts, text history or a fill
     /// plan. Preserve the index in the unfiltered document, even for crossed
     /// links, and never turn a proposed or stale pair into evidence.
-    pub(super) fn links_for(&self, items: Units) -> Vec<ReviewLink> {
-        items
-            .iter()
+    pub(super) fn links_for(&self) -> Vec<ReviewLink> {
+        self.iter()
             .enumerate()
             .filter(|(_, u)| u.trust())
             .filter_map(|(i, u)| {
@@ -646,15 +642,15 @@ impl Document {
 
     // Unassigned target text may cover any source in its gap. Only
     // a known vacancy may be shown or written as an empty slot.
-    pub(super) fn translations(&self, items: Units, ranges: Vec<Span>) -> Vec<Option<Vec<usize>>> {
+    pub(super) fn translations(&self, ranges: Vec<Span>) -> Vec<Option<Vec<usize>>> {
         let mut plan = None;
         ranges
             .into_iter()
             .map(|s| {
-                let at = self.translation_for(items, s)?;
+                let at = self.translation(s)?;
                 if at.is_empty()
                     && !plan
-                        .get_or_insert_with(|| self.plan_for(items, plan::View::Slots))
+                        .get_or_insert_with(|| self.plan(plan::View::Slots))
                         .allows(core(&self.source, s)?)
                 {
                     return None;
@@ -667,14 +663,11 @@ impl Document {
     /// null = not a closed set of units, [] = genuinely untranslated.
     /// A replaceable range must not consume any foreign target text.
     pub(super) fn translation(&self, span: Span) -> Option<Vec<usize>> {
-        self.translation_for(Units::Flat(&self.units), span)
-    }
-    pub(super) fn translation_for(&self, items: Units, span: Span) -> Option<Vec<usize>> {
         let s = core(&self.source, span)?;
-        let units = items.range(s);
+        let units = self.range(s);
         let mut targets = vec![];
         for i in units.clone() {
-            let u = items.at(i);
+            let u = self.at(i);
             let from = core(&self.source, u.s)?;
             if !includes(s, from) || matches!(u.record.origin, Doubt | Omitted) {
                 return None;
@@ -700,9 +693,9 @@ impl Document {
             _ => Some(vec![]),
         }
     }
-    pub(super) fn edited<'a>(
+    pub(super) fn edited(
         &self,
-        units: impl Iterator<Item = std::borrow::Cow<'a, Unit>>,
+        units: impl Iterator<Item = Unit>,
         source: Option<Span>,
         target: Option<Span>,
     ) -> bool {
@@ -730,18 +723,18 @@ impl Document {
     /// A review partition is a view, never a source of correspondence.
     /// Only ordered spans can be expressed in a sequential Core request.
     /// Keep crossed, manually paired occurrences intact for other actions.
-    pub(super) fn rows_for(&self, items: Units) -> Vec<Row> {
-        self.rows_in(items, 0..items.len())
+    pub(super) fn rows_for(&self) -> Vec<Row> {
+        self.rows_in(0..self.units.len())
     }
 
-    pub(super) fn rows_in(&self, items: Units, ranks: std::ops::Range<usize>) -> Vec<Row> {
-        if ranks.clone().all(|i| items.at(i).record.origin == Pending) {
+    pub(super) fn rows_in(&self, ranks: std::ops::Range<usize>) -> Vec<Row> {
+        if ranks.clone().all(|i| self.at(i).record.origin == Pending) {
             return Vec::new();
         }
         let mut out: Vec<Row> = Vec::new();
         let mut anchors: Vec<usize> = Vec::new();
         for i in ranks {
-            let u = items.at(i);
+            let u = self.at(i);
             let source = core(&self.source, u.s).unwrap();
             let mut row = Row {
                 source,
@@ -771,7 +764,7 @@ impl Document {
         out
     }
 
-    fn review_partition(&self, items: Units, limit: usize, merge: bool) -> Result<ReviewPartition> {
+    pub(super) fn review_partition(&self, limit: usize, merge: bool) -> Result<ReviewPartition> {
         use crate::segmentation::{SEGMENTATION_VERSION, pair_chars, pair_regions};
         if limit == 0 {
             return Err(INVALID.into());
@@ -780,7 +773,7 @@ impl Document {
         let t: Vec<char> = self.target.chars().collect();
         // An unaligned import can be checked as text, without predicting a
         // target for any source unit. Nothing here creates a correspondence.
-        let rows = self.rows_for(items);
+        let rows = self.rows_for();
         let unpaired = rows.is_empty();
         let (pairs, version) = if unpaired {
             (
@@ -801,14 +794,8 @@ impl Document {
         })
     }
 
-    pub(super) fn review(
-        &self,
-        items: Units,
-        segmented: bool,
-        limit: usize,
-        merge: bool,
-    ) -> Result<Review> {
-        let part = self.review_partition(items, limit, merge)?;
+    pub(super) fn review(&self, segmented: bool, limit: usize, merge: bool) -> Result<Review> {
+        let part = self.review_partition(limit, merge)?;
         // The unmerged view is for local structure checks only. It never
         // sends a term request. Neither binding has to rebuild these windows
         // from all the links or send either text back to the kernel.
@@ -825,34 +812,6 @@ impl Document {
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn review_slice(
-        &self,
-        limit: usize,
-        merge: bool,
-        from: usize,
-        to: Option<usize>,
-    ) -> Result<ReviewSlice> {
-        let part = self.review_partition(Units::Flat(&self.units), limit, merge)?;
-        let total = part.pairs.len();
-        let start = from.min(total);
-        let end = to.map_or(total, |v| v.min(total)).max(start);
-        let explicit = merge && !(part.unpaired && self.inferred);
-        let pairs = part.pairs[start..end].to_vec();
-        let (windows, reasons, cuts) = project_review_slice(&part.rows, &pairs, explicit)?;
-        Ok(ReviewSlice {
-            from: start,
-            to: end,
-            total,
-            windows,
-            pairs,
-            version: part.version,
-            reasons,
-            cuts,
-        })
-    }
-
-    #[cfg(test)]
     pub(super) fn unit_stats(&self) -> UnitStats {
         let mut stats = UnitStats::default();
         for unit in self.units.iter() {
@@ -866,9 +825,9 @@ impl Document {
 
     /// Project only proven pairs. The format parser, which knows the original
     /// cells/cues, checks complete coverage before any export or QA pass.
-    pub(super) fn slots(&self, items: Units) -> crate::formats::SlotMap {
+    pub(super) fn slots(&self) -> crate::formats::SlotMap {
         crate::formats::SlotMap::Units {
-            units: items
+            units: self
                 .iter()
                 .filter(|u| u.trust())
                 .map(|u| {
@@ -883,9 +842,9 @@ impl Document {
 
     /// The editor can show a particular call's metadata without projecting
     /// every pair each time a piece arrives. Ignore indentation at the seam.
-    pub(super) fn receipt(&self, items: Units, start: usize) -> Option<Value> {
-        let i = items.range([start, self.source.len_chars()]).next()?;
-        let u = items.at(i);
+    pub(super) fn receipt(&self, start: usize) -> Option<Value> {
+        let i = self.range([start, self.source.len_chars()]).next()?;
+        let u = self.at(i);
         let key = u.receipt()?;
         let source = core(&self.source, u.s)?;
         if start > source[0] || ink(&self.source, [start, source[0]]) {
@@ -897,10 +856,10 @@ impl Document {
     /// The same occurrence drives navigation, manual adoption, propagation
     /// and automatic reuse. Displaying a stale translation is allowed,
     /// confirming it or replacing it implicitly is not.
-    fn memory_row(&self, items: Units, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
+    pub(super) fn memory_row(&self, u: &Unit, pending: &mut Option<plan::Plan>) -> MemoryRow {
         self.row_with_slot(u, |source| {
             pending
-                .get_or_insert_with(|| self.plan_for(items, plan::View::Slots))
+                .get_or_insert_with(|| self.plan(plan::View::Slots))
                 .allows(source)
         })
     }
@@ -925,37 +884,15 @@ impl Document {
         }
     }
 
-    pub(super) fn memory(&self, items: Units) -> Vec<MemoryRow> {
+    pub(super) fn memory(&self) -> Vec<MemoryRow> {
         let mut pending = None;
-        items
-            .iter()
-            .map(|u| self.memory_row(items, &u, &mut pending))
-            .collect()
-    }
-
-    /// Requests can outlive a revision or the undo step that started them.
-    /// Resolve the original source occurrence, both cores and the actual
-    /// request links together. No text or ids cross the binding for this.
-    #[cfg(test)]
-    pub(super) fn review_keys(&self, ranges: Vec<[Span; 2]>) -> Vec<Option<String>> {
-        let rows = self.rows_for(Units::Flat(&self.units));
-        ranges
-            .into_iter()
-            .map(|[s, t]| {
-                self.review_key(
-                    Units::Flat(&self.units),
-                    s,
-                    t,
-                    !(rows.is_empty() && self.inferred),
-                    |_| links(&rows, s, t),
-                )
-            })
+        self.iter()
+            .map(|u| self.memory_row(&u, &mut pending))
             .collect()
     }
 
     pub(super) fn review_key(
         &self,
-        items: Units,
         s: Span,
         t: Span,
         explicit: bool,
@@ -963,10 +900,10 @@ impl Document {
     ) -> Option<String> {
         use sha2::Digest;
         let [a, b] = core(&self.source, s)?;
-        let units = items.range([a, b]);
+        let units = self.range([a, b]);
         if units.is_empty()
-            || core(&self.source, items.at(units.start).s)?[0] != a
-            || core(&self.source, items.at(units.end - 1).s)?[1] != b
+            || core(&self.source, self.at(units.start).s)?[0] != a
+            || core(&self.source, self.at(units.end - 1).s)?[1] != b
             || t[0] > t[1]
             || t[1] > self.target.len_chars()
         {
@@ -977,7 +914,7 @@ impl Document {
         key.update(self.id.as_bytes());
         for i in units.clone() {
             key.update(b"/");
-            key.update(items.at(i).record.id.as_bytes());
+            key.update(self.at(i).record.id.as_bytes());
         }
         if explicit {
             key.update(b":");
@@ -986,118 +923,6 @@ impl Document {
             }
         }
         Some(format!("{:x}", key.finalize()))
-    }
-
-    /// The two extents needed to scroll the other editor. In a gap, the
-    /// viewport can stay at the nearest real edge. Nothing is paired by
-    /// that choice. No text, request planning or review partition is needed.
-    #[cfg(test)]
-    pub(super) fn reading(&self, side: Side, at: usize) -> Option<[Span; 2]> {
-        let units = &self.units;
-        let distance = |u: &&Unit| {
-            let [a, b] = u.range(side).unwrap();
-            (at.abs_diff(at.clamp(a, b)), a != at, a > at)
-        };
-        let trusted = |u: &&Unit| u.trust();
-        let unit = match side {
-            Source => {
-                let i = units.partition_point(|u| u.s[0] <= at);
-                units[..i]
-                    .iter()
-                    .rev()
-                    .find(trusted)
-                    .into_iter()
-                    .chain(units[i..].iter().find(trusted))
-                    .min_by_key(distance)
-            }
-            // Targets need not follow source order; search via the target-offset index.
-            Target => {
-                let order = &self.target_index().order;
-                let i = order.partition_point(|&idx| units[idx].t.unwrap()[0] <= at);
-                order[..i]
-                    .iter()
-                    .rev()
-                    .map(|&idx| &units[idx])
-                    .find(trusted)
-                    .into_iter()
-                    .chain(order[i..].iter().map(|&idx| &units[idx]).find(trusted))
-                    .min_by_key(distance)
-            }
-        }?;
-        let s = core(&self.source, unit.s)?;
-        let t = core(&self.target, unit.t?)?;
-        Some(if side == Source { [s, t] } else { [t, s] })
-    }
-
-    /// A source position follows reading order. A target position needs
-    /// its own exact owner. A loose passage has no source or neighbours.
-    #[cfg(test)]
-    pub(super) fn focus(&self, side: Option<Side>, at: usize) -> Option<Value> {
-        let units = &self.units;
-        let index = match side {
-            None => at.min(units.len().saturating_sub(1)),
-            Some(Source) => {
-                let i = units.partition_point(|u| u.s[0] <= at).saturating_sub(1);
-                if core(&self.source, units.get(i)?.s)?[0] > at {
-                    i.saturating_sub(1)
-                } else {
-                    i
-                }
-            }
-            Some(Target) => {
-                let mut free = whole(&self.target);
-                let mut found = None;
-                let order = &self.target_index().order;
-                let pos = order.partition_point(|&idx| units[idx].t.unwrap()[1] < at);
-                if pos > 0 {
-                    free[0] = free[0].max(units[order[pos - 1]].t?[1]);
-                }
-                // Only coordinates are inspected. A moved translation can
-                // precede its source neighbour. At shared edges prefer the right.
-                for &i in &order[pos..] {
-                    let mut t = units[i].t?;
-                    if t[0] > at {
-                        free[1] = free[1].min(t[0]);
-                        break;
-                    }
-                    if t[0] <= at && at <= t[1] {
-                        t = core(&self.target, t)?;
-                    }
-                    if t[1] < at {
-                        free[0] = free[0].max(t[1]);
-                    } else if t[0] > at {
-                        free[1] = free[1].min(t[0]);
-                    } else {
-                        found = Some((i, t));
-                        if at < t[1] {
-                            break;
-                        }
-                    }
-                }
-                match found {
-                    Some((i, _)) if units[i].trust() => i,
-                    Some((_, t)) => return Some(json!({"loose":t})),
-                    None if self.target.len_chars() == 0 => 0,
-                    None => {
-                        let t = core(&self.target, free)?;
-                        return (t[0] <= at && at <= t[1]).then(|| json!({"loose":t}));
-                    }
-                }
-            }
-        };
-        let row = self.memory_row(Units::Flat(units), units.get(index)?, &mut None);
-        let source = |i: usize| core(&self.source, units.get(i)?.s);
-        let anchor = row.target.is_none().then(|| {
-            units[..index]
-                .iter()
-                .rev()
-                .find_map(|u| core(&self.target, u.t?).map(|t| t[1]))
-                .unwrap_or(0)
-        });
-        Some(
-            json!({"index":index,"anchor":anchor,"row":row,"prev":index.checked_sub(1).and_then(source),
-                    "next":source(index+1)}),
-        )
     }
 }
 

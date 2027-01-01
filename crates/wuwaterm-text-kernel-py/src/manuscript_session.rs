@@ -1,9 +1,53 @@
 use super::format_segment_pairs;
 use pyo3::{exceptions::PyValueError, prelude::*, types::PyDict};
 use wuwaterm_text_kernel::manuscript::{
-    DeliveryHints, Direction, Edit, Focus, ManuscriptSession as Session, Origin, Side, Span, Step,
+    DeliveryHints, Direction, Edit, Focus, ManuscriptInfo, ManuscriptSession as Session, Origin,
+    Side, Span, Step, UnitStats,
 };
 
+macro_rules! fields {
+    ($out:ident,$object:expr,$($name:ident),*)=>{$($out.set_item(stringify!($name),$object.$name)?;)*}
+}
+
+fn info_dict<'py>(py: Python<'py>, info: &ManuscriptInfo) -> PyResult<Bound<'py, PyDict>> {
+    let out = hints(py, &info.delivery)?;
+    out.set_item("id", info.id.as_ref())?;
+    fields!(
+        out, info, count, segmented, inferred, linked, pending, resumable
+    );
+    Ok(out)
+}
+
+fn stats_dict<'py>(py: Python<'py>, stats: UnitStats) -> PyResult<Bound<'py, PyDict>> {
+    let out = PyDict::new(py);
+    fields!(
+        out,
+        stats,
+        total,
+        linked,
+        unlinked,
+        trusted,
+        stale,
+        protected,
+        confirmed,
+        machine,
+        hand,
+        memory,
+        imported,
+        pending,
+        ready,
+        omitted,
+        doubt,
+        orphans,
+        inferred,
+        segmented,
+        source_chars,
+        target_chars,
+        source_non_ws_chars,
+        target_non_ws_chars
+    );
+    Ok(out)
+}
 fn parse_side(s: &str) -> PyResult<Side> {
     match s {
         "source" => Ok(Side::Source),
@@ -16,21 +60,31 @@ fn step(py: Python<'_>, result: Result<Step, String>) -> PyResult<Bound<'_, PyDi
     let s = result.map_err(PyValueError::new_err)?;
     let out = PyDict::new(py);
     let delta = PyDict::new(py);
-    delta.set_item("unit_count", s.delta.unit_count)?;
-    delta.set_item("changed_units", s.delta.changed_units)?;
-    delta.set_item("structural_change", s.delta.structural_change)?;
-    delta.set_item("inserted_count", s.delta.inserted_count)?;
+    fields!(
+        delta,
+        s.delta,
+        unit_count,
+        changed_units,
+        structural_change,
+        inserted_count
+    );
     if let Some(span) = s.delta.removed_range {
         delta.set_item("removed_range", span)?;
     }
     if let Some(r) = s.review {
         let review = PyDict::new(py);
-        review.set_item("window_count", r.window_count)?;
-        review.set_item("changed_windows", r.changed_windows)?;
-        review.set_item("window_structural_change", r.window_structural_change)?;
+        fields!(
+            review,
+            r,
+            window_count,
+            changed_windows,
+            window_structural_change
+        );
         out.set_item("review", review)?;
     }
     out.set_item("step_id", s.step_id)?;
+    out.set_item("info", info_dict(py, &s.info)?)?;
+    out.set_item("stats", stats_dict(py, s.stats)?)?;
     out.set_item("delta", delta)?;
     out.set_item(
         "splices",
@@ -63,8 +117,7 @@ fn hints<'py>(py: Python<'py>, delivery: &DeliveryHints) -> PyResult<Bound<'py, 
             let row = PyDict::new(py);
             row.set_item("index", item.index)?;
             row.set_item("id", item.id.as_ref())?;
-            row.set_item("source", item.source)?;
-            row.set_item("target", item.target)?;
+            fields!(row, item, source, target);
             if let Some(focus) = item.focus {
                 row.set_item("focus", focus)?;
             }
@@ -158,11 +211,7 @@ impl ManuscriptSession {
                 out.set_item("next", next)?;
                 let r = PyDict::new(py);
                 r.set_item("id", row.id.as_ref())?;
-                r.set_item("source", row.source)?;
-                r.set_item("target", row.target)?;
-                r.set_item("trusted", row.trusted)?;
-                r.set_item("protected", row.protected)?;
-                r.set_item("automatic", row.automatic)?;
+                fields!(r, row, source, target, trusted, protected, automatic);
                 r.set_item("receipt", row.receipt.as_deref())?;
                 r.set_item("previous", row.previous.as_deref())?;
                 r.set_item("fillable", row.fillable)?;
@@ -192,18 +241,8 @@ impl ManuscriptSession {
         Ok(Some(out))
     }
     fn info<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let info = self.0.info();
-        let out = hints(py, &info.delivery)?;
-        out.set_item("id", info.id.as_ref())?;
-        out.set_item("count", info.count)?;
-        out.set_item("segmented", info.segmented)?;
-        out.set_item("inferred", info.inferred)?;
-        out.set_item("linked", info.linked)?;
-        out.set_item("pending", info.pending)?;
-        out.set_item("resumable", info.resumable)?;
-        Ok(out)
+        info_dict(py, self.0.info())
     }
-
     fn delivery_check<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         hints(py, self.0.delivery_check())
     }
@@ -214,51 +253,53 @@ impl ManuscriptSession {
         let mut notices = Vec::with_capacity(overview.notices.len());
         for notice in &overview.notices {
             let row = PyDict::new(py);
-            row.set_item("kind", notice.kind)?;
-            row.set_item("first", notice.first)?;
-            row.set_item("last", notice.last)?;
+            fields!(row, notice, kind, first, last);
             notices.push(row);
         }
         out.set_item("notices", notices)?;
-        out.set_item("unresolved", overview.unresolved)?;
-        out.set_item("omitted", overview.omitted)?;
-        out.set_item("proposed", overview.proposed)?;
-        out.set_item("insert", overview.insert)?;
-        out.set_item("replace", overview.replace)?;
+        fields!(
+            out, overview, unresolved, omitted, proposed, insert, replace
+        );
         Ok(out)
     }
 
     fn unit_stats<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
-        let stats = self.0.unit_stats();
+        stats_dict(py, self.0.unit_stats())
+    }
+    fn begin_group(&mut self) -> PyResult<()> {
+        self.0.begin_group().map_err(PyValueError::new_err)
+    }
+    fn end_group(&mut self) -> PyResult<()> {
+        self.0.end_group().map_err(PyValueError::new_err)
+    }
+    fn fork(&self) -> Self {
+        Self(self.0.fork())
+    }
+    fn redo_to<'py>(&mut self, py: Python<'py>, step_id: u64) -> PyResult<Bound<'py, PyDict>> {
+        step(py, self.0.redo_to(step_id))
+    }
+    fn step_unit<'py>(
+        &self,
+        py: Python<'py>,
+        side: &str,
+        at: usize,
+        delta: isize,
+    ) -> PyResult<Option<Bound<'py, PyDict>>> {
+        let Some(pos) = self.0.step_unit(parse_side(side)?, at, delta) else {
+            return Ok(None);
+        };
         let out = PyDict::new(py);
-        macro_rules! fields {
-            ($($name:ident),*)=>{$(out.set_item(stringify!($name),stats.$name)?;)*}
-        }
         fields!(
-            total,
-            linked,
-            unlinked,
-            trusted,
-            stale,
-            protected,
-            confirmed,
-            machine,
-            hand,
-            memory,
-            imported,
-            pending,
-            ready,
-            omitted,
-            doubt,
-            orphans,
-            inferred,
-            segmented,
-            source_chars,
-            target_chars,
-            source_non_ws_chars,
-            target_non_ws_chars
+            out,
+            pos,
+            index,
+            count,
+            source_start,
+            source_end,
+            target_start,
+            target_end
         );
-        Ok(out)
+        Ok(Some(out))
     }
     #[pyo3(signature=(start,end,limit=1800,merge=true))]
     fn review_slice<'py>(
@@ -274,13 +315,9 @@ impl ManuscriptSession {
             .review_range(limit, merge, start, end)
             .map_err(PyValueError::new_err)?;
         let out = PyDict::new(py);
-        out.set_item("from", view.from)?;
-        out.set_item("to", view.to)?;
-        out.set_item("total", view.total)?;
+        fields!(out, view, from, to, total);
         out.set_item("pairs", format_segment_pairs(view.pairs))?;
-        out.set_item("windows", view.windows)?;
-        out.set_item("version", view.version)?;
-        out.set_item("reasons", view.reasons)?;
+        fields!(out, view, windows, version, reasons);
         out.set_item("proportionalCuts", view.cuts)?;
         Ok(out)
     }

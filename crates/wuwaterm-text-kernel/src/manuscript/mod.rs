@@ -1,4 +1,4 @@
-//! Immutable bilingual manuscript. A unit is an occurrence, not a string or
+//! Bilingual manuscript. A unit is an occurrence, not a string or
 //! an editor position. Edits move its two ranges; only an explicit decision
 //! or a checked translation can create a correspondence. All ranges are
 //! half-open Unicode scalar offsets, including at the WASM boundary.
@@ -14,7 +14,6 @@ use std::sync::{
 
 mod api;
 mod edit;
-mod offset_index;
 mod plan;
 mod protection;
 mod review;
@@ -31,7 +30,7 @@ use protection::Detached;
 pub use protection::Direction;
 pub use review::{Cell, Pairing, ReviewLink};
 pub use review::{MemoryRow, ReviewSlice, UnitStats};
-pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step};
+pub use session::{Focus, ManuscriptSession, ReviewDelta, Splice, Step, UnitPosition};
 pub type Span = [usize; 2];
 type Result<T> = std::result::Result<T, String>;
 const INVALID: &str = "invalid manuscript range or state";
@@ -103,40 +102,6 @@ struct Unit {
     s: Span,
     t: Option<Span>,
     record: Arc<Record>,
-}
-
-// Read the same manuscript rules from a snapshot or directly from the live
-// indexes. Only the current occurrence needs absolute coordinates.
-#[derive(Clone, Copy)]
-enum Units<'a> {
-    Flat(&'a [Unit]),
-    Indexed(&'a ManuscriptSession),
-}
-
-impl<'a> Units<'a> {
-    fn len(self) -> usize {
-        match self {
-            Self::Flat(rows) => rows.len(),
-            Self::Indexed(s) => s.unit_stats().total,
-        }
-    }
-    fn at(self, i: usize) -> std::borrow::Cow<'a, Unit> {
-        match self {
-            Self::Flat(rows) => std::borrow::Cow::Borrowed(&rows[i]),
-            Self::Indexed(s) => std::borrow::Cow::Owned(s.source_unit(i)),
-        }
-    }
-    fn iter(self) -> impl Iterator<Item = std::borrow::Cow<'a, Unit>> {
-        (0..self.len()).map(move |i| self.at(i))
-    }
-    fn range(self, [a, b]: Span) -> std::ops::Range<usize> {
-        match self {
-            Self::Flat(rows) => {
-                rows.partition_point(|u| u.s[1] <= a)..rows.partition_point(|u| u.s[0] < b)
-            }
-            Self::Indexed(s) => s.source_range([a, b]),
-        }
-    }
 }
 
 impl Unit {
@@ -288,6 +253,9 @@ impl Session {
 #[derive(Debug)]
 struct TargetIndex {
     order: Vec<usize>,
+    // Only non-monotone translations need the inverse permutation.
+    ranks: Vec<usize>,
+    crossed: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -297,6 +265,7 @@ struct Document {
     source: Rope,
     target: Rope,
     units: Arc<Vec<Unit>>,
+    gaps: [(usize, isize); 2],
     // Disconnected target intervals left behind by a deleted source.
     orphans: Arc<Vec<Span>>,
     // Old files may protect text that has no bilingual link.
@@ -305,6 +274,12 @@ struct Document {
     tickets: Arc<Vec<Ticket>>,
     inferred: bool,
     target_index: OnceLock<Arc<TargetIndex>>,
+}
+
+// Raw offsets can be negative when the gap moves left. Wrapping addition
+// keeps this reversible even when the accumulated insertion exceeds a span.
+fn shifted(span: Span, delta: isize) -> Span {
+    span.map(|x| x.wrapping_add_signed(delta))
 }
 
 fn overlap([a, b]: Span, [c, d]: Span) -> bool {
@@ -400,6 +375,95 @@ fn rows(body: &Rope, [a, b]: Span, paragraphs: bool) -> Vec<Span> {
 }
 
 impl Document {
+    fn index(&self, side: Side, rank: usize) -> usize {
+        if side == Source {
+            rank
+        } else {
+            self.target_index().order[rank]
+        }
+    }
+
+    fn partition(&self, side: Side, test: impl Fn(Span) -> bool) -> usize {
+        let (gap, shift) = self.gaps[side as usize];
+        let (mut lo, mut hi) = (
+            0,
+            if side == Source {
+                self.units.len()
+            } else {
+                self.target_index().order.len()
+            },
+        );
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            let span = self.units[self.index(side, mid)].range(side).unwrap();
+            if test(if mid < gap {
+                span
+            } else {
+                shifted(span, shift)
+            }) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
+    fn range(&self, [a, b]: Span) -> std::ops::Range<usize> {
+        self.partition(Source, |r| r[1] <= a)..self.partition(Source, |r| r[0] < b)
+    }
+
+    fn at(&self, i: usize) -> Unit {
+        let mut u = self.units[i].clone();
+        let [(s, ds), (t, dt)] = self.gaps;
+        if i >= s {
+            u.s = shifted(u.s, ds)
+        }
+        if dt != 0
+            && let Some(span) = u.t
+        {
+            let idx = self.target_index();
+            let after = if idx.ranks.is_empty() {
+                idx.order.get(t).is_some_and(|&first| i >= first)
+            } else {
+                idx.ranks[i] >= t
+            };
+            if after {
+                u.t = Some(shifted(span, dt))
+            }
+        }
+        u
+    }
+
+    fn iter(&self) -> impl Iterator<Item = Unit> + '_ {
+        (0..self.units.len()).map(|i| self.at(i))
+    }
+
+    // The suffix is stored relative to one movable boundary per language.
+    // Moving left subtracts the pending shift from newly covered rows.
+    fn move_gap(&mut self, side: Side, to: usize) {
+        let (from, delta) = self.gaps[side as usize];
+        if from != to && delta != 0 {
+            let order = (side == Target).then(|| self.target_index().clone());
+            let units = Arc::make_mut(&mut self.units);
+            let shift = if to > from { delta } else { -delta };
+            for rank in from.min(to)..from.max(to) {
+                let u = &mut units[order.as_ref().map_or(rank, |idx| idx.order[rank])];
+                u.set(side, shifted(u.range(side).unwrap(), shift));
+            }
+        }
+        self.gaps[side as usize].0 = to;
+    }
+
+    fn materialized(&self) -> Self {
+        let mut doc = self.clone();
+        if self.gaps.iter().any(|&(_, shift)| shift != 0) {
+            doc.units = Arc::new(self.iter().collect());
+            doc.gaps = Default::default();
+        }
+        doc
+    }
+
     fn body(&self, side: Side) -> &Rope {
         if side == Source {
             &self.source
@@ -428,7 +492,35 @@ impl Document {
             if !monotonic {
                 order.sort_unstable_by_key(|&i| self.units[i].t.unwrap()[0]);
             }
-            Arc::new(TargetIndex { order })
+            let mut ranks = vec![];
+            let mut crossed = vec![];
+            if !monotonic {
+                ranks.resize(self.units.len(), 0);
+                for (rank, &i) in order.iter().enumerate() {
+                    ranks[i] = rank;
+                }
+                // A cut is open until both prefixes cover the same links.
+                let (mut high, mut open) = (0, false);
+                for (rank, (i, _)) in self
+                    .units
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, u)| u.t.is_some())
+                    .enumerate()
+                {
+                    high = high.max(ranks[i]);
+                    if open || high > rank {
+                        crossed.resize(i + 1, false);
+                        crossed[i] = true;
+                    }
+                    open = high > rank;
+                }
+            }
+            Arc::new(TargetIndex {
+                order,
+                ranks,
+                crossed,
+            })
         })
     }
 
@@ -445,6 +537,7 @@ impl Document {
             source: Rope::from_str(&source),
             target: Rope::from_str(&target),
             units: Arc::default(),
+            gaps: Default::default(),
             orphans: Arc::default(),
             detached: Arc::default(),
             cut: None,

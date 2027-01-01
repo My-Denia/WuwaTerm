@@ -55,13 +55,24 @@ const MAX_DOCUMENT_SLOTS: usize = 16;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_manuscript_session_open(ptr: *const u8, len: usize) -> u32 {
-    let result = unsafe { read_utf8_slice(ptr, len) }
-        .and_then(ManuscriptSession::open_json)
-        .and_then(|session| {
-            MANUSCRIPT_SESSIONS
-                .with(|t| t.insert(session))
-                .map_err(|e| e.message("manuscript session"))
-        });
+    insert_session(unsafe { read_utf8_slice(ptr, len) }.and_then(ManuscriptSession::open_json))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn wasm_manuscript_session_fork(handle: u32) -> u32 {
+    insert_session(
+        MANUSCRIPT_SESSIONS
+            .with(|t| t.with(handle, ManuscriptSession::fork))
+            .map_err(|e| e.message("manuscript session")),
+    )
+}
+
+fn insert_session(result: Result<ManuscriptSession, String>) -> u32 {
+    let result = result.and_then(|session| {
+        MANUSCRIPT_SESSIONS
+            .with(|t| t.insert(session))
+            .map_err(|e| e.message("manuscript session"))
+    });
     match result {
         Ok(handle) => {
             set_result_bytes(vec![]);

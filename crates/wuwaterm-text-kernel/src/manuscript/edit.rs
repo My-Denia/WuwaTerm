@@ -22,28 +22,24 @@ pub(super) struct EditChanges {
 }
 
 pub(super) fn structural_delta(
-    before: Units,
-    after: Units,
+    before: &[Unit],
+    after: &[Unit],
     edited: &HashSet<Arc<str>>,
 ) -> EditDelta {
     let old_len = before.len();
     let new_len = after.len();
+    let len = |[a, b]: Span| b.wrapping_sub(a);
     let same_unit = |a: &Unit, b: &Unit| {
-        Arc::ptr_eq(&a.record, &b.record)
-            && (a.s[1] - a.s[0]) == (b.s[1] - b.s[0])
-            && a.t.map(|t| t[1] - t[0]) == b.t.map(|t| t[1] - t[0])
+        Arc::ptr_eq(&a.record, &b.record) && len(a.s) == len(b.s) && a.t.map(len) == b.t.map(len)
     };
     let mut prefix = 0;
-    while prefix < old_len && prefix < new_len && same_unit(&before.at(prefix), &after.at(prefix)) {
+    while prefix < old_len && prefix < new_len && same_unit(&before[prefix], &after[prefix]) {
         prefix += 1;
     }
     let mut suffix = 0;
     while suffix < (old_len - prefix)
         && suffix < (new_len - prefix)
-        && same_unit(
-            &before.at(old_len - 1 - suffix),
-            &after.at(new_len - 1 - suffix),
-        )
+        && same_unit(&before[old_len - 1 - suffix], &after[new_len - 1 - suffix])
     {
         suffix += 1;
     }
@@ -52,15 +48,14 @@ pub(super) fn structural_delta(
     let mut id_prefix = 0;
     while id_prefix < old_len
         && id_prefix < new_len
-        && before.at(id_prefix).record.id == after.at(id_prefix).record.id
+        && before[id_prefix].record.id == after[id_prefix].record.id
     {
         id_prefix += 1;
     }
     let mut id_suffix = 0;
     while id_suffix < (old_len - id_prefix)
         && id_suffix < (new_len - id_prefix)
-        && before.at(old_len - 1 - id_suffix).record.id
-            == after.at(new_len - 1 - id_suffix).record.id
+        && before[old_len - 1 - id_suffix].record.id == after[new_len - 1 - id_suffix].record.id
     {
         id_suffix += 1;
     }
@@ -70,7 +65,7 @@ pub(super) fn structural_delta(
     let inserted_count = id_new_end - id_prefix;
     EditDelta {
         changed_units: (0..new_len)
-            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after.at(i).record.id))
+            .filter(|&i| (prefix..new_end).contains(&i) || edited.contains(&after[i].record.id))
             .collect(),
         unit_count: new_len,
         structural_change: true,
@@ -257,16 +252,10 @@ impl Document {
                 };
                 if equal != 0 {
                     let min_a = start - equal;
-                    let earliest = if side == Source {
-                        let lo_i = self.units.partition_point(|u| u.s[0] < min_a);
-                        let hi_i = self.units.partition_point(|u| u.s[1] <= start);
-                        (lo_i < hi_i).then(|| self.units[lo_i].s[0])
-                    } else {
-                        let order = &self.target_index().order;
-                        let lo_i = order.partition_point(|&i| self.units[i].t.unwrap()[0] < min_a);
-                        let hi_i = order.partition_point(|&i| self.units[i].t.unwrap()[1] <= start);
-                        (lo_i < hi_i).then(|| self.units[order[lo_i]].t.unwrap()[0])
-                    };
+                    let lo = self.partition(side, |r| r[0] < min_a);
+                    let hi = self.partition(side, |r| r[1] <= start);
+                    let earliest =
+                        (lo < hi).then(|| self.units[self.index(side, lo)].range(side).unwrap()[0]);
                     if let Some(earliest) = earliest {
                         r[0] = earliest;
                         let prefix = self.body(side).slice(earliest..start).to_string();
@@ -329,11 +318,7 @@ impl Document {
                 .into_iter()
                 .map(|i| before_units[i].record.id.clone()),
         );
-        Ok(structural_delta(
-            Units::Flat(before_units),
-            Units::Flat(&self.units),
-            &ids,
-        ))
+        Ok(structural_delta(before_units, &self.units, &ids))
     }
 
     /// Only one intact block can be moved. All
@@ -424,44 +409,21 @@ impl Document {
         // Linked target spans are disjoint. Only a structural edit can
         // change their relative order or the indices of their owners.
         let t_idx = (side == Target).then(|| Arc::clone(self.target_index()));
-        let (near_start, near_end) = if side == Source {
-            let start = self.units.partition_point(|u| u.s[1] < lo);
-            let end = self.units.partition_point(|u| u.s[0] <= hi);
-            for i in start..end {
-                let [a, b] = self.units[i].s;
-                if a < hi && lo < b {
-                    touched.push(i);
-                }
-                if b == lo {
-                    left = Some(i);
-                }
-                if a == hi {
-                    right = Some(i);
-                }
+        let near_start = self.partition(side, |r| r[1] < lo);
+        let near_end = self.partition(side, |r| r[0] <= hi);
+        for rank in near_start..near_end {
+            let i = self.index(side, rank);
+            let [a, b] = self.units[i].range(side).unwrap();
+            if a < hi && lo < b {
+                touched.push(i)
             }
-            (start, end)
-        } else {
-            let idx = t_idx.as_ref().expect("target index built");
-            let start = idx
-                .order
-                .partition_point(|&i| self.units[i].t.unwrap()[1] < lo);
-            let end = idx
-                .order
-                .partition_point(|&i| self.units[i].t.unwrap()[0] <= hi);
-            for &i in &idx.order[start..end] {
-                let [a, b] = self.units[i].t.unwrap();
-                if a < hi && lo < b {
-                    touched.push(i);
-                }
-                if b == lo {
-                    left = Some(i);
-                }
-                if a == hi {
-                    right = Some(i);
-                }
+            if b == lo {
+                left = Some(i)
             }
-            (start, end)
-        };
+            if a == hi {
+                right = Some(i)
+            }
+        }
         // At an inline seam keep typing with the word on its left. A new
         // line is a new occurrence, not an extension of either paragraph.
         let mut owner = None;
