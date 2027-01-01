@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { isSelfHosted, workbenchBasePath, workbenchPath } from '../lib/ui-runtime.ts';
+import { limitsMsg } from '../app/limits/messages.ts';
+import { privacyMsg } from '../app/privacy/messages.ts';
 import { msg } from '../lib/messages.ts';
 import { semanticMsg } from '../lib/semantic-messages.ts';
 
@@ -26,11 +28,11 @@ test('self-host paths and copy reflect a private instance at root and under a pr
   assert.equal(workbenchPath('/'), '/api/');
   assert.equal(workbenchPath('/api/reviews'), '/api/api/reviews');
   assert.equal(msg('en').nav.betaBadge, 'Self-hosted');
-  assert.match(msg('en').privacy.s2p3, /session cookie/u);
-  assert.match(msg('en').privacy.s4p2, /model provider/u);
-  assert.match(msg('zh').privacy.s2p3, /会话 cookie/u);
-  assert.match(msg('zh').privacy.s4p2, /模型服务/u);
-  assert.equal(msg('en').limits.rowWindowCeiling, 'Configured by the instance administrator');
+  assert.match(privacyMsg('en').s2p3, /session cookie/u);
+  assert.match(privacyMsg('en').s4p2, /model provider/u);
+  assert.match(privacyMsg('zh').s2p3, /会话 cookie/u);
+  assert.match(privacyMsg('zh').s4p2, /模型服务/u);
+  assert.equal(limitsMsg('en').rowWindowCeiling, 'Configured by the instance administrator');
   assert.match(semanticMsg('zh').phaseWaiting, /服务正在限流/u);
   assert.doesNotMatch(semanticMsg('zh').phaseWaiting, /公共站/u);
   assert.match(semanticMsg('en').phaseWaiting, /service is rate limiting/u);

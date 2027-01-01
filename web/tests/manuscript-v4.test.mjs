@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
-import {
-  CODES, LIMITS, MAX_V4_BYTES, REASON_VALUES, V4_FORMAT, buildFixtures, canonicalV4, fitsV3,
-} from '../scripts/build-manuscript-v4-fixtures.mjs';
-import { padContent } from '../scripts/build-manuscript-v3-fixtures.mjs';
+import { padContent } from './helpers/manuscript-fixture.mjs';
 
-// The fixtures and the reference writer of contracts/manuscript-v4/SPEC.md. The reference side here is independent of
-// lib/manuscript.js: the lists below are checked on the parsed JSON itself.
+const V4_FORMAT = 'wuwaterm-manuscript-v4';
+const MAX_V4_BYTES = 46_137_344;
+const REASON_VALUES = ['not_a_term', 'ordinary_word', 'no_target_region', 'found_outside_region', 'ambiguous_repeat'];
+
+// The frozen fixtures of contracts/manuscript-v4/SPEC.md.
 // tests/manuscript-v4-lib.test.mjs checks the shipped reader and writer against the same fixtures.
 
 const dir = new URL('../contracts/manuscript-v4/', import.meta.url);
@@ -17,31 +17,27 @@ const cases = JSON.parse(read('cases.json'));
 const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
 const hasReason = f => Object.hasOwn(f, 'reason');
 
-test('a. the generator output equals the committed bytes and cases.json indexes every file once', async () => {
-  const files = await buildFixtures();
-  for (const [name, content] of files) assert.equal(read(name), content, name);
+test('a. cases.json indexes every committed v4 fixture once', () => {
   const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && n !== 'cases.json').sort();
   const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
   assert.deepEqual(listed, onDisk);
   assert.equal(new Set(listed).size, listed.length);
   for (const c of [...cases.valid, ...cases.invalid].filter(c => c.pad_to_bytes)) assert.ok(listed.includes(c.file), c.file);
-  assert.deepEqual([...files.keys()].filter(n => n !== 'cases.json').sort(), onDisk);
   for (const c of cases.valid) assert.ok(onDisk.includes(c.canonical), `${c.file}: canonical ${c.canonical}`);
 });
 
 test('b. the codes are the 13 of v3, every listed code is in the v3 SPEC, and the SPEC names every reason value', () => {
   const spec = read('SPEC.md');
   const v3spec = read('SPEC.md', v3dir);
+  const v3cases = JSON.parse(read('cases.json', v3dir));
   assert.equal(cases.codes.length, 13);
-  assert.deepEqual(cases.codes, CODES);
+  assert.deepEqual(cases.codes, v3cases.codes);
   for (const code of cases.codes) assert.ok(v3spec.includes(`\`${code}\``), code);
   const used = new Set(cases.invalid.map(c => c.error));
   for (const code of used) assert.ok(cases.codes.includes(code), code);
   for (const reason of REASON_VALUES) assert.ok(spec.includes(`\`${reason}\``), reason);
-  assert.deepEqual(REASON_VALUES, ['not_a_term', 'ordinary_word', 'no_target_region', 'found_outside_region', 'ambiguous_repeat']);
-  assert.deepEqual(cases.limits, LIMITS);
-  assert.equal(LIMITS.file_bytes, 44 * 1_048_576);
-  assert.equal(MAX_V4_BYTES, 46_137_344);
+  assert.equal(cases.limits.file_bytes, 44 * 1_048_576);
+  assert.equal(cases.limits.file_bytes, MAX_V4_BYTES);
 });
 
 // The lists of a parsed file, as the SPEC "Limits" table names them.
@@ -63,17 +59,7 @@ test('d. every valid v4 case keeps each list within 128 and a reason only on not
   }
 });
 
-test('e. the reference writer reproduces every canonical file, and picks the lowest format', () => {
-  for (const c of cases.valid) {
-    const x = JSON.parse(contentOf(c));
-    const canonical = read(c.canonical);
-    const written = canonicalV4(x);
-    assert.equal(written, canonical, c.file);
-    const label = JSON.parse(canonical).format;
-    // v4 only when something is over the v1-v3 limits or carries a reason; otherwise the lower format.
-    assert.equal(label === V4_FORMAT, !fitsV3(x), c.file);
-  }
-  // A canonical v4 file is minified, has no trailing newline and writes `reason` last.
+test('e. canonical v4 files are minified with no trailing newline and write `reason` last', () => {
   const dense = read('valid-v4-segments-dense.json');
   assert.equal(dense.includes('\n'), false);
   const record = JSON.parse(dense).segments[1];

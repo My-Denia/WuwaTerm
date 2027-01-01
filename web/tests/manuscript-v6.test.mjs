@@ -10,11 +10,10 @@ import {
   FORMAT_ENVELOPE_KIND_VALUES, LANGUAGE_DIRECTION_V6_VALUES, PARAGRAPH_PROTECTION_ORIGIN_VALUES,
 } from '../lib/generated/manuscript-contract.ts';
 import { sourceSlotsSha256, textSha256 } from '../lib/workbench-protection.ts';
-import { buildFixtures } from '../scripts/build-manuscript-v6-fixtures.mjs';
 import { parseCsv, parseSrt } from '../lib/structured-formats.ts';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
-// contracts/manuscript-v6/SPEC.md: the shared fixtures, their generator, the shipped reader and writer, both JSON Schemas,
+// contracts/manuscript-v6/SPEC.md: the frozen fixtures, the shipped reader and writer, both JSON Schemas,
 // and migration to the current container.
 
 const dir = new URL('../contracts/manuscript-v6/', import.meta.url);
@@ -27,9 +26,7 @@ const fullSchema = JSON.parse(readFileSync(new URL('contracts/schemas/manuscript
 const v6Schema = JSON.parse(read('schema.json'));
 const v5Schema = JSON.parse(readV5('schema.json'));
 
-test('a. the generator output equals the committed bytes and cases.json indexes every fixture once', async () => {
-  const files = await buildFixtures();
-  for (const [name, content] of files) assert.equal(read(name), content, name);
+test('a. cases.json indexes every committed v6 fixture once', () => {
   const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
   const listed = [...cases.valid, ...cases.tampered, ...cases.invalid].map(c => c.file).sort();
   // The canonical downgrade of the empty v6 case is a v5 companion, not a v6 case of its own.

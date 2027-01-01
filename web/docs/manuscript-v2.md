@@ -7,8 +7,7 @@ v1 and v2 parts unchanged; it is specified in
 covers v1 and v2, which keep their meaning.
 `wuwaterm-manuscript-v2` adds the user's decisions on model-backed semantic review
 issues (Core ADR 0018/0019). Cross-repository fixtures: `contracts/manuscript-v2/`
-(`cases.json` indexes them; regenerate with `node scripts/build-manuscript-v2-fixtures.mjs --write`,
-default mode only checks). The Windows client ports against these.
+(`cases.json` indexes these frozen JSON fixtures). The Windows client ports against these.
 
 ## Opening historical manuscripts
 
