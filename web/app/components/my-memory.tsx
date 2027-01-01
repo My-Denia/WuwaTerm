@@ -65,6 +65,7 @@ export type TmPersistenceAdapter = {
 };
 
 type Props = {
+  active?: boolean;
   showPreview?: boolean;
   sourceText: string;
   targetText: string;
@@ -127,6 +128,7 @@ const LIST_PREVIEW_CAP = 50;
  * completely separate from official `terms.db` and browser storage.
  */
 export function MyMemory({
+  active = true,
   showPreview = false,
   sourceText,
   targetText,
@@ -191,22 +193,22 @@ export function MyMemory({
     }),
     [segmentIndex, sourceText, prevSource, nextSource],
   );
-  const deferredQuery = useDeferredValue(currentQuery);
+  const deferredQuery = useDeferredValue(active ? currentQuery : null) ?? currentQuery;
   const matchesCurrentSegment =
     deferredQuery.segmentIndex === currentQuery.segmentIndex
     && deferredQuery.sourceText === currentQuery.sourceText
     && deferredQuery.prevSource === currentQuery.prevSource
     && deferredQuery.nextSource === currentQuery.nextSource;
-  const tmIndex = useMemo(() => buildTmLookupIndex(entries), [entries]);
+  const tmIndex = useMemo(() => active ? buildTmLookupIndex(entries) : null, [active, entries]);
   const matchBundle = useMemo(
     () => ({
       query: deferredQuery,
-      matches: matchTmLookupIndex(tmIndex, deferredQuery.sourceText, direction, {
+      matches: tmIndex ? matchTmLookupIndex(tmIndex, deferredQuery.sourceText, direction, {
         prevSource: deferredQuery.prevSource,
         nextSource: deferredQuery.nextSource,
         currentTermsDbRevision,
         currentGameVersion,
-      }),
+      }) : [],
     }),
     [tmIndex, deferredQuery, direction, currentTermsDbRevision, currentGameVersion],
   );

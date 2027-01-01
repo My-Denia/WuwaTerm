@@ -41,7 +41,9 @@ My terms or Translation memory) in this browser's IndexedDB only; it saves about
 uploaded, and turning the switch off clears all stored drafts immediately
 (“Clear local draft” deletes this tab's draft and unrecovered drafts without
 deleting other open tabs' drafts; clearing the manuscript deletes this tab's
-draft). Once the current manuscript is saved locally, leaving no longer prompts
+draft). A draft larger than 44 MiB leaves the previous copy intact. If browser
+storage is full, free space and choose **Retry saving draft**.
+Once the current manuscript is saved locally, leaving no longer prompts
 for that manuscript, though an abrupt close or crash can still lose up to about
 5 seconds of recent edits and browser storage can still be cleared by private
 mode or site data cleanup. See the

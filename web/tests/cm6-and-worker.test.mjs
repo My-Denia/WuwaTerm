@@ -14,6 +14,7 @@ import {
   domOffset,
   domUtf16ToScalar,
   normalizeLineBreaks,
+  pastedArticle,
   rawOffset,
   rawSpanFromDomRange,
   scalarLength,
@@ -457,7 +458,7 @@ test('createCanonicalComputer keeps small drafts off Worker (before and after Wo
 
   // Small draft must NOT spawn a Worker (zero static worker network fetch in quick mode).
   const expectedSmall = canonicalOf(smallInput.draft, smallInput.choices, smallInput.reports, smallInput.semantic, smallInput.basis);
-  assert.equal(computer.computeSync(smallInput), expectedSmall);
+  assert.deepEqual(computer.computeSync(smallInput), { canonical: expectedSmall, capExceeded: false });
   assert.equal((await computer.computeResult(smallInput)).canonical, expectedSmall);
   assert.equal(spawned, 0);
   assert.equal(posted, 0);
@@ -743,14 +744,10 @@ test('buildWorkspaceHighlights distinguishes null (deferred stale/out-of-order) 
   const baseSnap = {
     source: baseDraft.source,
     target: baseDraft.target,
-    draft: baseDraft,
-    basis: null,
-    reviewFeatures: [],
     current: false,
     judged: null,
     latest: null,
-    longDocument: false,
-    long: emptySemantic().long,
+    termRows: [],
     layer1: [],
     placed: [
       {
@@ -924,4 +921,26 @@ test('blank SSE translation runs emit incremental target splices that project cl
   assert.equal(writes[2].inserted, '\n\nEcho resonates.');
   assert.equal(domDoc, '🌙Jinhsi departs.\n\nChangli answers.\n\nEcho resonates.');
   doc.dispose();
+});
+
+test('one CM6 keystroke skips normalization and diff, while an article still goes to the start', () => {
+  const base = '甲\r\n乙\r'.repeat(100_000);
+  const next = base + '字';
+  const typed = { base, ranges: [{ from: base.length, to: base.length, insert: '字' }] };
+  const original = String.prototype.indexOf;
+  let scans = 0;
+  try {
+    String.prototype.indexOf = function (...args) {
+      if (this === base || this === next) scans++;
+      return original.apply(this, args);
+    };
+    assert.equal(pastedArticle(base, next, typed), false);
+    assert.equal(scans, 0);
+  } finally {
+    String.prototype.indexOf = original;
+  }
+  const article = '一段文字。\r\n'.repeat(500);
+  assert.equal(pastedArticle(base, article, { base, ranges: [{ from: 0, to: base.length, insert: article }] }), true);
+  assert.equal(pastedArticle('', article, typed), true);
+  assert.equal(pastedArticle('', article), true);
 });

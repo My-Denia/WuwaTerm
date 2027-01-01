@@ -140,11 +140,17 @@ export function LocalWorkspace() {
       setExpired(true);
     }
     window.addEventListener('local-session-expired', expire);
-    window.addEventListener('focus', refresh);
-    const initialRead = window.setTimeout(refresh, 0);
+    let wake: number | undefined;
+    function resume() {
+      window.clearTimeout(wake);
+      if (!document.hidden) wake = window.setTimeout(refresh, 0);
+    }
+    window.addEventListener('focus', resume);
+    document.addEventListener('visibilitychange', resume);
+    resume();
     return () => {
       ended.current = true;
-      window.clearTimeout(initialRead);
+      window.clearTimeout(wake);
       if (copyTimer.current !== null) {
         window.clearTimeout(copyTimer.current);
         copyTimer.current = null;
@@ -156,16 +162,22 @@ export function LocalWorkspace() {
       read.current?.abort();
       read.current = null;
       window.removeEventListener('local-session-expired', expire);
-      window.removeEventListener('focus', refresh);
+      window.removeEventListener('focus', resume);
+      document.removeEventListener('visibilitychange', resume);
     };
   }, [refresh, runtime]);
 
   useEffect(() => {
-    if (expired || busy || (!status && !failures)) return;
+    if (document.hidden || expired || busy || (!status && !failures)) return;
     const delay = failures ? retryDelays[Math.min(failures, retryDelays.length) - 1]
       : status?.updating ? 1500 : 30000;
-    const timer = setTimeout(refresh, delay);
-    return () => clearTimeout(timer);
+    const timer = setTimeout(() => { if (!document.hidden) refresh(); }, delay);
+    const stop = () => clearTimeout(timer);
+    document.addEventListener('visibilitychange', stop);
+    return () => {
+      stop();
+      document.removeEventListener('visibilitychange', stop);
+    };
   }, [status, expired, failures, busy, refresh]);
 
   async function copyCommand(id: WorkbenchCommand['id'], command: string) {

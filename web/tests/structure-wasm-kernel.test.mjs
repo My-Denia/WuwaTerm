@@ -18,6 +18,9 @@ import {
   STRUCTURE_KERNEL_WASM_PATH,
   STRUCTURE_KERNEL_WASM_SHA256,
   TEXT_KERNEL_REQUIRED_CAPABILITIES,
+  retainSharedTextKernelClient,
+  warmupTextKernel,
+  createAutoScan,
   createStructureKernelClient,
   resolveStructureKernelWasmUrl,
 } from '../lib/structure-worker-client.ts';
@@ -835,5 +838,66 @@ test('structure kernel worker reuses one LQA session and one formats document ac
   } finally {
     if (originalSelf === undefined) delete globalThis.self;
     else globalThis.self = originalSelf;
+  }
+});
+
+test('automatic QA and LQA each keep only the latest edit behind a posted scan, even after abort', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const posted = [];
+  const worker = new FakeWorker(req => posted.push(req));
+  const client = createStructureKernelClient({ workerFactory: () => worker });
+  const qa = createAutoScan();
+  const lqa = createAutoScan();
+  function edit(target) {
+    const stopQa = qa(signal => client.formatsSrtQaHandle('subtitles', { target }, signal));
+    const stopLqa = lqa(signal => client.lqaScan({ target }, signal));
+    return () => { stopQa(); stopLqa(); };
+  }
+  let cancel = edit('first');
+  t.mock.timers.tick(199);
+  assert.equal(posted.length, 0);
+  t.mock.timers.tick(1);
+  for (let i = 1; i <= 30; i++) {
+    cancel();
+    cancel = edit(String(i));
+    t.mock.timers.tick(200);
+    await Promise.resolve();
+  }
+  assert.deepEqual(posted.map(r => r.op), ['formats_srt_qa_handle', 'lqa_scan']);
+  for (const { id } of posted.slice()) worker.emit('message', { data: { id, ok: true, result: {} } });
+  await Promise.resolve();
+  assert.deepEqual(posted.map(r => r.request.target), ['first', 'first', '30', '30']);
+  cancel();
+  client.dispose();
+  assert.ok(worker.terminated);
+});
+
+test('the last workspace releases the shared Worker and reopening starts a fresh one', () => {
+  const workers = [];
+  const originalWindow = globalThis.window;
+  const originalWorker = globalThis.Worker;
+  try {
+    globalThis.window = {};
+    globalThis.Worker = class extends FakeWorker {
+      constructor() {
+        super(() => {});
+        workers.push(this);
+      }
+    };
+    const first = retainSharedTextKernelClient();
+    const second = retainSharedTextKernelClient();
+    warmupTextKernel();
+    first();
+    assert.equal(workers[0].terminated, false);
+    second();
+    assert.equal(workers[0].terminated, true);
+    const close = retainSharedTextKernelClient();
+    warmupTextKernel();
+    close();
+    assert.equal(workers.length, 2);
+    assert.equal(workers[1].terminated, true);
+  } finally {
+    globalThis.window = originalWindow;
+    globalThis.Worker = originalWorker;
   }
 });

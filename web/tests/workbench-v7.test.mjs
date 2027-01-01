@@ -173,7 +173,7 @@ test('editing only entityProfiles marks the manuscript dirty, participates in un
     entityProfiles: snap.entityProfiles,
   };
   const fallbackCanonical = (await computer.computeResult(input)).canonical;
-  assert.equal(fallbackCanonical, computer.computeSync(input));
+  assert.equal(fallbackCanonical, computer.computeSync(input).canonical);
   assert.equal(JSON.parse(fallbackCanonical).format, WORKFILE_FORMAT_V8);
   assert.equal(JSON.parse(fallbackCanonical).entity_profiles.length, 2);
   computer.dispose();
@@ -456,6 +456,14 @@ test('importing a corrupt/invalid v7 file leaves the open manuscript untouched, 
   assert.equal(afterHuge.downloadedCanonical, null);
   assert.equal(afterHuge.entityProfiles.length, 1);
   assert.equal(afterHuge.formatEnvelope?.kind, 'csv');
+
+  // Navigation before the Worker replies must see the restore limit even
+  // when the comparison bytes are valid and match an imported baseline.
+  const computer = createCanonicalComputer();
+  const sync = computer.computeSync(afterHuge);
+  assert.equal(sync.capExceeded, true);
+  assert.ok(sync.canonical.length > MAX_V7_WORKFILE_BYTES);
+  computer.dispose();
 
   doc.dispose();
   huge.dispose();

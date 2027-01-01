@@ -14,7 +14,7 @@ import {
 import { reviewAlignments, segmentInputs, workfileParts, type TargetedReviewState } from './long-review.ts';
 import {
   MAX_V4_CHOICES,
-  canonicalManuscript,
+  canonicalSnapshot,
   recoverableWorkPresent,
   reconcileChoices,
 } from './manuscript.js';
@@ -652,15 +652,19 @@ export function workPresent(
     || longHoldsWork(semantic.long);
 }
 
-export function canonicalOf(
+export function canonicalSnapshotOf(
   nextDraft: Draft,
   nextChoices: Choice[],
   nextReports: Snapshot[],
   semantic: SemanticState,
   basis: SessionBasis,
   extras: WorkfileExtras = {},
-): string | null {
-  try { return canonicalManuscript(manuscriptBody(nextDraft, nextChoices, nextReports, semantic, basis, extras), { fromEditor: true }); } catch { return null; }
+) {
+  try { return canonicalSnapshot(manuscriptBody(nextDraft, nextChoices, nextReports, semantic, basis, extras), { fromEditor: true }); } catch { return null; }
+}
+
+export function canonicalOf(...args: Parameters<typeof canonicalSnapshotOf>): string | null {
+  return canonicalSnapshotOf(...args)?.canonical ?? null;
 }
 
 export function isRunActive(run: RunState, pairTranslating: number | null = null): boolean {

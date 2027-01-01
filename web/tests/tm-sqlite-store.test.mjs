@@ -1094,3 +1094,17 @@ test('SQLite mergeEntries keeps a single provenance witness, completes only with
     store.close();
   }
 });
+
+test('a TM snapshot reads the committed version while another connection holds the writer lock', () => {
+  const { dir } = selfhostConfig('snapshot');
+  const store = openTmStore(join(dir, 'tm.sqlite3'));
+  const writer = new DatabaseSync(store.path);
+  try {
+    const before = store.getSnapshot();
+    writer.exec('BEGIN IMMEDIATE');
+    assert.deepEqual(store.getSnapshot(), before);
+  } finally {
+    writer.close();
+    store.close();
+  }
+});

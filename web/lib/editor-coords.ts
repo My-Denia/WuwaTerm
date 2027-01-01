@@ -107,6 +107,26 @@ export function cutText(data: DataTransfer, text: string) {
 export type TypedChanges = { base: string; ranges: readonly RawChange[]; transfer?: string; pasted?: boolean };
 
 /**
+ * One edit in one place that made a long text out of an empty box, or replaced most of what was there: a pasted
+ * article. A passage added to text that stays is work on the user's own manuscript.
+ */
+export function pastedArticle(previous: string, next: string, typed?: TypedChanges): boolean {
+  if (next.length <= 2000) return false;
+  // A single raw edit bounds the normalized insertion. Stale IME bases
+  // and ambiguous ranges still need the original comparison.
+  if (typed?.base === previous && typed.ranges.length === 1) {
+    const { from, to, insert } = typed.ranges[0];
+    if (from >= 0 && from <= to && to <= previous.length
+      && previous.length - (to - from) + insert.length === next.length
+      && insert.length <= next.length / 2) return false;
+  }
+  const before = normalizeLineBreaks(previous);
+  const change = diffDomChange(before, normalizeLineBreaks(next));
+  if (!change || change.inserted.length <= next.length / 2) return false;
+  return !before.trim() || change.toA - change.fromA > before.length / 2;
+}
+
+/**
  * Append `right` to `left` without allowing a standalone trailing `\r` in `left`
  * to fuse with a leading `\n` in `right` into a single `\r\n` (which would swallow
  * one newline when normalized back to LF).

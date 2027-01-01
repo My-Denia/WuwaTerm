@@ -415,3 +415,135 @@ test('6. default off writes zero storage; when enabled, saved draft excludes per
   expect(stored.drafts[0].text).not.toContain('PRIVATE_TM_NOTE');
   expect(apiRequests.some(url => url.includes('/api/documents') || url.includes('/api/reviews'))).toBe(false);
 });
+
+test('a failed draft write keeps the last copy, guards leaving and waits for explicit retry', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '已保存');
+  await page.getByTestId('local-draft-toggle').check();
+  const saved = page.getByTestId('local-draft-status');
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  const before = await readStorage(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    window.attempts = 0;
+    window.retry = () => { IDBObjectStore.prototype.put = put; };
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name !== 'drafts') return put.apply(this, args);
+      window.attempts++;
+      throw new DOMException('full', 'QuotaExceededError');
+    };
+  });
+  await fillEditor(page, '#review-source', '下一次修订');
+  await expect(page.getByTestId('local-draft-error')).toContainText('浏览器空间已满');
+  expect(await page.evaluate(async () => {
+    const event = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(event);
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+    delete document.visibilityState;
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return event.defaultPrevented;
+  })).toBe(true);
+  expect((await readStorage(page)).drafts).toEqual(before.drafts);
+  expect(await page.evaluate(() => window.attempts)).toBe(1);
+  await page.evaluate(() => window.retry());
+  await page.getByRole('button', { name: '重试暂存' }).click();
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  expect((await readStorage(page)).drafts.map(row => row.snippet)).toEqual(['下一次修订']);
+});
+
+test('deleting an unreadable recovery draft retries the same quota-blocked edit', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '旧稿');
+  await page.getByTestId('local-draft-toggle').check();
+  const saved = page.getByTestId('local-draft-status');
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  await page.reload();
+  await openManuscript(page, { review: false });
+  await expect(page.getByTestId('local-draft-recovery')).toContainText('旧稿');
+
+  await page.evaluate(() => {
+    const store = IDBObjectStore.prototype;
+    const { put, get, delete: remove } = store;
+    window.writeCount = 0;
+    store.put = function (...args) {
+      if (this.name === 'drafts' && ++window.writeCount === 1) throw new DOMException('full', 'QuotaExceededError');
+      return put.apply(this, args);
+    };
+    store.get = function (...args) {
+      if (this.name === 'drafts') throw new DOMException('unreadable', 'UnknownError');
+      return get.apply(this, args);
+    };
+    store.delete = function (...args) {
+      if (this.name !== 'drafts') return remove.apply(this, args);
+      store.delete = remove;
+      throw new DOMException('busy', 'UnknownError');
+    };
+  });
+  await fillEditor(page, '#review-source', '未改动的修订');
+  const error = page.getByTestId('local-draft-error');
+  const retry = page.getByRole('button', { name: '重试暂存' });
+  await expect(error).toContainText('浏览器空间已满');
+  await page.getByTestId('local-draft-restore-btn').click();
+  await expect(error).toContainText('这份草稿打不开');
+  await expect(retry).toBeVisible();
+  const remove = page.getByTestId('local-draft-delete-item-btn');
+  await remove.click();
+  await expect(error).toContainText('没删掉');
+  await expect(retry).toBeVisible();
+  expect(await page.evaluate(() => window.writeCount)).toBe(1);
+  await remove.click();
+  await expect(saved).toContainText('已暂存到当前浏览器');
+  await expect(error).toHaveCount(0);
+  expect(await page.evaluate(() => window.writeCount)).toBe(2);
+  expect((await readStorage(page)).drafts.map(row => JSON.parse(row.text).source)).toEqual(['未改动的修订']);
+});
+
+test('over-cap Worker replies protect the previous draft and expire after undo', async ({ page }) => {
+  await openTab(page);
+  await fillEditor(page, '#review-source', '原文');
+  await fillEditor(page, '#review-target', 'First revision.');
+  await page.getByTestId('local-draft-toggle').check();
+  const status = page.getByTestId('local-draft-status');
+  await expect(status).toContainText('已暂存到当前浏览器');
+  const { drafts } = await readStorage(page);
+
+  // The serializer unit test exercises the real byte limit. Here control
+  // the order of its replies without mounting 44 MiB in the browser.
+  await page.evaluate(() => {
+    const post = Worker.prototype.postMessage;
+    Worker.prototype.postMessage = function (request, ...args) {
+      if (!request?.includeCanonical) return post.call(this, request, ...args);
+      window.finishSave = () => {
+        delete window.finishSave;
+        this.dispatchEvent(new MessageEvent('message', {
+          data: { id: request.id, canonical: null, digest: 'a'.repeat(64), capExceeded: true },
+        }));
+      };
+    };
+  });
+  const pending = async () => {
+    await fillEditor(page, '#review-target', 'Oversize '.repeat(500));
+    await page.waitForFunction(() => typeof window.finishSave === 'function');
+    // Join the guard's pending computation with a forced persistence flush.
+    await page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+      delete document.visibilityState;
+    });
+  };
+  await pending();
+  await page.getByRole('button', { name: '撤销修订', exact: true }).click();
+  await expectEditorValue(page, '#review-target', 'First revision.');
+  await expect(status).toContainText('已暂存到当前浏览器');
+  await page.evaluate(async () => {
+    window.finishSave();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await expect(status).toContainText('已暂存到当前浏览器');
+  await pending();
+  await page.evaluate(() => window.finishSave());
+  await expect(page.getByTestId('local-draft-error')).toContainText('44 MiB');
+  expect((await readStorage(page)).drafts).toEqual(drafts);
+  expect(await page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(true);
+});

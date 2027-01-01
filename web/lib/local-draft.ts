@@ -16,6 +16,7 @@ export type LocalDraftRecord = {
   id: string;
   savedAt: number;
   text: string;
+  snippet?: string;
 };
 
 export type LocalDraftSummary = {
@@ -82,14 +83,44 @@ export function makeDraftFile(text: string): ImportFileLike {
   };
 }
 
-function extractSnippet(text: string, maxChars = 48): string {
+/** Admit each digest once, including writes still waiting for a lock or already failed. */
+export function draftWriteAction(
+  result: { digest: string | null; capExceeded?: boolean },
+  attempted: string | null,
+) {
+  if (result.digest !== null && result.digest === attempted) return 'skip';
+  return result.capExceeded ? 'too_large' : 'write';
+}
+
+export function draftSnippet(source: string, target: string): string {
+  for (const text of [source, target]) {
+    let snippet = '';
+    let length = 0;
+    let space = false;
+    for (const char of text) {
+      if (/\s/u.test(char)) {
+        space = length > 0;
+        continue;
+      }
+      if (space && length < 48) {
+        snippet += ' ';
+        length++;
+      }
+      if (length === 48) return snippet + '…';
+      snippet += char;
+      length++;
+      space = false;
+    }
+    if (snippet) return snippet;
+  }
+  return '';
+}
+
+// Only drafts from before previews were stored need to unpack the workfile.
+function legacySnippet(text: string): string {
   try {
-    const parsed = JSON.parse(text) as { source?: unknown; target?: unknown } | null;
-    const raw = (typeof parsed?.source === 'string' && parsed.source.trim())
-      || (typeof parsed?.target === 'string' && parsed.target.trim())
-      || '';
-    const chars = Array.from(raw.replace(/\s+/gu, ' '));
-    return chars.length > maxChars ? `${chars.slice(0, maxChars).join('')}…` : chars.join('');
+    const { source, target } = JSON.parse(text);
+    return draftSnippet(typeof source === 'string' ? source : '', typeof target === 'string' ? target : '');
   } catch {
     return '';
   }
@@ -179,10 +210,10 @@ function heldDraft(id: string, release: () => Promise<void>, initial: LocalDraft
   // even while IndexedDB is still confirming it. No work crosses draft IDs.
   let committed = Promise.resolve(initial);
   return {
-    write(text: string) {
+    write(text: string, snippet: string) {
       const result = committed.then<DraftWriteResult>(stored => stored?.text === text
         ? { ok: true as const, savedAt: stored.savedAt }
-        : writeDraft(id, text));
+        : writeDraft(id, text, snippet));
       committed = result.then(value => value.ok ? { id, text, savedAt: value.savedAt } : null);
       return result;
     },
@@ -233,7 +264,7 @@ export async function readRecoverableDrafts(): Promise<LocalDraftSummary[]> {
     .map(row => ({
       id: row.id,
       savedAt: row.savedAt,
-      snippet: extractSnippet(row.text),
+      snippet: typeof row.snippet === 'string' ? row.snippet : legacySnippet(row.text),
     }));
 }
 
@@ -242,8 +273,8 @@ export async function readDraft(id: string): Promise<LocalDraftRecord | null> {
   return row ?? null;
 }
 
-async function writeDraft(id: string, text: string): Promise<DraftWriteResult> {
-  const record = { id, savedAt: Date.now(), text };
+async function writeDraft(id: string, text: string, snippet: string): Promise<DraftWriteResult> {
+  const record = { id, savedAt: Date.now(), text, snippet };
   if (!isLocalDraftEnabled()) return { ok: false, reason: 'disabled' };
   try {
     await withStore<void>('readwrite', store => {

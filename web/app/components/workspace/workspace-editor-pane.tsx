@@ -59,6 +59,30 @@ const selectEditorPaneSnapshot = (s: WorkbenchSnapshot) => ({
 
 const selectSendingRun = (s: WorkbenchSnapshot) => s.run.kind === 'translate' && (s.run.phase === 'running' || s.run.phase === 'waiting');
 
+function TranslationElapsed({ lang }: { lang: UiLanguage }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const start = Date.now();
+    const tick = () => setSeconds(Math.floor((Date.now() - start) / 1000));
+    let timer: number | undefined;
+    function updateVisibility() {
+      window.clearInterval(timer);
+      if (document.hidden) return;
+      tick();
+      timer = window.setInterval(tick, 1000);
+    }
+    updateVisibility();
+    document.addEventListener('visibilitychange', updateVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', updateVisibility);
+      window.clearInterval(timer);
+    };
+  }, []);
+  return seconds < 2 ? null : <p className="notice-state wait-elapsed" data-waited={seconds}>
+    {fill(msg(lang).translation.loadingElapsed, { n: seconds })}
+  </p>;
+}
+
 /** Rarely used tools, exports and switches, folded so the main actions stay few. */
 function MoreActions({ label, testId, children }: { label: string; testId: 'tools-menu' | 'export-menu'; children: ReactNode }) {
   return (
@@ -84,7 +108,6 @@ type Props = {
   semanticRunActive: boolean;
   holdsWork: boolean;
   basisChanged: boolean;
-  waitedSeconds: number;
   copied: 'done' | 'failed' | null;
   saveStateText: string;
   localDraft: LocalDraftControls;
@@ -398,7 +421,6 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
   semanticRunActive,
   holdsWork,
   basisChanged,
-  waitedSeconds,
   copied,
   saveStateText,
   localDraft,
@@ -901,7 +923,7 @@ export const WorkspaceEditorPane = memo(function WorkspaceEditorPane({
       onImportFile(file);
     }} />
     {quick && translating && !translationStream && <p className="notice-state">{m.translation.loadingStatus}</p>}
-    {quick && translating && waitedSeconds >= 2 && <p className="notice-state wait-elapsed" data-waited={waitedSeconds}>{fill(m.translation.loadingElapsed, { n: waitedSeconds })}</p>}
+    {quick && translating && <TranslationElapsed lang={lang} />}
     {translationStream?.status === 'streaming' && (
       <section className="streaming-preview-card" aria-label={m.streaming.previewAria} data-testid="streaming-preview-card">
         <div className="streaming-preview-head">

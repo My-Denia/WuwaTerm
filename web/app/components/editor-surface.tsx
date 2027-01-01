@@ -1,7 +1,7 @@
 'use client';
 
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
-import { applyDomChangesToRaw, cutText, cutType, diffDomChange, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type TypedChanges } from '../../lib/editor-coords';
+import { applyDomChangesToRaw, cutText, cutType, diffDomChange, pastedArticle, domUtf16ToScalar, normalizeLineBreaks, rawSpanFromDomRange, scalarToDomUtf16, type TypedChanges } from '../../lib/editor-coords';
 import { highlightSegments } from '../../lib/review-report.js';
 import type { Document as Manuscript } from '../../lib/ownership';
 import type { ScalarOffset, Span, Splice } from '../../lib/workbench-model';
@@ -153,18 +153,6 @@ function scrollSelectionIntoBox(element: HTMLTextAreaElement, start: number, end
   mirror.remove();
   if (top >= element.scrollTop && bottom <= element.scrollTop + element.clientHeight) return;
   element.scrollTop = Math.max(0, Math.round(top - element.clientHeight / 3));
-}
-
-/**
- * One edit in one place that made a long text out of an empty box, or replaced most of what was there: a pasted
- * article. A passage added to text that stays is work on the user's own manuscript.
- */
-function pastedArticle(previous: string, next: string): boolean {
-  if (next.length <= 2000) return false;
-  const before = normalizeLineBreaks(previous);
-  const change = diffDomChange(before, normalizeLineBreaks(next));
-  if (!change || change.inserted.length <= next.length / 2) return false;
-  return !before.trim() || change.toA - change.fromA > before.length / 2;
 }
 
 function readScrollRatio(element: HTMLElement | null): number | null {
@@ -477,7 +465,7 @@ export const EditorSurfaceAdapter = forwardRef<EditorSurfaceHandle, Props>(funct
   useEffect(() => { onEditRef.current = props.onEdit; });
   const onEdit = useCallback((value: string, edit: EditorEdit) => {
     // Only the ends of the two texts are compared, so changes far apart would read as one big replacement.
-    if (!edit.composing && !edit.scattered && pastedArticle(latest.current, value)) showStart.current = true;
+    if (!edit.composing && !edit.scattered && pastedArticle(latest.current, value, edit.typed)) showStart.current = true;
     onEditRef.current(value, edit);
   }, []);
   useEffect(() => {
