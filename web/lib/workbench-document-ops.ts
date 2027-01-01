@@ -20,7 +20,7 @@ import {
   project, projection, summary, releaseSession, shareProjection, legacyProtection, noteReplaced, type TextChange,
 } from './draft-ownership.ts';
 import { draftSlot, translateDocument } from './document-stream.ts';
-import { reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
+import { captureChoiceBases, reviewOrigins, restoreCheckedWindows, isLong, reviewAlignments } from './long-review.ts';
 import { highlightSegments, revisionOf } from './review-report.js';
 import { currentResults, emptySemantic, longHoldsWork, mapSemanticEdit } from './semantic-state.js';
 import { reconfigureCsvColumns } from './structured-formats.ts';
@@ -210,6 +210,9 @@ export function editText(
       host.setState({ draft: from, semantic, quickReply, history: state.history.slice(0, -1) });
       return;
     }
+    // This temporary draft never reaches setState. Read its choice offsets
+    // before the next candidate changes the native review windows.
+    captureChoiceBases(from, semantic.long);
     next.direction = direction;
     const inverse = restored.splices[0];
     if (inverse && typed?.base === before[side] && restored.splices.length === 1) {
@@ -573,7 +576,9 @@ function restoreFile(host: WorkbenchHost, entry: Replacement, patch: Partial<Wor
   const { draft, session, manuscript, semantic, choices, imported, reports, structuredFormat, formatEnvelope,
     entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply } = entry;
   const next = copy ? { ...draft } : draft;
-  if (session && copy) project(next, session.fork(), undefined, projection(draft).restoredProtection);
+  // A checkpoint copy can outlive many replacements. Forks would share
+  // a bounded handle table with every retained predecessor.
+  if (session && copy) reopen(next, saveManuscript(draft));
   else if (manuscript) reopen(next, manuscript);
   host.replaceDocumentState({ ...patch, draft: next, choices, imported, reports, structuredFormat, formatEnvelope,
     entityProfiles, importedCanonical, downloadedCanonical, sourceEol, targetEol, quickReply }, semantic);
@@ -796,7 +801,7 @@ export function replaceWithWorkfile(host: WorkbenchHost, pending: PendingWorkfil
   if (pending.manuscript) reopen(pending.draft, pending.manuscript);
   else if (pending.draft === host.getState().draft) {
     const draft = { ...pending.draft };
-    project(draft, host.session.fork(), undefined, projection(pending.draft).restoredProtection);
+    reopen(draft, saveManuscript(pending.draft));
     pending = { ...pending, draft };
   }
   const { history: nextHistory, checkpoint } = host.pushDocumentUndo('import');

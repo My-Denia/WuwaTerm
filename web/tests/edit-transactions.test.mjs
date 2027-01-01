@@ -150,6 +150,24 @@ test('redo of a document replacement restores the replaced text and its protecte
   doc.dispose();
 });
 
+test('repeated checkpoint restores keep earlier edits undoable beyond the native handle limit', t => {
+  const doc = createWorkbenchController();
+  t.after(() => doc.dispose());
+  doc.editText('source', '稿');
+  for (let i = 0; i < 18; i++) {
+    doc.replaceWithText('Other');
+    assert.equal(doc.restoreDocumentCheckpoint(), true);
+    assert.equal(doc.getSnapshot().draft.source, '稿' + '。'.repeat(i));
+    doc.editText('source', '稿' + '。'.repeat(i + 1));
+  }
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '稿' + '。'.repeat(17));
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, 'Other');
+  doc.undo();
+  assert.equal(doc.getSnapshot().draft.source, '稿' + '。'.repeat(17));
+});
+
 test('an IME composition judges alignments against the text before it: a crossing intermediate state that the end undoes keeps every entry', () => {
   const draft = {
     source: 'Alpha Beta', target: '甲 乙', direction: 'en',
@@ -613,6 +631,33 @@ test('typing at the end of a packed unit invalidates its window without reading 
     if (action.op === 'review_keys') assert.ok(action.ranges?.length <= 32);
   }
   doc.dispose();
+});
+
+test('IME candidate changes keep a third-window choice when the last two windows merge', t => {
+  const draft = {
+    source: LONG_S.slice(0, 3).join('\n\n'), target: LONG_T.slice(0, 3).join('\n\n'),
+    direction: 'en', alignments: LONG_ALIGNMENTS.slice(0, 3),
+  };
+  const long = checkedLong(draft);
+  const choice = { source_span: { start: 20, end: 21, text: '丙' }, choice: 'not_a_term', candidate: null, offered: [], confirmed: true };
+  long.records[2].choices = [choice];
+  const doc = createWorkbenchController();
+  t.after(() => doc.dispose());
+  doc.replaceWithWorkfile({ draft, choices: [], reports: [], semantic: { ...emptySemantic(), long }, importedBody: null });
+  const left = LONG_S[1].slice(0, -11);
+  const merged = candidate => LONG_S[0] + '\n\n' + left + candidate + LONG_S[2].slice(10);
+  doc.editText('source', merged('pin'), { composing: true });
+  doc.editText('source', merged('拼'), { composing: false });
+  const updated = doc.getSnapshot().semantic.long;
+  const start = left.length + 1 + 10;
+  assert.deepEqual(states(updated, doc.getSnapshot().draft), ['current+finished', 'pending']);
+  assert.deepEqual(updated.records.map(r => r.choices), [[], [{
+    ...choice, source_span: { start, end: start + 1, text: '丙' }, confirmed: false,
+  }]]);
+  assert.deepEqual(updated.history, []);
+  doc.undo();
+  assert.deepEqual(doc.getSnapshot().semantic.long.records[2].choices, [choice]);
+  assert.equal(doc.getSnapshot().draft.source, draft.source);
 });
 
 test('cold choice windows project from the original coordinates', () => {
