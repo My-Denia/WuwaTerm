@@ -257,31 +257,50 @@ fn ceiling_limits_deep_nesting_and_error_redaction() {
         let parsed_err: Value = serde_json::from_str(&resp_str).unwrap();
         assert_eq!(parsed_err["ok"], false);
     }
+}
 
-    // 7. RFC 4180 single empty-field record round-trips without losing the trailing row
-    let formatted_empty: Value = serde_json::from_str(&rfc4180_format_rows_v1_json(
-        &serde_json::json!({
-            "rows": [["a"], [""]],
-            "delimiter": ",",
-            "eol": "\r\n",
-            "include_bom": false,
-            "trailing_newline": false
-        })
-        .to_string(),
-    ))
-    .unwrap();
-    assert_eq!(formatted_empty["ok"], true);
-    let content = formatted_empty["data"]["content"].as_str().unwrap();
-    assert_eq!(content, "a\r\n\"\"");
-    let reparsed_empty: Value = serde_json::from_str(&rfc4180_parse_rows_v1_json(
-        &serde_json::json!({ "raw": content, "delimiter": "," }).to_string(),
-    ))
-    .unwrap();
-    assert_eq!(reparsed_empty["ok"], true);
-    let rows = reparsed_empty["data"]["rows"].as_array().unwrap();
-    assert_eq!(rows.len(), 2);
-    assert_eq!(rows[0]["values"], serde_json::json!(["a"]));
-    assert_eq!(rows[1]["values"], serde_json::json!([""]));
+#[test]
+fn csv_preserves_caller_bom_blank_records_and_quoted_empty_eof() {
+    use super::delimited::{format_rfc4180_rows, is_blank_row, parse_rfc4180_rows};
+
+    let rows = vec![vec!["\u{feff}a".into()], vec![], vec![String::new()]];
+    let content = format_rfc4180_rows(&rows, b',', "\r\n", false, false);
+    assert_eq!(content, "\u{feff}a\r\n\r\n\"\"");
+    let (parsed, trailing) = parse_rfc4180_rows(&content, b',').unwrap();
+    assert!(!trailing);
+    assert_eq!(parsed.len(), 3);
+    assert_eq!(parsed[0].cells[0].value, "\u{feff}a");
+    assert!(is_blank_row(&parsed[1]));
+    assert!(!is_blank_row(&parsed[2]));
+    assert_eq!(parsed[2].cells[0].value, "");
+}
+
+#[test]
+fn csv_quote_errors_distinguish_opening_and_closing_lines() {
+    use super::delimited::parse_rfc4180_rows;
+
+    for (raw, line) in [
+        ("a\r\n\"b\rc\"\"", 2),
+        ("a\r\n\"b\rc\"junk\"", 3),
+    ] {
+        let err = parse_rfc4180_rows(raw, b',').unwrap_err();
+        assert_eq!(err.code, "structured_invalid_csv");
+        assert_eq!(err.line, Some(line));
+    }
+}
+
+#[test]
+fn json_keys_are_unique_per_object_after_decoding() {
+    use super::json::{export_json, parse_structured_json};
+
+    let duplicate = r#"[{"a":"first","\u0061":"second"}]"#;
+    let err = parse_structured_json(duplicate).unwrap_err();
+    assert_eq!(err.code, "structured_invalid_json");
+
+    let raw = r#"[{"a":"\u7532"},{"a":"乙","id":1.00e+9999}]"#;
+    let parsed = parse_structured_json(raw).unwrap();
+    let output = export_json(&parsed, "ui.json", &[None, Some("B".into())]).unwrap();
+    assert_eq!(output.content, raw.replace('乙', "B"));
 }
 
 #[test]
