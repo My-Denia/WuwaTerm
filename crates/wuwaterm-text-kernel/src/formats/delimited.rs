@@ -749,6 +749,11 @@ pub(crate) fn export_delimited(
         cursor += entry.slot_meta.slot_count;
         let Some(taken) = taken else {
             untranslated += 1;
+            // Copying this row verbatim would bring back a cleared translation.
+            // Originally blank or absent cells keep their exact representation.
+            if !entry.original_target_slots.is_empty() {
+                updated.insert(entry.row_index, String::new());
+            }
             continue;
         };
         exported += 1;
@@ -819,7 +824,15 @@ pub(crate) fn export_delimited(
                     out.push(delim_char);
                 }
                 if col == write_col {
-                    out.push_str(&format_csv_cell(new_val, parsed.delimiter));
+                    if new_val.is_empty()
+                        && row.cells.get(col).is_some_and(|cell| {
+                            parsed.body[cell.raw_start..cell.raw_end].starts_with('"')
+                        })
+                    {
+                        out.push_str("\"\"");
+                    } else {
+                        out.push_str(&format_csv_cell(new_val, parsed.delimiter));
+                    }
                 } else if let Some(cell) = row.cells.get(col) {
                     out.push_str(&parsed.body[cell.raw_start..cell.raw_end]);
                 }
