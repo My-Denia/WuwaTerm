@@ -38,7 +38,7 @@
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "1.72.3",
-    "@cloudflare/workers-types": "5.20261210.1",
+    "@cloudflare/workers-types": "5.20261225.1",
     "@openai/sites-vite-plugin": "^0.1.0 || ^0.2.0",
     "@playwright/test": "1.66.1",
     "@types/node": "26.6.12",
@@ -51,13 +51,13 @@
     "drizzle-orm": "0.45.4",
     "eslint": "9.39.4",
     "eslint-config-next": "16.5.3",
-    "miniflare": "5.20261210.1",
+    "miniflare": "5.20261217.1",
     "minimatch": "file:vendor/minimatch-legacy",
     "react-server-dom-webpack": "19.3.1",
     "typescript": "5.9.3",
     "vinext": "1.4.9",
     "vite": "8.4.6",
-    "wrangler": "4.175.0"
+    "wrangler": "4.177.0"
   },
   "type": "module",
   "overrides": {
