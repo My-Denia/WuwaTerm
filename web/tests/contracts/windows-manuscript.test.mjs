@@ -2,11 +2,11 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { WORKFILE_FORMAT_V8, makeChoice, parseWorkfile, reconcileChoice, reconcileChoices, semanticPartsOf, serializeWorkfile } from '../../lib/manuscript.js';
 import * as L from '../../lib/long-review.ts';
-import { runWebTrace } from '../helpers/operation-trace-runner.mjs';
+import { padContent } from '../helpers/manuscript-fixture.mjs';
+import { OPERATION_TRACES as operationTraces, runWebTrace } from '../helpers/operation-trace-runner.mjs';
 import { FRESH_MATCHER_REVISION, dictionary, fixture, freshApiReport, hash } from '../fixtures/manuscript.mjs';
 import { requireWindowsRoot } from './windows-source.mjs';
 
@@ -576,15 +576,43 @@ test('choices that converge after a source edit cannot be saved until the confli
   assert.deepEqual(reopened.alignments, payload.alignments);
 });
 
-// ---- Manuscript v2: both directions -------------------------------------------------
+const read = (v, file) => readFileSync(new URL(`../../contracts/manuscript-v${v}/${file}`, import.meta.url), 'utf8');
 
-const v2Dir = fileURLToPath(new URL('../../contracts/manuscript-v2/', import.meta.url));
-const v2Cases = JSON.parse(readFileSync(join(v2Dir, 'cases.json'), 'utf8'));
-const read = file => readFileSync(join(v2Dir, file), 'utf8');
+for (const version of [2, 3, 4, 5, 6, 7, 8]) {
+  const { valid, invalid, tampered = [] } = JSON.parse(read(version, 'cases.json'));
+  const contentOf = ({ file, pad_to_bytes: size }) => {
+    const raw = read(version, file);
+    return size ? padContent(raw, size) : raw;
+  };
+
+  test(`Web and Windows exchange v${version} fixtures and preserve v8 bytes`, () => {
+    for (const c of [...valid, ...tampered]) {
+      const content = contentOf(c);
+      if (version === 8) exchangeV8(content, read(version, c.canonical), c.file);
+      else exchangeLegacy(content, c.file);
+    }
+  });
+
+  test(`Web and Windows agree on every v${version} error code`, () => {
+    if (version === 3) assert.ok(invalid.some(c => c.file === 'invalid-v3-129-decisions.json' && c.error === 'workfile_too_many_entries'));
+    for (const c of invalid) {
+      const content = contentOf(c);
+      const win = windows({ operation: 'parse', content });
+      if (c.file === 'invalid-v3-format-v4.json') {
+        // Only the frozen v3 reader treats v4 as an unknown format.
+        assert.equal(parseWorkfile(content).format, 'wuwaterm-manuscript-v4', c.file);
+        assert.equal(win.result?.format, 'wuwaterm-manuscript-v4', c.file);
+      } else {
+        assert.throws(() => parseWorkfile(content), { code: c.error }, `${c.file}: Web`);
+        assert.equal(win.error, c.error, `${c.file}: Windows`);
+      }
+    }
+  });
+}
+
 test('both clients migrate historical v2 decisions and exchange v8 without losing choices', () => {
-  for (const { file } of v2Cases.valid) exchangeLegacy(read(file), file);
   const { payload } = sample();
-  const live = { ...payload, ...semanticPartsOf(parseWorkfile(read(v2Cases.valid[0].file))) };
+  const live = { ...payload, ...semanticPartsOf(parseWorkfile(read(2, 'valid-all-parts.json'))) };
   assert.deepEqual(live.semantic_decisions.map(item => item.decision), ['accepted', 'ignored', 'adjusted']);
   const content = serializeWorkfile(live);
   const parsed = windows({ operation: 'parse', content }).result;
@@ -607,58 +635,10 @@ test('a v8 manuscript built by the Windows client is read and rewritten by Web, 
   assert.deepEqual(back.result, web);
 });
 
-test('both consumers reject every invalid v2 fixture', () => {
-  const differing = [];
-  for (const { file, error } of v2Cases.invalid) {
-    const content = read(file);
-    let webCode = null;
-    try { parseWorkfile(content); } catch (cause) { webCode = cause.code; }
-    assert.equal(webCode, error, `${file}: Web error code`);
-    const windowsCode = windows({ operation: 'parse', content }).error;
-    assert.ok(windowsCode, `${file}: Windows accepted an invalid fixture`);
-    if (windowsCode !== error) differing.push(`${file}: Web ${error}, Windows ${windowsCode}`);
-  }
-  // Both reject; the error code must match where the two ports define the same limit.
-  assert.deepEqual(differing, [], 'Web and Windows report different codes for the same invalid file');
-});
-
-// ---- Manuscript v3: both directions -------------------------------------------------
-
-const v3Dir = fileURLToPath(new URL('../../contracts/manuscript-v3/', import.meta.url));
-const v3Cases = JSON.parse(readFileSync(join(v3Dir, 'cases.json'), 'utf8'));
-const readV3 = file => readFileSync(join(v3Dir, file), 'utf8');
-const contentOf = c => (c.pad_to_bytes ? readV3(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV3(c.file), 'utf8')) : readV3(c.file));
 const draftOf = x => ({ source: x.source, target: x.target, direction: x.direction, alignments: x.alignments });
 
-test('both clients read the v3 fixtures and exchange their v8 upgrades losslessly', () => {
-  for (const c of v3Cases.valid) exchangeLegacy(contentOf(c), c.file);
-});
-
-// invalid-v3-format-v4.json is the v3 contract's "unknown format version" case and a valid v4 payload, so the v3 reader gives its
-// code while the v4-capable Web parser and the pinned Windows consumer both accept it.
-const READ_AS_V4 = new Set(['invalid-v3-format-v4.json']);
-
-test('both consumers reject every invalid v3 fixture with its code, including 129 decisions in the v2 part', () => {
-  assert.ok(v3Cases.invalid.some(c => c.file === 'invalid-v3-129-decisions.json' && c.error === 'workfile_too_many_entries'));
-  const differing = [];
-  for (const c of v3Cases.invalid) {
-    const content = contentOf(c);
-    if (READ_AS_V4.has(c.file)) {
-      assert.equal(parseWorkfile(content).format, 'wuwaterm-manuscript-v4', `${c.file}: Web reads it as v4`);
-      const fromWindows = windows({ operation: 'parse', content });
-      assert.ok(fromWindows.result, `${c.file}: Windows rejected a valid v4 payload (${fromWindows.error})`);
-      continue;
-    }
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
-});
-
 test('Windows computes the stored alignment input digest of the explicit-alignments fixture, as Web does', () => {
-  const x = parseWorkfile(readV3('valid-v3-explicit-alignments.json'));
+  const x = parseWorkfile(read(3, 'valid-v3-explicit-alignments.json'));
   assert.ok(Array.isArray(x.alignments) && x.alignments.length > 0);
   const web = L.segmentInputs(draftOf(x)).items.map(item => item.alignmentInput);
   assert.equal(web.length, x.segments.length);
@@ -757,14 +737,13 @@ test('a long manuscript with choices, a target-only edit and progress: Web and W
   assert.equal(windows({ operation: 'serialize', payload: fromWindows.result }).result, web.content);
 });
 
-const duplicateCasesPath = fileURLToPath(new URL('../../contracts/workbench-state/duplicate-attribution.json', import.meta.url));
-const duplicateCases = JSON.parse(readFileSync(duplicateCasesPath, 'utf8'));
+const duplicateCases = JSON.parse(readFileSync(new URL('../../contracts/workbench-state/duplicate-attribution.json', import.meta.url), 'utf8'));
 
 test('MY-350 duplicate attribution: Web and Windows produce equivalent v8 files and round-trip each other', () => {
   assert.equal(duplicateCases.schema, 'wuwaterm-duplicate-attribution-cases-v1');
   for (const c of duplicateCases.cases) {
     const parsed = parseWorkfile(JSON.stringify(c.workfile));
-    let draft = { source: parsed.source, target: parsed.target, direction: parsed.direction, alignments: parsed.alignments };
+    let draft = draftOf(parsed);
     let long = L.longFromWorkfile(parsed);
     if (c.edits.length > 0) {
       const next = { ...draft };
@@ -787,61 +766,12 @@ test('MY-350 duplicate attribution: Web and Windows produce equivalent v8 files 
     // Bidirectional reopen parity: Web opens Windows's bytes and writes identically; Windows opens Web's bytes identically.
     const winParsedByWeb = parseWorkfile(winBytes);
     const webReopened = L.longFromWorkfile(winParsedByWeb);
-    assert.equal(serializeWorkfile({ ...winParsedByWeb, ...L.workfileParts(webReopened, {
-      source: winParsedByWeb.source, target: winParsedByWeb.target, direction: winParsedByWeb.direction, alignments: winParsedByWeb.alignments,
-    }, { basis: duplicateCases.basis }) }), winBytes, `${c.id}: Web reopen of Windows bytes drifted`);
+    assert.equal(serializeWorkfile({ ...winParsedByWeb, ...L.workfileParts(webReopened, draftOf(winParsedByWeb), { basis: duplicateCases.basis }) }), winBytes, `${c.id}: Web reopen of Windows bytes drifted`);
     const webParsedByWin = windows({ operation: 'parse', content: webBytes }).result;
     assert.deepEqual(webParsedByWin, parseWorkfile(webBytes), `${c.id}: Windows parse of Web bytes differs`);
     const winNorm = windows({ operation: 'normalize', payload: webParsedByWin }).result;
     assert.equal(windows({ operation: 'serialize', payload: { ...webParsedByWin, ...winNorm } }).result, webBytes, `${c.id}: Windows reopen of Web bytes drifted`);
   }
-});
-
-// ---- Manuscript v4: both consumers read, write and reject it alike -----------------------------------------------------------
-
-const v4Dir = fileURLToPath(new URL('../../contracts/manuscript-v4/', import.meta.url));
-const v4Cases = JSON.parse(readFileSync(join(v4Dir, 'cases.json'), 'utf8'));
-const readV4 = file => readFileSync(join(v4Dir, file), 'utf8');
-const contentOfV4 = c => (c.pad_to_bytes ? readV4(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV4(c.file), 'utf8')) : readV4(c.file));
-
-test('both clients read the v4 fixtures and exchange their v8 upgrades losslessly', () => {
-  for (const c of v4Cases.valid) exchangeLegacy(contentOfV4(c), c.file);
-});
-
-test('every invalid v4 fixture: Web and Windows give its code', () => {
-  const differing = [];
-  for (const c of v4Cases.invalid) {
-    const content = contentOfV4(c);
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
-});
-
-// ---- Manuscript v5: both consumers read, write and reject it alike -----------------------------------------------------------
-// The v4 schema still rejects v5 content: tests/manuscript-v5.test.mjs.
-
-const v5Dir = fileURLToPath(new URL('../../contracts/manuscript-v5/', import.meta.url));
-const v5Cases = JSON.parse(readFileSync(join(v5Dir, 'cases.json'), 'utf8'));
-const readV5 = file => readFileSync(join(v5Dir, file), 'utf8');
-const contentOfV5 = c => (c.pad_to_bytes ? readV5(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV5(c.file), 'utf8')) : readV5(c.file));
-
-test('both clients read the v5 fixtures and exchange their v8 upgrades losslessly', () => {
-  for (const c of v5Cases.valid) exchangeLegacy(contentOfV5(c), c.file);
-});
-
-test('every invalid v5 fixture: Web and Windows give its code', () => {
-  const differing = [];
-  for (const c of v5Cases.invalid) {
-    const content = contentOfV5(c);
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
 });
 
 // The same user steps run through each client's own runtime. Three paragraphs per side make a long manuscript; `aligned` lists the
@@ -908,7 +838,7 @@ function webReopenLayered(content, sessions) {
   const draft = draftOf(parsed);
   const long = L.longFromWorkfile(parsed);
   return {
-    parsed: parseWorkfile(content),
+    parsed,
     rewritten: serializeWorkfile({ ...parsed, ...L.workfileParts(long, draft, { basis: null }) }),
     states: sessions.map(features => long.records.map((_, i) => L.recordView(long, i, { draft, basis: LAYERED_BASIS, features }).state)),
   };
@@ -967,9 +897,6 @@ for (const c of LAYERED_CASES) {
   });
 }
 
-const operationTracesPath = fileURLToPath(new URL('../../contracts/workbench-state/operation-traces.json', import.meta.url));
-const operationTraces = JSON.parse(readFileSync(operationTracesPath, 'utf8'));
-
 test('shared operation traces produce identical checkpoints and v8 data across Web and Windows', () => {
   assert.equal(operationTraces.schema, 'wuwaterm-operation-traces-v1');
   for (const trace of operationTraces.traces) {
@@ -988,56 +915,6 @@ test('shared operation traces produce identical checkpoints and v8 data across W
       assert.deepEqual(winState, webState, `${trace.id} checkpoint #${i} diverged between Web and Windows`);
     }
   }
-});
-
-// ---- Manuscript v6: both consumers read, write and reject it alike -----------------------------------------------------------
-// The v6 container adds the format envelope and paragraph protection (contracts/manuscript-v6/SPEC.md). It is exchanged as
-// whole files: each consumer reads the other's bytes as its own and writes the same canonical file back.
-
-const v6Dir = fileURLToPath(new URL('../../contracts/manuscript-v6/', import.meta.url));
-const v6Cases = JSON.parse(readFileSync(join(v6Dir, 'cases.json'), 'utf8'));
-const readV6 = file => readFileSync(join(v6Dir, file), 'utf8');
-
-test('both clients read the v6 fixtures and exchange their v8 upgrades losslessly', () => {
-  for (const c of v6Cases.valid) exchangeLegacy(readV6(c.file), c.file);
-  for (const c of v6Cases.tampered) exchangeLegacy(readV6(c.file), c.file);
-});
-
-test('every invalid v6 fixture: Web and Windows give its code', () => {
-  const differing = [];
-  for (const c of v6Cases.invalid) {
-    const content = readV6(c.file);
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
-});
-
-// ---- Manuscript v7: both consumers read, write and reject it alike -----------------------------------------------------------
-// The v7 container adds entity_profiles (contracts/manuscript-v7/SPEC.md): session character profiles, not tied to a
-// paragraph. Both clients retain them when upgrading the file.
-
-const v7Dir = fileURLToPath(new URL('../../contracts/manuscript-v7/', import.meta.url));
-const v7Cases = JSON.parse(readFileSync(join(v7Dir, 'cases.json'), 'utf8'));
-const readV7 = file => readFileSync(join(v7Dir, file), 'utf8');
-const contentOfV7 = c => (c.pad_to_bytes ? readV7(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV7(c.file), 'utf8')) : readV7(c.file));
-
-test('both clients read the v7 fixtures and exchange their v8 upgrades losslessly', () => {
-  for (const c of v7Cases.valid) exchangeLegacy(contentOfV7(c), c.file);
-});
-
-test('every invalid v7 fixture: Web and Windows give its code', () => {
-  const differing = [];
-  for (const c of v7Cases.invalid) {
-    const content = contentOfV7(c);
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
 });
 
 // One and six profiles, with every one of the four fields (name, rendering, pronoun, address) exercised.
@@ -1073,54 +950,28 @@ test('v8 with one and six profiles: Web -> Windows -> Web and Windows -> Web -> 
 });
 
 test('both clients reject malformed profile lists on save', () => {
-  const rich = parseWorkfile(readV7('valid-v7-one-profile.json'));
+  const rich = parseWorkfile(read(7, 'valid-v7-one-profile.json'));
   for (const bad of [null, { name: '今汐' }, '今汐']) {
     assert.throws(() => serializeWorkfile({ ...rich, entity_profiles: bad }), { code: 'workfile_invalid_content' });
     assert.equal(windows({ operation: 'serialize', payload: { ...rich, entity_profiles: bad } }).error, 'workfile_invalid_content');
   }
 });
 
-// ---- Manuscript v8: both consumers read, write and reject it alike -----------------------------------------------------------
-// The v8 container adds translation_state (contracts/manuscript-v8/SPEC.md). The state itself is checked against the
-// shared cases of tests/translation-state.test.mjs; here the two clients exchange whole files.
-
-const v8Dir = fileURLToPath(new URL('../../contracts/manuscript-v8/', import.meta.url));
-const v8Cases = JSON.parse(readFileSync(join(v8Dir, 'cases.json'), 'utf8'));
-const readV8 = file => readFileSync(join(v8Dir, file), 'utf8');
-const contentOfV8 = c => (c.pad_to_bytes ? readV8(c.file) + ' '.repeat(c.pad_to_bytes - Buffer.byteLength(readV8(c.file), 'utf8')) : readV8(c.file));
-
-test('both clients read historical v8 snapshots and preserve upgraded v3 bytes', () => {
-  for (const c of v8Cases.valid) {
-    const content = contentOfV8(c);
-    const web = parseWorkfile(content);
-    const canonical = readV8(c.canonical);
-    assert.equal(web.format, WORKFILE_FORMAT_V8, c.file);
-    const upgraded = serializeWorkfile(web);
-    if (web.translation_state.version === 3) assert.equal(upgraded, canonical, c.file);
-    assert.equal(windows({ operation: 'reopen_v8', content: upgraded }).result, upgraded, c.file);
-    const fromWindows = windows({ operation: 'parse', content });
-    assert.ok(fromWindows.result, `${c.file}: Windows rejected it (${fromWindows.error})`);
-    assert.deepEqual(fromWindows.result, web, `${c.file}: Windows parse differs from Web parse`);
-    const saved = windows({ operation: 'serialize', payload: fromWindows.result }).result;
-    if (web.translation_state.version === 3) {
-      assert.equal(saved, canonical, `${c.file}: Windows bytes`);
-    } else {
-      assert.deepEqual(fromWindows.result, parseWorkfile(canonical), c.file);
-      sameUpgrade(upgraded, saved, c.file);
-      assert.equal(serializeWorkfile(parseWorkfile(saved)), saved, c.file);
-      assert.equal(windows({ operation: 'reopen_v8', content: saved }).result, saved, c.file);
-    }
+function exchangeV8(content, canonical, file) {
+  const web = parseWorkfile(content);
+  assert.equal(web.format, WORKFILE_FORMAT_V8, file);
+  const upgraded = serializeWorkfile(web);
+  assert.equal(windows({ operation: 'reopen_v8', content: upgraded }).result, upgraded, file);
+  const parsed = windows({ operation: 'parse', content }).result;
+  assert.deepEqual(parsed, web, `${file}: Windows parse differs from Web parse`);
+  const saved = windows({ operation: 'serialize', payload: parsed }).result;
+  if (web.translation_state.version === 3) {
+    assert.equal(upgraded, canonical, file);
+    assert.equal(saved, canonical, `${file}: Windows bytes`);
+  } else {
+    assert.deepEqual(parsed, parseWorkfile(canonical), file);
+    sameUpgrade(upgraded, saved, file);
+    assert.equal(serializeWorkfile(parseWorkfile(saved)), saved, file);
+    assert.equal(windows({ operation: 'reopen_v8', content: saved }).result, saved, file);
   }
-});
-
-test('every invalid v8 fixture: Web and Windows give its code', () => {
-  const differing = [];
-  for (const c of v8Cases.invalid) {
-    const content = contentOfV8(c);
-    let web = null;
-    try { parseWorkfile(content); } catch (cause) { web = cause.code; }
-    const fromWindows = windows({ operation: 'parse', content }).error ?? null;
-    if (web !== c.error || fromWindows !== c.error) differing.push(`${c.file}: expected ${c.error}, Web ${web}, Windows ${fromWindows}`);
-  }
-  assert.deepEqual(differing, []);
-});
+}

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import {
   MAX_V5_WORKFILE_BYTES, REASON_AMBIGUOUS_MENTION, REASON_VALUES, REASON_VALUES_V5, REPORT_V4, REPORT_V5, REVIEW_FEATURE_VALUES,
@@ -9,7 +9,6 @@ import { GAP_SEGMENTATION_VERSION, SEGMENTATION_VERSION } from '../lib/segmentat
 import {
   REASON_VALUES_V5 as GENERATED_REASONS_V5, REVIEW_FEATURE_VALUES as GENERATED_FEATURES, SEGMENTATION_VERSION_V5_VALUES,
 } from '../lib/generated/manuscript-contract.ts';
-import { padContent } from './helpers/manuscript-fixture.mjs';
 import { validateJsonSchema } from '../scripts/validate-json-schema.mjs';
 
 const V5_FORMAT = 'wuwaterm-manuscript-v5';
@@ -18,31 +17,42 @@ const REFERENCE_REASONS = ['not_a_term', 'ordinary_word', 'no_target_region', 'f
 const REVIEW_FEATURES = ['ambiguous-mention-v1'];
 const SEGMENTATION_VERSIONS = ['segmentation-v1', 'segmentation-v1-gaps'];
 
-// contracts/manuscript-v5/SPEC.md: the frozen fixtures, the shipped reader and writer, and both JSON Schemas
-// (the v1-v5 one and the standalone v5 one cut from it).
-
-const dir = new URL('../contracts/manuscript-v5/', import.meta.url);
-const read = name => readFileSync(new URL(name, dir), 'utf8');
+const read = (name, v = 5) => readFileSync(new URL(`../contracts/manuscript-v${v}/${name}`, import.meta.url), 'utf8');
 const cases = JSON.parse(read('cases.json'));
-const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
-const codeOf = (parse, content) => { try { parse(content); return null; } catch (error) { return error.code; } };
 const fullSchema = JSON.parse(readFileSync(new URL('../contracts/schemas/manuscript.schema.json', import.meta.url), 'utf8'));
-const v5Schema = JSON.parse(read('schema.json'));
-const v4Only = { ...fullSchema, oneOf: undefined, $ref: '#/$defs/ManuscriptV4' };
+const v4Only = { ...fullSchema, $ref: '#/$defs/ManuscriptV4' };
 delete v4Only.oneOf;
-const small = c => !c.pad_to_bytes || c.pad_to_bytes <= 2 * 1_048_576;
 
-test('a. cases.json indexes every committed v5 fixture once', () => {
-  const onDisk = readdirSync(dir).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n)).sort();
-  const listed = [...cases.valid, ...cases.invalid].filter(c => !c.pad_to_bytes).map(c => c.file).sort();
-  assert.deepEqual(listed, onDisk);
-  assert.equal(new Set(listed).size, listed.length);
-  for (const c of cases.valid) assert.ok(onDisk.includes(c.canonical), `${c.file}: canonical ${c.canonical}`);
-});
+// Standalone schemas start at v5. Padding only changes byte limits, checked by the shipped-reader matrix.
+for (const version of [5, 6, 7, 8]) {
+  test(`v${version}: full, standalone and previous schemas agree with the frozen fixtures`, () => {
+    const { valid, invalid, format } = JSON.parse(read('cases.json', version));
+    const own = JSON.parse(read('schema.json', version));
+    const older = version === 5 ? v4Only : JSON.parse(read('schema.json', version - 1));
+    const accepts = (schema, value) => validateJsonSchema(schema, value).valid;
+    for (const c of valid) {
+      if (c.pad_to_bytes) continue;
+      const x = JSON.parse(read(c.file, version));
+      assert.equal(accepts(fullSchema, x), true, `${c.file}: full`);
+      if (version === 5 && x.format !== format) continue; // v1 and v4 companions
+      assert.equal(accepts(own, x), true, c.file);
+      assert.equal(accepts(older, x), false, `${c.file}: previous schema`);
+      if (version === 5) assert.equal(accepts(older, { ...x, format: WORKFILE_FORMAT_V4 }), false, c.file);
+    }
+    if (version === 6 || version === 7) for (const c of invalid) {
+      if (c.pad_to_bytes) continue;
+      const x = JSON.parse(read(c.file, version));
+      const readerOnly = c.schema === 'reader-only';
+      assert.equal(accepts(fullSchema, x), readerOnly || c.schema === 'full-only', `${c.file}: full`);
+      if (version === 7) assert.equal(accepts(own, x), readerOnly, c.file);
+    }
+    if (version < 8) for (const [key, value] of Object.entries(own.$defs)) assert.deepEqual(value, fullSchema.$defs[key], key);
+  });
+}
 
 test('b. constants: six reasons, one recorded feature, two segmentation labels, the v4 codes and 44 MiB, the same in code, SPEC and schema', () => {
   const spec = read('SPEC.md');
-  const v4cases = JSON.parse(readFileSync(new URL('../contracts/manuscript-v4/cases.json', import.meta.url), 'utf8'));
+  const v4cases = JSON.parse(read('cases.json', 4));
   assert.deepEqual(cases.codes, v4cases.codes);
   assert.equal(cases.limits.file_bytes, MAX_V5_BYTES);
   assert.deepEqual([...REASON_VALUES_V5], REFERENCE_REASONS);
@@ -60,32 +70,14 @@ test('b. constants: six reasons, one recorded feature, two segmentation labels, 
   for (const code of used) assert.ok(cases.codes.includes(code), code);
 });
 
-test('c. the shipped reader accepts every valid case and preserves its review records; it gives every invalid case its code', () => {
-  for (const c of cases.valid) {
-    const parsed = parseWorkfile(contentOf(c));
-    assert.deepEqual(parseWorkfile(serializeWorkfile(parsed)).segments, parsed.segments ?? [], c.file);
-  }
-  for (const c of cases.invalid) assert.equal(codeOf(parseWorkfile, contentOf(c)), c.error, c.file);
-});
-
-test('f. the v4 schema and a v4 label reject v5 content; the v1-v5 and the standalone v5 schemas accept every valid v5 file', () => {
-  for (const c of cases.valid.filter(small)) {
-    const x = JSON.parse(contentOf(c));
-    assert.equal(validateJsonSchema(fullSchema, x).valid, true, `${c.file}: v1-v5 schema`);
-    if (x.format !== V5_FORMAT) continue;
-    assert.equal(validateJsonSchema(v5Schema, x).valid, true, `${c.file}: v5 schema`);
-    assert.equal(validateJsonSchema(v4Only, x).valid, false, `${c.file}: the v4 schema rejects a v5 file`);
-    assert.equal(validateJsonSchema(v4Only, { ...x, format: WORKFILE_FORMAT_V4 }).valid, false, `${c.file}: and the same content under the v4 label`);
-  }
+test('v4 rejects v5 content under a v4 label', () => {
   // A v4 label with v5 content: the shipped v4 reader rejects each of the three things v5 adds.
   for (const name of ['invalid-v5-v4-format-ambiguous-document.json', 'invalid-v5-v4-format-ambiguous-segment.json', 'invalid-v5-v4-format-gaps.json', 'invalid-v5-v4-format-review-features.json']) {
     const content = read(name);
     assert.equal(JSON.parse(content).format, WORKFILE_FORMAT_V4, name);
-    assert.notEqual(codeOf(parseWorkfile, content), null, name);
+    assert.throws(() => parseWorkfile(content), undefined, name);
     assert.equal(validateJsonSchema(v4Only, JSON.parse(content)).valid, false, `${name}: v4 schema`);
   }
-  // The standalone schema is exactly the ManuscriptV5 part of the v1-v5 schema.
-  for (const [key, value] of Object.entries(v5Schema.$defs)) assert.deepEqual(value, fullSchema.$defs[key], key);
 });
 
 test('g. a review report validates its reason against the limits it is read with: ambiguous_mention only under the v5 limits', () => {

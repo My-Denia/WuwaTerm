@@ -1,19 +1,14 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync } from 'node:fs';
 import test from 'node:test';
 import {
   MAX_SEGMENTS, MAX_SEGMENT_HISTORY, MAX_V3_WORKFILE_BYTES, MAX_WORKFILE_BYTES, WORKFILE_FORMAT_V3, canonicalManuscript, canonicalSnapshot, parseWorkfile, serializeWorkfile,
 } from '../lib/manuscript.js';
 import { padContent } from './helpers/manuscript-fixture.mjs';
 
-// The real lib/manuscript.js against the shared fixtures. tests/manuscript-v3.test.mjs checks the fixtures with a reference reader and
-// writer; this file checks that the shipped reader and writer agree with the contract.
-
-const dir = new URL('../contracts/manuscript-v3/', import.meta.url);
-const v2dir = new URL('../contracts/manuscript-v2/', import.meta.url);
-const read = (name, base = dir) => readFileSync(new URL(name, base), 'utf8');
-const cases = JSON.parse(read('cases.json'));
-const contentOf = c => (c.pad_to_bytes ? padContent(read(c.file), c.pad_to_bytes) : read(c.file));
+// Shared shipped-reader matrix. The v3 reference reader and v4 fixture checks stay independent.
+const directory = v => new URL(`../contracts/manuscript-v${v}/`, import.meta.url);
+const read = (name, v = 3) => readFileSync(new URL(name, directory(v)), 'utf8');
 const codeOf = fn => { try { fn(); return null; } catch (error) { return error.code ?? error; } };
 
 // The message of each code, from the SPEC "Error codes" table.
@@ -34,24 +29,80 @@ test('lib: exports the v3 limits and keeps the v1/v2 limit', () => {
   assert.equal(Object.keys(specMessages).length, 13);
 });
 
-// invalid-v3-format-v4.json is the v3 contract's "an unknown format version" case. lib/manuscript.js now reads that format
-// (contracts/manuscript-v4/SPEC.md), and the file is a valid v4 payload, so the shipped reader accepts it; the v3 reference
-// reader (tests/manuscript-v3.test.mjs) still gives the v3 contract's code.
-const READ_AS_V4 = new Set(['invalid-v3-format-v4.json']);
+function checkRecordOrder(parsed, upgraded, canonical, file) {
+  if (!parsed.segments) return;
+  const extra = r => ({ ...r, report: { runtime: true }, sent: 'x', prior: null });
+  const shuffled = Object.fromEntries(Object.entries({
+    ...upgraded,
+    segments: reverseKeys(parsed.segments.map(extra)),
+    segment_choice_history: reverseKeys(parsed.segment_choice_history),
+    progress: reverseKeys(parsed.progress),
+  }).reverse());
+  assert.equal(serializeWorkfile(shuffled), canonical, `${file} (reversed key order)`);
+}
 
-test('lib: parseWorkfile reads every case in cases.json as the contract says, with the SPEC message', () => {
-  for (const c of cases.valid) assert.doesNotThrow(() => parseWorkfile(contentOf(c)), c.file);
-  for (const c of cases.invalid) {
-    let error;
-    try { parseWorkfile(contentOf(c)); } catch (cause) { error = cause; }
-    if (READ_AS_V4.has(c.file)) {
-      assert.equal(error, undefined, `${c.file}: a valid v4 payload`);
-      assert.equal(parseWorkfile(contentOf(c)).format, 'wuwaterm-manuscript-v4', c.file);
-      continue;
+for (const version of [2, 3, 4, 5, 6, 7, 8]) {
+  const { valid, invalid, tampered = [] } = JSON.parse(read('cases.json', version));
+  const content = ({ file, pad_to_bytes: size }) => {
+    const raw = read(file, version);
+    return size ? padContent(raw, size) : raw;
+  };
+
+  test(`v${version}: cases.json indexes each fixture and its canonical companion`, () => {
+    const files = readdirSync(directory(version)).filter(n => n.endsWith('.json') && !['cases.json', 'schema.json'].includes(n));
+    const cases = [...valid, ...invalid, ...tampered];
+    const listed = cases.filter(c => !c.pad_to_bytes).map(c => c.file);
+    for (const c of cases) assert.ok(listed.includes(c.file), c.file);
+    // v6 and v7 include downgrade files that are only canonical outputs.
+    if (version === 6) listed.push('valid-v5-fits-v6.json');
+    if (version === 7) listed.push('valid-v5-fits-v7.json', 'valid-v6-fits-v7.json');
+    assert.deepEqual(listed.sort(), files.sort());
+    if (version !== 2) for (const c of valid) assert.ok(files.includes(c.canonical), c.file);
+  });
+
+  test(`v${version}: migrate to v8 and reopen without losing manuscript state`, () => {
+    for (const c of valid) {
+      const parsed = parseWorkfile(content(c));
+      const saved = serializeWorkfile(parsed);
+      const upgraded = parseWorkfile(saved);
+      assert.equal(upgraded.format, 'wuwaterm-manuscript-v8', c.file);
+      assert.equal(upgraded.translation_state.version, 3, c.file);
+      assert.equal(serializeWorkfile(upgraded), saved, c.file);
+      if (version === 8) {
+        assert.deepEqual({ ...upgraded, translation_state: parsed.translation_state }, parsed, c.file);
+        if (parsed.translation_state.version === 3) assert.equal(saved, read(c.canonical, version), c.file);
+        continue;
+      }
+      for (const [key, value] of Object.entries(parsed)) {
+        if (key === 'format') continue;
+        // Only retained review results contribute features on save.
+        const unused = key === 'review_features' && c.file === 'valid-v5-features-without-results.json';
+        assert.deepEqual(upgraded[key], unused ? [] : value, `${c.file}: ${key}`);
+      }
+      if (version === 5) assert.deepEqual(upgraded.segments, parsed.segments ?? [], c.file);
+      if (version === 3 || version === 4) {
+        assert.equal(canonicalManuscript(upgraded), saved, c.file);
+        checkRecordOrder(parsed, upgraded, saved, c.file);
+      }
     }
-    assert.equal(error?.code, c.error, c.file);
-    assert.equal(error.message, specMessages[c.error], `${c.file} message`);
-  }
+  });
+
+  test(`v${version}: reject invalid fixtures with their specified errors`, () => {
+    for (const c of invalid) {
+      const raw = content(c);
+      // The frozen v3 reader rejects the then-unknown label. Today's reader supports it.
+      if (c.file === 'invalid-v3-format-v4.json') {
+        assert.equal(parseWorkfile(raw).format, 'wuwaterm-manuscript-v4', c.file);
+        continue;
+      }
+      const expected = { code: c.error };
+      if (version === 3 || version === 4) expected.message = specMessages[c.error];
+      assert.throws(() => parseWorkfile(raw), expected, c.file);
+    }
+  });
+}
+
+test('lib: malformed JSON, missing format fields and the legacy size cap', () => {
   // Entry points the cases do not reach.
   assert.equal(codeOf(() => parseWorkfile('{')), 'workfile_not_json');
   assert.equal(codeOf(() => parseWorkfile(' '.repeat(MAX_WORKFILE_BYTES + 1))), 'workfile_too_large');
@@ -61,32 +112,9 @@ test('lib: parseWorkfile reads every case in cases.json as the contract says, wi
   assert.equal(codeOf(() => parseWorkfile('[]')), 'workfile_unsupported_format');
 });
 
-test('lib: v8 rewrites preserve canonical record order and discard runtime fields', () => {
-  for (const c of cases.valid) {
-    const parsed = parseWorkfile(contentOf(c));
-    const canonical = serializeWorkfile(parsed);
-    const upgraded = parseWorkfile(canonical);
-    assert.equal(upgraded.format, 'wuwaterm-manuscript-v8', c.file);
-    assert.equal(canonicalManuscript(upgraded), canonical, c.file);
-    if (!parsed.segments) continue;
-    // The v3 parts and the top level are rebuilt in the SPEC order: reversed input keys, and fields the SPEC does not know, change nothing.
-    const extra = r => ({ ...r, report: { runtime: true }, sent: 'x', prior: null });
-    const shuffled = Object.fromEntries(Object.entries({
-      ...upgraded, segments: reverseKeys(parsed.segments.map(extra)), segment_choice_history: reverseKeys(parsed.segment_choice_history), progress: reverseKeys(parsed.progress),
-    }).reverse());
-    assert.equal(serializeWorkfile(shuffled), canonical, `${c.file} (reversed key order)`);
-  }
-});
-
-test('lib: every v2 case keeps its result under the v3 reader', () => {
-  const v2cases = JSON.parse(read('cases.json', v2dir));
-  for (const c of v2cases.valid) assert.doesNotThrow(() => parseWorkfile(read(c.file, v2dir)), c.file);
-  for (const c of v2cases.invalid) assert.equal(codeOf(() => parseWorkfile(read(c.file, v2dir))), c.error, c.file);
-});
-
 test('lib: a v1/v2 array over 128 items is too_many_entries in a v3 file as in a v2 file; under 128 its own count gives invalid_content (SPEC "Reading", step 5)', () => {
   const v3 = JSON.parse(read('valid-v3-all-parts.json'));
-  const v2 = JSON.parse(read('valid-all-parts.json', v2dir));
+  const v2 = JSON.parse(read('valid-all-parts.json', 2));
   // 129 decisions: the v2 array cap of 128 applies to the v1/v2 part of either format, so both report the same code.
   assert.equal(codeOf(() => parseWorkfile(JSON.stringify({ ...v2, semantic_decisions: Array(129).fill(v2.semantic_decisions[0]) }))), 'workfile_too_many_entries');
   assert.equal(codeOf(() => parseWorkfile(JSON.stringify({ ...v3, semantic_decisions: Array(129).fill(v2.semantic_decisions[0]) }))), 'workfile_too_many_entries');
