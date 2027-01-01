@@ -1602,6 +1602,23 @@ class _DocumentScope:
     text: str
     confirmed: tuple[str, ...]
 
+    def has_anchor(
+        self,
+        surfaces: Iterable[str],
+        candidates: Sequence[DomainKnowledgeCandidate],
+        names: Sequence[tuple[str, str]],
+    ) -> bool:
+        folded = self.text.casefold()
+        return bool(document_wuwa_anchors(
+            self.text,
+            official_surfaces=(
+                *surfaces,
+                *(en for en, _ in names if en.casefold() in folded),
+                *archive_anchor_surfaces(candidates),
+            ),
+            confirmed_terms=self.confirmed,
+        ))
+
 
 def _document_scope(source: str, context: TranslationContextProtocol | None) -> _DocumentScope:
     anchor = getattr(context, "document_anchor", None)
@@ -1645,37 +1662,42 @@ def _unanchored_prose(
     }
     if len(core) >= 2:
         return False
-    folded = text.casefold()
     # Dialogue labels alone do not identify the work. Only independently
     # authorizing KB hits may establish context for other references.
-    return not document_wuwa_anchors(
-        text,
-        official_surfaces=(
-            *(r.source for r in dictionary if r.category != "speaker"),
-            *(en for en, _ in names if en.casefold() in folded),
-            *archive_anchor_surfaces(candidates),
-        ),
-        confirmed_terms=document.confirmed,
+    return not document.has_anchor(
+        (r.source for r in dictionary if r.category != "speaker"), candidates, names,
     )
 
 
-def _ordinary_phrase(text: str, candidate: DomainKnowledgeCandidate) -> bool:
+def _ground_common_title(
+    text: str, candidate: DomainKnowledgeCandidate,
+) -> DomainKnowledgeCandidate | None:
     """A mined title made entirely of common words needs its title spelling.
 
     Dice measures alignment in the archive, not the sense in this sentence.
     One global hint would also cover any lowercase occurrence in the request.
     """
     if candidate.entity_type != "official_phrase":
-        return False
+        return candidate
     words = candidate.en.split()
     if len(words) < 2 or any(classify_surface(w) is SurfaceScope.DISTINCTIVE for w in words):
-        return False
-    if not candidate.matched_source_spans:
-        return is_lowercase_english_for_capitalized_official(candidate.source_surface, candidate.en)
-    return any(
+        return candidate
+    # A context candidate can carry a previous segment's spelling and offsets.
+    # Only whole occurrences in the current source establish its casing.
+    spans = tuple(sorted(
+        match.span()
+        for pattern in _phrase_patterns(candidate.en)
+        for match in pattern.finditer(text)
+    ))
+    if not spans or any(
         is_lowercase_english_for_capitalized_official(text[a:b], candidate.en)
-        for a, b in candidate.matched_source_spans
-    )
+        for a, b in spans
+    ):
+        return None
+    start, end = spans[0]
+    if spans == candidate.matched_source_spans and text[start:end] == candidate.source_surface:
+        return candidate
+    return replace(candidate, source_surface=text[start:end], matched_source_spans=spans)
 
 
 def assemble_domain_knowledge(
@@ -1708,26 +1730,24 @@ def assemble_domain_knowledge(
     locked_source = source_text if locked_text is None else locked_text
     refs = tuple(coerce_term_reference(item) for item in references)
     merged_kb = tuple(
-        c for c in (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
+        hit for c in (*context_domain_knowledge_candidates, *domain_knowledge_candidates)
         if isinstance(c, DomainKnowledgeCandidate)
-        and not (to_chinese and _ordinary_phrase(source_text, c))
+        and (hit := _ground_common_title(source_text, c) if to_chinese else c) is not None
     )
-    # A generic quest label cannot identify its own game, even in a short
+    document = _document_scope(source_text, context) if to_chinese and (refs or merged_kb) else None
+    # A generic English quest label cannot identify its own game, even in a short
     # request or next to another quest category. Check both retrieval paths
     # before the labels can corroborate other hints.
-    if quest_types and (
+    if document is not None and quest_types and (
         any(r.category == "core_term" and r.zh in quest_types for r in refs)
         or any(c.entity_type == "official_phrase" and c.zh in quest_types for c in merged_kb)
     ):
         independent = tuple(
             r for r in refs if not (r.category == "core_term" and r.zh in quest_types)
         )
-        if not document_wuwa_anchors(
-            source_text,
-            official_surfaces=(
-                *(r.source for r in independent if _reference_can_establish_domain_context(r)),
-                *archive_anchor_surfaces(merged_kb),
-            ),
+        if not document.has_anchor(
+            (r.source for r in independent if _reference_can_establish_domain_context(r)),
+            merged_kb, official_names,
         ):
             refs = independent
             merged_kb = tuple(
@@ -1739,8 +1759,8 @@ def assemble_domain_knowledge(
     )
     # Hard locks are already confirmed, even when the model input only has
     # placeholders. Personal glossary references never enter this filter.
-    if to_chinese and not locks and (refs or merged_kb) and _unanchored_prose(
-        _document_scope(source_text, context), refs, merged_kb, official_names
+    if document is not None and not locks and (refs or merged_kb) and _unanchored_prose(
+        document, refs, merged_kb, official_names
     ) and not (evidence and evidence.corroborated):
         refs = tuple(r for r in refs if r.origin not in _DICTIONARY_ORIGINS)
         # Keep independently reliable complete names eligible for ordinary

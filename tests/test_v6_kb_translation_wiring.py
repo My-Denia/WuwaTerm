@@ -22,6 +22,8 @@ from tests.test_knowledge_base import (
     _provenance,
     _write_structured_wutheringdata,
 )
+from wuwaterm.application import ContextBefore, TranslationContext
+from wuwaterm.document_anchor import DocumentAnchor
 from wuwaterm.knowledge_db import KnowledgeBaseReader, compute_terms_db_revision
 from wuwaterm.domain_knowledge import (
     DomainKnowledgeCandidate,
@@ -34,6 +36,7 @@ from wuwaterm.knowledge_runtime import KnowledgeRuntime
 from wuwaterm.lookup import TermService
 from wuwaterm.models import TermRecord
 from wuwaterm.sentence import SentenceTranslator
+from wuwaterm.termbase import UserGlossaryReference
 from wuwaterm.translation_plan import (
     build_translation_prompt,
     render_compact_domain_knowledge,
@@ -201,6 +204,7 @@ def test_generic_labels_need_independent_evidence_in_the_prompt(tmp_path: Path) 
         TermRecord("core_term", "BinData/questtype/questmaintype.json", "1",
                    "QuestType_1_MainTypeName", "潮汐任务", "Main Quests"),
         TermRecord("core_term", "fixture", "2", "QuestType_2_MainTypeName", "纪闻任务", "Side Quests"),
+        TermRecord("core_term", "fixture", "3", "QuestType_3_MainTypeName", "伴星任务", "Companion Stories"),
     ))
     tip = "loading_tip:610101"
     make_knowledge_db(
@@ -222,8 +226,11 @@ def test_generic_labels_need_independent_evidence_in_the_prompt(tmp_path: Path) 
 
     translator = _translator(terms, kb)
 
-    def check(text: str, expected: set[str], *, to_chinese: bool = True) -> None:
-        _, plan = translator.plan_translation(text, to_chinese=to_chinese)
+    def check(
+        text: str, expected: set[str], *, to_chinese: bool = True,
+        context: TranslationContext | None = None,
+    ) -> None:
+        _, plan = translator.plan_translation(text, to_chinese=to_chinese, context=context)
         assert plan is not None
         built = build_translation_prompt(plan)
         assert {r.zh for r in built.rendered_references.items} == expected
@@ -241,8 +248,45 @@ def test_generic_labels_need_independent_evidence_in_the_prompt(tmp_path: Path) 
         check("Main Quest and Tune Concord.", set())
         check("Jinhsi appears in the Main Quests.", {"今汐", "潮汐任务"})
         check("Wuthering Waves has a Main Quest.", {"潮汐任务"})
+        check("新版本新增了一个潮汐任务和伴星任务。", {"潮汐任务", "伴星任务"}, to_chinese=False)
+        heading = "## Main Quests\nTwo new acts unlock after maintenance."
+        check(heading, set(), context=TranslationContext(document_anchor=DocumentAnchor(topic="原神")))
+        for context in (
+            TranslationContext(document_anchor=DocumentAnchor(topic="鸣潮")),
+            TranslationContext(before=ContextBefore("Jinhsi arrives.", "今汐登场。")),
+        ):
+            check(heading, {"潮汐任务"}, context=context)
+        check(heading, {"潮汐任务", "维护"}, context=TranslationContext(user_glossary_references=(
+            UserGlossaryReference("1", "maintenance", "维护", "zh", "preferred_term"),
+        )))
     finally:
         translator.close_knowledge_reader()
+
+
+def test_context_phrase_uses_only_whole_occurrences_in_the_current_source() -> None:
+    title = DomainKnowledgeCandidate(
+        "official_phrase:正剧:Main Story", "Main Story", "正剧", "Main Story",
+        "official_phrase", "official_authoritative", "lexical_alias", 1.94,
+    )
+    for spans in ((), ((0, 3),), ((300, 310),)):
+        context = TranslationContext(domain_knowledge_candidates=(
+            replace(title, matched_source_spans=spans),
+        ))
+        for source, allowed in (
+            ("Wuthering Waves has a main story.", False),
+            ("Wuthering Waves: Main Story and a main story.", False),
+            ("the Wuthering Waves Main Story menu and main storyboards", True),
+        ):
+            built = build_translation_prompt(tp.TranslationPlan(
+                source, source, source, (), (), to_chinese=True, context=context,
+            ))
+            assert ("正剧" in built.messages[0]["content"]) == allowed
+            assert bool(built.rendered_references.items) == allowed
+            if allowed:
+                assert built.domain_knowledge_render is not None
+                hit, = built.domain_knowledge_render.selected_candidates
+                start = source.index("Main Story")
+                assert hit.matched_source_spans == ((start, start + len("Main Story")),)
 
 
 def test_distinctive_mechanic_supports_only_local_nonordinary_phrases(v6_artifact) -> None:
