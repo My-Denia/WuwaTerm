@@ -300,9 +300,12 @@ test('an in-flight pair translation survives the first term-basis check and rema
   });
   try {
     await page.getByLabel('选择稿件文件').setInputFiles({ name: 'partially-translated.json', mimeType: 'application/json', buffer: Buffer.from(file) });
+    await expectEditorValue(page, '#review-source', source);
+    await expect(page.locator('#workspace-inspector')).toBeHidden();
+    await expect(chips(page)).toHaveCount(0);
+    await openReview(page);
     await expect(chips(page)).toHaveCount(2);
     await expect(chips(page).nth(1)).toContainText(S.segUntranslated);
-    await openReview(page);
     await chips(page).nth(1).getByRole('button', { name: S.segTranslate, exact: true }).click();
     await expect.poll(() => rec.translations.length).toBe(1);
     await page.locator('.long-tools .long-terms button').click();
